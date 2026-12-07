@@ -30,6 +30,8 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 captured=$script_dir/testdata/ci-replacement/run-47251097814.json
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
+# shellcheck source=.github/scripts/ci-step-test-lib.sh
+source "$script_dir/ci-step-test-lib.sh"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -114,10 +116,7 @@ control any-replaced 's/^  fail "run \$replaced, which this run replaces, is a .
 control zip-skipped 's/^      fail "the read of run \$id.s artifact \$artifact failed"$/      continue/'
 control no-names 's/^artifacts=\${3:-\(.*\)}$/artifacts="\1"/'
 control any-default 's/^artifacts=\${3:-.*}$/artifacts=${3:-.}/'
-mkdir -p "$work/shims/drop-paginate"
-printf '#!/usr/bin/env bash\nargs=()\nfor arg in "$@"; do [ "$arg" = --paginate ] || args+=("$arg"); done\nexec %q "${args[@]}"\n' \
-  "$script_dir/testdata/ci-replacement-family/gh" > "$work/shims/drop-paginate/gh"
-chmod +x "$work/shims/drop-paginate/gh"
+drop_paginate_shim "$work/shims/drop-paginate" "$script_dir/testdata/ci-replacement-family/gh"
 mkdir -p "$work/bin"
 ln -s "$script_dir/testdata/ci-replacement-family/gh" "$work/bin/gh"
 
@@ -197,12 +196,17 @@ row "with no third argument, the results artifacts alone: no row list and no oth
 artifact_names='^browser-rows-'
 row "the third argument names the artifacts each source's directory holds: the row lists alone" no-names the_rows_family
 artifact_names=
-# lists_whole: the runs list and each artifacts list were read with --paginate, -X GET, 100 a page.
+# lists_whole: the runs list and each artifacts list were read with --paginate, an explicit GET
+# (-X GET, --method GET or --method=GET, as ci-step-test-lib.sh's list check takes it), 100 a page.
 lists_whole() {
   local line
   for route in "actions/workflows/ci.yaml/runs" "actions/runs/$R0/artifacts" "actions/runs/$R2/artifacts"; do
     line=$(grep -F -- "$route" <<<"$calls" | head -n 1)
-    [[ " $line " == *" --paginate "* && " $line " == *" -X GET "* && " $line " == *" per_page=100 "* ]] || { echo false; return; }
+    if [[ " $line " != *" --paginate "* || " $line " != *" per_page=100 "* ]] ||
+      ! grep -Eq -- '(^| )(-X GET|--method GET|--method=GET)( |$)' <<<"$line"; then
+      echo false
+      return
+    fi
   done
   the_family
 }

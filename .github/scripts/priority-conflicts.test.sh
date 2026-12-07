@@ -258,11 +258,11 @@ standard=("$(pull 11 "$p11" '"APPROVED"' false)" "$(pull 12 "$p12" '"APPROVED"' 
   "$(pull 60 "$p60" '"APPROVED"' false)")
 answer "${standard[@]}"
 
-# run_check <event name> <sha>: runs the script over $work/event.json with GITHUB_SHA <sha>; sets
-# out (stdout), err (stderr) and status, then sets the label read's answer back to the standard
-# one and lets gh answer again. Every case runs it under `timeout`, so a fetch that hung would fail
-# its case instead of hanging the job. Git runs on its defaults here too, with the file protocol
-# allowed to the fetches git merge-tree makes.
+# run_check <event name> <sha> [<script>]: runs the script (or a control's copy) over
+# $work/event.json with GITHUB_SHA <sha>; sets out (stdout), err (stderr) and status, then sets the
+# label read's answer back to the standard one and lets gh answer again. Every case runs it under
+# `timeout`, so a fetch that hung would fail its case instead of hanging the job. Git runs on its
+# defaults here too, with the file protocol allowed to the fetches git merge-tree makes.
 run_check() {
   rm -rf "$work/gh-calls" "$work/temp"/*
   set +e
@@ -270,7 +270,7 @@ run_check() {
     GITHUB_SERVER_URL="file://$server" RUNNER_TEMP="$work/temp" GITHUB_EVENT_NAME="$1" \
     GITHUB_EVENT_PATH="$work/event.json" GITHUB_SHA="$2" GIT_CONFIG_GLOBAL=/dev/null \
     GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.file.allow \
-    GIT_CONFIG_VALUE_0=always timeout 120 "$script" 2> "$work/err")
+    GIT_CONFIG_VALUE_0=always timeout 120 "${3:-$script}" 2> "$work/err")
   status=$?
   set -e
   err=$(cat "$work/err")
@@ -615,23 +615,12 @@ check "it reads no route" "$(is "$(gh_calls)" "")"
 # run_replacement <number> <event base> <recorded base> <sha> [<GITHUB_REF>] [<script>]: the
 # script (or a control's copy) on a workflow_dispatch at <sha> that replaces run 47251097814,
 # GITHUB_REF the queue branch of #<number> on <event base> unless one is given; sets out, err and
-# status, as run_check does.
+# status, as run_check does, which it runs with the dispatch's event and the group's identity.
+jq -n '{inputs: {job: "priority-conflicts", "replaces-run": "47251097814", attempt: "1"}}' > "$work/replacement-event.json"
 run_replacement() {
-  local ref=${5:-refs/heads/gh-readonly-queue/main/pr-$1-$2}
-  jq -n '{inputs: {job: "priority-conflicts", "replaces-run": "47251097814", attempt: "1"}}' > "$work/event.json"
-  rm -rf "$work/gh-calls" "$work/temp"/*
-  set +e
-  out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GH_RETRY_SECONDS=0 GITHUB_REPOSITORY=o/r \
-    GITHUB_SERVER_URL="file://$server" RUNNER_TEMP="$work/temp" GITHUB_EVENT_NAME=workflow_dispatch \
-    GITHUB_EVENT_PATH="$work/event.json" GITHUB_SHA="$4" GITHUB_REF="$ref" REPLACES_RUN="${REPLACES-47251097814}" \
-    MERGE_GROUP_BASE="$3" MERGE_GROUP_EVENT_BASE="$2" \
-    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.file.allow \
-    GIT_CONFIG_VALUE_0=always timeout 120 "${6:-$script}" 2> "$work/err")
-  status=$?
-  set -e
-  err=$(cat "$work/err")
-  answer "${standard[@]}"
-  rm -f "$work"/answer-c*.json "$work/gh-refuses"
+  cp "$work/replacement-event.json" "$work/event.json"
+  GITHUB_REF=${5:-refs/heads/gh-readonly-queue/main/pr-$1-$2} REPLACES_RUN=${REPLACES-47251097814} \
+    MERGE_GROUP_BASE=$3 MERGE_GROUP_EVENT_BASE=$2 run_check workflow_dispatch "$4" "${6:-$script}"
 }
 # The control of most cases below: the script with REPLACES_RUN unset, a copy that reads no
 # replacement and so takes the run for a dispatch that lands nothing, as the script did at

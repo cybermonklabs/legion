@@ -448,14 +448,28 @@ check "a breaking change with no scope passes" "$(is "$status" 0)"
 echo "case: an edit after the event: the pull request's title and body as they are now are checked"
 # receipts: each PR_TEXT_RECEIPT line of the last run's output, its JSON alone.
 receipts() { sed -n 's/^PR_TEXT_RECEIPT //p' <<< "$out"; }
+# text_digest <file> [<jq path>]: the SHA-256 of the bytes `jq -cj` prints of the [title, body] at
+# that path of the file (its top unless named), a null body read as "".
+text_digest() {
+  local digest
+  digest=$(jq -cj "${2:-.} | [.title, (.body // \"\")]" "$1" | sha256sum)
+  echo "${digest%% *}"
+}
+# receipt_of <updated_at> <digest>: the receipt a run owes for a text of that digest at the event's
+# head, with that update time.
+receipt_of() {
+  printf '{"v":1,"pr":7,"head":"event-head-sha","updated_at":"%s","sha256":"%s","encoding":"json-array-utf8-v1"}' \
+    "$1" "$2"
+}
 # want_receipt <updated_at> [<pull>]: the receipt a run owes for the pull request as GitHub's API
 # answers it (<pull>, $work/pull unless named) at the event's head, with that update time: the
 # SHA-256 of the bytes `jq -cj` prints of its [title, body].
-want_receipt() {
-  local digest
-  digest=$(jq -cj '[.title, (.body // "")]' "${2:-$work/pull}" | sha256sum)
-  printf '{"v":1,"pr":7,"head":"event-head-sha","updated_at":"%s","sha256":"%s","encoding":"json-array-utf8-v1"}' \
-    "$1" "${digest%% *}"
+want_receipt() { receipt_of "$1" "$(text_digest "${2:-$work/pull}")"; }
+# receipt_before <report>: the last run printed its receipt before the first line of its output
+# that matches the extended regex <report>.
+receipt_before() {
+  awk -v report="$1" 'index($0, "PR_TEXT_RECEIPT ") == 1 && !r { r = NR } $0 ~ report && !t { t = NR }
+    END { print (r && t && r < t) ? "true" : "false" }' <<< "$out"
 }
 # live_receipt <run>: the run printed one receipt, and it describes the pull request as GitHub's API
 # answers it now ($work/pull), not as the event's payload carried it: the SHA-256 of the bytes
@@ -464,17 +478,16 @@ want_receipt() {
 # could not match both.
 live_receipt() {
   local run=$1 digest event_digest updated title body
-  digest=$(jq -cj '[.title, (.body // "")]' "$work/pull" | sha256sum)
-  digest=${digest%% *}
-  event_digest=$(jq -cj '.pull_request | [.title, (.body // "")]' "$work/event.json" | sha256sum)
+  digest=$(text_digest "$work/pull")
+  event_digest=$(text_digest "$work/event.json" .pull_request)
   updated=$(jq -r '.updated_at' "$work/pull")
   title=$(jq -r '.title' "$work/pull")
   body=$(jq -r '.body' "$work/pull")
   check "$run: the event carried another text and update time than GitHub answers now" \
-    "$([ "$digest" != "${event_digest%% *}" ] && [ "$updated" != "$(jq -r '.pull_request.updated_at' "$work/event.json")" ] &&
+    "$([ "$digest" != "$event_digest" ] && [ "$updated" != "$(jq -r '.pull_request.updated_at' "$work/event.json")" ] &&
       echo true || echo false)"
   check "$run: prints one receipt, of the text and update time GitHub answers now and the event's head" \
-    "$(is "$(receipts)" "$(want_receipt "$updated")")"
+    "$(is "$(receipts)" "$(receipt_of "$updated" "$digest")")"
   check "$run: the receipt holds no copy of the title" "$(is "$(grep -q -F -- "$title" <<< "$(receipts)" && echo true || echo false)" false)"
   check "$run: nor of the body" "$(is "$(grep -q -F -- "$body" <<< "$(receipts)" && echo true || echo false)" false)"
 }
@@ -486,9 +499,7 @@ run_pr_text
 check "a title edited to name a deployment issue key fails although the event's was clean" "$(is "$status" 1)"
 check "names the title" "$(contains "$out" 'title:1: names the private deployment repository')"
 live_receipt "the failing run"
-check "the failing run prints its receipt before the check's report" \
-  "$(awk 'index($0, "PR_TEXT_RECEIPT ") == 1 && !r { r = NR } /title:1: names/ && !t { t = NR }
-    END { print (r && t && r < t) ? "true" : "false" }' <<< "$out")"
+check "the failing run prints its receipt before the check's report" "$(receipt_before 'title:1: names')"
 write_pr_text "Keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 jq '.title = "fix(dispatch): keep the inbox order" | .updated_at = "2026-12-01T09:05:00Z"' "$work/pull" > "$work/pull.next"
 mv "$work/pull.next" "$work/pull"
@@ -573,9 +584,7 @@ echo "case: receipt: a run prints its one receipt before it checks the text, whi
 receipt_first() {
   check "$1: prints one receipt, of the text and update time GitHub answers" \
     "$(is "$(receipts)" "$(want_receipt "$(jq -r '.updated_at' "$work/pull")")")"
-  check "$1: prints it before the check's report" \
-    "$(awk -v report="$2" 'index($0, "PR_TEXT_RECEIPT ") == 1 && !r { r = NR } $0 ~ report && !t { t = NR }
-      END { print (r && t && r < t) ? "true" : "false" }' <<< "$out")"
+  check "$1: prints it before the check's report" "$(receipt_before "$2")"
 }
 run_pr_text "Keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 check "a title that is no conventional commit subject fails" "$(is "$status" 1)"
@@ -624,16 +633,7 @@ rm "$work/pull.first"
 echo "case: receipt: a run's log holds no copy of its title, its body or the deployment's list, pass or fail"
 # The job log is public: a run names a hit by its place, and the text by its digest, never by a copy.
 # copied <text>: whether the last run's output holds a line of <text>, as it is.
-copied() {
-  local line
-  while IFS= read -r line; do
-    if [ -n "$line" ] && grep -q -F -- "$line" <<< "$out"; then
-      echo true
-      return
-    fi
-  done <<< "$1"
-  echo false
-}
+copied() { grep -qF -f <(grep . <<< "$1") <<< "$out" && echo true || echo false; }
 heron_title="fix(dispatch): keep the heron's inbox order"
 heron_body=$(printf 'The quiet heron keeps the inbox order.\nIt asks for nothing more.')
 run_pr_text "$heron_title" "$heron_body" "fix: keep the order"

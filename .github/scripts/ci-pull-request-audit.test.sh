@@ -46,6 +46,7 @@ report() { jq -c "$1" "$work/out/report.json" 2> /dev/null || echo unread; }
 
 echo "case: --self-test passes every case and makes no API call"
 run_audit "$audit" --self-test
+self_test_out=$out
 check "exits 0" "$(is "$status" 0)"
 check "every case passes" "$(contains "$out" '^Results: [0-9][0-9]* passed, 0 failed$')"
 check "makes no gh call" "$(is "$calls" "")"
@@ -123,15 +124,7 @@ check "  and neither makes a gh call" "$(is "$calls" "")"
 # reason in $work/mutants/<name>.why.
 mkdir -p "$work/mutants"
 mutant() {
-  python3 - "$audit" "$work/mutants/$1.py" "$2" "$3" 2> "$work/mutants/$1.why" <<'PY' || rm -f "$work/mutants/$1.py"
-import sys
-
-source, target, text, replacement = sys.argv[1:]
-body = open(source, encoding="utf-8").read()
-if body.count(text) != 1:
-    sys.exit(f"the script holds {text!r} {body.count(text)} times, not once")
-open(target, "w", encoding="utf-8").write(body.replace(text, replacement))
-PY
+  exact_copy "$audit" "$work/mutants/$1.py" "$2" "$3" 2> "$work/mutants/$1.why" || rm -f "$work/mutants/$1.py"
 }
 # fails_case <mutant> <case>: the self-test of the mutant fails that case, and exits 1.
 fails_case() {
@@ -186,7 +179,7 @@ for control in "${controls[@]}"; do
   mutant "$name" "$text" "$replacement"
   check "$name fails: $case_name" "$(fails_case "$name" "$case_name")"
 done
-run_audit "$audit" --self-test
+out=$self_test_out
 check "every case of the self-test has a control above" \
   "$(is "$(sed -n 's/^  PASS: \(.*\) ([^()]*)$/\1/p' <<<"$out" | sort)" "$(printf '%s\n' "${named[@]}" | sort)")"
 

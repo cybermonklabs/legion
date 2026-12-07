@@ -186,16 +186,7 @@ check "names no job that succeeded" "$(is "$(contains "$out" '::error::lint')" f
 ci_ok_copy() {
   mkdir -p "$work/$1"
   ln -sf "$script_dir/runner-shutdown.sh" "$script_dir/gh-read.sh" "$work/$1/"
-  python3 - "$script_dir/ci-ok.sh" "$work/$1/ci-ok.sh" "$2" "$3" <<'PY' || return 1
-import re
-import sys
-
-text = open(sys.argv[1], encoding="utf-8").read()
-changed, n = re.subn(sys.argv[3], sys.argv[4], text)
-if n == 0:
-    sys.exit(f"ci_ok_copy: ci-ok.sh holds nothing that matches {sys.argv[3]!r}")
-open(sys.argv[2], "w", encoding="utf-8").write(changed)
-PY
+  regex_copy "ci_ok_copy: ci-ok.sh" "$script_dir/ci-ok.sh" "$work/$1/ci-ok.sh" "$2" "$3" || return 1
   chmod +x "$work/$1/ci-ok.sh"
   echo "$work/$1/ci-ok.sh"
 }
@@ -210,9 +201,7 @@ caused=$(grep -c '^::error::.* ended skipped' <<<"$out" || true)
 check "and no skip it caused" "$(is "$caused" 0)"
 check "  printing each skip as changes'" "$(contains "$out" '^shard: skipped (changes ended failure, so it did not start)$')"
 if copy=$(ci_ok_copy skips-blamed 'if \$job != "changes" and \$changes\.result != "success" and \$result == "skipped"' 'if false'); then
-  ci_ok=$copy
-  run_ci_ok "$(needs changes=failure shard=skipped lint=skipped)"
-  ci_ok=$script_dir/ci-ok.sh
+  ci_ok=$copy run_ci_ok "$(needs changes=failure shard=skipped lint=skipped)"
   check "negative control: a verdict that blames the skips names each of them" \
     "$([ "$caused" = 0 ] && [ "$(grep -c '^::error::.* ended skipped' <<<"$out" || true)" = 2 ] && echo true || echo false)"
 else
@@ -416,10 +405,10 @@ check "an unplanned job that ran fails, naming it and its gate" \
 run_real "$(jq -c '.shard.result = "skipped"' <<<"$request_needs")" workflow_dispatch
 check "a planned job that skipped fails, naming it and its gate" \
   "$([ "$status" -eq 1 ] && [ "$(contains "$out" '^::error::shard ended skipped; changes planned it (shard_planned is true)')" = true ] && echo true || echo false)"
+every_gate_true=
 if copy=$(ci_ok_copy every-gate-true 'def gate\(\$job\): [^\n]*;' 'def gate($job): "true";'); then
-  ci_ok=$copy
-  run_real "$request_needs" workflow_dispatch
-  ci_ok=$script_dir/ci-ok.sh
+  every_gate_true=$copy
+  ci_ok=$copy run_real "$request_needs" workflow_dispatch
   check "negative control: a verdict that reads every gate as true fails the request's unplanned skips" \
     "$([ "$gated_pass" = true ] && [ "$status" -eq 1 ] && echo true || echo false)"
 else
@@ -437,9 +426,7 @@ refusal_named=$([ "$status" -eq 1 ] && [ "$(contains "$out" '^::error::changes r
 check "fails, naming the refusal" "$refusal_named"
 check "  and blames none of the skips" "$(is "$(grep -c '^::error::.* ended skipped' <<<"$out" || true)" 0)"
 if copy=$(ci_ok_copy no-refusal 'select\(\$refusal != ""\)' 'select(false)'); then
-  ci_ok=$copy
-  run_real "$refused_needs" workflow_dispatch
-  ci_ok=$script_dir/ci-ok.sh
+  ci_ok=$copy run_real "$refused_needs" workflow_dispatch
   check "negative control: a verdict that reads no refusal passes the run of skips" \
     "$([ "$refusal_named" = true ] && [ "$status" -eq 0 ] && echo true || echo false)"
 else
@@ -473,9 +460,7 @@ refused_failed=$([ "$status" -eq 1 ] && [ "$(contains "$out" 'which of its entri
   [ "$(contains "$out" "::warning::GitHub refused this run's jobs")" = true ] && echo true || echo false)
 check "a refused read of this run's jobs keeps the failure, saying its entries are not known" "$refused_failed"
 if copy=$(ci_ok_copy refused-read-passes 'entries=null' 'exit 0'); then
-  ci_ok=$copy
-  run_ci_ok "$(needs changes=success shard=failure lint=success)"
-  ci_ok=$script_dir/ci-ok.sh
+  ci_ok=$copy run_ci_ok "$(needs changes=success shard=failure lint=success)"
   check "negative control: a verdict that passes on a refused read passes the failure" \
     "$([ "$refused_failed" = true ] && [ "$status" -eq 0 ] && echo true || echo false)"
 else
@@ -483,9 +468,7 @@ else
 fi
 run_jobs changes=success "shard (x86-64-1)=success" "shard (x86-64-2)=failure" lint=success
 if copy=$(ci_ok_copy names-no-entry '" in \\\(\$named \| join\(", "\)\)"' '""'); then
-  ci_ok=$copy
-  run_ci_ok "$(needs changes=success shard=failure lint=success)"
-  ci_ok=$script_dir/ci-ok.sh
+  ci_ok=$copy run_ci_ok "$(needs changes=success shard=failure lint=success)"
   check "negative control: a verdict that names no entry fails the case" \
     "$([ "$entry_named" = true ] && [ "$(contains "$out" 'shard (x86-64-2)')" = false ] && echo true || echo false)"
 else
@@ -580,16 +563,26 @@ skip_run_needs=$(jq -c --arg id "$same_head_id" \
   'with_entries(.value.result = "skipped") | .changes = {result: "success", outputs: {same_head_run: $id}}' <<<"$real_needs")
 # run_skip_run <needs>: sets out and status, as run_ci_ok does, for a pull_request run judged
 # with the real ci.yaml's classes.
-run_skip_run() { run_ci_ok "$1" pull_request "$real_always" "$real_same" "$real_deep_only" "$real_planned"; }
+run_skip_run() { run_real "$1" pull_request; }
 # same_head_error <ERE>: an ::error:: line names run same_head_id and matches the ERE.
 same_head_error() {
   { grep '^::error::' <<<"$out" || true; } | grep -E -- "\\b$same_head_id\\b" | grep -Eqi -- "$1" && echo true || echo false
 }
-# The control of the failing rows: a ci-ok.sh that passes a skip run whatever that run's ci-ok
-# says, the real one with its exit taken away.
-mkdir -p "$work/skip-run-passes"
-printf '#!/usr/bin/env bash\n%q "$@"\nexit 0\n' "$script_dir/ci-ok.sh" > "$work/skip-run-passes/ci-ok.sh"
-chmod +x "$work/skip-run-passes/ci-ok.sh"
+# The controls of the failing rows, copies of ci-ok.sh: skip-verdict-passes takes the verdict of the
+# run same_head_run names as success, so it passes a skip run whatever that run's ci-ok says, and
+# skip-jobs-pass holds no job to a skip on a skip run, so it passes one whatever its jobs did.
+skip_verdict_passes=
+if copy=$(ci_ok_copy skip-verdict-passes '\[ -z "\$same_head_error" \] \|\| errors\+=\("\$same_head_error"\)' ':'); then
+  skip_verdict_passes=$copy
+else
+  check "ci_ok_copy found the skip run's verdict error in ci-ok.sh" false
+fi
+skip_jobs_pass=
+if copy=$(ci_ok_copy skip-jobs-pass 'select\(\$result != "skipped"\)(\s*\| \["error", "\\\(\$job\) ended \\\(\$result\) on this skip run)' 'select(false)\1'); then
+  skip_jobs_pass=$copy
+else
+  check "ci_ok_copy found the skip run's rows of the jobs it holds back in ci-ok.sh" false
+fi
 
 echo "case: same_head_run names a run whose ci-ok succeeded: pass"
 # Negative control: the same skip run judged by a ci-ok.sh that reads every gate as true, which
@@ -601,10 +594,8 @@ check "passes" "$skip_passes"
 check "names that run, whose verdict it takes" "$(contains "$out" "\\b$same_head_id\\b")"
 check "prints each job the plan held back" "$(contains "$out" '^lint: skipped (held back on this skip run)$')"
 check "reports no error" "$(is "$(contains "$out" '::error::')" false)"
-if copy=$(ci_ok_copy every-gate-true-skip 'def gate\(\$job\): [^\n]*;' 'def gate($job): "true";'); then
-  ci_ok=$copy
-  run_skip_run "$skip_run_needs"
-  ci_ok=$script_dir/ci-ok.sh
+if [ -n "$every_gate_true" ]; then
+  ci_ok=$every_gate_true run_skip_run "$skip_run_needs"
   check "negative control: a verdict that holds the plan's jobs to success on a skip run fails it" \
     "$( [ "$skip_passes" = true ] && [ "$status" -ne 0 ] && echo true || echo false)"
 else
@@ -618,9 +609,7 @@ run_skip_run "$skip_run_needs"
 skip_failed=$( [ "$status" -eq 1 ] && [ "$(same_head_error 'failure')" = true ] && echo true || echo false)
 check "fails" "$(is "$status" 1)"
 check "names that run and its ci-ok's failure" "$(same_head_error 'failure')"
-ci_ok=$work/skip-run-passes/ci-ok.sh
-run_skip_run "$skip_run_needs"
-ci_ok=$script_dir/ci-ok.sh
+ci_ok=$skip_verdict_passes run_skip_run "$skip_run_needs"
 check "negative control: a ci-ok.sh that passes the skip run whatever that run's ci-ok says passes it" \
   "$( [ "$skip_failed" = true ] && [ "$status" -eq 0 ] && echo true || echo false)"
 
@@ -631,9 +620,7 @@ run_skip_run "$skip_run_needs"
 skip_incomplete=$( [ "$status" -eq 1 ] && [ "$(same_head_error 'not completed|in_progress')" = true ] && echo true || echo false)
 check "fails" "$(is "$status" 1)"
 check "names that run, and that its ci-ok has not completed" "$(same_head_error 'not completed|in_progress')"
-ci_ok=$work/skip-run-passes/ci-ok.sh
-run_skip_run "$skip_run_needs"
-ci_ok=$script_dir/ci-ok.sh
+ci_ok=$skip_verdict_passes run_skip_run "$skip_run_needs"
 check "negative control: a ci-ok.sh that passes the skip run whatever that run's ci-ok says passes it" \
   "$( [ "$skip_incomplete" = true ] && [ "$status" -eq 0 ] && echo true || echo false)"
 
@@ -646,25 +633,39 @@ run_skip_run "$skip_run_needs"
 skip_refused=$( [ "$status" -eq 1 ] && [ "$(same_head_error 'refused')" = true ] && echo true || echo false)
 check "fails" "$(is "$status" 1)"
 check "names that run and the refused read" "$(same_head_error 'refused')"
-ci_ok=$work/skip-run-passes/ci-ok.sh
-run_skip_run "$skip_run_needs"
-ci_ok=$script_dir/ci-ok.sh
+ci_ok=$skip_verdict_passes run_skip_run "$skip_run_needs"
 check "negative control: a ci-ok.sh that passes the skip run whatever that run's ci-ok says passes it" \
   "$( [ "$skip_refused" = true ] && [ "$status" -eq 0 ] && echo true || echo false)"
 
-echo "case: a skip run on which a same-head job ran fails, naming the job"
-# The skip term holds a same-head job back on a skip run, so one that ran there means its if: lost
-# the term. Negative control: a ci-ok.sh that passes a skip run whatever its jobs did.
+echo "case: a skip run on which a planned job ran fails, naming the job"
+# changes writes no gate on a skip run, and the skip term holds a planned job back there too, so one
+# that ran there means its if: lost both. Negative control: a ci-ok.sh that passes a skip run
+# whatever its jobs did.
 same_head_jobs completed '"success"'
 run_skip_run "$(jq -c '.lint.result = "success"' <<<"$skip_run_needs")"
 skip_ran=$( [ "$status" -eq 1 ] && [ "$(contains "$out" "^::error::lint ended success on this skip run")" = true ] && echo true || echo false)
 check "fails" "$(is "$status" 1)"
 check "names the job that ran on the skip run" "$(contains "$out" "^::error::lint ended success on this skip run, whose changes job found run $same_head_id")"
-ci_ok=$work/skip-run-passes/ci-ok.sh
-run_skip_run "$(jq -c '.lint.result = "success"' <<<"$skip_run_needs")"
-ci_ok=$script_dir/ci-ok.sh
+ci_ok=$skip_jobs_pass run_skip_run "$(jq -c '.lint.result = "success"' <<<"$skip_run_needs")"
 check "negative control: a ci-ok.sh that passes a skip run whatever its jobs did passes it" \
   "$( [ "$skip_ran" = true ] && [ "$status" -eq 0 ] && echo true || echo false)"
+
+echo "case: a skip run on which a same-head job ran fails, naming the job"
+# The real ci.yaml holds no same-head job (the case of its classes above holds the class empty), so
+# the verdict is handed the real classes with smoke-gate as the same-head list, a job whose if: holds
+# the skip term and no gate. The skip term holds such a job back on a skip run, so one that ran there
+# means its if: lost the term. Negative control: a ci-ok.sh that passes a skip run whatever its jobs
+# did.
+same_head_needs=$(jq -c '.["smoke-gate"] = {result: "success", outputs: {}}' <<<"$skip_run_needs")
+run_same_head_ran() { run_ci_ok "$same_head_needs" pull_request "$real_always" '["smoke-gate"]' "$real_deep_only" "$real_planned"; }
+run_same_head_ran
+same_head_ran=$( [ "$status" -eq 1 ] && [ "$(contains "$out" "^::error::smoke-gate ended success on this skip run")" = true ] && echo true || echo false)
+check "fails" "$(is "$status" 1)"
+check "names the same-head job that ran on the skip run" \
+  "$(contains "$out" "^::error::smoke-gate ended success on this skip run, whose changes job found run $same_head_id")"
+ci_ok=$skip_jobs_pass run_same_head_ran
+check "negative control: a ci-ok.sh that passes a skip run whatever its jobs did passes it" \
+  "$( [ "$same_head_ran" = true ] && [ "$status" -eq 0 ] && echo true || echo false)"
 
 echo "case: the ready run after a draft (Decision 47): its ci-ok takes the draft run's verdict, failing while that verdict runs and after it failed, and passing once it succeeded"
 # On #7520's layout a draft's run does the work, and marking the draft ready starts a skip run
@@ -697,18 +698,14 @@ check "while the draft run's ci-ok runs, names that run and that its ci-ok has n
   "$(same_head_error 'not completed')"
 if copy=$(ci_ok_copy ready-live-passes 'read -r status conclusion <<<"\$verdict" \|\| true' \
   'read -r status conclusion <<<"$verdict" || true\n    [ "$status" != in_progress ] || { status=completed; conclusion=success; }'); then
-  ci_ok=$copy
-  got=$(ready_verdicts)
-  ci_ok=$script_dir/ci-ok.sh
+  got=$(ci_ok=$copy ready_verdicts)
   check "negative control: a ci-ok.sh that reads the draft run's live ci-ok as success passes the ready run before that verdict ended (exits: $got)" \
     "$([ "$ready_held" = true ] && [ "${got%% *}" = 0 ] && echo true || echo false)"
 else
   check "ci_ok_copy found the read of the draft run's ci-ok in ci-ok.sh" false
 fi
 if copy=$(ci_ok_copy ready-failed-passes 'elif \[ "\$conclusion" != success \]; then' 'elif false; then'); then
-  ci_ok=$copy
-  got=$(ready_verdicts)
-  ci_ok=$script_dir/ci-ok.sh
+  got=$(ci_ok=$copy ready_verdicts)
   failed=${got#* }
   check "negative control: a ci-ok.sh that takes a completed ci-ok whatever it concluded passes the ready run while the draft run's verdict fails (exits: $got)" \
     "$([ "$ready_held" = true ] && [ "${failed%% *}" = 0 ] && echo true || echo false)"

@@ -23,7 +23,7 @@ _LINT_TOOLS = [
 ]
 
 # What check-workflow-files.sh imports and runs from beside its own file (its `scripts`): rules 7,
-# 10 and 12 to 20 (postgres_service_steps.py, bun_test_steps.py, ci_workflow_rules.py, and
+# 10 and 12 to 20 and 30 (postgres_service_steps.py, bun_test_steps.py, ci_workflow_rules.py, and
 # ci_ok_classes.py with the jq program it runs, which rule 16 imports when the tree holds a
 # router), the modules they read, and rule 7's command line (postgres-service-settings.sh). Every
 # target that runs the check names this one list, so a module the check imports later is declared
@@ -335,7 +335,7 @@ harness_test(
     ],
 )
 
-# Job test: the workflow file check's rules 12 to 20, ci_workflow_rules.py's, over router
+# Job test: the workflow file check's rules 12 to 20 and 30, ci_workflow_rules.py's, over router
 # fixtures of its own, through the real check-workflow-files.sh; rule 16 runs ci-ok-classes.jq
 # with jq, through ci_ok_classes.py. Rule 20's cases copy the real private-names.yaml and
 # pr-title-repair.yaml and change one thing in each.
@@ -356,11 +356,13 @@ harness_test(
 # `.github/scripts/...` is a name filter, and Bun's search for one skips dot directories),
 # evaluated with GitHub's own expression library: the workflow's group and run-name, pr-title's
 # if:, the deep job's call and its model legs' group in ci-job-formal-models.yaml, beside
-# tests-closed.yaml's group, large-pr-lanes.yaml's call and the draft/ready jobs (Decision 47);
+# tests-closed.yaml's group, large-pr-lanes.yaml's call and the draft/ready jobs
+# (dispatch://INFRA-7843/comment/578a72bf-b3e8-40de-a723-ec9942427ee0);
 # and dispatch-browser-nightly.yaml's group and jobs, its guard's step run through bash, and the
 # ci.yaml request its warning names, whose job configurations.json holds to a source job; and the
-# shard job's row lists (Decision 49): its steps run in order, identity-out.sh and the listing
-# step through bash and each upload by a stand-in, over Bazel's own captured cold invocation.
+# shard job's row lists (dispatch://INFRA-7843/comment/ff8a2df0-4042-4a4d-8b44-90a07e915cf5): its
+# steps run in order, identity-out.sh and the listing step through bash and each upload by a
+# stand-in, over Bazel's own captured cold invocation.
 # .github/scripts is in no workspace, so the run installs from the root manifest alone, whose
 # devDependencies hold @actions/expressions and yaml.
 bun_test(
@@ -804,6 +806,7 @@ harness_test(
     src = "ci-request.test.sh",
     data = [
         "ci-request.sh",
+        "ci-step-test-lib.sh",
         "gh-read.sh",
         "test-lib.sh",
         "testdata/ci-request/commit-pulls-closed-head.json",
@@ -862,6 +865,7 @@ harness_test(
     src = "ci-replacement-family.test.sh",
     data = [
         "ci-replacement-family.sh",
+        "ci-step-test-lib.sh",
         "gh-read.sh",
         "test-lib.sh",
         "testdata/ci-replacement-family/gh",
@@ -880,6 +884,7 @@ harness_test(
     src = "ci-replacement.test.sh",
     data = [
         "ci-replacement.sh",
+        "ci-step-test-lib.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "gh-read.sh",
@@ -1032,7 +1037,7 @@ harness_test(
         "gh-read.sh",
         "shard-owed.sh",
         "test-lib.sh",
-        "//.github/actions/setup-bazel:all_files",
+        "//.github/actions/setup-bazel:collect-invocation.sh",
         "//packages/dispatch:e2e_leg_rows",
     ],
     tools = ["bun"],
@@ -2092,7 +2097,6 @@ exports_files(
         "release-push.sh",
         "repo-paths.sh",
         "runner-shutdown.sh",
-        "shard-owed.sh",
         "testcontainers_links.py",
         "tool-fallback-final-state.sh",
         "tool-fallback-installed-versions.sh",

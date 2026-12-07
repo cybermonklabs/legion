@@ -1341,8 +1341,6 @@ YAML
 run_check "$root"
 check "exits 0 while the three texts are one" "$(is "$status" 0)"
 
-has_text() { grep -Fq -- "$2" <<<"$1" && echo true || echo false; }
-
 held_file() {
   {
     printf 'name: Lanes\non: pull_request_review\njobs:\n  held:\n    name: %s\n' "$2"

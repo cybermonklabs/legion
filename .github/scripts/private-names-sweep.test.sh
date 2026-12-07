@@ -201,6 +201,9 @@ printf 'sleep %s\n' "$*" >> "$STUB_DIR/calls"
 SLEEP
 chmod +x "$work/bin/gh" "$work/bin/repair" "$work/gobin/go" "$work/bin/sleep"
 
+# sha <n>: the 40-digit commit id this harness derives from <n>.
+sha() { printf '%040d' "$1"; }
+
 # pr <number> <same|fork> <draft: true|false> <private-names runs on its head> [branch]
 # [last commit's sha] [review decision]: one node, on one line, of a listing page or of the read
 # of one pull request, its head sha derived from its number. The runs sit in the second of its two
@@ -208,7 +211,7 @@ chmod +x "$work/bin/gh" "$work/bin/repair" "$work/gobin/go" "$work/bin/sleep"
 # last commit its head and its review decision none, unless given or changed with jq.
 pr() {
   local sha
-  sha=$(printf '%040d' "$1")
+  sha=$(sha "$1")
   jq -cn --argjson n "$1" --arg sha "$sha" --argjson fork "$([ "$2" = fork ] && echo true || echo false)" \
     --argjson draft "$3" --argjson runs "$4" --arg branch "${5:-topic-$1}" --arg oid "${6:-$sha}" \
     --arg decision "${7:-}" \
@@ -271,8 +274,6 @@ events() {
 
 # bases <dir> <number>: the bases #<number> was given, in order, on one line.
 bases() { paste -sd ' ' - < "$1/bases.$2" 2> /dev/null || true; }
-
-sha() { printf '%040d' "$1"; }
 
 echo "case: a sweep of two pages moves the ready same-repository heads no daemon tracks, or approved, with no private-names run, and only those"
 dir=$(stub mixed)

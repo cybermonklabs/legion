@@ -18,9 +18,7 @@
 # Each case stages a target's undeclared outputs of its own, as the suite scripts leave them: the
 # blob report, the row count, a shard target's two lists and the JSON report of its run, which the
 # target names in PLAYWRIGHT_JSON_OUTPUT_FILE (dispatch-browser-target.sh); each case changes one
-# of them. It runs the script under test in place, from a directory outside the checkout. A tree
-# without the script under test still runs every case: the drive records a failed run and the
-# case's checks fail by name.
+# of them. It runs the script under test in place, from a directory outside the checkout.
 #
 # Run from anywhere: .github/scripts/dispatch-browser-own-check.test.sh
 # CI runs it as //.github/scripts:dispatch_browser_own_check_test. It needs unzip, jq and python3,
@@ -87,15 +85,10 @@ PY
 # drive <leg>: the script under test over $o, as a target runs it there.
 drive() {
   set +e
-  if [ -f "$own_check" ]; then
-    mkdir -p "$work/tmp"
-    out=$(cd "$work" && TMPDIR="$work/tmp" \
-      PLAYWRIGHT_JSON_OUTPUT_FILE="$o/playwright-report.json" "$own_check" "$o" "$1" 2>&1)
-    status=$?
-  else
-    out="dispatch-browser-own-check.test.sh: this tree holds no dispatch-browser-own-check.sh, so this drive ran nothing"
-    status=127
-  fi
+  mkdir -p "$work/tmp"
+  out=$(cd "$work" && TMPDIR="$work/tmp" \
+    PLAYWRIGHT_JSON_OUTPUT_FILE="$o/playwright-report.json" "$own_check" "$o" "$1" 2>&1)
+  status=$?
   set -e
   if [ "$status" -ne 0 ] && [ "$status" -ne 1 ]; then echo "    (drive exited $status: ${out%%$'\n'*})"; fi
 }

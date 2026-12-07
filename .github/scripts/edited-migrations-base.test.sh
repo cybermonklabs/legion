@@ -540,16 +540,9 @@ check "it prints no base" "$(is "$out" "")"
 # workflow_dispatch on the group's queue branch whose step hands the script REPLACES_RUN and
 # MERGE_GROUP_BASE, the base the replaced group's run recorded, as ci-replacement.sh accepted them.
 # replaced <checkout> <ref> <sha> <recorded base> <migration-base> [<script>]: runs the script (or a
-# control's copy) as pick does, on such a dispatch that replaces run 47251097814.
+# control's copy) through pick, on such a dispatch that replaces run 47251097814.
 replaced() {
-  local dir=$1 ref=$2 sha=$3 recorded=$4 base=$5 run=${6:-$script}
-  set +e
-  out=$(cd "$dir" && GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=$ref GITHUB_SHA=$sha MIGRATION_BASE=$base \
-    REPLACES_RUN=47251097814 MERGE_GROUP_BASE=$recorded GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
-    timeout 120 "$run" 2> "$work/err")
-  status=$?
-  set -e
-  err=$(cat "$work/err")
+  REPLACES_RUN=47251097814 MERGE_GROUP_BASE=$4 script=${6:-$script} pick "$1" workflow_dispatch "$2" "$3" "$5"
 }
 # The controls: found-again, a copy that reads no recorded base and takes the replacement for a
 # dispatch of its branch, as the script did at 4e46160e; any-base, a copy that takes the recorded

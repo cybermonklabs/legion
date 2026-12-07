@@ -77,8 +77,7 @@
 # on a refused read), or, for the copy that counts a cancelled run, the script over the same
 # answers with the run's `cancelled` read as `failure`. Every other control is the script itself
 # with the one text the case guards replaced (mutant, below), under $work/mutants. A control's check
-# holds that the case passes on the script and fails on the copy, so it reads as a failure until
-# the script exists.
+# holds that the case passes on the script and fails on the copy.
 #
 # The cases after S8 are the rows INFRA-7843's same-head table adds (#inventory, #same-head): a run
 # that did no work whose verdict still runs, the draft-and-ready case of Decision 47, a refused read
@@ -144,10 +143,15 @@ template=$(jq -c '.workflow_runs[0]' "$fixtures/runs-in_progress.json")
 # request's branch and head repository, and `pull_requests` naming the pull request (empty on a
 # fork's, as GitHub lists none there). Each <field> is a jq path, set to the JSON value.
 a_run() {
-  local id=$1 head=$2 status=$3 created=$4 pair doc
+  local id=$1 head=$2 status=$3 created=$4 pair n=0 values=() updates=''
   shift 4
-  doc=$(jq -c --argjson id "$id" --arg head "$head" --arg status "$status" --arg created "$created" \
-    --arg branch "$pr_branch" --argjson number "$pr_number" --arg repo "$pr_repo" --argjson fork "$fork" '
+  for pair in "$@"; do
+    values+=(--argjson "v$n" "${pair#*=}")
+    updates+=" | .${pair%%=*} = \$v$n"
+    n=$((n + 1))
+  done
+  jq -c --argjson id "$id" --arg head "$head" --arg status "$status" --arg created "$created" \
+    --arg branch "$pr_branch" --argjson number "$pr_number" --arg repo "$pr_repo" --argjson fork "$fork" "${values[@]}" '
     .id = $id | .head_sha = $head | .head_commit.id = $head | .status = $status
     | .conclusion = (if $status == "completed" then "success" else null end)
     | .created_at = $created | .run_started_at = $created | .updated_at = $created
@@ -155,51 +159,38 @@ a_run() {
     | .head_repository.full_name = $repo | .head_repository.fork = $fork
     | .pull_requests = (if $fork then [] else [.pull_requests[0] | .number = $number | .head.ref = $branch
         | .head.sha = $head | .url = "https://api.github.com/repos/\($repo)/pulls/\($number)"] end)
-    | .url = "https://api.github.com/repos/cybermonklabs/legion/actions/runs/\($id)"' <<<"$template")
-  for pair in "$@"; do
-    doc=$(jq -c --argjson value "${pair#*=}" ".${pair%%=*} = \$value" <<<"$doc")
-  done
-  printf '%s\n' "$doc"
+    | .url = "https://api.github.com/repos/cybermonklabs/legion/actions/runs/\($id)"'"$updates" <<<"$template"
 }
 
 declare -A r_head=() r_created=() r_attempt=()
 # put <run>: the run's own read, run-<id>.json, and a 202 to a force-cancel of it unless the case
 # gave another answer; records its head, creation and attempt for the lines the cases read.
 put() {
-  local id
-  id=$(jq -r .id <<<"$1")
+  local fields id head created attempt
+  fields=$(jq -r '.id, .head_sha, .created_at, .run_attempt' <<<"$1")
+  { read -r id; read -r head; read -r created; read -r attempt; } <<<"$fields"
   printf '%s\n' "$1" > "$c/answers/run-$id.json"
   [ -e "$c/answers/cancel-$id.http" ] || cp "$fixtures/cancel-202.http" "$c/answers/cancel-$id.http"
-  r_head[$id]=$(jq -r .head_sha <<<"$1")
-  r_created[$id]=$(jq -r .created_at <<<"$1")
-  r_attempt[$id]=$(jq -r .run_attempt <<<"$1")
+  r_head[$id]=$head
+  r_created[$id]=$created
+  r_attempt[$id]=$attempt
 }
-# live <k> <run>...: the runs the k-th list of their live status holds (1 the first list, 2 the
-# later one).
-live() {
-  local k=$1 doc
+# listed <list> <run>...: the runs list <list> holds, each put.
+listed() {
+  local list=$1 doc
   shift
   for doc in "$@"; do
     put "$doc"
-    printf '%s\n' "$doc" >> "$c/lists/$k.jsonl"
+    printf '%s\n' "$doc" >> "$c/lists/$list.jsonl"
   done
 }
+# live <k> <run>...: the runs the k-th list of their live status holds (1 the first list, 2 the
+# later one).
+live() { listed "$@"; }
 # completed_answer <run>...: the runs the status=completed list holds.
-completed_answer() {
-  local doc
-  for doc in "$@"; do
-    put "$doc"
-    printf '%s\n' "$doc" >> "$c/lists/completed.jsonl"
-  done
-}
+completed_answer() { listed completed "$@"; }
 # at_head <run>...: the runs the list of the runs at a head holds.
-at_head() {
-  local doc
-  for doc in "$@"; do
-    put "$doc"
-    printf '%s\n' "$doc" >> "$c/lists/head.jsonl"
-  done
-}
+at_head() { listed head "$@"; }
 # reads <sha|refused>...: the k-th read of the pull request gives the k-th head, or is refused at
 # every attempt.
 reads() {
@@ -265,9 +256,9 @@ begin() {
       | .pull_request.head.sha = $head | .pull_request.head.ref = $branch | .pull_request.head.repo.full_name = $repo
       | .pull_request.created_at = $created
       | if .action == "synchronize" then .after = $head | .before = $before else . end' "$base" > "$c/event.json"
-  self=$(a_run "$own" "$own_head" in_progress "$own_created" "run_attempt=$attempt")
-  [ "$attempt" -eq 1 ] || self=$(a_run "$own" "$own_head" in_progress "$own_created" "run_attempt=$attempt" \
-    "run_started_at=\"$(at -30)\"" "updated_at=\"$(at -30)\"")
+  local updates=("run_attempt=$attempt")
+  [ "$attempt" -eq 1 ] || updates+=("run_started_at=\"$(at -30)\"" "updated_at=\"$(at -30)\"")
+  self=$(a_run "$own" "$own_head" in_progress "$own_created" "${updates[@]}")
   live 1 "$self"
   live 2 "$self"
 }
@@ -318,16 +309,6 @@ run_mode() {
   out=$(<"$c/trace")
 }
 
-# all_true <value>...: true when every value is true.
-all_true() {
-  local value
-  for value in "$@"; do
-    [ "$value" = true ] || { echo false; return 0; }
-  done
-  echo true
-}
-# held <on the script> <on the copy>: the case passes on the script and fails on the copy.
-held() { all_true "$1" "$([ "$2" = false ] && echo true || echo false)"; }
 # has_line <ERE>: whether a line of the trace matches.
 has_line() { grep -Eq -- "$1" <<<"$out" && echo true || echo false; }
 # first_at <ERE>, last_at <ERE>: the number of the first or last line of the trace that matches,
@@ -456,20 +437,7 @@ mutant() {
   shift
   mkdir -p "$dir"
   ln -sf "$script_dir/gh-read.sh" "$dir/gh-read.sh"
-  if ! python3 - "$real" "$dir/ci-pull-request-runs.sh" "$@" 2> "$work/mutants/$name.why" <<'PY'; then
-import sys
-
-source, target, pairs = sys.argv[1], sys.argv[2], sys.argv[3:]
-try:
-    body = open(source, encoding="utf-8").read()
-except OSError as error:
-    sys.exit(f"the script cannot be read: {error}")
-for text, replacement in zip(pairs[::2], pairs[1::2]):
-    if body.count(text) != 1:
-        sys.exit(f"the script holds {text!r} {body.count(text)} times, not once")
-    body = body.replace(text, replacement)
-open(target, "w", encoding="utf-8").write(body)
-PY
+  if ! exact_copy "$real" "$dir/ci-pull-request-runs.sh" "$@" 2> "$work/mutants/$name.why"; then
     rm -f "$dir/ci-pull-request-runs.sh"
     return 0
   fi
@@ -593,12 +561,18 @@ first_list_line=
 [ "$first_list" -eq 0 ] || first_list_line=$(sed -n "${first_list}p" <<<"$out")
 check "its first list queries in_progress first" \
   "$(grep -Eq 'status=in_progress([&[:space:]]|$)' <<<"$first_list_line" && echo true || echo false)"
-for live_status in requested queued pending waiting in_progress; do
-  query="^api .*/runs\\?[^ ]*status=$live_status([&[:space:]]|\$)"
+# listed_around <status> <read1> <read2>: the trace lists that live status before the first head
+# read, at line <read1>, and again after the second, at line <read2>.
+listed_around() {
+  local query first second
+  query="^api .*/runs\\?[^ ]*status=$1([&[:space:]]|\$)"
   first=$(nth_at "$query" 1)
   second=$(nth_at "$query" 2)
+  [ "$first" -gt 0 ] && [ "$first" -lt "$2" ] && [ "$3" -gt 0 ] && [ "$second" -gt "$3" ] && echo true || echo false
+}
+for live_status in requested queued pending waiting in_progress; do
   check "lists $live_status before the first head read, and again after the second" \
-    "$([ "$first" -gt 0 ] && [ "$first" -lt "$read1" ] && [ "$read2" -gt 0 ] && [ "$second" -gt "$read2" ] && echo true || echo false)"
+    "$(listed_around "$live_status" "$read1" "$read2")"
 done
 slept=0
 [ "$read1" -eq 0 ] || [ "$read2" -le "$read1" ] ||
@@ -616,14 +590,11 @@ check "cancels only after the third read" "$([ "$(first_at '^api .*force-cancel'
 c1_holds() { all_true "$(succeeded)" "$(is "$(cancelled_runs)" "$(ids "$R1" "$R2")")"; }
 # c1_lists_holds: each live status listed before the first head read and again after the second.
 c1_lists_holds() {
-  local read1 read2 live_status query first second results=()
+  local read1 read2 live_status results=()
   read1=$(nth_at "$pulls_read" 1)
   read2=$(nth_at "$pulls_read" 2)
   for live_status in requested queued pending waiting in_progress; do
-    query="^api .*/runs\\?[^ ]*status=$live_status([&[:space:]]|\$)"
-    first=$(nth_at "$query" 1)
-    second=$(nth_at "$query" 2)
-    results+=("$([ "$first" -gt 0 ] && [ "$first" -lt "$read1" ] && [ "$read2" -gt 0 ] && [ "$second" -gt "$read2" ] && echo true || echo false)")
+    results+=("$(listed_around "$live_status" "$read1" "$read2")")
   done
   all_true "${results[@]}"
 }
@@ -1181,15 +1152,14 @@ echo "case: S3, a run at H that ended cancelled (a close): no skip"
 begin_same s3
 at_head "$(a_run "$other" "$H" completed "$(at -900)" 'conclusion="cancelled"')"
 jobs_of "$other" jobs-cancelled.json
-s3_holds() { all_true "$(succeeded)" "$(is "$(skip_written)" "")"; }
 run_mode same-head
-s3=$(s3_holds)
+s3=$(no_skip_holds)
 check "succeeds and writes no same_head_run" "$s3"
 sed -i 's/"cancelled"/"failure"/g' "$c/lists/head.jsonl" "$c/answers/jobs-$other.json" "$c/answers/run-$other.json"
 jq 'map(if .name == "changes" then .conclusion = "success" else . end)' "$c/answers/jobs-$other.json" > "$c/jobs-s3.json"
 mv "$c/jobs-s3.json" "$c/answers/jobs-$other.json"
 run_mode same-head
-check "negative control: a copy that counts a cancelled run fails S3" "$(held "$s3" "$(s3_holds)")"
+check "negative control: a copy that counts a cancelled run fails S3" "$(held "$s3" "$(no_skip_holds)")"
 
 echo "case: S4, a run at H whose changes succeeded and whose work jobs were all skipped (a skip run): no skip"
 # Negative control: a copy that counts a run whose changes succeeded.
@@ -1215,26 +1185,26 @@ want_skip=$other
 check "negative control: the copy that counts only work jobs that ended fails S5" \
   "$(held "$(skips_holds)" "$(against_mutant ended-work-alone skips_holds same-head)")"
 
+# The warning a refused read of the runs at H prints, word for word.
+refused_warning="^::warning title=same-head read refused::GitHub refused the read of this pull request's runs at $H, so this run does its work\$"
+# refused_holds: the step succeeds, writes no same_head_run, and warns, word for word.
+refused_holds() { all_true "$(no_skip_holds)" "$(has_line "$refused_warning")"; }
+
 echo "case: S6, the read of the runs at H refused at every attempt: no skip, the warning titled same-head read refused, and the step succeeds"
 # Negative controls (the Trace's): the copy that writes same_head_run, and the copy that fails the
 # step, on a refused read.
 begin_same s6
 rm -f "$c/lists/head.jsonl"
 : > "$c/answers/head.refused"
-s6_holds() {
-  all_true "$(succeeded)" "$(is "$(skip_written)" "")" \
-    "$(has_line "^::warning title=same-head read refused::GitHub refused the read of this pull request's runs at $H, so this run does its work\$")"
-}
 run_mode same-head
-s6=$(s6_holds)
+s6=$(refused_holds)
 check "succeeds" "$(succeeded)"
 check "writes no same_head_run" "$(is "$(skip_written)" "")"
-check "warns, word for word" \
-  "$(has_line "^::warning title=same-head read refused::GitHub refused the read of this pull request's runs at $H, so this run does its work\$")"
+check "warns, word for word" "$(has_line "$refused_warning")"
 check "negative control: the copy that writes same_head_run on a refused read fails S6" \
-  "$(held "$s6" "$(against skip-on-refused-read s6_holds same-head)")"
+  "$(held "$s6" "$(against skip-on-refused-read refused_holds same-head)")"
 check "negative control: the copy that fails the step on a refused read fails S6" \
-  "$(held "$s6" "$(against fail-on-refused-read s6_holds same-head)")"
+  "$(held "$s6" "$(against fail-on-refused-read refused_holds same-head)")"
 
 echo "case: S7, a completed run at H whose work jobs ran, of a closed pull request of the same branch created before this one, listed under this pull request's number: no skip"
 # Negative control: a copy without the bound of the pull request's created_at.
@@ -1266,11 +1236,6 @@ done
 
 # The rows of INFRA-7843's same-head table (its plan, "Same-head state and events") that the cases
 # above leave out, each with its control run.
-# refused_holds: the step succeeds, writes no same_head_run, and warns, word for word, as S6 reads it.
-refused_holds() {
-  all_true "$(no_skip_holds)" \
-    "$(has_line "^::warning title=same-head read refused::GitHub refused the read of this pull request's runs at $H, so this run does its work\$")"
-}
 
 echo "case: S2 (a live verdict), a run at H that did no work, still in progress while its verdict runs: no skip"
 # Its changes and every work job skipped, and its ci-ok in progress: jobs-draft.json with ci-ok

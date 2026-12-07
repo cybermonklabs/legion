@@ -11,6 +11,12 @@ harness_test(
     tools = ["go"],
 )
 
+# The cache collector shard-owed.sh runs, for its harness (//.github/scripts:shard_owed_test).
+exports_files(
+    ["collect-invocation.sh"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

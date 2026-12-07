@@ -55,18 +55,17 @@
 # merges (Decision 42, option A). So is every shard plan, from the planner's schema
 # (tools/bazelci/cmd/bazel-shards's package doc).
 #
-# Each case runs the selector once in a fixture root of its own: a clone of a repository this
-# harness builds, standing in for GitHub's, whose main is M1 or, once main moved, G; the checkout at
-# H, the group's head, whose parents are G, the head of the group ahead, then M1. The record's base
-# is B = M1, its event base E = G. The root holds .github/scripts as a directory of links to this
-# directory's files, and testdata/ci-replacement/gh first on PATH, which answers the replaced run,
-# its jobs, its artifacts and their zips from the case's directory.
+# Each case runs the selector once in a fixture root of its own: a copy of a clone of a repository
+# this harness builds, standing in for GitHub's, whose main is M1 or, once main moved, G; the
+# checkout at H, the group's head, whose parents are G, the head of the group ahead, then M1. The
+# record's base is B = M1, its event base E = G. The root holds .github/scripts as a directory of
+# links to this directory's files, and testdata/ci-replacement/gh first on PATH, which answers the
+# replaced run, its jobs, its artifacts and their zips from the case's directory.
 #
-# The selector does not exist when these cases are written, so each case is one check, failing by
-# its own line until it exists. A case's control is a broken copy of the step under
-# $work/controls: the selector run after a wrapper that gives it what the test the case guards
-# would refuse, or followed by a snippet that changes what it wrote as a selector without that
-# test would write it. A case passes only when it holds on the selector and fails on that copy.
+# Each case is one check. A case's control is a broken copy of the step under $work/controls: the
+# selector run after a wrapper that gives it what the test the case guards would refuse, or
+# followed by a snippet that changes what it wrote as a selector without that test would write it.
+# A case passes only when it holds on the selector and fails on that copy.
 #
 # Run from anywhere: .github/scripts/ci-replacement.test.sh
 set -euo pipefail
@@ -77,16 +76,11 @@ fixtures=$script_dir/testdata/ci-replacement
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
+# shellcheck source=.github/scripts/ci-step-test-lib.sh
+source "$script_dir/ci-step-test-lib.sh"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-
-present=''
-if [ -f "$script_dir/ci-replacement.sh" ]; then
-  present=yes
-else
-  echo "ci-replacement.sh is absent beside this harness, so every case below fails, one line each"
-fi
 
 bot='github-actions[bot]'
 replaced=47251097814
@@ -115,6 +109,8 @@ for origin in main moved; do
 done
 git_ -C "$work/origin-main" update-ref refs/heads/main "$M1"
 git_ -C "$work/origin-moved" update-ref refs/heads/main "$G"
+# Each origin cloned once, without a checkout; every fixture root is a copy of one.
+for origin in main moved; do git_ clone -q --no-checkout "$work/origin-$origin" "$work/clone-$origin"; done
 B=$M1
 E=$G
 
@@ -196,6 +192,8 @@ new_case() {
     jq "${2:-.}" > "$dir/zip-$record_id/merge-group-work.json"
   echo "$dir"
 }
+# The default case, written once; a run that names no case runs over a copy of it.
+default_case=$(new_case default)
 # listing <case> <jq update>: the case's artifacts list updated.
 listing() { jq "$2" "$1/artifacts.json" > "$1/a.json" && mv "$1/a.json" "$1/artifacts.json"; }
 # The records of a lost changes: changes-base, the base committed before the plan; shard-plan, the
@@ -211,10 +209,10 @@ QUIET=''
 # NAME=value sets one variable over the defaults below: the producer's replacement of the lost
 # shard (x86-64-1) of run 47251097814, by github-actions[bot] on its queue branch at H, attempt 1,
 # with migration-base the record's base, over the case new_case gives. CASE=<dir> names the case's
-# directory (default: a fresh new_case), ORIGIN=main|moved the stand-in origin (default main),
-# CHECKOUT=<sha> the checked-out commit (default GITHUB_SHA) and CHOICE_BLOCKED=1 makes RUNNER_TEMP
-# a file, in which no choice file can be written. Sets status, said, err, outputs, forms, calls,
-# root, served (the case's directory) and temp (RUNNER_TEMP).
+# directory (default: a fresh copy of the default case), ORIGIN=main|moved the stand-in origin
+# (default main), CHECKOUT=<sha> the checked-out commit (default GITHUB_SHA) and CHOICE_BLOCKED=1
+# makes RUNNER_TEMP a file, in which no choice file can be written. Sets status, said, err,
+# outputs, forms, every, calls, root, served (the case's directory) and temp (RUNNER_TEMP).
 runs=0
 run_selector() {
   local arg name origin=main checkout='' blocked=''
@@ -239,10 +237,14 @@ run_selector() {
     esac
   done
   runs=$((runs + 1))
-  [ -n "$served" ] || served=$(new_case "default-$runs-$BASHPID")
+  if [ -z "$served" ]; then
+    served=$work/cases/default-$runs-$BASHPID
+    rm -rf "$served"
+    cp -r "$default_case" "$served"
+  fi
   env[CI_REPLACEMENT_GH_ARTIFACTS]=$served/artifacts.json
   root=$(mktemp -d "$work/root.XXXXXX")
-  git_ clone -q --no-checkout "$work/origin-$origin" "$root"
+  cp -a "$work/clone-$origin/." "$root/"
   git_ -C "$root" checkout -q --detach "${checkout:-${env[GITHUB_SHA]}}"
   mkdir -p "$root/.github" "$root/_bin" "$root/_tmp"
   ln -s "$script_dir" "$root/.github/scripts"
@@ -265,98 +267,19 @@ run_selector() {
   (cd "$root" && env -i "${vars[@]}" timeout 120 bash -e -c "$RUN") > "$root/stdout" 2> "$root/stderr" || status=$?
   said=$(<"$root/stdout")
   err=$(<"$root/stderr")
-  local read
-  read=$(records "$root/output")
-  outputs=$(jq -c .outputs <<<"$read")
-  forms=$(jq -c .forms <<<"$read")
-  every=$(jq -c .every <<<"$read")
+  # shellcheck disable=SC2034 # forms is read by delimited, of ci-step-test-lib.sh
+  { read -r outputs; read -r forms; read -r every; } < <(record_parts "$root/output")
   calls=$(<"$root/gh.log")
 }
 jobs_shard=$(jobs_losing 'shard (x86-64-1)')
 
-# records <file>: the step outputs a GITHUB_OUTPUT file holds, as the runner reads them (a later
-# record of a name replaces an earlier one), with the form of each, and every record in the order
-# written: one JSON object, {"outputs", "forms", "every"}; a line no record reads goes under
-# outputs' key "!unread".
-records() {
-  python3 - "$1" <<'PY'
-import json
-import os
-import sys
-
-outputs, forms, every = {}, {}, []
-if os.path.isfile(sys.argv[1]):
-    lines = open(sys.argv[1], encoding="utf-8", newline="").read().split("\n")
-    if lines and lines[-1] == "":
-        lines.pop()
-    at = 0
-    while at < len(lines):
-        line = lines[at]
-        at += 1
-        if not line:
-            continue
-        equals, opens = line.find("="), line.find("<<")
-        if opens != -1 and (equals == -1 or opens < equals):
-            name, delimiter, value = line[:opens], line[opens + 2:], []
-            while at < len(lines) and lines[at] != delimiter:
-                value.append(lines[at])
-                at += 1
-            if at == len(lines):
-                outputs.setdefault("!unread", []).append(line)
-                break
-            at += 1
-            outputs[name], forms[name] = "\n".join(value), "delimiter"
-            every.append([name, outputs[name]])
-        elif equals != -1:
-            outputs[line[:equals]], forms[line[:equals]] = line[equals + 1:], "line"
-            every.append([line[:equals], line[equals + 1:]])
-        else:
-            outputs.setdefault("!unread", []).append(line)
-print(json.dumps({"outputs": outputs, "forms": forms, "every": every}, sort_keys=True))
-PY
-}
-
-out() { jq -r --arg name "$1" '.[$name] // empty' <<<"$outputs"; }
-holds() { grep -qF -- "$2" <<<"$1" && echo true || echo false; }
-all_true() {
-  local value
-  for value in "$@"; do
-    [ "$value" = true ] || { echo false; return 0; }
-  done
-  echo true
-}
 explain() {
-  [ -z "$QUIET" ] && [ -n "$present" ] || return 0
+  [ -z "$QUIET" ] || return 0
   {
     echo "    exit $status; outputs $outputs"
     [ -z "$said" ] || tail -n 6 <<<"$said" | sed 's/^/    stdout: /'
     [ -z "$err" ] || tail -n 6 <<<"$err" | sed 's/^/    stderr: /'
   } >&2
-}
-verdict() {
-  if [ "$(all_true "$@")" = true ]; then
-    echo true
-  else
-    explain
-    echo false
-  fi
-}
-delimited() { jq -e 'all(.[]; . == "delimiter")' <<<"$forms" > /dev/null && echo true || echo false; }
-written() { jq -r 'keys[]' <<<"$outputs" | sort | tr '\n' ' '; }
-# annotated <text>: a workflow command on stdout carries <text>, its message read as GitHub reads it.
-annotated() {
-  python3 - "$root/stdout" "$1" <<'PY'
-import re
-import sys
-
-text, found = sys.argv[2], False
-for line in open(sys.argv[1], encoding="utf-8", errors="replace", newline="").read().split("\n"):
-    match = re.match(r"::(notice|warning|error)( [^:]*)?::(.*)", line, re.S)
-    if match:
-        message = re.sub("%(25|0D|0A)", lambda m: {"25": "%", "0D": "\r", "0A": "\n"}[m.group(1)], match.group(3))
-        found = found or text in message
-print("true" if found else "false")
-PY
 }
 # record_kept: the served record's bytes are those the case wrote, or, where the case wrote none,
 # there is still none: the selector rewrote nothing.
@@ -393,7 +316,7 @@ replaced() {
   verdict "$(is "$status" 0)" "$(is "$(written)" "$want")" "$(is "$(out dispatch_mode)" replacement)" \
     "$(is "$(out requested_job)" "$1")" "$(is "$(out replaces_run)" "$replaced")" "$(is "$(out base_sha)" "$base")" \
     "$(is "$(out event_base_sha)" "$E")" "$(delimited)" "$(record_kept)" "$(choice_absent_or "$base")" \
-    "$([ "$1" = changes ] && echo true || plan_replayed)" "$([ -n "$present" ] && echo true || echo false)"
+    "$([ "$1" = changes ] && echo true || plan_replayed)"
 }
 # fresh <main>: an accepted replacement of the lost changes of a record whose base_source is none:
 # exit 0, the outputs of a replacement of changes and main_sha=<main>, base_sha the merge base of H
@@ -418,17 +341,17 @@ refused_for() {
   results+=("$(is "$status" 0)" "$(is "$(written)" "dispatch_mode refusal ")" "$(is "$(out dispatch_mode)" refused)")
   results+=("$([ -n "$reason" ] && echo true || echo false)" "$(delimited)" "$(record_kept)")
   results+=("$([ ! -e "$temp/ci-replacement-choice.json" ] && echo true || echo false)")
-  for cause in "$@"; do results+=("$(holds "$reason" "$cause")"); done
+  for cause in "$@"; do results+=("$(has_text "$reason" "$cause")"); done
   [ -z "$reason" ] || results+=("$(annotated "$reason")")
   verdict "${results[@]}"
 }
 # unmarked: no record the run wrote, at any point, names a replacement or its work: no
 # dispatch_mode=replacement, and no base_sha, main_sha, replaces_plan or replaces_run, whatever the
-# exit status.
+# exit status, so long as the selector ran (neither the shell's 126 nor its 127).
 unmarked() {
   verdict "$(jq -e 'any(.[]; (.[0] == "dispatch_mode" and .[1] == "replacement")
       or (.[0] | IN("base_sha", "main_sha", "replaces_plan", "replaces_run"))) | not' <<<"$every" > /dev/null &&
-    echo true || echo false)" "$([ -n "$present" ] && echo true || echo false)"
+    echo true || echo false)" "$([ "$status" -ne 126 ] && [ "$status" -ne 127 ] && echo true || echo false)"
 }
 # list_reads: the run's jobs and artifacts were each read as a whole list: --paginate, an explicit
 # GET, 100 a page.
@@ -438,9 +361,7 @@ list_reads() {
     found=false
     while IFS= read -r line; do
       grep -Eq -- "repos/cybermonklabs/legion/actions/runs/$replaced/$route( |\?|$)" <<<"$line" || continue
-      grep -Eq -- '(^| )--paginate( |$)' <<<"$line" || continue
-      grep -Eq -- '(^| )(-X GET|--method GET|--method=GET)( |$)' <<<"$line" || continue
-      grep -Eq -- 'per_page=100( |&|$)' <<<"$line" || continue
+      paginated_get "$line" || continue
       found=true
     done <<<"$calls"
     results+=("$found")
@@ -593,10 +514,7 @@ control replaces-named "export REPLACES_RUN=$replaced"
 control reconcile-off 'export RECONCILE=false'
 # Every list read with no --paginate, through a gh first on PATH that drops it before the stand-in,
 # as a selector that read the first page alone would call.
-mkdir -p "$work/shims/drop-paginate"
-printf '#!/usr/bin/env bash\nargs=()\nfor arg in "$@"; do [ "$arg" = --paginate ] || args+=("$arg"); done\nexec %q "${args[@]}"\n' \
-  "$fixtures/gh" > "$work/shims/drop-paginate/gh"
-chmod +x "$work/shims/drop-paginate/gh"
+drop_paginate_shim "$work/shims/drop-paginate" "$fixtures/gh"
 control drop-paginate "export PATH=$work/shims/drop-paginate:\$PATH"
 printf '%s\n' "$lost_job" > "$work/lost-job.json"
 write_plan "$work/plan-default"
@@ -805,9 +723,10 @@ done
 
 echo "case: the unit is one of three forms and one the replaced run lost"
 row "no job: refused [control: the unit read as shard:x86-64-1]" unit-shard refused_for job -- JOB=
+jobs_three_lost=$(jobs_losing 'shard (x86-64-1)' pr-title ci-ok)
 for job in pr-title text-checks ci-ok shard shard: test:x86-64-1 'shard x86-64-1'; do
   row "job '$job': refused [control: the unit read as shard:x86-64-1]" unit-shard refused_for "$job" -- JOB="$job" \
-    CI_REPLACEMENT_GH_JOBS="$(jobs_losing 'shard (x86-64-1)' pr-title ci-ok)"
+    CI_REPLACEMENT_GH_JOBS="$jobs_three_lost"
 done
 row "lint:lint, whose job lint ended success: refused [control: the jobs read as having lost it]" unit-lost \
   refused_for lint -- JOB=lint:lint

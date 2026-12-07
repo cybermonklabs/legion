@@ -111,24 +111,14 @@ audit_main
 check "the request step writes mode all" "$(is "$mode" all)"
 check "the plan step hands the planner mode all and --config=audit, and no job" "$audit_main_held"
 held=$audit_main_held
-control() { # control <name> <python re.sub pattern> <replacement>: plan_script becomes a copy so changed
+control() { # control <name> <python re.sub pattern> <replacement>: echoes the path of a copy of ci-plan.sh so changed
   mkdir -p "$work/$1"
-  python3 - "$script_dir/ci-plan.sh" "$work/$1/ci-plan.sh" "$2" "$3" <<'PY'
-import re
-import sys
-
-text = open(sys.argv[1], encoding="utf-8").read()
-changed, n = re.subn(sys.argv[3], sys.argv[4], text)
-if n == 0:
-    sys.exit(f"control: ci-plan.sh holds nothing that matches {sys.argv[3]!r}")
-open(sys.argv[2], "w", encoding="utf-8").write(changed)
-PY
+  regex_copy "control: ci-plan.sh" "$script_dir/ci-plan.sh" "$work/$1/ci-plan.sh" "$2" "$3"
   chmod +x "$work/$1/ci-plan.sh"
-  plan_script=$work/$1/ci-plan.sh
+  echo "$work/$1/ci-plan.sh"
 }
-control no-mode ' *\$\{DISPATCH_MODE:\+--dispatch-mode "\$DISPATCH_MODE"\}' ''
-audit_main
-plan_script=$script_dir/ci-plan.sh
+copy=$(control no-mode ' *\$\{DISPATCH_MODE:\+--dispatch-mode "\$DISPATCH_MODE"\}' '')
+plan_script=$copy audit_main
 check "negative control: a plan step that passes no mode fails the case" \
   "$([ "$held" = true ] && [ "$audit_main_held" = false ] && echo true || echo false)"
 
@@ -144,9 +134,8 @@ plan "$root" workflow_dispatch AUDIT=true DISPATCH_MODE='' REQUESTED_JOB=''
 refused=$([ "$status" -eq 1 ] && [ -z "$args" ] && [ "$(contains "$(<"$root/plan.log")" 'reached the plan with no mode')" = true ] &&
   echo true || echo false)
 check "a dispatch with no mode fails the plan step before Bazel runs, naming the request step" "$refused"
-control no-refusal '\nif \[ "\$GITHUB_EVENT_NAME" = workflow_dispatch \][\s\S]*?\nfi\n' '\n'
-plan "$root" workflow_dispatch AUDIT=true DISPATCH_MODE='' REQUESTED_JOB=''
-plan_script=$script_dir/ci-plan.sh
+copy=$(control no-refusal '\nif \[ "\$GITHUB_EVENT_NAME" = workflow_dispatch \][\s\S]*?\nfi\n' '\n')
+plan_script=$copy plan "$root" workflow_dispatch AUDIT=true DISPATCH_MODE='' REQUESTED_JOB=''
 check "negative control: a plan step that does not refuse it runs the planner" \
   "$([ "$refused" = true ] && [ -n "$args" ] && echo true || echo false)"
 

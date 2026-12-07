@@ -48,13 +48,12 @@
 # and the runner's variables set and nothing else of this shell's environment. The harness reads
 # $GITHUB_OUTPUT's records itself, as the runner does.
 #
-# The script does not exist when these cases are written, so each case is one check, and each
-# fails by its own line until the script exists. A case's control is a broken copy of the step,
-# under $work/controls: the step's command run through a wrapper that gives the script what the
-# test the case guards would refuse (the event, the ref, the reads, the values), or through a gh
-# on PATH that changes the script's calls as a script that made them otherwise would, or that
-# changes what the script printed. These copies name no text of the script, which does not exist
-# yet. A case passes only when it holds on the script and fails on its control's copy.
+# Each case is one check. A case's control is a broken copy of the step, under $work/controls: the
+# step's command run through a wrapper that gives the script what the test the case guards would
+# refuse (the event, the ref, the reads, the values), or through a gh on PATH that changes the
+# script's calls as a script that made them otherwise would, or that changes what the script
+# printed. These copies name no text of the script. A case passes only when it holds on the script
+# and fails on its control's copy.
 #
 # Run from anywhere: .github/scripts/ci-request.test.sh
 set -euo pipefail
@@ -67,16 +66,11 @@ configurations=$repo/.github/ci/configurations.json
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
+# shellcheck source=.github/scripts/ci-step-test-lib.sh
+source "$script_dir/ci-step-test-lib.sh"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-
-present=''
-if [ -f "$script_dir/ci-request.sh" ]; then
-  present=yes
-else
-  echo "ci-request.sh is absent beside this harness, so every case below fails, one line each"
-fi
 
 # The run's commit and the open pull request #7154 whose head it is (pulls-one.json, pull-one.json),
 # and another commit (#7153's head).
@@ -96,9 +90,11 @@ release=legion-envoy-v1.2.2
 # to CI_REQUEST_SELECTOR_LOG, writes dispatch_mode=replacement and exits
 # CI_REQUEST_SELECTOR_STATUS (0 by default).
 mkdir -p "$work/scripts"
+entries=()
 for entry in "$script_dir"/*; do
-  [ "${entry##*/}" = ci-replacement.sh ] || ln -s "$entry" "$work/scripts/${entry##*/}"
+  [ "${entry##*/}" = ci-replacement.sh ] || entries+=("$entry")
 done
+ln -s "${entries[@]}" "$work/scripts/"
 cat > "$work/scripts/ci-replacement.sh" <<'SH'
 #!/usr/bin/env bash
 printf 'replaces-run=%s attempt=%s reconcile=%s job=%s\n' "${REPLACES_RUN:-}" "${ATTEMPT:-}" \
@@ -138,7 +134,7 @@ run_step() {
     [JOB]='' [PULL_REQUEST]='' [HEAD_SHA]='' [ISSUE]='' [CHECK]='' [TWO_BUILDS_PREVIOUS]=''
     [REPLACES_RUN]='' [ATTEMPT]='' [RECONCILE]=false [FORMAL_MODELS_DEEP]=false
     [GH_TOKEN]=stand-in-token [STEP_TIMEOUT_MINUTES]=5 [GH_RETRY_SECONDS]=0
-    [CI_SCOPE_GH_PULLS]=$fixtures/pulls-none.json
+    [CI_REQUEST_GH_PULLS]=$fixtures/pulls-none.json
   )
   for arg in "$@"; do
     name=${arg%%=*}
@@ -164,7 +160,7 @@ run_step() {
   fi
   env[GITHUB_OUTPUT]=$root/output
   env[RUNNER_TEMP]=$root/_temp
-  env[CI_SCOPE_GH_LOG]=$root/gh.log
+  env[CI_REQUEST_GH_LOG]=$root/gh.log
   env[CI_REQUEST_SELECTOR_LOG]=$root/selector.log
   local vars=(PATH="$root/_bin:$PATH" HOME="$root" TMPDIR="$root/_tmp")
   for name in "${!env[@]}"; do vars+=("$name=${env[$name]}"); done
@@ -172,70 +168,14 @@ run_step() {
   (cd "$root" && env -i "${vars[@]}" timeout 120 bash -e -c "$RUN") > "$root/stdout" 2> "$root/stderr" || status=$?
   said=$(<"$root/stdout")
   err=$(<"$root/stderr")
-  local read
-  read=$(records "$root/output")
-  outputs=$(jq -c .outputs <<<"$read")
-  forms=$(jq -c .forms <<<"$read")
+  { read -r outputs; read -r forms; } < <(record_parts "$root/output")
   calls=$(<"$root/gh.log")
   handoffs=$(<"$root/selector.log")
 }
 
-# records <file>: the step outputs a GITHUB_OUTPUT file holds, read as the runner reads them:
-# `name=value`, or `name<<delimiter`, the value's lines, then the delimiter alone on a line; a later
-# record of a name replaces an earlier one. One JSON object: outputs (name to value), forms (name to
-# `delimiter` or `line`), and the lines no record reads under outputs' key "!unread", which no case
-# expects. A file that is no regular file has no records.
-records() {
-  python3 - "$1" <<'PY'
-import json
-import os
-import sys
-
-outputs, forms = {}, {}
-if os.path.isfile(sys.argv[1]):
-    lines = open(sys.argv[1], encoding="utf-8", newline="").read().split("\n")
-    if lines and lines[-1] == "":
-        lines.pop()
-    at = 0
-    while at < len(lines):
-        line = lines[at]
-        at += 1
-        if not line:
-            continue
-        equals, opens = line.find("="), line.find("<<")
-        if opens != -1 and (equals == -1 or opens < equals):
-            name, delimiter, value = line[:opens], line[opens + 2:], []
-            while at < len(lines) and lines[at] != delimiter:
-                value.append(lines[at])
-                at += 1
-            if at == len(lines):
-                outputs.setdefault("!unread", []).append(line)
-                break
-            at += 1
-            outputs[name], forms[name] = "\n".join(value), "delimiter"
-        elif equals != -1:
-            outputs[line[:equals]], forms[line[:equals]] = line[equals + 1:], "line"
-        else:
-            outputs.setdefault("!unread", []).append(line)
-print(json.dumps({"outputs": outputs, "forms": forms}, sort_keys=True))
-PY
-}
-
-# out <name>: one output of the last run, empty when it wrote none.
-out() { jq -r --arg name "$1" '.[$name] // empty' <<<"$outputs"; }
-# holds <text> <fixed text>: the text holds that text, read as no pattern.
-holds() { grep -qF -- "$2" <<<"$1" && echo true || echo false; }
-# all_true <value>...: true when every value is true.
-all_true() {
-  local value
-  for value in "$@"; do
-    [ "$value" = true ] || { echo false; return 0; }
-  done
-  echo true
-}
-# explain: the last run, for a case that failed; nothing while QUIET is set or the script is absent.
+# explain: the last run, for a case that failed; nothing while QUIET is set.
 explain() {
-  [ -z "$QUIET" ] && [ -n "$present" ] || return 0
+  [ -z "$QUIET" ] || return 0
   {
     echo "    exit $status; outputs $outputs; forms $forms"
     [ -z "$said" ] || tail -n 6 <<<"$said" | sed 's/^/    stdout: /'
@@ -243,38 +183,6 @@ explain() {
     [ -z "$calls" ] || sed 's/^/    gh: /' <<<"$calls"
   } >&2
 }
-# verdict <value>...: true when every value is true; else false, explaining the run.
-verdict() {
-  if [ "$(all_true "$@")" = true ]; then
-    echo true
-  else
-    explain
-    echo false
-  fi
-}
-
-# annotated <text>: true when a workflow command the last run printed on stdout (`::notice::`,
-# `::warning::` or `::error::`, with or without properties) carries <text> in its message once that
-# message is read as GitHub reads it: %0A as LF, %0D as CR and %25 as %.
-annotated() {
-  python3 - "$root/stdout" "$1" <<'PY'
-import re
-import sys
-
-text = sys.argv[2]
-found = False
-for line in open(sys.argv[1], encoding="utf-8", errors="replace", newline="").read().split("\n"):
-    match = re.match(r"::(notice|warning|error)( [^:]*)?::(.*)", line, re.S)
-    if match:
-        message = re.sub("%(25|0D|0A)", lambda m: {"25": "%", "0D": "\r", "0A": "\n"}[m.group(1)], match.group(3))
-        found = found or text in message
-print("true" if found else "false")
-PY
-}
-# delimited: every record of the last run's $GITHUB_OUTPUT is in the delimiter form.
-delimited() { jq -e 'all(.[]; . == "delimiter")' <<<"$forms" > /dev/null && echo true || echo false; }
-# written: the names of every output the last run wrote, sorted, a space after each.
-written() { jq -r 'keys[]' <<<"$outputs" | sort | tr '\n' ' '; }
 # no_handoff: the last run handed nothing to the replacement selector.
 no_handoff() { is "$handoffs" ""; }
 
@@ -287,7 +195,7 @@ refused_for() {
   reason=$(out refusal)
   results+=("$(is "$status" 0)" "$(is "$(written)" "dispatch_mode refusal ")" "$(is "$(out dispatch_mode)" refused)")
   results+=("$([ -n "$reason" ] && echo true || echo false)" "$(delimited)" "$(no_handoff)")
-  for cause in "$@"; do results+=("$(holds "$reason" "$cause")"); done
+  for cause in "$@"; do results+=("$(has_text "$reason" "$cause")"); done
   [ -z "$reason" ] || results+=("$(annotated "$reason")")
   verdict "${results[@]}"
 }
@@ -310,20 +218,18 @@ deep_mode() {
 }
 # quiet: exit 0, no output, no GitHub read and no hand-off.
 quiet() {
-  verdict "$(is "$status" 0)" "$(is "$outputs" '{}')" "$(is "$calls" "")" "$(no_handoff)" \
-    "$([ -n "$present" ] && echo true || echo false)"
+  verdict "$(is "$status" 0)" "$(is "$outputs" '{}')" "$(is "$calls" "")" "$(no_handoff)"
 }
 # handed [<status>]: the dispatch was handed to the replacement selector: one hand-off, the step's
 # exit the selector's (0 unless given), its outputs the selector's alone, and no GitHub read.
 handed() {
   verdict "$(is "$status" "${1:-0}")" "$([ -n "$handoffs" ] && [ "$(wc -l <<<"$handoffs")" -eq 1 ] && echo true || echo false)" \
-    "$(is "$outputs" '{"dispatch_mode":"replacement"}')" "$(is "$calls" "")" \
-    "$([ -n "$present" ] && echo true || echo false)"
+    "$(is "$outputs" '{"dispatch_mode":"replacement"}')" "$(is "$calls" "")"
 }
 # faulted: the script ran and failed (an exit status that is neither 0 nor the shell's 126 or 127
 # for a command it could not run), with no refusal and no dispatch_mode.
 faulted() {
-  verdict "$([ -n "$present" ] && [ "$status" -ne 0 ] && [ "$status" -ne 126 ] && [ "$status" -ne 127 ] &&
+  verdict "$([ "$status" -ne 0 ] && [ "$status" -ne 126 ] && [ "$status" -ne 127 ] &&
     echo true || echo false)" "$(is "$(out refusal)" "")" "$(is "$(out dispatch_mode)" "")"
 }
 # list_read <route ERE> [<head>|-]: a call of the last run reads that list with --paginate, as an
@@ -333,9 +239,7 @@ list_read() {
   local line found=false
   while IFS= read -r line; do
     grep -Eq -- "(^| )$1( |\?|$)" <<<"$line" || continue
-    grep -Eq -- '(^| )--paginate( |$)' <<<"$line" || continue
-    grep -Eq -- '(^| )(-X GET|--method GET|--method=GET)( |$)' <<<"$line" || continue
-    grep -Eq -- 'per_page=100( |&|$)' <<<"$line" || continue
+    paginated_get "$line" || continue
     case ${2:-} in
       '') ;;
       -) ! grep -q -- 'head=' <<<"$line" || continue ;;
@@ -412,26 +316,26 @@ control values-right "export PULL_REQUEST=7154 HEAD_SHA=$head ISSUE=INFRA-7843 C
 control sha-agrees 'export GITHUB_SHA=$HEAD_SHA
 echo "$HEAD_SHA" > .git/HEAD'
 control checkout-agrees 'echo "$GITHUB_SHA" > .git/HEAD'
-control pull-read-answered "unset CI_SCOPE_GH_PULL_FAIL
-export CI_SCOPE_GH_PULL=$fixtures/pull-one.json"
-control pull-read-closed "export CI_SCOPE_GH_PULL=$fixtures/pull-closed.json"
-control branch-is-pr-head "export CI_SCOPE_GH_PULLS=$fixtures/pulls-one.json"
-control ref-is-pr-branch "export GITHUB_REF=refs/heads/legion/INFRA-7684 CI_SCOPE_GH_PULLS=$fixtures/pulls-one.json"
+control pull-read-answered "unset CI_REQUEST_GH_PULL_FAIL
+export CI_REQUEST_GH_PULL=$fixtures/pull-one.json"
+control pull-read-closed "export CI_REQUEST_GH_PULL=$fixtures/pull-closed.json"
+control branch-is-pr-head "export CI_REQUEST_GH_PULLS=$fixtures/pulls-one.json"
+control ref-is-pr-branch "export GITHUB_REF=refs/heads/legion/INFRA-7684 CI_REQUEST_GH_PULLS=$fixtures/pulls-one.json"
 # The branch read as the head branch of #7207, the pull request of the commit's capture, so an
 # alias branch's request reads as one on that pull request's own branch.
 control alias-is-head-branch "pull=\$(mktemp)
 jq --arg ref \"\${GITHUB_REF#refs/heads/}\" '.[0] | .head.ref = \$ref' $fixtures/commit-pulls-head.json > \"\$pull\"
 pulls=\$(mktemp)
 jq -s . \"\$pull\" > \"\$pulls\"
-export CI_SCOPE_GH_PULL=\$pull CI_SCOPE_GH_PULLS=\$pulls"
-control pr-reads-empty "export CI_SCOPE_GH_PULLS=$fixtures/pulls-none.json CI_SCOPE_GH_COMMIT_PULLS= CI_SCOPE_GH_OPEN_PULLS=
-unset CI_SCOPE_GH_PULLS_FAIL CI_SCOPE_GH_COMMIT_PULLS_FAIL CI_SCOPE_GH_OPEN_PULLS_FAIL CI_SCOPE_GH_EXPECT_HEAD"
+export CI_REQUEST_GH_PULL=\$pull CI_REQUEST_GH_PULLS=\$pulls"
+control pr-reads-empty "export CI_REQUEST_GH_PULLS=$fixtures/pulls-none.json CI_REQUEST_GH_COMMIT_PULLS= CI_REQUEST_GH_OPEN_PULLS=
+unset CI_REQUEST_GH_PULLS_FAIL CI_REQUEST_GH_COMMIT_PULLS_FAIL CI_REQUEST_GH_OPEN_PULLS_FAIL CI_REQUEST_GH_EXPECT_HEAD"
 # A failed read answered as an empty list, as a script that took a failure for no pull request
 # would read it.
-control reads-empty "[ -z \"\${CI_SCOPE_GH_PULLS_FAIL:-}\" ] || export CI_SCOPE_GH_PULLS=$fixtures/pulls-none.json
-[ -z \"\${CI_SCOPE_GH_COMMIT_PULLS_FAIL:-}\" ] || export CI_SCOPE_GH_COMMIT_PULLS=
-[ -z \"\${CI_SCOPE_GH_OPEN_PULLS_FAIL:-}\" ] || export CI_SCOPE_GH_OPEN_PULLS=
-unset CI_SCOPE_GH_PULLS_FAIL CI_SCOPE_GH_COMMIT_PULLS_FAIL CI_SCOPE_GH_OPEN_PULLS_FAIL"
+control reads-empty "[ -z \"\${CI_REQUEST_GH_PULLS_FAIL:-}\" ] || export CI_REQUEST_GH_PULLS=$fixtures/pulls-none.json
+[ -z \"\${CI_REQUEST_GH_COMMIT_PULLS_FAIL:-}\" ] || export CI_REQUEST_GH_COMMIT_PULLS=
+[ -z \"\${CI_REQUEST_GH_OPEN_PULLS_FAIL:-}\" ] || export CI_REQUEST_GH_OPEN_PULLS=
+unset CI_REQUEST_GH_PULLS_FAIL CI_REQUEST_GH_COMMIT_PULLS_FAIL CI_REQUEST_GH_OPEN_PULLS_FAIL"
 control no-replacement-first 'export REPLACES_RUN= ATTEMPT= RECONCILE=false'
 control replaces-named 'export REPLACES_RUN=47251097814'
 control deep-off 'export FORMAL_MODELS_DEEP=false'
@@ -484,32 +388,32 @@ for arg in "$@"; do
 done
 exec "$stand_in" "${args[@]}"'
 shim no-open-list 'for arg in "$@"; do case $arg in head=*) exec "$stand_in" "$@" ;; esac; done
-unset CI_SCOPE_GH_OPEN_PULLS CI_SCOPE_GH_OPEN_PULLS_FAIL
+unset CI_REQUEST_GH_OPEN_PULLS CI_REQUEST_GH_OPEN_PULLS_FAIL
 exec "$stand_in" "$@"'
 
 # The open pull request #7154 of cybermonklabs/legion, whose head branch is legion/INFRA-7684 and
 # whose head is $head, and the four values that name it right.
-on_pr=(GITHUB_REF=refs/heads/legion/INFRA-7684 CI_SCOPE_GH_PULLS="$fixtures/pulls-one.json"
-  CI_SCOPE_GH_PULL="$fixtures/pull-one.json")
+on_pr=(GITHUB_REF=refs/heads/legion/INFRA-7684 CI_REQUEST_GH_PULLS="$fixtures/pulls-one.json"
+  CI_REQUEST_GH_PULL="$fixtures/pull-one.json")
 four=(PULL_REQUEST=7154 "HEAD_SHA=$head" ISSUE=INFRA-7843 CHECK=c-test-at-head)
 # A run at each commit of the commit captures, on the default branch, which no open pull request
 # has as its head, with the stand-in's answers for the commit's pull requests and the open list.
-at_head=(GITHUB_SHA=$pr_tip CI_SCOPE_GH_COMMIT_PULLS="$fixtures/commit-pulls-head.json")
+at_head=(GITHUB_SHA="$pr_tip" CI_REQUEST_GH_COMMIT_PULLS="$fixtures/commit-pulls-head.json")
 four_at_head=(PULL_REQUEST=7207 "HEAD_SHA=$pr_tip" ISSUE=INFRA-7843 CHECK=c-test-at-head)
-at_inside=(GITHUB_SHA=$inside CI_SCOPE_GH_COMMIT_PULLS="$fixtures/commit-pulls-inside.json"
-  CI_SCOPE_GH_OPEN_PULLS="$fixtures/pulls-open-none-at-head.json")
-at_main=(GITHUB_SHA=$main_tip CI_SCOPE_GH_COMMIT_PULLS="$fixtures/commit-pulls-main.json"
-  CI_SCOPE_GH_OPEN_PULLS="$fixtures/pulls-open-none-at-head.json")
-at_main_open=(GITHUB_SHA=$main_tip CI_SCOPE_GH_COMMIT_PULLS="$fixtures/commit-pulls-main.json"
-  CI_SCOPE_GH_OPEN_PULLS="$fixtures/pulls-open-main-head.json")
-at_fork=(GITHUB_SHA=$fork_tip CI_SCOPE_GH_COMMIT_PULLS="$fixtures/commit-pulls-fork-head.json"
-  CI_SCOPE_GH_OPEN_PULLS="$fixtures/pulls-open-fork-head.json")
-at_closed=(GITHUB_SHA=$pr_tip CI_SCOPE_GH_COMMIT_PULLS="$fixtures/commit-pulls-closed-head.json")
-at_page_two=(GITHUB_SHA=$pr_tip CI_SCOPE_GH_COMMIT_PULLS="$fixtures/commit-pulls-page-two.json")
+at_inside=(GITHUB_SHA="$inside" CI_REQUEST_GH_COMMIT_PULLS="$fixtures/commit-pulls-inside.json"
+  CI_REQUEST_GH_OPEN_PULLS="$fixtures/pulls-open-none-at-head.json")
+at_main=(GITHUB_SHA="$main_tip" CI_REQUEST_GH_COMMIT_PULLS="$fixtures/commit-pulls-main.json"
+  CI_REQUEST_GH_OPEN_PULLS="$fixtures/pulls-open-none-at-head.json")
+at_main_open=(GITHUB_SHA="$main_tip" CI_REQUEST_GH_COMMIT_PULLS="$fixtures/commit-pulls-main.json"
+  CI_REQUEST_GH_OPEN_PULLS="$fixtures/pulls-open-main-head.json")
+at_fork=(GITHUB_SHA="$fork_tip" CI_REQUEST_GH_COMMIT_PULLS="$fixtures/commit-pulls-fork-head.json"
+  CI_REQUEST_GH_OPEN_PULLS="$fixtures/pulls-open-fork-head.json")
+at_closed=(GITHUB_SHA="$pr_tip" CI_REQUEST_GH_COMMIT_PULLS="$fixtures/commit-pulls-closed-head.json")
+at_page_two=(GITHUB_SHA="$pr_tip" CI_REQUEST_GH_COMMIT_PULLS="$fixtures/commit-pulls-page-two.json")
 # The open pull request of the branch fix+docs&x#y%z, whose name holds +, &, # and %, which reach
 # GitHub whole only through -f head=... (pulls-one-symbols.json, pull-one-symbols.json).
-symbols=(GITHUB_REF='refs/heads/fix+docs&x#y%z' CI_SCOPE_GH_EXPECT_HEAD='cybermonklabs:fix+docs&x#y%z'
-  CI_SCOPE_GH_PULLS="$fixtures/pulls-one-symbols.json" CI_SCOPE_GH_PULL="$fixtures/pull-one-symbols.json")
+symbols=(GITHUB_REF='refs/heads/fix+docs&x#y%z' CI_REQUEST_GH_EXPECT_HEAD='cybermonklabs:fix+docs&x#y%z'
+  CI_REQUEST_GH_PULLS="$fixtures/pulls-one-symbols.json" CI_REQUEST_GH_PULL="$fixtures/pull-one-symbols.json")
 deep=(FORMAL_MODELS_DEEP=true)
 
 echo "case: the stand-in gh answers a list only to an explicit, paginated GET, as the controls of the read cases need"
@@ -559,7 +463,7 @@ row "on another branch at #7207's head commit, the four values named: refused [c
 row "on a tag at the head commit of the fork's #2653, which the open list alone holds: refused [control: the head reads answered empty]" \
   pr-reads-empty refused_for 2653 -- GITHUB_REF=refs/tags/legion-envoy-v1.2.3 "${at_fork[@]}" TWO_BUILDS_PREVIOUS=$release
 row "when the branch's read fails: refused, not a release [control: the failed read answered empty]" reads-empty \
-  refused_for feature/requests -- TWO_BUILDS_PREVIOUS=$release CI_SCOPE_GH_PULLS_FAIL=1
+  refused_for feature/requests -- TWO_BUILDS_PREVIOUS=$release CI_REQUEST_GH_PULLS_FAIL=1
 
 echo "case: a dispatch off main names one configured source job"
 row "no job: refused [control: job=text-checks]" job-named refused_for job --
@@ -611,15 +515,15 @@ row "a checkout other than GITHUB_SHA: refused [control: the checkout at GITHUB_
 row "head-sha and the checkout at another commit than GITHUB_SHA, no pull request named: refused, naming head-sha and the run's commit [control: GITHUB_SHA and the checkout at head-sha]" \
   sha-agrees refused_for "$other" "$head" -- JOB=text-checks HEAD_SHA=$other CHECKOUT=$other
 row "the named pull request's head moved on: refused [control: the pull request read at this head]" pull-read-answered \
-  refused_for "$other" -- "${on_pr[@]}" JOB=text-checks "${four[@]}" CI_SCOPE_GH_PULL="$fixtures/pull-one-moved.json"
+  refused_for "$other" -- "${on_pr[@]}" JOB=text-checks "${four[@]}" CI_REQUEST_GH_PULL="$fixtures/pull-one-moved.json"
 
 echo "case: on an open pull request's own head branch, a request names all four values and that pull request at its current head"
 row "#7154's branch, all four values right: accepted [control: the pull request read closed]" pull-read-closed \
   accepted text-checks -- "${on_pr[@]}" JOB=text-checks "${four[@]}"
 row "#7154's branch, which #7154 and #7153 share, all four right: accepted [control: the pull request read closed]" \
-  pull-read-closed accepted text-checks -- "${on_pr[@]}" JOB=text-checks "${four[@]}" CI_SCOPE_GH_PULLS="$fixtures/pulls-two.json"
+  pull-read-closed accepted text-checks -- "${on_pr[@]}" JOB=text-checks "${four[@]}" CI_REQUEST_GH_PULLS="$fixtures/pulls-two.json"
 row "#7154's branch, the list's page not holding #7154: the direct read decides, accepted [control: the pull request read closed]" \
-  pull-read-closed accepted text-checks -- "${on_pr[@]}" JOB=text-checks "${four[@]}" CI_SCOPE_GH_PULLS="$fixtures/pulls-page-one.json"
+  pull-read-closed accepted text-checks -- "${on_pr[@]}" JOB=text-checks "${four[@]}" CI_REQUEST_GH_PULLS="$fixtures/pulls-page-one.json"
 for value in PULL_REQUEST HEAD_SHA ISSUE CHECK; do
   input=${value,,}
   input=${input//_/-}
@@ -629,25 +533,25 @@ done
 row "#7154's branch, none of the four: refused, naming #7154 and each [control: the four values right]" values-right \
   refused_for 7154 pull-request head-sha issue check -- "${on_pr[@]}" JOB=text-checks
 row "#7154's branch naming the closed #7151: refused [control: the pull request read as #7154's]" pull-read-answered \
-  refused_for 7151 -- "${on_pr[@]}" JOB=text-checks "${four[@]}" PULL_REQUEST=7151 CI_SCOPE_GH_PULL="$fixtures/pull-closed.json"
+  refused_for 7151 -- "${on_pr[@]}" JOB=text-checks "${four[@]}" PULL_REQUEST=7151 CI_REQUEST_GH_PULL="$fixtures/pull-closed.json"
 row "#7154 read closed: refused [control: the pull request read open]" pull-read-answered \
-  refused_for 7154 -- "${on_pr[@]}" JOB=text-checks "${four[@]}" CI_SCOPE_GH_PULL="$fixtures/pull-one-closed.json"
+  refused_for 7154 -- "${on_pr[@]}" JOB=text-checks "${four[@]}" CI_REQUEST_GH_PULL="$fixtures/pull-one-closed.json"
 row "#7154 read on another branch: refused [control: the pull request read on this branch]" pull-read-answered \
-  refused_for 7154 -- "${on_pr[@]}" JOB=text-checks "${four[@]}" CI_SCOPE_GH_PULL="$fixtures/pull-one-other-branch.json"
+  refused_for 7154 -- "${on_pr[@]}" JOB=text-checks "${four[@]}" CI_REQUEST_GH_PULL="$fixtures/pull-one-other-branch.json"
 row "#7154 read as a fork's: refused [control: the pull request read as this repository's]" pull-read-answered \
-  refused_for 7154 -- "${on_pr[@]}" JOB=text-checks "${four[@]}" CI_SCOPE_GH_PULL="$fixtures/pull-one-fork.json"
+  refused_for 7154 -- "${on_pr[@]}" JOB=text-checks "${four[@]}" CI_REQUEST_GH_PULL="$fixtures/pull-one-fork.json"
 row "a fork's pull request of the same branch name is no pull request of this branch: a request with no values is accepted [control: the branch read as #7154's]" \
-  branch-is-pr-head accepted text-checks -- "${on_pr[@]}" JOB=text-checks CI_SCOPE_GH_PULLS="$fixtures/pulls-fork.json"
+  branch-is-pr-head accepted text-checks -- "${on_pr[@]}" JOB=text-checks CI_REQUEST_GH_PULLS="$fixtures/pulls-fork.json"
 row "a fork's pull request of the same branch name, the request naming pull-request: refused [control: the branch read as #7154's]" \
-  branch-is-pr-head refused_for 7154 -- "${on_pr[@]}" JOB=text-checks "${four[@]}" CI_SCOPE_GH_PULLS="$fixtures/pulls-fork.json"
+  branch-is-pr-head refused_for 7154 -- "${on_pr[@]}" JOB=text-checks "${four[@]}" CI_REQUEST_GH_PULLS="$fixtures/pulls-fork.json"
 row "a branch with no open pull request, naming pull-request: refused [control: the ref read as #7154's branch]" \
-  ref-is-pr-branch refused_for 7154 -- JOB=text-checks "${four[@]}" CI_SCOPE_GH_PULL="$fixtures/pull-one.json"
+  ref-is-pr-branch refused_for 7154 -- JOB=text-checks "${four[@]}" CI_REQUEST_GH_PULL="$fixtures/pull-one.json"
 row "a tag naming pull-request: refused [control: the ref read as #7154's branch]" ref-is-pr-branch \
-  refused_for 7154 -- GITHUB_REF=refs/tags/legion-envoy-v1.2.3 JOB=text-checks "${four[@]}" CI_SCOPE_GH_PULL="$fixtures/pull-one.json"
+  refused_for 7154 -- GITHUB_REF=refs/tags/legion-envoy-v1.2.3 JOB=text-checks "${four[@]}" CI_REQUEST_GH_PULL="$fixtures/pull-one.json"
 
 echo "case: every page of the branch's open pull requests is read"
 row "#7154 on page two, behind a full page of a same-owner fork's pull requests of the same branch name, no values named: refused [control: a copy that reads the first page alone]" \
-  first-page-only refused_for 7154 pull-request -- "${on_pr[@]}" JOB=text-checks CI_SCOPE_GH_PULLS="$fixtures/pulls-page-two.json"
+  first-page-only refused_for 7154 pull-request -- "${on_pr[@]}" JOB=text-checks CI_REQUEST_GH_PULLS="$fixtures/pulls-page-two.json"
 
 echo "case: the branch reaches GitHub whole, +, &, # and % kept, as -f head=..."
 symbols_read() {
@@ -682,13 +586,13 @@ row "a commit of main that #7154 has as its head, the commit's pull requests nam
 
 echo "case: a failed required read is no empty list"
 row "the branch's list fails: refused, naming the branch [control: the failed read answered empty]" reads-empty \
-  refused_for legion/INFRA-7684 -- "${on_pr[@]}" JOB=text-checks CI_SCOPE_GH_PULLS_FAIL=1
+  refused_for legion/INFRA-7684 -- "${on_pr[@]}" JOB=text-checks CI_REQUEST_GH_PULLS_FAIL=1
 row "the commit's pull requests fail: refused, naming the commit [control: the failed read answered empty]" reads-empty \
-  refused_for "$pr_tip" -- JOB=text-checks "${at_head[@]}" CI_SCOPE_GH_COMMIT_PULLS_FAIL=1
+  refused_for "$pr_tip" -- JOB=text-checks "${at_head[@]}" CI_REQUEST_GH_COMMIT_PULLS_FAIL=1
 row "the open list fails: refused, naming the commit [control: the failed read answered empty]" reads-empty \
-  refused_for "$main_tip" -- JOB=text-checks "${at_main[@]}" CI_SCOPE_GH_OPEN_PULLS_FAIL=1
+  refused_for "$main_tip" -- JOB=text-checks "${at_main[@]}" CI_REQUEST_GH_OPEN_PULLS_FAIL=1
 row "the named pull request's read fails: refused, naming it [control: the read answered]" pull-read-answered \
-  refused_for 7154 -- "${on_pr[@]}" JOB=text-checks "${four[@]}" CI_SCOPE_GH_PULL_FAIL=1
+  refused_for 7154 -- "${on_pr[@]}" JOB=text-checks "${four[@]}" CI_REQUEST_GH_PULL_FAIL=1
 
 echo "case: each list is read whole, as an explicit GET, 100 a page"
 reads_shape() {
@@ -782,7 +686,7 @@ row "deep with a stale head-sha: refused [control: GITHUB_SHA and checkout at he
 row "deep at #2653's fork head, found by the open-list fallback: refused [control: no open-list fallback]" \
   no-open-list refused_for 2653 -- "${deep[@]}" JOB=formal-models "${at_fork[@]}"
 row "deep after the named pull request closed: refused [control: the pull request read open]" \
-  pull-read-answered refused_for 7154 -- "${deep[@]}" JOB=formal-models "${on_pr[@]}" "${four[@]}" CI_SCOPE_GH_PULL="$fixtures/pull-one-closed.json"
+  pull-read-answered refused_for 7154 -- "${deep[@]}" JOB=formal-models "${on_pr[@]}" "${four[@]}" CI_REQUEST_GH_PULL="$fixtures/pull-one-closed.json"
 
 echo "case: a fault of the script fails the step, and is no refusal"
 row "a configuration file that is no JSON: the step fails, with no refusal and no mode [control: a copy that reads a fault as a refusal]" \

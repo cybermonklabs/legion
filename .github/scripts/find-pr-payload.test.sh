@@ -294,20 +294,12 @@ check "a number that is no number: it refuses as a usage error" "$(is "$status" 
 # edited-migrations-base.sh prints the recorded base and never finds main's commit again, which
 # once the group ahead of #2847's has merged is #2846's squash, whose range would leave #2846 out.
 # replacement_entries_of <recorded base> <group head> <head of the group ahead> <number>
-# [<scripts dir>]: runs merge-group-entries.sh (or a control's copy, beside its base script) as
-# entries_of does, on a workflow_dispatch on the group's queue branch that replaces run
-# 47251097814; sets out, err and status.
+# [<scripts dir>]: runs merge-group-entries.sh (or a control's copy, beside its base script) through
+# entries_of, on a workflow_dispatch on the group's queue branch that replaces run 47251097814; sets
+# out, err and status.
 replacement_entries_of() {
-  local dir
-  dir=$(checkout "$2")
-  set +e
-  out=$(cd "$dir" && GITHUB_EVENT_NAME=workflow_dispatch GITHUB_SHA="$2" \
-    GITHUB_REF="refs/heads/gh-readonly-queue/main/pr-$4-$3" REPLACES_RUN=47251097814 \
-    MERGE_GROUP_BASE="$1" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
-    timeout 60 "${5:-$script_dir}/merge-group-entries.sh" "$4" 2> "$work/err")
-  status=$?
-  set -e
-  err=$(cat "$work/err")
+  REPLACES_RUN=47251097814 MERGE_GROUP_BASE=$1 GITHUB_REF="refs/heads/gh-readonly-queue/main/pr-$4-$3" \
+    script_dir=${5:-$script_dir} entries_of workflow_dispatch "$2" "$2" "$4"
 }
 # The controls: copies of the reader and its base script. found-again's base script reads no
 # recorded base and finds main's commit under the group again; dispatch-refused's reader refuses

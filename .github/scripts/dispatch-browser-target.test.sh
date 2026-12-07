@@ -105,6 +105,21 @@ SH
   chmod +x "$1/leg.sh"
 }
 
+# leg_neighbours <root>: the stand-ins of what a leg's suite runs beside Playwright, each made
+# executable with the checkout: the wait for the store, the sampler, the shard and alone records,
+# main's history fetch, one collection of tests3 and weed.
+leg_neighbours() {
+  local record
+  printf '#!/bin/sh\nexit 0\n' > "$1/.github/scripts/dispatch-browser-wait-for-store.sh"
+  printf '#!/bin/sh\n[ "$1" != sample ] || exec sleep 300\n' > "$1/.github/scripts/dispatch-browser-samples.sh"
+  for record in shard alone; do
+    printf '#!/bin/sh\nmkdir -p "$RUNNER_TEMP/dispatch-e2e-record"\n' > "$1/.github/scripts/dispatch-browser-$record-record.sh"
+  done
+  printf '#!/bin/sh\nexit 0\n' > "$1/.github/scripts/fetch-main-history.sh"
+  printf '#!/bin/sh\nexit 0\n' > "$1/packages/envoy/internal/tests3/one-collection.sh"
+  printf '#!/bin/sh\nexec sleep 300\n' > "$1/bin/weed"
+}
+
 # run_target <root> [<argument>...]: the wrapper from packages/dispatch, as a target runs it.
 run_target() {
   local root=$1
@@ -202,14 +217,7 @@ listings="$script_dir/testdata/browser-list-rows"
 suite_checkout() {
   local root
   root=$(checkout "$1")
-  printf '#!/bin/sh\nexit 0\n' > "$root/.github/scripts/dispatch-browser-wait-for-store.sh"
-  printf '#!/bin/sh\n[ "$1" != sample ] || exec sleep 300\n' > "$root/.github/scripts/dispatch-browser-samples.sh"
-  for record in shard alone; do
-    printf '#!/bin/sh\nmkdir -p "$RUNNER_TEMP/dispatch-e2e-record"\n' > "$root/.github/scripts/dispatch-browser-$record-record.sh"
-  done
-  printf '#!/bin/sh\nexit 0\n' > "$root/.github/scripts/fetch-main-history.sh"
-  printf '#!/bin/sh\nexit 0\n' > "$root/packages/envoy/internal/tests3/one-collection.sh"
-  printf '#!/bin/sh\nexec sleep 300\n' > "$root/bin/weed"
+  leg_neighbours "$root"
   cat > "$root/bin/playwright-stand-in" <<'SH'
 #!/usr/bin/env bash
 {
@@ -549,23 +557,16 @@ list_status=0
 # `merge-reports`, the multiprocess suite's, writes `{"suites": []}` where the json reporter would.
 # Prints the checkout's root.
 class_checkout() {
-  local root suite
+  local root suite copied=()
   root=$(checkout "$1")
   for suite in "$script_dir"/dispatch-browser-*.sh; do
     case $suite in
       *.test.sh) ;;
-      *) cp "$suite" "$root/.github/scripts/" ;;
+      *) copied+=("$suite") ;;
     esac
   done
-  cp "$repo_root/packages/dispatch/e2e/visual-run.sh" "$root/packages/dispatch/e2e/"
-  printf '#!/bin/sh\nexit 0\n' > "$root/.github/scripts/dispatch-browser-wait-for-store.sh"
-  printf '#!/bin/sh\n[ "$1" != sample ] || exec sleep 300\n' > "$root/.github/scripts/dispatch-browser-samples.sh"
-  for record in shard alone; do
-    printf '#!/bin/sh\nmkdir -p "$RUNNER_TEMP/dispatch-e2e-record"\n' > "$root/.github/scripts/dispatch-browser-$record-record.sh"
-  done
-  printf '#!/bin/sh\nexit 0\n' > "$root/.github/scripts/fetch-main-history.sh"
-  printf '#!/bin/sh\nexit 0\n' > "$root/packages/envoy/internal/tests3/one-collection.sh"
-  printf '#!/bin/sh\nexec sleep 300\n' > "$root/bin/weed"
+  cp "${copied[@]}" "$root/.github/scripts/"
+  leg_neighbours "$root"
   mkdir -p "$root/previous/web"
   cat > "$root/bin/playwright-stand-in" <<'SH'
 #!/usr/bin/env bash
@@ -637,8 +638,7 @@ case $1 in
 esac
 SH
   printf '#!/usr/bin/env bash\nexec "$(dirname "$0")/playwright-stand-in" "$@"\n' > "$root/bin/docker"
-  chmod +x "$root"/.github/scripts/*.sh "$root/packages/dispatch/e2e/visual-run.sh" \
-    "$root/packages/envoy/internal/tests3/one-collection.sh" "$root"/bin/*
+  chmod +x "$root"/.github/scripts/*.sh "$root/packages/envoy/internal/tests3/one-collection.sh" "$root"/bin/*
   echo "$root"
 }
 

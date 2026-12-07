@@ -2,16 +2,18 @@
 
 `README` is the capture record of `.github/scripts/testdata/ci-scope/` at `ff15ef1a`
 (`refs/remotes/origin/legion/INFRA-7843`, this issue's old-layout head), copied unchanged. So are
-the files it describes, every one but `fixture-jobs.yaml`: that file was the old router's job list,
-which INFRA-7843's source classification excludes, and the admission of #7520's layout reads no job
-list. Each copy is byte for byte the file at `ff15ef1a` (`git show ff15ef1a:<path>`, compared by
-SHA-256).
+the files it describes, every one but `fixture-jobs.yaml` and `gh`: `fixture-jobs.yaml` was the old
+router's job list, which INFRA-7843's source classification excludes, and the admission of #7520's
+layout reads no job list; `gh` is the file at `ff15ef1a` with the prefix of its variables changed,
+as below. Each other copy is byte for byte the file at `ff15ef1a` (`git show ff15ef1a:<path>`,
+compared by SHA-256).
 
 Read `README` with these changes of name. `ci-scope.sh` is now `ci-request.sh` and `ci-scope.test.sh`
-is `ci-request.test.sh`; `ci_router_outputs.py` and its harness are gone. Its sections "Live
-captures", "Derived fixtures" and "What `gh api --paginate` prints for a list of several pages"
-hold for the files here as written. "Fixture jobs" names the file this directory does not hold.
-"Stand-in `gh`" holds for `gh` here, the same file unchanged, with its `CI_SCOPE_GH_*` variables.
+is `ci-request.test.sh`; each `CI_SCOPE_GH_*` variable of the stand-in is now `CI_REQUEST_GH_*`;
+`ci_router_outputs.py` and its harness are gone. Its sections "Live captures", "Derived fixtures"
+and "What `gh api --paginate` prints for a list of several pages" hold for the files here as
+written. "Fixture jobs" names the file this directory does not hold. "Stand-in `gh`" holds for
+`gh` here, whose one change from the file at `ff15ef1a` is that prefix.
 
 ## Derived here, not captured
 

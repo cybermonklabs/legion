@@ -199,19 +199,26 @@ run_report() {
   set -e
 }
 
+# run_verdict <needs> <always run> <same head> [<skipped>] [<planned>] [<ci-ok.sh>]: the ci-ok job's
+# verdict step on a merge-group run, ci-ok.sh (or a control's copy) over NEEDS and those lists, an
+# empty skipped or planned list read as unset, as ci-ok.sh reads it; writes its output to
+# $work/verdict.out and sets verdict_status.
+run_verdict() {
+  set +e
+  PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GH_RETRY_SECONDS=0 \
+    HEAD_SHA=abc123 EVENT=merge_group NEEDS=$1 ALWAYS_RUN=$2 SAME_HEAD=$3 SKIPPED=${4:-} PLANNED=${5:-} \
+    "${6:-$script_dir/ci-ok.sh}" > "$work/verdict.out" 2>&1
+  verdict_status=$?
+  set -e
+}
+
 verdict() {
   local needs classes
   needs=$(jq -nc --argjson changes "$selects" --arg typecheck "$1" \
     '{changes: $changes, lint: {result: "success"}, typecheck: {result: $typecheck},
       "envoy-client": {result: "success"}, docs: {result: "success"}, shard: {result: "success"}}')
   classes=$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml")
-  set +e
-  PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GH_RETRY_SECONDS=0 \
-    HEAD_SHA=abc123 EVENT=merge_group NEEDS=$needs ALWAYS_RUN="$(jq -c .always_run <<<"$classes")" \
-    SAME_HEAD="$(jq -c .same_head <<<"$classes")" \
-    "$script_dir/ci-ok.sh" > "$work/verdict.out" 2>&1
-  verdict_status=$?
-  set -e
+  run_verdict "$needs" "$(jq -c .always_run <<<"$classes")" "$(jq -c .same_head <<<"$classes")"
 }
 
 posted() { find "$work" -maxdepth 1 -name 'posted.*.json' | wc -l | tr -d ' '; }
@@ -537,6 +544,12 @@ echo "case: c-browser-regression: one failed full-lane browser leg of a merge gr
 # that path that lets a planned job's failure pass, which lets the group pass at both places, and
 # one that names no entry, which loses the leg's identity.
 real_workflow="$script_dir/../workflows/ci.yaml"
+# The real ci.yaml's classes, read once, as the ci-ok job's verdict step hands them to ci-ok.sh.
+real_classes=$("$script_dir/ci-ok-classes.sh" "$real_workflow")
+real_always=$(jq -c .always_run <<<"$real_classes")
+real_same=$(jq -c .same_head <<<"$real_classes")
+real_skipped=$(jq -c .deep_only <<<"$real_classes")
+real_planned=$(jq -c .planned <<<"$real_classes")
 lane=(changes=completed/success "shard (x86-64-1)=completed/success" "shard (x86-64-2)=completed/success"
   "shard (arm64-1)=completed/success" "browser (browser-embedder)=completed/success"
   "browser (browser-multiprocess)=completed/success" "browser (browser-visual)=completed/success"
@@ -548,21 +561,13 @@ leg_report() {
     run_report "$planned_changes" merge_group failure "$real_workflow"
 }
 # final_verdict [<ci-ok.sh>]: the ci-ok job's verdict step at the end of the run.
+final_needs=$(jq -nc --argjson changes "$planned_changes" '{changes: $changes, shard: {result: "success", outputs: {}},
+  browser: {result: "failure", outputs: {}}, lint: {result: "success", outputs: {}},
+  "browser-report": {result: "failure", outputs: {}}, "formal-models-deep": {result: "skipped", outputs: {}},
+  "priority-conflicts": {result: "success", outputs: {}}}')
 final_verdict() {
-  local classes needs
   jobs "${lane[@]}" "browser (browser-alone)=completed/failure"
-  classes=$("$script_dir/ci-ok-classes.sh" "$real_workflow")
-  needs=$(jq -nc --argjson changes "$planned_changes" '{changes: $changes, shard: {result: "success", outputs: {}},
-    browser: {result: "failure", outputs: {}}, lint: {result: "success", outputs: {}},
-    "browser-report": {result: "failure", outputs: {}}, "formal-models-deep": {result: "skipped", outputs: {}},
-    "priority-conflicts": {result: "success", outputs: {}}}')
-  set +e
-  PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GH_RETRY_SECONDS=0 \
-    HEAD_SHA=abc123 EVENT=merge_group NEEDS=$needs ALWAYS_RUN="$(jq -c .always_run <<<"$classes")" \
-    SAME_HEAD="$(jq -c .same_head <<<"$classes")" SKIPPED="$(jq -c .deep_only <<<"$classes")" \
-    PLANNED="$(jq -c .planned <<<"$classes")" "${1:-$script_dir/ci-ok.sh}" > "$work/verdict.out" 2>&1
-  verdict_status=$?
-  set -e
+  run_verdict "$final_needs" "$real_always" "$real_same" "$real_skipped" "$real_planned" "${1:-}"
 }
 leg_report
 early=$([ "$status" -eq 0 ] && [ "$(posted)" = 1 ] && [ "$(field .conclusion)" = failure ] &&
@@ -577,18 +582,9 @@ check "the ci-ok job's verdict fails, naming the leg" "$final"
 # The controls' copies: the real scripts beside a ci-ok.sh changed by one substitution.
 verdict_copy() { # verdict_copy <name> <python re.sub pattern> <replacement>: echoes the copy's directory
   mkdir -p "$work/$1"
-  for f in "$script_dir"/*.sh "$script_dir"/*.jq; do ln -sf "$f" "$work/$1/"; done
+  ln -sf "$script_dir"/*.sh "$script_dir"/*.jq "$work/$1/"
   rm "$work/$1/ci-ok.sh"
-  python3 - "$script_dir/ci-ok.sh" "$work/$1/ci-ok.sh" "$2" "$3" <<'PY' || return 1
-import re
-import sys
-
-text = open(sys.argv[1], encoding="utf-8").read()
-changed, n = re.subn(sys.argv[3], sys.argv[4], text)
-if n == 0:
-    sys.exit(f"verdict_copy: ci-ok.sh holds nothing that matches {sys.argv[3]!r}")
-open(sys.argv[2], "w", encoding="utf-8").write(changed)
-PY
+  regex_copy "verdict_copy: ci-ok.sh" "$script_dir/ci-ok.sh" "$work/$1/ci-ok.sh" "$2" "$3" || return 1
   chmod +x "$work/$1/ci-ok.sh"
   echo "$work/$1"
 }
@@ -688,8 +684,6 @@ same_head_classes_hold() { # <ci-ok-classes.sh>: true when it reads each job of 
   is "$(jq -c '[.always_run, .same_head, .unclassified]' <<<"$read")" \
     '[[],["held","alone","quoted"],{"not-true":["same_head_run"],"either":["same_head_run"],"inside":["same_head_run"],"beside":["shard"],"longer":["same_head_runs"]}]'
 }
-# held_on_copy <on the program> <on the copy>: the case holds on the program and fails on the copy.
-held_on_copy() { [ "$1" = true ] && [ "$2" = false ] && echo true || echo false; }
 classes=$("$script_dir/ci-ok-classes.sh" "$work/same-head-classes.yaml")
 check "each job whose if: holds the term as a conjunct, and tests no other output, is in same_head" \
   "$(is "$(jq -c .same_head <<<"$classes")" '["held","alone","quoted"]')"
@@ -697,35 +691,27 @@ check "and runs on no other class's account" "$(is "$(jq -c .always_run <<<"$cla
 check "every other test of same_head_run, and the term beside another output's test, is unclassified" \
   "$(is "$(jq -c .unclassified <<<"$classes")" '{"not-true":["same_head_run"],"either":["same_head_run"],"inside":["same_head_run"],"beside":["shard"],"longer":["same_head_runs"]}')"
 same_head_held=$(same_head_classes_hold "$script_dir/ci-ok-classes.sh")
-# classes_copy <name> <python re.sub pattern> <replacement>: a copy of ci-ok-classes.sh and its
-# program under $work/<name>, the program changed by one substitution; echoes the copy's
+# classes_program_copy <name> <python re.sub pattern> <replacement>: a copy of ci-ok-classes.sh and
+# its program under $work/<name>, the program changed by one substitution; echoes the copy's
 # ci-ok-classes.sh, or fails when the pattern matches nothing.
-classes_copy() {
+classes_program_copy() {
   mkdir -p "$work/$1"
   cp "$script_dir/ci-ok-classes.sh" "$work/$1/ci-ok-classes.sh"
-  python3 - "$script_dir/ci-ok-classes.jq" "$work/$1/ci-ok-classes.jq" "$2" "$3" <<'PY' || return 1
-import re
-import sys
-
-text = open(sys.argv[1], encoding="utf-8").read()
-changed, n = re.subn(sys.argv[3], sys.argv[4], text)
-if n == 0:
-    sys.exit(f"classes_copy: {sys.argv[1]} holds nothing that matches {sys.argv[3]!r}")
-open(sys.argv[2], "w", encoding="utf-8").write(changed)
-PY
+  regex_copy "classes_program_copy: $script_dir/ci-ok-classes.jq" "$script_dir/ci-ok-classes.jq" \
+    "$work/$1/ci-ok-classes.jq" "$2" "$3" || return 1
   echo "$work/$1/ci-ok-classes.sh"
 }
-if copy=$(classes_copy classes-no-skip-term 'def holds_skip_term: [^\n]*;' 'def holds_skip_term: false;'); then
+if copy=$(classes_program_copy classes-no-skip-term 'def holds_skip_term: [^\n]*;' 'def holds_skip_term: false;'); then
   check "negative control: a program that counts the skip term as a test of an output fails the case" \
-    "$(held_on_copy "$same_head_held" "$(same_head_classes_hold "$copy")")"
+    "$(held "$same_head_held" "$(same_head_classes_hold "$copy")")"
 else
-  check "classes_copy found holds_skip_term in the program" false
+  check "classes_program_copy found holds_skip_term in the program" false
 fi
-if copy=$(classes_copy classes-any-same-head '(def tested_outputs:[\s\S]*?)\| unique;' '\1| map(select(. != "same_head_run")) | unique;'); then
+if copy=$(classes_program_copy classes-any-same-head '(def tested_outputs:[\s\S]*?)\| unique;' '\1| map(select(. != "same_head_run")) | unique;'); then
   check "negative control: a program that reads same_head_run as no output wherever it stands fails the case" \
-    "$(held_on_copy "$same_head_held" "$(same_head_classes_hold "$copy")")"
+    "$(held "$same_head_held" "$(same_head_classes_hold "$copy")")"
 else
-  check "classes_copy found the end of tested_outputs in the program" false
+  check "classes_program_copy found the end of tested_outputs in the program" false
 fi
 
 echo "case: a job whose if: names the input formal-models-deep runs on one kind of run alone"
@@ -755,8 +741,7 @@ check "and the plan's jobs to a skip on such a dispatch, a space after the ! or 
 check "and none of them is unclassified" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
 
 echo "case: the real ci.yaml's jobs, each in exactly one class"
-real_workflow="$script_dir/../workflows/ci.yaml"
-classes=$("$script_dir/ci-ok-classes.sh" "$real_workflow")
+classes=$real_classes
 check "names no job it cannot class" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
 check "puts no job in two of the always-run, same-head and planned classes" \
   "$(is "$(jq -c '(.always_run + .same_head + (.planned | keys)) | group_by(.) | map(select(length > 1))' <<<"$classes")" '[]')"
@@ -970,17 +955,17 @@ for group in g1:base123 g2:g1head g3:g2head; do
   early=$((early + $(posted)))
 done
 check "no group's failing job posts while f builds" "$(is "$early" 0)"
-held() { [ "$(contains "$1" "$front_line")" = true ] || [ "$(contains "$1" "$gone_line")" = true ]; }
+hold_ended() { [ "$(contains "$1" "$front_line")" = true ] || [ "$(contains "$1" "$gone_line")" = true ]; }
 remote f000:g1head f000:g1head f000:g1head base123:g1head
 head_sha=g1head base_sha=base123 run_hold
 check "g1's hold ends at the read that finds main at g1's base" \
   "$(is "$(reads) $(contains "$out" "$front_line")" '4 true')"
-held "$out" || early=$((early + 1))
+hold_ended "$out" || early=$((early + 1))
 for group in g2:g1head:g2head g3:g2head:g3head; do
   IFS=: read -r name base head <<<"$group"
   remote f000:"$head" base123:"$head" base123:-
   head_sha=$head base_sha=$base run_hold
-  held "$out" || early=$((early + 1))
+  hold_ended "$out" || early=$((early + 1))
   check "$name's hold waits on past main at g1's base, until the queue drops $name" \
     "$(is "$(reads) $(contains "$out" "its base $base is not base123") $(contains "$out" "$gone_line")" '3 true true')"
 done
