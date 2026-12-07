@@ -50,18 +50,26 @@ import (
 // the answer's arrival instead, beside the same change to ciphertoken's Verifier.
 var renewerValidity = "send"
 
+// buildCommit is the commit this probe was built from: scripts/revocation-check.sh stamps it
+// (-ldflags "-X main.buildCommit=<sha>") with the HEAD of the checkout it builds the probe from,
+// which tenfold.report holds to the head and to each broker's own build.
+var buildCommit string
+
 // The controls REVOCATION_CHECK_CONTROL names, which the script passes as --control. Each makes
-// one row of its check fail; the rows of a run without one must all pass. receipt-validity is a
-// build of this probe (renewerValidity above), shared-bucket a build of the broker and baseline the
-// baseline broker in the candidate's place, all the script's; the other three are this process's.
+// one row of its check fail; the rows of a run without one must all pass. receipt-validity,
+// undercounted-peak and short-steady are builds of this probe (renewerValidity above and the
+// patches the script applies), shared-bucket a build of the broker and baseline the baseline
+// broker in the candidate's place, all the script's; the other three are this process's.
 const (
-	controlNone            = ""
-	controlReceiptValidity = "receipt-validity"
-	controlSharedBucket    = "shared-bucket"
-	controlIntrospect503   = "introspect-503"
-	controlIntrospectHang  = "introspect-timeout"
-	controlBaseline        = "baseline"
-	controlHeaderShim      = "header-shim"
+	controlNone             = ""
+	controlReceiptValidity  = "receipt-validity"
+	controlSharedBucket     = "shared-bucket"
+	controlUndercountedPeak = "undercounted-peak"
+	controlShortSteady      = "short-steady"
+	controlIntrospect503    = "introspect-503"
+	controlIntrospectHang   = "introspect-timeout"
+	controlBaseline         = "baseline"
+	controlHeaderShim       = "header-shim"
 )
 
 // options is what the command line says.
@@ -113,8 +121,8 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "revocation-probe: --dir and --summary are required")
 		return 2
 	}
-	known := []string{controlNone, controlReceiptValidity, controlSharedBucket, controlIntrospect503,
-		controlIntrospectHang, controlBaseline, controlHeaderShim}
+	known := []string{controlNone, controlReceiptValidity, controlSharedBucket, controlUndercountedPeak, controlShortSteady,
+		controlIntrospect503, controlIntrospectHang, controlBaseline, controlHeaderShim}
 	if !slices.Contains(known, o.control) {
 		fmt.Fprintf(os.Stderr, "revocation-probe: --control %q is none of %s\n", o.control, strings.Join(known[1:], ", "))
 		return 2

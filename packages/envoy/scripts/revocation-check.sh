@@ -64,6 +64,13 @@
 #            shared-bucket     both brokers built from this checkout with controls/shared-bucket.patch
 #                              over internal/cipher/api, so token reads spend the shared 50/s
 #                              account bucket; tenfold.*.scalar.completed and tenfold.*.no-capacity-429.
+#            undercounted-peak  the probe built with controls/undercounted-peak.patch over
+#                              internal/ciphertoken: each verifier's LivePeak counts half the
+#                              tokens it holds live at once, below the probe's own floor;
+#                              tenfold.capacity.
+#            short-steady      the probe built with controls/short-steady.patch over its own
+#                              tenfold.go: each steady phase is scheduled for 56 s, not 64;
+#                              tenfold.report.
 #            introspect-503    after the warm-up the probe answers every hundredth unaffected
 #            introspect-timeout  introspection 503, or holds it past its deadline, with the offered
 #                              schedule kept; tenfold.*.scalar.completed.
@@ -113,7 +120,7 @@ airlock)
   RUN_DEFAULT=1500
   ;;
 tenfold)
-  CONTROLS="receipt-validity shared-bucket introspect-503 introspect-timeout"
+  CONTROLS="receipt-validity shared-bucket undercounted-peak short-steady introspect-503 introspect-timeout"
   ROLES=(candidate-a candidate-b)
   RUN_DEFAULT=3600
   ;;
@@ -131,7 +138,7 @@ fi
 
 tools=(go git jq psql curl)
 [ "$MODE" != tokens ] || tools+=(tar)
-case "$CONTROL" in receipt-validity | shared-bucket) tools+=(patch) ;; esac
+case "$CONTROL" in receipt-validity | shared-bucket | undercounted-peak | short-steady) tools+=(patch) ;; esac
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || refuse "$tool is required on PATH"
 done
@@ -323,13 +330,21 @@ control_overlay() {
 }
 
 echo "revocation-check: building the probe from this checkout..." >&2
+# The probe records the commit it is built from, this checkout's HEAD, which tenfold.report holds
+# to the head and to each broker's own build.
 probe_flags=()
-probe_ldflags=""
+probe_ldflags="-X main.buildCommit=$checkout"
+# A control built into the probe: receipt-validity and undercounted-peak patch internal/ciphertoken,
+# which the probe links, and short-steady the probe's own tenfold.go.
+case "$CONTROL" in
+receipt-validity | undercounted-peak | short-steady)
+  control_overlay "$CONTROL" ||
+    stack_failed "controls/$CONTROL.patch does not apply to this checkout"
+  probe_flags=(-overlay "$SRC/$CONTROL/overlay.json")
+  ;;
+esac
 if [ "$CONTROL" = receipt-validity ]; then
-  control_overlay receipt-validity ||
-    stack_failed "controls/receipt-validity.patch does not apply to this checkout's internal/ciphertoken"
-  probe_flags=(-overlay "$SRC/receipt-validity/overlay.json")
-  probe_ldflags="-X main.renewerValidity=receipt"
+  probe_ldflags+=" -X main.renewerValidity=receipt"
 fi
 (cd "$ENVOY_DIR" && go build "${probe_flags[@]}" -ldflags "$probe_ldflags" -o "$BIN/revocation-probe" ./scripts/testdata/revocation-probe) ||
   stack_failed "the probe did not build from this checkout"

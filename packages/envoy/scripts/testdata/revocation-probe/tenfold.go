@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"crypto/ecdsa"
+	"debug/buildinfo"
 	"errors"
 	"fmt"
 	"math"
 	"net/http"
 	"os"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -54,6 +56,17 @@ const (
 	tenfoldStalled  = 12 * time.Second
 )
 
+// The figures of c-tenfold-validity that tenfold.report holds the run's measured facts to: the
+// registered population, the scheduled rate in validations a second, and the least steady
+// interval of each phase. They repeat the schedule's constants above on purpose: the report
+// judges what the run measured against the check, never against the constants the run was built
+// with, so a build whose schedule drifts from the check fails it.
+const (
+	checkPopulation = 21700
+	checkRate       = 2712.5
+	checkSteady     = 64 * time.Second
+)
+
 // tenfoldPhases are the steady phases: the normal configuration, two renewers with the broker's
 // clock as it is, and the failover one, one renewer with the broker's clock a second ahead.
 var tenfoldPhases = []string{"normal", "failover"}
@@ -68,22 +81,45 @@ func tenfoldRows() []string {
 	return rows
 }
 
-// phaseStats is one phase's scalar demand: what was offered, issued when, how each ended, what
-// each broker-unreachable answer's cause was, and each errRanOut validation's class (ranOut).
+// phaseStats is one phase's scalar demand: what was scheduled, offered, issued when, how each
+// ended, what each broker-unreachable answer's cause was, and each errRanOut validation's class
+// (ranOut). scheduled is the validations the open-loop schedule placed in the phase, which its
+// one goroutine counts; began and ended are the probe's clock read once the phase's start and
+// its end had passed.
 type phaseStats struct {
-	name       string
-	start, end time.Time
-	offered    atomic.Int64
-	succeeded  atomic.Int64
-	late       atomic.Int64
-	timeouts   atomic.Int64
-	unready    atomic.Int64
-	inactive   atomic.Int64
-	other      atomic.Int64
-	maxLag     atomic.Int64
-	mu         sync.Mutex
-	causes     map[string]int
-	ranOuts    ranOutTally
+	name         string
+	start, end   time.Time
+	scheduled    int
+	began, ended time.Time
+	offered      atomic.Int64
+	succeeded    atomic.Int64
+	late         atomic.Int64
+	timeouts     atomic.Int64
+	unready      atomic.Int64
+	inactive     atomic.Int64
+	other        atomic.Int64
+	maxLag       atomic.Int64
+	mu           sync.Mutex
+	causes       map[string]int
+	ranOuts      ranOutTally
+}
+
+// scheduledRate is the validations the schedule placed in the phase, a second of its interval.
+func (s *phaseStats) scheduledRate() float64 {
+	return float64(s.scheduled) / s.end.Sub(s.start).Seconds()
+}
+
+// steady is how long the phase held: from its start, the moment its validations, renewals and
+// samples are scheduled from and before which none of them is issued, to the probe's reading of
+// its clock once the phase's end had passed (ended), and false where the run never read that end.
+// It is counted from the start rather than from the reading of it (began): that reading comes
+// after the start by the boundary goroutine's wake-up, so a phase held its whole 64 s would read
+// short about as often as its end's reading was the quicker of the two.
+func (s *phaseStats) steady() (time.Duration, bool) {
+	if s.ended.IsZero() {
+		return 0, false
+	}
+	return s.ended.Sub(s.start), true
 }
 
 // ranOutText is the words of ciphertoken's errRanOut (internal/ciphertoken/introspect.go), which
@@ -178,6 +214,62 @@ func spreadWords(ds []time.Duration) string {
 		return "none"
 	}
 	return fmt.Sprintf("min/median/p99/max %.3f/%.3f/%.3f/%.3f s", s["min"], s["median"], s["p99"], s["max"])
+}
+
+// liveFloor is the most distinct of tokens that the probe's own records show one verifier
+// holding a live answer for at one moment, read from its transport's latest flights of each
+// (transportMeasure keeps recentFlights of a token): tenfold.capacity's floor under that
+// verifier's LivePeak. A live answer counts from windowSlack after the transport read it whole to
+// windowSlack before the transport's send plus its valid_for. The verifier takes its own send
+// reading just before the request reaches the transport and counts the answer's deadline from
+// it, and remembers the answer just after the transport has read it; windowSlack bounds that
+// work, as it bounds the verifier's work after its deadline check (outsideItsWindow). So the
+// verifier's cache counted every token the floor counts at a moment, and its peak, the most it
+// counted at once, is never below the floor. An answer whose round trip took its valid_for less
+// twice windowSlack or more counts for no moment.
+func liveFloor(m *transportMeasure, tokens []string) int {
+	type edge struct {
+		at   time.Time
+		step int
+	}
+	var edges []edge
+	for _, token := range tokens {
+		var spans [][2]time.Time
+		for _, f := range m.flightsOf(token) {
+			from, to := f.written.Add(windowSlack), f.sent.Add(f.validFor-windowSlack)
+			if f.active && f.hasValid && from.Before(to) {
+				spans = append(spans, [2]time.Time{from, to})
+			}
+		}
+		// A token counts once at any moment, so its spans are merged before they are counted.
+		slices.SortFunc(spans, func(a, b [2]time.Time) int { return a[0].Compare(b[0]) })
+		var merged [][2]time.Time
+		for _, span := range spans {
+			if n := len(merged); n > 0 && !span[0].After(merged[n-1][1]) {
+				if span[1].After(merged[n-1][1]) {
+					merged[n-1][1] = span[1]
+				}
+				continue
+			}
+			merged = append(merged, span)
+		}
+		for _, span := range merged {
+			edges = append(edges, edge{at: span[0], step: 1}, edge{at: span[1], step: -1})
+		}
+	}
+	// A span holds from its start until before its end, so at one moment its end comes first.
+	slices.SortFunc(edges, func(a, b edge) int {
+		if c := a.at.Compare(b.at); c != 0 {
+			return c
+		}
+		return a.step - b.step
+	})
+	live, most := 0, 0
+	for _, e := range edges {
+		live += e.step
+		most = max(most, live)
+	}
+	return most
 }
 
 // addressText is an IPv4 address with its port, as a transport error names one: the port of a
@@ -283,6 +375,82 @@ func (w *tenfoldWorld) readCPU() map[string]any {
 	return read
 }
 
+// stampedCommit is the commit a build's -ldflags stamp into main.buildCommit, as
+// revocation-check.sh's identity_of reads it from go version -m; fullCommit is a full commit sha,
+// which the script's --head must be.
+var (
+	stampedCommit = regexp.MustCompile(`main\.buildCommit=([0-9a-f]{40})`)
+	fullCommit    = regexp.MustCompile(`^[0-9a-f]{40}$`)
+)
+
+// builtFrom is the one commit a Go build records, by identity_of's rule in revocation-check.sh:
+// stamped, the main.buildCommit its -ldflags set (read from settings where stamped is empty),
+// else the vcs.revision Go records in a build from a checkout, and never two that differ.
+func builtFrom(stamped string, settings []debug.BuildSetting) (string, error) {
+	revision := ""
+	for _, setting := range settings {
+		switch setting.Key {
+		case "vcs.revision":
+			revision = setting.Value
+		case "-ldflags":
+			if found := stampedCommit.FindStringSubmatch(setting.Value); stamped == "" && found != nil {
+				stamped = found[1]
+			}
+		}
+	}
+	switch {
+	case stamped != "" && revision != "" && stamped != revision:
+		return "", fmt.Errorf("it records two commits, main.buildCommit %s and vcs.revision %s", stamped, revision)
+	case stamped != "":
+		return stamped, nil
+	case revision != "":
+		return revision, nil
+	}
+	return "", errors.New("it records no commit (neither -X main.buildCommit nor vcs.revision)")
+}
+
+// builtCommit is the commit a process was built from, or why it could not be read.
+type builtCommit struct {
+	commit string
+	err    error
+}
+
+// words is the commit, or why it could not be read.
+func (b builtCommit) words() string {
+	switch {
+	case b.err != nil:
+		return "unread: " + b.err.Error()
+	case b.commit == "":
+		return "no commit read"
+	}
+	return b.commit
+}
+
+// probeBuild is the commit this probe was built from: main.buildCommit, which the script stamps
+// with the checkout's HEAD it builds the probe from, held to the vcs.revision Go recorded.
+func probeBuild() builtCommit {
+	var settings []debug.BuildSetting
+	if info, ok := debug.ReadBuildInfo(); ok {
+		settings = info.Settings
+	}
+	commit, err := builtFrom(buildCommit, settings)
+	return builtCommit{commit: commit, err: err}
+}
+
+// brokerBuild is the commit broker process pid was built from, read from the build information
+// of the executable it runs (/proc/<pid>/exe), whatever path the script started it by.
+func brokerBuild(pid int) builtCommit {
+	if pid == 0 {
+		return builtCommit{err: errors.New("brokers.json names no pid")}
+	}
+	info, err := buildinfo.ReadFile("/proc/" + strconv.Itoa(pid) + "/exe")
+	if err != nil {
+		return builtCommit{err: err}
+	}
+	commit, err := builtFrom("", info.Settings)
+	return builtCommit{commit: commit, err: err}
+}
+
 // tenfoldWorld is tenfold mode's brokers, population, holders and tallies, and the CPU seconds
 // of the probe and of each broker (pids, from brokers.json) at each phase's start and end.
 type tenfoldWorld struct {
@@ -304,9 +472,14 @@ type tenfoldWorld struct {
 	// unheldAt is, for each steady phase the run reached the end of, how many of the 21,700
 	// tokens the edge's ledger held no live answer for at that end.
 	unheldAt map[string]int
-	// clockErr is the failure, if any, to set the broker's introspection clock 1 s ahead for the
-	// failover phase, which the phase's rows that claim that clock carry into their verdict;
-	// clockResetErr is the failure to set it back after the run.
+	// builds is, by role, the commit each broker process was built from (brokerBuild), read
+	// once brokers.json named them.
+	builds map[string]builtCommit
+	// clockMoved is whether the run reached the failover phase's write of the broker's clock
+	// 1 s ahead. clockErr is that write's failure, if any, which the phase's rows that claim
+	// that clock carry into their verdict; clockResetErr is the failure to set it back after
+	// the run.
+	clockMoved    bool
 	clockErr      error
 	clockResetErr error
 
@@ -342,7 +515,10 @@ func runTenfold(ctx context.Context, rep *report, o options) error {
 	w := &tenfoldWorld{o: o, rep: rep, a: newBroker(stack.Brokers["candidate-a"]), b: newBroker(stack.Brokers["candidate-b"]),
 		pids:      map[string]int{"candidate-a": stack.Brokers["candidate-a"].PID, "candidate-b": stack.Brokers["candidate-b"].PID},
 		clockFile: stack.ClockFile, apiToken: iss.mint(apiAccount, brokerAudience, ""), key: key, session: "revocation-tenfold-session",
-		cpu: map[string][2]map[string]any{}, unheldAt: map[string]int{}}
+		cpu: map[string][2]map[string]any{}, unheldAt: map[string]int{}, builds: map[string]builtCommit{}}
+	for role, pid := range w.pids {
+		w.builds[role] = brokerBuild(pid)
+	}
 	if err := setClockOffset(w.clockFile, "0s"); err != nil {
 		return err
 	}
@@ -515,7 +691,8 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 	}
 
 	// The open-loop scalar schedule: validation n of token n mod 21,700 at its own moment,
-	// whatever earlier validations are doing.
+	// whatever earlier validations are doing. Each phase counts the validations placed in it
+	// (phaseStats.scheduled), which tenfold.report reads after running.Wait.
 	running.Add(1)
 	go func() {
 		defer running.Done()
@@ -526,6 +703,9 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 				at := start.Add(time.Duration(int64(n) * int64(tenfoldCycle) / tenfoldPopulation))
 				if at.After(now) {
 					break
+				}
+				if phase := w.phaseAt(at); phase != nil {
+					phase.scheduled++
 				}
 				running.Add(1)
 				go w.validate(runCtx, &running, n, at)
@@ -612,22 +792,26 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 	}()
 
 	// The phases' boundaries: the status tallies and the processes' CPU seconds at each, the
-	// warm-up's end, and the broker's clock a second ahead for the failover phase.
+	// probe's clock read once each boundary has passed, the warm-up's end, and the broker's clock
+	// a second ahead for the failover phase.
 	for i, phase := range w.stats {
 		if !pause(runCtx, time.Until(phase.start)) {
 			break
 		}
+		phase.began = time.Now()
 		snapshot(phase.name, 0)
 		startCPU := w.readCPU()
 		if i == 1 {
 			steady.Store(true)
 		}
 		if i == 2 {
+			w.clockMoved = true
 			w.clockErr = setClockOffset(w.clockFile, "1s")
 		}
 		if !pause(runCtx, time.Until(phase.end)) {
 			break
 		}
+		phase.ended = time.Now()
 		snapshot(phase.name, 1)
 		if i > 0 {
 			w.unheldAt[phase.name] = edge.unheld(w.tokens, phase.end)
@@ -647,16 +831,24 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 	return nil
 }
 
+// phaseAt is the phase whose interval holds at, nil for none.
+func (w *tenfoldWorld) phaseAt(at time.Time) *phaseStats {
+	for _, phase := range w.stats {
+		if !at.Before(phase.start) && at.Before(phase.end) {
+			return phase
+		}
+	}
+	return nil
+}
+
 // validate is scheduled validation n, due at at: Verify on token n mod 21,700 at the verifier of
 // broker (n mod 21,700) mod 2, with a fresh proof, within the validation's deadline.
 func (w *tenfoldWorld) validate(ctx context.Context, done *sync.WaitGroup, n int, at time.Time) {
 	defer done.Done()
 	issued := time.Now()
-	phase := w.stats[0]
-	for _, candidate := range w.stats {
-		if !at.Before(candidate.start) && at.Before(candidate.end) {
-			phase = candidate
-		}
+	phase := w.phaseAt(at)
+	if phase == nil {
+		phase = w.stats[0]
 	}
 	phase.offered.Add(1)
 	// Concurrent validations raise the phase's largest lag by compare-and-swap, so a smaller lag
@@ -935,18 +1127,44 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 				map[string]any{"revoke_sent": s.revokeSent.UTC().Format(time.RFC3339Nano), "revoke_answered": s.revokeAnswered.UTC().Format(time.RFC3339Nano),
 					"last_acceptance_seconds": seconds(took), "late_admissions": len(late)})
 		}
-		phaseRows[name] = map[string]any{"start": stats.start.UTC().Format(time.RFC3339Nano), "end": stats.end.UTC().Format(time.RFC3339Nano),
-			"offered": offered, "succeeded": succeeded, "renewal_lapses": latePositions, "unheld_at_end": unheldDetail}
+		facts := map[string]any{"start": stats.start.UTC().Format(time.RFC3339Nano), "end": stats.end.UTC().Format(time.RFC3339Nano),
+			"scheduled": stats.scheduled, "scheduled_per_second": stats.scheduledRate(), "offered": offered, "succeeded": succeeded,
+			"late": stats.late.Load(), "timeouts": stats.timeouts.Load(), "unreachable": stats.unready.Load(), "not_active": stats.inactive.Load(),
+			"other": stats.other.Load(), "renewal_calls": calls, "renewal_failures": failures, "renewal_lapses": latePositions, "unheld_at_end": unheldDetail}
+		if !stats.began.IsZero() {
+			facts["start_read"] = stats.began.UTC().Format(time.RFC3339Nano)
+		}
+		if steady, read := stats.steady(); read {
+			facts["end_read"] = stats.ended.UTC().Format(time.RFC3339Nano)
+			facts["steady_seconds"] = seconds(steady)
+		}
+		phaseRows[name] = facts
 	}
 	w.rep.check("tenfold.bulk-50000",
 		bulkErr == nil && bulkStatus == http.StatusOK && bulkResults == tenfoldBulkPositions && bulkLive == tenfoldBulkPositions && bulkSession == tenfoldBulkPositions,
 		"one 50,000-position call answers every unaffected position live, for its own session",
 		fmt.Sprintf("HTTP %d in %.1f s: %d results, %d live, %d naming the session %s", bulkStatus, bulkTook.Seconds(), bulkResults, bulkLive, bulkSession, errText(bulkErr)), nil)
-	peaks := []int{w.verifiers[0].LivePeak(), w.verifiers[1].LivePeak()}
-	w.rep.check("tenfold.capacity", ciphertoken.CacheCapacity >= 2*(peaks[0]+peaks[1]),
-		"the verifier's cache capacity is at least twice the measured peak of distinct live tokens",
-		fmt.Sprintf("capacity %d against live peaks %d and %d (%d together)", ciphertoken.CacheCapacity, peaks[0], peaks[1], peaks[0]+peaks[1]),
-		map[string]any{"capacity": ciphertoken.CacheCapacity, "live_peaks": peaks})
+	// Each verifier validates the unaffected tokens of its parity (validate), and its floor is read
+	// over those alone: the samples verifier A also probes are no unaffected load.
+	var peaks, floors [2]int
+	for i := range peaks {
+		var validated []string
+		for k := i; k < len(w.tokens); k += 2 {
+			validated = append(validated, w.tokens[k])
+		}
+		peaks[i], floors[i] = w.verifiers[i].LivePeak(), liveFloor(w.transports[i].measure, validated)
+	}
+	capacityObserved := fmt.Sprintf("capacity %d against live peaks %d and %d (%d together, twice that %d); the probe's floors under them %d and %d",
+		ciphertoken.CacheCapacity, peaks[0], peaks[1], peaks[0]+peaks[1], 2*(peaks[0]+peaks[1]), floors[0], floors[1])
+	wrongCapacity := capacityWrong(peaks, floors, ciphertoken.CacheCapacity)
+	if len(wrongCapacity) > 0 {
+		capacityObserved = "wrong: " + strings.Join(wrongCapacity, "; ") + "; " + capacityObserved
+	}
+	w.rep.check("tenfold.capacity", len(wrongCapacity) == 0,
+		"each verifier's measured peak of distinct live tokens (LivePeak) is at least the probe's own floor for it, and that floor is above 0; the floor is the most unaffected tokens of that verifier whose live answers held at one moment, in the probe's records of the verifier's latest four introspections of each token, each answer counted from 250 ms after it was read to 250 ms before its send plus valid_for; and the verifiers' cache capacity is at least twice the peaks' sum",
+		capacityObserved,
+		map[string]any{"capacity": ciphertoken.CacheCapacity, "live_peaks": peaks, "live_floors": floors,
+			"floor_slack_seconds": seconds(windowSlack), "floor_flights_per_token": recentFlights})
 	var verifierWords []string
 	verifierDetail := map[string]any{}
 	for i, role := range []string{"candidate-a", "candidate-b"} {
@@ -974,14 +1192,148 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 		cpu[phase.name] = map[string]any{"start": readings[0], "end": readings[1], "used": used}
 		cpuWords = append(cpuWords, fmt.Sprintf("%s %v", phase.name, used))
 	}
-	w.rep.add("tenfold.report", true, "the run's identity, population, schedule, intervals, replicas, caller classes and rates",
-		fmt.Sprintf("head %s, two broker processes on one database, %d tokens every %s, renewers every %ds, phases %v; scalar verifiers: %s; CPU seconds used in each phase: %s",
-			shortCommit(w.o.head), tenfoldPopulation, tenfoldCycle, tenfoldRenewSeconds, tenfoldPhases, strings.Join(verifierWords, "; "), strings.Join(cpuWords, "; ")),
-		map[string]any{"head": w.o.head, "control": w.o.control, "replicas": 2, "population": tenfoldPopulation, "cycle_seconds": tenfoldCycle.Seconds(),
-			"scheduled_per_second": float64(tenfoldPopulation) / tenfoldCycle.Seconds(), "steady_seconds": tenfoldSteadySeconds, "renew_seconds": tenfoldRenewSeconds,
+	probe := probeBuild()
+	wrong := w.reportWrong(probe)
+	steadyWords := make([]string, 0, len(tenfoldPhases))
+	steadySeconds, scheduledRates := map[string]any{}, map[string]float64{}
+	for _, phase := range w.stats[1:] {
+		scheduledRates[phase.name] = phase.scheduledRate()
+		held := "its end never read"
+		steadySeconds[phase.name] = nil
+		if steady, read := phase.steady(); read {
+			held = fmt.Sprintf("%.3f s", steady.Seconds())
+			steadySeconds[phase.name] = seconds(steady)
+		}
+		steadyWords = append(steadyWords, fmt.Sprintf("%s %s, %d scheduled (%g a second)", phase.name, held, phase.scheduled, phase.scheduledRate()))
+	}
+	brokerCommits := map[string]string{}
+	for role, built := range w.builds {
+		brokerCommits[role] = built.words()
+	}
+	observed := fmt.Sprintf("head %s; the probe built from %s, the brokers from %s and %s; %d unaffected tokens, %d distinct; two broker processes (pids %d and %d) on one database, each token every %s, renewers every %ds; steady phases, from start to the probe's reading of the end: %s; scalar verifiers: %s; CPU seconds used in each phase: %s",
+		w.o.head, probe.words(), w.builds["candidate-a"].words(), w.builds["candidate-b"].words(), len(w.tokens), distinctCount(w.tokens),
+		w.pids["candidate-a"], w.pids["candidate-b"], tenfoldCycle, tenfoldRenewSeconds, strings.Join(steadyWords, "; "),
+		strings.Join(verifierWords, "; "), strings.Join(cpuWords, "; "))
+	if len(wrong) > 0 {
+		observed = "missing or wrong: " + strings.Join(wrong, "; ") + "; " + observed
+	}
+	w.rep.check("tenfold.report", len(wrong) == 0,
+		"the head is the full commit the probe and both broker processes were built from; 21,700 distinct unaffected tokens are registered; each steady phase is scheduled at 2,712.5 validations a second and holds at least 64 s from its start to the probe's reading of its end, where its error counts and renewal lapses are read; both brokers' pids are read, and the CPU seconds of the probe and of each broker are numbers at each phase's start and end; each scalar verifier introspects and records a valid_for; the broker's clock is set 1 s ahead for the failover and back after the run, each without error",
+		observed,
+		map[string]any{"head": w.o.head, "probe_commit": probe.words(), "broker_commits": brokerCommits, "pids": w.pids, "control": w.o.control,
+			"replicas": 2, "population": len(w.tokens), "distinct_tokens": distinctCount(w.tokens), "cycle_seconds": tenfoldCycle.Seconds(),
+			"scheduled_per_second": scheduledRates, "steady_seconds": steadySeconds, "renew_seconds": tenfoldRenewSeconds,
 			"caller_classes": []string{"scalar verifier (two processes)", "batch renewer 1", "batch renewer 2", "50,000-position call", "scalar revocation sample", "batch revocation sample"},
 			"phases":         phaseRows, "scalar_verifiers": verifierDetail, "cpu_seconds": cpu,
-			"clock_offset": map[string]string{"failover_1s": errText(w.clockErr), "reset_0s": errText(w.clockResetErr)},
+			"clock_offset": map[string]any{"failover_1s_written": w.clockMoved, "failover_1s": errText(w.clockErr), "reset_0s": errText(w.clockResetErr)},
 			"renewal_lapses": map[string]int{"run_wide": lapses, "sent_in_a_steady_phase": attributed, "sent_outside_every_steady_phase": lapses - attributed,
 				"unheld_at_run_end": ended}})
+}
+
+// capacityWrong is each way tenfold.capacity's facts fail it, in words, none when they pass. Each
+// verifier's peak gauge (Verifier.LivePeak) must be a measurement: the probe's own floor of the
+// tokens that verifier held live at once (liveFloor) is above 0, and the peak is not below it.
+// The verifiers' cache capacity must be at least twice the peaks' sum.
+func capacityWrong(peaks, floors [2]int, capacity int) []string {
+	var wrong []string
+	for i, role := range []string{"candidate-a", "candidate-b"} {
+		switch {
+		case floors[i] == 0:
+			wrong = append(wrong, fmt.Sprintf("the probe recorded no live answer at the %s verifier, so nothing measures its peak %d", role, peaks[i]))
+		case peaks[i] < floors[i]:
+			wrong = append(wrong, fmt.Sprintf("the %s verifier's peak %d is below the %d tokens the probe saw it hold live at once", role, peaks[i], floors[i]))
+		}
+	}
+	if capacity < 2*(peaks[0]+peaks[1]) {
+		wrong = append(wrong, fmt.Sprintf("the capacity %d is below twice the peaks' sum, %d", capacity, 2*(peaks[0]+peaks[1])))
+	}
+	return wrong
+}
+
+// reportWrong is each fact tenfold.report reads that is missing or wrong, in words, none when
+// every one holds. The head is a full commit, the one the probe (probe) and both broker processes
+// were built from (builds). 21,700 distinct unaffected tokens are registered. Each steady phase's
+// schedule places 2,712.5 validations a second, and the phase holds at least 64 s
+// (phaseStats.steady), its end read and with it its error counts and renewal lapses. Both
+// brokers' pids are read, and the CPU seconds of the probe and of each broker are numbers at each
+// phase's start and end. Each scalar verifier's transport carried introspections and recorded a
+// valid_for. The broker's clock was set 1 s ahead for the failover and back after the run, each
+// without error.
+func (w *tenfoldWorld) reportWrong(probe builtCommit) []string {
+	var wrong []string
+	if !fullCommit.MatchString(w.o.head) {
+		wrong = append(wrong, fmt.Sprintf("the head %q is no full 40-hex commit", w.o.head))
+	}
+	if probe.err != nil || probe.commit != w.o.head {
+		wrong = append(wrong, "the probe was built from "+probe.words()+", not the head")
+	}
+	roles := []string{"candidate-a", "candidate-b"}
+	for _, role := range roles {
+		if built := w.builds[role]; built.err != nil || built.commit != w.o.head {
+			wrong = append(wrong, fmt.Sprintf("the %s broker was built from %s, not the head", role, built.words()))
+		}
+	}
+	if tokens, distinct := len(w.tokens), distinctCount(w.tokens); tokens != checkPopulation || distinct != checkPopulation {
+		wrong = append(wrong, fmt.Sprintf("%d unaffected tokens are registered, %d of them distinct, not 21,700", tokens, distinct))
+	}
+	for _, phase := range w.stats[1:] {
+		if rate := phase.scheduledRate(); rate != checkRate {
+			wrong = append(wrong, fmt.Sprintf("the %s phase's schedule placed %d validations in its %s, %g a second, not 2,712.5", phase.name, phase.scheduled, phase.end.Sub(phase.start), rate))
+		}
+		_, counted := w.unheldAt[phase.name]
+		switch steady, read := phase.steady(); {
+		case !read || !counted:
+			wrong = append(wrong, fmt.Sprintf("the run never read the %s phase's end, so its steady interval, error counts and renewal lapses are missing", phase.name))
+		case steady < checkSteady:
+			wrong = append(wrong, fmt.Sprintf("the %s phase held %.3f s from its start to the probe's reading of its end, under 64 s", phase.name, steady.Seconds()))
+		}
+	}
+	for _, role := range roles {
+		if w.pids[role] == 0 {
+			wrong = append(wrong, fmt.Sprintf("brokers.json named no pid of the %s broker", role))
+		}
+	}
+	for _, phase := range w.stats {
+		readings, read := w.cpu[phase.name]
+		if !read {
+			wrong = append(wrong, fmt.Sprintf("no CPU seconds were read at the %s phase's start and end", phase.name))
+			continue
+		}
+		for at, reading := range readings {
+			for _, name := range append([]string{"probe"}, roles...) {
+				if _, number := reading[name].(float64); !number {
+					wrong = append(wrong, fmt.Sprintf("the %s CPU seconds at the %s phase's %s are %v, no number", name, phase.name, [2]string{"start", "end"}[at], reading[name]))
+				}
+			}
+		}
+	}
+	for i, role := range roles {
+		trips, validFor, _, _ := w.transports[i].measure.summary()
+		recorded := 0
+		for key, n := range validFor {
+			if key != "none" {
+				recorded += n
+			}
+		}
+		if len(trips) == 0 || recorded == 0 {
+			wrong = append(wrong, fmt.Sprintf("the %s verifier's transport carried %d introspections and recorded %d answers' valid_for", role, len(trips), recorded))
+		}
+	}
+	if !w.clockMoved || w.clockErr != nil || w.clockResetErr != nil {
+		ahead := "never written, as the run did not reach the failover phase"
+		if w.clockMoved {
+			ahead = errText(w.clockErr)
+		}
+		wrong = append(wrong, fmt.Sprintf("the broker's clock set 1 s ahead for the failover: %s; set back to 0 s after the run: %s", ahead, errText(w.clockResetErr)))
+	}
+	return wrong
+}
+
+// distinctCount is how many distinct strings tokens holds.
+func distinctCount(tokens []string) int {
+	distinct := make(map[string]struct{}, len(tokens))
+	for _, token := range tokens {
+		distinct[token] = struct{}{}
+	}
+	return len(distinct)
 }
