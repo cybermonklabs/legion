@@ -699,6 +699,7 @@ test("web: an older server's scoped agents refusal reads states once, not again 
     atLeastOne(refused, "routed scoped agents refusals");
     await pauseClock(page);
     await reads.settle(WINDOW_READS);
+    const windowStart = requests.length;
     await runTimerWindow(page, reads, sockets, 60_000);
     // `refused` in web/src/api/live-socket.ts: each INVALID_FRAME refusal makes the page close its
     // socket with 4000 and open another after the lost socket's backoff, and each new socket sends
@@ -716,10 +717,14 @@ test("web: an older server's scoped agents refusal reads states once, not again 
     );
     if (closed.at(-1) !== undefined) expect(closed.at(-1), "the newest socket").toEqual(letGo);
     expect(requests.filter((url) => url.pathname === "/api/v1/agents/states")).toHaveLength(1);
+    // An INVALID_FRAME shows an older build, so every other list view reads its route once.
+    const otherListReads = requests
+      .map((url, index) => ({ index, path: url.pathname }))
+      .filter(({ path }) => LIST_ROUTES.test(path) && path !== "/api/v1/agents/states");
+    expect(otherListReads.map(({ path }) => path)).toEqual(["/api/v1/credential-requests"]);
     expect(
-      requests
-        .filter((url) => LIST_ROUTES.test(url.pathname) && url.pathname !== "/api/v1/agents/states")
-        .map(String)
+      otherListReads.filter(({ index }) => index >= windowStart),
+      "other list reads inside the 60 s window"
     ).toEqual([]);
   } finally {
     await context.close();
