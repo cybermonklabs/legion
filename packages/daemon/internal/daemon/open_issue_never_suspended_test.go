@@ -212,7 +212,11 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	putOutboxIssue(t, pool, records, runningIssue)
 	working(tester, "running-task", phase.Testing)
 	working(implementer, "check-task", "")
+	// The check names the run it opened in, as every check workflow's openCheck opens does
+	// (Generation and OpenedGeneration): a check of no generation is one an older binary opened,
+	// which no close of an earlier run's checks takes (workflow's ofRunBefore).
 	check := openCheck(issues[4], "merged")
+	check.Generation, check.OpenedGeneration = issues[4].Generation, issues[4].Generation
 	putProductionCheck(t, pool, records, check)
 	// The check is of the child's merge, which the record keeps whole (its final head and base): the
 	// todo on the merged child starts its next change at once, which closes the open check not_run
