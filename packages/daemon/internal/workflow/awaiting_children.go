@@ -364,9 +364,10 @@ func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, s TaskScope) (r
 // builds one (task) on the task standing in to, at the standing of the work there (standingPart),
 // as it was composed, with none of the decorations the start would have added, which the return's
 // start adds once to the task it gives, after the words that name the return and the children
-// that merged (ReturnFromChildren, start). So the testing task the return builds for a held testing
-// that the implementer's completion raised opens with the held task, since both are built over the
-// implementer's handoff. The release of a hold (retryPhase) holds the task the same way, built on
+// that merged (ReturnFromChildren, start). The testing task the return builds for a held testing
+// is a task of its own, built over the implementer's handoff as the held one is, with the return's
+// reason before the text of the task's block (taskReported), so it does not open with the held
+// task's words. The release of a hold (retryPhase) holds the task the same way, built on
 // the task it has put back in the held phase. The notice it sends carries what the one it replaces
 // (noticeFor) would have carried, with ended, the role whose step the move ends. It tells no role
 // that its phase ended: each move it holds is the completion or the move back of the role it

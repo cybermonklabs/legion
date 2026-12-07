@@ -49,10 +49,10 @@ func TestAReviewStepOfAnOwnersPlanIsToldTheCommitTheReviewBeforeItRead(t *testin
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, engine, apply := plannedReviewRoundOne(t)
-			first := reviewerRow(t, pool)
-			readsReviewingTask(t, "review step 1", first.EntryTask, 1)
-			if !strings.Contains(first.EntryTask, reviewedPartOf("none")) {
-				t.Fatalf("the first review step's task = %q, want it to name no reviewed commit (%q): no review came before it", first.EntryTask, reviewedPartOf("none"))
+			first := reviewerEntry(t, pool)
+			readsReviewingTask(t, "review step 1", first.Entry.Task, 1)
+			if !strings.Contains(first.Entry.Task, reviewedPartOf("none")) {
+				t.Fatalf("the first review step's task = %q, want it to name no reviewed commit (%q): no review came before it", first.Entry.Task, reviewedPartOf("none"))
 			}
 			apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 			assertWalksAt(t, pool, engine, "LEGION-208", phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
@@ -63,20 +63,20 @@ func TestAReviewStepOfAnOwnersPlanIsToldTheCommitTheReviewBeforeItRead(t *testin
 			}
 			backToReviewing(t, apply, 2)
 			assertWalksAt(t, pool, engine, "LEGION-208", phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
-			second := reviewerRow(t, pool)
-			if second.Entry <= first.Entry {
-				t.Fatalf("the second review step's row is on entry %d, want one above the first's %d", second.Entry, first.Entry)
+			second := reviewerEntry(t, pool)
+			if second.Entry.Entry <= first.Entry.Entry {
+				t.Fatalf("the second review step's run is on entry %d, want one above the first's %d", second.Entry.Entry, first.Entry.Entry)
 			}
-			readsReviewingTask(t, "review step 2", second.EntryTask, 2)
-			named := strings.Contains(second.EntryTask, reviewedPartOf(headOne))
+			readsReviewingTask(t, "review step 2", second.Entry.Task, 2)
+			named := strings.Contains(second.Entry.Task, reviewedPartOf(headOne))
 			if tc.removed {
-				if named || !strings.Contains(second.EntryTask, reviewedPartOf("none")) {
-					t.Fatalf("control: the second review step's task = %q, want it to name no reviewed commit (%q): the record of the first review was removed", second.EntryTask, reviewedPartOf("none"))
+				if named || !strings.Contains(second.Entry.Task, reviewedPartOf("none")) {
+					t.Fatalf("control: the second review step's task = %q, want it to name no reviewed commit (%q): the record of the first review was removed", second.Entry.Task, reviewedPartOf("none"))
 				}
 				return
 			}
 			if !named {
-				t.Fatalf("the second review step's task = %q, want it to name %s, the commit the first review read", second.EntryTask, headOne)
+				t.Fatalf("the second review step's task = %q, want it to name %s, the commit the first review read", second.Entry.Task, headOne)
 			}
 		})
 	}

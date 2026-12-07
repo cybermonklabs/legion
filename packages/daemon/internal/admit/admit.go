@@ -2101,6 +2101,16 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	stored.Resolved = o.Resolved
 	stored.LingerUntil = nil
 	stored.LastDispatchSeq = o.Seq
+	// The carried run goes on at the step it stood at, so its plan goes with it, each task where it
+	// stood; an orphan that ran before plans has none, and the carry writes nothing. It is carried
+	// before the issue is written at its new generation, because that write reads where the issue
+	// stands from that generation's plan rows (workflow's derivedStanding): with none yet, it would
+	// put the carried run at admitted beside the start its open children hold.
+	if orphan {
+		if err := a.store.CarryPlan(ctx, tx, stored.Key, oldGeneration, stored.Generation, true); err != nil {
+			return fmt.Errorf("carry the plan to re-admitted orphan %s: %w", stored.Key, err)
+		}
+	}
 	if err := a.engine.WriteIssue(ctx, tx, stored); err != nil {
 		return fmt.Errorf("record re-admission %s: %w", stored.Key, err)
 	}
@@ -2177,11 +2187,6 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 			if err := a.store.PutPullRequest(ctx, tx, pr); err != nil {
 				return fmt.Errorf("carry pull request #%d on %s to re-admitted orphan %s: %w", pr.Number, pr.Branch, stored.Key, err)
 			}
-		}
-		// The carried run goes on at the step it stood at, so its plan goes with it, each task
-		// where it stood; an orphan that ran before plans has none, and the carry writes nothing.
-		if err := a.store.CarryPlan(ctx, tx, stored.Key, oldGeneration, stored.Generation, true); err != nil {
-			return fmt.Errorf("carry the plan to re-admitted orphan %s: %w", stored.Key, err)
 		}
 		if oldBinding != nil {
 			moved := *oldBinding

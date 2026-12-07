@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -89,10 +90,11 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Reviewing)
 	keyed := wakeTokenOf(t, root.Key, claim.RoleTester)
-	reviewer := record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: keyed, StepTask: "a", StepPlace: 3, Entry: 2,
+	reviewer := record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: keyed, StepTask: "a", StepPlace: 3,
 		Decision: &record.ReviewDecision{State: "approved", Head: "head-42"}}
 	seedPhase(t, pool, reviewer)
 	seedStepRun(t, pool, root.Key, root.Generation, []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 3, keyed)
+	seedEntry(t, pool, root.Key, claim.RoleReviewer, record.RunEntry{Entry: 2}, seededRaisedAt)
 	stuck := round{outcome: roundStuck, cause: stuckMergeState, head: "head-42", state: "blocked", reason: "GitHub answers blocked for head head-42"}
 
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -147,10 +149,14 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 		pool := migratedPool(t)
 		seedIssue(t, pool, issue)
 		seedSlot(t, pool, record.Slot{Issue: entryIssue, Index: 0})
-		seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleImplementer, Claim: keyed, StepTask: "a", StepPlace: 1, Entry: 1})
-		seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2,
-			Entry: seededEntry, EntryTask: seededEntryTask, EntryRaisedAt: seededRaisedAt})
+		seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleImplementer, Claim: keyed, StepTask: "a", StepPlace: 1})
+		seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2})
 		seedStepRun(t, pool, entryIssue, 1, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, keyed)
+		// The agent worked the implementer's step first, at entry 1, and stands on the tester's
+		// entry, each on the run of its step (seedRunAt, seedEntry).
+		seedRunAt(t, pool, entryIssue, 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1}, keyed, record.RunEntry{Entry: 1},
+			seededRaisedAt.Add(-time.Hour), false)
+		seedEntry(t, pool, entryIssue, claim.RoleTester, record.RunEntry{Entry: seededEntry, Task: seededEntryTask}, seededRaisedAt)
 		if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by, step_at)
 			values ($1, 'legion', $2, $2, 'tester', 1, 'ses', '/sessions/ses.jsonl', $3, 0, 0, 0, 0, $4, $5)`,
@@ -242,7 +248,8 @@ func TestAWakeStartsTheWorkerOfTheRolesStep(t *testing.T) {
 			string(agent), wakeProjectToken(t), agentState, suspendedBy, int64(wakeIssueGeneration)); err != nil {
 			t.Fatalf("seed the claim on the reviewer's step: %v", err)
 		}
-		seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: agent, StepTask: "a", StepPlace: 3, Entry: 1})
+		seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: agent, StepTask: "a", StepPlace: 3})
+		seedEntry(t, rig.pool, "LEGION-208", claim.RoleReviewer, record.RunEntry{Entry: 1}, seededRaisedAt)
 		return rig
 	}
 
@@ -297,7 +304,8 @@ func TestASettlementTellsNoRecipientWhoseClaimItWoke(t *testing.T) {
 			}
 			rig := newWakeRigOn(t, ownPlan)
 			if tc.one {
-				seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: implementer, StepTask: "a", StepPlace: 2, Entry: 1})
+				seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: implementer, StepTask: "a", StepPlace: 2})
+				seedEntry(t, rig.pool, "LEGION-208", claim.RoleTester, record.RunEntry{Entry: 1}, seededRaisedAt)
 			} else {
 				setWakeIssuePhase(t, rig.pool, phase.Testing)
 			}
@@ -333,7 +341,8 @@ func TestTheStoredIdleViewGivesEachClaimOfARoleItsOwnServingRun(t *testing.T) {
 			t.Fatalf("seed the claim %s: %v", c.token, err)
 		}
 	}
-	seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: worker, StepTask: "a", StepPlace: 3, Entry: 1})
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: worker, StepTask: "a", StepPlace: 3})
+	seedEntry(t, rig.pool, "LEGION-208", claim.RoleReviewer, record.RunEntry{Entry: 1}, seededRaisedAt)
 	st, err := store.Open(ctx, rig.pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store over the test pool: %v", err)
@@ -415,14 +424,17 @@ func TestEveryClaimSparesTheRoleWhoseStepsWorkerIsExcepted(t *testing.T) {
 				values ($1, 'legion', $2, $2, 'tester', 1, '', '', 'idle', 0, 0, 0, 0)`, string(keyed), root.Key); err != nil {
 				t.Fatalf("store the claim %s: %v", keyed, err)
 			}
-			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleTester, Claim: keyed, Entry: 1})
+			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleTester, Claim: keyed})
 			if tc.onStep {
 				seedStepRun(t, pool, root.Key, root.Generation, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, keyed)
+				seedEntry(t, pool, root.Key, claim.RoleTester, record.RunEntry{Entry: 1}, seededRaisedAt)
 			} else {
 				// The issue stands in testing on today's plan, its tester's step started under the
-				// release before, which counted no start of it: the tester works no open run.
+				// release before, which counted no start of it and raised the tester's entry on its
+				// row: the tester works no open run.
 				seedAt(t, pool, root, phase.Testing)
 				startedUncounted(t, pool, root.Key, placeOf("step", 3))
+				releaseBeforeEntry(t, pool, root.Key, claim.RoleTester, 1, seededRaisedAt)
 			}
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				return engine.everyClaim(ctx, tx, root, "suspend", "a test", tc.except...)
