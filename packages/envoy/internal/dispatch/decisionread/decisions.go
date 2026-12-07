@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Node names one node Decisions reads: Kind and ID as graph_nodes keys it. A `decision` block
@@ -295,12 +296,14 @@ func nodesRead() string {
 	        where g.kind = '` + refs.BlockNodeKind + `' and k.artifact_id = doc.id and k.block_id = place.block_id)
 	from unnest($1::text[], $2::text[]) with ordinality as w (kind, id, n)
 	join graph_nodes g on g.kind = w.kind and g.id = w.id and ` + refs.VisibleRow("g", "$3") + `
-	left join asks q on g.kind = '` + graphstore.KindAsk + `'
-		and q.id = case when g.id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then g.id::uuid end
+	left join lateral (select ` + store.CanonicalUUID("g.id") + ` as id offset 0) ask_address on true
+	left join asks q on g.kind = '` + graphstore.KindAsk + `' and q.id = ask_address.id
 	left join lateral (
 		select a.* from artifacts a where g.kind = '` + graphstore.KindAsk + `' and a.id = q.block_artifact_id
 		union all
-		select a.* from artifacts a where g.kind = '` + refs.BlockNodeKind + `' and a.ref_key = split_part(g.id, '#', 1)
+		select a.* from (select split_part(g.id, '#', 1) as ref_key offset 0) addressed
+		join artifacts a on a.ref_key = addressed.ref_key
+		where g.kind = '` + refs.BlockNodeKind + `'
 	) doc on true
 	left join lateral (
 		select b.artifact_id, b.block_id, b.changed_version from document_blocks b
@@ -431,7 +434,10 @@ func readLinks(ctx context.Context, q graphstore.Queryer, who model.Actor, kinds
 		`t.to_kind, t.to_id, t.at, t.source_event, t.asserted`,
 		`t.from_kind = w.kind and t.from_id = w.id and t.kind = '`+refs.TupleShaped+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`
 		) s
-		left join artifacts doc on doc.ref_key = split_part(s.to_id, '#', 1)
+		left join lateral (
+			select d.* from (select split_part(s.to_id, '#', 1) as ref_key offset 0) addressed
+			join artifacts d on d.ref_key = addressed.ref_key
+		) doc on true
 		left join document_blocks target on target.node_kind = '`+refs.BlockNodeKind+`' and target.node_address = s.to_id
 		left join artifact_versions target_version on target_version.artifact_id = target.artifact_id
 			and target_version.number = target.changed_version

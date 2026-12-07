@@ -1562,7 +1562,9 @@ var groupISearchAtACutFixture = append(slices.Clone(groupCFixture[:6]),
 
 // plainIndexConditions is plan D6's second list, group I: every statement of the request
 // packages' SQL whose condition applies like, ilike, ~, @>, ?, ?|, ?&, ->>, a cast to text or a
-// concatenation of a column to a column a plain index of a table with a policy keys on, keyed
+// concatenation of a column to a column a plain index of a table with a policy keys on, or compares
+// such a column with a function PostgreSQL holds leaky (split_part, lower, substr, concat, format
+// and the rest of functionOfAnotherColumn's list) of another relation's column, keyed
 // "<package>/<file> <function> #<ordinal>" (a package-level statement's function is "var <name>" or
 // "const <name>"). Each takes F1 or F2, or keeps a plain index of its table as it stands through
 // another condition, with an EXPLAIN in production's collation, or says why it needs none. A
@@ -1574,6 +1576,16 @@ var groupISearchAtACutFixture = append(slices.Clone(groupCFixture[:6]),
 // requireSearchAtACutWindowTestsKeyed), and refs/graph.go loadAskNodes' edit lookup, which compared
 // `e.payload->>'id'` with the ask's id, reads events_ask_payload_id through an owner lookup (F2,
 // group D).
+//
+// F1 moves the function off the indexed column, but that alone does not keep the index: a key
+// compared with a leaky function of another relation's column - `a.ref_key = split_part(x.id,
+// '#', 1)`, as a correlated sub-select's condition or a join's - is held leaky as a whole under row
+// security, so the planner tests it in a filter after the table's policy, over a sequential scan
+// or a hash join of every row (measured as dispatch_app on 5,000 documents, INFRA-6168). The
+// function stands behind `offset 0` instead, in a sub-select of its own that the read joins by
+// two columns - `(select split_part(x.id, '#', 1) as ref_key offset 0) addressed join artifacts a
+// on a.ref_key = addressed.ref_key`, correlated or as a join's left side - which plans as an Index
+// Cond on the key; so does a function of parameters alone, which reads no row's column.
 var plainIndexConditions = map[string]plainIndexCondition{
 	"api/write_advice.go var yourOpenAsksStatement #1": {form: indexFormKept, explain: groupIYourOpenAsks,
 		why: "id::text = any($5) filters the issue's asks, which asks_issue_key reads by issue_key = $1, a leakproof texteq"},
@@ -1631,7 +1643,7 @@ func requirePriorityFieldsReadsKeepTheirIndexes(t *testing.T, database *store.St
 
 // requestSQLPackages are the packages, under internal/dispatch, whose SQL a request runs on the
 // request store: the api package and the packages its handlers read through on s.deps.Store.
-var requestSQLPackages = []string{"api", "refs", "delivery", "legion", "sessionanswers", "asof", "graphstore", "access", "embedqueue"}
+var requestSQLPackages = []string{"api", "refs", "delivery", "legion", "sessionanswers", "asof", "graphstore", "access", "embedqueue", "decisionread"}
 
 // productionCollation is the collation of production's Dispatch database, which a pattern
 // condition's index use depends on: datcollate en_US.UTF8 under the libc provider, read from
@@ -2411,13 +2423,20 @@ func plainIndexColumns(t *testing.T, database *store.Store) map[string]bool {
 // of the second is qualified, which leaves out an update's assignment (`set node_address = $4 ||
 // '#' || p.block_id`), and its concatenation must name a column (concatenatesAColumn): one of
 // literals and parameters alone calls textcat on no column of any row, which PostgreSQL holds
-// leakproof, so it leaves the compared column's index in use.
+// leakproof, so it leaves the compared column's index in use. And a column compared with a
+// function PostgreSQL holds leaky over another relation's column (functionOfAnotherColumn, the
+// column on the left of the comparison): one of parameters alone names no column of any row, and
+// one behind `offset 0` is compared with a column of its own sub-select, so neither matches.
 var (
-	sqlStatementShape      = regexp.MustCompile(`(?is)\b(select|update|delete|insert|where|join)\b`)
-	appliedToColumn        = regexp.MustCompile(`(?i)(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*(not\s+like\b|like\b|ilike\b|~\*|!~\*?|~|@>|\?\|\s|\?&\s|\?\s*'|->>\s*'[^']*'\s*(?:=|<>|!=|<|>|\bin\b|\blike\b|\bilike\b|\bis\b)|::\s*text\b\s*(?:=|<>|!=|<|>|\bin\b|\blike\b|\bilike\b|~))`)
-	castOnTheRightSide     = regexp.MustCompile(`(?i)(?:=|<>|!=)\s*(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*::\s*text\b`)
-	concatenatedOnTheLeft  = regexp.MustCompile(`(?i)(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*\|\|(?:\s*(?:'[^']*'|\$\d+|(?:[a-z_][a-z0-9_]*\.)?[a-z_][a-z0-9_]*)\s*\|\|)*\s*(?:'[^']*'|\$\d+|(?:[a-z_][a-z0-9_]*\.)?[a-z_][a-z0-9_]*)\s*(?:=|<>|!=|\bin\b)`)
-	concatenatedOnTheRight = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)\s*(?:=|<>|!=)\s*([^,;\n=<>!()]*?\|\|\s*(?:'[^']*'|\$\d+|(?:[a-z_][a-z0-9_]*\.)?[a-z_][a-z0-9_]*))`)
+	sqlStatementShape       = regexp.MustCompile(`(?is)\b(select|update|delete|insert|where|join)\b`)
+	appliedToColumn         = regexp.MustCompile(`(?i)(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*(not\s+like\b|like\b|ilike\b|~\*|!~\*?|~|@>|\?\|\s|\?&\s|\?\s*'|->>\s*'[^']*'\s*(?:=|<>|!=|<|>|\bin\b|\blike\b|\bilike\b|\bis\b)|::\s*text\b\s*(?:=|<>|!=|<|>|\bin\b|\blike\b|\bilike\b|~))`)
+	castOnTheRightSide      = regexp.MustCompile(`(?i)(?:=|<>|!=)\s*(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*::\s*text\b`)
+	concatenatedOnTheLeft   = regexp.MustCompile(`(?i)(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*\|\|(?:\s*(?:'[^']*'|\$\d+|(?:[a-z_][a-z0-9_]*\.)?[a-z_][a-z0-9_]*)\s*\|\|)*\s*(?:'[^']*'|\$\d+|(?:[a-z_][a-z0-9_]*\.)?[a-z_][a-z0-9_]*)\s*(?:=|<>|!=|\bin\b)`)
+	concatenatedOnTheRight  = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)\s*(?:=|<>|!=)\s*([^,;\n=<>!()]*?\|\|\s*(?:'[^']*'|\$\d+|(?:[a-z_][a-z0-9_]*\.)?[a-z_][a-z0-9_]*))`)
+	functionOfAnotherColumn = regexp.MustCompile(`(?i)(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*(?:=|<>|!=)\s*(?:any\s*\(\s*)?\b(?:split_part|lower|upper|substr|substring|left|right|btrim|ltrim|rtrim|replace|regexp_replace|concat|concat_ws|format|md5)\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)`)
+	// qualifiedColumn is a column named with its relation, as an argument of a function of
+	// another relation's column names it.
+	qualifiedColumn = regexp.MustCompile(`(?i)\b[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*\b`)
 	// sqlLiteral and sqlWord are a quoted literal and a word of a run of SQL, which
 	// concatenatesAColumn reads; a word after `$` or `::` is a parameter's number or a type.
 	sqlLiteral = regexp.MustCompile(`'[^']*'`)
@@ -2436,6 +2455,51 @@ func concatenatesAColumn(run string) bool {
 		}
 	}
 	return false
+}
+
+// functionOfAnotherRelationsColumn is each match of functionOfAnotherColumn in text whose
+// function's arguments name a column of a relation (qualifiedColumn, quoted literals left out), the
+// compared column at index 2 as every other shape's match holds it.
+func functionOfAnotherRelationsColumn(text string) [][]string {
+	var matches [][]string
+	for _, match := range functionOfAnotherColumn.FindAllStringSubmatch(text, -1) {
+		if qualifiedColumn.MatchString(sqlLiteral.ReplaceAllString(match[3], "''")) {
+			matches = append(matches, match)
+		}
+	}
+	return matches
+}
+
+// TestTheGroupISearchFindsAKeyComparedWithAFunctionOfAnotherRelationsColumn holds the shape
+// functionOfAnotherRelationsColumn finds to the forms measured as dispatch_app (INFRA-6168): a
+// correlated sub-select (A) and a join (B) that compare artifacts.ref_key with split_part of
+// another relation's column read artifacts with no Index Cond and are found; the same key compared
+// with the function behind `offset 0` (C, correlated; E, a join) and with a function of parameters
+// alone plan an Index Cond on artifacts_ref_key_key and are not.
+func TestTheGroupISearchFindsAKeyComparedWithAFunctionOfAnotherRelationsColumn(t *testing.T) {
+	t.Parallel()
+	for _, planted := range []struct {
+		name, sql string
+		found     bool
+	}{
+		{"A, a correlated sub-select", `select (select a.id::text from artifacts a where a.ref_key = split_part(x.id, '#', 1)) from unnest($1::text[]) x(id)`, true},
+		{"B, a join", `select a.id from unnest($1::text[]) x(id) left join artifacts a on a.ref_key = split_part(x.id, '#', 1)`, true},
+		{"C, behind offset 0 in a correlated sub-select", `select (select a.id::text from (select split_part(x.id, '#', 1) as ref_key offset 0) addressed
+			join artifacts a on a.ref_key = addressed.ref_key) from unnest($1::text[]) x(id)`, false},
+		{"E, behind offset 0 as a join's left side", `select a.id from (select split_part(x.id, '#', 1) as ref_key from unnest($1::text[]) x(id) offset 0) addressed
+			left join artifacts a on a.ref_key = addressed.ref_key`, false},
+		{"a function of parameters alone", `select a.id from artifacts a where a.ref_key = split_part($1, '#', 1)`, false},
+	} {
+		matches := functionOfAnotherRelationsColumn(planted.sql)
+		if found := len(matches) > 0; found != planted.found {
+			t.Errorf("%s: the search found %q, want found=%t", planted.name, matches, planted.found)
+		}
+		for _, match := range matches {
+			if match[2] != "ref_key" {
+				t.Errorf("%s: the search names the compared column %q, want ref_key", planted.name, match[2])
+			}
+		}
+	}
 }
 
 // plainIndexCondition site is one statement of group I the search found.
@@ -2481,6 +2545,7 @@ func plainIndexConditionSites(t *testing.T, columns map[string]bool) []plainInde
 								matches = append(matches, match)
 							}
 						}
+						matches = append(matches, functionOfAnotherRelationsColumn(text)...)
 						for _, match := range matches {
 							if !columns[strings.ToLower(match[2])] {
 								continue

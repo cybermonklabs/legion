@@ -675,7 +675,8 @@ const unconfirmedApproval = `exists (select from pull_request_reviews r
 func readWindowPullRequests(ctx context.Context, q refs.Queryer, repo string) ([]WindowPullRequest, error) {
 	rows, err := q.Query(ctx, `
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
-			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number),
+			h.checked_at, exists (select from (select lower(h.repo) as repo offset 0) addressed
+				join pull_request_link_reads l on l.repo = addressed.repo where l.number = h.number),
 			f.head_sha, f.draft, coalesce(f.queued, false), coalesce(f.queue_head, ''),
 			f.queue_request is not null or coalesce(f.queued and f.queue_head <> h.head_sha, false),
 			coalesce(f.queued and f.queue_head = h.head_sha and f.queue_request is null

@@ -257,8 +257,9 @@ func decisionEntriesRead() string {
 			select a.* from artifacts a
 			where m.kind = '` + graphstore.KindAsk + `' and a.id = q.block_artifact_id
 			union all
-			select a.* from artifacts a
-			where m.kind = '` + refs.BlockNodeKind + `' and a.ref_key = split_part(m.id, '#', 1)
+			select a.* from (select split_part(m.id, '#', 1) as ref_key offset 0) addressed
+			join artifacts a on a.ref_key = addressed.ref_key
+			where m.kind = '` + refs.BlockNodeKind + `'
 		) doc on true
 		order by m.kind, m.id`
 }
