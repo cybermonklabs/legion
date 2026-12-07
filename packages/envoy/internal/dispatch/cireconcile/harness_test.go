@@ -195,9 +195,9 @@ func newHarnessBeforeTheListener(t *testing.T, verdict string) *harness {
 	return newHarnessOn(t, verdict, testnats.URL(t))
 }
 
-// newHarnessOn is newHarnessBeforeTheListener on the NATS server at uri. Any options are added to
-// the harness's client after its own, so a test that restarts its server can shorten nats.go's wait
-// between reconnect attempts (bus.WithReconnectWait).
+// newHarnessOn is newHarnessBeforeTheListener on the NATS server at uri. The options are the only
+// ones the harness's client connects with, so a test that restarts its server can shorten
+// nats.go's wait between reconnect attempts (bus.WithReconnectWait).
 func newHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOption) *harness {
 	t.Helper()
 	ctx := t.Context()

@@ -3165,9 +3165,11 @@ func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
 	return extra
 }
 
-// notificationStreamName is the stream the start check and the presence watcher read and log
-// (stream_presence.go). main.go names it because it holds the package's one import of
-// internal/bus that .golangci-boundaries.yml excludes.
+// notificationStreamName is the stream the server reads and names: the start check and the
+// presence watcher log it (stream_presence.go), registerStreamMetric labels its sample with it,
+// and healthzHandler reports it in missing_streams. main.go names it because its import of
+// internal/bus is one that .golangci-boundaries.yml excludes, and stream_presence.go imports
+// no internal/bus.
 const notificationStreamName = bus.Stream
 
 // natsHealth is the connection and notification stream presence reported by /healthz.
@@ -3209,7 +3211,7 @@ func registerStreamMetric(registry *metrics.Registry, presence *streamPresence) 
 	if presence == nil {
 		return
 	}
-	labels := [][2]string{{"stream", bus.Stream}}
+	labels := [][2]string{{"stream", notificationStreamName}}
 	samples := []metrics.GaugeSample{{Labels: labels}, {Labels: labels, Value: 1}}
 	registry.NewGaugeSetFunc("envoy_dispatch_nats_stream_missing", "Whether the last read found the NATS stream missing", func() []metrics.GaugeSample {
 		switch presence.state() {
@@ -3586,7 +3588,7 @@ func healthzHandler(database *store.Store, nats natsHealth, publisher *outbox.Ou
 	if commit != "" {
 		reportedCommit = &commit
 	}
-	notificationStream := []string{bus.Stream}
+	notificationStream := []string{notificationStreamName}
 	return func(w http.ResponseWriter, req *http.Request) {
 		var filesOK *bool
 		filesProbed := make(chan struct{})
