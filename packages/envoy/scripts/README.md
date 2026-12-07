@@ -291,7 +291,7 @@ It contains no raw process logs, requests or credentials.
 The one Output line kept is the work-pool redial test's structured observation, and only its allowlisted fields: backend process ids, the SQLSTATE that refused the first token, and each new backend's fresh mints and sign-in method.
 A passing redial row without that line is UNKNOWN.
 Each child's `failure-sites.json` names, for each test that failed, the `file:line` that each of its own output lines begins with and none of their text, so a failed setup step can be found in the source.
-A failed export round reaches the evidence only as its class: its SQLSTATE, or one name from a fixed list.
+A failed export round reaches the evidence only as its class: its SQLSTATE, one name from a fixed list, or the pure projection's own fixed code.
 
 Exit codes: 0 means all required observations passed and causal controls were caught.
 1 means failure, 2 means usage, and 3 means unjudged work.

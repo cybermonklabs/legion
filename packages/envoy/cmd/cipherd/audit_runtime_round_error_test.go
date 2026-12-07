@@ -25,6 +25,10 @@ const auditRoundFailed = "audit export: a round left work unexported"
 // auditSQLState finds the code pgx's PgError writes at the end of its text.
 var auditSQLState = regexp.MustCompile(`\(SQLSTATE ([0-9A-Z]{5})\)`)
 
+// auditProjectionCode finds the fixed code audit.ProjectionError writes, the pure projection's
+// own refusal: a word of its source, never of the row.
+var auditProjectionCode = regexp.MustCompile(`audit projection: ([a-z0-9_]+) at output byte [0-9]+`)
+
 // auditRoundErrorClasses are the classes auditRoundErrorClass names after a SQLSTATE, each with
 // the text it is matched by, first match winning. Where this module or the standard library names
 // the error, the text is that error's own, which a wrapping error carries as errors.Is matches it:
@@ -53,6 +57,11 @@ var auditRoundErrorClasses = []struct{ class, text string }{
 	{"connection-refused", syscall.ECONNREFUSED.Error()},
 	{"broken-pipe", syscall.EPIPE.Error()},
 	{"io-timeout", "i/o timeout"},
+	{"closed-connection", "use of closed network connection"},
+	{"conn-closed", "conn closed"},
+	{"conn-busy", "conn busy"},
+	{"pool-closed", "closed pool"},
+	{"archive-framing", "audit archive batch: candidate framing"},
 	{"archive-storage", "archive object"},
 	{"eof", io.EOF.Error()},
 }
@@ -62,7 +71,8 @@ const auditRoundErrorOther = "other"
 
 // auditRoundErrorClass classifies a failed round's logged error without keeping any of its text:
 // "sqlstate-" and the code of the first `(SQLSTATE XXXXX)` it carries, otherwise the first class
-// of auditRoundErrorClasses whose text it holds, otherwise auditRoundErrorOther; "" for no error.
+// of auditRoundErrorClasses whose text it holds, otherwise "projection-" and the pure
+// projection's code, otherwise auditRoundErrorOther; "" for no error.
 func auditRoundErrorClass(err string) string {
 	if err == "" {
 		return ""
@@ -74,6 +84,9 @@ func auditRoundErrorClass(err string) string {
 		if strings.Contains(err, c.text) {
 			return c.class
 		}
+	}
+	if code := auditProjectionCode.FindStringSubmatch(err); code != nil {
+		return "projection-" + code[1]
 	}
 	return auditRoundErrorOther
 }
@@ -124,6 +137,9 @@ func TestAuditRoundErrorClassKeepsNoneOfTheText(t *testing.T) {
 		{"failed to connect to `user=audit database=scenario`: 127.0.0.1:5432 (localhost): dial error: dial tcp 127.0.0.1:5432: connect: connection refused", "connection-refused"},
 		{"write tcp 127.0.0.1:41000->127.0.0.1:5432: write: broken pipe", "broken-pipe"},
 		{"read tcp 127.0.0.1:41000->127.0.0.1:5432: i/o timeout", "io-timeout"},
+		{"audit archive row 1/7: audit projection of audit row 7: read tcp 127.0.0.1:41000->127.0.0.1:5432: use of closed network connection", "closed-connection"},
+		{"audit archive row 1/7: audit projection of audit row 7: conn closed", "conn-closed"},
+		{"audit archive row 1/7: audit projection of audit row 7: audit projection: structure at output byte 4194310", "projection-structure"},
 		{fmt.Errorf("create archive object %q: %w", key, errors.New("googleapi: Error 503: backendError")).Error(), "archive-storage"},
 		{"audit archive row 1/7: audit projection of audit row 7: EOF", "eof"},
 		{"audit generation 0b1c: something no class names", auditRoundErrorOther},
@@ -133,6 +149,7 @@ func TestAuditRoundErrorClassKeepsNoneOfTheText(t *testing.T) {
 			t.Errorf("auditRoundErrorClass(%q) = %q, want %q", c.err, got, c.want)
 		}
 		known := got == "" || got == auditRoundErrorOther || strings.HasPrefix(got, "sqlstate-") && auditSQLState.MatchString("(SQLSTATE "+strings.TrimPrefix(got, "sqlstate-")+")") ||
+			strings.HasPrefix(got, "projection-") && auditProjectionCode.MatchString("audit projection: "+strings.TrimPrefix(got, "projection-")+" at output byte 0") ||
 			slices.ContainsFunc(auditRoundErrorClasses, func(k struct{ class, text string }) bool { return k.class == got })
 		if !known {
 			t.Errorf("auditRoundErrorClass(%q) = %q, which is no fixed class", c.err, got)
