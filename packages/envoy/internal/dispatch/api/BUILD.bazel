@@ -1697,35 +1697,19 @@ go_test(
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
         "//packages/envoy-client:dispatch_cli",  # keep
         "//packages/envoy-client:srcs",  # keep
-        # readBrokerReference runs cipher-refgen, whose parseDir follows imports and reads every
-        # non-test Go file. Hold the module's go_tree so its read directories need no hand-kept list.
+        # The Go source the tests read: readBrokerReference runs cipher-refgen, whose parseDir
+        # follows imports and reads every non-test Go file; module_source_test.go parses every one
+        # of the module; api_codes_test.go reads ../routes, ask_event_scope_test.go
+        # ../textversions/rules.go, delivery_live_issue_facts_test.go ../delivery, and
+        # legion_board_read_path_test.go ../legion (with legiontest and metrics) and ../legionfacts.
+        # Hold the module's go_tree so none of those directories needs a hand-kept list.
         "//packages/envoy:go_tree",  # keep
-        "//packages/envoy/cmd/cipher:files_any_go_but_all_any_test_go",  # keep
-        "//packages/envoy/cmd/cipherd:files_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/cmd/dispatch:README.md",  # keep
-        "//packages/envoy/internal/cipher/config:files_any_go_but_all_any_test_go",  # keep
-        "//packages/envoy/internal/cipher/helper:files_any_go_but_all_any_test_go",  # keep
-        "//packages/envoy/internal/cipher/proxy:files_any_go_but_all_any_test_go",  # keep
-        "//packages/envoy/internal/cipher/secretstore/aws/awstest:files_any_go_but_all_any_test_go",  # keep
-        "//packages/envoy/internal/cipher/secretstore/backends:files_any_go_but_all_any_test_go",  # keep
-        "//packages/envoy/internal/cipher/secretstore/gcp:files_any_go_but_all_any_test_go",  # keep
-        "//packages/envoy/internal/cipher/secretstore/gcp/gcptest:files_any_go_but_all_any_test_go",  # keep
-        "//packages/envoy/internal/cipher/secretstore/secretstoretest:files_any_go_but_all_any_test_go",  # keep
-        "//packages/envoy/internal/dispatch/delivery:files_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
         "//packages/envoy/internal/dispatch/githubapp:testdata/compare-not-available.json",  # keep
-        "//packages/envoy/internal/dispatch/legion:files_any_go_but_all_any_test_go",  # keep
-        "//packages/envoy/internal/dispatch/legion/legiontest:legiontest.go",  # keep
-        "//packages/envoy/internal/dispatch/legion/metrics:grow.go",  # keep
-        "//packages/envoy/internal/dispatch/legionfacts:close.go",  # keep
-        "//packages/envoy/internal/dispatch/legionfacts:facts.go",  # keep
-        "//packages/envoy/internal/dispatch/legionfacts:store.go",  # keep
-        "//packages/envoy/internal/dispatch/legionfacts:stored_numbers.go",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
-        "//packages/envoy/internal/dispatch/routes:files_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
-        "//packages/envoy/internal/dispatch/textversions:rules.go",  # keep
     ],
     embed = [":api"],
     embedsrcs = [

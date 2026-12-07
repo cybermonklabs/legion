@@ -17,7 +17,10 @@
 #                              a file or a directory ending in / (every file git tracks under it),
 #                              and why the target reads it.
 #                              Every tracked tagged non-test Go file absent from all Go rules'
-#                              srcs needs such a row or a TAGGED_GO_EXEMPT entry with its reason.
+#                              srcs needs such a row or a TAGGED_GO_EXEMPT entry with its reason;
+#                              each entry is such a file, and the search finds at least one.
+#                              row_names, which says whether a row names a file, gives each of
+#                              ROW_NAMES_ROWS below its answer.
 #   ignored-directories-untracked no directory REPO.bazel's ignore_directories names holds a
 #                              file git tracks: Bazel reads no file there, so no target holds
 #                              it and a change to it reaches no target's key, whatever test
@@ -547,16 +550,6 @@ def every_test_target_in_a_configuration():
         problems.append(f"{label}: no pattern of a configuration of {CONFIGURATIONS} holds it, so no job requests it")
 
 
-# The files and directories a target reads beyond what its own lines name: (target, path, why). A
-# path is a file, which must be a source file of deps(target), or a directory ending in /, every
-# file of which git tracks must be one: a target that reads a directory whole reads every file
-# under it, so a change to one must change the target's key. The rows of a non-test Go file whose
-# build constraint Gazelle reads as false (packages/envoy/cmd/cipherd's test_time_unit.go and
-# packages/envoy/cmd/cipher's renew_test_unit.go, both cipher_test_time_unit) name each target that
-# runs a reader of it other than Bazel's own compile: cipher-refgen's parseDir, dispatch-modules'
-# check, and a host go build with -tags cipher_test_time_unit. The repository- and module-wide
-# walks of the Go tests hold such a file through a tree aggregate, which tree-aggregates-complete
-# holds whole.
 STEP_TRANSITIVE_READS = [
     (
         "//.github/actions/architecture-check:action_run",
@@ -821,32 +814,67 @@ STEP_TRANSITIVE_READS = [
 # name a file without holding it, and a glob or select can hold one without spelling its name.
 TAGGED_GO_EXEMPT = {
     "scripts/e2e/lib/live-rig-grants.go":
-        "read only by lib/live-rig.sh, which no target or workflow runs",
+        "//scripts/e2e/lib:bun_test holds it and live-rig.sh (its data's glob of **) and runs functions of "
+        "live-rig.sh by name (`scripts/e2e/lib/live-rig.test.ts#harness`), none of which reads this file: only "
+        "`scripts/e2e/lib/live-rig.sh#live_rig_proof` does, which no Bazel target runs. e2e.yaml runs it, "
+        "through scripts/e2e/live-rig-smoke.sh, on the e2e label, nightly and on dispatch, whatever a change touches",
 }
 
 
+def row_names(row, path):
+    """Whether the path of a STEP_TRANSITIVE_READS row names the file path: a row that ends in / is
+    a directory, which names every file under it, and any other row names the one file it is."""
+    return path.startswith(row) if row.endswith("/") else path == row
+
+
+# row_names' answers, which step-transitive-reads holds it to: a row's path, a file, whether the
+# row names the file, and why.
+ROW_NAMES_ROWS = [
+    ("packages/envoy/cmd/dispatch/", "packages/envoy/cmd/dispatch/main.go", True, "a file under a directory row"),
+    ("packages/envoy/cmd/dispatch/", "packages/envoy/cmd/dispatch/x/y.go", True, "a file in a directory under a directory row"),
+    ("packages/envoy/cmd/dispatch/", "packages/envoy/cmd/dispatch.go", False, "a file beside a directory row, whose name starts with the directory's"),
+    ("packages/envoy/cmd/dispatch/", "packages/envoy/cmd/dispatch-modules/x.go", False, "a file in a sibling directory whose name starts the same"),
+    ("packages/envoy/cmd/cipherd/test_time_unit.go", "packages/envoy/cmd/cipherd/test_time_unit.go", True, "a file row and its own file"),
+    ("packages/envoy/cmd/cipherd/test_time_unit.go", "packages/envoy/cmd/cipherd/config.go", False, "a file row and a file beside it"),
+    ("packages/envoy/cmd/dispatch", "packages/envoy/cmd/dispatch/main.go", False, "a row with no / at its end, which is a file, and a file under a directory of that name"),
+]
+
+
 def tagged_go_readers():
-    """Every tracked tagged non-test Go file in no Go rule's srcs has a reader row or exemption."""
+    """Every tracked tagged non-test Go file in no Go rule's srcs has a reader row or exemption, each
+    exemption is such a file, and the search finds at least one."""
     sources, error = query('labels(srcs, kind("go_library|go_binary|go_test|go_source", //...))')
     if sources is None:
         problems.append(f"tagged Go files: bazel query of Go rules' srcs fails: {error}")
         return
     held = {path_of(label) for label in sources}
     rows = {path for _, path, _ in STEP_TRANSITIVE_READS}
+    found = set()
     for path in sorted(tracked()):
         if not path.endswith(".go") or path.endswith("_test.go") or path in held:
             continue
         if not re.search(r"^//(?:go:build[ \t]|[ \t]+\+build[ \t])", Path(path).read_text(), re.M):
             continue
-        if path not in rows and path not in TAGGED_GO_EXEMPT:
+        found.add(path)
+        if not any(row_names(row, path) for row in rows) and path not in TAGGED_GO_EXEMPT:
             problems.append(f"{path}: has a build constraint and is in no Go rule's srcs, but no "
                             "STEP_TRANSITIVE_READS row or TAGGED_GO_EXEMPT entry names it")
+    if not found:
+        problems.append("tagged Go files: the search finds no tracked, tagged, non-test Go file in no Go rule's srcs, "
+                        "so this check reads nothing")
+    for path in sorted(set(TAGGED_GO_EXEMPT) - found):
+        problems.append(f"{path}: TAGGED_GO_EXEMPT exempts it, and it is no tracked, tagged, non-test Go file in no "
+                        "Go rule's srcs, so the entry exempts nothing")
 
 
 def step_transitive_reads():
     """Each file a target's script or install reads beyond what its own lines name is a source file
     of the target. A path that ends in / is a directory the target reads whole: every file git
-    tracks under it must be a source file of the target."""
+    tracks under it must be a source file of the target. row_names gives each of ROW_NAMES_ROWS its
+    answer."""
+    for row, path, want, why in ROW_NAMES_ROWS:
+        if row_names(row, path) != want:
+            problems.append(f"row_names({row!r}, {path!r}) is {not want}, not {want}: {why}")
     tagged_go_readers()
     reached = step_closures()
     for target, path, why in STEP_TRANSITIVE_READS:
@@ -862,7 +890,7 @@ def step_transitive_reads():
             if path not in held:
                 problems.append(f"{target}: {path} is no source file of it ({why})")
             continue
-        under = sorted(name for name in tracked() if name.startswith(path))
+        under = sorted(name for name in tracked() if row_names(path, name))
         if not under:
             problems.append(f"{path}: git tracks no file there, so this row checks nothing ({why})")
         missing = [name for name in under if name not in held]
