@@ -1482,7 +1482,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		entry, _ := m.sessions.Get(sessionID)
 		var private privateFrameVerdict
 		var verdict frameVerdict
-		if entry.Edge().Bound() {
+		if entry.Edge != nil {
 			private, verdict = m.edgeBoundVerdict(sessionID, entry, msg)
 		} else {
 			admission, admitted := m.admission(sessionID)
@@ -2023,7 +2023,7 @@ func (m *sessionRelays) pullEnded(sessionID string, err error) relayOutcome {
 func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason, owed string, entry session.SessionEntry) error {
 	reply := replySubjectOf(m.inbox, run.sessionID, entry)
 	token := reply[strings.LastIndexByte(reply, '.')+1:]
-	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, gapMark: owed, edgeToken: entry.EdgeToken}
+	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, gapMark: owed, edgeToken: entry.Edge.Token()}
 	m.framesMu.Lock()
 	run.sentSeq++
 	frame.sentSeq = run.sentSeq

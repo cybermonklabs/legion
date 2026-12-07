@@ -182,8 +182,7 @@ func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 	client.subscribeOwn(probed)
 	// The probed session's record binds the socket's token, so it is probed on the token's
 	// relay subject.
-	bound := session.SessionEntry{SessionID: probed}
-	bound.SetEdge(edgeBindingOf(credential.caller(time.Now())))
+	bound := session.SessionEntry{SessionID: probed, Edge: edgeBindingOf(credential.caller(time.Now()))}
 
 	prober := rig.owner.harness.client
 	logger := logging.NewWithWriter("prober", &bytes.Buffer{})

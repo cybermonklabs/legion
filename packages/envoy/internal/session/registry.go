@@ -37,8 +37,9 @@ const entryWriteLosses = 32
 var ErrWriteConflict = errors.New("the session registration changed under every write attempt")
 
 // ErrEntryUnbound is a stored session record that is not the registration of the key it is stored
-// under (DecodeEntry): one naming another key or the empty key, or naming its key with no machine,
-// registration time or projects. Every reader reads it as no record.
+// under (DecodeEntry): one naming another key or the empty key, naming its key with no machine,
+// registration time or projects, or naming an agent token's person or answer with no token. Every
+// reader reads it as no record.
 var ErrEntryUnbound = errors.New("the session record is not the registration of its key")
 
 type SessionEntry struct {
@@ -161,24 +162,21 @@ type SessionEntry struct {
 	// over the mark of the entry it replaces (PutWithin). It is the registry's own record: no
 	// answer of the listener's API carries it.
 	RepositoryGap string `json:"repository_gap,omitempty"`
-	// EdgeToken is the Dispatch id of the agent token that registered the session through an edge
-	// listener (agenttoken.Caller.TokenID), "" for every session another credential registered:
-	// the one place the binding of a session to that token is recorded (edge_binding.go). It is
-	// written only by the session's first edge-forwarded registration, which creates the record
-	// (BindEdgeWithin), and kept by every write for that token's own request; every write for any
-	// other credential clears it with EdgeOwner and EdgeCheckedAt (PutWithin, PutClearingGap), so
-	// the session returns to its plain relay subject. cmd/listener spells an edge-bound session's
-	// relay and reply subjects from it (deliverySubjectOf, replySubjectOf), and refuses an
-	// edge-forwarded request on a session whose record names another token or none.
-	EdgeToken string `json:"edge_token,omitempty"`
-	// EdgeOwner is the login of the person EdgeToken acts for (agenttoken.Caller.Owner), which
-	// cmd/listener counts an outside person's edge-bound sessions by; "" beside no EdgeToken.
-	EdgeOwner string `json:"edge_owner,omitempty"`
-	// EdgeCheckedAt is when Dispatch was asked the answer that last held the record, in Unix
-	// milliseconds (agenttoken.Caller.AskedAt), whose projects Projects holds; 0 beside no
-	// EdgeToken. cmd/listener's relay sends the session a frame only while this answer is younger
-	// than agenttoken.AnswerLife.
-	EdgeCheckedAt int64 `json:"edge_checked_at,omitempty"`
+	// Edge is the binding of the session to the Dispatch agent token that registered it through
+	// an edge listener (edge_binding.go), nil for every session another credential registered:
+	// the one place that binding is recorded. It names the token's id, the person it acts for,
+	// which cmd/listener counts an outside person's edge-bound sessions by, and when Dispatch was
+	// asked the answer that last held the record, whose projects Projects holds and past whose
+	// agenttoken.AnswerLife cmd/listener's relay sends the session no frame. It is written only by
+	// the session's first edge-forwarded registration, which creates the record (BindEdgeWithin),
+	// and kept by every write for that token's own request; every write for any other credential
+	// clears it (PutWithin, PutClearingGap), so the session returns to its plain relay subject.
+	// cmd/listener spells an edge-bound session's relay and reply subjects from it
+	// (deliverySubjectOf, replySubjectOf), and refuses an edge-forwarded request on a session
+	// whose record is not bound to its token (BoundTo). It is stored under the keys edge_token,
+	// edge_owner and edge_checked_at beside the entry's own (edgeKeys), which encodeSessionEntry
+	// writes and DecodeEntry reads, and no other encoding of the entry carries it.
+	Edge *EdgeBinding `json:"-"`
 
 	// unknown holds the JSON of every key a stored registration carries that SessionEntry does not
 	// name: a field a newer build writes. encodeSessionEntry writes it back beside the known fields,
@@ -187,18 +185,28 @@ type SessionEntry struct {
 	unknown map[string]json.RawMessage
 }
 
-// sessionEntryKeys are SessionEntry's JSON keys; any other key of a stored registration is kept in
+// sessionEntryKeys are the JSON keys a stored registration names that this build reads: those of
+// SessionEntry's fields, and the binding's (edgeKeys); any other key is kept in
 // SessionEntry.unknown.
-var sessionEntryKeys = store.JSONKeys(reflect.TypeFor[SessionEntry]())
+var sessionEntryKeys = append(store.JSONKeys(reflect.TypeFor[SessionEntry]()), store.JSONKeys(reflect.TypeFor[edgeKeys]())...)
 
-// storedEntry is a session record as DecodeEntry reads it: the entry, with the key it names and
-// its projects kept raw, so a record naming the empty key or null is told apart from one naming no
-// key at all, and one naming null projects from one naming none. The outer fields are the
-// shallower of the two tagged session_id and projects, so they are the ones decoded.
+// storedEntry is a session record as DecodeEntry reads it: the entry, the keys of its binding
+// (edgeKeys), and the key it names and its projects kept raw, so a record naming the empty key or
+// null is told apart from one naming no key at all, and one naming null projects from one naming
+// none. The outer fields are the shallower of the two tagged session_id and projects, so they are
+// the ones decoded.
 type storedEntry struct {
 	SessionEntry
+	edgeKeys
 	SessionID json.RawMessage `json:"session_id"`
 	Projects  json.RawMessage `json:"projects"`
+}
+
+// writtenEntry is a session record as encodeSessionEntry writes it: the entry's fields and the
+// keys of its binding (edgeKeys), none for an entry with no binding.
+type writtenEntry struct {
+	SessionEntry
+	edgeKeys
 }
 
 // DecodeEntry reads value, stored under key in the session bucket, as key's registration: the
@@ -211,9 +219,12 @@ type storedEntry struct {
 // get's copy of another session's record, or of the session's own interest row, which names its
 // key, machine and time but no projects. A value naming no key is what every build before
 // SessionEntry.SessionID wrote: it is read exactly as before, and its entry's SessionID is empty,
-// which a reader of a session's scope reads as no project's. A value that is not JSON is the decode
-// error itself, as before. A field this build does not know is no refusal: a newer build's record
-// must not read as gone here for the length of a rolling deploy, and it is kept.
+// which a reader of a session's scope reads as no project's. Whatever key it names, a value whose
+// keys of a binding name a person or an answer's time beside no token is refused with an error
+// wrapping ErrEntryUnbound, since no listener writes one (edgeKeys.binding). A value that is not
+// JSON is the decode error itself, as before. A field this build does not know is no refusal: a
+// newer build's record must not read as gone here for the length of a rolling deploy, and it is
+// kept.
 func DecodeEntry(key string, value []byte) (SessionEntry, error) {
 	var stored storedEntry
 	unknown, err := store.DecodeKeeping(value, &stored, sessionEntryKeys)
@@ -222,6 +233,9 @@ func DecodeEntry(key string, value []byte) (SessionEntry, error) {
 	}
 	entry := stored.SessionEntry
 	entry.unknown = unknown
+	if entry.Edge, err = stored.edgeKeys.binding(key); err != nil {
+		return SessionEntry{}, err
+	}
 	if stored.Projects != nil {
 		if err := json.Unmarshal(stored.Projects, &entry.Projects); err != nil {
 			return SessionEntry{}, err
@@ -243,10 +257,10 @@ func DecodeEntry(key string, value []byte) (SessionEntry, error) {
 	return entry, nil
 }
 
-// encodeSessionEntry writes entry for the bucket: its known fields, and the unknown keys it was
-// decoded with.
+// encodeSessionEntry writes entry for the bucket: its known fields, its binding's keys
+// (writtenEntry), and the unknown keys it was decoded with.
 func encodeSessionEntry(entry SessionEntry) ([]byte, error) {
-	return store.EncodeKeeping(entry, entry.unknown)
+	return store.EncodeKeeping(writtenEntry{SessionEntry: entry, edgeKeys: edgeKeysOf(entry.Edge)}, entry.unknown)
 }
 
 // TmuxPlace is a session's pane and the window and tmux session holding it, as the listener's
@@ -943,7 +957,7 @@ func (r *SessionRegistry) LiveCount() int {
 	defer r.mu.RUnlock()
 	live := 0
 	for _, cs := range r.cache.All() {
-		if !cs.entry.edgePlaceholder() && r.stateOf(cs.entry, now) == Live {
+		if !cs.entry.EdgePlaceholder() && r.stateOf(cs.entry, now) == Live {
 			live++
 		}
 	}
@@ -951,7 +965,7 @@ func (r *SessionRegistry) LiveCount() int {
 }
 
 // LiveEdgeSessionsOf is how many of the live sessions LiveCount counts are bound to an agent token
-// of owner (SessionEntry.EdgeOwner, Edge().Bound()), except aside, counted under the shared lock
+// of owner (SessionEntry.Edge), except aside, counted under the shared lock
 // with no allocation: the edge-bound sessions a person holds, which a first edge registration of
 // except is about to add to.
 func (r *SessionRegistry) LiveEdgeSessionsOf(owner, except string) int {
@@ -960,8 +974,8 @@ func (r *SessionRegistry) LiveEdgeSessionsOf(owner, except string) int {
 	defer r.mu.RUnlock()
 	held := 0
 	for sessionID, cs := range r.cache.All() {
-		if sessionID != except && cs.entry.EdgeOwner == owner && cs.entry.Edge().Bound() &&
-			!cs.entry.edgePlaceholder() && r.stateOf(cs.entry, now) == Live {
+		if sessionID != except && cs.entry.Edge != nil && cs.entry.Edge.owner == owner &&
+			!cs.entry.EdgePlaceholder() && r.stateOf(cs.entry, now) == Live {
 			held++
 		}
 	}
@@ -1002,12 +1016,13 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // refused with ErrEntryUnbound and nothing is written: every reader would read it as no record,
 // while this registry's own copy held it until its watcher delivered it (write).
 //
-// The edge binding (SessionEntry.EdgeToken) is entry's too: an entry naming no token clears the
+// The edge binding (SessionEntry.Edge) is entry's too: an entry naming no token clears the
 // binding of the record it replaces, which is how a registration by any other credential ends it,
 // and an entry naming a token lands only over the record bound to that very token, read at the
 // revision it is written over, so a registration of the bound token never binds again a session
-// another credential took since (write, ErrEdgeNotBound). The first binding of a session is
-// BindEdgeWithin's.
+// another credential took since (write, ErrEdgeNotBound). Such an entry writes its projects and
+// its answer's time only where its answer was asked after the one the record holds, and keeps the
+// record's otherwise (write). The first binding of a session is BindEdgeWithin's.
 func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry SessionEntry) error {
 	return r.write(ctx, sessionID, func(cur SessionEntry, found bool, now int64) SessionEntry {
 		return stampClaim(sessionID, cur, found, entry, now)
@@ -1076,12 +1091,19 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 		// An entry naming an edge token lands only over the record bound to that token. The
 		// cache, or a direct get a copy answered, can trail the bucket, so a record that does not
 		// read as bound there is read again from the stream's leader before the write is refused.
-		if entry.EdgeToken != "" && (!found || cur.EdgeToken != entry.EdgeToken) {
+		if entry.Edge != nil && (!found || !cur.BoundTo(entry.Edge.token)) {
 			if fromLeader {
 				return fmt.Errorf("write session %s to the bucket: %w", sessionID, ErrEdgeNotBound)
 			}
 			read, fromLeader = true, true
 			continue
+		}
+		// Its projects are its answer's only where that answer was asked after the one the record
+		// holds: a request that asked Dispatch before a recheck wrote a later answer, and whose
+		// write lands after it, keeps the record's projects and time, so no ask begun before
+		// Dispatch took a project off the token, or the person lost access to it, puts it back.
+		if entry.Edge != nil && entry.Edge.checkedAt <= cur.Edge.checkedAt {
+			entry.Projects, entry.Edge = cur.Projects, cur.Edge
 		}
 		entry.RepositoryGap = ""
 		if found {
@@ -1291,14 +1313,17 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 // (machineID, selfSubscribed, no port), and answers ErrWriteConflict otherwise. An
 // empty machineID is refused with ErrEntryUnbound.
 //
-// edge is the binding of the claim's own agent token, the zero EdgeBinding for a claim of any
-// other credential (edge_binding.go). A claim of an agent token lands only over the session's own
-// writer's record bound to that token, and is ErrEdgeNotBound over any other, with nothing
-// written: it keeps the token and its person, and writes projects, its answer's, and the answer's
-// time (edge.CheckedAt). A claim of any other credential over a record bound to a token ends the
-// binding: the token, its person and the answer's time are cleared, and projects and person are
-// written, the claim token's, since the record's own were the agent token's answer. So the
-// session returns to its plain relay subject, and the token receives nothing more of it.
+// edge is the binding of the claim's own agent token, nil for a claim of any other credential
+// (edge_binding.go). A claim of an agent token lands only over the session's own writer's record
+// bound to that token, and is ErrEdgeNotBound over any other, with nothing written: it keeps the
+// token and its person, and writes projects, its answer's, and the answer's time (edge.CheckedAt)
+// only where that answer was asked after the one the record holds; over a record holding a later
+// answer it keeps the record's projects and time, so a claim whose ask of Dispatch began before a
+// recheck wrote that answer puts back no project the answer took away. A claim of any other
+// credential over a record bound to a token ends the binding: the binding is cleared, and
+// projects and person are written, the claim token's, since the record's own were the agent
+// token's answer. So the session returns to its plain relay subject, and the token receives
+// nothing more of it.
 //
 // It answers prior, the record it decided on, as that read found it and so as it stood before this
 // write, and own true, where that record is the session's own writer's record naming its key (the
@@ -1307,7 +1332,7 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 // false, and so does an error. A caller that needs a field of the session's own registration as it
 // stood before the refresh takes it from here rather than reading the record again: cmd/listener's
 // roleSetHandler takes the claimant's registered client instance id from it.
-func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machineID string, selfSubscribed bool, projects []string, person string, edge EdgeBinding) (prior SessionEntry, own bool, err error) {
+func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machineID string, selfSubscribed bool, projects []string, person string, edge *EdgeBinding) (prior SessionEntry, own bool, err error) {
 	if machineID == "" {
 		return SessionEntry{}, false, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
 	}
@@ -1327,7 +1352,7 @@ func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machine
 		// the full record and the relay delivers the message then (cmd/listener's
 		// TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat).
 		own = found && stored.SessionID == sessionID
-		if edge.Bound() && (!own || stored.EdgeToken != edge.Token) {
+		if edge != nil && (!own || !stored.BoundTo(edge.token)) {
 			return SessionEntry{}, false, fmt.Errorf("write session %s to the bucket: %w", sessionID, ErrEdgeNotBound)
 		}
 		entry := SessionEntry{MachineID: machineID, SelfSubscribed: selfSubscribed, Projects: projects, Person: person}
@@ -1336,16 +1361,18 @@ func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machine
 			entry = stored
 			entry.MachineID, entry.SelfSubscribed, entry.Port = machineID, selfSubscribed, 0
 			switch {
-			case edge.Bound():
-				entry.Projects, entry.Person, entry.EdgeCheckedAt = projects, person, max(edge.CheckedAt, stored.EdgeCheckedAt)
-			case stored.Edge().Bound():
-				entry.Projects, entry.Person = projects, person
-				entry.SetEdge(EdgeBinding{})
+			case edge != nil:
+				entry.Person = person
+				if edge.checkedAt > stored.Edge.checkedAt {
+					entry.Projects, entry.Edge = projects, edge
+				}
+			case stored.Edge != nil:
+				entry.Projects, entry.Person, entry.Edge = projects, person, nil
 			}
 		case found && stored.SessionID == "":
 			entry = stored
 			entry.MachineID, entry.SelfSubscribed, entry.Projects, entry.Person, entry.Port, entry.unknown = machineID, selfSubscribed, projects, person, 0, nil
-			entry.SetEdge(EdgeBinding{})
+			entry.Edge = nil
 		}
 		entry.SessionID = sessionID
 		entry.UpdatedAt = r.now().UnixMilli()
@@ -1361,7 +1388,7 @@ func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machine
 		}
 	}
 	if stored, _, found, err := r.readForClear(ctx, kv, sessionID); err == nil && found && stored.SessionID == sessionID &&
-		stored.MachineID == machineID && stored.SelfSubscribed == selfSubscribed && stored.Port == 0 && stored.EdgeToken == edge.Token {
+		stored.MachineID == machineID && stored.SelfSubscribed == selfSubscribed && stored.Port == 0 && stored.Edge.Token() == edge.Token() {
 		return stored, true, nil
 	}
 	return SessionEntry{}, false, fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
@@ -1459,7 +1486,7 @@ func (r *SessionRegistry) Get(sessionID string) (SessionEntry, error) {
 	r.mu.RLock()
 	cs, ok := r.cache.Get(sessionID)
 	r.mu.RUnlock()
-	if !ok || cs.expired(now) || cs.entry.edgePlaceholder() {
+	if !ok || cs.expired(now) || cs.entry.EdgePlaceholder() {
 		return SessionEntry{}, nats.ErrKeyNotFound
 	}
 	return cs.entry, nil
@@ -1484,7 +1511,7 @@ func (r *SessionRegistry) Lookup(sessionID string) (SessionEntry, State) {
 	r.mu.RLock()
 	cs, ok := r.cache.Get(sessionID)
 	r.mu.RUnlock()
-	if !ok || cs.entry.edgePlaceholder() {
+	if !ok || cs.entry.EdgePlaceholder() {
 		return SessionEntry{}, Gone
 	}
 	return cs.entry, r.stateOf(cs.entry, now)
@@ -1630,7 +1657,7 @@ func (r *SessionRegistry) uncachedLocked(entry kvwatch.Entry, now time.Time) (Se
 		return SessionEntry{}, nats.ErrKeyNotFound
 	}
 	cs, _, err := r.decodeLocked(entry)
-	if err != nil || cs.expired(now) || cs.entry.edgePlaceholder() {
+	if err != nil || cs.expired(now) || cs.entry.EdgePlaceholder() {
 		return SessionEntry{}, nats.ErrKeyNotFound
 	}
 	return cs.entry, nil
@@ -1712,7 +1739,7 @@ func (r *SessionRegistry) List(include ...ListOption) ([]ListEntry, error) {
 	entries := make([]ListEntry, 0, r.cache.Len())
 	for key, cs := range r.cache.All() {
 		state := r.stateOf(cs.entry, now)
-		if state == Gone || (state == Unresponsive && !opts.unresponsive) || cs.entry.edgePlaceholder() {
+		if state == Gone || (state == Unresponsive && !opts.unresponsive) || cs.entry.EdgePlaceholder() {
 			continue
 		}
 		entries = append(entries, ListEntry{SessionID: key, SessionEntry: cs.entry, State: state})

@@ -196,6 +196,49 @@ func TestAWithheldRequestReachesTheServerOnlyOnceReleasedWhileALaterPublishCross
 	}
 }
 
+// WithholdAfter lets the first publishes it judges cross, and holds back the next as Withhold
+// does: of two publishes of one subject and body, the first reaches a subscriber on the server at
+// once, and the second only once released, after a publish the client sent later.
+func TestAWithholdAfterLetsItsFirstPublishesCrossAndHoldsTheNext(t *testing.T) {
+	t.Parallel()
+	uri := URL(t)
+	proxy := StartProxy(t, uri)
+	client := Connect(t, proxy.URL())
+	t.Cleanup(client.Close)
+	direct := Connect(t, uri)
+	t.Cleanup(direct.Close)
+	seen := make(chan *natsgo.Msg, 4)
+	if _, err := direct.ChanSubscribe("proxy.passing.>", seen); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	if err := direct.FlushWithContext(Context(t)); err != nil {
+		t.Fatalf("flush the subscription: %v", err)
+	}
+
+	withheld := proxy.WithholdAfter("proxy.passing.again", "the same", 1)
+	for _, body := range []string{"the same body", "the same body"} {
+		if err := client.Publish("proxy.passing.again", []byte(body)); err != nil {
+			t.Fatalf("publish %q: %v", body, err)
+		}
+	}
+	testwait.Receive(t, "the proxy to hold back the second publish", withheld.Held())
+	if err := client.Publish("proxy.passing.later", []byte("later")); err != nil {
+		t.Fatalf("publish after the held one: %v", err)
+	}
+	if err := client.FlushWithContext(Context(t)); err != nil {
+		t.Fatalf("flush after the held publish: %v", err)
+	}
+	for _, want := range []string{"proxy.passing.again", "proxy.passing.later"} {
+		if msg := testwait.Receive(t, "the publishes that cross", seen); msg.Subject != want {
+			t.Fatalf("the subscriber received %s %q, want %s: the first publish was held, or the second let through", msg.Subject, msg.Data, want)
+		}
+	}
+	withheld.Release()
+	if msg := testwait.Receive(t, "the held publish after the release", seen); msg.Subject != "proxy.passing.again" {
+		t.Fatalf("the subscriber received %s %q after the release, want the held publish", msg.Subject, msg.Data)
+	}
+}
+
 // echoListener copies back everything it is sent, the far end of the round trip a latency proxy's
 // holding is measured over: the proxy relays bytes whatever protocol they belong to, so this needs
 // no NATS, and the test then drives the clock with no handshake of its own to carry.

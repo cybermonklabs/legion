@@ -839,17 +839,16 @@ func edgeRoleRefusal(r *http.Request, role string) *edgeRefusal {
 // edgeInterestReadRefusal is the edge's rule for GET /v1/interests/ and GET
 // /v1/interests/<session_id>, or nil: a session at the edge reads its own interest record and no
 // other, and lists none; the record it reads shows the topics of its token's projects alone
-// (edgeScope.topics, limitedShownTopics). An edge-forwarded agent token's own sessions are those
-// whose record, as the sessions cache holds it, is bound to that token (edge_bound.go).
-func edgeInterestReadRefusal(r *http.Request, sessions *session.SessionRegistry, sessionID string) *edgeRefusal {
+// (edgeScope.topics, limitedShownTopics). A limited member's own session is the one its broker
+// token names. An edge-forwarded agent token's own sessions are those whose record is bound to
+// that token, which adminInterestsHandler asks of the record at the bucket's leader, as every
+// other forwarded route does (sessionNotBound, edgeSessionNotBound); here it is refused only the
+// list, which names no session.
+func edgeInterestReadRefusal(r *http.Request, sessionID string) *edgeRefusal {
 	if _, held := heldProjects(r); !held {
 		return nil
 	}
-	if caller, agent := agentCallerOf(r); agent {
-		if entry, err := sessions.Get(sessionID); err == nil && sessionID != "" && entry.EdgeToken == caller.TokenID {
-			return nil
-		}
-	} else if caller, ok := brokerCaller(r); ok && sessionID != "" && caller.Session == sessionID {
+	if caller, ok := brokerCaller(r); ok && sessionID != "" && caller.Session == sessionID {
 		return nil
 	}
 	return refuseEdge(http.StatusForbidden, edgeSessionNotInProject, "a session at the edge reads its own interests and no other session's")

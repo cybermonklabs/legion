@@ -35,8 +35,9 @@ const (
 // registered session S through the edge, and an in-house session H registered on the shared
 // token. Every edge-forwarded request of T2, another token of the same person seeing the same
 // project, that acts as S or as H is refused 403 session_not_bound - its registration, its edge
-// check, a send and a publish naming the session, an unsubscribe, a role claim and a delete - and
-// so is every such request of T1 on H. Afterwards S's record still names T1 and H's names no token.
+// check, a send and a publish naming the session, an unsubscribe, a role claim, a delete and a
+// read of the session's interests - and so is every such request of T1 on H. Afterwards S's record
+// still names T1 and H's names no token.
 func TestEdgeSessionBoundRefusesAnotherTokensSession(t *testing.T) {
 	t.Parallel()
 	const s, h = "ses_bound_refuses_s", "ses_bound_refuses_h"
@@ -62,6 +63,7 @@ func TestEdgeSessionBoundRefusesAnotherTokensSession(t *testing.T) {
 			{http.MethodPost, "/v1/interests/unsubscribe", fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, row.sessionID, issueTopic(boundSeen, boundSeen+"-1"))},
 			{http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":"legion-pbound-pbound-1-1-reviewer"}`, row.sessionID)},
 			{http.MethodDelete, "/v1/sessions/" + row.sessionID, ""},
+			{http.MethodGet, "/v1/interests/" + row.sessionID, ""},
 		} {
 			status, body := rig.edge(t, shared, row.credential, request.method, request.path, request.body)
 			requireNotBound(t, status, body, who+": "+request.method+" "+request.path)
@@ -386,16 +388,23 @@ func TestEdgeSessionBoundRelaysOnTheRegisteringTokensSubject(t *testing.T) {
 	}
 }
 
-// TestEdgeSessionBoundFirstRegistrationIsFencedAcrossReplicas holds condition 2 of plan v14: the
-// binding comes before every side effect of a registration, and competing first registrations are
-// fenced by the bucket's revision, not by a lock of one listener. Two shared listeners serve one
-// hub; tokens T1 and T2 of one person register the same new id S at once, T1 through replica B and
-// T2 through replica A. B's registration is paused after its binding, by holding back its interest
-// row's write at a proxy in front of B (testnats.Proxy.Withhold). While it is paused:
+// TestEdgeSessionBoundFirstRegistrationIsFencedAcrossReplicas holds that the binding comes before
+// every side effect of a registration, and that competing first registrations are fenced by the
+// bucket's revision, not by a lock of one listener. Two shared listeners serve one hub, each
+// through a proxy of its own (testnats.Proxy.Withhold), and tokens T1 and T2 of one person register
+// the same new id S, T1 through replica B and T2 through replica A, so that both creates of S's
+// record are in flight at once:
 //
-//   - the record that holds the binding is no session to any reader: GET /v1/sessions on either
-//     replica lists no S, and GET /v1/registry/S is the 404 of a session no listener has heard of;
-//   - T2's registration through A is refused 403 session_not_bound, writing nothing.
+//   - A's create for T2 is held back at A's proxy, sent once A's leader read found no record, so A
+//     has decided to bind S to T2;
+//   - B's registration for T1 then creates the record and is paused after its binding, by holding
+//     back its interest row's write at B's proxy. While it is paused the record that holds the
+//     binding is no session to any reader: GET /v1/sessions on either replica lists no S, and GET
+//     /v1/registry/S is the 404 of a session no listener has heard of;
+//   - A's create is released. Its write is fenced on the revision A read, so it loses to B's, and
+//     T2's registration reads T1's record and is refused 403 session_not_bound, with S's record as
+//     T1's create left it. A binding that read the record and then wrote it unconditionally would
+//     land here over T1's record, and T2's registration would be served.
 //
 // Once B's write is released its registration is answered 200, and nothing of S belongs to T2: the
 // record names T1, the interest row and the consumer's filter hold T1's topic and not T2's, the
@@ -409,9 +418,9 @@ func TestEdgeSessionBoundFirstRegistrationIsFencedAcrossReplicas(t *testing.T) {
 		replicaB  = "example-shared-b"
 	)
 	rig := newBoundRig(t, replicaA, replicaB)
-	a := rig.startShared(t, replicaA, rig.hub.url)
-	proxy := testnats.StartProxy(t, rig.hub.url)
-	b := rig.startShared(t, replicaB, proxy.URL())
+	proxyA, proxyB := testnats.StartProxy(t, rig.hub.url), testnats.StartProxy(t, rig.hub.url)
+	a := rig.startShared(t, replicaA, proxyA.URL())
+	b := rig.startShared(t, replicaB, proxyB.URL())
 	t1 := newEdgeAgentCredential(t, "ada", "tok-race-one", boundSeen)
 	t2 := newEdgeAgentCredential(t, "ada", "tok-race-two", boundSeen)
 	rig.dispatch.live(t, t1)
@@ -419,27 +428,18 @@ func TestEdgeSessionBoundFirstRegistrationIsFencedAcrossReplicas(t *testing.T) {
 	winnerTopic, loserTopic := issueTopic(boundSeen, boundSeen+"-60"), issueTopic(boundSeen, boundSeen+"-61")
 	own, other := rig.edgeConn(t, t1, sessionID), rig.edgeConn(t, t2, sessionID)
 
-	paused := proxy.Withhold("$KV."+bus.InterestBucket+"."+sessionID, "")
-	answered := make(chan string, 1)
-	ctx := testwait.Context(t)
-	go func() {
-		status, _, body, err := rig.client.send(ctx, b.port, http.MethodPost, "/v1/interests/subscribe",
-			consumerRegistration(sessionID, "epoch-winner", winnerTopic), rig.forwarded(t1))
-		if err != nil {
-			answered <- "no answer: " + err.Error()
-			return
-		}
-		answered <- strconv.Itoa(status) + " " + body
-	}()
-	select {
-	case <-paused.Held():
-	case <-time.After(listenerWaitBound(t)):
-		t.Fatal("replica B's registration never reached its interest row's write")
-	}
+	create := proxyA.Withhold("$KV."+bus.SessionBucket+"."+sessionID, `"edge_token":"`+t2.id+`"`)
+	loser := rig.registerAsync(t, a, t2, sessionID, "epoch-loser", loserTopic)
+	awaitHeld(t, create, "replica A's create of "+sessionID+"'s record for token "+t2.id)
+
+	paused := proxyB.Withhold("$KV."+bus.InterestBucket+"."+sessionID, "")
+	winner := rig.registerAsync(t, b, t1, sessionID, "epoch-winner", winnerTopic)
+	awaitHeld(t, paused, "replica B's interest row write of "+sessionID+" for token "+t1.id)
 	entry, found := rig.record(t, sessionID)
-	if !found || entry.EdgeToken != t1.id || entry.Delivery != "" {
-		t.Fatalf("while B's registration is paused the record of %s (found %v) names token %q and delivery %q, want the binding of %s and no delivery", sessionID, found, entry.EdgeToken, entry.Delivery, t1.id)
+	if !found || !entry.BoundTo(t1.id) || entry.Delivery != "" {
+		t.Fatalf("while B's registration is paused the record of %s (found %v) names token %q and delivery %q, want the binding of %s and no delivery", sessionID, found, entry.Edge.Token(), entry.Delivery, t1.id)
 	}
+	created := rig.revisionOf(t, sessionID)
 	for _, replica := range []*listenerProcess{a, b} {
 		if _, listed := rig.inHouse(t, replica, http.MethodGet, "/v1/sessions", ""); strings.Contains(listed, sessionID) {
 			t.Errorf("GET /v1/sessions on the replica at port %d lists %s while only its binding stands: %s", replica.port, sessionID, listed)
@@ -449,17 +449,18 @@ func TestEdgeSessionBoundFirstRegistrationIsFencedAcrossReplicas(t *testing.T) {
 		t.Errorf("GET /v1/registry/%s while only its binding stands was answered %d %s, want 404", sessionID, status, body)
 	}
 
-	status, body := rig.register(t, a, t2, sessionID, "epoch-loser", loserTopic)
-	requireNotBound(t, status, body, "token "+t2.id+"'s registration of "+sessionID+" through replica A while T1's is paused")
+	create.Release()
+	lost := awaitAnswer(t, loser, "token "+t2.id+"'s registration of "+sessionID+" through replica A")
+	requireNotBound(t, lost.status, lost.body, "token "+t2.id+"'s registration of "+sessionID+" through replica A, whose create was in flight beside T1's")
+	entry, found = rig.record(t, sessionID)
+	if revision := rig.revisionOf(t, sessionID); !found || revision != created || !entry.BoundTo(t1.id) || entry.Delivery != "" {
+		t.Fatalf("after T2's refused registration the record of %s (found %v) stands at revision %d naming token %q and delivery %q, want T1's create at revision %d untouched",
+			sessionID, found, revision, entry.Edge.Token(), entry.Delivery, created)
+	}
 
 	paused.Release()
-	select {
-	case result := <-answered:
-		if !strings.HasPrefix(result, "200 ") {
-			t.Fatalf("replica B's paused registration of %s with token %s was answered %s", sessionID, t1.id, result)
-		}
-	case <-time.After(listenerWaitBound(t)):
-		t.Fatal("replica B's registration was never answered")
+	if won := awaitAnswer(t, winner, "token "+t1.id+"'s registration of "+sessionID+" through replica B"); won.status != http.StatusOK {
+		t.Fatalf("replica B's paused registration of %s with token %s was answered %d %s", sessionID, t1.id, won.status, won.body)
 	}
 
 	entry = rig.requireBoundTo(t, sessionID, t1, "after both registrations")

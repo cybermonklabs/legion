@@ -215,7 +215,15 @@ func (p *Proxy) Restore() {
 // unjudged is one of which the proxy had passed bytes on to the server before the call: the rest of
 // it follows them.
 func (p *Proxy) Withhold(subject, contains string) *Withheld {
-	w := &Withheld{proxy: p, subject: subject, contains: []byte(contains), held: make(chan struct{})}
+	return p.WithholdAfter(subject, contains, 0)
+}
+
+// WithholdAfter is Withhold, except that the first passing such publishes cross unheld: a test
+// uses it to stand a client's request in flight at the moment it makes a request again, after an
+// earlier one of the same subject and body, when no other operation of the connection comes
+// between the two.
+func (p *Proxy) WithholdAfter(subject, contains string, passing int) *Withheld {
+	w := &Withheld{proxy: p, subject: subject, contains: []byte(contains), passing: passing, held: make(chan struct{})}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.withholds = append(slices.Clip(p.withholds), w)
@@ -243,6 +251,9 @@ type Withheld struct {
 	mu sync.Mutex
 	// released is set by Release, from which on nothing is held back.
 	released bool
+	// passing is how many more of the publishes the Withhold judges cross before it holds one
+	// back (WithholdAfter).
+	passing int
 	// ops are the publishes held back, in the order they were held.
 	ops []withheldOp
 }
@@ -279,11 +290,15 @@ func (w *Withheld) Release() {
 }
 
 // hold holds back op, a publish read from queue's connection, and reports true, or reports false
-// once Release has run.
+// once Release has run, and for each of the first publishes WithholdAfter lets cross.
 func (w *Withheld) hold(queue *relayQueue, op []byte) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.released {
+		return false
+	}
+	if w.passing > 0 {
+		w.passing--
 		return false
 	}
 	select {

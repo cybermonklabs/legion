@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
@@ -156,14 +157,118 @@ func (r *boundRig) record(t *testing.T, sessionID string) (session.SessionEntry,
 	return entry, true
 }
 
+// revisionOf is the revision the session bucket holds sessionID's newest record at, read by the
+// hub's admin; a key the bucket holds no record of fails the test.
+func (r *boundRig) revisionOf(t *testing.T, sessionID string) uint64 {
+	t.Helper()
+	kv, err := r.hub.js.KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("open the session bucket as the hub's admin: %v", err)
+	}
+	stored, err := kv.Get(sessionID)
+	if err != nil {
+		t.Fatalf("read the record of %s as the hub's admin: %v", sessionID, err)
+	}
+	return stored.Revision()
+}
+
+// knownPrincipalOf is the principal sessionID's known-session record names, and whether it names
+// one recorded, as the hub's admin reads the record.
+func (r *boundRig) knownPrincipalOf(t *testing.T, sessionID string) (string, bool) {
+	t.Helper()
+	kv, err := r.hub.js.KeyValue(bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatalf("open the known-session bucket as the hub's admin: %v", err)
+	}
+	stored, err := kv.Get(sessionID)
+	if err != nil {
+		t.Fatalf("read the known-session record of %s: %v", sessionID, err)
+	}
+	var record struct {
+		Principal string `json:"principal"`
+		Recorded  bool   `json:"principal_recorded"`
+	}
+	if err := json.Unmarshal(stored.Value(), &record); err != nil {
+		t.Fatalf("decode the known-session record of %s: %v", sessionID, err)
+	}
+	return record.Principal, record.Recorded
+}
+
+// interestTopics is the topics sessionID's interest row holds, read by the hub's admin.
+func (r *boundRig) interestTopics(t *testing.T, sessionID string) []string {
+	t.Helper()
+	interests, err := r.hub.js.KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatalf("open the interest bucket: %v", err)
+	}
+	row, err := interests.Get(sessionID)
+	if err != nil {
+		t.Fatalf("read %s's interest row: %v", sessionID, err)
+	}
+	var stored struct {
+		Topics []string `json:"topics"`
+	}
+	if err := json.Unmarshal(row.Value(), &stored); err != nil {
+		t.Fatalf("decode %s's interest row: %v", sessionID, err)
+	}
+	return stored.Topics
+}
+
+// heldRegistrationAnswer is the answer to one registration a test sends while it holds something
+// of it.
+type heldRegistrationAnswer struct {
+	status int
+	body   string
+	err    error
+}
+
+// registerAsync sends the registration of sessionID at epoch, following topics, through the
+// listener as the edge forwards credential's request, and answers on the channel it returns.
+func (r *boundRig) registerAsync(t *testing.T, listener *listenerProcess, credential edgeAgentCredential, sessionID, epoch string, topics ...string) <-chan heldRegistrationAnswer {
+	t.Helper()
+	answered := make(chan heldRegistrationAnswer, 1)
+	ctx := testwait.Context(t)
+	go func() {
+		status, _, body, err := r.client.send(ctx, listener.port, http.MethodPost, "/v1/interests/subscribe",
+			consumerRegistration(sessionID, epoch, topics...), r.forwarded(credential))
+		answered <- heldRegistrationAnswer{status: status, body: body, err: err}
+	}()
+	return answered
+}
+
+// awaitAnswer waits for the answer registerAsync sends, failing the test past the listener's wait.
+func awaitAnswer(t *testing.T, answered <-chan heldRegistrationAnswer, what string) heldRegistrationAnswer {
+	t.Helper()
+	select {
+	case answer := <-answered:
+		if answer.err != nil {
+			t.Fatalf("%s got no answer: %v", what, answer.err)
+		}
+		return answer
+	case <-time.After(listenerWaitBound(t)):
+		t.Fatalf("%s was never answered", what)
+		return heldRegistrationAnswer{}
+	}
+}
+
+// awaitHeld waits until held holds back a publish, failing the test past the listener's wait.
+func awaitHeld(t *testing.T, held *testnats.Withheld, what string) {
+	t.Helper()
+	select {
+	case <-held.Held():
+	case <-time.After(listenerWaitBound(t)):
+		t.Fatalf("%s never reached the proxy", what)
+	}
+}
+
 // requireBoundTo fails the test unless session's record names credential's token, its person and
 // an answer's time.
 func (r *boundRig) requireBoundTo(t *testing.T, session string, credential edgeAgentCredential, after string) session.SessionEntry {
 	t.Helper()
 	entry, found := r.record(t, session)
-	if !found || entry.EdgeToken != credential.id || entry.EdgeOwner != credential.owner || entry.EdgeCheckedAt == 0 {
+	if !found || !entry.BoundTo(credential.id) || entry.Edge.Owner() != credential.owner || entry.Edge.CheckedAt() == 0 {
 		t.Errorf("%s: session %s's record (found %v) names token %q, owner %q, checked at %d, want token %s and owner %s",
-			after, session, found, entry.EdgeToken, entry.EdgeOwner, entry.EdgeCheckedAt, credential.id, credential.owner)
+			after, session, found, entry.Edge.Token(), entry.Edge.Owner(), entry.Edge.CheckedAt(), credential.id, credential.owner)
 	}
 	return entry
 }
@@ -172,9 +277,9 @@ func (r *boundRig) requireBoundTo(t *testing.T, session string, credential edgeA
 func (r *boundRig) requireUnbound(t *testing.T, session, after string) {
 	t.Helper()
 	entry, found := r.record(t, session)
-	if !found || entry.EdgeToken != "" || entry.EdgeOwner != "" || entry.EdgeCheckedAt != 0 {
+	if !found || entry.Edge != nil {
 		t.Errorf("%s: session %s's record (found %v) names token %q, owner %q, checked at %d, want a record naming none",
-			after, session, found, entry.EdgeToken, entry.EdgeOwner, entry.EdgeCheckedAt)
+			after, session, found, entry.Edge.Token(), entry.Edge.Owner(), entry.Edge.CheckedAt())
 	}
 }
 

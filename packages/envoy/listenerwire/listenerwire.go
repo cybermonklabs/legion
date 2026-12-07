@@ -231,10 +231,14 @@ const AgentTokenHeader = "Envoy-Agent-Token"
 // topic_not_in_project instead where a refused topic is not a GitHub one. EdgeReasonSessionsAtBound
 // is a first registration that would give the token's person more live sessions at the edge than
 // the shared listeners hold for one person: 429 with Retry-After.
+// EdgeReasonFirstRegistrationInFlight is a registration of a session whose first registration with
+// the same agent token has not been answered yet: 503 with Retry-After, and the client registers
+// again then.
 const (
-	EdgeReasonSessionNotBound = "session_not_bound"
-	EdgeReasonGitHubNotServed = "github_not_served"
-	EdgeReasonSessionsAtBound = "edge_sessions_at_bound"
+	EdgeReasonSessionNotBound           = "session_not_bound"
+	EdgeReasonGitHubNotServed           = "github_not_served"
+	EdgeReasonSessionsAtBound           = "edge_sessions_at_bound"
+	EdgeReasonFirstRegistrationInFlight = "first_registration_in_flight"
 )
 
 // The reasons of an edge listener's refusal of a request before it asks Dispatch about the
