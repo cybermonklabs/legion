@@ -119,16 +119,18 @@ func Open(t testing.TB) *store.Store {
 
 // migrateWithThisTree migrates the database databaseURL names with this tree's runner over the
 // embedded set (store.Migrations), and then runs each of templateSteps on it, in order: a build of
-// Open's template (migrateWith).
+// Open's template (migrateWith). It closes its pool before it returns, so the build is left with
+// no connection.
 func migrateWithThisTree(databaseURL string) error {
 	return migrateWith(databaseURL, store.Migrations())
 }
 
 // migrateWith migrates the database databaseURL names with this tree's runner over set, a
 // directory laid out as the embedded one (store.Store.MigrateSet), and then runs each of
-// templateSteps on it, in order. Open's template uses the embedded set (migrateWithThisTree); the
-// question revision templates use the sets of their database histories. It closes its pool before
-// it returns, so the template is left with no connection.
+// templateSteps on it, in order: a build of Open's template, over the embedded set
+// (migrateWithThisTree), OpenAtSendRequestKeyColumn's template, and the question revision
+// templates, over the sets of their database histories. It closes its pool before it returns, so
+// the database is left with no connection.
 func migrateWith(databaseURL string, set fs.FS) error {
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
 		if err := database.MigrateSet(ctx, set); err != nil {
