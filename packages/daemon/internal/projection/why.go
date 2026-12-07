@@ -252,25 +252,23 @@ func claimStoppedReason(issue record.Issue, stopped supervise.Claim) string {
 // condition is the one under which every start of the issue's roles carries the start at the
 // branch and no place has given a head: the issue stands on a next change (record.OnNextChange)
 // whose start at the branch has not run at its generation (record.Issue.BranchStartedGeneration),
-// with a base to start from, which is when workflow's nextChangeStartAt names the branch; and the
-// merge its branch starts from names no head (record.Issue.NextChangeStart.Head), whatever pull
-// request number it names. The outbox's startMergedHead reads the same field, and writes any head
-// GitHub answers onto it (record.Store.FillNextChangeStartHead), so the record names the head from
-// then on and `why` reads `waiting` only while no place has given one; the mark that the start at
-// the branch ran at the issue's generation ends the sentence as well.
+// whose start merge names a merge (record.Issue.NextChangeStart, record.Merge.Merged), with a base
+// to start from, which is when workflow's nextChangeStartAt names the branch; and that merge names
+// no head (record.Issue.NextChangeStart.Head). A change whose start merge names no merge, the run
+// it left having merged nothing in the issue's own repository, starts its roles at no branch and
+// waits for nothing. The outbox's startMergedHead reads the same field, and writes any head GitHub
+// answers onto it (record.Store.FillNextChangeStartHead), so the record names the head from then
+// on and `why` reads `waiting` only while no place has given one; the mark that the start at the
+// branch ran at the issue's generation ends the sentence as well.
 func nextChangeStartWaitReason(issue record.Issue) string {
 	start := issue.NextChangeStart
-	if !record.OnNextChange(issue) || issue.BranchStartedGeneration >= issue.Generation ||
+	if !record.OnNextChange(issue) || issue.BranchStartedGeneration >= issue.Generation || !start.Merged() ||
 		(start.Base == "" && issue.DefaultBranch == "") || start.Head != "" {
 		return ""
 	}
-	merged := "its last pull request merged"
-	if start.Number > 0 {
-		merged = fmt.Sprintf("its last pull request, #%d, merged", start.Number)
-	}
-	return fmt.Sprintf("Its next change's start at %s waits for the final head that %s: "+
+	return fmt.Sprintf("Its next change's start at %s waits for the final head that its last pull request, #%d, merged: "+
 		"a head that the record names, or that a read of GitHub gives. The record names none.",
-		claim.IssueBranch(issue.Key), merged)
+		claim.IssueBranch(issue.Key), start.Number)
 }
 
 // blockedReason is the sentence of an issue something holds where it stands (api.WhyBlocked),

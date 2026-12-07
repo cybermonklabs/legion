@@ -384,8 +384,8 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 // finds no ancestor to be a view on writes the view away.
 //
 // The merge snapshot (merge_number, merge_head, merge_sha, merge_base, merge_repo, merged_at)
-// is PutMergeSnapshot's alone, save a missing merge_head, which FillMergeHead fills, and the
-// missing fields of one pull request's snapshot, which CompleteMergeSnapshot fills, so neither
+// is PutMergeSnapshot's alone, save the missing fields of one pull request's snapshot, which
+// CompleteMergeSnapshot fills, so neither
 // half names it: a whole new record of a merged issue, a re-entered child's among them, keeps its
 // merge, which stands on the issue's own row and scanIssue reads into Issue.Merge. The wait's
 // columns (close_wait_since to standing_told_at) are

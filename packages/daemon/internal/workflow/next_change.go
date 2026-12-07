@@ -165,7 +165,9 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 // followKeptMerge records, on the record of key as the start of its next change left it, the
 // merge that change follows (Issue.NextChangeFollows and NextChangeFollowsRepo): the merge
 // snapshot the start's clear kept (record.Store.ClearChangeGeneration, clearPullRequests), read
-// back after that clear, so the change follows the merge its branch starts at (nextChangeStartAt).
+// back after that clear. That snapshot can be a linked merge of another repository, so the
+// change's branch does not start from it but from the merge of the issue's own repository the
+// start read before the clear (Issue.NextChangeStart, branchStartOf).
 // The issue the start was handed names the merge it entered verifying at, which at one merge time
 // can be another: the move into verifying breaks that tie by the merge the daemon applied last,
 // the clear by the task's own pull request (record.CompareMergeTimes). The start's first write
@@ -787,14 +789,19 @@ func withChangeReasons(reason string, carried []record.Defect) string {
 
 // nextChangeStartAt is where the working copy of a start of issue's next change starts
 // (record.StartAt): the issue's branch, legion/<KEY>, the base the merge it starts from merged
-// into (Issue.NextChangeStart, branchStartOf), or its recorded default branch where it names none,
-// and the final head that merge recorded, empty where it names only the pull request, which the
-// start's caller then reads from GitHub (the daemon's supervise), or none. It is nil where the
-// issue stands on no next change (record.OnNextChange) or knows no base, since the shim fetches
-// both before it moves the working copy (workspace.StartAtBranch). Every start of a phase worker
-// reads it until the start at the branch has run in the issue's generation (started).
+// into (Issue.NextChangeStart, branchStartOf), or its recorded default branch where that merge
+// names none, and the final head that merge recorded, empty where it names only the pull request,
+// which the start's caller then reads from GitHub (the daemon's supervise). It is nil where the
+// issue stands on no next change (record.OnNextChange), and where it knows no base, since the
+// shim fetches both before it moves the working copy (workspace.StartAtBranch). It is nil as well
+// where the start merge names no merge (record.Merge.Merged), the run the change left having
+// merged nothing in the issue's own repository: nothing on the branch merged, so there is no head
+// to move the working copy past, and the change's roles start as any start does, on the branch the
+// branch row makes at the default branch where GitHub holds none and leaves where it stands
+// otherwise (record.IssueBranchOf, which names no From then). Every start of a phase worker reads
+// it until the start at the branch has run in the issue's generation (started).
 func nextChangeStartAt(issue record.Issue) *record.StartAt {
-	if !record.OnNextChange(issue) {
+	if !record.OnNextChange(issue) || !issue.NextChangeStart.Merged() {
 		return nil
 	}
 	base := issue.NextChangeStart.Base

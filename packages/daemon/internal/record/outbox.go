@@ -1784,11 +1784,13 @@ type SuperviseRequest struct {
 	// StartAt is where a phase worker's start of a next change starts the working copy before the
 	// task reaches its role: the machine asks the role's shim to start the working copy at the
 	// branch the merge moved (runtime's StartAtBranch). Every start of a phase worker on a next
-	// change carries it until the issue's mark says the start at the branch ran in that
-	// generation (Issue.BranchStartedGeneration, workflow's started), and a start that replaces a
-	// start carrying it in the outbox carries it too (Store.EnqueueStart). Every other request
-	// carries none. A release before the field refuses a row that carries it
-	// (DisallowUnknownFields), so the way back of the done-by-checks migration deletes such rows.
+	// change whose start merge names a merge (Issue.NextChangeStart) carries it until the issue's
+	// mark says the start at the branch ran in that generation (Issue.BranchStartedGeneration,
+	// workflow's started), and a start that replaces a start carrying it in the outbox carries it
+	// too (Store.EnqueueStart). Every other request carries none, a start of a next change whose
+	// run before merged nothing in the issue's own repository among them.
+	// A release before the field refuses a row that carries it (DisallowUnknownFields), so the way
+	// back of the done-by-checks migration deletes such rows.
 	StartAt *StartAt `json:"startAt,omitempty"`
 	// WakeDetail is the detail of the wake whose kind WakeKind names: the head and what its
 	// settlement came to, the role token or the session a message was sent to, or the backstop
@@ -1806,13 +1808,14 @@ type SuperviseRequest struct {
 }
 
 // StartAt is where a next change's working copy starts (SuperviseRequest.StartAt): Bookmark, the
-// issue's branch, legion/<KEY>, Base, the branch it merged into, both fetched before the working
-// copy moves to the bookmark, and MergedHead, the final head the issue's last pull request merged,
-// which the start subtracts so that pull request's commits are not read as work the workspace alone
-// holds (runtime.StartAt). MergedHead is optional in the record: a start written while the issue's
-// merge snapshot named no head carries none (workflow's nextChangeStartAt copies Merge.Head), and
-// the start's caller then takes the head the snapshot names at its attempt, else reads it from
-// GitHub (the daemon's startMergedHead).
+// issue's branch, legion/<KEY>, Base, the branch the merge the change's branch starts from merged
+// into, both fetched before the working copy moves to the bookmark, and MergedHead, the final head
+// of that merge, which the start subtracts so that pull request's commits are not read as work the
+// workspace alone holds (runtime.StartAt). A change whose run merged nothing in the issue's own
+// repository has no such merge and carries no StartAt. MergedHead is optional in the record: a start
+// written while the issue's start merge named no head carries none (workflow's nextChangeStartAt
+// copies Issue.NextChangeStart.Head), and the start's caller then takes the head the start merge
+// names at its attempt, else reads it from GitHub (the daemon's startMergedHead).
 type StartAt struct {
 	Bookmark   string `json:"bookmark"`
 	Base       string `json:"base"`

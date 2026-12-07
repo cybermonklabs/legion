@@ -3611,9 +3611,9 @@ func rowsText(t *testing.T, tx pgx.Tx, query string, args ...any) []string {
 	return all
 }
 
-// The merge snapshot is the record of the issue's merge: PutMergeSnapshot writes it (save a
-// missing head, which FillMergeHead fills, and the missing fields of an incomplete one, which
-// CompleteMergeSnapshot fills), and nothing else of the record moves it. It stands
+// The merge snapshot is the record of the issue's merge: PutMergeSnapshot writes it (save the
+// missing fields of an incomplete one, which CompleteMergeSnapshot fills), and nothing else of the
+// record moves it. It stands
 // after each clear of a generation — the issue's own and its
 // tree's — and after a whole new record of the issue, as a re-entry writes one. A snapshot of an
 // older merge changes nothing, and a later one replaces it.

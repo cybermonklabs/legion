@@ -138,21 +138,21 @@ func TestANextChangeStartTakesTheMergedHeadFromItsRecord(t *testing.T) {
 	}
 }
 
-// Rule 2: where the start's record carries no merged head, the start takes the head the issue's
-// merge snapshot names at this attempt (record.Merge.Head), which a merge the record took after the
-// start was written gives, and reads GitHub for nothing. GitHub answers a head of its own for the
-// pull request, so the test can tell it is the snapshot's that was taken.
-func TestANextChangeStartWithNoHeadOnItsRowTakesTheMergeSnapshotsHead(t *testing.T) {
+// Rule 2: where the start's record carries no merged head, the start takes the head of the merge
+// its branch starts from as the issue names it at this attempt (record.Issue.NextChangeStart.Head),
+// and reads GitHub for nothing. GitHub answers a head of its own for the pull request, so the test
+// can tell it is the record's that was taken.
+func TestANextChangeStartWithNoHeadOnItsRowTakesTheStartMergesHead(t *testing.T) {
 	t.Parallel()
 	r := newStartMergedRig(t, record.Merge{Number: 12, Head: startMergedSnapshotHead})
 	r.pulls[12] = startMergedGitHubHead
 	head, err := r.runner.startMergedHead(context.Background(), r.issue,
 		record.StartAt{Bookmark: startMergedBranch, Base: "main"})
 	if err != nil || head != startMergedSnapshotHead {
-		t.Fatalf("startMergedHead = %q, %v; want the merge snapshot's head %s", head, err, startMergedSnapshotHead)
+		t.Fatalf("startMergedHead = %q, %v; want the start merge's head %s", head, err, startMergedSnapshotHead)
 	}
 	if r.readPull {
-		t.Fatal("startMergedHead read a pull request from GitHub, want it to take the snapshot's head without a read")
+		t.Fatal("startMergedHead read a pull request from GitHub, want it to take the start merge's head without a read")
 	}
 }
 
@@ -287,14 +287,17 @@ func callerAttempt(t *testing.T, r *adoptionRig, issue string) (record.OutboxRow
 
 // The caller holds a next change's start where it knows no merged head: the outbox's supervise
 // runs the implementer's start row carrying a StartAt with no merged head, for an issue whose
-// record holds no merge at all, so neither the record nor GitHub gives one. The start waits: its
+// record names no merge its branch starts from, so neither the record nor GitHub gives one. Such a
+// row is one an earlier release queued: this release writes no StartAt for a change whose run
+// merged nothing in the issue's own repository (workflow's nextChangeStartAt). The start waits: its
 // run answers a routine wait that names what it waits for, the fake runtime is asked for no
 // resume, no spawn and no StartAtBranch, the claim stays suspended holding no task and its agent
 // is sent nothing, the row stays in the outbox one attempt on with the wait as its last error,
 // and the owning architect is told in one next-change-workspace notice, which a second attempt
-// does not repeat. Then the issue's merge is recorded with its final head (PutMergeSnapshot), and
-// the next attempt of the same row starts the role: its run finishes the row, the claim is
-// resumed, and once its agent is ready the runtime's StartAtBranch carries that head.
+// does not repeat. Then the merge the change starts from is recorded on the issue with its final
+// head (issues.next_change_start_number and _head, as record.Store.FillNextChangeStartHead writes
+// a head), and the next attempt of the same row starts the role: its run finishes the row, the
+// claim is resumed, and once its agent is ready the runtime's StartAtBranch carries that head.
 func TestTheStartCallerWithNoMergedHeadHoldsTheStartUntilTheRecordNamesOne(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-2611"

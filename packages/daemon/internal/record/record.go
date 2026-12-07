@@ -417,16 +417,18 @@ type Issue struct {
 	// own repository: the newest merge of the run that change left whose pull request is of that
 	// repository and merged into no other issue's branch (workflow's StartNextChange, read before
 	// the start's clear deletes that run's rows), by its Number, its Base and its final Head, the
-	// only fields kept; zero where that run merged nothing there, whose branch starts at the
-	// default branch. The merge snapshot (Merge) can be a linked merge of another repository, whose
+	// only fields kept; zero where that run merged nothing there, whose change has no start at the
+	// branch and waits for no head, its branch made at the default branch only where GitHub holds
+	// none. The merge snapshot (Merge) can be a linked merge of another repository, whose
 	// base and head name another repository's branch and commit, so the branch start reads this
 	// and never the snapshot (IssueBranchOf, workflow's nextChangeStartAt).
 	// FillNextChangeStartHead fills a head it lacks.
 	NextChangeStart Merge
 	// BranchStartedGeneration is the newest generation of the issue whose start of the working
 	// copy at the issue's branch has run (StartAt, runtime's StartAtBranch), 0 for none. Every
-	// start of a phase worker on a next change names that branch until it stands at the issue's
-	// generation (workflow's started). Only Store.MarkBranchStarted writes it, and only raises it,
+	// start of a phase worker on a next change whose start merge names a merge (NextChangeStart)
+	// names that branch until it stands at the issue's generation (workflow's started). Only
+	// Store.MarkBranchStarted writes it, and only raises it,
 	// and PutIssue keeps the stored value, as it does for claim_left: the start runs on the
 	// claim's own lane, and every write site that records the issue holds a copy read before its
 	// own fact, which would otherwise write the mark away or write an older one back.
@@ -4246,8 +4248,8 @@ type Store interface {
 	// issue.
 	ClearChangeGeneration(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// PutMergeSnapshot records merge as issue's newest merge (Issue.Merge), in this transaction. It
-	// is the one writer that replaces a snapshot: FillMergeHead fills a missing head alone, and
-	// CompleteMergeSnapshot only the fields that name nothing, the whole merge where no snapshot
+	// is the one writer that replaces a snapshot: CompleteMergeSnapshot fills only the fields that
+	// name nothing, the whole merge where no snapshot
 	// stands. Where one stands, merge replaces it if its merged_at is known and later than the
 	// stored one, or the stored one is unknown, and also, whatever its time, where merge is of one
 	// of the issue's pull request rows, the one its number names, in state merged, and the stored

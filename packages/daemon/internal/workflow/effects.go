@@ -1198,9 +1198,10 @@ type startMarks struct {
 // It is also the one rule of where a start of a phase worker begins its working copy
 // (record.SuperviseRequest.StartAt, startAtOf), read here so every start names it alike whichever
 // door it came through. A start of an issue on a next change, on the issue's own working copy,
-// names the issue's branch, which the change's merge moved (nextChangeStartAt), until the issue's
-// mark says the start at that branch has run in the issue's generation
-// (record.Issue.BranchStartedGeneration), and names none from then on.
+// names the issue's branch, which the merge the change starts from moved (nextChangeStartAt),
+// until the issue's mark says the start at that branch has run in the issue's generation
+// (record.Issue.BranchStartedGeneration), and names none from then on; a change whose run before
+// merged nothing in the issue's own repository names none at all.
 // The mark is the one fact read, not the door, the claim or the other phases rows: the supervisor
 // writes it once the shim has started the working copy at the branch and before the task reaches
 // the agent (record.Store.MarkBranchStarted), so a start written before it — the change's first
@@ -1264,19 +1265,18 @@ func readmissionIn(ctx context.Context, issue string) *record.Readmission {
 }
 
 // startAtOf is where a start of s's step begins its worker's working copy (started's rule): the
-// issue's branch, which the merge of the issue moved (nextChangeStartAt), for a start of an issue
+// issue's branch, which the merge it starts from moved (nextChangeStartAt), for a start of an issue
 // on a next change whose start there has not run in its generation
-// (record.Issue.BranchStartedGeneration), and none otherwise. The branch is legion/<KEY>, the
-// issue's own, and the merge is the issue's, the pull request of its task that merges, which its
-// merge snapshot names (record.Issue.Merge). So only a start on the issue's own working copy names
-// it: a run with no plan rows, which every next change is until a plan of its generation is
-// registered, and a task of a plan that holds the issue's branch (Walk.Branch). The start of a task
-// on a branch of its own starts that branch from its needs' work (record.TaskBranch), in a working
-// copy of its own, and names none, so the start at the branch, the mark it raises and the head it
-// fills (record.Store.FillMergeHead) are the issue's working copy's alone.
-//
-// The merge snapshot, record.Issue.Merge, is the merge of the task that merges: merged says which
-// writers write it and why each writes only that task's merge.
+// (record.Issue.BranchStartedGeneration), and none otherwise, a change whose run before merged
+// nothing in the issue's own repository among them. The branch is legion/<KEY>, the issue's own,
+// and the merge is the newest merge of the run the change left in that repository
+// (record.Issue.NextChangeStart), never the merge snapshot, which can be a linked merge of another
+// repository. So only a start on the issue's own working copy names it: a run with no plan rows,
+// which every next change is until a plan of its generation is registered, and a task of a plan
+// that holds the issue's branch (Walk.Branch). The start of a task on a branch of its own starts
+// that branch from its needs' work (record.TaskBranch), in a working copy of its own, and names
+// none, so the start at the branch, the mark it raises and the head it fills
+// (record.Store.FillNextChangeStartHead) are the issue's working copy's alone.
 func startAtOf(s TaskScope) *record.StartAt {
 	issue := s.issue
 	if issue.BranchStartedGeneration >= issue.Generation || s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key) {

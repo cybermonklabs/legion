@@ -23,7 +23,7 @@
 -- this release the branch started from the snapshot, so each issue on an open next change whose
 -- snapshot is of its own repository (merge_repo null, or issues.repo or issues.github_repo without
 -- case) takes the snapshot's number, base and head, and an issue whose snapshot names another
--- repository takes none: its branch starts at the default branch.
+-- repository takes none: its change's roles start with no start at the branch.
 --
 -- It ships in the release of 20261204192929_pull_requests_by_repository_and_number, in a migration
 -- of its own: it adds columns record's PutIssue writes, so a store at the schema of an older

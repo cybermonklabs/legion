@@ -688,10 +688,9 @@ func mergedIntoTheRootsBranch(t *testing.T) (*pgxpool.Pool, func(id string, fact
 // A stacked child that its architect ended with done, which a person later sets to todo, is not
 // read as merged in its new run. Its merge into another issue's branch wrote no merge snapshot
 // (merged), and the clear its re-entry makes saved none of that merge (record's clearPullRequests):
-// it kept only the clock. So its merge history shows another row and no merge, and the start of a
-// next change of it, were the request for new work to open one (record.IssueBranchOf,
-// nextChangeStartAt), names the default branch as its base and no merged head, never the other
-// issue's branch.
+// it kept only the clock. So its merge history shows another row and no merge, and a next change
+// of it, were the request for new work to open one, starts at no branch (nextChangeStartAt) and
+// its branch row starts from no merge (record.IssueBranchOf), never from the other issue's branch.
 func TestAStackedChildRunAgainIsNotReadAsMerged(t *testing.T) {
 	t.Parallel()
 	const root, child = "ACME-0", "ACME-1"
@@ -748,8 +747,10 @@ func TestAStackedChildRunAgainIsNotReadAsMerged(t *testing.T) {
 		t.Fatalf("open %s's next change: %v", child, err)
 	}
 	change := storedIssue(t, pool, child)
-	if at := nextChangeStartAt(change); at == nil || at.Base != "main" || at.MergedHead != "" {
-		t.Errorf("the start of %s's next change = %+v, want the default branch main as its base and no merged head", child, at)
+	// A run that merged nothing in the issue's own repository has nothing to move the working copy
+	// past, so its next change's starts carry no start at the branch and wait for no head.
+	if at := nextChangeStartAt(change); at != nil {
+		t.Errorf("the start of %s's next change = %+v, want no start at the branch: its run merged nothing in its own repository", child, at)
 	}
 	if from := record.IssueBranchOf(change).From; from != nil {
 		t.Errorf("the branch row of %s's next change starts from %+v, want no merge to start from", child, from)
