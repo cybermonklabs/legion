@@ -923,10 +923,9 @@ describe("the open of a window over the head read just before it", () => {
     payload: {},
     projectKey,
   });
-  // The ci-shape run at d39cc7c5: the block.repaired window's class event (71) and marker (72),
-  // which the observer received before that window's flush ended, then the issue page's own
-  // read-marker write answering 71 (73), committed before the child.added window opened and
-  // received by the observer only after the open.
+  // The observer receives the block.repaired window's class event (71) and marker (72) before
+  // that window's flush ends, and the issue page's own read-marker write answering 71 (73),
+  // committed before the child.added window opens, only after the open.
   const held = [
     event("71", "block.repaired", "hook"),
     event("72", "handoff.recorded", "hook", "MARK-1", "MARK"),
@@ -941,7 +940,7 @@ describe("the open of a window over the head read just before it", () => {
    *  after the head was read, before the clock step that opens the window, and the window begins
    *  where `observedFromHead` puts it. After that step it receives what is left of `late`, then
    *  `afterOpen`, whose last event is the window's marker. Answers each move and the window once
-   *  the observer saw its marker; no tab wrote in the window, as none did in the run. */
+   *  the observer saw its marker; no tab writes in the window. */
   const openOver = (
     head: bigint,
     late: readonly EventReading[],

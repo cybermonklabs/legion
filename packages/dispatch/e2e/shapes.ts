@@ -123,8 +123,7 @@ export { production10x as "production-10x" };
 
 export const ci: ShapeCounts = resolved({
   ...scaled(censusParts, (count) => Math.max(1, Math.floor(count / 100))),
-  // The subject issue at the counts `SHAPES.ci` of `question-map-load.e2e.ts` held at 6fe28d84,
-  // and the three asks the question blocks of its spec open.
+  // The subject issue's counts, and the three asks the question blocks of its spec open.
   subject_issue: { comments: 24, candidates: 12, asks: 4, block_asks: 3, spec_bytes: 4_096 },
 });
 

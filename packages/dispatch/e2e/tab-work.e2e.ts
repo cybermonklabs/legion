@@ -885,6 +885,9 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   /** The closes of the tabs the measure closed, whose renderer crashed or stopped answering,
    *  which every clock call of the context waits for. */
   const closing: Promise<unknown>[] = [];
+  /** The close of each forgotten tab's list capture, that of a tab that only went silent and
+   *  stays open included, which every clock call of the context also waits for. */
+  const captureClosing: Promise<unknown>[] = [];
   /** Each tab the context holds open, which every clock call of the context waits on: a tab the
    *  measure closed leaves it, and a tab that went silent stays in it. */
   const opened = new Map<TabWorkPage, Page>();
@@ -896,7 +899,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   const forget = (name: TabWorkPage) => {
     const capture = listCaptures.get(name);
     capture?.stop(lossOf(name));
-    if (capture !== undefined) closing.push(capture.close());
+    if (capture !== undefined) captureClosing.push(capture.close());
     tabs.delete(name);
     openLive.delete(name);
     lastFrame.delete(name);
@@ -1167,8 +1170,8 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
    *  so every other tab's clock moved once and the call is not run again: a `runFor` run twice
    *  would move them twice. Any other failure is the run's. */
   const onClock = async (what: string, call: () => Promise<void>) => {
-    const closes = `the close of each tab the measure closed, before ${what}`;
-    await bounded(closes, Promise.all(closing));
+    const closes = `the close of each tab the measure closed and of each forgotten tab's list capture, before ${what}`;
+    await bounded(closes, Promise.all([...closing, ...captureClosing]));
     const lostFrom = lost.length;
     try {
       await bounded(what, call());
@@ -1176,7 +1179,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       const crashed = closing.length > 0 && message(error).includes("Target crashed");
       const hung = lost.slice(lostFrom).some((item) => item.cause === "hung");
       if (!crashed && !hung) throw error;
-      await bounded(closes, Promise.all(closing));
+      await bounded(closes, Promise.all([...closing, ...captureClosing]));
       await bounded(what, call());
     }
   };
@@ -1752,8 +1755,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     // Inbox answer before the window can hold it: the answer after it is the one that can.
     if (classType === "ask.opened" && state.classEvent !== null) {
       const id = field(state.classEvent.payload, "id");
-      const inboxAfter = JSON.stringify(await api.getInbox(reader));
-      if (typeof id !== "string" || inboxAfter.includes(id)) {
+      if (typeof id !== "string" || (await api.getInbox(reader)).some((row) => row.id === id)) {
         extra.push(`the Inbox answer after the window holds the published ask ${String(id)}`);
       }
     }

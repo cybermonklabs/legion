@@ -22,7 +22,7 @@
  *
  * - the volatile fields (`VOLATILE_FIELDS`), which change on every read whatever was written;
  * - the log-position fields (`LOG_POSITION_FIELDS`), which every committed event anywhere moves, so
- *   they change between any two windows whatever a window's event changed (D8).
+ *   they change between any two windows whatever a window's event changed.
  *
  * Every other field compares: two `/auth/whoami` answers that differ only in `event_head` are
  * one answer, and two that name different logins are two. An answer is kept as the digest of its
@@ -256,7 +256,7 @@ export const VOLATILE_FIELDS: readonly LeftOutField[] = [
   },
 ];
 
-/** The fields every committed event anywhere moves (D8): left in, every window would change
+/** The fields every committed event anywhere moves: left in, every window would change
  *  them, the closing marker's included, whatever its own event changed. */
 export const LOG_POSITION_FIELDS: readonly LeftOutField[] = [
   {
