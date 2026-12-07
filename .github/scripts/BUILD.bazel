@@ -1377,16 +1377,9 @@ step_test(
 # golangci-lint runs with .golangci-boundaries.yml over the patterns. The target records each of
 # those commands' statuses and fails at its end when any failed; the version read, the build and
 # the mode script fail it at once.
-# Its data: the two scripts; the module notes, which check and prove read and prove copies whole;
-# the workspace and module files the host go reads, packages/envoy/go.mod's ignore lines among
-# them; the configuration; packages/envoy's go_tree, the sources of every Go package of the module,
-# which check walks and golangci-lint type-checks, and of every package of this repository they
-# import; the tree aggregates of cmd/dispatch and internal/dispatch, every file where a denied
-# import or a raw NATS handle would be written, lint-packages.txt and the tests among them; the
-# baseline; the move registry's manifests and registry_test.go, which the mode script reads to tell
-# a move from another change, so a cached result's mode is the one its head chooses; and the pin
-# file. prove runs golangci-lint over two scratch trees before the lint
-# itself, so the target takes the long timeout.
+# Its data is the list of what the target reads, with a comment on each entry whose name does not
+# say why, and the ci.md section above says why it reads them. prove runs golangci-lint over two
+# scratch trees before the lint itself, so the target takes the long timeout.
 step_test(
     name = "dispatch_envoy_boundary",
     timeout = "long",
@@ -1418,15 +1411,28 @@ step_test(
     directory = "packages/envoy",
     data = [
         "dispatch-modules-mode.sh",
+        # dispatch-modules-mode.sh fetches the first parent of the run's commit through it.
         "fetch-depth-if-shallow.sh",
+        # The module notes, which check and prove read and prove copies whole.
         "//:dispatch_architecture",
+        # The workspace and module files the host go reads, packages/envoy/go.mod among them, whose
+        # ignore lines check reads.
         "//:go_work",
         "//packages/envoy:.golangci-boundaries.yml",
+        # Every non-test Go file of the module, whatever its build constraint, which check reads,
+        # and the files those packages embed and the sources of the packages they import, which
+        # golangci-lint loads and `go run ./cmd/dispatch-modules` builds.
         "//packages/envoy:go_tree",
+        # This tree and internal/dispatch's, below, every file of Dispatch's server: where a denied
+        # import or a raw NATS handle would be written, and the list of the packages golangci-lint
+        # loads, internal/dispatch/tables/lint-packages.txt.
         "//packages/envoy/cmd/dispatch:tree",
         "//packages/envoy/cmd/dispatch-modules:baseline.txt",
         "//packages/envoy/internal/dispatch:tree",
+        # Each move's manifest and registry_test.go, which dispatch-modules-mode.sh reads to tell a
+        # move from another change, so a cached result's check is the one its head chooses.
         "//tools/moves/registry:moves",
+        # The pin the target reads golangci-lint's version from (GolangciVersion).
         "//tools/quality/internal/tools:golangci.go",
     ],
     env_inherit = ["GITHUB_EVENT_NAME"],

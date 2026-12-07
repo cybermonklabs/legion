@@ -359,10 +359,12 @@ exports_files(
 )
 
 # Files the tests of other packages read, each named in the data of that test: the stop
-# shapes agentstreamtest.StopCases reads.
+# shapes agentstreamtest.StopCases reads, and the Stop no-answer causes the api package's
+# stopNoAnswerCause reads.
 # keep
 exports_files(
     [
+        "fixtures/agent-interrupt-no-answer.json",
         "fixtures/agent-stream-stop.json",
     ],
     visibility = [

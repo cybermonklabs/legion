@@ -646,6 +646,17 @@ go_library(
         "search_records_sweep.go",
         "search_request.go",
         "server.go",
+        "server_comments_state.go",
+        "server_delivery_state.go",
+        "server_events_state.go",
+        "server_live_state.go",
+        "server_priorities_state.go",
+        "server_questions_state.go",
+        "server_results_state.go",
+        "server_routes_state.go",
+        "server_search_state.go",
+        "server_source_maps_state.go",
+        "server_writes_state.go",
         "session_answers.go",
         "settings_delivery.go",
         "settings_legion.go",
@@ -886,6 +897,7 @@ go_test(
         "ask_event_scope_test.go",
         "ask_events_test.go",
         "ask_followers_test.go",
+        "ask_list_caller_lookup_test.go",
         "ask_node_reads_test.go",
         "ask_parts_test.go",
         "ask_reach_test.go",
@@ -1670,6 +1682,7 @@ go_test(
         "//packages/contracts:files_fixtures_live_any",  # keep
         "//packages/contracts:files_schemas_dispatch_openapiany_json",  # keep
         "//packages/contracts:files_src_dispatch_apiany_ts",  # keep
+        "//packages/contracts:fixtures/agent-interrupt-no-answer.json",  # keep
         "//packages/contracts:fixtures/agent-stream-stop.json",  # keep
         "//packages/contracts:fixtures/ask-reply-recipients.json",  # keep
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
