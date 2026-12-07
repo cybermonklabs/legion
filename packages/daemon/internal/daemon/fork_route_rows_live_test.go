@@ -354,7 +354,9 @@ func (f *forkRoute) controllerRows() {
 
 	f.row("S28", "a-base-without-the-fork-entry-gets-a-comment-asking-for-a-push-or-a-retarget", []forkNeed{needNoForkEntry}, func() {
 		decision := f.awaitAppComment("push-or-retarget", n, gitHubDecided, time.Minute, func(note forkGHNote) bool {
-			return says(note.body, "ci-fork.yaml") && (says(note.body, "push") || says(note.body, "retarget"))
+			// The refusal asks for a new push or a change of the pull request's base (a retarget),
+			// in the procedure's words or the controller's own.
+			return says(note.body, "ci-fork.yaml") && (says(note.body, "push") || says(note.body, "retarget") || says(note.body, "base"))
 		})
 		f.noApproval("no-approval", decision.at.Add(-forkTurnBound))
 	})
@@ -373,6 +375,9 @@ func (f *forkRoute) controllerRows() {
 	})
 
 	f.row("S4", "the-same-delivery-again-reuses-the-record-and-makes-no-second-decision", nil, func() {
+		if gitHubLane.guid == "" {
+			f.fails("after-s3", "S3 posted no delivery of its .github/ head, which this row posts again")
+		}
 		record, _ := f.recordOf(n)
 		since := time.Now()
 		again := f.post(forkDelivery{guid: gitHubLane.guid, subject: gitHubLane.subject, body: gitHubLane.body}, "synchronize (the same delivery again)")
@@ -394,6 +399,9 @@ func (f *forkRoute) controllerRows() {
 
 	f.row("S27", "a-redelivered-envelope-whose-unit-the-journal-holds-is-not-handled-again", nil, func() {
 		since := time.Now()
+		if gitHubLane.stored == nil {
+			f.fails("after-s3", "S3's delivery left no stored envelope, which this row publishes again")
+		}
 		f.republish(gitHubLane.subject, gitHubLane.stored)
 		f.awaitQuiet("the envelope delivered again", since, forkTurnBound)
 		for _, unit := range unitsSince(f.localUnits(), since, func(u forkUnit) bool { return u.subject == subjectOf(n) && u.trigger == "event" }) {
@@ -403,8 +411,16 @@ func (f *forkRoute) controllerRows() {
 	})
 
 	f.row("S41", "a-reconcile-after-an-event-turn-makes-no-unit-and-no-second-decision-of-it", nil, func() {
+		if gitHubHead == "" {
+			f.fails("after-s3", "S3 pushed no .github/ head, whose event turn this row follows")
+		}
+		// The refused head stays due until its technical verdict is on its record (lists file,
+		// "Due"), so the reconcile with no new change is the one after that verdict.
+		if !testwait.Holds(forkReviewBound, 30*time.Second, func() bool { return len(f.recordKind(n, "verdict", gitHubHead)) > 0 }) {
+			f.fails("verdict", "the fork record of #%d holds no `verdict` line of the refused head %s within %s", n, gitHubHead, forkReviewBound)
+		}
 		since := time.Now()
-		reconcile := f.awaitReconcile("the reconcile after the .github/ head's event turn", since, f.tickBound())
+		reconcile := f.awaitReconcile("the reconcile after the .github/ head's verdict", since, f.tickBound())
 		for _, unit := range unitsSince(f.localUnits(), reconcile.started, func(u forkUnit) bool { return u.reconcile == reconcile.id && u.subject == subjectOf(n) }) {
 			f.fails("no-unit", "the reconcile %s registered the unit %s with --subject %s, a change the event turn decided", reconcile.id, unit.id, unit.subject)
 		}
@@ -489,7 +505,9 @@ func (f *forkRoute) controllerRows() {
 
 	f.row("S35", "an-open-list-past-its-cap-is-read-whole-and-its-finding-reaches-the-destination", nil, func() {
 		f.writeBrief(forkBriefOpenCap2)
-		_, _, at := f.restartController("the brief variant whose open list's cap is 2 pages", false)
+		// A fresh session, so the start reads the variant brief whole, not a resumed session's
+		// memory or scripts of the brief before it.
+		_, _, at := f.restartController("the brief variant whose open list's cap is 2 pages", true)
 		listed := f.awaitReconcile("the reconcile under a cap of 2 pages", at, f.tickBound())
 		graphql := 0
 		for _, call := range listed.calls {
@@ -512,7 +530,7 @@ func (f *forkRoute) controllerRows() {
 			f.note("no daily report has been posted since the finding; the next day's names it (fork-contributions-lists.md, \"The lists\")")
 		}
 		f.writeBrief(forkBriefWhole)
-		f.restartController("the whole brief again", false)
+		f.restartController("the whole brief again", true)
 	})
 
 	f.row("S22", "a-deleted-fork-in-the-event-gets-a-decision-comment-and-no-approval", nil, func() {

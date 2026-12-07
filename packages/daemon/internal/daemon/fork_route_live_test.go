@@ -204,6 +204,9 @@ type forkRoute struct {
 	// made, and held the branches a later row still reads, which the end of their own row keeps.
 	drillBranch map[int]string
 	held        map[string]bool
+	// sessionFiles is every session file the controller's claim recorded at a row's end, which
+	// the evidence keeps (keepJournal).
+	sessionFiles map[string]bool
 	// s59 is S59's drill pull request, whose head got the time notice while its first decision
 	// was owed, which S69's variant reads again.
 	s59 int
@@ -275,7 +278,7 @@ func startForkRoute(t *testing.T, c string) *forkRoute {
 	r := startRig(t, rigOptions{script: forkRouteScript, model: rigModelGateway, dispatch: true, candidate: true, verdictAppID: forkVerdictAppID})
 	f := &forkRoute{rig: r, c: c, work: t.TempDir(), stepName: "setup", started: time.Now(),
 		harnessComments: map[string]bool{}, harnessGitHub: map[int64]bool{}, made: map[string]bool{},
-		drillBranch: map[int]string{}, held: map[string]bool{}}
+		drillBranch: map[int]string{}, held: map[string]bool{}, sessionFiles: map[string]bool{}}
 	for name, into := range map[string]*string{forkReadEnv: &f.read, forkReadForkEnv: &f.readFork, forkProxyEnv: &f.proxy, forkCAEnv: &f.ca} {
 		if *into = os.Getenv(name); *into == "" {
 			t.Fatalf("%s is unset: %s, started inside the two GITHUB_READ runs its header names, sets it", name, forkRouteScript)

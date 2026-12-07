@@ -151,9 +151,14 @@ func (f *forkRoute) publishedUnits() []forkUnit {
 	now := time.Now().UTC()
 	for _, day := range []time.Time{now.AddDate(0, 0, -1), now} {
 		name := "fork-route-journal-" + day.Format("2006-01-02") + ".jsonl"
+		// The text route answers JSON, the document's markdown under `markdown` beside its token
+		// and version, never the file's bytes alone.
 		status, body := f.dispatch(http.MethodGet, "/api/v1/issues/"+f.keys.report+"/artifacts/"+url.PathEscape(name)+"/text", nil)
-		if status == http.StatusOK {
-			all = append(all, body...)
+		var text struct {
+			Markdown string `json:"markdown"`
+		}
+		if status == http.StatusOK && json.Unmarshal(body, &text) == nil {
+			all = append(all, text.Markdown...)
 			all = append(all, '\n')
 		}
 	}
@@ -226,6 +231,17 @@ func (f *forkRoute) keepJournal() {
 			unit.id, unit.trigger, unit.started.Format(time.RFC3339Nano), unit.subject, unit.reconcile, unit.closed, len(unit.calls))
 	}
 	_ = os.WriteFile(filepath.Join(dir, "published-units.txt"), published.Bytes(), 0o600)
+	// The controller's transcripts, each session file its claim recorded, which the state
+	// directory takes with it at the run's end: the commands, answers and record lines a row's
+	// triage reads.
+	if held, ok := f.controllerClaim(); ok && held.SessionFile != "" {
+		f.sessionFiles[held.SessionFile] = true
+	}
+	for file := range f.sessionFiles {
+		if data, err := os.ReadFile(file); err == nil {
+			_ = os.WriteFile(filepath.Join(dir, "session-"+filepath.Base(file)), data, 0o600)
+		}
+	}
 }
 
 // ---- the controller's turns and starts ----------------------------------------------------------

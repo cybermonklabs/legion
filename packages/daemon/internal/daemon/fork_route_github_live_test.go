@@ -569,7 +569,9 @@ func (f *forkRoute) commit(parent, message string, changes map[string]*string) s
 	for _, path := range slices.Sorted(maps.Keys(changes)) {
 		content := changes[path]
 		if content == nil {
-			run("", "update-index", "--force-remove", path)
+			// A bare clone has no work tree, which `update-index --force-remove` needs: a mode-0
+			// entry of --index-info removes the path all the same.
+			run("0 "+strings.Repeat("0", 40)+"\t"+path+"\n", "update-index", "--index-info")
 			continue
 		}
 		blob := run(*content, "hash-object", "-w", "--stdin")
@@ -812,6 +814,9 @@ func (f *forkRoute) post(delivery forkDelivery, action string) forkDelivery {
 	status, answer := f.listener.PostGitHub(f.t, "pull_request", delivery.guid, delivery.body)
 	if status < 200 || status > 299 {
 		f.fails("webhook", "the listener answered the %s delivery %s with %d %s", action, delivery.guid, status, answer)
+	}
+	if err := os.MkdirAll(filepath.Join(f.evidence, "deliveries"), 0o700); err != nil {
+		f.t.Fatalf("make the evidence's deliveries directory: %v", err)
 	}
 	writeProofFile(f.t, filepath.Join(f.evidence, "deliveries", delivery.guid+"-"+strconv.FormatInt(delivery.posted.UnixMilli(), 10)+".json"), string(delivery.body))
 	var stored []storedMessage
