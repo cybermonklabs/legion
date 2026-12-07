@@ -12,10 +12,19 @@
 // primary with a synchronous standby where the drill fails one over, and a separate server for the
 // secrets broker (ciphertest.NewRig), so the broker outlives the failover. A program that is
 // missing, or a test run as root, which initdb and pg_ctl refuse, fails the drill: it never skips,
-// since a skip would read as a pass in the Job's log. Every data directory is under t.TempDir() and
-// every socket in a directory of testtmp's, and a cleanup stops each server with pg_ctl. A test
-// binary killed before its cleanups leaves its servers running: pg_ctl -D <data> -m immediate stop
-// ends one.
+// since a skip would read as a pass in the Job's log.
+//
+// Dispatch's servers are each test's own: each data directory of theirs is under t.TempDir(),
+// each socket in a directory of testtmp's, and a cleanup of the test stops each server with
+// pg_ctl. The broker's server is one per test binary, which the first drill test that needs it
+// starts and every later one reuses, because storetest (internal/cipher/store/storetest) opens one
+// admin pool per binary from BROKER_TEST_DATABASE_URL (openAdminPool): a second server, at a URL
+// of its own, would leave that pool on the first. Its data, socket and log are in one directory,
+// lg and random digits under the machine's temporary directory or /tmp (failoverBrokerDir), and
+// TestMain stops it and removes that directory once the tests have ended (stopFailoverBroker). A
+// test binary killed before its cleanups and its TestMain leaves its servers running, the broker's
+// among them, and the broker's directory in place, which the test that started it logs: pg_ctl -D
+// <data> -m immediate stop ends one.
 //
 // Each verdict goes into the log as a line that starts "failover verdict:", which the Job copies
 // out as it is produced. The drill's own judgment of the replay is failoverReplayProblems, and its
@@ -65,6 +74,15 @@ const failoverPostgresBin = "/usr/lib/postgresql/18/bin"
 // directory no other server uses, so every server can have the same one.
 const failoverPort = "5432"
 
+// failoverLockFile is the longest path a server of the drill makes in its socket's directory,
+// written relative to it: the lock file beside the socket.
+const failoverLockFile = ".s.PGSQL." + failoverPort + ".lock"
+
+// failoverFallbackBase is where the broker's server makes its directory (failoverBrokerDir) when
+// the machine's temporary directory holds none or is too long for the server's socket, as
+// testtmp.Dir falls back.
+const failoverFallbackBase = "/tmp"
+
 // failoverRoute is the route each presentation calls: a read that resolves its caller and writes
 // nothing, so its answer is the credential's check and no more.
 const failoverRoute = "/api/v1/whoami"
@@ -91,106 +109,161 @@ type failoverServer struct {
 }
 
 // failoverProgram is the path of the Postgres program name: in failoverPostgresBin, or on the PATH
-// for pg_basebackup. A program that is missing fails t.
-func failoverProgram(t *testing.T, name string) string {
-	t.Helper()
+// for pg_basebackup. A program that is missing is an error naming it.
+func failoverProgram(name string) (string, error) {
 	if name == "pg_basebackup" {
 		found, err := exec.LookPath(name)
 		if err != nil {
-			t.Fatalf("the failover drill needs %s on the PATH: %v", name, err)
+			return "", fmt.Errorf("the failover drill needs %s on the PATH: %w", name, err)
 		}
-		return found
+		return found, nil
 	}
 	path := filepath.Join(failoverPostgresBin, name)
 	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("the failover drill needs Postgres 18's %s: %v", name, err)
+		return "", fmt.Errorf("the failover drill needs Postgres 18's %s: %w", name, err)
 	}
-	return path
+	return path, nil
 }
 
-// failoverRun runs a Postgres program and fails t with what it wrote when it fails. Its
-// environment is the test's without any PG variable, so a PGHOST, PGUSER or PGPASSWORD of the pod
-// it runs in reaches no server of the drill's.
-func failoverRun(t *testing.T, program string, args ...string) {
-	t.Helper()
-	command := exec.Command(failoverProgram(t, program), args...)
+// failoverCommand runs a Postgres program, at its failoverProgram path, and answers what it wrote
+// in its error when it fails. Its environment is the process's without any PG variable, so a
+// PGHOST, PGUSER or PGPASSWORD of the pod it runs in reaches no server of the drill's. It takes no
+// t, so TestMain stops the broker's server with it too (stopFailoverBroker).
+func failoverCommand(program string, args ...string) error {
+	path, err := failoverProgram(program)
+	if err != nil {
+		return err
+	}
+	command := exec.Command(path, args...)
 	for _, variable := range os.Environ() {
 		if !strings.HasPrefix(variable, "PG") {
 			command.Env = append(command.Env, variable)
 		}
 	}
 	if out, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("%s %s: %v\n%s", program, strings.Join(args, " "), err, out)
+		return fmt.Errorf("%s %s: %w\n%s", program, strings.Join(args, " "), err, out)
+	}
+	return nil
+}
+
+// failoverRun is failoverCommand in a test: it fails t with the error.
+func failoverRun(t *testing.T, program string, args ...string) {
+	t.Helper()
+	if err := failoverCommand(program, args...); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// newFailoverServer makes the data directory of a server named name with initdb, with trust
-// authentication, UTF8 and the C locale, and writes its settings: no TCP address, its one socket in
-// a directory of its own, and JIT off, as Cloud SQL, which Dispatch runs on, has no JIT. extra are
-// more settings, one "name = value" line each. It starts nothing.
+// newFailoverServer makes a server named name for t alone: its data directory under t.TempDir(),
+// its socket in a directory of testtmp's, and its data and settings as initdb makes them. extra
+// are more settings, one "name = value" line each. It starts nothing.
 func newFailoverServer(t *testing.T, name string, extra ...string) *failoverServer {
 	t.Helper()
-	if os.Geteuid() == 0 {
-		t.Fatal("the failover drill runs as root, and initdb and pg_ctl refuse to run as root")
-	}
 	server := &failoverServer{
 		name:    name,
 		data:    filepath.Join(t.TempDir(), "data"),
-		sockets: testtmp.Dir(t, ".s.PGSQL."+failoverPort+".lock"),
+		sockets: testtmp.Dir(t, failoverLockFile),
 	}
 	server.log = filepath.Join(filepath.Dir(server.data), "server.log")
-	failoverRun(t, "initdb", "-D", server.data, "-U", "postgres", "--auth=trust", "-E", "UTF8", "--no-locale", "--no-instructions")
-	server.configure(t, append([]string{
+	if err := server.initdb(extra...); err != nil {
+		t.Fatal(err)
+	}
+	return server
+}
+
+// initdb makes the server's data directory with initdb, with trust authentication, UTF8 and the C
+// locale, and writes its settings: no TCP address, its one socket in its sockets directory, and
+// JIT off, as Cloud SQL, which Dispatch runs on, has no JIT. extra are more settings, one
+// "name = value" line each. It starts nothing. It takes no t, so each test's servers
+// (newFailoverServer) and the broker's server of the test binary (startFailoverBrokerServer) are
+// made by this one path.
+func (s *failoverServer) initdb(extra ...string) error {
+	if os.Geteuid() == 0 {
+		return errors.New("the failover drill runs as root, and initdb and pg_ctl refuse to run as root")
+	}
+	if err := failoverCommand("initdb", "-D", s.data, "-U", "postgres", "--auth=trust", "-E", "UTF8", "--no-locale", "--no-instructions"); err != nil {
+		return err
+	}
+	return s.configure(append([]string{
 		"listen_addresses = ''",
 		"port = " + failoverPort,
 		"max_connections = 300",
 		"shared_buffers = 32MB",
 		"jit = off",
 	}, extra...)...)
-	return server
 }
 
 // configure adds settings, one "name = value" line each, to the end of the server's
 // postgresql.conf, where a later line of a name wins over an earlier one.
-func (s *failoverServer) configure(t *testing.T, settings ...string) {
-	t.Helper()
+func (s *failoverServer) configure(settings ...string) error {
 	settings = append(settings, "unix_socket_directories = '"+s.sockets+"'")
 	conf, err := os.OpenFile(filepath.Join(s.data, "postgresql.conf"), os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
-		t.Fatalf("open %s's postgresql.conf: %v", s.name, err)
+		return fmt.Errorf("open %s's postgresql.conf: %w", s.name, err)
 	}
 	_, err = conf.WriteString("\n" + strings.Join(settings, "\n") + "\n")
 	if closeErr := conf.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
-		t.Fatalf("write %s's settings: %v", s.name, err)
+		return fmt.Errorf("write %s's settings: %w", s.name, err)
 	}
+	return nil
 }
 
-// start starts the server with pg_ctl and waits until it takes connections. A cleanup stops it
-// with pg_ctl's immediate shutdown when the test ends, unless it is stopped already, and prints
-// what it wrote when the test failed.
+// start starts the server (launch). A cleanup stops it with pg_ctl's immediate shutdown when the
+// test ends, unless it is stopped already, and prints what it wrote when the test failed
+// (logIfFailed).
 func (s *failoverServer) start(t *testing.T) {
 	t.Helper()
-	failoverRun(t, "pg_ctl", "-D", s.data, "-l", s.log, "-w", "-t", "120", "start")
+	if err := s.launch(); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
-		if _, err := os.Stat(filepath.Join(s.data, "postmaster.pid")); err == nil {
-			failoverRun(t, "pg_ctl", "-D", s.data, "-m", "immediate", "-w", "stop")
+		if err := s.stopIfRunning(); err != nil {
+			t.Fatal(err)
 		}
-		if t.Failed() {
-			if written, err := os.ReadFile(s.log); err == nil {
-				t.Logf("the %s server wrote:\n%s", s.name, written)
-			}
-		}
+		s.logIfFailed(t)
 	})
 }
 
-// stopImmediately stops the server as a crash does: pg_ctl's immediate shutdown, which writes no
-// shutdown checkpoint.
+// launch starts the server with pg_ctl and waits, for up to 120 seconds, until it takes
+// connections.
+func (s *failoverServer) launch() error {
+	return failoverCommand("pg_ctl", "-D", s.data, "-l", s.log, "-w", "-t", "120", "start")
+}
+
+// stopImmediately stops the server as a crash does (halt), and fails t when it does not stop.
 func (s *failoverServer) stopImmediately(t *testing.T) {
 	t.Helper()
-	failoverRun(t, "pg_ctl", "-D", s.data, "-m", "immediate", "-w", "stop")
+	if err := s.halt(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// halt stops the server as a crash does: pg_ctl's immediate shutdown, which writes no shutdown
+// checkpoint.
+func (s *failoverServer) halt() error {
+	return failoverCommand("pg_ctl", "-D", s.data, "-m", "immediate", "-w", "stop")
+}
+
+// stopIfRunning halts the server unless it is stopped already: a server that runs has a
+// postmaster.pid in its data directory, which its stop removes.
+func (s *failoverServer) stopIfRunning() error {
+	if _, err := os.Stat(filepath.Join(s.data, "postmaster.pid")); err != nil {
+		return nil
+	}
+	return s.halt()
+}
+
+// logIfFailed logs what the server wrote when t failed.
+func (s *failoverServer) logIfFailed(t *testing.T) {
+	if !t.Failed() {
+		return
+	}
+	if written, err := os.ReadFile(s.log); err == nil {
+		t.Logf("the %s server wrote:\n%s", s.name, written)
+	}
 }
 
 // url is the URL of the server's postgres database as its superuser, postgres, over its socket:
@@ -239,12 +312,14 @@ func startFailoverPair(t *testing.T) (primary, standby *failoverServer) {
 	standby = &failoverServer{
 		name:    "standby",
 		data:    filepath.Join(t.TempDir(), "data"),
-		sockets: testtmp.Dir(t, ".s.PGSQL."+failoverPort+".lock"),
+		sockets: testtmp.Dir(t, failoverLockFile),
 	}
 	standby.log = filepath.Join(filepath.Dir(standby.data), "server.log")
 	failoverRun(t, "pg_basebackup", "-D", standby.data, "-R", "-X", "stream", "--checkpoint=fast",
 		"-h", primary.sockets, "-p", failoverPort, "-U", "postgres")
-	standby.configure(t, "synchronous_standby_names = ''")
+	if err := standby.configure("synchronous_standby_names = ''"); err != nil {
+		t.Fatal(err)
+	}
 	standby.start(t)
 
 	testwait.Until(t, "the primary to report its standby synchronous", func() (string, bool) {
@@ -267,13 +342,99 @@ func startFailoverPair(t *testing.T) (primary, standby *failoverServer) {
 	return primary, standby
 }
 
-// startFailoverBroker starts the secrets broker on a Postgres server of its own, which outlives
-// every stop of Dispatch's: ciphertest.NewRig reads BROKER_TEST_DATABASE_URL, which the drill sets
-// to that server itself, so the rig never skips for the variable's absence.
+// failoverBroker is the broker's server of this test binary, which the first drill test that needs
+// it starts (startFailoverBroker) and every later one reuses: server is nil until its directory is
+// made, and err is what its start failed with, which fails every later test with no second start.
+var failoverBroker struct {
+	once   sync.Once
+	server *failoverServer
+	err    error
+}
+
+// failoverBrokerDir makes the directory of the broker's server with os.MkdirTemp: under the
+// machine's temporary directory, os.MkdirTemp's empty base, or under failoverFallbackBase where
+// that one holds no directory or the server's lock file in it (failoverLockFile) would be longer
+// than testtmp.MaxSocketPath, the choice testtmp.Dir makes. It measures the directory it made, as
+// Dir does, and a base where neither fits is an error naming what each base answered.
+func failoverBrokerDir() (string, error) {
+	var answers []string
+	for _, base := range []string{"", failoverFallbackBase} {
+		dir, err := os.MkdirTemp(base, "lg")
+		if err != nil {
+			answers = append(answers, err.Error())
+			continue
+		}
+		size := len(filepath.Join(dir, failoverLockFile))
+		if size <= testtmp.MaxSocketPath {
+			return dir, nil
+		}
+		answers = append(answers, fmt.Sprintf("%s made one leaving a path of %d bytes", filepath.Dir(dir), size))
+		if err := os.RemoveAll(dir); err != nil {
+			return "", fmt.Errorf("remove %s, too long for the broker server's socket: %w", dir, err)
+		}
+	}
+	return "", fmt.Errorf("no base leaves room for %s within the %d bytes a unix socket path holds: %s",
+		failoverLockFile, testtmp.MaxSocketPath, strings.Join(answers, "; "))
+}
+
+// startFailoverBrokerServer makes the broker's server of this test binary and starts it: its data
+// in <dir>/data, its socket in <dir> itself and its log at <dir>/server.log, dir being
+// failoverBrokerDir's, with each test's servers' initdb and settings (initdb). It sets
+// stopFailoverBroker as soon as dir is made, before initdb runs, so TestMain removes the directory
+// even when the start fails. It answers the server once dir is made, beside what failed.
+func startFailoverBrokerServer() (*failoverServer, error) {
+	dir, err := failoverBrokerDir()
+	if err != nil {
+		return nil, err
+	}
+	server := &failoverServer{
+		name:    "broker",
+		data:    filepath.Join(dir, "data"),
+		sockets: dir,
+		log:     filepath.Join(dir, "server.log"),
+	}
+	stopFailoverBroker = func() error {
+		err := server.stopIfRunning()
+		if removeErr := os.RemoveAll(dir); err == nil {
+			err = removeErr
+		}
+		return err
+	}
+	if err := server.initdb(); err != nil {
+		return server, err
+	}
+	return server, server.launch()
+}
+
+// startFailoverBroker starts the secrets broker on the broker's server of this test binary
+// (failoverBroker), which outlives every stop of Dispatch's and every test of the binary:
+// ciphertest.NewRig reads BROKER_TEST_DATABASE_URL, which the drill sets to that server itself, so
+// the rig never skips for the variable's absence. The URL is the same in every test of the
+// binary, so the one admin pool storetest opens from it (openAdminPool) and the template storetest
+// keeps by it stay on a server that runs. The first test to call it starts the server and logs
+// where its data is; a start that failed fails that test with what failed, and every later test
+// at once. Each test that reaches the server, the one whose start failed among them, logs what the
+// server wrote when that test failed, as start does for a test's own server.
 func startFailoverBroker(t *testing.T) *ciphertest.Rig {
 	t.Helper()
-	server := newFailoverServer(t, "broker")
-	server.start(t)
+	first := false
+	failoverBroker.once.Do(func() {
+		first = true
+		failoverBroker.server, failoverBroker.err = startFailoverBrokerServer()
+	})
+	server, err := failoverBroker.server, failoverBroker.err
+	if err != nil && !first {
+		t.Fatalf("the broker server of this test binary failed to start in an earlier test: %v", err)
+	}
+	if server != nil {
+		t.Cleanup(func() { server.logIfFailed(t) })
+	}
+	if err != nil {
+		t.Fatalf("start the broker server of this test binary: %v", err)
+	}
+	if first {
+		t.Logf("the broker server of this test binary runs from %s until TestMain stops it", server.data)
+	}
 	t.Setenv("BROKER_TEST_DATABASE_URL", server.url())
 	return ciphertest.NewRig(t)
 }

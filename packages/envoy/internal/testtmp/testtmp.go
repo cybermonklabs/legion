@@ -57,10 +57,14 @@ const fallbackBase = "/tmp"
 // packages/envoy/internal/cipher/config/config_test.go, the overlay directory of the exec rows'
 // hooked agent-secrets build in packages/envoy/cmd/cipher/exec_wait_test.go, the certificate
 // directory of packages/envoy/infra/seed/main_test.go, the counted build directory of
-// packages/envoy/internal/dispatch/pmdoc/heavy_bodies_test.go and the untouched initdb data
-// directory of packages/envoy/internal/cipher/store/storetest/main_test.go. They bind no socket,
-// so they need no byte budget, and no *testing.T outlives them, so they keep os.MkdirTemp("", …)
-// and a removal of their own. The daemon copy of this file names that module's sites.
+// packages/envoy/internal/dispatch/pmdoc/heavy_bodies_test.go, the untouched initdb data
+// directory of packages/envoy/internal/cipher/store/storetest/main_test.go and the directory of
+// the failover drill's broker server in packages/envoy/cmd/dispatch/proof_failover_test.go. No
+// *testing.T outlives them, so they keep os.MkdirTemp and a removal of their own. All but the
+// drill's bind no socket, so they need no byte budget and keep os.MkdirTemp("", …). The drill's
+// broker server does bind its socket in its directory, so the drill measures that socket's path
+// against MaxSocketPath itself, falling back to /tmp as Dir does. The daemon copy of this file
+// names that module's sites.
 func Dir(t testing.TB, longest string) string {
 	t.Helper()
 	base := os.TempDir()
