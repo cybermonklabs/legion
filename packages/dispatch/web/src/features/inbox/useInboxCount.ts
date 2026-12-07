@@ -13,24 +13,11 @@ import {
   type CredentialRequests,
   credentialPendingQuery,
   credentialRequestsOf,
-  useCredentialRequests,
 } from "../credentials/pending";
 
 /** The options of a read that starts no fetch on mount while its query holds data, and sets no
  *  poll of its own. */
 const READER_ONLY = { refetchInterval: false, refetchOnMount: false } as const;
-
-/** The read of the count of asks waiting on the reader, which asks only while `human` holds:
- *  while the sign-in read names a person (`isHuman`), as the route's `person` scope needs. */
-function useWaitingCountRead(human: boolean, reader: Partial<typeof READER_ONLY> = {}) {
-  return useQuery({ ...asksWaitingCountQuery(), enabled: human, ...reader });
-}
-
-/** The read of the unread total below, which asks only while `human` holds, as the waiting
- *  count's read does. */
-function useUnreadThreadRead(human: boolean, reader: Partial<typeof READER_ONLY> = {}) {
-  return useQuery({ ...myRepliesCountQuery(), enabled: human, ...reader });
-}
 
 /** How many of the Inbox's thread rows are unread: the `total` of
  *  `GET /api/v1/me/replies?kind=reply,agent&limit=1`, which the sidebar's and the compact
@@ -39,7 +26,7 @@ function useUnreadThreadRead(human: boolean, reader: Partial<typeof READER_ONLY>
  *  browser holds, so nothing without it asks. Undefined until that read answers, and after a
  *  first read that failed. Its own module, so the shell reads it without loading the Inbox. */
 export function useUnreadThreadCount(): number | undefined {
-  return useUnreadThreadRead(useIsHuman()).data;
+  return useQuery({ ...myRepliesCountQuery(), enabled: useIsHuman() }).data;
 }
 
 /** Each session's counts of the open asks it wrote that the Inbox lists, and their issue keys
@@ -77,12 +64,27 @@ function inboxCountOf(
   return inboxNumber(waiting, credentials.requests, unread);
 }
 
+/** The Inbox number's four reads. The sign-in read gates the waiting count and unread total,
+ *  exactly as `useIsHuman` does. With no overrides, these reads fetch and the credential list
+ *  keeps its query's poll; `READER_ONLY` leaves that work to the shell's count reader.
+ *  Return the reads without reading fetch state, so only a caller drawing a pending mark
+ *  subscribes to it. */
+function useInboxReads(reader: Partial<typeof READER_ONLY> = {}) {
+  const viewer = useQuery({ ...whoAmIQuery(), ...reader });
+  const human = isHuman(viewer.data);
+  const waiting = useQuery({ ...asksWaitingCountQuery(), enabled: human, ...reader });
+  const credentials = useQuery({ ...credentialPendingQuery(), ...reader });
+  const unread = useQuery({ ...myRepliesCountQuery(), enabled: human, ...reader });
+  return { viewer, waiting, credentials, unread };
+}
+
 /** The one number the Inbox entry carries, wherever it is drawn - the sidebar's rail and the
  *  compact header's link (`inboxNumber`). Its three parts come from three reads, none of them the
  *  Inbox's own: the count of asks waiting on the reader (`asksWaitingCountQuery`, asked only for a
- *  person, whose sign-in holds the scope it needs), the credential list the shell already polls
- *  (`useCredentialRequests`), and the unread threads (`useUnreadThreadCount`). Each site draws its
- *  own badge; the number is this one. A site that draws it reads it with its mark
+ *  person, whose sign-in holds the scope it needs), the credential list (`credentialPendingQuery`,
+ *  with `credentialRequestsOf`'s reading), and the unread total (`myRepliesCountQuery`).
+ *  `useInboxReads` opens these and their sign-in gate once. Each site draws its own badge; the
+ *  number is this one. A site that draws it reads it with its mark
  *  (`useDrawnInboxCount`); this hook is for a reader of the number alone, as the shell is for its
  *  icon rail, whose Inbox name carries no mark. It is undefined while any of the three has not
  *  answered or its first read failed, and a site then draws the entry without a number: a sum
@@ -91,11 +93,8 @@ function inboxCountOf(
  *  the number at the next count read, not at its moment: the server applies its own clock when it
  *  is read. */
 export function useInboxCount(): number | undefined {
-  const human = useIsHuman();
-  const waiting = useWaitingCountRead(human).data;
-  const credentials = useCredentialRequests();
-  const unread = useUnreadThreadCount();
-  return inboxCountOf(waiting, credentials, unread);
+  const { waiting, credentials, unread } = useInboxReads();
+  return inboxCountOf(waiting.data, credentialRequestsOf(credentials), unread.data);
 }
 
 /** The Inbox number for an element that draws it: `count`, the number `useInboxCount` answers,
@@ -109,10 +108,9 @@ export function useInboxCount(): number | undefined {
  *  settle wait, `e2e/review-routes.ts`). Only those elements read the fetch state: TanStack
  *  Query draws a caller again for every property of a read it has read, so the reads' fetches
  *  draw again only what marks the number, never a caller of `useInboxCount`. Its reads are
- *  readers only (`READER_ONLY`), and the gate of the waiting count and of the unread total is
- *  read from the sign-in read among them rather than from one of its own: the shell's own
- *  `useInboxCount` holds the same reads on every page, and it fetches them and polls the
- *  credential list.
+ *  readers only (`READER_ONLY`); `useInboxReads` opens the same four reads and takes the waiting
+ *  count's and unread total's gate from their sign-in read for both hooks. The shell's own
+ *  `useInboxCount` holds them on every page, fetches them and polls the credential list.
  *
  *  The mark is each read's own fetch state, with no timer. A read's first fetch, which a mount
  *  starts, marks the number from that render; any other fetch - an invalidation, the credential
@@ -121,11 +119,7 @@ export function useInboxCount(): number | undefined {
  *  commit that draws the number the reads answered. A read that failed is not fetching, so it
  *  leaves no mark behind. */
 export function useDrawnInboxCount(): { count: number | undefined; pending: boolean } {
-  const viewer = useQuery({ ...whoAmIQuery(), ...READER_ONLY });
-  const human = isHuman(viewer.data);
-  const waiting = useWaitingCountRead(human, READER_ONLY);
-  const credentials = useQuery({ ...credentialPendingQuery(), ...READER_ONLY });
-  const unread = useUnreadThreadRead(human, READER_ONLY);
+  const { viewer, waiting, credentials, unread } = useInboxReads(READER_ONLY);
   const count = inboxCountOf(waiting.data, credentialRequestsOf(credentials), unread.data);
   const pending =
     viewer.isFetching || waiting.isFetching || credentials.isFetching || unread.isFetching;
