@@ -11,6 +11,8 @@ body: |-
   access by provisioning commands and the role's shim. Clones persist on the issue volume
   across starts. Every role in the pod shares TMPDIR and the caches.
   A failed setup removes temporary covers before staging cleanup.
+  Provisioning and cleanup share the decimal staging-sibling rule and preserve custom-role clones.
+  Review-role waits share one capability reason that names the pod's recorded contract.
   Role-init recognizes review clones by their LEGION_WORKSPACE paths.
   It validates them against the step's role, LEGION_ROLE.
   The runtime-owned LEGION_REVIEW_CLONE=1 signal selects safe Git in pods.

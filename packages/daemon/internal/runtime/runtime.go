@@ -570,9 +570,13 @@ type IssuePodTaskBranches interface {
 	PodLacksTaskBranch(issue string) (pod string, lacks bool)
 }
 
-// IssuePodReviewClones is the targeted capability check for a custom review role's clone.
+// IssuePodReviewClones answers whether the issue's Sandbox holds a live pod in which role, a review
+// role that works in its own clone, waits for that clone's capability: that pod's uid, the one
+// reason role waits by there (the Sandbox runtime's Contracts.ReviewRolesGap), and true. The pod
+// records a maker below that capability, or records none; the image the pod runs decides nothing.
+// A runtime with no pods (tmux) does not implement it.
 type IssuePodReviewClones interface {
-	PodLacksReviewClone(issue string, role claim.Role) (pod string, lacks bool)
+	PodLacksReviewClone(issue string, role claim.Role) (pod string, reason DriftReason, lacks bool)
 }
 
 // IssuePodDriftReader reads the drift of the pod issue's Sandbox holds, asked by the issue alone,

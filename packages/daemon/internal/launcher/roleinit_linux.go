@@ -1080,11 +1080,14 @@ func mountPointBeneath(root, target string, dir bool, replaced func(link string)
 }
 
 // openEntryAt opens the entry name of the directory parent itself, whatever that entry is, a link
-// included, as an O_PATH descriptor that follows no link, and reads its kind from fstat of that
-// same descriptor: never from a flag of the open, and never from a second reading of the name.
-// path names the entry in the errors. On an error it leaves no descriptor open. It is the one step
-// of both walks that follow no link: mountPointBeneath, which replaces a link it finds, and
-// openDirBeneath, which refuses anything but a directory.
+// included, as an O_PATH descriptor that does not follow that entry, and reads its kind from fstat
+// of that same descriptor: never from a flag of the open, and never from a second reading of the
+// name. openDirBeneath's first call passes unix.AT_FDCWD and an absolute root as name: that open
+// does not follow root's last component, and it resolves root's leading components as any path is
+// resolved, links included. path names the entry in the errors. On an error it leaves no
+// descriptor open. It is the one step of both walks that opens an entry without following it:
+// mountPointBeneath, which replaces a link it finds, and openDirBeneath, which refuses anything but
+// a directory.
 func openEntryAt(parent int, name, path string) (int, unix.Stat_t, error) {
 	var stat unix.Stat_t
 	fd, err := unix.Openat(parent, name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)

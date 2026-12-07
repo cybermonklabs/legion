@@ -256,17 +256,16 @@ func TestCustomReviewStartsWaitForTheCloneCapabilityOnly(t *testing.T) {
 			}
 			_, err = r.Spawn(g.ctx, spec)
 			var wait *runtime.AwaitingPodRound
-			if !errors.As(err, &wait) || !strings.Contains(err.Error(), "clone capability 245") {
-				t.Fatalf("%s start at contract 240 = %v, want a targeted capability wait", role, err)
+			if !errors.As(err, &wait) || !strings.Contains(err.Error(), "clone capability 245, and its pod was made at contract 240") {
+				t.Fatalf("%s start at contract 240 = %v, want a targeted capability wait naming the pod's contract", role, err)
 			}
-			if pod, lacks := r.PodLacksReviewClone(testTree, role); !lacks || pod != loc.Sandbox.PodUID {
-				t.Fatalf("targeted read = %s, %t, want the old pod %s", pod, lacks, loc.Sandbox.PodUID)
+			pod, gap, lacks := r.PodLacksReviewClone(testTree, role)
+			if !lacks || pod != loc.Sandbox.PodUID || gap.Kind != runtime.DriftRoles || !strings.Contains(err.Error(), gap.Text) {
+				t.Fatalf("targeted read = %s, %+v, %t, want the old pod %s and the launch's reason", pod, gap, lacks, loc.Sandbox.PodUID)
 			}
 			drift, err := r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, []claim.Role{role})
-			if err != nil || !drift.OpensRound() || !slices.ContainsFunc(drift, func(why runtime.DriftReason) bool {
-				return why.Kind == runtime.DriftRoles && strings.Contains(why.Text, "clone capability 245")
-			}) {
-				t.Fatalf("the waiting review start's drift = %+v, %v, want a round-opening role capability reason", drift, err)
+			if err != nil || !drift.OpensRound() || !slices.Contains(drift, gap) {
+				t.Fatalf("the waiting review start's drift = %+v, %v, want a round-opening role capability reason %+v", drift, err, gap)
 			}
 			for _, ordinary := range []claim.Role{claim.RoleReviewer, claim.RoleTester, claim.RoleImplementer} {
 				control := launchOf(t, r, testSpec(t, otherToken, ordinary, testTree))

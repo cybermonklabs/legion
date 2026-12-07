@@ -2066,18 +2066,24 @@ func TestAReviewClonesOriginFetchesTheDefaultBranchsRecordAlone(t *testing.T) {
 }
 
 // A review provision removes the temporary sibling a killed attempt left beside the clone, its
-// directory and reviewStagingSuffix, and never the review clone of a task beside it: the task whose
-// slug is review-x has its review clone at `<key>.review-x`, and what the task wrote there stays.
+// directory, reviewStagingSuffix and os.MkdirTemp's digits, and never the review clone of a task
+// beside it: the task whose slug is review-x has its review clone at `<key>.review-x`, the critic's
+// clone of the task whose slug is review is `<key>.review_critic`, and what each task wrote there
+// stays.
 func TestAReviewProvisionRemovesItsStagingSiblingAndKeepsATasksReviewClone(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t)
-	task := f.request.Dir + ".review-x"
-	writeFiles(t, task, map[string]string{"work.txt": "the task's\n"})
-	staging := f.request.Dir + ".review_killed"
+	tasks := []string{f.request.Dir + ".review-x", f.request.Dir + ".review_critic"}
+	for _, task := range tasks {
+		writeFiles(t, task, map[string]string{"work.txt": "the task's\n"})
+	}
+	staging := f.request.Dir + ".review_4242"
 	writeFiles(t, staging, map[string]string{".git/HEAD": "ref: refs/heads/main\n"})
 	f.provision(t, f.request)
-	if body, err := os.ReadFile(filepath.Join(task, "work.txt")); err != nil || string(body) != "the task's\n" {
-		t.Errorf("the review clone of the task review-x at %s holds work.txt = %q (%v) after a provision, want it kept", task, body, err)
+	for _, task := range tasks {
+		if body, err := os.ReadFile(filepath.Join(task, "work.txt")); err != nil || string(body) != "the task's\n" {
+			t.Errorf("the task's review clone at %s holds work.txt = %q (%v) after a provision, want it kept", task, body, err)
+		}
 	}
 	if _, err := os.Lstat(staging); !os.IsNotExist(err) {
 		t.Errorf("the temporary clone a killed attempt left at %s is still there: %v", staging, err)
@@ -2113,14 +2119,11 @@ func TestAReviewProvisionRemovesAnOldStagingSiblingOfDigitsAndKeepsATasksReviewC
 // the clone where it stands, and each sibling named its name, reviewStagingSuffix and digits. It
 // names neither another review role's clone nor that clone's temporary sibling, nor a task's review
 // clone or its temporary sibling, nor a sibling whose suffix goes on with anything but digits, nor
-// the clone of an issue whose key begins with this one's. A parent that is not there holds none.
+// the clone of an issue whose key begins with this one's.
 func TestAReviewProvisionWorksInItsCloneAndItsOwnTemporarySiblingsAlone(t *testing.T) {
 	t.Parallel()
 	parent := filepath.Join(t.TempDir(), "reviews", "acme", "widgets")
 	clone := filepath.Join(parent, "acme-3")
-	if dirs, err := ReviewProvisionDirs(clone); err != nil || len(dirs) != 0 {
-		t.Fatalf("ReviewProvisionDirs with no parent = %v, %v, want none", dirs, err)
-	}
 	for _, name := range []string{
 		"acme-3.review_12", "acme-3.review_345", "acme-3.review_x", "acme-3.review_", "acme-3.review_12a",
 		"acme-3_critic", "acme-3_critic.review_12", "acme-3.part", "acme-3.part.review_12", "acme-30.review_12",

@@ -2,7 +2,7 @@ package daemon
 
 // Every isolated review role needs a pod that can create its role-private clone and harden Git.
 // The built-in reviewer requires the contract floor. Custom TypeReview roles also require the
-// separate ReviewRoles capability (sandbox.Contracts.BelowReviewRoles). A plugin contract or
+// separate ReviewRoles capability (sandbox.Contracts.ReviewRolesGap). A plugin contract or
 // successful image probe does not prove that an already-running process uses a private clone.
 //
 // An incompatible pod is replaced through its normal update round (podupdate.go). The runtime
@@ -59,7 +59,8 @@ func newReviewerPods(rt runtime.Runtime, contracts sandbox.Contracts, owns func(
 }
 
 // belowFloor returns a live pod that cannot safely start c's isolated review role.
-// It checks the contract floor and, for custom roles, the separate clone capability.
+// It checks the contract floor, then the separate clone capability by the runtime's one rule and
+// reason (sandbox.Contracts.ReviewRolesGap).
 // With no live pod, the next launch creates one at this daemon's contract.
 func (p *reviewerPods) belowFloor(c supervise.Claim) (sandbox.PodContract, runtime.DriftReason, bool) {
 	if p == nil || p.pods == nil || !p.owns(c.Role) || c.Issue == "" {
@@ -70,8 +71,8 @@ func (p *reviewerPods) belowFloor(c supervise.Claim) (sandbox.PodContract, runti
 		return sandbox.PodContract{}, runtime.DriftReason{}, false
 	}
 	reason, below := p.contracts.Below(pod)
-	if !below && c.Role != claim.RoleReviewer && p.contracts.BelowReviewRoles(pod) {
-		reason, below = runtime.DriftReason{Kind: runtime.DriftRoles, Text: "the pod lacks deployment review roles' isolated-clone support"}, true
+	if !below {
+		reason, below = p.contracts.ReviewRolesGap(pod, c.Role)
 	}
 	return pod, reason, below
 }

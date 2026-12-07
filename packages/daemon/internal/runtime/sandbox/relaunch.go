@@ -997,9 +997,9 @@ func (r *Runtime) awaitsPodRound(trades bool) bool {
 }
 
 // reviewerAwaitsFloor refuses an isolated review launch into an incompatible kept pod.
-// The built-in reviewer requires the contract floor. A role that needs the separate ReviewRoles
-// capability (needsReviewRolesCapability) also requires that capability, and waits by its one
-// reason (reviewRolesGap). An older role-init or launcher could use the shared checkout.
+// The built-in reviewer requires the contract floor. Any other role that works in its own clone
+// also waits by the one rule and reason of the separate ReviewRoles capability
+// (Contracts.ReviewRolesGap). An older role-init or launcher could use the shared checkout.
 // The AwaitingPodRound refusal names the pod through the would-be process locator.
 // Its normal update round replaces it, charging no launch failure.
 // Floor waits can open a round outside opening limits. Custom capability waits use role drift.
@@ -1010,8 +1010,8 @@ func (r *Runtime) reviewerAwaitsFloor(l launch, s *sandbox, pod *corev1.Pod) err
 	}
 	made := templateContract(s.Spec.PodTemplate.Metadata.Annotations)
 	reason, below := r.contracts.Below(made)
-	if !below && r.needsReviewRolesCapability(l.spec.Role) && r.contracts.BelowReviewRoles(made) {
-		below, reason = true, r.reviewRolesGap(l.spec.Role)
+	if !below {
+		reason, below = r.contracts.ReviewRolesGap(made, l.spec.Role)
 	}
 	if !below {
 		return nil
