@@ -4,6 +4,7 @@ go_library(
     name = "agentstream",
     srcs = [
         "agentstream.go",
+        "history.go",
         "memory.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/agentstream",

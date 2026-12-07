@@ -144,7 +144,7 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy:listener_go_srcs",  # keep
-        "//packages/envoy/cmd/dispatch:go_files",  # keep
+        "//packages/envoy/cmd/dispatch:files_settings_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
     ],
     embed = [":gcp"],

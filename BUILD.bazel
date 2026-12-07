@@ -222,13 +222,14 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The shared table read by the merge-group decision and cancel worker tests.
+# The shared table read by the Go decision and cancel worker tests and the decision's Bash harness.
 # keep
 exports_files(
     [
         ".github/merge-group-cancels.cases.json",
     ],
     visibility = [
+        "//.github/scripts:__pkg__",
         "//packages/envoy/internal/dispatch/mergewindow/cancel:__pkg__",
         "//packages/envoy/mergegroupcancel:__pkg__",
     ],
@@ -422,6 +423,7 @@ exports_files(
         ".github/workflows/large-pr-label.yaml",
         ".github/workflows/large-pr-lanes.yaml",
         ".github/workflows/main-bypass-check.yaml",
+        ".github/workflows/merge-group-removed.yaml",
         ".github/workflows/release-envoy-listener.yaml",
         ".github/workflows/worker-image.yaml",
     ],

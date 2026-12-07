@@ -38,9 +38,13 @@
 #                              ignores).
 #   step-transitive-reads      files a step's script or install reads transitively beyond the
 #                              direct path walk of every-step-file-declared are inputs of its
-#                              target: each row of STEP_TRANSITIVE_READS below names a target, a
-#                              file or a directory ending in / (every file git tracks under it),
-#                              and why the target reads it.
+#                              target, and so is each non-test Go file Gazelle reads the build
+#                              constraint of as false (so no go_library's srcs hold it) for each
+#                              target that runs a reader of it: each row of STEP_TRANSITIVE_READS
+#                              below names a target, a file or a directory ending in / (every
+#                              file git tracks under it), and why the target reads it.
+#                              Every tracked tagged non-test Go file absent from all Go rules'
+#                              srcs needs such a row or a TAGGED_GO_EXEMPT entry with its reason.
 #   ignored-directories-untracked no directory REPO.bazel's ignore_directories names holds a
 #                              file git tracks: Bazel reads no file there, so no target holds
 #                              it and a change to it starts no job, whatever step or test reads
@@ -56,10 +60,10 @@
 #                              package under its directory outside a Go module of its own below
 #                              it, and each go_tree_srcs the go_library targets there: the
 #                              script's --check mode passes, and the script with no argument
-#                              writes what they lack. The script's nested(), which says whether a
-#                              package is in a Go module of its own below a directory, gives each
-#                              of the ROWS of the NESTED program below its answer over a scratch
-#                              tree.
+#                              writes what they lack. The nested() of its program,
+#                              bazel/tree_aggregates.py, which says whether a package is in a
+#                              Go module of its own below a directory, gives each of the ROWS of
+#                              the NESTED program below its answer over a scratch tree.
 #   lock-inputs                bun.lock, the root package.json, each workspace package.json, each
 #                              file: tarball a manifest installs and each patch under patches/ are
 #                              inputs of every Bun test target that installs (rdeps): one tagged
@@ -745,7 +749,13 @@ def step_directories_declared():
 
 # Transitive reads a step's script or install performs that every-step-file-declared's direct path
 # walk does not reach: (target, path, why). A path is a file, which must be a source file of
-# deps(target), or a directory ending in /, every file of which git tracks must be one.
+# deps(target), or a directory ending in /, every file of which git tracks must be one. The rows of
+# a non-test Go file whose build constraint Gazelle reads as false (packages/envoy/cmd/cipherd's
+# test_time_unit.go and packages/envoy/cmd/cipher's renew_test_unit.go, both cipher_test_time_unit)
+# name each target that runs a reader of it other than Bazel's own compile: cipher-refgen's
+# parseDir, dispatch-modules' check, and a host go build with -tags cipher_test_time_unit. The
+# repository- and module-wide walks of the Go tests hold such a file through a tree aggregate,
+# which tree-aggregates-complete holds whole.
 STEP_TRANSITIVE_READS = [
     (
         "//.github/ci/jobs:tool-fallback_steps",
@@ -899,6 +909,46 @@ STEP_TRANSITIVE_READS = [
         "dispatch-modules' check reads every non-test Go file of packages/envoy whatever its build constraint, and Gazelle reads this one's tag, cipher_test_time_unit, as false, so it is in no go_library (packages/envoy's go_tree holds it by its globs)",
     ),
     (
+        "//.github/ci/jobs:lint_boundary_steps",
+        "packages/envoy/cmd/cipher/renew_test_unit.go",
+        "dispatch-modules' check reads every non-test Go file of packages/envoy whatever its build constraint, and Gazelle reads this one's tag, cipher_test_time_unit, as false, so it is in no go_library (packages/envoy's go_tree holds it by its globs)",
+    ),
+    (
+        "//docs/site:build",
+        "packages/envoy/cmd/cipherd/test_time_unit.go",
+        "cipher-refgen's parseDir, which docs:build runs, parses every non-test Go file of cmd/cipherd (config.go, brokerMain) whatever its build constraint, and Gazelle reads this one's tag as false, so the commands' go_srcs leave it out (packages/envoy's go_tree holds it)",
+    ),
+    (
+        "//docs/site:build",
+        "packages/envoy/cmd/cipher/renew_test_unit.go",
+        "cipher-refgen's parseDir, which docs:build runs, parses every non-test Go file of cmd/cipher (codes.go, cliDir) whatever its build constraint, and Gazelle reads this one's tag as false, so the commands' go_srcs leave it out (packages/envoy's go_tree holds it)",
+    ),
+    (
+        "//packages/envoy/internal/dispatch/api:api_test",
+        "packages/envoy/cmd/cipherd/test_time_unit.go",
+        "readBrokerReference runs cipher-refgen over the checkout, whose parseDir parses every non-test Go file of cmd/cipherd whatever its build constraint (packages/envoy's go_tree holds it)",
+    ),
+    (
+        "//packages/envoy/internal/dispatch/api:api_test",
+        "packages/envoy/cmd/cipher/renew_test_unit.go",
+        "readBrokerReference runs cipher-refgen over the checkout, whose parseDir parses every non-test Go file of cmd/cipher whatever its build constraint (packages/envoy's go_tree holds it)",
+    ),
+    (
+        "//packages/envoy/cmd/cipher-refgen:cipher-refgen_test",
+        "packages/envoy/cmd/cipherd/test_time_unit.go",
+        "readConfig parses every non-test Go file of cmd/cipherd whatever its build constraint (packages/envoy's tree holds it)",
+    ),
+    (
+        "//packages/envoy/cmd/cipherd:cipherd_test",
+        "packages/envoy/cmd/cipherd/test_time_unit.go",
+        "buildBrokerWithTestTimeUnit builds cmd/cipherd with -tags cipher_test_time_unit, which takes this file (the package's all_files hold it)",
+    ),
+    (
+        "//packages/envoy/cmd/cipherd:cipherd_test",
+        "packages/envoy/cmd/cipher/renew_test_unit.go",
+        "buildAgentSecretsWithTestTimeUnit (outage_test.go) builds cmd/cipher with -tags cipher_test_time_unit, which takes this file, and the go_srcs of cmd/cipher leave it out (cmd/cipher's go_files hold it)",
+    ),
+    (
         "//.github/ci/jobs:dispatch-two-builds-same_steps",
         "bun.lock",
         "build-dispatch-build.sh runs `bun install --frozen-lockfile` in the archive of HEAD",
@@ -950,11 +1000,38 @@ STEP_TRANSITIVE_READS = [
     ),
 ]
 
+# Tagged non-test Go files in no Go rule's srcs need a reader row, or an exemption that says why
+# no selected target runs their reader. Query srcs rather than search BUILD text: a comment can
+# name a file without holding it, and a glob or select can hold one without spelling its name.
+TAGGED_GO_EXEMPT = {
+    "scripts/e2e/lib/live-rig-grants.go":
+        "read only by lib/live-rig.sh, which no target or workflow runs",
+}
+
+
+def tagged_go_readers():
+    """Every tracked tagged non-test Go file in no Go rule's srcs has a reader row or exemption."""
+    sources, error = query('labels(srcs, kind("go_library|go_binary|go_test|go_source", //...))')
+    if sources is None:
+        problems.append(f"tagged Go files: bazel query of Go rules' srcs fails: {error}")
+        return
+    held = {path_of(label) for label in sources}
+    rows = {path for _, path, _ in STEP_TRANSITIVE_READS}
+    for path in sorted(tracked()):
+        if not path.endswith(".go") or path.endswith("_test.go") or path in held:
+            continue
+        if not re.search(r"^//(?:go:build[ \t]|[ \t]+\+build[ \t])", Path(path).read_text(), re.M):
+            continue
+        if path not in rows and path not in TAGGED_GO_EXEMPT:
+            problems.append(f"{path}: has a build constraint and is in no Go rule's srcs, but no "
+                            "STEP_TRANSITIVE_READS row or TAGGED_GO_EXEMPT entry names it")
+
 
 def step_transitive_reads():
     """Each transitive file a step's script or install reads beyond every-step-file-declared's walk
     is a source file of the target that runs it. A path that ends in / is a directory the step
     reads whole: every file git tracks under it must be a source file of the target."""
+    tagged_go_readers()
     reached = step_closures()
     for target, path, why in STEP_TRANSITIVE_READS:
         if reached is not None:
@@ -1017,23 +1094,16 @@ for mode in modes:
     (out_dir / f"{mode}.status").write_text("1" if problems else "0")
 PY
 
-# bazel/tree-aggregates.sh's nested(), read out of the script's program and run over a scratch
-# tree in which d holds a go.mod (the module whose directory the aggregate is for), d/n holds one
-# (a module of its own below d), and d/a/b holds none: each row is a package and its answer.
+# bazel/tree_aggregates.py's nested(), imported and run over a scratch tree in which d holds a
+# go.mod (the module whose directory the aggregate is for), d/n holds one (a module of its own
+# below d), and d/a/b holds none: each row is a package and its answer.
 read -r -d '' NESTED <<'PY' || true
-import ast
 import sys
 import tempfile
 from pathlib import Path
 
-script = Path("bazel/tree-aggregates.sh").read_text()
-program = script.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
-found = [node for node in ast.parse(program).body if isinstance(node, ast.FunctionDef) and node.name == "nested"]
-if len(found) != 1:
-    sys.exit("bazel/tree-aggregates.sh: its program defines no one nested() to test")
-namespace = {"Path": Path}
-exec(compile(ast.Module(body=found, type_ignores=[]), "bazel/tree-aggregates.sh", "exec"), namespace)
-nested = namespace["nested"]
+sys.path[:0] = ["bazel"]
+from tree_aggregates import nested  # noqa: E402
 
 ROWS = [
     ("d", False, "the directory itself, whose go.mod is its own module's"),
@@ -1050,7 +1120,7 @@ with tempfile.TemporaryDirectory() as root:
     for package, want, what in ROWS:
         got = nested(f"{root}/d", f"{root}/{package}")
         if got != want:
-            print(f"bazel/tree-aggregates.sh: nested(d, {package}) is {got}, not {want}: {what}")
+            print(f"bazel/tree_aggregates.py: nested(d, {package}) is {got}, not {want}: {what}")
             failed = True
 sys.exit(1 if failed else 0)
 PY
