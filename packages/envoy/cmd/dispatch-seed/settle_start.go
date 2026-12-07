@@ -239,6 +239,7 @@ func (r *seedRun) initialFills(ctx context.Context, documents *docs.Service) (in
 		}},
 		formsPass(refs.RefsFormsOwed),
 		formsPass(refs.RefsDecisionsFormsOwed),
+		formsPass(refs.RefsStoreFormsOwed),
 		formsPass(refs.RefsDecisionsFormsSeedOwed),
 		{"docs.Service.ReconcileBlockIndex", func(ctx context.Context) (int64, error) {
 			return drainBlockIndexOf(ctx, documents, rowsBlockIndexBound(int(reindexed), 0))

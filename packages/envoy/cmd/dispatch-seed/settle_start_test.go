@@ -116,6 +116,7 @@ func settledRecords(t *testing.T, database *store.Store) []string {
 		{"issue_sessions_fill", "its progress row, which Store.FillIssueSessions deletes once it has filled issue_sessions"},
 		{"refs_forms_owed", "the texts docs.Service.ReconcileRefsForms indexes again with the reference forms"},
 		{"refs_decisions_forms_owed", "the texts docs.Service.ReconcileRefsForms indexes again with the Decisions page's reference forms"},
+		{"refs_store_forms_owed", "the texts docs.Service.ReconcileRefsForms indexes again with the reference forms of this release's node kinds"},
 		{"refs_decisions_forms_seed_owed", "the stored texts the migration owed an index with the Decisions page's reference forms"},
 		{"doc_compaction_owed", "the documents docs.Service.RunCompactionSweep folds at its start tick"},
 		{"artifact_retirements", "the documents the decisions step would retire after converting their decisions to spec blocks"},
