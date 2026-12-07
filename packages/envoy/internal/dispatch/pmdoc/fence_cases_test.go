@@ -105,7 +105,7 @@ func TestQuestionBlocksAndSearchSnippetsReadTheFenceCases(t *testing.T) {
 		}
 		snippets++
 		headline := snippetStart + line + snippetStop
-		got := SearchSnippet(headline, source, snippetStart, snippetStop)
+		got := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayLatest)
 		if c.Fenced {
 			if fence, ok := strings.CutSuffix(got, "\n"+headline); !ok || !slices.Contains(lines[:c.Line], fence) {
 				t.Errorf("%s: SearchSnippet of line %d (%q) of %q = %q, want the fenced block's opening line in front of it", c.Name, c.Line, line, c.Text, got)
