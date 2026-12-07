@@ -35,7 +35,6 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { readSessionTitle } from "@legion/envoy-client/dispatch-session-state";
 import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
-import { LEGION_FALLBACK_ENTRY } from "@legion/pi-shared/fallback-cooldown";
 import { noteInjectedUserTurn, noteTypedUserTurn } from "@legion/pi-shared/injected-user-turns";
 import {
   ENVOY_PLUGIN_INTERFACE_KEY,
@@ -46,12 +45,12 @@ import {
   LOCAL_ENVOY_NOTICE,
   resetEnvoyPluginInterfaceForTests,
 } from "@legion/pi-shared/interface";
+import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder";
 import {
   owedReminder,
   PHASE_STALL_ENTRY,
   reminderText,
   restorePhaseStallEntry,
-  UNREAD_REMINDER,
 } from "@legion/pi-shared/phase-stall";
 import type {
   AsyncJobSnapshot,
@@ -62,6 +61,7 @@ import type {
   SessionContext,
   ZodNumberProperty,
 } from "@legion/pi-shared/pi-types";
+import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity";
 import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
 import {
   STALL_EXIT_CODE,
@@ -69,6 +69,7 @@ import {
   type StallProcessTree,
   type StallWatchdogProcesses,
 } from "@legion/pi-shared/stall-watchdog";
+import { answersNever } from "@legion/pi-shared/test/daemon-state";
 import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
@@ -208,6 +209,18 @@ mock.module("@oh-my-pi/pi-coding-agent", () => ({
   ...hostAgentRegistryMock,
 }));
 
+// These host modules are unavailable in Bun tests. Use one synthetic refusal so other replies
+// in this file still take their own paths.
+const CYBER_POLICY_REFUSAL = "cyber_policy: flagged for possible cybersecurity risk";
+const isTestCyberPolicyRefusal = (message: unknown): boolean =>
+  typeof message === "object" &&
+  message !== null &&
+  "errorMessage" in message &&
+  message.errorMessage === CYBER_POLICY_REFUSAL;
+mock.module("@oh-my-pi/pi-ai/error", () => ({
+  isCyberPolicyRefusal: isTestCyberPolicyRefusal,
+}));
+
 // Every name a test in this file sets or deletes. They are captured here, above the lines that
 // set ENVOY_CONFIG_FILE and delete OMP_PROFILE and PI_CODING_AGENT_DIR, so what the caller's own
 // process holds — a worker pane's live LEGION_* and DISPATCH_* among them — goes back after each
@@ -331,6 +344,12 @@ let setLegionCapabilityHostForTests: typeof SetLegionCapabilityHostForTests;
 let setLegionCapabilitySendTimeoutForTests: typeof SetLegionCapabilitySendTimeoutForTests;
 let setLegionStallProcessesForTests: typeof SetLegionStallProcessesForTests;
 
+/** The bound of the two hooks that load the suite once: the first import of the extension entries,
+ * which transpiles them and every module they reach, and the template's `jj git init`. A plain
+ * `bun test` of this file keeps Bun's 5 s hook timeout (package.json's "//" note), and a fresh
+ * clone's first run in a build Job comes near it. */
+const COLD_LOAD_GUARD_MS = 60_000;
+
 beforeAll(async () => {
   await writeFile(envoyConfigFile, "{}\n");
   process.env.ENVOY_CONFIG_FILE = envoyConfigFile;
@@ -361,7 +380,7 @@ beforeAll(async () => {
   for (const key of environmentKeys) {
     if (key !== "HOME") delete process.env[key];
   }
-});
+}, COLD_LOAD_GUARD_MS);
 
 type RegisteredCommand = {
   readonly name: string;
@@ -380,7 +399,9 @@ type TestPi = {
   readonly sendUserMessage: PiApi["sendUserMessage"];
   readonly appendEntry: PiApi["appendEntry"];
   readonly setSessionName: PiApi["setSessionName"];
-  readonly setModel: PiApi["setModel"];
+  /** The host's `pi.setModel`, which this repository's `PiApi` no longer declares: the plugin
+   * sets no model (R4 of dispatch://LINUX-2309/spec), so a call shows in `models.set`. */
+  readonly setModel: (model: HostModel) => Promise<boolean>;
   readonly getActiveTools: () => readonly string[];
   readonly setActiveTools: (tools: string[]) => Promise<void>;
   readonly on: (
@@ -454,7 +475,7 @@ beforeAll(async () => {
       `jj git init exited ${exitCode}${signal}: ${stderr === "" ? "no stderr" : stderr}`
     );
   }
-});
+}, COLD_LOAD_GUARD_MS);
 
 afterAll(async () => {
   // The template was never built when the file skipped, and there is nothing to remove.
@@ -537,26 +558,34 @@ type AppendedEntry = {
  * process and a `/new` clears its title in place. `set` records each `pi.setSessionName` call. */
 type HostTitle = { name?: string; source?: "auto" | "user"; readonly set: string[] };
 
-/** The session's model as the pinned host holds it, for the model fallback
- * (`src/model-fallback.ts`). `set` records each `pi.setModel` call; `answers` is what that call
- * answers, false being a model this session holds no credential for; `current` is the selector
- * the session runs now; `unresolvable` are the selectors `ctx.models.resolve` answers nothing
- * for; `suppressed` are the ones the host itself holds suppressed; and `changes` are the
- * `model_change` entries each accepted switch appended, as the host appends one with the
- * ordinary role (`session/model-controls.ts:327-331` at the pinned tag). */
+/** The session's model as Oh My Pi's router holds it, for the model fallback
+ * (`src/model-fallback.ts`): `current` is the route serving the session, `failures` are the
+ * `ctx.models.recordFailure` calls the router was given, in order, and `set` records each
+ * `pi.setModel` call, which the plugin never makes. */
 type HostModels = {
   readonly set: HostModel[];
-  answers: boolean;
   current: string;
-  readonly unresolvable: Set<string>;
-  readonly suppressed: Set<string>;
-  readonly changes: unknown[];
+  readonly failures: { readonly model: string; readonly failure: unknown }[];
 };
 
 /** A selector as the host resolves it. */
 function hostModel(selector: string): HostModel {
   const [provider, id] = selector.split("/");
   return { provider: provider ?? "", id: id ?? "" };
+}
+
+/** A pane's `ctx.models` on the router's host: `current` names `models.current`, and
+ * `recordFailure` records into `models.failures` and answers a five-minute cooldown. */
+function routerModels(models: HostModels): NonNullable<SessionContext["models"]> {
+  return {
+    list: () => [],
+    current: () => hostModel(models.current),
+    resolve: (spec) => hostModel(spec),
+    recordFailure: (model, failure) => {
+      models.failures.push({ model: `${model.provider}/${model.id}`, failure });
+      return Date.now() + 300_000;
+    },
+  };
 }
 
 async function createPi(
@@ -573,8 +602,12 @@ async function createPi(
   readonly commands: RegisteredCommand[];
   readonly handlers: Map<string, Handler>;
   /** The handlers each bound extension registered for one event, in the order they bound: the
-   * last is legion.ts's, which every fixture here binds after the Envoy entry. `handlers` runs
-   * them all in turn, as the host does; this is how a test drives one entry's own. */
+   * last is legion.ts's, which every caller here binds after the Envoy entry this fixture binds,
+   * unless the fixture was bound with `order: "legion.ts"` (`claimPane`'s and
+   * `launchedController`'s option), which binds legion.ts first and the Envoy entry, where one is
+   * bound, after it: then legion.ts's handlers come first and envoy.ts's last; with `bindEnvoy:
+   * false` legion.ts's are both first and last. `handlers` runs them all in turn, as the host
+   * does; this is how a test drives one entry's own. */
   readonly handlersFor: (event: string) => readonly Handler[];
   readonly tools: RegisteredTool[];
   readonly sentMessages: SentMessage[];
@@ -598,14 +631,7 @@ async function createPi(
   const sentUserMessages: string[] = [];
   const sentUserMessageOptions: unknown[] = [];
   const entries: AppendedEntry[] = [];
-  const models: HostModels = {
-    set: [],
-    answers: true,
-    current: "anthropic/claude-opus-5-5",
-    unresolvable: new Set(),
-    suppressed: new Set(),
-    changes: [],
-  };
+  const models: HostModels = { set: [], current: "anthropic/claude-opus-5-5", failures: [] };
   const title: HostTitle = { set: [] };
   const activeTools = ["read", "task", "wait"];
   const property = (): ZodNumberProperty => ({
@@ -657,16 +683,6 @@ async function createPi(
     },
     setModel: async (model) => {
       models.set.push(model);
-      if (!models.answers) return false;
-      const selector = `${model.provider}/${model.id}`;
-      models.changes.push({
-        type: "model_change",
-        id: `model-change-${models.changes.length + 1}`,
-        model: selector,
-        role: "default",
-        resolvedModelIsFallback: false,
-      });
-      models.current = selector;
       return true;
     },
     on: (eventName, handler) => {
@@ -789,7 +805,7 @@ function hostTitleReader(
 }
 
 /** Lays out a `{ parentFile, childFile }` transcript pair matching OMP's own subagent
- * convention (oh-my-pi packages/coding-agent/src/session/session-manager.ts:542-562 at the
+ * convention (oh-my-pi packages/coding-agent/src/session/session-manager.ts:557-577 at the
  * pinned tag): the child's transcript sits inside a directory named after the parent's
  * transcript file, minus its `.jsonl` extension, so
  * `fs.existsSync(path.dirname(childFile) + ".jsonl")` finds `parentFile`. */
@@ -932,8 +948,8 @@ interface ClaimPane {
   readonly title: HostTitle;
   readonly models: HostModels;
   readonly handlers: Map<string, Handler>;
-  /** The handlers one extension of this pane registered for an event, in bind order
-   * (`createPi`'s `handlersFor`): the last is legion.ts's own. */
+  /** The handlers one extension of this pane registered for an event, in bind order:
+   * `createPi`'s `handlersFor` says whose come first and whose last. */
   readonly handlersFor: (event: string) => readonly Handler[];
   readonly context: SessionContext;
   /** Runs `session_start` for the pane's session, as Oh My Pi does when the process starts. */
@@ -977,17 +993,20 @@ async function claimPane(options: {
   readonly roleHolder?: () => string | undefined;
   /** A route the stub answers ahead of the daemon's own. `init` is the request as the caller
    * made it, so a test can read what never reaches `requests`: the `AbortSignal` a bounded call
-   * carries. */
+   * carries. A promise that never settles is a daemon that takes the request and never answers. */
   readonly extraRoutes?: (
     url: URL,
     body: unknown,
     init: RequestInit | undefined
-  ) => Response | undefined;
+  ) => Response | Promise<Response> | undefined;
   readonly ensureOnDisk?: () => Promise<void>;
   readonly branch?: readonly unknown[];
   readonly title?: { readonly name: string; readonly source: "auto" | "user" };
   readonly bindEnvoy?: boolean;
   readonly envoyEntry?: typeof envoyExtension;
+  /** Which extension handles a session event first: the manifest's `envoy.ts` unless a test
+   * binds `legion.ts` first. */
+  readonly order?: "envoy.ts" | "legion.ts";
   /** What `ctx.getAsyncJobSnapshot()` answers; absent leaves the host without the member, as a
    * build that predates it is. */
   readonly asyncJobs?: () => AsyncJobSnapshot | null;
@@ -1084,7 +1103,7 @@ async function claimPane(options: {
   const intervals: (() => void)[] = [];
   const timers: { readonly callback: () => void | Promise<void>; readonly delayMs: number }[] = [];
   const fixture = await createPi({
-    bindEnvoy: options.bindEnvoy,
+    bindEnvoy: options.order === "legion.ts" ? false : options.bindEnvoy,
     agentsExposed: options.agentsExposed,
     envoyEntry: options.envoyEntry,
   });
@@ -1093,6 +1112,8 @@ async function claimPane(options: {
     fixture.title.source = options.title.source;
   }
   legionExtension(fixture.pi);
+  if (options.order === "legion.ts" && options.bindEnvoy !== false)
+    await (options.envoyEntry ?? envoyExtension)(fixture.pi as never);
   const sessionStart = fixture.handlers.get("session_start");
   if (sessionStart === undefined) throw new Error("the pane's session_start was not registered");
   const base = sessionContext(
@@ -1106,22 +1127,10 @@ async function claimPane(options: {
     ...base,
     sessionManager: {
       ...base.sessionManager,
-      // What the session was resumed with, then the `model_change` every accepted `pi.setModel`
-      // appended, in the order the host's branch holds them.
-      getBranch: () => [...(options.branch ?? []), ...fixture.models.changes],
+      // What the session was resumed with.
+      getBranch: () => [...(options.branch ?? [])],
     },
-    models: {
-      list: () => [],
-      current: () => hostModel(fixture.models.current),
-      resolve: (spec) => (fixture.models.unresolvable.has(spec) ? undefined : hostModel(spec)),
-    },
-    modelRegistry: {
-      // The chain walk reaches Oh My Pi's own modules, which resolve only inside it, so no test
-      // pane walks one; the lookup is here because the runner refuses a host without it.
-      find: () => undefined,
-      hasProvider: () => true,
-      isSelectorSuppressed: (selector) => fixture.models.suppressed.has(selector),
-    },
+    models: routerModels(fixture.models),
     setInterval: (callback) => {
       intervals.push(callback);
     },
@@ -1344,6 +1353,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       injectedUserTurns: new Map(),
       bootstrappedSession: { file: undefined },
       startupTurn: undefined,
+      taskValues: { taker: undefined },
+      taskTurnPending: undefined,
     });
 
     test("a worker whose process has no Envoy plugin logs one line naming @sjawhar/pi-envoy, the version it needs and none, exits, and claims nothing", async () => {
@@ -1978,14 +1989,16 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         content: "envoy:\n  notice: CI finished",
       },
     };
+    /** An assistant reply that says `text` and stopped of its own accord. */
+    const saying = (text: string) => ({
+      role: "assistant",
+      content: [{ type: "text", text }],
+      stopReason: "stop",
+    });
     const settlingOn = (text: string, signal = new AbortController().signal) => ({
       messages: [],
       turn_id: 0,
-      last_assistant_message: {
-        role: "assistant",
-        content: [{ type: "text", text }],
-        stopReason: "stop",
-      },
+      last_assistant_message: saying(text),
       session_id: "ses_stall",
       stop_hook_active: false,
       signal,
@@ -2044,15 +2057,23 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     const bootStalling = async (options: {
       readonly role?: LegionRole;
       readonly issue?: IssueKey;
+      /** The phase the daemon's record of REPO-43 stands in: retro, unless given. */
+      readonly phase?: string;
       readonly branch?: readonly unknown[];
       /** The daemon's answer to `POST /legion/v1/handoff/complete`: success unless given. */
       readonly complete?: () => Response;
       /** The daemon's answer to `POST /legion/v1/claims/owed` until the case changes it
        * (`answersOwed`): that the claim owes `STALL_WORK`, unless given. This answer alone
        * decides whether a reminder goes out. */
-      readonly owed?: () => Response;
+      readonly owed?: (init: RequestInit | undefined) => Response | Promise<Response>;
+      /** The daemon's answer to `POST /legion/v1/claims/activity`: the empty 204, unless given. */
+      readonly activity?: (init: RequestInit | undefined) => Response | Promise<Response>;
       /** What `ctx.getAsyncJobSnapshot()` answers this pane. */
       readonly asyncJobs?: () => AsyncJobSnapshot | null;
+      /** Which extension handles a session event first: the manifest's `envoy.ts` unless given. */
+      readonly order?: "envoy.ts" | "legion.ts";
+      /** The session manager's `ensureOnDisk`: a publish that succeeds at once, unless given. */
+      readonly ensureOnDisk?: () => Promise<void>;
     }) => {
       let owed = options.owed ?? owesWork;
       // Nothing in these panes reaches the architect: the notice a run of reminders earns is the
@@ -2076,7 +2097,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           "REPO-43": {
             key: "REPO-43",
             generation: 2,
-            phase: "retro",
+            phase: options.phase ?? "retro",
             status: "in_progress",
             repo: "acme/widgets",
             defaultBranch: "main",
@@ -2103,11 +2124,13 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         workspace,
         branch: options.branch,
         asyncJobs: options.asyncJobs,
-        extraRoutes: (url) => {
+        order: options.order,
+        ensureOnDisk: options.ensureOnDisk,
+        extraRoutes: (url, _body, init) => {
           if (url.pathname === "/legion/v1/issues/REPO-43/record") {
             return Response.json(state.issues["REPO-43"]);
           }
-          if (url.pathname === "/legion/v1/claims/owed") return owed();
+          if (url.pathname === "/legion/v1/claims/owed") return owed(init);
           if (url.pathname === "/legion/v1/grants") {
             return Response.json({ grantId: "grant-stall", expiresAt: "2099-01-01T00:00:00Z" });
           }
@@ -2116,7 +2139,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           }
           if (url.pathname === "/legion/v1/phase/backward") return Response.json({});
           if (url.pathname === "/legion/v1/claims/activity") {
-            return new Response(null, { status: 204 });
+            return options.activity?.(init) ?? new Response(null, { status: 204 });
           }
           if (url.pathname === "/legion/v1/claims/ready-for-update") {
             return new Response(null, { status: 204 });
@@ -2187,6 +2210,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     const activityReports = (pane: ClaimPane) =>
       pane.requests
         .filter((request) => request.path === "/legion/v1/claims/activity")
+        .map((request) => request.body);
+    const turnOutcomes = (pane: ClaimPane) =>
+      daemonRequests(pane.requests)
+        .filter((request) => request.path === "/legion/v1/claims/turn-outcome")
         .map((request) => request.body);
     /** Runs every interval callback the pane armed, as the host does when the period is up. */
     const ticks = async (pane: ClaimPane) => {
@@ -2272,6 +2299,423 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(pane.intervals).toEqual([]);
     });
 
+    /** A run's end as `agent_end` carries it, its last reply saying `text`, with the flags the
+     * host sets on an end it goes on from. */
+    const endedOn = (
+      text: string,
+      goesOn: { readonly willContinue?: true; readonly awaitingAsyncWork?: true } = {}
+    ) => ({
+      ...goesOn,
+      messages: [saying(text)],
+    });
+    /** One activity report as the daemon takes it, from a session running no background work. */
+    const reportOf = (pane: ClaimPane, nextReminderAt: string | null) => ({
+      claimToken: pane.claimToken,
+      sessionId: "ses_stall",
+      secret: pane.registration.secret,
+      activity: {
+        at: expect.any(String),
+        backgroundWork: { running: false, kinds: [] },
+        phase: { nextReminderAt },
+      },
+    });
+
+    // Oh My Pi closes some turns without calling any `session_stop` handler (an abort in progress,
+    // a disposed session or a prompt generation that moved returns before the handlers run). Such
+    // a turn's one activity report is the one its `agent_end` sends: without it, the daemon never
+    // sees the turn end and keeps its pod. Red without that report.
+    test("a turn the host closes with no session_stop pass is reported once, at its agent_end", async () => {
+      const architect = await bootStalling({ role: "architect", issue: "REPO-43" });
+      await architect.starts();
+      await architect.arrives(assignment);
+
+      await architect.ends(endedOn("Spec posted."));
+
+      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+    });
+
+    // The two paths never both report one turn: the host awaits the `session_stop` pass before it
+    // emits that turn's `agent_end`, which then sends nothing of its own; and the pass's mark is
+    // its own turn's, so the next turn, closed with no pass, is still reported at its end. Red
+    // when `agent_end` ignores the pass, and when the mark outlives both its turn's end and the
+    // next run's start.
+    test("a turn its session_stop pass reported is not reported again at its agent_end, and the next turn is judged on its own", async () => {
+      const architect = await bootStalling({ role: "architect", issue: "REPO-43" });
+      await architect.starts();
+      await architect.arrives(assignment);
+
+      await architect.settles("Spec posted.");
+      await architect.ends(endedOn("Spec posted."));
+      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+
+      await architect.starts();
+      await architect.ends(endedOn("Waves released."));
+      expect(activityReports(architect)).toEqual([
+        reportOf(architect, null),
+        reportOf(architect, null),
+      ]);
+    });
+
+    // After the deferred `session_stop` pass of a run that waited on a background job, a wake that
+    // came during the pass makes the pinned host publish no end for that run, and the wake starts
+    // the next run (`AgentSession.#maybeFinishDeferredAgentEnd`). The mark that pass left is its
+    // own run's, so the next run's end does not take
+    // it for a pass's report, and the next turn the host closes with no pass is reported at its
+    // end, once. Red when a mark is the session's rather than its run's: that turn then sends no
+    // report.
+    test("the mark of a pass whose run gets no agent_end is that run's, so a turn closed with no pass after it is reported", async () => {
+      const architect = await bootStalling({ role: "architect", issue: "REPO-43" });
+      await architect.starts();
+      await architect.arrives(assignment);
+
+      // The run waits on a background job: the host publishes its end before its pass, which it
+      // defers until the wait ends, and the pass reports the turn.
+      await architect.ends(
+        endedOn("Waiting on the job.", { willContinue: true, awaitingAsyncWork: true })
+      );
+      expect(activityReports(architect)).toEqual([]);
+      await architect.settles("Waiting on the job.");
+      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+
+      // A wake came during the pass, so no end follows it: the next run starts, and the host
+      // closes that run's turn with no pass.
+      await architect.starts();
+      await architect.ends(endedOn("Read the job's result."));
+      expect(activityReports(architect)).toEqual([
+        reportOf(architect, null),
+        reportOf(architect, null),
+      ]);
+    });
+
+    /** An `ensureOnDisk` that loses the transcript's publish lock at every call of the subagent
+     * check (Oh My Pi's `SessionLockError`), so the pane's check never settles and publishes again
+     * at each hook that asks it (`subagentSessionCheck`), and that waits first on whatever `hold`
+     * names: one call's worth, taken by the call that finds it. The boot's own publish before it
+     * registers (legion.ts's `persistedTranscript`, the one other caller) goes through. A
+     * `session_stop` pass asks that check before anything else, so a held publish is the pass the
+     * runner stops waiting for. */
+    const losingPublish = () => {
+      const publish: { hold: Promise<void> | undefined } = { hold: undefined };
+      const ensureOnDisk = async () => {
+        if (new Error().stack?.includes("persistedTranscript") === true) return;
+        const held = publish.hold;
+        publish.hold = undefined;
+        await held;
+        throw Object.assign(
+          new Error(
+            "Session publish lock unavailable for /tmp/ses_stall.jsonl: another writer holds the publish lock."
+          ),
+          { name: "SessionLockError" }
+        );
+      };
+      return { publish, ensureOnDisk };
+    };
+
+    // The pinned runner stops waiting for a `session_stop` handler on an abort of the pass and at
+    // its timeout (`raceHandlerWithTimeout` in `extensibility/extensions/runner.ts`), and the host
+    // then publishes the run's end while the pass still awaits. Here the pass
+    // awaits the publish of the transcript its subagent check asks for. The end reports the turn,
+    // once; the pass, its await returned after the abort, reports nothing and leaves no mark; and
+    // the next turn the host closes with no pass is reported, once. Red when the pass marks and
+    // settles after its await whatever happened meanwhile: the turn is reported twice.
+    test("a session_stop pass the runner stopped waiting for reports nothing, and the next turn closed with no pass is reported once", async () => {
+      const { publish, ensureOnDisk } = losingPublish();
+      const architect = await bootStalling({ role: "architect", issue: "REPO-43", ensureOnDisk });
+      // No transcript of this process's is on record, so the transcript on disk says top-level.
+      envoyPluginInterface().bootstrappedSession.file = undefined;
+      await architect.starts();
+      await architect.arrives(assignment);
+
+      // The pass waits on its publish.
+      const published = Promise.withResolvers<void>();
+      publish.hold = published.promise;
+      const interrupted = new AbortController();
+      const stop = settlingOn("Spec posted.", interrupted.signal);
+      const pass = hook(architect.handlers, "session_stop")(stop, architect.context);
+
+      // The runner stopped waiting for it: the host ends the run, and the next run starts.
+      await architect.ends({ messages: [stop.last_assistant_message] });
+      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+      await architect.starts();
+
+      // The abort comes, the publish returns, and the pass returns having reported nothing.
+      interrupted.abort();
+      published.resolve();
+      expect(await pass).toBeUndefined();
+      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+
+      await architect.ends(endedOn("Read the review."));
+      expect(activityReports(architect)).toEqual([
+        reportOf(architect, null),
+        reportOf(architect, null),
+      ]);
+    });
+
+    // The runner also stops waiting for a `session_stop` handler at its timeout, and that aborts
+    // nothing: the pass's signal stays live. The host then ends the run with no `willContinue`,
+    // and that end reports the turn, once. Here the pass's await returns after that end and before
+    // the next run starts, so the run's end is the one sign that the pass is too late. The pass
+    // then reports nothing and leaves no mark, and the next turn the host closes with no pass is
+    // reported, once. Red when a pass whose await returns after its run's end marks and settles:
+    // the turn is reported twice.
+    test("a session_stop pass the runner stopped waiting for at its timeout reports nothing once its await returns, and the next turn closed with no pass is reported once", async () => {
+      const { publish, ensureOnDisk } = losingPublish();
+      const architect = await bootStalling({ role: "architect", issue: "REPO-43", ensureOnDisk });
+      envoyPluginInterface().bootstrappedSession.file = undefined;
+      await architect.starts();
+      await architect.arrives(assignment);
+
+      // The pass waits on its publish. Its signal never aborts.
+      const published = Promise.withResolvers<void>();
+      publish.hold = published.promise;
+      const stop = settlingOn("Spec posted.");
+      const pass = hook(architect.handlers, "session_stop")(stop, architect.context);
+
+      // The runner stopped waiting for it at its timeout: the host ends the run with no
+      // `willContinue`.
+      await architect.ends({ messages: [stop.last_assistant_message] });
+      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+
+      // The next run has not started. The publish returns, and the pass returns having reported
+      // nothing.
+      published.resolve();
+      expect(await pass).toBeUndefined();
+      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+
+      await architect.starts();
+      await architect.ends(endedOn("Read the review."));
+      expect(activityReports(architect)).toEqual([
+        reportOf(architect, null),
+        reportOf(architect, null),
+      ]);
+    });
+
+    // An aborted pass (an interrupt, a shutdown) returns before it reports, so it is no pass that
+    // reported its turn: the turn's `agent_end` reports it, once. Red when an aborted pass marks
+    // its turn as reported.
+    test("a turn whose session_stop pass was aborted is reported at its agent_end", async () => {
+      const architect = await bootStalling({ role: "architect", issue: "REPO-43" });
+      await architect.starts();
+      const interrupted = new AbortController();
+      interrupted.abort();
+
+      expect(await architect.settles("Spec posted.", interrupted.signal)).toBeUndefined();
+      expect(activityReports(architect)).toEqual([]);
+      await architect.ends(endedOn("Spec posted."));
+
+      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+    });
+
+    // An end the host goes on from is no turn's end: a retry or a continuation it has scheduled
+    // (`willContinue`), or a background job's result it waits for (`awaitingAsyncWork`, set with
+    // `willContinue`), whose run gets the `session_stop` pass the host deferred. Nor is a `task`
+    // subagent's run a turn of this session. No pass ran for any of them, and none is reported
+    // here: red when either end, or the subagent's run, sends a report.
+    test("an end the host goes on from, and a subagent's run, send no activity report", async () => {
+      const architect = await bootStalling({ role: "architect", issue: "REPO-43" });
+      await architect.starts();
+
+      await architect.ends(endedOn("Retrying.", { willContinue: true }));
+      await architect.ends(
+        endedOn("Waiting on the job.", { willContinue: true, awaitingAsyncWork: true })
+      );
+      await hook(architect.handlers, "agent_end")(endedOn("Found the file."), {
+        ...architect.context,
+        agent: { kind: "sub" },
+      });
+
+      expect(activityReports(architect)).toEqual([]);
+    });
+
+    // A steered run's non-terminal end sets neither flag: the host holds the steered message,
+    // which `ctx.hasPendingMessages()` answers, and starts a run for it, whose end reports the
+    // turn: here its pass, once, whose settle is the run's first and is answered by the run's own
+    // continuation. Red when an end at which the host holds a message is taken for a turn closed
+    // with no pass: the phase worker then settles at no turn's end, warns that the reminder it
+    // earned is not sent, and reports.
+    test("an end at which the host holds a message to go on with sends no activity report", async () => {
+      const worker = await bootStalling({});
+      await worker.starts();
+      await worker.arrives(assignment);
+
+      const { warnings } = await loggedWarnings(async () => {
+        await hook(worker.handlers, "agent_end")(endedOn("Reading the steer."), {
+          ...worker.context,
+          hasPendingMessages: () => true,
+        });
+      });
+      expect(warnings).toEqual([]);
+      expect(activityReports(worker)).toEqual([]);
+
+      await worker.starts();
+      expect(await worker.settles("Answered the steer.")).toEqual(followUp("handoff_complete"));
+      // The host takes that continuation, so the run's end goes on (`willContinue`). An end with
+      // no `willContinue` here would say the host ran no turn on it, which re-arms the reminder
+      // and reports its wake (`continuationDropped`).
+      await worker.ends({ ...endedOn("Answered the steer."), willContinue: true });
+      expect(activityReports(worker)).toEqual([reportOf(worker, null)]);
+    });
+
+    // The host takes the message it holds for its next turn without waiting on this entry's
+    // `agent_end` handlers, which the runner awaits one after another, so the message can be gone
+    // by the time any handler after the first runs: here the host takes it as soon as the first
+    // one yields. The pane binds this entry ahead of envoy.ts, so that its first handler is the
+    // pane's first; in the manifest's order envoy.ts's handlers come first, and the runner awaits
+    // them before it reaches this entry at all. Red when the report's handler reads
+    // `ctx.hasPendingMessages()` itself, after the stall watch's and the model fallback's
+    // handlers: it then takes this end for a turn closed with no pass, settles the phase worker at
+    // no turn's end, warns that the reminder it earned is not sent, and reports.
+    test("an end whose held message the host takes once the entry's first agent_end handler yields sends no activity report", async () => {
+      const worker = await bootStalling({ order: "legion.ts" });
+      await worker.starts();
+      await worker.arrives(assignment);
+
+      const { warnings } = await loggedWarnings(async () => {
+        let held = true;
+        const ending = hook(worker.handlers, "agent_end")(endedOn("Reading the steer."), {
+          ...worker.context,
+          hasPendingMessages: () => held,
+        });
+        held = false;
+        await ending;
+      });
+      expect(warnings).toEqual([]);
+      expect(activityReports(worker)).toEqual([]);
+    });
+
+    // A phase worker's turn closed with no pass settles its reminder at its `agent_end`, so the
+    // report carries the wake that settle armed, as the pass's report would: here the quiet wait
+    // a WAITING reply buys. Red when `agent_end` settles nothing, or reports before it settles.
+    test("a phase worker's turn the host closes with no session_stop pass settles at its agent_end, and its report carries the wake that settle armed", async () => {
+      const worker = await bootStalling({});
+      await worker.starts();
+      await worker.arrives(assignment);
+
+      const settledAt = Date.UTC(2026, 10, 28, 9, 30);
+      setSystemTime(new Date(settledAt));
+      try {
+        await worker.ends(endedOn("Pushed.\nWAITING: CI on the pull request"));
+      } finally {
+        setSystemTime();
+      }
+
+      // The boot's resume reminder, made stale by the turn, and the wait the WAITING reply bought.
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.waitingMs,
+      ]);
+      expect(activityReports(worker)).toEqual([
+        reportOf(worker, new Date(settledAt + DEFAULT_STALL_LIMITS.waitingMs).toISOString()),
+      ]);
+    });
+
+    // A run that added no reply of its own ends on the context's last, an earlier run's
+    // (`createRunEnds` in src/turn-end.ts): the cost cap stops a run before its model call, and
+    // the host closes it with no pass where, as that pass is due, an abort is in progress, the
+    // session is disposed or the prompt generation moved. Its settle reads no reply, as its
+    // turn-outcome report does, so the earlier run's WAITING line buys this run no quiet wait: the
+    // run's first reminder is due, and not sent. Red when the settle reads the end's last
+    // assistant message: the record then quotes the earlier reply as this run's, the wait it
+    // bought is armed again, and no warning is written.
+    test("a phase worker's turn closed with no session_stop pass that added no reply of its own is settled on no reply, not on an earlier run's", async () => {
+      const worker = await bootStalling({});
+      await worker.starts();
+      await worker.arrives(assignment);
+      // The earlier run: its pass settles on its WAITING reply, and its end carries that reply.
+      const said = "Pushed.\nWAITING: CI on the pull request";
+      const reply = saying(said);
+      expect(await worker.settles(said)).toBeUndefined();
+      await worker.ends({ messages: [reply] });
+      expect(recorded(worker).at(-1)).toEqual({
+        state: "waiting",
+        count: 0,
+        reported: false,
+        lastMessage: said,
+      });
+
+      // The run an Envoy message starts, which adds no reply, ends on the earlier one.
+      await worker.starts();
+      await worker.arrives(envoyEvent);
+      const { warnings } = await loggedWarnings(async () => {
+        await worker.ends({ messages: [reply, envoyEvent.message] });
+      });
+
+      // The record quotes nothing: this run said nothing, and the earlier run's words are not its.
+      expect(recorded(worker).at(-1)).toEqual({ state: "active", count: 0, reported: false });
+      // The boot's resume reminder and the wait the earlier reply bought; none for this run.
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.waitingMs,
+      ]);
+      expect(warnings).toEqual([
+        { message: expect.stringContaining("no session_stop pass"), context: { issue: "REPO-43" } },
+      ]);
+      expect(activityReports(worker).at(-1)).toEqual(reportOf(worker, null));
+    });
+
+    // The one step of the pass a phase worker's `agent_end` cannot take: the run's first
+    // reminder, which `session_stop` hands the host as the run's continuation. The entry starts no
+    // turn of its own in its place, since the host closed this turn rather than go on with the
+    // run, so the reminder is not sent and a warning says so; no timer is armed for it, and the
+    // report says no reminder is due, which leaves the worker's quiet to the daemon's silence
+    // repair. Red when the entry steers the reminder in, or drops it without a word.
+    test("the reminder that would continue a phase worker's turn closed with no session_stop pass is not sent, and its report names no wake", async () => {
+      const worker = await bootStalling({});
+      await worker.starts();
+      await worker.arrives(assignment);
+
+      const { warnings } = await loggedWarnings(async () => {
+        await worker.ends(endedOn("Pushed."));
+      });
+
+      expect(steered(worker)).toEqual([]);
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+      expect(warnings).toEqual([
+        { message: expect.stringContaining("no session_stop pass"), context: { issue: "REPO-43" } },
+      ]);
+      expect(activityReports(worker)).toEqual([reportOf(worker, null)]);
+    });
+
+    // The reminder that such an end does not send leaves no mark on the next run: the worker
+    // never saw it, so it is not counted, and the host was given no continuation, so the next
+    // run's first settle is still answered by that run's own continuation. Red when the settle at
+    // an end with no pass counts the reminder and marks the run as continued, as the pass's settle
+    // does once it hands the reminder to the host: the record then holds a count the worker never
+    // saw, and the next run's first settle arms a timer in place of its continuation.
+    test("the reminder a phase worker's turn closed with no session_stop pass did not send is not counted, and the next run's first settle is answered by its continuation", async () => {
+      const worker = await bootStalling({});
+      await worker.starts();
+      await worker.arrives(assignment);
+
+      const { warnings } = await loggedWarnings(async () => {
+        await worker.ends(endedOn("Pushed."));
+      });
+      // The reminder was due, and was not sent.
+      expect(warnings).toEqual([
+        { message: expect.stringContaining("no session_stop pass"), context: { issue: "REPO-43" } },
+      ]);
+      // The settle records what the worker said, and no record counts the reminder.
+      expect(recorded(worker)).toEqual([
+        { state: "active", count: 0, reported: false, lastMessage: "Pushed." },
+      ]);
+
+      // A new run, started by a message from outside the session.
+      await worker.starts();
+      await worker.arrives(envoyEvent);
+      const said = "Read the CI notice.";
+      expect(await worker.settles(said)).toEqual(followUp("handoff_complete"));
+
+      // The continuation is that run's first reminder, so no timer is armed for it: the one timer
+      // is still the boot's resume reminder. Its count is the first the record holds.
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+      expect(recorded(worker).at(-1)).toEqual({
+        state: "active",
+        count: 1,
+        reported: false,
+        lastMessage: said,
+      });
+    });
+
     test("the first settle after the assignment is answered by the run's own continuation: name the work the daemon gave, run the legion tool's handoff_complete, or reply WAITING", async () => {
       const worker = await bootStalling({});
       await worker.arrives(assignment);
@@ -2295,6 +2739,132 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(recorded(worker)).toEqual([
         { state: "active", count: 0, reported: false, lastMessage: said },
         { state: "active", count: 1, reported: false, lastMessage: said },
+      ]);
+    });
+
+    test("a dropped phase reminder continuation reports one wake and one turn outcome", async () => {
+      const worker = await bootStalling({});
+      await worker.arrives(assignment);
+      await worker.starts();
+      const text = "I pushed the change.";
+      const messages = [settlingOn(text).last_assistant_message];
+      const settledAt = Date.UTC(2026, 10, 30, 12);
+      setSystemTime(new Date(settledAt));
+      try {
+        expect(await worker.settles(text)).toEqual(followUp(STALL_REMINDER));
+        expect(activityReports(worker)).toHaveLength(1);
+        expect(activityReports(worker).at(-1)).toMatchObject({
+          activity: { phase: { nextReminderAt: null } },
+        });
+
+        await worker.ends({ messages, willContinue: true });
+        expect(activityReports(worker)).toHaveLength(1);
+
+        await worker.ends({ messages });
+      } finally {
+        setSystemTime();
+      }
+
+      expect(activityReports(worker)).toHaveLength(2);
+      expect(activityReports(worker).at(-1)).toMatchObject({
+        activity: {
+          phase: {
+            nextReminderAt: new Date(settledAt + DEFAULT_STALL_LIMITS.reminderMs).toISOString(),
+          },
+        },
+      });
+      expect(turnOutcomes(worker)).toHaveLength(1);
+      // The reminder reached no turn, so it is not counted: the pass's mark stands through the
+      // end the host went on from, so the terminal end is no turn closed with no pass, whose settle
+      // would keep the count (`settleClosed`).
+      expect(recorded(worker).at(-1)).toMatchObject({ state: "active", count: 0 });
+    });
+
+    // On a route that refuses continuations (`successful-yield` here; `STOP_CONTINUATION` at
+    // `agent-session.ts`), the host runs the stop pass and takes no continuation
+    // (`#emitSessionStopEvent`). It publishes the run's end once, with no `willContinue`.
+    test("a phase reminder continuation the host refuses arms one timer and reports its wake", async () => {
+      const worker = await bootStalling({});
+      await worker.arrives(assignment);
+      await worker.starts();
+      const text = "I called yield.";
+      const messages = [settlingOn(text).last_assistant_message];
+      const settledAt = Date.UTC(2026, 11, 1, 2);
+      setSystemTime(new Date(settledAt));
+      try {
+        expect(await worker.settles(text)).toEqual(followUp(STALL_REMINDER));
+        expect(activityReports(worker)).toHaveLength(1);
+        expect(activityReports(worker).at(-1)).toMatchObject({
+          activity: { phase: { nextReminderAt: null } },
+        });
+
+        await worker.ends({ messages });
+      } finally {
+        setSystemTime();
+      }
+
+      expect(activityReports(worker)).toHaveLength(2);
+      expect(activityReports(worker).at(-1)).toMatchObject({
+        activity: {
+          phase: {
+            nextReminderAt: new Date(settledAt + DEFAULT_STALL_LIMITS.reminderMs).toISOString(),
+          },
+        },
+      });
+      expect(turnOutcomes(worker)).toHaveLength(1);
+      expect(recorded(worker).at(-1)).toMatchObject({ state: "active", count: 0 });
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.reminderMs,
+      ]);
+    });
+
+    // The host starts a run before that run's messages (`agent_start`,
+    // `packages/agent/src/agent-loop.ts:720-722, 787-798`). The start clears the end it saved for
+    // the run it continues (`AgentSession`, `agent-session.ts:6992-6998`), so the hidden
+    // run's end is its own and its pass reports it. Red when the hidden run's terminal end is taken
+    // for a dropped continuation, or for a turn closed with no pass: that end then sends a third
+    // report.
+    test("a phase reminder continuation that starts its turn reports no extra wake", async () => {
+      const worker = await bootStalling({});
+      await worker.arrives(assignment);
+      await worker.starts();
+      const text = "I pushed the change.";
+      const messages = [settlingOn(text).last_assistant_message];
+      expect(await worker.settles(text)).toEqual(followUp(STALL_REMINDER));
+
+      await worker.ends({ messages, willContinue: true });
+      await worker.starts();
+      await worker.arrives({
+        message: {
+          role: "custom",
+          customType: "session-stop-continuation",
+          content: STALL_REMINDER,
+          display: false,
+          attribution: "agent",
+        },
+      });
+      const hiddenReply = "WAITING: CI on the pull request";
+      const settledAt = Date.UTC(2026, 11, 1, 6);
+      setSystemTime(new Date(settledAt));
+      try {
+        expect(await worker.settles(hiddenReply)).toBeUndefined();
+        await worker.ends({ messages: [settlingOn(hiddenReply).last_assistant_message] });
+      } finally {
+        setSystemTime();
+      }
+
+      expect(activityReports(worker)).toHaveLength(2);
+      expect(activityReports(worker).at(-1)).toMatchObject({
+        activity: {
+          phase: {
+            nextReminderAt: new Date(settledAt + DEFAULT_STALL_LIMITS.waitingMs).toISOString(),
+          },
+        },
+      });
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.waitingMs,
       ]);
     });
 
@@ -2340,11 +2910,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // with, which is what the daemon judges it by.
     test("every turn's end reports its outcome to the daemon, in sequence", async () => {
       const worker = await bootStalling({});
-      const outcomes = () =>
-        daemonRequests(worker.requests)
-          .filter((request) => request.path === "/legion/v1/claims/turn-outcome")
-          .map((request) => request.body);
-
       await worker.prompted("Continue the task.");
       await worker.starts();
       await worker.ends({ messages: [{ role: "assistant", stopReason: "stop" }] });
@@ -2360,7 +2925,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         ],
       });
 
-      expect(outcomes()).toEqual([
+      expect(turnOutcomes(worker)).toEqual([
         {
           claimToken: worker.claimToken,
           sessionId: "ses_stall",
@@ -2383,18 +2948,46 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       ]);
     });
 
+    // The first run of a restored session stops before calling the model, as Oh My Pi's router
+    // stops a run that no route may serve. The plugin has not seen the restored refusal before, so
+    // only the stop pass says the run has no reply. The run sent no provider request, so it
+    // reports refused in the plugin's own words, with none of the restored refusal's code or
+    // status (`src/turn-outcome.ts`). The next run's request (`before_provider_request`) makes its
+    // end, with no reply either, clean.
+    test("a stop pass with no reply reports refused with no request, and clean after one, despite a restored refusal", async () => {
+      const worker = await bootStalling({});
+      const reply = { ...refusedBy(CYBER_POLICY_REFUSAL).last_assistant_message, errorStatus: 503 };
+      const noReply = { ...settlingOn(""), last_assistant_message: undefined };
+      await worker.starts();
+      await hook(worker.handlers, "session_stop")(noReply, worker.context);
+      await worker.ends({ messages: [reply] });
+      expect(turnOutcomes(worker)).toHaveLength(1);
+      expect(turnOutcomes(worker)[0]).toMatchObject({
+        sequence: 1,
+        outcome: "refused",
+        message: "Oh My Pi ended this run with no reply and sent no provider request for it",
+        unprompted: true,
+      });
+      expect(turnOutcomes(worker)[0]).not.toHaveProperty("httpStatus");
+      expect(turnOutcomes(worker)[0]).not.toHaveProperty("code");
+
+      await worker.starts();
+      await hook(worker.handlers, "before_provider_request")({ payload: {} }, worker.context);
+      await hook(worker.handlers, "session_stop")(noReply, worker.context);
+      await worker.ends({ messages: [reply] });
+      const outcomes = turnOutcomes(worker);
+      expect(outcomes).toHaveLength(2);
+      expect(outcomes[1]).toMatchObject({ sequence: 2, outcome: "clean", unprompted: true });
+      expect(outcomes[1]).not.toHaveProperty("message");
+    });
+
     // A prompt's run that settles with a message waiting — an Envoy steer the host runs next —
     // is still the run the prompt's result reports: the pinned host gives a prompt the outcome of
-    // its first settled end whatever is queued (`rpc-prompt-results.ts:164-169`). So the run the
+    // its first settled end whatever is queued (`rpc-prompt-results.ts:234-239`). So the run the
     // waiting message starts is no prompt's, and its report says so, for the daemon to judge: a
     // 400 there fails the claim. The entry reads nothing of `ctx.hasPendingMessages()` for this.
     test("a run a waiting message starts after a prompt's settled end is reported unprompted", async () => {
       const worker = await bootStalling({});
-      const outcomes = () =>
-        daemonRequests(worker.requests)
-          .filter((request) => request.path === "/legion/v1/claims/turn-outcome")
-          .map((request) => request.body);
-
       await worker.prompted("Continue the task.");
       await worker.starts();
       await hook(worker.handlers, "agent_end")(
@@ -2413,9 +3006,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         ],
       });
 
-      expect(outcomes()[0]).toMatchObject({ sequence: 1, outcome: "clean" });
-      expect(outcomes()[0]).not.toHaveProperty("unprompted");
-      expect(outcomes()[1]).toMatchObject({
+      const outcomes = turnOutcomes(worker);
+      expect(outcomes[0]).toMatchObject({ sequence: 1, outcome: "clean" });
+      expect(outcomes[0]).not.toHaveProperty("unprompted");
+      expect(outcomes[1]).toMatchObject({
         sequence: 2,
         outcome: "refused",
         httpStatus: 400,
@@ -2698,22 +3292,218 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       ]);
     });
 
-    test("a daemon that does not answer what the claim owes still nudges, and says it could not read the record", async () => {
-      // An unreachable daemon is exactly when a stalled worker must still be nudged; the nudge
-      // names no phase and no operation, since it read neither.
+    test("a daemon that does not answer what the claim owes sends no reminder, and the timer whose read fails reports no wake", async () => {
+      // A read that fails reminds no one (`UNREAD_CHECK`, @legion/pi-shared/phase-reminder): a
+      // stalled worker is sent its task again by the daemon's own silence sweep.
       const worker = await bootStalling({
         owed: () => Response.json({ error: "the daemon is restarting" }, { status: 503 }),
       });
       await worker.arrives(assignment);
 
-      const result = await worker.settles("Pushed.");
-      expect(result).toEqual({ continue: true, additionalContext: UNREAD_REMINDER });
+      expect(await worker.settles("Pushed.")).toBeUndefined();
       expect(recorded(worker).at(-1)).toEqual({
         state: "active",
-        count: 1,
+        count: 0,
         reported: false,
         lastMessage: "Pushed.",
       });
+
+      // A WAITING reply arms a timer, and the settle's report carries its wake.
+      expect(await worker.settles("WAITING: CI on the pull request")).toBeUndefined();
+      expect(activityReports(worker).at(-1)).toMatchObject({
+        activity: { phase: { nextReminderAt: expect.any(String) } },
+      });
+      const reportsBefore = activityReports(worker).length;
+
+      // The timer's read fails too: nothing is steered, nothing more is armed, and the pane reports
+      // at once that no reminder is due.
+      const armed = worker.timers.length;
+      await fires(worker);
+      const reported = Promise.withResolvers<void>();
+      setImmediate(reported.resolve);
+      await reported.promise;
+      expect(steered(worker)).toEqual([]);
+      expect(worker.timers).toHaveLength(armed);
+      expect(activityReports(worker)).toHaveLength(reportsBefore + 1);
+      expect(activityReports(worker).at(-1)).toMatchObject({
+        activity: { phase: { nextReminderAt: null } },
+      });
+    });
+
+    // The owner of an acceptance is the architect of the issue whose acceptance it is. Its session
+    // arms the phase reminder after a WAITING answer, as a phase worker's does, so its report holds
+    // the time of its next reminder, which the daemon reads before it tells the owner its
+    // acceptance again. An architect at another place reports no such time. The control is a build
+    // that reports no time for any architect: the row at accepting fails.
+    for (const [phase, wake] of [
+      ["accepting", expect.any(String)],
+      ["retro", null],
+    ] as const) {
+      test(`an architect whose own issue stands in ${phase} reports ${wake === null ? "no time" : "the time of its next reminder"} after a WAITING answer`, async () => {
+        const architect = await bootStalling({ role: "architect", phase });
+
+        expect(await architect.settles("WAITING: the children of REPO-43 merge")).toBeUndefined();
+        expect(steered(architect)).toEqual([]);
+        expect(activityReports(architect).at(-1)).toMatchObject({
+          activity: { phase: { nextReminderAt: wake } },
+        });
+      });
+    }
+
+    // INFRA-2746 R7: `session_stop` awaits the owed read and then the activity report, and Oh My
+    // Pi ends a handler at 30 s. Each wait has its bound, so a daemon that answers neither route
+    // costs the turn end the two bounds, about 6 s, and is left no open request.
+    test(
+      "a phase worker's session_stop finishes inside its bound when the daemon answers no route",
+      async () => {
+        const owed = answersNever();
+        const activity = answersNever();
+        const worker = await bootStalling({ owed: owed.route, activity: activity.route });
+        await worker.arrives(assignment);
+
+        const started = performance.now();
+        const { value: result, warnings } = await loggedWarnings(async () =>
+          worker.settles("Pushed.")
+        );
+        const elapsed = performance.now() - started;
+
+        // R7's literal bound, well inside Oh My Pi's 30 s handler limit, so a raised bound fails.
+        expect(elapsed).toBeLessThan(7_000);
+        // The read failed, so the turn ends with no reminder.
+        expect(result).toBeUndefined();
+        // Each bound aborted the request it cut off, rather than only ending the wait for it.
+        expect(owed.signals).toHaveLength(1);
+        expect(owed.signals[0]?.aborted).toBe(true);
+        expect(activity.signals).toHaveLength(1);
+        expect(activity.signals[0]?.aborted).toBe(true);
+        // Each failure is logged with its bound as its cause.
+        expect(
+          warnings
+            .filter(
+              (warning) =>
+                warning.message ===
+                "legion: the daemon did not say what this claim owes; no reminder is sent"
+            )
+            .map((warning) => warning.context?.cause)
+        ).toEqual([`no answer within ${OWED_READ_BOUND_MS}ms`]);
+        expect(
+          warnings
+            .filter(
+              (warning) =>
+                warning.message ===
+                "legion: this session's activity report did not reach the daemon"
+            )
+            .map((warning) => warning.context?.error)
+        ).toEqual([`no answer within ${ACTIVITY_REPORT_BOUND_MS}ms`]);
+      },
+      OWED_READ_BOUND_MS + ACTIVITY_REPORT_BOUND_MS + 10_000
+    );
+
+    // No handler waits for a report sent between turns, so the turn-end bound does not cut it
+    // off: a daemon slower than 3 s still takes it. One is open at a time, so a slow daemon gets
+    // one request rather than one at every 5 s reading, and the first reading after its answer
+    // sends what has changed since.
+    test(
+      "a phase worker's report between turns is not cut off at the turn-end bound, and no second one is sent while it is open",
+      async () => {
+        const jobsRunning = (...types: string[]): AsyncJobSnapshot => ({
+          running: types.map((type, i) => ({
+            id: `job_${i}`,
+            type,
+            status: "running",
+            label: type,
+            startTime: i,
+          })),
+          recent: [],
+          delivery: { queued: 0, delivering: false, pendingJobIds: [] },
+        });
+        let jobs = jobsRunning();
+        // The daemon answers at once until `holding`; from then on it holds each report until the
+        // case releases it, and fails it as `fetch` does if its caller aborts it.
+        const signals: (AbortSignal | undefined)[] = [];
+        let holding = false;
+        let release: ((answer: Response) => void) | undefined;
+        const activity = (init: RequestInit | undefined): Response | Promise<Response> => {
+          const signal = init?.signal ?? undefined;
+          signals.push(signal);
+          if (!holding) return new Response(null, { status: 204 });
+          const answer = Promise.withResolvers<Response>();
+          signal?.addEventListener("abort", () => answer.reject(signal.reason), { once: true });
+          release = answer.resolve;
+          return answer.promise;
+        };
+        const worker = await bootStalling({ activity, asyncJobs: () => jobs });
+        await worker.arrives(assignment);
+        const answered = async (): Promise<void> => {
+          const drained = Promise.withResolvers<void>();
+          setImmediate(drained.resolve);
+          await drained.promise;
+        };
+
+        const { warnings } = await loggedWarnings(async () => {
+          await worker.settles("Pushed.");
+          expect(activityReports(worker)).toHaveLength(1);
+
+          holding = true;
+          jobs = jobsRunning("bash");
+          await ticks(worker);
+          expect(activityReports(worker)).toHaveLength(2);
+
+          // Past the turn-end bound, the report is still open, and a reading that sees a newer
+          // change sends nothing beside it. The wait is real on purpose, as the bound case above
+          // is: each bound is a real `setTimeout` inside `withBound`, and a bound that does not
+          // fire gives nothing to await.
+          await Bun.sleep(ACTIVITY_REPORT_BOUND_MS + 300);
+          expect(signals).toHaveLength(2);
+          expect(signals[1]?.aborted).toBe(false);
+          jobs = jobsRunning("bash", "task");
+          await ticks(worker);
+          expect(activityReports(worker)).toHaveLength(2);
+
+          holding = false;
+          release?.(new Response(null, { status: 204 }));
+          await answered();
+          await ticks(worker);
+          expect(activityReports(worker)).toHaveLength(3);
+          expect(activityReports(worker).at(-1)).toMatchObject({
+            activity: { backgroundWork: { running: true, kinds: ["async-job", "subagent"] } },
+          });
+        });
+
+        expect(
+          warnings.filter(
+            (warning) =>
+              warning.message === "legion: this session's activity report did not reach the daemon"
+          )
+        ).toEqual([]);
+      },
+      ACTIVITY_REPORT_BOUND_MS + 10_000
+    );
+
+    // A failed activity report is sent again at the next reading, so a daemon that refuses every
+    // report fails one every 5 s. The pane writes the warn line of a failed report once per claim
+    // per hour, counted from the line it wrote, through the gate the owed check's failed reads use
+    // too; the clock is moved rather than waited on, and handed back after.
+    test("a phase worker's failed activity reports write one warn line per claim per hour", async () => {
+      const worker = await bootStalling({ activity: () => new Response("down", { status: 503 }) });
+      await worker.arrives(assignment);
+      const failedReports = async (): Promise<number> => {
+        const { warnings } = await loggedWarnings(async () => worker.settles("Pushed."));
+        return warnings.filter(
+          (warning) =>
+            warning.message === "legion: this session's activity report did not reach the daemon"
+        ).length;
+      };
+      try {
+        expect(await failedReports()).toBe(1);
+        expect(await failedReports()).toBe(0);
+        setSystemTime(new Date(Date.now() + 59 * 60_000));
+        expect(await failedReports()).toBe(0);
+        setSystemTime(new Date(Date.now() + 2 * 60_000));
+        expect(await failedReports()).toBe(1);
+      } finally {
+        setSystemTime();
+      }
     });
 
     // R5: the check asks the daemon what this claim owes, and never reads the whole project
@@ -3228,6 +4018,38 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(pane.requests.some((request) => request.path === "/legion/v1/gates/register")).toBe(
       false
     );
+  });
+
+  test("register_gate's document lookup names pi-legion and its release to Dispatch", async () => {
+    const pane = await bootPane({ role: "architect", issue: "REPO-42", sessionId: "ses_gate_ua" });
+    process.env.DISPATCH_URL = "http://dispatch.named.test";
+    process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
+    const sent: { readonly path: string; readonly userAgent: string | null }[] = [];
+    const paneFetch = globalThis.fetch;
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(input.toString());
+      if (url.host === "dispatch.named.test") {
+        sent.push({ path: url.pathname, userAgent: new Headers(init?.headers).get("user-agent") });
+        throw new TypeError("Unable to connect. Is the computer able to access the url?");
+      }
+      return paneFetch(input, init);
+    }) as typeof fetch;
+    const legion = pane.tools.find((tool) => tool.name === "legion");
+    if (legion === undefined) throw new Error("the legion tool was not registered");
+
+    await legion.execute(
+      "register-gate",
+      { op: "register_gate", issue: "REPO-42", artifactId: "spec", version: 2 },
+      undefined,
+      undefined,
+      pane.context
+    );
+
+    expect(sent.length).toBeGreaterThan(0);
+    for (const request of sent) {
+      expect(request.path).toStartWith("/api/v1/");
+      expect(request.userAgent).toBe(`pi-legion/${pkg.version}`);
+    }
   });
 
   // The two entries share one process and read one envoy.json: Oh My Pi's rule picks a named
@@ -5124,7 +5946,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     await expect(
       legion.execute(
         "start-turn-status",
-        { op: "set_status", issue: "REPO-42", status: "todo" },
+        { op: "set_status", issue: "REPO-42", status: "todo", sequence: 17 },
         undefined,
         undefined,
         context
@@ -5138,7 +5960,12 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       },
       {
         path: "/legion/v1/issues/status",
-        body: { grantId: "controller-grant-1", issue: "REPO-42", status: "todo" },
+        body: {
+          grantId: "controller-grant-1",
+          issue: "REPO-42",
+          status: "todo",
+          expectedSequence: 17,
+        },
       },
     ]);
 
@@ -5667,8 +6494,9 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   // The host rejects a start it fails to send (a prompt it drops before dispatch, or refuses): no
   // run starts, so no `agent_start` clears the mark the send set, and every check pi-envoy makes
   // would hold the session's startup cards until that sent mark's 30 s cap. Cleared, the mark
-  // holds no later check; a check that read it before the rejection keeps the cards it saw until
-  // 30 s after the send, or until the next card, since clearing the mark schedules no check.
+  // holds no later check; a check that read it before the rejection and held the cards it saw
+  // reads the mark again at most `STARTUP_TURN_POLL_MS` (1 s) later (pi-envoy's
+  // `src/card-wake.ts`), finds it gone and wakes for them: clearing the mark schedules no check.
   test("a start message whose send the host fails clears the startup-turn mark the send set", async () => {
     const failed = Promise.withResolvers<void>();
     const marksAtSend: EnvoyPluginInterface["startupTurn"][] = [];
@@ -6525,7 +7353,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     await expect(
       legion?.execute(
         "controller-refused",
-        { op: "set_status", issue: "REPO-42", status: "icebox" },
+        { op: "set_status", issue: "REPO-42", status: "icebox", sequence: 17 },
         undefined,
         undefined,
         context
@@ -6697,17 +7525,39 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         },
       ],
     });
+    // A status write that names no sequence, or one below 1, is refused before the tool mints a
+    // grant: no request reaches the daemon.
+    const requestsBeforeStatus = controller.requests.length;
+    for (const parameters of [
+      { op: "set_status", issue: "REPO-42", status: "todo" },
+      { op: "set_status", issue: "REPO-42", status: "todo", sequence: 0 },
+    ]) {
+      await expect(
+        legion.execute("controller-status-unfenced", parameters, undefined, undefined, context)
+      ).resolves.toEqual({
+        content: [
+          {
+            type: "text",
+            text: "set_status requires sequence, the last_seq of your newest reading of the issue",
+          },
+        ],
+        details: {},
+        isError: true,
+      });
+    }
+    expect(daemonRequests(controller.requests.slice(requestsBeforeStatus))).toEqual([]);
     await expect(
       legion.execute(
         "controller-status",
-        { op: "set_status", issue: "REPO-42", status: "todo" },
+        { op: "set_status", issue: "REPO-42", status: "todo", sequence: 17 },
         undefined,
         undefined,
         context
       )
     ).resolves.toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
     // The state read mints nothing; the status write mints one controller grant (`/grants`'
-    // `{sessionId, secret}` form, the registration's secret) and posts it with the request.
+    // `{sessionId, secret}` form, the registration's secret) and posts it with the request, which
+    // names the last_seq of the reading the status was decided on as expectedSequence.
     expect(daemonRequests(controller.requests.slice(requestsAfterClaim))).toEqual([
       { path: "/legion/v1/state", body: undefined },
       {
@@ -6716,7 +7566,12 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       },
       {
         path: "/legion/v1/issues/status",
-        body: { grantId: "controller-grant-1", issue: "REPO-42", status: "todo" },
+        body: {
+          grantId: "controller-grant-1",
+          issue: "REPO-42",
+          status: "todo",
+          expectedSequence: 17,
+        },
       },
     ]);
     // A claim's operations are not the controller's.
@@ -8239,6 +9094,39 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
     expect(await requestOf({ messages: [copy(id), task] }, context)).toBeUndefined();
   });
 
+  test("a second request with another copy of the notice keeps the first request as its prefix", async () => {
+    let branch: readonly unknown[] = [];
+    const { id, beforeAgentStart, requestOf, context } = await recoveryPane(() => branch);
+    branch = [entry(id)];
+    const ctx = {
+      ...context,
+      model: {
+        id: "gpt-6.2",
+        api: "openai-responses",
+        reasoning: true,
+        thinking: { prefixBinding: true },
+        compat: { supportsDeveloperRole: true },
+      },
+    };
+    expect(await beforeAgentStart({ prompt: "task" }, ctx)).toBeUndefined();
+    const notice = copy(id);
+    const first = [notice, task];
+    const firstResult = await requestOf({ messages: first }, ctx);
+    expect(firstResult ?? { messages: first }).toEqual({ messages: [notice, task] });
+
+    // Recovery took the saved copy off the branch, but the live messages still hold it.
+    branch = [];
+    expect(await beforeAgentStart({ prompt: "retry task" }, ctx)).toEqual({
+      message: expect.objectContaining({ details: { id } }),
+    });
+    const duplicate = { ...notice, content: "The same notice sent again." };
+    const nextTask = turn("user", "TURN-3").message;
+    const second = [...first, duplicate, nextTask];
+    expect(await requestOf({ messages: second }, ctx)).toEqual({
+      messages: [...first, nextTask],
+    });
+  });
+
   // A session recreated twice carries the earlier recreation's notice in its history. When the
   // recovery drops this process's copy, that earlier notice is not it: the notice is sent again,
   // and the request filter leaves the earlier one where the history put it, keeping this process's
@@ -8263,427 +9151,183 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
   });
 });
 
-// The model fallback (src/model-fallback.ts) as the entry wires it: every Legion role gets it,
-// the architect included, the arming is persisted in the transcript and restored from it, and
-// the return happens in `before_agent_start`, ahead of a run's first provider request, and in the
-// `context` hook, which runs before every provider request after the host has read its model.
+// The model fallback (src/model-fallback.ts) as the entry wires it: every Legion role gets it, the
+// architect and the controller included. Oh My Pi's router keeps every cooldown and chooses every
+// route, so the entry records a content filter that ends a settled turn with Oh My Pi
+// (`ctx.models.recordFailure`, of the route that served the turn) and does nothing else: it sets
+// no model, writes no record of its own into the transcript and reads none back (R4 of
+// dispatch://LINUX-2309/spec).
 describe("the model fallback", () => {
   const OPUS = "anthropic/claude-opus-5-5";
   const SONNET = "anthropic/claude-sonnet-5";
-  /** The `model_change` Oh My Pi appends before it emits `retry_fallback_applied` for a walk of
-   * the session's own chain (`fallback-event.ts` in sjawhar/dotfiles). */
-  const walked = {
-    type: "model_change",
-    id: "mc-fallback",
-    model: SONNET,
-    role: "fallback",
-    resolvedModelIsFallback: true,
-  };
-  const armings = (pane: { readonly entries: readonly AppendedEntry[] }) =>
-    pane.entries
-      .filter((saved) => saved.customType === LEGION_FALLBACK_ENTRY)
-      .map((saved) => saved.data);
-
-  test("an architect's own session arms the return and takes it when the host stops suppressing", async () => {
-    const pane = await bootPane({ role: "architect", issue: "REPO-42", branch: [walked] });
-    pane.models.current = SONNET;
-
-    await pane.handlers.get("retry_fallback_applied")?.(
-      { from: OPUS, to: SONNET, role: "default" },
-      pane.context
-    );
-    expect(armings(pane)).toEqual([
-      {
-        arming: {
-          restoreTo: OPUS,
-          entryId: "mc-fallback",
-          dueAt: expect.any(Number),
-          cause: "other",
+  /** The custom entry type an earlier build of this plugin wrote its cooldown record under. */
+  const EARLIER_RECORD = "legion-model-fallback";
+  /** Anthropic's refusal text, as the provider ends a turn with it. */
+  const REFUSAL_TEXT = "Refusal (reasoning_extraction): no";
+  /** A settled turn a content filter ended after the model sent text, which Oh My Pi leaves where
+   * it is; a new reply object each time, as each run's own reply is. The reply names the route
+   * that produced it (`provider` and `model`), as Oh My Pi's `AssistantMessage` does. */
+  const refused = (route = OPUS) => {
+    const served = hostModel(route);
+    return {
+      messages: [
+        {
+          role: "assistant",
+          provider: served.provider,
+          model: served.id,
+          content: [{ type: "text", text: "Looking at it." }],
+          stopReason: "error",
+          errorMessage: REFUSAL_TEXT,
         },
-        levels: {},
-      },
-    ]);
+      ],
+    };
+  };
+  /** The one failure the router is given for a refusal of `route`. */
+  const failureOf = (route: string) => ({ model: route, failure: { reason: REFUSAL_TEXT } });
+  /** A run `route` served that a content filter ended: the host's `assistant_message` of the
+   * refused reply, which the agent loop awaits while that run still runs on its route, and then
+   * the run's `agent_end`. */
+  const refusedRun = async (
+    pane: { readonly handlers: Map<string, Handler> },
+    context: SessionContext,
+    route = OPUS
+  ): Promise<void> => {
+    const end = refused(route);
+    await hook(pane.handlers, "assistant_message")({ message: end.messages[0] }, context);
+    await hook(pane.handlers, "agent_end")(end, context);
+  };
+  const records = (pane: { readonly entries: readonly AppendedEntry[] }) =>
+    pane.entries.filter((saved) => saved.customType === EARLIER_RECORD);
+  /** Every hook of the entry that an earlier build made its return from, run once. */
+  const runHooks = async (
+    pane: { readonly handlers: Map<string, Handler> },
+    context: SessionContext
+  ): Promise<void> => {
+    await pane.handlers.get("before_agent_start")?.({ prompt: "task" }, context);
+    await pane.handlers.get("context")?.({ messages: [] }, context);
+  };
 
-    // The host still holds the model suppressed, which is what this arming waits on.
-    pane.models.suppressed.add(OPUS);
-    expect(await pane.handlers.get("context")?.({ messages: [] }, pane.context)).toBeUndefined();
+  // One rule for every fallback (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98):
+  // the router cools the route that failed and chooses the next run's.
+  test("an architect's settled refusal is one failure recorded with Oh My Pi, and the entry sets no model and writes nothing", async () => {
+    const pane = await bootPane({ role: "architect", issue: "REPO-42" });
+
+    await refusedRun(pane, pane.context);
+    await runHooks(pane, pane.context);
+
+    expect(pane.models.failures).toEqual([failureOf(OPUS)]);
     expect(pane.models.set).toEqual([]);
-
-    pane.models.suppressed.delete(OPUS);
-    await pane.handlers.get("context")?.({ messages: [] }, pane.context);
-    expect(pane.models.set).toEqual([{ provider: "anthropic", id: "claude-opus-5-5" }]);
-    expect(armings(pane)[1]).toEqual({ levels: {} });
+    expect(records(pane)).toEqual([]);
   });
 
-  /** The arming a worker's transcript holds when the daemon relaunches it, its wait long over. */
+  test("a refusal of the route the router moved the session to is that route's failure, and a clean turn records nothing", async () => {
+    const pane = await bootPane({ role: "implementer", issue: "REPO-43" });
+    pane.models.current = SONNET;
+
+    await refusedRun(pane, pane.context, SONNET);
+    await hook(pane.handlers, "agent_end")(
+      { messages: [{ role: "assistant", stopReason: "stop" }] },
+      pane.context
+    );
+
+    expect(pane.models.failures).toEqual([failureOf(SONNET)]);
+    expect(pane.models.set).toEqual([]);
+  });
+
+  /** The record an earlier build of this plugin left in a worker's transcript, its wait long
+   * over. */
   const recorded = {
     type: "custom",
-    customType: LEGION_FALLBACK_ENTRY,
+    customType: EARLIER_RECORD,
     data: {
       arming: { restoreTo: OPUS, entryId: "mc-fallback", dueAt: 1, cause: "refusal" },
       levels: { [OPUS]: 3 },
     },
   };
 
-  test("a relaunched worker takes the return its transcript records", async () => {
-    const pane = await bootPane({
-      role: "implementer",
-      issue: "REPO-43",
-      branch: [walked, recorded],
-    });
+  test("a relaunched worker takes no return from a record an earlier build wrote, and records its own refusal with Oh My Pi", async () => {
+    const pane = await bootPane({ role: "implementer", issue: "REPO-43", branch: [recorded] });
     pane.models.current = SONNET;
 
-    await pane.handlers.get("context")?.({ messages: [] }, pane.context);
+    await runHooks(pane, pane.context);
+    expect(pane.models.set).toEqual([]);
 
-    expect(pane.models.set).toEqual([{ provider: "anthropic", id: "claude-opus-5-5" }]);
-    // The levels the record carried survive the return: the next refusal of that model waits on
-    // the one it left off at.
-    expect(armings(pane)).toEqual([{ levels: { [OPUS]: 3 } }]);
+    await refusedRun(pane, pane.context, SONNET);
+    expect(pane.models.failures).toEqual([failureOf(SONNET)]);
+    expect(records(pane)).toEqual([]);
   });
 
-  test("a run that starts past the wait takes the return before its first request", async () => {
-    // The host reads a request's model before it runs the `context` hook, so a return made there
-    // is the model of the request after it: the run's first request goes out on the model
-    // `before_agent_start` leaves the session on.
-    const pane = await bootPane({
-      role: "implementer",
-      issue: "REPO-43",
-      branch: [walked, recorded],
-    });
-    pane.models.current = SONNET;
+  /** The `model_change` entries an earlier build's fallback left on a branch: the model the
+   * session ran on, and the host's walk off it two hours back. */
+  const earlierFallback = [
+    {
+      type: "model_change",
+      id: "mc-opus",
+      timestamp: new Date(Date.now() - 3 * 3_600_000).toISOString(),
+      model: OPUS,
+      role: "default",
+      resolvedModelIsFallback: false,
+    },
+    {
+      type: "model_change",
+      id: "mc-fallback",
+      timestamp: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+      model: SONNET,
+      role: "fallback",
+      resolvedModelIsFallback: true,
+    },
+  ];
 
-    expect(
-      await pane.handlers.get("before_agent_start")?.({ prompt: "task" }, pane.context)
-    ).toBeUndefined();
-
-    expect(pane.models.set).toEqual([{ provider: "anthropic", id: "claude-opus-5-5" }]);
-    expect(armings(pane)).toEqual([{ levels: { [OPUS]: 3 } }]);
-  });
-
-  /** The model the session ran on before that walk: what its return goes back to, as the branch
-   * records it. */
-  const ranOn = {
-    type: "model_change",
-    id: "mc-opus",
-    timestamp: new Date(Date.now() - 3 * 3_600_000).toISOString(),
-    model: OPUS,
-    role: "default",
-    resolvedModelIsFallback: false,
-  };
-  /** The same walk as a branch written before this process started holds it: two hours back, so
-   * the base cooldown of one hour counted from that entry has run out. */
-  const walkedTwoHoursAgo = {
-    ...walked,
-    timestamp: new Date(Date.now() - 2 * 3_600_000).toISOString(),
-  };
-
-  test("a session already on a fallback when this build starts is armed from that entry and comes back", async () => {
-    const pane = await bootPane({
-      role: "implementer",
-      issue: "REPO-43",
-      branch: [ranOn, walkedTwoHoursAgo],
-    });
-    pane.models.current = SONNET;
-
-    // session_start found no record of this plugin's and a newest `model_change` that is a live
-    // fallback, so the return is armed from that entry's own time.
-    expect(armings(pane)).toEqual([
-      {
-        arming: {
-          restoreTo: OPUS,
-          entryId: "mc-fallback",
-          dueAt: expect.any(Number),
-          cause: "refusal",
-        },
-        levels: { [OPUS]: 2 },
-      },
-    ]);
-
-    // Two hours have passed since that entry, so the first request of the session takes it back.
-    await pane.handlers.get("context")?.({ messages: [] }, pane.context);
-    expect(pane.models.set).toEqual([{ provider: "anthropic", id: "claude-opus-5-5" }]);
-    expect(armings(pane).at(-1)).toEqual({ levels: { [OPUS]: 2 } });
-  });
-
-  test("a session change reads the fallback the branch the pane lands on records", async () => {
+  test("a session change onto a branch an earlier fallback left moves no model, and the session's refusal is recorded", async () => {
     const pane = await bootPane({ role: "implementer", issue: "REPO-43" });
-    expect(armings(pane)).toEqual([]);
     pane.models.current = SONNET;
-    // Whatever left the pane on another session — a switch, a branch, a tree navigation — that
-    // session's own branch is where the fallback state is read again.
     const landed: SessionContext = {
       ...pane.context,
-      sessionManager: {
-        ...pane.context.sessionManager,
-        getBranch: () => [ranOn, walkedTwoHoursAgo, ...pane.models.changes],
-      },
+      sessionManager: { ...pane.context.sessionManager, getBranch: () => earlierFallback },
     };
 
     await pane.handlers.get("session_switch")?.({ reason: "switch" }, landed);
+    await runHooks(pane, landed);
+    await refusedRun(pane, landed, SONNET);
 
-    expect(armings(pane)).toEqual([
-      {
-        arming: {
-          restoreTo: OPUS,
-          entryId: "mc-fallback",
-          dueAt: expect.any(Number),
-          cause: "refusal",
-        },
-        levels: { [OPUS]: 2 },
-      },
-    ]);
-    await pane.handlers.get("context")?.({ messages: [] }, landed);
-    expect(pane.models.set).toEqual([{ provider: "anthropic", id: "claude-opus-5-5" }]);
-  });
-
-  test("a session that holds no Legion claim moves no model", async () => {
-    const pane = await claimPane({ role: "implementer", issue: "REPO-43", branch: [walked] });
-    pane.models.current = SONNET;
-
-    await pane.handlers.get("retry_fallback_applied")?.(
-      { from: OPUS, to: SONNET, role: "default" },
-      pane.context
-    );
-    await pane.handlers.get("context")?.({ messages: [] }, pane.context);
-
-    expect(pane.entries).toEqual([]);
     expect(pane.models.set).toEqual([]);
+    expect(pane.models.failures).toEqual([failureOf(SONNET)]);
+    expect(records(pane)).toEqual([]);
   });
 
-  // The seed reads the branch of whatever session the pane is on, so the claim check gates it
-  // too (dispatch://INFRA-956 R4): a person's own session that sits on a host fallback is no
-  // Legion role's, and an entry of this plugin's in its transcript is one nothing there asked
-  // for.
-  test("a person's own session on a fallback takes no arming of this plugin's", async () => {
-    const fixture = await createPi({ bindEnvoy: false });
-    legionExtension(fixture.pi);
-    const sessionStart = fixture.handlers.get("session_start");
-    if (sessionStart === undefined) throw new Error("session_start handler was not registered");
-    fixture.models.current = SONNET;
-    const base = sessionContext("ses_person");
-    const person: SessionContext = {
-      ...base,
-      sessionManager: {
-        ...base.sessionManager,
-        getBranch: () => [ranOn, walkedTwoHoursAgo, ...fixture.models.changes],
-      },
-      models: {
-        list: () => [],
-        current: () => hostModel(fixture.models.current),
-        resolve: (spec) => hostModel(spec),
-      },
-      modelRegistry: {
-        find: () => undefined,
-        hasProvider: () => true,
-        isSelectorSuppressed: () => false,
-      },
-    };
+  test("a session that holds no Legion claim records nothing, and a claimed one records its refusal", async () => {
+    const unclaimed = await claimPane({ role: "implementer", issue: "REPO-43" });
+    await refusedRun(unclaimed, unclaimed.context);
+    expect(unclaimed.models.failures).toEqual([]);
+    expect(unclaimed.models.set).toEqual([]);
+    expect(unclaimed.entries).toEqual([]);
 
-    await sessionStart({}, person);
-    await fixture.handlers.get("context")?.({ messages: [] }, person);
-
-    expect(fixture.entries).toEqual([]);
-    expect(fixture.models.set).toEqual([]);
+    const claimed = await bootPane({ role: "implementer", issue: "REPO-44" });
+    await refusedRun(claimed, claimed.context);
+    expect(claimed.models.failures).toEqual([failureOf(OPUS)]);
   });
 
-  test("a session change onto a session no claim is on takes no arming either", async () => {
-    const pane = await bootPane({ role: "implementer", issue: "REPO-43" });
-    pane.models.current = SONNET;
-    // Whatever left the pane on a session of its own — a `/new`, a tree navigation — the claim
-    // stays on the session it was registered for, and this branch is somebody else's.
-    const landed: SessionContext = {
-      ...pane.context,
-      sessionManager: {
-        ...pane.context.sessionManager,
-        getSessionId: () => "ses_unclaimed",
-        getBranch: () => [ranOn, walkedTwoHoursAgo, ...pane.models.changes],
-      },
-    };
-
-    await pane.handlers.get("session_switch")?.({ reason: "switch" }, landed);
-    await pane.handlers.get("context")?.({ messages: [] }, landed);
-
-    expect(armings(pane)).toEqual([]);
-    expect(pane.models.set).toEqual([]);
-  });
-
-  /** The controller's session as the host hands it: a branch two hours into a host fallback,
-   * and the model reads the runner makes of it. */
-  const controllerFallbackSession = (
-    controller: LaunchedController,
-    sessionId: string
-  ): SessionContext => {
+  // A controller registers its claim from its start command, not at `session_start`; its
+  // refusals are recorded with Oh My Pi as any role's are, and nothing moves its model.
+  test("a controller's refusal is recorded with Oh My Pi once its start command claims it, and no model is set", async () => {
+    const sessionId = "ses_controller_fallback";
+    const controller = await launchedController({ sessionId });
     const base = controller.context(sessionId);
-    return {
+    const session: SessionContext = {
       ...base,
-      sessionManager: {
-        ...base.sessionManager,
-        getBranch: () => [ranOn, walkedTwoHoursAgo, ...controller.models.changes],
-      },
-      models: {
-        list: () => [],
-        current: () => hostModel(controller.models.current),
-        resolve: (spec) => hostModel(spec),
-      },
-      modelRegistry: {
-        find: () => undefined,
-        hasProvider: () => true,
-        isSelectorSuppressed: () => false,
-      },
+      sessionManager: { ...base.sessionManager, getBranch: () => earlierFallback },
+      models: routerModels(controller.models),
     };
-  };
-
-  // The operator's controller claims nothing at `session_start`: it registers from
-  // `/legion-controller-start`, which Oh My Pi runs after its startup. So that claim is where
-  // its fallback is read back, or nowhere — and with `retry.fallbackRevertPolicy: never` a
-  // controller resumed on a fallback would stay on it for the rest of the run.
-  test("the operator's controller arms its branch's fallback when /legion-controller-start claims it", async () => {
-    const controller = await launchedController({ sessionId: "ses_controller_fallback" });
-    const session = controllerFallbackSession(controller, "ses_controller_fallback");
     controller.models.current = SONNET;
-
-    // Startup claims nothing, so nothing of this plugin's is written to the transcript there.
     await controller.handlers.get("session_start")?.({}, session);
-    expect(armings(controller)).toEqual([]);
 
     expect(await runStartCommand(controller, session)).toEqual([]);
+    await runHooks(controller, session);
+    await refusedRun(controller, session, SONNET);
 
-    expect(armings(controller)).toEqual([
-      {
-        arming: {
-          restoreTo: OPUS,
-          entryId: "mc-fallback",
-          dueAt: expect.any(Number),
-          cause: "refusal",
-        },
-        levels: { [OPUS]: 2 },
-      },
-    ]);
-    // Two hours have passed since that entry, so the controller's next request takes it back.
-    await controller.handlers.get("context")?.({ messages: [] }, session);
-    expect(controller.models.set).toEqual([{ provider: "anthropic", id: "claude-opus-5-5" }]);
-  });
-
-  // The other claim a controller registers by hand: a lost claim recovered, or a takeover from a
-  // session the operator started themselves.
-  test("/legion-claim-controller arms the fallback of the session it claims", async () => {
-    const controller = await launchedController({ sessionId: "ses_controller_manual" });
-    const session = controllerFallbackSession(controller, "ses_controller_manual");
-    controller.models.current = SONNET;
-    const claimCommand = controller.commands.find(
-      (command) => command.name === "legion-claim-controller"
-    );
-    if (claimCommand === undefined) throw new Error("controller claim command was not registered");
-
-    await controller.handlers.get("session_start")?.({}, session);
-    expect(armings(controller)).toEqual([]);
-
-    await claimCommand.handler("", commandContext(session));
-
-    expect(armings(controller)).toEqual([
-      {
-        arming: {
-          restoreTo: OPUS,
-          entryId: "mc-fallback",
-          dueAt: expect.any(Number),
-          cause: "refusal",
-        },
-        levels: { [OPUS]: 2 },
-      },
-    ]);
-    await controller.handlers.get("context")?.({ messages: [] }, session);
-    expect(controller.models.set).toEqual([{ provider: "anthropic", id: "claude-opus-5-5" }]);
-  });
-
-  // A controller's session change moves the pane onto the new session first, re-claims the
-  // controller there, and reads the new session's fallback only after that. The old session's
-  // arming still has its return's timer, and one that fires while the re-claim runs has no session
-  // to make its return into: the new session's transcript gets nothing of the old one's.
-  test("a return timer that fires during a controller's re-claim writes nothing to the new session", async () => {
-    let holdRoleClaim = false;
-    const roleClaimReached = Promise.withResolvers<void>();
-    const roleClaimHeld = Promise.withResolvers<void>();
-    const controller = await launchedController({
-      sessionId: "ses_controller_timer_before",
-      roleClaim: async () => {
-        if (!holdRoleClaim) return undefined;
-        roleClaimReached.resolve();
-        await roleClaimHeld.promise;
-        return undefined;
-      },
-    });
-    const before = controllerFallbackSession(controller, "ses_controller_timer_before");
-    controller.models.current = SONNET;
-    await controller.handlers.get("session_start")?.({}, before);
-    expect(await runStartCommand(controller, before)).toEqual([]);
-    // The claim armed the branch's fallback, its wait already over, and set its return's timer,
-    // which the host has not run yet.
-    expect(armings(controller)).toHaveLength(1);
-
-    // A `/new`: a session of its own, whose branch holds no fallback.
-    const fresh = controllerFallbackSession(controller, "ses_controller_timer_after");
-    const after: SessionContext = {
-      ...fresh,
-      sessionManager: { ...fresh.sessionManager, getBranch: () => [ranOn] },
-    };
-    holdRoleClaim = true;
-    const switched = controller.handlers.get("session_switch")?.({ reason: "new" }, after);
-    await roleClaimReached.promise;
-
-    // The timer fires while the re-claim waits on the role claim.
-    await runScheduledTimeouts();
-    expect(armings(controller)).toHaveLength(1);
+    expect(controller.models.failures).toEqual([failureOf(SONNET)]);
+    expect(records(controller)).toEqual([]);
     expect(controller.models.set).toEqual([]);
-
-    roleClaimHeld.resolve();
-    await switched;
-  });
-
-  // What the host actually hands a command: a `CommandContext` and nothing of a session's — no
-  // `models`, no `modelRegistry`, no `setTimeout`. Arming a branch that already sits on a
-  // fallback reads the branch alone, so a claim command's own context is enough for it, and
-  // `CommandContext.sessionManager` types the branch read it makes.
-  test("/legion-claim-controller arms the fallback from a context with a command's members alone", async () => {
-    const controller = await launchedController({ sessionId: "ses_controller_command" });
-    controller.models.current = SONNET;
-    const claimCommand = controller.commands.find(
-      (command) => command.name === "legion-claim-controller"
-    );
-    if (claimCommand === undefined) throw new Error("controller claim command was not registered");
-    const context: CommandContext = {
-      cwd: paneWorkspaceDirectory(),
-      sessionManager: {
-        getSessionId: () => "ses_controller_command",
-        getSessionFile: () => "/tmp/ses_controller_command.jsonl",
-        ensureOnDisk: async () => undefined,
-        getBranch: () => [ranOn, walkedTwoHoursAgo, ...controller.models.changes],
-      },
-      ui: { notify: () => undefined },
-      isIdle: () => true,
-    };
-
-    // Envoy's role bridge claims through the session it saw start, which a command context is
-    // never one of (`createControllerSession`'s `envoyContext`), and the operator's controller
-    // arms nothing at startup: the claim command below is the only read of this branch.
-    await controller.handlers.get("session_start")?.(
-      {},
-      controllerFallbackSession(controller, "ses_controller_command")
-    );
-    expect(armings(controller)).toEqual([]);
-
-    await claimCommand.handler("", context);
-
-    expect(armings(controller)).toEqual([
-      {
-        arming: {
-          restoreTo: OPUS,
-          entryId: "mc-fallback",
-          dueAt: expect.any(Number),
-          cause: "refusal",
-        },
-        levels: { [OPUS]: 2 },
-      },
-    ]);
   });
 });
 
@@ -8806,7 +9450,7 @@ describe("the stall watch the plugin's entry arms", () => {
     // its own, empty arguments — a handler that awaited anything first would lose both, and this
     // call would never be judged at all.
     await hook(pane.handlers, "tool_execution_start")(
-      { toolName: "eval", toolCallId: stuckCall.toolCallId, input: {} },
+      { toolName: "eval", toolCallId: stuckCall.toolCallId, args: {} },
       pane.context
     );
     // Nothing is blocked and no arguments are revised: the handler answers the host nothing.
@@ -8953,7 +9597,7 @@ describe("the stall watch the plugin's entry arms", () => {
       pane.context
     );
     await hook(pane.handlers, "tool_execution_start")(
-      { toolName: "task", toolCallId: "toolu_task", input: {} },
+      { toolName: "task", toolCallId: "toolu_task", args: {} },
       pane.context
     );
     await hook(pane.handlers, "turn_end")(
@@ -9239,7 +9883,7 @@ describe("the stall watch the plugin's entry arms", () => {
     // The other road of the same handler: a run of this session that is not the last, because
     // the host has something to go on with — a background job's follow-up, which arrives with
     // `willContinue` and `awaitingAsyncWork` set, or a steering delivery it took while the turn
-    // ran, at whose end `ctx.hasPendingMessages()` is true. The entry reads neither and closes
+    // ran, at whose end `ctx.hasPendingMessages()` is true. The watch reads neither and closes
     // the run's calls at either end, which is what this case holds. That is a choice and not
     // the host's doing: it is right because the host writes every call's `tool_execution_end`
     // before a run's `turn_end` and `agent_end`, so no call of the run is open at this point,

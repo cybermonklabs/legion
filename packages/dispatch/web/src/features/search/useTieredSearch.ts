@@ -1,6 +1,6 @@
-import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
 import type { SearchResponse } from "../../api/types";
@@ -25,6 +25,8 @@ export interface TieredSearch {
   readonly asked: string;
   /** The one answer the list, what it says about itself and the highlight all read. */
   readonly search: UseQueryResult<SearchResponse>;
+  /** The pause tier's refusal for the current query, even when keyword rows are still shown. */
+  readonly wholeError: Error | null;
   /** Whether the box has moved on from the words the answer in hand was asked for, so the hits
    *  the list would show are of a query the reader has already typed past. */
   readonly waiting: boolean;
@@ -46,12 +48,21 @@ export interface TieredSearch {
  */
 export function useTieredSearch({
   enabled,
+  holdWithin,
+  minimumLength = 2,
   request,
   words,
 }: {
   /** Whether the words in the box are a query at all: too short or too long, and the bar says
    *  so in place of searching. */
   readonly enabled: boolean;
+  /** The one stretch of typing the words belong to - a reference picker's trigger - inside
+   *  which the keyword answer of an earlier query stands in while this query's is out, where
+   *  either query's words begin the other's: the list stays painted between the words of one
+   *  trigger, and an answer of another trigger, or of words the reader replaced, is never
+   *  drawn as this query's. Undefined holds no answer at all. */
+  readonly holdWithin?: string;
+  readonly minimumLength?: number;
   /** What narrows every leg of the search, the page's project included. The chips belong to the
    *  request and to the key the answer is kept under: a chip added or dropped is another
    *  search, not another reading of this one. */
@@ -63,6 +74,7 @@ export function useTieredSearch({
   // `restedQuery` the pause's.
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [restedQuery, setRestedQuery] = useState("");
+  const ready = enabled && words.length >= minimumLength && words.length <= SEARCH_QUERY_MAX;
 
   useEffect(() => {
     // The words in the box have just changed, so the meaning search the keystroke before it was
@@ -70,30 +82,67 @@ export function useTieredSearch({
     // had, dropping its query here leaves that search with no reader, which aborts the request
     // through the signal React Query hands the search below.
     setRestedQuery("");
+    if (!ready) {
+      setDebouncedQuery("");
+      return;
+    }
     const keystroke = window.setTimeout(() => setDebouncedQuery(words), KEYSTROKE_DEBOUNCE_MS);
     const pause = window.setTimeout(() => setRestedQuery(words), MEANING_PAUSE_MS);
     return () => {
       window.clearTimeout(keystroke);
       window.clearTimeout(pause);
     };
-  }, [words]);
+  }, [ready, words]);
 
+  const asksKeywords = ready && debouncedQuery === words;
+  // The words each keyword search was asked for within `holdWithin`: an answer stands in for
+  // another query's only when its own was asked in the same stretch of typing. React Query
+  // offers the last answer this reader held, whichever query it answered, so the stretch is
+  // read here rather than trusted from it.
+  const askedIn = useRef<{ readonly within: string | undefined; readonly words: Set<string> }>({
+    within: undefined,
+    words: new Set(),
+  });
+  useEffect(() => {
+    if (holdWithin === undefined || !asksKeywords) return;
+    if (askedIn.current.within !== holdWithin) {
+      askedIn.current = { within: holdWithin, words: new Set() };
+    }
+    askedIn.current.words.add(words);
+  }, [asksKeywords, holdWithin, words]);
   const keywordRequest: SearchRequest = { ...request, keywords_only: true };
-  const keywords = useQuery({
-    enabled: debouncedQuery.length >= 2 && debouncedQuery.length <= SEARCH_QUERY_MAX,
-    queryFn: ({ signal }) => api.search(debouncedQuery, keywordRequest, { signal }),
-    queryKey: ["search", debouncedQuery, keywordRequest],
+  const keywords = useQuery<SearchResponse>({
+    enabled: asksKeywords,
+    // A new function on each render: React Query reuses a placeholder it already drew without
+    // asking again while the function is the same one, which would carry an answer across a
+    // change of stretch.
+    placeholderData:
+      holdWithin === undefined
+        ? undefined
+        : (previous, previousQuery) => {
+            const from = previousQuery?.queryKey[1];
+            const held =
+              typeof from === "string" &&
+              words !== "" &&
+              askedIn.current.within === holdWithin &&
+              askedIn.current.words.has(from) &&
+              (words.startsWith(from) || from.startsWith(words));
+            return held ? previous : undefined;
+          },
+    queryFn: ({ signal }) => api.search(words, keywordRequest, { signal }),
+    queryKey: ["search", words, keywordRequest],
   });
   const meaning = useQuery({
-    enabled: restedQuery.length >= 2 && restedQuery.length <= SEARCH_QUERY_MAX,
-    queryFn: ({ signal }) => api.search(restedQuery, request, { signal }),
-    queryKey: ["search", restedQuery, request],
+    enabled: ready && restedQuery === words,
+    queryFn: ({ signal }) => api.search(words, request, { signal }),
+    queryKey: ["search", words, request],
   });
   return {
     asked: debouncedQuery,
     // The fused order once the pause's search of the query in hand has answered, and the
     // keyword order until then.
-    search: restedQuery === debouncedQuery && meaning.data !== undefined ? meaning : keywords,
+    search: restedQuery === words && meaning.data !== undefined ? meaning : keywords,
     waiting: enabled && debouncedQuery !== words,
+    wholeError: restedQuery === words ? meaning.error : null,
   };
 }

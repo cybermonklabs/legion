@@ -380,7 +380,7 @@ func TestLettingARepositoryGoTellsTheArchitectOfTheChildrenNothingWillRecord(t *
 	}
 	notices := treeNotices(t, w, tree)[before:]
 	if len(notices) != 1 || !strings.Contains(notices[0], "child-release-stalled") ||
-		!strings.Contains(notices[0], "the daemon no longer waits for GitHub to answer for "+strangerRepo+", because no todo issue labelled for Legion or under a parent names it now") ||
+		!strings.Contains(notices[0], "the daemon no longer waits for GitHub to answer for "+strangerRepo+", because no todo issue labelled for Legion or under a parent of its own project names it now") ||
 		!strings.Contains(notices[0], stalled+" (backlog in Dispatch now, and its parent "+parent+" is not recorded: release "+parent+" first, then "+stalled+")") || strings.Contains(notices[0], recorded) {
 		t.Fatalf("notices to %s's architect once %s was let go = %q, want one naming %s with its Dispatch status, not %s",
 			tree, strangerRepo, notices, stalled, recorded)
@@ -408,7 +408,7 @@ func TestLettingARepositoryGoTellsTheArchitectOfTheChildrenNothingWillRecord(t *
 func TestALetGoNoticeSaysWhyTheRepositoryWasLetGoAndWhatToReleaseFirst(t *testing.T) {
 	t.Parallel()
 	const tree, parent, child = "LEGION-985", "LEGION-986", "LEGION-987"
-	noTodo := "the daemon no longer waits for GitHub to answer for " + strangerRepo + ", because no todo issue labelled for Legion or under a parent names it now"
+	noTodo := "the daemon no longer waits for GitHub to answer for " + strangerRepo + ", because no todo issue labelled for Legion or under a parent of its own project names it now"
 	backlog := child + " (backlog in Dispatch now: release it again once it is todo)"
 	for _, tc := range []struct {
 		name string
@@ -697,13 +697,9 @@ func (i *bootCountedInstallations) InstalledUnder(ctx context.Context, role appa
 	return i.InstalledOn(ctx, role, repo)
 }
 
-// The boot's listing asks GitHub nothing for a repository no record names. It runs inside the
-// boot's bounded reconcile (readinessAttempt(workflow.reconcile, bootTimeout, …)), where the
-// installation reads of tens of todo issues on such repositories, or two slow ones, used the
-// bound up, failed every read after it at once and then the boot attempt itself. The issue is
-// left unread instead, with the marker the recovery reads, and the refresher's recovery after the
-// boot reads the repository once and admits the issue on GitHub's answer, with nothing said on
-// it. A person's own todo issue on another such repository is read for by neither.
+// The reconcile's listing reads GitHub for no unrecorded repository. It leaves the issue
+// unread for the refresher, which reads the repository after boot and admits the issue only
+// on GitHub's answer. Neither reads GitHub for a person's own todo issue.
 func TestTheBootsListingAsksGitHubNothingForARepositoryNoRecordNamesAndItsRecoveryAdmitsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -767,7 +763,7 @@ func TestThePerIssueReadLooksUpARepositoryOnlyARecordNames(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := w.readIssuePullRequest(ctx, "LEGION-951"); err != nil {
+	if _, err := w.readIssuePullRequest(ctx, "LEGION-951", ""); err != nil {
 		t.Fatal(err)
 	}
 	asked := *mu.Load()

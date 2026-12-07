@@ -210,7 +210,7 @@ func TestALiveRoundReadsTheWorkspaceBesideTheLaunchAPauseOwesThatForgotItsSessio
 	rig.clockAt(podUpdateBound)
 	replaced := rig.awaitReplacement(1, "through the tester's process at the bound")
 	rig.wantForgottenLaunch()
-	if through, _ := replaced[0].Pod.Claim.Role(); through != claim.RoleTester {
+	if through, _ := replaced[0].Pod.Claim.Slot(); through != claim.Agent(claim.RoleTester) {
 		t.Fatalf("the pod was replaced through the %s, want the tester, the one role whose process runs in the pod", through)
 	}
 

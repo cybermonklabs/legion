@@ -8,7 +8,8 @@
 // internal/dispatch and reaches Dispatch only through the interfaces in Options.
 //
 // What it does not do is write the reasons down for a browser: Verify answers one of the
-// sentinels below and whoever mounts it turns each into a status.
+// sentinels below and whoever mounts it turns each into a status, and the wait a broker's 503
+// named (RetryAfter) into its own Retry-After.
 package ciphertoken
 
 import (
@@ -55,7 +56,8 @@ var (
 	// status the broker does not answer a sound request with, a body that does not decode, or
 	// Dispatch's own account token unread. It is not a refusal — a caller told its token was
 	// refused would discard a token that may be live — so whoever mounts this check answers 503
-	// and the caller comes back.
+	// and the caller comes back, after the wait the broker's 503 named where it named one
+	// (RetryAfter).
 	ErrBrokerUnreachable = errors.New("brokertoken: the broker could not be reached")
 	// ErrRateLimited is a source address with no introspection left in its bucket
 	// (DefaultAddressLimit). Nothing was asked of the broker.
@@ -96,6 +98,10 @@ var (
 	// the switches or not (shapeNotASession). The broker mints none of the latter, and a token
 	// that holds such a word is one its broker meant to limit, so reading it by its project scope
 	// alone would let it write: a limited token fails closed.
+	//
+	// A confirmed box sign-in's token, the scope person approve under the project scope person,
+	// is an ordinary session's token and needs no switch; every other token holding approve but
+	// the approve-only token, which needs Options.ServesApproveOnly, is refused by every verifier.
 	ErrNotASession = errors.New("brokertoken: the access token is not a session's credential")
 )
 
@@ -176,10 +182,11 @@ var proofAlgorithmNames = func() []string {
 }()
 
 // Caller is who a verified token names, whether that token only reads, only writes results
-// (ResultsOnly) or is an approve-only token (ApproveOnly), and whether it holds the scope
-// legion-status: what a writer is recorded under, and whether Dispatch holds its person, and
-// nothing else the broker's answer carries. It never carries the token. A Dispatch sign-in's
-// Caller also carries its non-nil Consented scope set.
+// (ResultsOnly), is an approve-only token (ApproveOnly) or a confirmed box sign-in's token that
+// holds approve (Approve), and whether it holds the scope legion-status: what a writer is
+// recorded under, and whether Dispatch holds its person, and nothing else the broker's answer
+// carries. It never carries the token. A Dispatch sign-in's Caller also carries its non-nil
+// Consented scope set.
 type Caller struct {
 	// Session is the session the writes are recorded as, which a Caller always names: an answer
 	// naming none is ErrNotASession and never reaches one.
@@ -252,6 +259,9 @@ type Caller struct {
 	// (shapeApproveOnly, Options.ServesApproveOnly). The service holds the caller to the routes
 	// that settle what a person settles.
 	ApproveOnly bool
+	// Approve is true only for an ordinary person approve token: one scope word person and
+	// one scope word approve under project scope person, with a person and no service, cut or run.
+	Approve bool
 	// Cut is the past time a read-only token reads at, which its trade asked for (the answer's
 	// as_of, oauthwire.FormAsOf), in UTC; it is the zero time for a token that names no cut. Only a
 	// token narrowed to reading carries one: an answer that names a cut in any other shape, the

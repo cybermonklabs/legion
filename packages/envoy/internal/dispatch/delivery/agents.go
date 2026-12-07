@@ -51,8 +51,6 @@ func ResolveSessionTitles(ctx context.Context, q Querier, sessionIDs []string) (
 	return titles, rows.Err()
 }
 
-// SessionTitle is the title Dispatch knows for session, or session itself when it stamped none
-// on anything it wrote. ParentAgents and the timeline's editor payload share this fallback.
 func SessionTitle(titles map[string]string, session string) string {
 	if title, ok := titles[session]; ok {
 		return title
@@ -60,8 +58,6 @@ func SessionTitle(titles map[string]string, session string) string {
 	return session
 }
 
-// ListPopulationSessionIDs lists every session any stored delivery population pull request names.
-// The group title rule reads this population, while the timeline reads only its current window.
 func ListPopulationSessionIDs(ctx context.Context, q Querier) ([]string, error) {
 	rows, err := q.Query(ctx, `select distinct unnest(sessions) from delivery_pull_requests order by 1`)
 	if err != nil {

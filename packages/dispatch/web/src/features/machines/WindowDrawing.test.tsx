@@ -358,14 +358,12 @@ test("a pane the drawn layout does not name is named under the window, drawn or 
         width={1440}
         window={window(panes, THREE_PANES)}
       />
-      {/* The same window too narrow to draw: the list walks the layout's cells as well. */}
       <WindowDrawing
         counts={NOTHING_OWED}
         now={NOW}
         width={150}
         window={window(panes, THREE_PANES)}
       />
-      {/* No layout at all: the list is the model's own panes, so none of them is left out. */}
       <WindowDrawing counts={NOTHING_OWED} now={NOW} width={1440} window={window(panes)} />
     </>
   );

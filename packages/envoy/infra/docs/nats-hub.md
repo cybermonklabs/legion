@@ -147,7 +147,8 @@ It refuses:
   listener's own `machineId`: the set names that machine's durable consumer and queue group.
 - `listenerMachineId`: the user of one listener alone, which no session shares, granted
   `ListenerHostPermissions(listenerMachineId)`: the listener's own set, the session consumers'
-  calls included, with a plain `notifications.>` subscribe nothing uses any more. Give it that
+  calls and the task bucket's reads included, with a plain `notifications.>` subscribe nothing
+  uses any more. Give it that
   listener's `machineId`. Use it where the listener's process is the only one holding the seed,
   so it keeps its sessions' consumers; a host whose sessions connect as the same user takes
   `machineId` instead, since a session holding this set could create, pull and delete any
@@ -159,9 +160,23 @@ It refuses:
   deliveries and its CI settlements alike.
 - `dispatchMachineId`: the user shared by `envoy-dispatch` and the listener beside it, granted
   `DispatchPermissions(dispatchMachineId)`. Give it that listener's `machineId`, since the set
-  names its durable consumer and queue group.
+  names its durable consumer and queue group. A `gcp:Dispatch` given `natsAudience` needs no such
+  user: its two pods connect through the auth service instead, each as a `dispatch` entry of the
+  broker's `BROKER_NATS_SERVICES` for machine id `<hostname>`, with the same grant
+  ([`gcp:Dispatch`'s inputs](../README.md#inputs-1)).
 - `daemon: true`: the dedicated user of one Legion daemon, granted `DaemonPermissions()` (see
-  [Permission sets](../README.md#permission-sets)). Its seed belongs only to that daemon.
+  [Permission sets](../README.md#permission-sets)). Its seed belongs only to that daemon. The set
+  holds no consumer delete, so the server refuses the delete each daemon start sends for the
+  consumer its earlier releases made,
+  `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server`: the server
+  logs a `Publish Violation` naming it, which an `aws:NatsService`'s `auth-error` filter counts
+  into `AuthErrors`; the daemon logs `NATS refused the daemon a permission` at error and
+  `intake: an earlier release's durable consumer's delete was not answered in time` at warn, and
+  starts. A daemon user that should delete that consumer takes `permissions` instead: the set's
+  entries and that delete, for its project.
+
+  The set holds nothing of the task bucket `legion_tasks`, whose one writer is the daemon: the
+  daemon code that writes the bucket brings the daemon's grant.
 - `permissions`: `{publish, subscribe}`, each a `nats:Rules`, an `allow` list and an optional
   `deny` list of subject patterns, for any other client.
 
@@ -213,6 +228,16 @@ every registration that asks for consumer delivery `503 no_grant`, so a session 
 through it is not registered at all and receives nothing until its listener's grant carries the
 session consumers. Every set above subscribes to the role lanes in the queue group every listener
 shares, `envoy-roles`, beside the machine's own, since each user runs a listener.
+
+`ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`, and no
+other set, also hold the reads of the task bucket `legion_tasks`, the delivered copy of each
+Legion daemon's record of each claim's current task: its stream's info, its direct and
+stored-message gets, its watch's consumer create and delete and their flow-control replies, with
+which a listener that gives consumer delivery relays each claim's value to the session holding the
+claim's role. They hold no create, update or write of the bucket, whose one writer is the daemon.
+The bucket is not one of the listener's buckets, so a `machineId`, `dispatchMachineId` or
+`sessionUser` user holds nothing of it. A `daemon: true` user holds nothing of it either: the
+daemon code that writes the bucket brings the daemon's grant.
 
 `nkey` is the public key `envoy-infra seed generate` prints, and the seed stays in the secret
 store it wrote (see [NATS seeds](../README.md#nats-seeds)): a host's listener reads it from there
@@ -285,7 +310,8 @@ With `authCallout`, the server admits every client that is not one of its users 
 service, which reads the client's token and answers with that connection's
 grant, as [NATS authorization](../README.md#nats-authorization) renders it: one `auth_callout`
 block inside the authorization block, whose `auth_users` is the key of every user above, the
-hub's own listener's and the session user's included. After the
+hub's own seeded listener's and the session user's included; a `gcp:ClusteredNatsHub` listener
+given `natsAudience` has no key there (below). After the
 authorization block come the ping lines, `ping_interval: "20s"` and `ping_max: 2`, so a hung
 replica of the auth service leaves the callout's queue group within 80 s. A static user
 connects by its seed and the session user's client with no credential, and neither reaches the
@@ -303,12 +329,20 @@ granted more (below). There is no `accounts` block: the service places each clie
 account, beside the static users, so turning the callout on moves no stream.
 
 A hub with `authCallout` keeps its own session listener (`listener`, or `gcp:ClusteredNatsHub`'s
-`tailnet.listener`). The listener connects as a user whose seed the hub stores, so its key is in
-`auth_users` beside every other static user's, and it is admitted by its nkey with its listener
-grant and never reaches the auth service (`gcp/clusteredhub_callout_live_test.go`,
-`TestAClusteredHubsSeededListenerSkipsTheCallout`). Its move to a service identity, with which it
-would connect through the auth service instead, is a later change. `privateProjects` refuses that
-seeded listener, as it refuses every user but the service's (below).
+`tailnet.listener`). With a seed, the listener connects as a user whose seed the hub stores, so its
+key is in `auth_users` beside every other static user's, and it is admitted by its nkey with its
+listener grant and never reaches the auth service (`gcp/clusteredhub_callout_live_test.go`,
+`TestAClusteredHubsSeededListenerSkipsTheCallout`). `privateProjects` refuses that seeded
+listener, as it refuses every user but the service's (below). `gcp:ClusteredNatsHub`'s listener
+may connect through the auth service by its service identity instead: given `natsAudience`, it
+presents a projected token of its own ServiceAccount, `<n>-listener`, for that audience, the hub
+renders no user for it and `auth_users` holds no key of it, and the auth service admits it by the
+broker's `BROKER_NATS_SERVICES` entry
+`listener/<machine id>/*=system:serviceaccount:<namespace>:<n>-listener` as
+`listener/<machine id>`, with the listener grant of that machine id (the same file,
+`TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout`, against a stand-in auth service).
+[The session listener](../README.md#the-session-listener) says what that mode needs: the entry,
+the audience, the broker's issuer, the image and the order of the switch.
 
 **What the callout alone does not change.** While the hub has a `sessionUser`, a client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:
@@ -328,9 +362,14 @@ auth service, and the authorization has no callout`); beside a `sessionUser`
 (`privateProjects: sessionUser "<name>" is noAuthUser: a client presenting no credential would
 become it while a project is private`); beside any entry of `users` but the service's
 (`privateProjects: users[<i>] "<name>": a stored client seed while a project is private`); beside
-the hub's own session listener (`listener`, or `gcp:ClusteredNatsHub`'s `tailnet.listener`),
-whose user connects by a stored seed (`privateProjects: listener "<machine id>": a stored client
-seed while a project is private; …`, the machine id being `gcp:NatsHub`'s `hostname`); with an
+the hub's own session listener with a seed (`listener`, or `gcp:ClusteredNatsHub`'s
+`tailnet.listener`), whose user connects by a stored seed (`privateProjects: listener "<machine id>": a stored client
+seed while a project is private; …`, the machine id being `gcp:NatsHub`'s `hostname`); beside a
+`gcp:ClusteredNatsHub` `tailnet.listener` given `natsAudience` and no `clientNamespaces`, which
+renders no user but serves `/v1` with no credential, naming `tailnet.listener` and not
+`privateProjects` (`tailnet.listener and privateProjects: a tailnet.listener with no
+clientNamespaces serves /v1 with no credential (ENVOY_API_ALLOW_UNAUTHENTICATED), …`), while a
+listener given `natsAudience` that requires every caller's token is taken; with an
 `authCallout.serviceUser` that names an entry of `users` other than a `permissions` entry
 (`privateProjects: authCallout.serviceUser "<name>" names users[<i>], a
 <machineId|listenerMachineId|dispatchMachineId|daemon> user, whose seed its client stores; the auth
@@ -455,6 +494,31 @@ secret and writes the seed with `envoy-infra seed generate`, whose printed key i
 (see [Making a seed](../README.md#making-a-seed)). The seed reaches the listener's environment as
 `NATS_NKEY_SEED` through `docker run --env-file`, which Docker reads as root, since the listener's
 image runs as an unprivileged user.
+
+The listener's user holds a grant on the `envoy_listener` bucket (`ListenerPermissions`),
+which is for a machine's delivery lease, the hand-back marks of its stopping pods
+and its delivery ledger.
+No listener opens the bucket yet:
+the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will.
+By a key write, each user may write only its own machine's keys there:
+`lease.listener-<machine id>` (the lease),
+`handback.listener-<machine id>.*` (the lease's hand-back marks)
+and `delivery.listener-<machine id>.*.*` (the delivery ledger)
+(`natsgrant.ListenerState`),
+with the machine id spelled as in the bucket's keys (`bus.ListenerLeaseKey`).
+[Updating a hub](#updating-a-hub) says what the release that adds this grant does to each hub.
+
+The listener's user also holds a grant on the `envoy_last_seen` bucket,
+which is for every session's last-seen record, `seen.*`.
+No listener opens this bucket yet either; the same later listener will.
+Each user may write and read every session's record there (`natsgrant.LastSeen`),
+because a role claim names its holder session and no machine,
+so that listener will read a record across machines.
+A grant acts on subjects alone, so every listener user can still purge either bucket
+with a `Nats-Rollup: all` write to a key it may write
+and change either bucket's configuration through `$JS.API.STREAM.UPDATE`
+(see [Permission sets](../README.md#permission-sets)).
+The same release adds this grant ([Updating a hub](#updating-a-hub)).
 
 ### The listener's broker check
 
@@ -814,6 +878,13 @@ The release that adds `envoy_known_sessions` to `bus.ListenerBuckets()` adds tha
 `DispatchPermissions`, which changes the rendered users of every hub with a `listener`, a
 `machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub to it
 replaces its VM once, with the outage below, and a hub with none of them keeps its VM.
+The release that grants `envoy_listener` and `envoy_last_seen` adds their calls
+(`natsgrant.ListenerState`, `natsgrant.LastSeen`) to `ListenerPermissions`, and so to
+`ListenerHostPermissions`, `WebhookListenerHostPermissions`, `HostPermissions` and
+`DispatchPermissions`, which changes the rendered users of every hub with a `listener`, a
+`machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub to it
+replaces its VM once, with the outage below, and a hub with none of them keeps its VM. A clustered
+hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that limits Dispatch's lane and GitHub's lane adds a publish deny to every set built
 on the listener grant: `notifications.dispatch.>` and `notifications.github.>` to
 `ListenerPermissions`, `ListenerHostPermissions` and `HostPermissions`, and
@@ -836,6 +907,12 @@ neither variable for a hub that sets neither input, so such a hub keeps its VM. 
 or removing either input changes the listener's `docker run` command in the cloud-config, so it
 replaces the VM once, with the outage below, and the new VM's listener starts with every sender's
 count full.
+The release that adds the Legion task bucket `legion_tasks` adds the bucket's reads to
+`ListenerPermissions`, and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`,
+while `HostPermissions`, `DispatchPermissions`, `SessionPermissions` and `DaemonPermissions` gain
+nothing of it; that changes the rendered users of every hub with a `listener` or a
+`listenerMachineId` user: upgrading such a hub to it replaces its VM once, with the outage below,
+and a hub with neither keeps its VM.
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
@@ -1059,10 +1136,13 @@ sizing and what the consumer prepares, with an example. This section is what dif
 ### The same users
 
 Both hubs render their users through one function, `authorization` in `gcp/natshub.go`, and
-`core`'s `Render` under the same header, so the same `users`, listener and `sessionUser` give the
-same authorization byte for byte (`TestClusteredNatsHubRendersTheVMHubsAuthorization`). Everything
+`core`'s `Render` under the same header, so the same `users`, seeded listener and `sessionUser`
+give the same authorization byte for byte (`TestClusteredNatsHubRendersTheVMHubsAuthorization`).
+A clustered listener given `natsAudience`, which `gcp:NatsHub` has no input for, renders no user:
+`auth.conf` holds no `listener "<machine id>"` user and `auth_users` no key of it, while its
+durable stays reserved ([The auth service](#the-auth-service)). Everything
 [The hub's users](#the-hubs-users) says holds for the clustered hub, with one difference: the
-listener's user is named after its `machineId` (`listener.machineId` or `tailnet.listener.machineId`,
+seeded listener's user is named after its `machineId` (`listener.machineId` or `tailnet.listener.machineId`,
 wherever the listener is declared), which defaults to `tailnet.serviceName` with `tailnet` and is
 required without it, where the VM names it after its `hostname`. A deployment that moves from a
 `gcp:NatsHub` whose `hostname` is `envoy-hub` keeps the machine id `envoy-hub`, by naming its
@@ -1130,7 +1210,8 @@ The callout is the third exception. nats-server 2.15.1 refuses a whole reload th
 changes `auth_callout`, logging `config reload not supported for AuthCallout`
 (`gcp/clusteredhub_callout_live_test.go` measures it, with a grant change on the same server as the
 control that reloads), and `auth_users` lists every user's key, so adding or removing a user changes
-it too. The ping lines that follow the authorization block beside a callout (the README's
+it too, as does a clustered listener's move between a seed and `natsAudience`, which adds or removes
+its key. The ping lines that follow the authorization block beside a callout (the README's
 [NATS authorization](../README.md#nats-authorization)) come and go only with that block, so the one
 reload of them the server would take is an edit of their value (`server/reload.go:1751-1754`).
 `pingIntervalOption.Apply` only logs (`server/reload.go:670-672`), and `setPingTimer` reads the
@@ -1779,10 +1860,22 @@ pod and its container.
 Each hub pod's `prom-exporter` container runs prometheus-nats-exporter 0.20.2 with the chart's
 arguments (`-connz -routez -subz -varz -prefix=nats -use_internal_server_id -jsz=all` and the
 server's monitoring URL), and Google Managed Prometheus scrapes it through the PodMonitoring `<n>`
-every 30 seconds. The PodMonitoring's one metric relabeling rule drops each series whose name
-matches `nats_consumer_.+` before Managed Prometheus stores it, since each carries a consumer's
+every 30 seconds. The PodMonitoring's metric relabeling drops each series whose name matches
+`nats_consumer_.+` before Managed Prometheus stores it, since each carries a consumer's
 `consumer_name` and `consumer_desc`, which every holder of `monitoring.timeSeries.list` in the
-project could read; `-jsz=streams` would have the exporter serve none of them, but it reads
+project could read, with one exception: it keeps each series whose `consumer_name` is
+`ossv-find-builder` (`natsgrant.OSSVFindDurable`), the durable consumer of `ENVOY_NOTIFICATIONS`
+that the OSS Verify find-index runner reads, whose name carries no project's text, so that an
+alert can read its `nats_consumer_num_pending` and `nats_consumer_num_ack_pending`.
+Relabeling's regular expressions have no negative lookahead, so it is three rules. A `replace`
+writes the label `__tmp_kept_consumer` on each series whose name and `consumer_name`, joined by
+`;`, match `nats_consumer_[^;]+;ossv-find-builder`: a metric name holds no `;`, and a consumer
+name may, so the match is of the whole `consumer_name`, and a consumer whose name only starts or
+ends with `ossv-find-builder`, or holds it beside a `;`, is not marked; a `drop` removes each series
+whose name and `__tmp_kept_consumer` match `nats_consumer_.+;`, every unmarked consumer series;
+and a `labeldrop` removes `__tmp_kept_consumer` and `consumer_desc`, the description a consumer's
+creator chooses, so no kept series carries text its name does not. `-jsz=streams` would have the
+exporter serve no consumer series, but it reads
 `/jsz?streams=true`, which carries no stream configuration, so the exporter would serve no
 `nats_stream_limit_bytes` or `nats_stream_limit_messages` either. Its stream metrics, as the
 local cluster test logged them, are:

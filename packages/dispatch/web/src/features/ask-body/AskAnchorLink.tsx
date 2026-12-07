@@ -4,18 +4,15 @@ import { Link } from "react-router-dom";
 import type { Ask } from "../../api/types";
 import {
   calloutSuccessBodyText,
-  linkHoverText,
-  linkText,
-  pageInkText,
-  pageLineBorder,
   pageWordsText,
   quoteAccentBorder,
   quoteBodyText,
   successQuoteAccentBorder,
   textPrimaryOnSuccessCallout,
 } from "../../theme/classes";
+import { linkHoverText, linkText, pageInkText, pageLineBorder } from "../../theme/shell-classes";
 import { blockFragment } from "../refs/block-reference";
-import { buildIssuePath, buildProjectPath } from "../refs/routes";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import type { AskPalette, TextMarks } from "./ask-text";
 
 /** The colours of the anchor's document link and of its quote by the palette the ask body's

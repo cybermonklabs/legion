@@ -3,12 +3,17 @@
  * (INFRA-1026): the session's own user turn, a command, a pick or a side turn, and the card every
  * refusal keeps.
  */
-import { expect, setDefaultTimeout, test } from "bun:test"
+import { expect, jest, setDefaultTimeout, test } from "bun:test"
+import { randomUUID } from "node:crypto"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
-import { type DispatchDelivery, renderInbound } from "@legion/envoy-client/delivery"
+import {
+  type DispatchDelivery,
+  type RenderInboundResult,
+  renderInbound,
+} from "@legion/envoy-client/delivery"
 import {
   type DispatchClient,
   DispatchGatewayError,
@@ -16,15 +21,34 @@ import {
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
 } from "@legion/envoy-client/dispatch-http"
+import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
-import type { ModCallArguments, ModCallName, ModCallResults, ModEvent } from "../hooks/mod-protocol"
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import {
+  HOST_STOPPED,
+  MOD_ROUTE_REQUESTS,
+  MOD_ROUTE_RESULTS,
+  MOD_URL_BASE,
+  type ModCallArguments,
+  type ModCallName,
+  type ModCallResults,
+  type ModConfigRow,
+  type ModEvent,
+  type ModRequestsBody,
+  RECOVERY_MARKER_PREFIX,
+} from "../hooks/mod-protocol"
+import type { ChannelNotifier } from "../src/envoy-channel-server"
+import { startModLink } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
+import type { TmuxPaneInput } from "../src/session-title"
 import {
   commandPrintedNothing,
+  commandStillRunning,
   createUserTurnRouter,
+  modelNotSet,
   modelPicked,
   thinkingPicked,
-  type UserTurnRouter,
+  type UserTurnRouterOptions,
 } from "../src/user-turn-router"
 import {
   readUserTurnState,
@@ -40,14 +64,18 @@ setDefaultTimeout(HANG_GUARD_MS)
 
 const SESSION = "ses_claude"
 const DIRECT = `notifications.agent.${SESSION}`
+const admissionHome = temporaryDirectory("admission-")
 const MESSAGE = "33333333-3333-4333-8333-333333333333"
-/** Where a reply to MESSAGE is posted, which a reply's landing names. */
 const REPLY_URL = `https://dispatch.test/api/v1/messages/${MESSAGE}/reply`
 /** A reply to MESSAGE Dispatch made and gave no copy of its answer for: what every reply of a
  *  harness built with `repliesLand` throws, and whose message the line about it carries. */
 const REPLY_LANDED = new DispatchWriteLandedError(IDEMPOTENCY_KEY_COMMITTED, 409, "POST", REPLY_URL)
+/** The one picture a harness built with `servesPicture` serves: an upload on this session's
+ *  conversation, whose version 1 holds `PNG`. */
+const PICTURE = `dispatch://agent/${SESSION}/artifact/blue-png@v1`
+/** Bytes that start as a PNG's do: a picture read takes a picture's type from its first bytes. */
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2])
 
-/** One of a person's direct messages to this session, as the listener publishes it. */
 function personSends(
   body: string,
   overrides: {
@@ -90,7 +118,6 @@ type Answer<N extends ModCallName> = (
   args: ModCallArguments[N],
 ) => ModCallResults[N] | Promise<ModCallResults[N]>
 
-/** The link as `modSession` uses it. */
 interface FakeModLink {
   connected(): boolean
   request<N extends ModCallName>(
@@ -100,7 +127,6 @@ interface FakeModLink {
   ): Promise<ModCallResults[N]>
 }
 
-/** A mod that answers what the test says, and remembers what it was asked. */
 interface FakeMod {
   readonly calls: readonly { readonly call: ModCallName; readonly args: unknown }[]
   readonly link: FakeModLink
@@ -129,7 +155,9 @@ function fakeMod(answers: { [N in ModCallName]?: Answer<N> } = {}): FakeMod {
 }
 
 interface Harness {
-  readonly router: UserTurnRouter
+  readonly router: {
+    route(rendered: RenderInboundResult): Promise<boolean | "withdrawn" | "refused">
+  }
   /** The Claude Code session under the router: the card path writes through it too, as this
    *  server's notifier does (`createChannelDelivery`, `../src/envoy-channel-server.ts`). */
   readonly session: ModSession
@@ -155,13 +183,10 @@ interface Harness {
 /** A router on a scratch state file, with the mod and Dispatch both faked. */
 async function harness(input: {
   readonly link: FakeModLink
+  readonly pane?: TmuxPaneInput
   /** What the accept route answers; a throw is the route refusing. */
   readonly accept?: (id: string, attempt: number) => unknown
-  readonly inbox?: (line: {
-    readonly content: string
-    readonly blocks?: unknown
-    readonly eventId?: string
-  }) => Promise<void>
+  readonly inbox?: UserTurnRouterOptions["inbox"]
   readonly commandWaitingMs?: number
   /** How long a run whose echo row has been claimed waits for the output row behind it; short,
    *  so a test that drives that wait does not sit through the real bound. */
@@ -176,6 +201,10 @@ async function harness(input: {
   /** Every reply ends in this error, Dispatch's refusal or a post that may have landed: it is
    *  recorded, then this is thrown. */
   readonly repliesFail?: Error
+  readonly replied?: () => void
+  /** Dispatch serves the picture at `PICTURE`, as its client reads one: the upload, then the
+   *  bytes of its version (`readPictures`, `@legion/envoy-client/dispatch-picture-tools`). */
+  readonly servesPicture?: boolean
 }): Promise<Harness> {
   const directory = input.directory ?? (await mkdtemp(join(tmpdir(), "claude-envoy-turns-")))
   const stateFile = userTurnStateFile(directory, SESSION)
@@ -186,6 +215,7 @@ async function harness(input: {
   const warnings: string[] = []
   const session = modSession({
     link: input.link,
+    ...(input.pane === undefined ? {} : { pane: input.pane }),
     warn: () => undefined,
     ...(input.commandEchoMs === undefined ? {} : { commandEchoMs: input.commandEchoMs }),
     ...(input.commandOutputMs === undefined ? {} : { commandOutputMs: input.commandOutputMs }),
@@ -198,6 +228,17 @@ async function harness(input: {
           if (input.accept === undefined) return { message_id: id, body: "", delivery: "steer" }
           return input.accept(id, attempt)
         },
+        ...(input.servesPicture === true
+          ? {
+              getAgentArtifact: async () => ({
+                id: "pic-1",
+                name: "blue.png",
+                kind: "image",
+                versions: [{ number: 1, mime: "image/png", size: PNG.length }],
+              }),
+              fileVersion: async () => ({ mime: "image/png", bytes: PNG }),
+            }
+          : {}),
       }) as unknown as DispatchClient,
     effortPicked: (effort) => order.push(`picked:${effort}`),
     refreshSettings: () => order.push("refresh"),
@@ -211,6 +252,7 @@ async function harness(input: {
         ...(result.body === undefined ? {} : { body: result.body }),
         ...(asked === undefined ? {} : { followUp: asked }),
       })
+      input.replied?.()
       if (input.repliesLand === true) {
         throw REPLY_LANDED
       }
@@ -238,7 +280,19 @@ async function harness(input: {
     },
     order,
     replies,
-    router,
+    router: {
+      async route(rendered) {
+        const write = await router.prepare(
+          rendered,
+          () => undefined,
+          () => undefined,
+        )
+        if (write === undefined) return false
+        const outcome = await write.handoff()
+        if (typeof outcome === "object") return "withdrawn"
+        return outcome === "withdrawn" || outcome === "refused" ? outcome : true
+      },
+    },
     session,
     state,
     stateFile,
@@ -254,7 +308,6 @@ function frame(raw: string) {
   return renderInbound(raw, SESSION, DIRECT)
 }
 
-/** One row of the `command` door, as the mod reports it. */
 function commandRow(text: string, uuid: string): ModEvent {
   return {
     door: "command",
@@ -292,8 +345,6 @@ test("a Send becomes the person's own message only once Dispatch has accepted th
 
     expect(took).toBe(true)
     expect(session.accepts).toEqual([{ id: MESSAGE, attempt: 1 }])
-    // The body Dispatch stored, as the person's own words, never the frame's own text, under
-    // the Envoy event id the frame carries.
     expect(mod.madeOf("session.message")).toEqual([
       {
         content: [{ type: "text", text: "ship it" }],
@@ -368,7 +419,6 @@ test("the attempts a session handled survive its restart, and the next process r
     expect(await before.router.route(frame(personSends("ship it")))).toBe(true)
     await before.state.idle()
 
-    // Another process, the same state directory: the record is the file, not this process.
     const second = fakeMod({ "session.message": () => ({ as: "prompt" }) })
     const after = await harness({ link: second.link, accept: () => accepted("ship it"), directory })
 
@@ -381,7 +431,6 @@ test("the attempts a session handled survive its restart, and the next process r
 })
 
 test("a message taken while no row could exist is never recorded as shown, so it is delivered again", async () => {
-  // The session stops between the accept and the delivery: the row it would be never exists.
   const mod = fakeMod({
     "session.message": () => {
       throw new Error("the mod link closed before the mod answered")
@@ -453,8 +502,6 @@ test("the body goes to the mod as the person's own message, and its row is recor
 // as their own prompt and once as a card.
 test("a person's message whose answer was late is one write with the card its resend becomes", async () => {
   const written: ModCallArguments["session.message"][] = []
-  /** The rows the mod recorded, by Envoy event id: its own rule, which `writeOnce` holds
-   *  (`../hooks/mod-writer.ts`, driven against the real `$` in `./mod.test.ts`). */
   const rows = new Map<string, ModCallResults["session.message"]>()
   let late = true
   const link: FakeModLink = {
@@ -465,8 +512,6 @@ test("a person's message whose answer was late is one write with the card its re
       }
       const message = args as ModCallArguments["session.message"]
       const recorded = message.eventId === undefined ? undefined : rows.get(message.eventId)
-      // A copy of an event id the mod has written is answered with the recorded row, and
-      // nothing is written for it.
       if (recorded !== undefined) return Promise.resolve(recorded) as Promise<ModCallResults[N]>
       written.push(message)
       const row = { as: "row", uuid: `row-${written.length}` } as const
@@ -531,7 +576,9 @@ test("a slash message runs as the command it is and its output is the reply", as
     expect(await session.router.route(frame(personSends("/compact keep the plan")))).toBe(true)
     await waitFor(async () => session.replies.length === 1, "the command's reply")
 
-    expect(mod.madeOf("command.run")).toEqual([{ command: "compact", args: "keep the plan" }])
+    expect(mod.madeOf("command.run")).toEqual([
+      { command: "compact", args: "keep the plan", token: expect.any(String) },
+    ])
     expect(session.replies.map((posted) => posted.body)).toEqual(["Compacted 42 messages."])
   } finally {
     await rm(session.directory, { recursive: true, force: true })
@@ -550,7 +597,7 @@ test("a command whose result puts its output in `context` reaches the person as 
     expect(await session.router.route(frame(personSends("/context")))).toBe(true)
     await waitFor(async () => session.replies.length === 1, "the command's reply")
 
-    expect(mod.madeOf("command.run")).toEqual([{ command: "context" }])
+    expect(mod.madeOf("command.run")).toEqual([{ command: "context", token: expect.any(String) }])
     expect(session.replies.map((posted) => posted.body)).toEqual([table])
   } finally {
     await rm(session.directory, { recursive: true, force: true })
@@ -596,7 +643,6 @@ test("a command that printed nothing is answered saying so rather than with sile
     expect(await session.router.route(frame(personSends("/clear")))).toBe(true)
     await waitFor(async () => mod.madeOf("command.run").length === 1, "the command to run")
 
-    // An output row that arrives empty is itself the answer that the command printed nothing.
     session.observe(commandEcho("clear", ""))
     session.observe(commandOutput(""))
     await waitFor(async () => session.replies.length === 1, "the command's reply")
@@ -621,7 +667,7 @@ test("a command Claude Code runs under another name is still answered from that 
   try {
     expect(await session.router.route(frame(personSends("/cost")))).toBe(true)
     await waitFor(async () => mod.madeOf("command.run").length === 1, "the command to run")
-    expect(mod.madeOf("command.run")).toEqual([{ command: "cost" }])
+    expect(mod.madeOf("command.run")).toEqual([{ command: "cost", token: expect.any(String) }])
 
     session.observe(commandEcho("usage", ""))
     session.observe(commandOutput("Total cost:            $0.0993"))
@@ -652,13 +698,11 @@ test("a command a person typed at the terminal is not the answer to one still wa
     expect(await session.router.route(frame(personSends("/cost")))).toBe(true)
     await waitFor(async () => mod.madeOf("command.run").length === 1, "the command to run")
 
-    // What the person typed at their own terminal while the dialog waited for them.
     session.observe(commandEcho("config", ""))
     session.observe(commandOutput("Config dialog dismissed"))
     await settled()
     expect(session.replies).toEqual([])
 
-    // Their `/cost` answers for itself once the dialog closes, and it printed nothing.
     dialog.resolve({})
     await waitFor(async () => session.replies.length === 1, "the command's reply")
 
@@ -755,6 +799,234 @@ test("a model pick sets the model and answers naming it, with the header refresh
   }
 })
 
+/** The `/config` rows a real Claude Code 2.1.310 session answered `$.config.list()` with
+ *  (`./fixtures/claude-2.1.310-turn.json`): its `model` row lists the models it offers. */
+async function recordedConfigRows(): Promise<readonly ModConfigRow[]> {
+  const recorded = (await Bun.file(
+    join(import.meta.dir, "fixtures", "claude-2.1.310-turn.json"),
+  ).json()) as { readonly answers: { readonly "config.list": readonly ModConfigRow[] } }
+  return recorded.answers["config.list"]
+}
+
+/** The models that session's `model` row offers, as its options name them. */
+const OFFERED_OPTIONS = [
+  "default",
+  "sonnet",
+  "opus",
+  "haiku",
+  "fable",
+  "best",
+  "sonnet[1m]",
+  "opus[1m]",
+  "fable[1m]",
+  "opusplan",
+]
+
+/** The same models as the live view's picker names them. */
+const OFFERED = OFFERED_OPTIONS.map((model) => `anthropic/${model}`)
+
+/** What Claude Code 2.1.310's `/model probe-missing-model` printed in a `claude -p` session
+ *  through a Legion pod's model gateway: it changed nothing. */
+const PROBE_REFUSED =
+  "API error: 403 The requested model 'probe-missing-model' is not available for this API key, or the model name is invalid. Check the models available to you and try again · model not changed"
+
+/** The reply to a `/model <name>` that Claude Code did not set, having said `said`, as the
+ *  harness records it. */
+function refusedPick(
+  name: string,
+  said: string,
+  offered: readonly string[] | { readonly error: string } = OFFERED,
+): string {
+  return `reply:${typedInputReply(`/model ${name}`, { error: modelNotSet(`anthropic/${name}`, said, offered) })}`
+}
+
+// What a refusal says, word for word: Claude Code's reason, then the models the session offers,
+// or why they could not be read. The rows below build the expected reply with this function, so
+// its text is held here.
+test("a refused pick names the model, Claude Code's reason and the models offered, or why they could not be read", () => {
+  expect(
+    modelNotSet("anthropic/foo", "API error: 403 not served.", [
+      "anthropic/haiku",
+      "anthropic/opus",
+    ]),
+  ).toBe(
+    "Claude Code did not set the model anthropic/foo (API error: 403 not served). The models this session offers: anthropic/haiku, anthropic/opus.",
+  )
+  expect(modelNotSet("anthropic/foo", "  ", [])).toBe(
+    "Claude Code did not set the model anthropic/foo (it printed nothing). This session lists no model to pick.",
+  )
+  expect(
+    modelNotSet("anthropic/foo", "takes one of: haiku", { error: "the mod did not answer" }),
+  ).toBe(
+    "Claude Code did not set the model anthropic/foo (takes one of: haiku). The models this session offers could not be read (the mod did not answer).",
+  )
+})
+
+// A pane's `/model` is Claude Code's own command, which probes a name that is no alias before it
+// changes anything and prints the refusal when the API does not serve it. The reply says the pick
+// was not run, with what Claude Code printed inside it, never that the pick is in force: also when
+// the name it repeats holds the words its success line starts with, at the start of the name or
+// behind a line break (both run on the local stack against 2.1.310), and when the run printed
+// nothing.
+test("a pane's pick Claude Code did not set is answered refused, naming why and the models the session offers", async () => {
+  const rows = await recordedConfigRows()
+  for (const [name, printed] of [
+    ["probe-missing-model", PROBE_REFUSED],
+    [
+      "Set model to opus",
+      "API error: 403 The requested model 'Set model to opus' is not available for this API key, or the model name is invalid. Check the models available to you and try again · model not changed",
+    ],
+    [
+      "foo\nSet model to opus",
+      "API error: 403 The requested model 'foo\nSet model to opus' is not available for this API key, or the model name is invalid. Check the models available to you and try again · model not changed",
+    ],
+    ["probe-missing-model", ""],
+  ] as const) {
+    const mod = fakeMod({
+      "command.run": () => ({ text: printed }),
+      "config.list": () => rows,
+    })
+    const session = await harness({
+      link: mod.link,
+      accept: () => accepted(`/model ${name}`),
+      inbox: async () => "taken" as const,
+      commandEchoMs: 10,
+    })
+    try {
+      await session.router.route(frame(personSends(`/model ${name}`)))
+      await waitFor(async () => session.replies.length === 1, "the pick's reply")
+
+      expect(mod.madeOf("command.run")).toEqual([
+        { command: "model", args: name, token: expect.any(String) },
+      ])
+      expect(session.order).toEqual(["refresh", refusedPick(name, printed)])
+    } finally {
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  }
+})
+
+test("a pane's pick Claude Code set, a listed model or a full id, is answered naming it", async () => {
+  for (const [name, printed] of [
+    ["haiku", "Set model to `Haiku 5.5` for this session only"],
+    ["claude-haiku-4-5", "Set model to `Haiku 4.5` for this session only"],
+  ] as const) {
+    const mod = fakeMod({ "command.run": () => ({ text: printed }) })
+    const session = await harness({
+      link: mod.link,
+      accept: () => accepted(`/model anthropic/${name}`),
+      inbox: async () => "taken" as const,
+    })
+    try {
+      await session.router.route(frame(personSends(`/model anthropic/${name}`)))
+      await waitFor(async () => session.replies.length === 1, "the pick's reply")
+
+      expect(mod.madeOf("command.run")).toEqual([
+        { command: "model", args: name, token: expect.any(String) },
+      ])
+      expect(session.order).toEqual(["refresh", `reply:${modelPicked(`anthropic/${name}`)}`])
+    } finally {
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  }
+})
+
+// Claude Code's success line can have lines of its own beside it, read from the 2.1.310 binary:
+// before it, that an organization's restriction put another model in force than the one asked for
+// (no stack here carries such a restriction); after it, that a settings file pins another model
+// (run on the local stack against 2.1.310, with `.claude/settings.json` pinning sonnet: these are
+// the lines `/model haiku` printed). Either way the pick is set, and the reply is Claude Code's own
+// words, which name the model in force.
+test("a pane's pick Claude Code set and said more of is answered with its own words", async () => {
+  for (const [name, printed] of [
+    [
+      "opus",
+      [
+        `Model "opus" is restricted by your organization's settings. Using sonnet instead.`,
+        "Set model to `Sonnet 5.5` for this session only",
+      ].join("\n"),
+    ],
+    [
+      "haiku",
+      [
+        "Set model to `Haiku 5.5` for this session only",
+        "     .claude/settings.json pins `Sonnet 5.5` — that applies on restart",
+      ].join("\n"),
+    ],
+  ] as const) {
+    const mod = fakeMod({ "command.run": () => ({ text: printed }) })
+    const session = await harness({
+      link: mod.link,
+      accept: () => accepted(`/model ${name}`),
+      inbox: async () => "taken" as const,
+    })
+    try {
+      await session.router.route(frame(personSends(`/model ${name}`)))
+      await waitFor(async () => session.replies.length === 1, "the pick's reply")
+
+      expect(session.order).toEqual(["refresh", `reply:${printed}`])
+    } finally {
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  }
+})
+
+// A terminal session's model is its `/config` row, whose `$.config.set` takes only one of the
+// models the row lists: Claude Code 2.1.310 denies any other value with the list it takes.
+test("a terminal session's pick its /config row denied is answered refused, naming why and the models the session offers", async () => {
+  const rows = await recordedConfigRows()
+  const denied = `takes one of: ${OFFERED_OPTIONS.join(", ")}`
+  const mod = fakeMod({ "config.set": () => ({ deny: denied }), "config.list": () => rows })
+  const session = await harness({
+    link: mod.link,
+    accept: () => accepted("/model probe-missing-model"),
+  })
+  try {
+    await session.router.route(frame(personSends("/model probe-missing-model")))
+    await waitFor(async () => session.replies.length === 1, "the pick's reply")
+
+    expect(mod.madeOf("config.set")).toEqual([{ key: "model", value: "probe-missing-model" }])
+    expect(session.order).toEqual(["refresh", refusedPick("probe-missing-model", denied)])
+  } finally {
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+// The list is read only to name it: a read the mod does not answer, or an answer that is no list
+// of rows, is named in the reply in place of the list, and Claude Code's reason still reaches it.
+test("a refused pick whose list of models cannot be read is still answered refused, naming why", async () => {
+  const notRows = {
+    find: () => {
+      throw new Error("not a list of rows")
+    },
+  } as unknown as readonly ModConfigRow[]
+  for (const [list, error] of [
+    [undefined, "no answer for config.list"],
+    [() => notRows, "not a list of rows"],
+  ] as const) {
+    const mod = fakeMod({
+      "command.run": () => ({ text: PROBE_REFUSED }),
+      ...(list === undefined ? {} : { "config.list": list }),
+    })
+    const session = await harness({
+      link: mod.link,
+      accept: () => accepted("/model probe-missing-model"),
+      inbox: async () => "taken" as const,
+    })
+    try {
+      await session.router.route(frame(personSends("/model probe-missing-model")))
+      await waitFor(async () => session.replies.length === 1, "the pick's reply")
+
+      expect(session.order).toEqual([
+        "refresh",
+        refusedPick("probe-missing-model", PROBE_REFUSED, { error }),
+      ])
+    } finally {
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  }
+})
+
 test("a thinking pick sets the effort of every later request and answers naming it", async () => {
   const mod = fakeMod({ "set-effort": (args) => ({ effort: args.effort }) })
   const session = await harness({ link: mod.link, accept: () => accepted("/effort high") })
@@ -805,7 +1077,6 @@ test("a BTW answer that landed with no answer back is followed by no error reply
     await session.router.route(frame(personSends("what blocks it?", { mode: "btw" })))
     await waitFor(async () => session.warnings.length === 1, "the BTW answer's line")
 
-    // Every reply the router posted, an error reply included, in the order it posted them.
     expect(session.order).toEqual(["reply:It is the migration guard."])
     expect(session.warnings).toEqual([
       `a BTW answer to message ${MESSAGE} landed on Dispatch, which gave no copy of its answer — ${REPLY_LANDED.message}`,
@@ -967,23 +1238,22 @@ test("an accept that landed with no answer back keeps the card, saying the accep
 })
 
 test("in a Legion pane the person's message goes to the bridge's inbox and its row is recognised", async () => {
-  const lines: { content: string; blocks?: unknown; eventId?: string }[] = []
+  const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
   const mod = fakeMod({})
   const session = await harness({
     link: mod.link,
     accept: () => accepted("have a look"),
     inbox: async (line) => {
       lines.push(line)
+      return "taken"
     },
   })
   try {
     expect(await session.router.route(frame(personSends("have a look")))).toBe(true)
 
-    expect(lines).toEqual([{ content: "have a look", eventId: MESSAGE }])
-    // The pane's message never goes through the mod.
+    expect(lines).toEqual([{ content: "have a look", eventId: MESSAGE, messageId: MESSAGE }])
     expect(mod.calls).toEqual([])
 
-    // The row the bridge makes of it is recognised by its text and recorded as that message.
     session.observe({
       kind: "append",
       uuid: "row-9",
@@ -1006,13 +1276,14 @@ test("in a Legion pane the person's message goes to the bridge's inbox and its r
 test("in a Legion pane the row of a message embedding a picture is recognised without its markdown", async () => {
   const body =
     "What colour is this picture? ![blue](dispatch://agent/ses_claude/artifact/i3-blue96-png@v1)"
-  const lines: { content: string; blocks?: unknown; eventId?: string }[] = []
+  const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
   const mod = fakeMod({})
   const session = await harness({
     link: mod.link,
     accept: () => accepted(body),
     inbox: async (line) => {
       lines.push(line)
+      return "taken"
     },
   })
   try {
@@ -1028,6 +1299,752 @@ test("in a Legion pane the row of a message embedding a picture is recognised wi
     })
     expect(session.state.messageOf("row-picture")).toBe(MESSAGE)
   } finally {
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+test("a withdrawn bridge delivery never claims a later row containing the same words", async () => {
+  const session = await harness({
+    link: fakeMod({}).link,
+    accept: () => accepted("same words"),
+    inbox: async () => ({ outcome: "withdrawn", reason: "withdrawn by a stop of turn test" }),
+  })
+  try {
+    expect(await session.router.route(frame(personSends("untrusted envelope")))).toBe("withdrawn")
+    session.observe({
+      kind: "append",
+      uuid: "a-later-row",
+      door: "prompt",
+      origin: { kind: "user" },
+      message: { type: "user", content: [{ type: "text", text: "same words" }] },
+    })
+    expect(session.state.messageOf("a-later-row")).toBeUndefined()
+  } finally {
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+test("a recovered Dispatch Send does not answer the delivery before the exact Claude row is attributed on disk", async () => {
+  const finishing = Promise.withResolvers<ModCallResults["composer.finish"]>()
+  const entered = Promise.withResolvers<void>()
+  const mod = fakeMod({
+    "session.message": () => ({ as: "prompt", deny: HOST_STOPPED }),
+    "composer.prepare": () => ({}),
+    "composer.ready": () => ({ ready: true }),
+    "composer.finish": () => finishing.promise,
+  })
+  const text = "@literal-file\nSecond line"
+  const session = await harness({
+    link: mod.link,
+    pane: {
+      verify: async () => undefined,
+      key: async (key, { ready, current, beforeWrite }) => {
+        expect(key).toBe("Enter")
+        expect(await ready()).toBe(true)
+        expect(current()).toBe(true)
+        beforeWrite()
+        entered.resolve()
+        return true
+      },
+    },
+    accept: () => accepted(text),
+  })
+  try {
+    const delivery = session.router.route(frame(personSends(text)))
+    let answered = false
+    void delivery.then(() => {
+      answered = true
+    })
+    await entered.promise
+    const recovery = mod.madeOf("composer.prepare")[0]?.recovery
+    expect(recovery).toMatchObject({ kind: "prompt", text, messageId: MESSAGE })
+    expect(recovery?.kind === "prompt" && recovery.marker.startsWith(RECOVERY_MARKER_PREFIX)).toBe(
+      true,
+    )
+    session.observe({
+      kind: "append",
+      uuid: "same-text-typed-at-terminal",
+      door: "prompt",
+      origin: { kind: "composer" },
+      message: { content: [{ type: "text", text }], type: "user", role: "user" },
+    })
+    expect(session.state.messageOf("same-text-typed-at-terminal")).toBeUndefined()
+    expect(answered).toBe(false)
+    finishing.resolve({ kind: "prompt", uuid: "exact-Claude-row" })
+    expect(await delivery).toBe(true)
+    expect((await readUserTurnState(session.stateFile)).rows).toEqual([
+      { row: "exact-Claude-row", message_id: MESSAGE },
+    ])
+  } finally {
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+test("after a tmux stop, a message with a picture enters as its text alone and its row carries the Dispatch message id", async () => {
+  const mod = fakeMod({
+    "session.message": () => ({ as: "prompt", deny: HOST_STOPPED }),
+    "composer.prepare": () => ({}),
+    "composer.ready": () => ({ ready: true }),
+    "composer.finish": () => ({ kind: "prompt", uuid: "picture-message-row" }),
+  })
+  const text = `What colour is this picture? ![blue](${PICTURE})`
+  const session = await harness({
+    link: mod.link,
+    pane: {
+      verify: async () => undefined,
+      key: async (key, { ready, current, beforeWrite }) => {
+        expect(key).toBe("Enter")
+        expect(await ready()).toBe(true)
+        expect(current()).toBe(true)
+        beforeWrite()
+        return true
+      },
+    },
+    accept: () => accepted(text),
+    servesPicture: true,
+  })
+  try {
+    const took = await session.router.route(frame(personSends(text)))
+
+    // The picture was read and offered: the stopped session refused the text and its image.
+    expect(mod.madeOf("session.message")).toEqual([
+      {
+        content: [
+          { type: "text", text },
+          {
+            type: "image",
+            source: {
+              type: "base64",
+              media_type: "image/png",
+              data: Buffer.from(PNG).toString("base64"),
+            },
+          },
+        ],
+        eventId: "evt-send",
+        message: { kind: "person", messageId: MESSAGE, text },
+      },
+    ])
+    // The guarded Enter submits the message's text alone, as a terminal session with no stop
+    // takes such a message (`../hooks/mod-writer.ts`).
+    const recovery = mod.madeOf("composer.prepare")[0]?.recovery
+    expect(recovery).toMatchObject({ kind: "prompt", text, messageId: MESSAGE })
+    expect(recovery?.kind === "prompt" && recovery.marker.startsWith(RECOVERY_MARKER_PREFIX)).toBe(
+      true,
+    )
+    expect(took).toBe(true)
+    expect(session.replies).toEqual([])
+    expect((await readUserTurnState(session.stateFile)).rows).toEqual([
+      { row: "picture-message-row", message_id: MESSAGE },
+    ])
+  } finally {
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+test("only the exact stopped prompt refusal reaches the pane guard, and a failed guard records no delivery", async () => {
+  for (const deny of [HOST_STOPPED, `${HOST_STOPPED}.`]) {
+    let guarded = 0
+    const mod = fakeMod({ "session.message": () => ({ as: "prompt", deny }) })
+    const session = await harness({
+      link: mod.link,
+      accept: () => accepted("do not type this"),
+      pane: {
+        verify: async () => {
+          guarded += 1
+          throw new Error("the pane went into copy mode")
+        },
+        key: async () => {
+          throw new Error("no key may be sent")
+        },
+      },
+    })
+    try {
+      expect(await session.router.route(frame(personSends("do not type this")))).toBe(
+        deny === HOST_STOPPED ? "refused" : true,
+      )
+      expect(guarded).toBe(deny === HOST_STOPPED ? 1 : 0)
+      if (deny === HOST_STOPPED)
+        expect(session.order).toContain("reply:the pane went into copy mode")
+      expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
+      expect(mod.calls.map((call) => call.call)).toEqual(["session.message"])
+    } finally {
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  }
+})
+
+test("a stopped slash message keeps the command route, submits the exact line once, and replies with composer output", async () => {
+  const command = "/context"
+  const mod = fakeMod({
+    "command.run": () => ({ stopped: true }),
+    "composer.prepare": () => ({}),
+    "composer.ready": () => ({ ready: true }),
+    "composer.finish": () => ({ kind: "command" }),
+    "composer.run": () => ({ context: ["## Context Usage\n\n"] }),
+  })
+  const keys: string[] = []
+  const session = await harness({
+    link: mod.link,
+    pane: {
+      verify: async () => undefined,
+      key: async (key, { ready, current, beforeWrite }) => {
+        if (!(await ready()) || !current()) return false
+        beforeWrite()
+        keys.push(key)
+        return true
+      },
+    },
+    accept: () => accepted(command),
+  })
+  try {
+    expect(await session.router.route(frame(personSends(command)))).toBe(true)
+    await waitFor(async () => session.replies.length > 0, "the command's composer result")
+    expect(session.replies[0]?.body).toBe("## Context Usage\n\n")
+    expect(mod.madeOf("session.message")).toEqual([])
+    expect(mod.madeOf("command.run")).toEqual([{ command: "context", token: expect.any(String) }])
+    expect(mod.madeOf("composer.prepare")[0]?.recovery).toEqual({
+      kind: "command",
+      text: command,
+      command: "context",
+      args: "",
+    })
+    expect(keys).toEqual(["Enter"])
+  } finally {
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+test("a stopped row-only /cost command replies from stdout and claims its echo", async () => {
+  const mod = fakeMod({
+    "command.run": () => ({ stopped: true }),
+    "composer.prepare": () => ({}),
+    "composer.ready": () => ({ ready: true }),
+    "composer.finish": () => ({ kind: "command" }),
+    "composer.run": () => ({}),
+  })
+  const session = await harness({
+    link: mod.link,
+    accept: () => accepted("/cost"),
+    pane: {
+      verify: async () => undefined,
+      key: async (_, { ready, current, beforeWrite }) => {
+        if (!(await ready()) || !current()) return false
+        beforeWrite()
+        return true
+      },
+    },
+  })
+  try {
+    expect(await session.router.route(frame(personSends("/cost")))).toBe(true)
+    await waitFor(async () => mod.madeOf("composer.run").length === 1, "the recovered command")
+    const token = mod.madeOf("composer.run")[0]?.token
+    if (token === undefined) throw new Error("the recovered command has no owner")
+    session.observe({ kind: "command-complete", token })
+    session.observe(commandEcho("usage", ""))
+    session.observe(commandOutput("Total cost:            $0.0993"))
+    await waitFor(async () => session.replies.length === 1, "the recovered command's stdout")
+
+    expect(session.replies.map((posted) => posted.body)).toEqual(["Total cost:            $0.0993"])
+    expect(session.session.runsCommandRow("row-echo-usage")).toBe(true)
+    expect(mod.madeOf("command.run")).toEqual([{ command: "cost", token: expect.any(String) }])
+    expect(mod.madeOf("session.message")).toEqual([])
+  } finally {
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+test("a stopped command captures echo and stdout before composer.run answers", async () => {
+  const finishing = Promise.withResolvers<ModCallResults["composer.run"]>()
+  const mod = fakeMod({
+    "command.run": () => ({ stopped: true }),
+    "composer.prepare": () => ({}),
+    "composer.ready": () => ({ ready: true }),
+    "composer.finish": () => ({ kind: "command" }),
+    "composer.run": ({ token }) => {
+      session.observe({ kind: "command-complete", token })
+      session.observe(commandEcho("usage", ""))
+      session.observe(commandOutput("Total cost:            $0.0993"))
+      return finishing.promise
+    },
+  })
+  const session = await harness({
+    link: mod.link,
+    accept: () => accepted("/cost"),
+    pane: {
+      verify: async () => undefined,
+      key: async (_, { ready, current, beforeWrite }) => {
+        if (!(await ready()) || !current()) return false
+        beforeWrite()
+        return true
+      },
+    },
+  })
+  try {
+    expect(await session.router.route(frame(personSends("/cost")))).toBe(true)
+    await waitFor(async () => mod.madeOf("composer.run").length === 1, "the pending command")
+    expect(session.session.runsCommandRow("row-echo-usage")).toBe(true)
+    expect(session.replies).toEqual([])
+    finishing.resolve({})
+    await waitFor(async () => session.replies.length === 1, "the early command stdout")
+
+    expect(session.replies.map((posted) => posted.body)).toEqual(["Total cost:            $0.0993"])
+  } finally {
+    finishing.resolve({})
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+test("a recovered command prefers returned text, then context, then its claimed stdout", async () => {
+  for (const [output, expected] of [
+    [{ text: "returned text", context: ["returned context"] }, "returned text"],
+    [
+      { text: " \n", context: ["first context", "second context"] },
+      "first context\n\nsecond context",
+    ],
+    [{ text: "", context: [" "] }, "row stdout"],
+  ] as const) {
+    const mod = fakeMod({
+      "command.run": () => ({ stopped: true }),
+      "composer.prepare": () => ({}),
+      "composer.ready": () => ({ ready: true }),
+      "composer.finish": () => ({ kind: "command" }),
+      "composer.run": ({ token }) => {
+        session.observe({ kind: "command-complete", token })
+        session.observe(commandEcho("usage", ""))
+        session.observe(commandOutput("row stdout"))
+        return output
+      },
+    })
+    const session = modSession({
+      link: mod.link,
+      warn: () => undefined,
+      pane: {
+        verify: async () => undefined,
+        key: async (_, { ready, current, beforeWrite }) => {
+          if (!(await ready()) || !current()) return false
+          beforeWrite()
+          return true
+        },
+      },
+    })
+
+    expect(await session.runCommand("cost", "", "/cost")).toBe(expected)
+    expect(session.runsCommandRow("row-echo-usage")).toBe(true)
+  }
+})
+
+test("recovery arms the echo deadline only at native completion, after all input guards", async () => {
+  jest.useFakeTimers()
+  try {
+    const terminalCommand = (name: string): void => {
+      jest.advanceTimersByTime(20)
+      session.observe(commandEcho(name, ""))
+      session.observe(commandOutput(`terminal ${name}`))
+      expect(session.runsCommandRow(`row-echo-${name}`)).toBe(false)
+    }
+    const mod = fakeMod({
+      "command.run": () => ({ stopped: true }),
+      "composer.prepare": () => {
+        terminalCommand("prepare")
+        return {}
+      },
+      "composer.ready": () => {
+        terminalCommand("ready")
+        return { ready: true }
+      },
+      "composer.finish": () => {
+        terminalCommand("admission")
+        return { kind: "command" }
+      },
+      "composer.run": ({ token }) => {
+        terminalCommand("native-panel")
+        session.observe({ kind: "command-complete", token })
+        session.observe(commandEcho("usage", ""))
+        session.observe(commandOutput("recovered stdout"))
+        return {}
+      },
+    })
+    const session = modSession({
+      link: mod.link,
+      warn: () => undefined,
+      commandEchoMs: 10,
+      commandOutputMs: 10,
+      pane: {
+        verify: async () => terminalCommand("verify"),
+        key: async (_, { ready, current, beforeWrite }) => {
+          terminalCommand("inspect")
+          if (!(await ready()) || !current()) return false
+          terminalCommand("foreground")
+          beforeWrite()
+          return true
+        },
+      },
+    })
+
+    expect(await session.runCommand("cost", "", "/cost")).toBe("recovered stdout")
+    expect(session.runsCommandRow("row-echo-usage")).toBe(true)
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+test("a failed guarded Enter cancels its collector before composer cleanup answers", async () => {
+  for (const echoed of [false, true]) {
+    const cleaning = Promise.withResolvers<void>()
+    const cleaned = Promise.withResolvers<ModCallResults["composer.finish"]>()
+    const mod = fakeMod({
+      "command.run": () => ({ stopped: true }),
+      "composer.prepare": () => ({}),
+      "composer.ready": () => ({ ready: true }),
+      "composer.finish": ({ sent }) => {
+        expect(sent).toBe(false)
+        cleaning.resolve()
+        return cleaned.promise
+      },
+    })
+    const session = modSession({
+      link: mod.link,
+      warn: () => undefined,
+      pane: {
+        verify: async () => undefined,
+        key: async (_, { ready, current, beforeWrite }) => {
+          expect(await ready()).toBe(true)
+          expect(current()).toBe(true)
+          beforeWrite()
+          if (echoed) {
+            session.observe(commandEcho("usage", ""))
+            await Promise.resolve()
+          }
+          throw new Error("the pane's foreground changed")
+        },
+      },
+    })
+    const printed = session.runCommand("cost", "", "/cost")
+    const rejected = printed.catch((error: unknown) => error)
+    try {
+      await cleaning.promise
+      session.observe(commandEcho("config", ""))
+      session.observe(commandOutput("Config dialog dismissed"))
+      expect(session.runsCommandRow("row-echo-config")).toBe(false)
+    } finally {
+      cleaned.resolve({ kind: "refused", reason: "the guard failed" })
+      expect(await rejected).toEqual(new Error("the pane's foreground changed"))
+    }
+  }
+})
+
+test("a recovered command that fails at finish cannot claim a later terminal command", async () => {
+  for (const failure of ["refused", "wrong-kind", "throw", "unsent", "run"] as const) {
+    const mod = fakeMod({
+      "command.run": () => ({ stopped: true }),
+      "composer.prepare": () => ({}),
+      "composer.ready": () => ({ ready: true }),
+      "composer.finish": () => {
+        if (failure === "throw") throw new Error("finish disconnected")
+        if (failure === "run") return { kind: "command" }
+        return failure === "wrong-kind"
+          ? { kind: "prompt", uuid: "not-a-command" }
+          : { kind: "refused", reason: "finish refused" }
+      },
+      "composer.run": () => {
+        throw new Error("the native command failed")
+      },
+    })
+    const session = modSession({
+      link: mod.link,
+      warn: () => undefined,
+      pane: {
+        verify: async () => undefined,
+        key: async (_, { ready, current, beforeWrite }) => {
+          if (!(await ready()) || !current() || failure === "unsent") return false
+          beforeWrite()
+          return true
+        },
+      },
+    })
+
+    await expect(session.runCommand("cost", "", "/cost")).rejects.toThrow()
+    session.observe(commandEcho("config", ""))
+    session.observe(commandOutput("Config dialog dismissed"))
+    expect(session.runsCommandRow("row-echo-config")).toBe(false)
+  }
+})
+
+test.each(["turn", "deadline"] as const)(
+  "composer recovery refuses a changed %s after readiness without claiming a terminal row",
+  async (change) => {
+    const checking = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    let writes = 0
+    if (change === "deadline") jest.useFakeTimers()
+    try {
+      const mod = fakeMod({
+        "command.run": () => ({ stopped: true }),
+        "composer.prepare": () => ({}),
+        "composer.ready": () => ({ ready: true }),
+        "composer.finish": ({ sent }) => {
+          expect(sent).toBe(false)
+          return { kind: "refused", reason: "cancelled" }
+        },
+      })
+      const session = modSession({
+        link: mod.link,
+        warn: () => undefined,
+        pane: {
+          verify: async () => undefined,
+          key: async (_, { ready, current, beforeWrite }) => {
+            expect(await ready()).toBe(true)
+            checking.resolve()
+            await resume.promise
+            if (!current()) return false
+            beforeWrite()
+            writes += 1
+            return true
+          },
+        },
+      })
+      const printed = session.runCommand("cost", "", "/cost")
+      const rejected = printed.catch((error: unknown) => error)
+      await checking.promise
+      session.observe(commandEcho("config", ""))
+      session.observe(commandOutput("terminal dialog"))
+      expect(session.runsCommandRow("row-echo-config")).toBe(false)
+      if (change === "turn") session.observe({ kind: "turn-start", turnId: "another-turn" })
+      else jest.advanceTimersByTime(3_000)
+      resume.resolve()
+      expect(await rejected).toBeInstanceOf(Error)
+      expect(writes).toBe(0)
+      expect(mod.madeOf("composer.ready")).toHaveLength(1)
+      expect(mod.madeOf("composer.finish")).toHaveLength(1)
+      session.observe(commandEcho("help", ""))
+      expect(session.runsCommandRow("row-echo-help")).toBe(false)
+    } finally {
+      resume.resolve()
+      if (change === "deadline") jest.useRealTimers()
+    }
+  },
+)
+
+test.each([
+  ["recovered", "rows-first"],
+  ["recovered", "result-first"],
+  ["ordinary", "rows-first"],
+  ["ordinary", "result-first"],
+] as const)(
+  "a %s command keeps late native rows with %s without claiming an open panel",
+  async (kind, order) => {
+    const finishing = Promise.withResolvers<ModCallResults["composer.run"]>()
+    const resultRead = Promise.withResolvers<void>()
+    const mod = fakeMod({
+      "command.run": () => (kind === "recovered" ? { stopped: true } : finishing.promise),
+      "composer.prepare": () => ({}),
+      "composer.ready": () => ({ ready: true }),
+      "composer.finish": () => ({ kind: "command" }),
+      "composer.run": () => finishing.promise,
+    })
+    const session = await harness({
+      link: mod.link,
+      accept: () => accepted("/cost"),
+      commandEchoMs: 10,
+      pane: {
+        verify: async () => undefined,
+        key: async (_, { ready, current, beforeWrite }) => {
+          if (!(await ready()) || !current()) return false
+          beforeWrite()
+          return true
+        },
+      },
+    })
+    try {
+      expect(await session.router.route(frame(personSends("/cost")))).toBe(true)
+      const call = kind === "recovered" ? "composer.run" : "command.run"
+      await waitFor(async () => mod.madeOf(call).length === 1, "the pending native command")
+      const token = mod.madeOf(call)[0]?.token
+      if (token === undefined) throw new Error("the recovered command has no owner")
+      jest.useFakeTimers()
+      jest.advanceTimersByTime(3_001)
+      session.observe({ kind: "command-complete", token: randomUUID() })
+      session.observe(commandEcho("config", ""))
+      session.observe(commandOutput("another command"))
+      expect(session.session.runsCommandRow("row-echo-config")).toBe(false)
+      expect(session.replies).toEqual([])
+      if (order === "result-first") {
+        finishing.resolve({
+          get text() {
+            resultRead.resolve()
+            return ""
+          },
+        })
+        await resultRead.promise
+      }
+      session.observe({ kind: "command-complete", token })
+      session.observe(commandEcho("usage", ""))
+      session.observe(commandOutput("the command's eventual output"))
+      expect(session.session.runsCommandRow("row-echo-usage")).toBe(true)
+      expect(session.replies).toEqual([])
+      finishing.resolve({})
+      jest.useRealTimers()
+      await waitFor(async () => session.replies.length === 1, "the eventual native output")
+      expect(session.replies.map(({ body }) => body)).toEqual(["the command's eventual output"])
+      // A repeated completion cannot reopen a finished claim or steal the next terminal row.
+      session.observe({ kind: "command-complete", token })
+      session.observe(commandEcho("help", ""))
+      expect(session.session.runsCommandRow("row-echo-help")).toBe(false)
+    } finally {
+      jest.useRealTimers()
+      finishing.resolve({})
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  },
+)
+
+test("an unanswered admission delivers the normal command failure at three seconds, not a running reply", async () => {
+  const server = await startModLink({
+    sessionId: "unanswered-admission",
+    env: { XDG_RUNTIME_DIR: admissionHome },
+  })
+  const requested = Promise.withResolvers<void>()
+  const replied = Promise.withResolvers<void>()
+  let ran = false
+  const mod = fakeMod({
+    "command.run": () => ({ stopped: true }),
+    "composer.prepare": () => ({}),
+    "composer.ready": () => ({ ready: true }),
+    "composer.finish": () => ({ kind: "refused", reason: "cancelled" }),
+    "composer.run": () => {
+      ran = true
+      return {}
+    },
+  })
+  const session = await harness({
+    link: {
+      connected: () => true,
+      request: (call, args, options) => {
+        if (call === "composer.finish" && (args as ModCallArguments["composer.finish"]).sent) {
+          const pending = server.request(call, args, options)
+          requested.resolve()
+          return pending
+        }
+        return mod.link.request(call, args, options)
+      },
+    },
+    accept: () => accepted("/cost"),
+    replied: replied.resolve,
+    pane: {
+      verify: async () => undefined,
+      key: async (_, { ready, current, beforeWrite }) => {
+        if (!(await ready()) || !current()) return false
+        beforeWrite()
+        return true
+      },
+    },
+  })
+  jest.useFakeTimers()
+  try {
+    expect(await session.router.route(frame(personSends("/cost")))).toBe(true)
+    await requested.promise
+    jest.advanceTimersByTime(2_999)
+    expect(session.replies).toEqual([])
+    jest.advanceTimersByTime(1)
+    await replied.promise
+    expect(session.replies).toHaveLength(1)
+    expect(session.replies[0]?.body?.startsWith("/cost was not run: ")).toBe(true)
+    expect(session.replies[0]?.followUp).not.toBe(true)
+    expect(ran).toBe(false)
+    session.observe(commandEcho("config", ""))
+    expect(session.session.runsCommandRow("row-echo-config")).toBe(false)
+  } finally {
+    jest.useRealTimers()
+    await server.close()
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+test("an admitted command keeps the ten-second waiting reply and the ordinary 24-hour completion budget", async () => {
+  const server = await startModLink({
+    sessionId: "held-command-completion",
+    env: { XDG_RUNTIME_DIR: admissionHome },
+  })
+  const requested = Promise.withResolvers<string>()
+  const waitingReply = Promise.withResolvers<void>()
+  const finalReply = Promise.withResolvers<void>()
+  let replies = 0
+  const mod = fakeMod({
+    "command.run": () => ({ stopped: true }),
+    "composer.prepare": () => ({}),
+    "composer.ready": () => ({ ready: true }),
+    "composer.finish": () => ({ kind: "command" }),
+  })
+  const session = await harness({
+    link: {
+      connected: () => true,
+      request: (call, args, options) => {
+        if (call !== "composer.run") return mod.link.request(call, args, options)
+        const pending = server.request(call, args, options)
+        requested.resolve((args as ModCallArguments["composer.run"]).token)
+        return pending
+      },
+    },
+    accept: () => accepted("/cost"),
+    replied: () => {
+      replies += 1
+      if (replies === 1) waitingReply.resolve()
+      else finalReply.resolve()
+    },
+    pane: {
+      verify: async () => undefined,
+      key: async (_, { ready, current, beforeWrite }) => {
+        if (!(await ready()) || !current()) return false
+        beforeWrite()
+        return true
+      },
+    },
+  })
+  jest.useFakeTimers()
+  try {
+    expect(await session.router.route(frame(personSends("/cost")))).toBe(true)
+    const token = await requested.promise
+    jest.advanceTimersByTime(3_001)
+    session.observe(commandEcho("config", ""))
+    session.observe(commandOutput("terminal dialog"))
+    expect(session.session.runsCommandRow("row-echo-config")).toBe(false)
+    expect(session.replies).toEqual([])
+    jest.advanceTimersByTime(6_999)
+    await waitingReply.promise
+    expect(session.replies.map(({ body }) => body)).toEqual([commandStillRunning("/cost")])
+    // The actual ModLink request remains pending until one tick before its ordinary bound.
+    // This fails a shortened completion RPC even if its timeout option looks plausible.
+    jest.advanceTimersByTime(24 * 60 * 60 * 1_000 - 10_000 - 1)
+    expect(session.replies).toHaveLength(1)
+    const polled = await fetch(`${MOD_URL_BASE}${MOD_ROUTE_REQUESTS}`, {
+      method: "POST",
+      unix: server.socketPath,
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    })
+    const body = (await polled.json()) as ModRequestsBody
+    const request = body.requests.find((request) => request.call === "composer.run")
+    if (request === undefined) throw new Error("the admitted completion request expired early")
+    session.observe({ kind: "command-complete", token })
+    session.observe(commandEcho("usage", ""))
+    session.observe(commandOutput("completed native stdout"))
+    const result = await fetch(`${MOD_URL_BASE}${MOD_ROUTE_RESULTS}`, {
+      method: "POST",
+      unix: server.socketPath,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ results: [{ id: request.id, ok: true, value: {} }] }),
+    })
+    expect(result.ok).toBe(true)
+    await finalReply.promise
+    expect(session.replies.map(({ body }) => body)).toEqual([
+      commandStillRunning("/cost"),
+      "completed native stdout",
+    ])
+    expect(session.replies[1]?.followUp).toBe(true)
+    expect(session.session.runsCommandRow("row-echo-usage")).toBe(true)
+  } finally {
+    jest.useRealTimers()
+    await server.close()
     await rm(session.directory, { recursive: true, force: true })
   }
 })

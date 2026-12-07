@@ -291,12 +291,12 @@ type rolePushChange struct{ change, commit string }
 type rolePushFixture struct {
 	t      *testing.T
 	form   rolePushForm
-	real   string // the real jj
-	git    string // the real git
+	real   string
+	git    string
 	root   string
 	home   string
 	tmp    string
-	legion string // this test binary, run as legion
+	legion string
 	// next is the jj the form runs: the recording jj, or the real one when there is none.
 	next string
 	// formDir is the directory whose jj is the form's: the pod's directory of wrappers, or the
@@ -308,7 +308,7 @@ type rolePushFixture struct {
 	// after is the PATH after formDir: the recording jj and the real one for tmux, the system's
 	// directories for the pod, whose wrapper runs its jj by its full path.
 	after string
-	path  string // the PATH of a role's push: formDir, then after
+	path  string
 	// setupPath is the PATH of the commands that make the repository, which run the real jj by its
 	// full path and push with the real git.
 	setupPath string
@@ -321,10 +321,10 @@ type rolePushFixture struct {
 	// bound and argMax are rolePushBoundVariable and rolePushArgMaxVariable in every command's
 	// environment, each in bytes, or 0 to leave it unset.
 	bound, argMax int
-	log           string // the recording jj's log, or "" when there is no recording jj
-	bare          string // the remote origin
-	repo          string // the clone, a colocated jj repository; its workspace is the default one
-	seed          string // the commit id of the remote's main, under every ref the tests read
+	log           string
+	bare          string
+	repo          string
+	seed          string
 	files         int
 }
 
@@ -760,9 +760,9 @@ func (f *rolePushFixture) remoteCommits(bare, ref string) (commits []rolePushRem
 
 // rolePushWant is what a row's push must leave.
 type rolePushWant struct {
-	by   rolePushIdentity // the role that pushes; the implementer when zero
-	exit int              // the push's exit status
-	refs []rolePushRef    // what remotes hold afterwards
+	by   rolePushIdentity
+	exit int
+	refs []rolePushRef
 	// rewrites are the commits the step rewrites, one printed line each.
 	rewrites []rolePushRewrite
 	// others is whether the step may also print rewrites of commits that the row does not name,
@@ -821,8 +821,8 @@ const (
 // rolePushRef is a ref a remote holds afterwards.
 type rolePushRef struct {
 	remote string // the remote; origin when ""
-	ref    string // the full ref name
-	absent bool   // the remote holds no such ref
+	ref    string
+	absent bool
 	// commits are the ref's commits above the seed, the tip first.
 	commits []rolePushCommit
 }
@@ -843,9 +843,9 @@ type rolePushCommit struct {
 // rolePushRewrite is a commit the step rewrites, with the line it prints for it.
 type rolePushRewrite struct {
 	role   string
-	author rolePushIdentity // the identity of the role, which the new commit has
+	author rolePushIdentity
 	change string
-	old    string // its commit id before the push
+	old    string
 	// rebased is whether an earlier metaedit of the same step rebases it first, so the old id
 	// printed may be a later commit of its change.
 	rebased bool

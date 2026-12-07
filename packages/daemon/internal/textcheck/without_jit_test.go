@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -27,9 +28,9 @@ var createdWithoutJITExempt = map[string]string{
 // (docs/testing.md, "A database a Go test creates"): a function whose body holds a string literal
 // that opens a database's creation also calls WithoutJIT (internal/testpg/testdb) on it. The check
 // reads every Go file of the module, tests included, so a new helper written without the call, or
-// an edit that drops one, fails here naming its file and function, with no database needed. A
-// function that only returns the statement (a clone's cloneStatement) is a builder, and its
-// caller's database is read by testpg's TestEveryDatabaseRunsWithoutJIT.
+// an edit that drops one, fails here naming its file and function, with no database needed.
+// testdb.Template's integration test also reads JIT's database-local setting on its initial
+// schema and clones.
 func TestEveryCreatedDatabaseRunsWithoutJIT(t *testing.T) {
 	if offences := creationsWithJIT(t, "../..", createdWithoutJITExempt); len(offences) > 0 {
 		t.Fatalf("%d functions create a database and leave JIT on:\n\t%s\n"+
@@ -38,10 +39,23 @@ func TestEveryCreatedDatabaseRunsWithoutJIT(t *testing.T) {
 	}
 }
 
+// A function whose one statement returns a database's creation is checked as any other is: the
+// database its caller makes from that statement needs JIT turned off all the same.
+func TestAFunctionThatOnlyReturnsADatabaseCreationIsChecked(t *testing.T) {
+	root := t.TempDir()
+	source := "package builder\n\nfunc statement(name string) string { return \"" + "create" + " database \" + name }\n"
+	if err := os.WriteFile(filepath.Join(root, "builder.go"), []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if offences := creationsWithJIT(t, root, nil); len(offences) != 1 || !strings.HasSuffix(offences[0], " statement") {
+		t.Fatalf("creationsWithJIT over a one-statement builder = %q, want the builder named", offences)
+	}
+}
+
 // creationsWithJIT names, as file:line function, every function under root whose body holds a
 // string literal opening a database's creation and no call of a function named WithoutJIT,
-// leaving out builders (a body of one return statement) and the exempt functions, keyed by their
-// file relative to root and their name. Comments are not literals, so prose is not read.
+// leaving out the exempt functions, keyed by their file relative to root and their name. Comments
+// are not literals, so prose is not read.
 func creationsWithJIT(t *testing.T, root string, exempt map[string]string) []string {
 	t.Helper()
 	opening := "create" + " database" // written apart so this file holds no opening of its own
@@ -99,9 +113,6 @@ func creationsWithJIT(t *testing.T, root string, exempt map[string]string) []str
 				return true
 			})
 			if !creates.IsValid() || calls {
-				continue
-			}
-			if _, builder := function.Body.List[0].(*ast.ReturnStmt); builder && len(function.Body.List) == 1 {
 				continue
 			}
 			key := filepath.ToSlash(relative) + " " + function.Name.Name

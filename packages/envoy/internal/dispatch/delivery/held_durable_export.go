@@ -1,9 +1,5 @@
 package delivery
 
-// held_durable_export.go is the held durable as a consumer outside this package uses it
-// (HeldDurable, NewHeldDurable, HeldMessage): Dispatch's Legion state intake (legion.Intake)
-// delivers from a durable of its own through it. The held durable itself is held_durable.go's.
-
 import (
 	"context"
 	"time"
@@ -18,8 +14,8 @@ import (
 // (legion.Intake) delivers from its own durable under that durable's own hold and consumer lease,
 // exactly as the two intakes here deliver from theirs, so that of every envoy-dispatch process one
 // delivers from it at a time. Its owner names the durable's config, how a message is keyed, how
-// one is handled, and what runs once a take-over has bound the durable; Run, Queue and Stop are
-// what it does with them.
+// one is handled, what runs as each subscription is made, and what runs once a take-over has bound
+// the durable; Run, Queue and Stop are what it does with them.
 type HeldDurable struct {
 	heldDurable
 }
@@ -38,26 +34,40 @@ type HeldMessage struct {
 // NewHeldDurable builds the delivery from config's durable on natsClient, a client the owner opens
 // for it alone (a bus.Client holds one JetStream subscription), taking the durable's hold and
 // consumer lease on leases (ReserveDurableLeases), keying each message by key and handing it to
-// handle on that key's goroutine. bound, when not nil, runs once each take-over has bound the
-// durable, on the run loop: its first creation, and every take-over after it by this process. It
-// should only queue work (Queue), since the run loop waits for it. The durable is timed by
-// production's tuning (newIntakeTuning): its stop's budget and its calls' waits. config names the
-// durable's whole config, its ack wait included, so the tuning's messageTimeout and maxAckPending,
-// which only the two intakes here read, play no part.
+// handle on that key's goroutine. subscribing, when not nil, runs as each take-over subscribes, on
+// the run loop, before the server can deliver that subscription a message: the owner starts again
+// there what it keeps for one subscription. bound, when not nil, runs once each take-over has
+// bound the durable, on the run loop: its first creation, and every take-over after it by this
+// process. The subscription may have been delivered messages by then, so bound starts nothing
+// again. It should only queue work (Queue), since the run loop waits for it. The durable is timed
+// by production's tuning (newIntakeTuning): its stop's budget and its calls' waits. config names
+// the durable's whole config, its ack wait included, so the tuning's messageTimeout and
+// maxAckPending, which only the two intakes here read, play no part.
 func NewHeldDurable(natsClient *bus.Client, leases DurableLeases, config func() natsgo.ConsumerConfig,
-	key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(HeldMessage), bound func(),
+	key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(HeldMessage), subscribing, bound func(),
 ) *HeldDurable {
 	consumer := func(*intakeTuning) natsgo.ConsumerConfig { return config() }
 	held := &HeldDurable{heldDurable: newHeldDurable(newIntakeTuning(), natsClient, leases, consumer, key, func(delivery *intakeDelivery, message intakeMessage) {
 		handle(HeldMessage{Msg: message.msg, Envelope: message.envelope, Key: message.key, delivery: delivery})
 	})}
-	held.bound = bound
+	held.subscribing, held.bound = subscribing, bound
 	return held
 }
 
+// SetStopBudget sets the budget of the stop Run makes once its ctx ends (stopContext), in place of
+// intakeStopBudget, which NewHeldDurable gives it: the handlers still running once the budget has
+// passed from ctx's end are given up and their messages handed back. It is for tests, and no
+// production caller sets it. It is called before Run, which reads the budget as it starts. A budget
+// of 0 or less gives the handlers up the moment ctx ends: their context is cancelled at once, so a
+// handler inside a call is cut short and hands its message back, and the stop waits for no drain.
+func (h *HeldDurable) SetStopBudget(budget time.Duration) {
+	h.tuning.stopBudget = budget
+}
+
 // Run delivers from the durable while this process holds its hold, and stands by for the hold
-// otherwise, until ctx ends; then it stops delivering and releases the hold under intakeStopBudget
-// from ctx's end, as the intakes' Runs do (heldDurable.run), and returns.
+// otherwise, until ctx ends; then it stops delivering and releases the hold under its stop budget
+// (intakeStopBudget, unless a test set another with SetStopBudget) from ctx's end, as the intakes'
+// Runs do (heldDurable.run), and returns.
 func (h *HeldDurable) Run(ctx context.Context) {
 	h.run(ctx)
 }

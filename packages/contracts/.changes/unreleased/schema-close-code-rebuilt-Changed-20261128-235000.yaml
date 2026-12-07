@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `DOCUMENT_SCHEMA_CLOSE_CODE` (4409) has a second use. The document websocket also closes with it,
+  and the reason "the document was rebuilt after this page loaded it", a read-write browser whose
+  update hands back the history that a rebuild of the document replaced. The dashboard already
+  answers the code by dropping its copy of the document and reading the document again, which is
+  what such a browser needs, so the dashboard does not change. A change to how the dashboard reads
+  this code must keep that behavior. No value changes.
+time: 2026-11-28T23:50:00Z
+custom:
+    Issue: schema-close-code-rebuilt

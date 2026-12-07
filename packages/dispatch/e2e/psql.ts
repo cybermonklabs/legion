@@ -12,6 +12,12 @@ import { splitDatabaseUrl } from "./pg-url";
 
 const execFileAsync = promisify(execFile);
 
+/** The name every psql of the harness gives PostgreSQL (`application_name`, through libpq's
+ *  `PGAPPNAME`), so a backend a harness psql opened is known on the server by it. The reset ends
+ *  every other backend of its database under this name before it locks a table; the comment above
+ *  `resetDatabaseOnce` (e2e/seed.ts) says why. */
+export const harnessApplicationName = "dispatch-e2e-harness";
+
 /** The arguments and environment of a psql against `url`: the URL without its password first,
  *  then `rest`, and the password, when the URL holds one, in `PGPASSWORD` of that psql's
  *  environment alone. A process's arguments are in the process list for any user of the machine
@@ -25,16 +31,22 @@ const execFileAsync = promisify(execFile);
  *  saw, so it is dropped before psql runs. PGHOST and PGSERVICE stay, since pgx and libpq read
  *  both; a service entry's `hostaddr` is the one key they part on, and pgx sends it to Postgres
  *  as a setting, which refuses the connection, so the harness server never boots on such an
- *  entry. */
+ *  entry.
+ *
+ *  The psql names itself `applicationName` (`PGAPPNAME`), which the server shows as the backend's
+ *  `application_name`: `harnessApplicationName` for every psql of the harness, and the caller's
+ *  own name for a psql `spawnPsql` starts under another. */
 function psqlCommand(
   url: string,
-  rest: readonly string[]
+  rest: readonly string[],
+  applicationName: string = harnessApplicationName
 ): { args: string[]; env: NodeJS.ProcessEnv } {
   const split = splitDatabaseUrl(url);
   const env: NodeJS.ProcessEnv = Object.fromEntries(
     Object.entries(process.env).filter(([name]) => name !== "PGHOSTADDR")
   );
   if (split.password !== undefined) env.PGPASSWORD = split.password;
+  env.PGAPPNAME = applicationName;
   return { args: [split.url, ...rest], env };
 }
 
@@ -131,7 +143,40 @@ function markedStream(stream: Readable): MarkedStream {
   };
 }
 
-type Session = { child: ChildProcessWithoutNullStreams; out: MarkedStream; errors: MarkedStream };
+/** A line psql prints for a message the server sent while a statement ran rather than for its
+ *  result: a warning or a notice. The reset raises the lines a reader of a row that hangs in it
+ *  needs at WARNING, and its per-phase lines at LOG, which the server keeps in its own log and does
+ *  not send at the default `client_min_messages` (e2e/seed.ts). With `VERBOSITY=verbose` it reads
+ *  `WARNING:  01000: …` or `NOTICE:  00000: …`; the `CONTEXT:` and `LOCATION:` lines psql prints
+ *  under it are not copied. Neither is a failure: `send` judges a statement by psql's own `:ERROR`,
+ *  which neither sets. */
+const messageLine = /^(?:WARNING|NOTICE): /;
+
+/** Copies each message line psql writes on `stream` to this process's stderr the moment its line
+ *  is whole, beside `markedStream`'s own reading of the same stream, which still hands the line to
+ *  the statement's caller, unless `muted` answers true when the line is whole. psql prints a
+ *  message as it arrives, so a statement that never ends - a reset its row gave up on (the comment
+ *  above `resetDatabaseOnce`, e2e/seed.ts) - has said all it said by then, and a Playwright
+ *  worker's stderr is the failed row's own output. */
+function forwardMessages(stream: Readable, muted: () => boolean): void {
+  let partial = "";
+  stream.on("data", (chunk: string) => {
+    const lines = `${partial}${chunk}`.split("\n");
+    partial = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!muted() && messageLine.test(line)) process.stderr.write(`${line}\n`);
+    }
+  });
+}
+
+type Session = {
+  child: ChildProcessWithoutNullStreams;
+  out: MarkedStream;
+  errors: MarkedStream;
+  /** True while the session runs its own ROLLBACK after a failed statement (`runStatements`),
+   *  whose warning is no caller's. */
+  rollingBack: boolean;
+};
 
 /** The one psql of this process, started by the first `sql` call. A process per call cost a spawn,
  *  a connection and a teardown — about 400 ms of `resetDatabase`'s 441 — for statements that take
@@ -152,7 +197,10 @@ function startSession(): Session {
     child,
     out: markedStream(child.stdout),
     errors: markedStream(child.stderr),
+    rollingBack: false,
   };
+  // After `markedStream`, which sets the pipe's encoding, so this reader is handed text as well.
+  forwardMessages(child.stderr, () => started.rollingBack);
   const lose = (error: Error): void => {
     if (session === started) session = null;
     started.out.fail(error);
@@ -179,6 +227,17 @@ function startSession(): Session {
     if ("unref" in pipe && typeof pipe.unref === "function") pipe.unref();
   }
   return started;
+}
+
+/** A psql of its own on this run's database, reading statements from its stdin, named
+ *  `applicationName` on the server (`harnessApplicationName` unless the caller names another).
+ *  For a row that stands a session of its own beside this process's: e2e/reset.e2e.ts starts one as
+ *  the reset its row gave up on, and another that is no harness psql at all. */
+export function spawnPsql(
+  applicationName: string = harnessApplicationName
+): ChildProcessWithoutNullStreams {
+  const command = psqlCommand(databaseUrl(), ["-X", "-tA"], applicationName);
+  return spawn("psql", command.args, { env: command.env });
 }
 
 /** Ends this process's psql, so the next `sql` call starts another and resolves its database
@@ -223,8 +282,16 @@ async function runStatements(statements: readonly string[]): Promise<string> {
     if (failed) {
       // What ON_ERROR_STOP used to do: nothing after the failing statement runs. The transaction
       // the failure aborted is rolled back here, so the next caller starts on a usable session;
-      // whatever that ROLLBACK itself says is this call's business no longer.
-      await send(open, "ROLLBACK").catch(() => undefined);
+      // whatever that ROLLBACK itself says is this call's business no longer, and it reaches no
+      // one's stderr: outside a transaction the server answers it with WARNING 25P01, "there is no
+      // transaction in progress". Each line of it is whole before `send` returns, since psql
+      // prints it before the mark `send` waits for.
+      open.rollingBack = true;
+      try {
+        await send(open, "ROLLBACK").catch(() => undefined);
+      } finally {
+        open.rollingBack = false;
+      }
       throw new Error(errors.trim());
     }
     output.push(out);
@@ -237,8 +304,7 @@ let busy = false;
 
 /** Runs each statement, in order on one connection, against this run's database and returns the
  *  trimmed output. It stops at the first statement psql reports an error for and rejects with that
- *  error's own text, SQLSTATE and location included (`VERBOSITY=verbose`), so the reset's
- *  `RAISE EXCEPTION` naming a lock's holders reaches whoever reads the failure. A statement psql
+ *  error's own text, SQLSTATE and location included (`VERBOSITY=verbose`). A statement psql
  *  answers with a NOTICE or a WARNING is not one that failed, though it writes to the same pipe:
  *  the verdict is psql's own `:ERROR` (`send`), which neither sets.
  *

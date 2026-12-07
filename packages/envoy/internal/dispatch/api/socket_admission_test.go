@@ -125,7 +125,7 @@ func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 	for _, open := range []string{"a cold open", "a warm open"} {
 		since := counter.mark()
 		peer := docstest.Dial(t, url, header, room, crdt.New())
-		// docstest's Authenticate waits under a bound of its own, so it is handed one no run reaches,
+		// docspeer's Authenticate waits under a bound of its own, so it is handed one no run reaches,
 		// and the room's answer is waited for here instead, whose one bound is the test binary's
 		// deadline (testwait.Receive). The peer's close at the test's end ends a call still waiting.
 		type authenticated struct {

@@ -37,7 +37,9 @@ and two of them no check covers.
   job, the package's manifest inside the shared `*bun_install` anchor, the filter block itself,
   the job (with its ci-ok report step), and its entry in the `CI_OK_SELECTED_BY` map of the
   file's `env:`. (When this learning was written, ci-ok was a job, and the job also had an entry
-  in that job's `needs` list; sjawhar/legion#2698 made the last job to finish post ci-ok.)
+  in that job's `needs` list; sjawhar/legion#2698 made the last job to finish post ci-ok. Since
+  `.github/scripts/ci-router-carry` came in, the map is gone: ci-ok reads each job's class off its
+  own `if:`, so deleting the job deletes its class with it.)
 - **Two separate sites in `.github/scripts/ci_job_reads.py`**: the `WORKSPACES` entry and the
   `gate(...)` block.
 - **The release**: the build job, its `*_VERSION_ARGS` `env:` block, every publish step, the

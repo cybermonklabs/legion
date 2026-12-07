@@ -32,16 +32,11 @@ function markIdsAround(view: EditorView, target: EventTarget | null): string[] {
   return ids;
 }
 
-/** How much of the document the record mark `markId` spans, from the start of its first run to
- *  the end of its last; infinite for a mark that is not a record mark. */
 function rangeSize(view: EditorView, markId: string): number {
   const held = findRecordMark(view.state.doc, markId);
   return held === null ? Number.POSITIVE_INFINITY : held.range.to - held.range.from;
 }
 
-/** The id of the mark a press or a hover at `target` names: of the mark spans around it, the
- *  record mark whose range is the smallest, the innermost of those the same size. Null when no
- *  mark span inside the editor holds `target`. */
 export function markIdAt(view: EditorView, target: EventTarget | null): string | null {
   const [innermost, ...outer] = markIdsAround(view, target);
   if (innermost === undefined) return null;

@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,7 +34,8 @@ var (
 //     GitHub, and this is the unmoved merged bookmark in intent. Once the default branch resolves,
 //     the local bookmark is deleted, the commits' ids are logged oldest first (they stay visible,
 //     the clone never abandoning unreachable commits), and the workspace starts at the default
-//     branch. A move backwards, which added nothing, keeps the conflict's refusal.
+//     branch. A move backwards, which added nothing, keeps the conflict's refusal, and so does a
+//     task's working copy, which has no default branch to start at.
 //   - A conflicted local bookmark is refused by name, with its sides. That includes a conflict with
 //     a deleted side, which `bookmarks(exact:)` resolves to the other side alone: a local deletion
 //     never pushed and then origin's branch moving, or a local move never pushed and then the
@@ -41,7 +43,8 @@ var (
 //     (`jj bookmark set`, which jj refuses for the removed side or the default branch), or start
 //     from the default branch with `jj bookmark delete`, after deleting the branch on GitHub when
 //     origin has it: the GitHub deletion alone leaves the local side in conflict with a deletion
-//     when both sides moved.
+//     when both sides moved. A task's working copy has no default branch, and its branch holds the
+//     task's commits, so its refusal names the first way out alone (conflictRefusal).
 //   - A local bookmark on one commit is where the workspace starts, whether or not origin has the
 //     branch yet.
 //   - With no local bookmark, a conflicted origin row is refused: only concurrent fetches leave
@@ -66,10 +69,13 @@ var (
 //     offered: the clone authenticates through `legion git-credential`, which reads a role's gh
 //     files under a LEGION_GH_OWNERS_DIR and GH_CONFIG_DIR no operator shell carries, and `jj git
 //     push --deleted` would push every pending deletion in the shared clone, other issues'
-//     branches with it.
+//     branches with it. A task's working copy is offered the first two alone: it has no default
+//     branch to start at, and a deletion on GitHub would delete the task's commits, after which
+//     its next provisioning is refused as a branch neither the clone nor origin has.
 //   - No row at all is an issue whose branch GitHub does not have, such as a merged branch GitHub
 //     deleted. The workspace starts at the repository's default branch (workspace.DefaultBranch),
-//     resolved to one commit first (baseCommit), with the bookmark created on it.
+//     resolved to one commit first (baseCommit), with the bookmark created on it. A task's working
+//     copy names no default branch (ProvisionTask), and with no row is refused by name.
 func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log func(string)) error {
 	cloneDir := workspace.Clone
 	workspaceName := filepath.Base(workspace.Dir)
@@ -83,7 +89,7 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 	var setAside []string
 	switch {
 	case local.conflict:
-		if local.hasDeletedSide() && origin.tracked && !origin.present {
+		if local.hasDeletedSide() && origin.tracked && !origin.present && !workspace.TaskCopy {
 			if setAside, err = undescribedMove(ctx, run, workspace, local); err != nil {
 				return err
 			}
@@ -98,14 +104,17 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 		return fmt.Errorf("Remote bookmark %s is conflicted %s, which concurrent fetches leave; workspace %s was not created. Provision again: the next provisioning's fetch sets the row to origin's branch as it is then",
 			remote, origin.sides(), workspace.Dir)
 	case origin.present && origin.tracked:
-		return fmt.Errorf("Bookmark %s was deleted in the shared clone %s and the deletion never pushed, while %s is tracked at %s; workspace %s was not created. "+
+		refusal := fmt.Sprintf("Bookmark %s was deleted in the shared clone %s and the deletion never pushed, while %s is tracked at %s; workspace %s was not created. "+
 			"Restore it: %s. "+
-			"Cancel the deletion, and the next provisioning adopts origin's branch: %s. "+
-			"Start from %s instead: delete the branch on GitHub (the pull request's Delete branch button, or %s), and the next provisioning starts at %s",
+			"Cancel the deletion, and the next provisioning adopts origin's branch: %s",
 			workspace.Bookmark, cloneDir, remote, origin.added[0], workspace.Dir,
 			wayOut(cloneDir, "bookmark", "set", jjString(workspace.Bookmark), "-r", originRow(workspace.Bookmark)),
-			wayOut(cloneDir, "bookmark", "forget", exactName(workspace.Bookmark)),
-			workspace.DefaultBranch, deleteOnGitHub(workspace), workspace.DefaultBranch)
+			wayOut(cloneDir, "bookmark", "forget", exactName(workspace.Bookmark)))
+		if !workspace.TaskCopy {
+			refusal += fmt.Sprintf(". Start from %s instead: delete the branch on GitHub (the pull request's Delete branch button, or %s), and the next provisioning starts at %s",
+				workspace.DefaultBranch, deleteOnGitHub(workspace), workspace.DefaultBranch)
+		}
+		return errors.New(refusal)
 	case origin.present:
 		if _, err := runCheckedOnClone(ctx, run, cloneDir, "bookmark", "track", originRow(workspace.Bookmark)); err != nil {
 			return err
@@ -121,6 +130,12 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 		}
 	}
 	fromBase := revision == ""
+	// A task's working copy (ProvisionTask, Workspace.TaskCopy) has no default branch: it starts
+	// at the task's branch, which GitHub has from the task's start, and nowhere else.
+	if fromBase && workspace.TaskCopy {
+		return fmt.Errorf("Branch %s is neither in the shared clone %s nor on its origin; workspace %s was not created. A task's working copy starts at the task's branch, which the daemon makes on GitHub when the task starts",
+			workspace.Bookmark, cloneDir, workspace.Dir)
+	}
 	if fromBase {
 		if revision, err = baseCommit(ctx, run, workspace); err != nil {
 			return err
@@ -159,7 +174,7 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 	// empty), so it is quick under the store lock; Provision writes the working copy after letting
 	// the lock go (checkout).
 	add := []string{
-		"jj", "workspace", "add", workspace.Dir, "--name", workspaceName, "--revision", revision, "--sparse-patterns", "empty", "-R", cloneDir,
+		"jj", "workspace", "add", workspace.Dir, "--name", workspaceName, "--revision", byCommitID(revision), "--sparse-patterns", "empty", "-R", cloneDir,
 	}
 	// The add and its retry run in the shared clone, the directory their own -R names: it is
 	// there, since the clone is what this workspace is added to.
@@ -180,9 +195,16 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 			return err
 		}
 	}
-	// Recorded the moment the add has made the workspace, ahead of anything that can still fail:
-	// a provisioning that failed after it finds the workspace there next time and adds it no more,
-	// so only this one can record when it was created (Created).
+	// The checkout marker goes on the workspace first, the moment the add has made it and before
+	// any of its files is written: a provisioning that fails or stops anywhere after this, up to
+	// its checkout's end, leaves the workspace marked, so the next one removes it and adds it again
+	// from nothing (Provision, checkoutMarkerFile, resetUnfinishedWorkspace).
+	if err := writeCheckoutMarker(workspace.Dir); err != nil {
+		return err
+	}
+	// Recorded next, the moment closest to the add: a provisioning that stops before or after this
+	// leaves the workspace marked, and the workspace the next one adds again records its own
+	// creation (Created).
 	if err := RecordCreated(workspace.Dir, time.Now()); err != nil {
 		return err
 	}
@@ -199,7 +221,7 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 // nothing (a bookmark moved backwards off its last push) returns none too, and keeps the conflict's
 // refusal.
 func undescribedMove(ctx context.Context, run Runner, workspace Workspace, local bookmarkRow) ([]string, error) {
-	revset := "(" + strings.Join(local.removed, " | ") + ")..(" + strings.Join(local.added, " | ") + ")"
+	revset := "(" + byCommitID(local.removed...) + ")..(" + byCommitID(local.added...) + ")"
 	result, err := runCheckedOnClone(ctx, run, workspace.Clone, "log", "-r", revset, "--reversed", "--no-graph", "-T", `commit_id ++ "|" ++ if(description, "1", "0") ++ "\n"`)
 	if err != nil {
 		return nil, err
@@ -220,19 +242,24 @@ func undescribedMove(ctx context.Context, run Runner, workspace Workspace, local
 
 // conflictRefusal refuses a conflicted local bookmark by name, with its sides and two ways out:
 // keep an added commit, or start from the default branch, after deleting the branch on GitHub
-// when origin has it.
+// when origin has it. A task's working copy, which names no default branch (ProvisionTask), is
+// given the first alone: it has no default branch to start at, and its branch holds the task's
+// commits.
 func conflictRefusal(workspace Workspace, local, origin bookmarkRow) error {
-	keep, commit := "its added commit", local.added[0]
+	keep, commit := "its added commit", byCommitID(local.added[0])
 	if len(local.added) > 1 {
 		keep, commit = "one of its added commits", "<commit>"
+	}
+	refusal := fmt.Sprintf("Bookmark %s is conflicted %s; workspace %s was not created. Keep %s: %s",
+		workspace.Bookmark, local.sides(), workspace.Dir, keep, wayOut(workspace.Clone, "bookmark", "set", jjString(workspace.Bookmark), "-r", commit))
+	if workspace.TaskCopy {
+		return errors.New(refusal)
 	}
 	startAtBase := wayOut(workspace.Clone, "bookmark", "delete", exactName(workspace.Bookmark))
 	if origin.present {
 		startAtBase = "delete the branch on GitHub (the pull request's Delete branch button, or " + deleteOnGitHub(workspace) + ") and run " + startAtBase
 	}
-	return fmt.Errorf("Bookmark %s is conflicted %s; workspace %s was not created. Keep %s: %s. Start from %s instead: %s, and the next provisioning starts at %s",
-		workspace.Bookmark, local.sides(), workspace.Dir, keep, wayOut(workspace.Clone, "bookmark", "set", jjString(workspace.Bookmark), "-r", commit),
-		workspace.DefaultBranch, startAtBase, workspace.DefaultBranch)
+	return fmt.Errorf("%s. Start from %s instead: %s, and the next provisioning starts at %s", refusal, workspace.DefaultBranch, startAtBase, workspace.DefaultBranch)
 }
 
 // baseCommit is the commit a workspace with no issue branch starts at: the repository's default
@@ -351,12 +378,22 @@ func readBookmark(ctx context.Context, run Runner, workspace Workspace, name str
 	if result.ExitCode != 0 {
 		return bookmarkRows{}, fmt.Errorf("Bookmark %s could not be resolved; workspace %s was not created: %w", name, workspace.Dir, commandFailure(list, result))
 	}
-	var rows bookmarkRows
+	rows, bad, ok := parseBookmarkRows(result.Stdout)
+	if !ok {
+		return bookmarkRows{}, fmt.Errorf("Bookmark %s's row %q is not the shape %s prints; workspace %s was not created", name, bad, strings.Join(list, " "), workspace.Dir)
+	}
+	return rows, nil
+}
+
+// parseBookmarkRows reads every row bookmarkRowTemplate printed, keeping local and origin. It
+// returns the first line that does not match the template's shape or repeats a place, with ok
+// false.
+func parseBookmarkRows(out string) (rows bookmarkRows, bad string, ok bool) {
 	seen := map[string]bool{}
-	for _, line := range nonEmptyLines(result.Stdout) {
-		where, row, ok := parseBookmarkRow(line)
-		if !ok || seen[where] {
-			return bookmarkRows{}, fmt.Errorf("Bookmark %s's row %q is not the shape %s prints; workspace %s was not created", name, line, strings.Join(list, " "), workspace.Dir)
+	for _, line := range nonEmptyLines(out) {
+		where, row, valid := parseBookmarkRow(line)
+		if !valid || seen[where] {
+			return bookmarkRows{}, line, false
 		}
 		seen[where] = true
 		switch where {
@@ -366,7 +403,7 @@ func readBookmark(ctx context.Context, run Runner, workspace Workspace, name str
 			rows.origin = row
 		}
 	}
-	return rows, nil
+	return rows, "", true
 }
 
 // parseBookmarkRow reads one line bookmarkRowTemplate printed, reporting whether it has the shape.
@@ -432,13 +469,14 @@ func ownCommitsRevset(workspaceName string) string {
 	return "::" + workspaceName + "@ ~ ::(working_copies() ~ " + workspaceName + "@) ~ ::(bookmarks() | remote_bookmarks() | tags())"
 }
 
-// removingSuffix marks a workspace directory Remove has renamed aside, about to delete: a sibling
-// name in the same parent directory, so the rename is one atomic same-filesystem operation
-// regardless of how large the directory is, unlike the removal that follows it
-// (rolefile.RemoveTree), which a kill can interrupt partway through a large tree.
+// removingSuffix marks a workspace directory Remove, or a provision's resetUnfinishedWorkspace, has
+// renamed aside, about to delete: a sibling name in the same parent directory, so the rename is one
+// atomic same-filesystem operation regardless of how large the directory is, unlike the removal
+// that follows it (rolefile.RemoveTree), which a kill can interrupt partway through a large tree.
 const removingSuffix = ".removing"
 
-// removingPath is where Remove renames workspace.Dir to before deleting it.
+// removingPath is where Remove and resetUnfinishedWorkspace rename workspace.Dir to so its delete
+// can run with the store lock let go (Remove, Provision).
 func removingPath(dir string) string { return dir + removingSuffix }
 
 // Remove ports workspace.ts's removeIssueWorkspace, with one addition: the workspace directory is
@@ -455,7 +493,7 @@ func removingPath(dir string) string { return dir + removingSuffix }
 // git worktree entry's removal, and lets it go before it deletes the aside directory: that delete's
 // time follows the workspace's size, and it touches nothing of the clone's, so the provisions of the
 // repository's other issues do not wait for it. An aside directory a crash left before its delete
-// is cleared by the issue's next Remove, before it takes the lock.
+// is cleared by the issue's next provision or Remove, before either takes the lock.
 func Remove(ctx context.Context, run Runner, workspace Workspace, store sync.Locker) error {
 	if !located(workspace) {
 		return fmt.Errorf("workspace to remove (%#v) is not a workspace Location names", workspace)
@@ -482,15 +520,9 @@ func Remove(ctx context.Context, run Runner, workspace Workspace, store sync.Loc
 	registered := false
 	var commits []string
 	if cloneExists {
-		listed, err := runCheckedOnClone(ctx, run, cloneDir, "workspace", "list", "-T", `name ++ "\n"`)
+		registered, err = workspaceRegistered(ctx, run, cloneDir, workspaceName)
 		if err != nil {
 			return err
-		}
-		for _, name := range nonEmptyLines(listed.Stdout) {
-			if name == workspaceName {
-				registered = true
-				break
-			}
 		}
 	}
 	if registered {
@@ -509,7 +541,7 @@ func Remove(ctx context.Context, run Runner, workspace Workspace, store sync.Loc
 	}
 	if registered {
 		if len(commits) > 0 {
-			if _, err := runCheckedOnClone(ctx, run, cloneDir, "abandon", "-r", strings.Join(commits, " | ")); err != nil {
+			if _, err := runCheckedOnClone(ctx, run, cloneDir, "abandon", "-r", byCommitID(commits...)); err != nil {
 				return err
 			}
 		}
@@ -527,4 +559,14 @@ func Remove(ctx context.Context, run Runner, workspace Workspace, store sync.Loc
 		return fmt.Errorf("remove workspace directory: %w", err)
 	}
 	return nil
+}
+
+// workspaceRegistered reports whether workspaceName is currently registered in the shared clone at
+// cloneDir (`jj workspace list`).
+func workspaceRegistered(ctx context.Context, run Runner, cloneDir, workspaceName string) (bool, error) {
+	out, err := runCheckedOnClone(ctx, run, cloneDir, "workspace", "list", "-T", `name ++ "\n"`)
+	if err != nil {
+		return false, err
+	}
+	return slices.Contains(nonEmptyLines(out.Stdout), workspaceName), nil
 }
