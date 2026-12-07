@@ -39,7 +39,7 @@ Take the first step that fits:
    A defect goes to a person only if it needs their decision, a deploy window, or work far beyond yours.
    So does a finding that needs a person's authority, taste or risk appetite.
    Examples are whether it is wanted, which design, and a change of scope, cost or risk.
-   It is a `dispatch ask`, with one recommendation where its options are real choices (*What the ask says*).
+   It is a `dispatch ask` (*What the ask says*).
    An upgrade of Legion or another tool needs no window from a person.
    That holds also when it restarts or replaces a daemon, running sessions or pods.
    It takes no ask.
@@ -54,11 +54,9 @@ Tell the owning architect too where a stop rule says so.
 
 Search first (`skill://dispatch-first`).
 An open issue that tracks the problem gets your evidence, or what you fixed, as a comment.
-It is no reason to wait.
 Wait only when it is claimed and `in_progress`, and its holder said on Envoy that it works on it now.
 Then tell that holder what you need and by when, and fix it yourself once that time has passed.
 An open ask about it (`dispatch open-asks`) gets your evidence as a reply on that ask (`dispatch comment`).
-Open no second one.
 
 ## Write by a mention
 
@@ -118,23 +116,9 @@ Its first line is `Finding from <your role token>`.
 Then the concrete case: what went wrong, where and to whom (`dispatch://<KEY>`, the machine, file, command or session, the numbers).
 Then where the fix belongs, saying plainly when it is not Legion's.
 Then the decision a person must make, and each option's effect.
-Where the options are real choices, add your recommendation with its reason (`skill://dispatch/SKILL.md#asks-and-ask-blocks`).
-Offer only the real choices.
-Evidence the decision does not need goes in a comment posted first and cited by `--ref`:
-
-```bash
-dispatch comment --issue '<ASK KEY>' --body-file - <<'EOF'
-<the evidence: commands, output with its time, file:line, links>
-EOF
-# Keep `File it for Legion` only when both role GitHub Apps are installed on the repository where the fix belongs.
-dispatch ask --issue '<ASK KEY>' --ref 'dispatch://<ASK KEY>/comment/<id>' --question-file - \
-  --option 'File an issue: <what it would track, and who would work it>' \
-  --option 'File it for Legion: Legion works it once it is filed' \
-  --option 'Do not file: <what stays as it is, and what that costs>' <<'EOF'
-Finding from <your role token>
-<what went wrong, where and to whom, with dispatch://<KEY> and the numbers; where the fix belongs; what each option does to whom; where the options are real choices, your recommendation and why>
-EOF
-```
+`skill://asking-well` says how to write the rest of the ask, and when a recommendation helps.
+Evidence the decision does not need goes in a comment posted first and cited by `--ref`.
+Read the commands in `skill://legion-worker/references/findings-steps.md#what-the-ask-says` before you post.
 
 ## Tell the controller about the ask
 

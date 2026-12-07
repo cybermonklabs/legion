@@ -12,3 +12,21 @@ Action on an agent
 <KEY> <role>: <the action: stop, retry, suspend, resume the agent, compact, or start it in a fresh session>, because <what you observed, with the numbers and when>
 EOF
 ```
+
+## What the ask says
+
+Post the evidence, then the ask that cites it:
+
+```bash
+dispatch comment --issue '<ASK KEY>' --body-file - <<'EOF'
+<the evidence: commands, output with its time, file:line, links>
+EOF
+# Keep `File it for Legion` only when both role GitHub Apps are installed on the repository where the fix belongs.
+dispatch ask --issue '<ASK KEY>' --ref 'dispatch://<ASK KEY>/comment/<id>' --question-file - \
+  --option 'File an issue: <what it would track, and who would work it>' \
+  --option 'File it for Legion: Legion works it once it is filed' \
+  --option 'Do not file: <what stays as it is, and what that costs>' <<'EOF'
+Finding from <your role token>
+<what went wrong, where and to whom, with dispatch://<KEY> and the numbers; where the fix belongs; what each option does to whom>
+EOF
+```

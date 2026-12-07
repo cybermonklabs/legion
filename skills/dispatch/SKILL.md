@@ -14,27 +14,11 @@ Dispatch is a record for the people who decide, never a log of your work.
 
 ## Asks and ask blocks
 
-- An ask is a question for a person, never a request to another agent. Ask an agent by envoy_send or a comment on the issue.
-- An ask waits on its asked-of person, else the issue's assignee, else the project's default assignee. No agent hands one on.
-- Ask a question only between two or more real choices: each within your rules, and one a person could choose. With one real choice, make it and say what you did and why.
-- Give each choice's cost and one recommendation with its reason. A design question's ask block ends its section:
+`skill://asking-well` holds how to ask a person: whether to ask, what the ask says, its fresh reading, where it goes and the form of an ask block.
 
-```md
-:::ask{urgency="med"}
-The question and one recommendation (`skill://dispatch-writing-specs`).
-
-- Option one: what it costs.
-- Option two: what it costs.
-:::
-```
-
-- Ask for one act only the person can do as that act. Such acts are an approval, a credential, a grant or their own account's setting. Say what it is, what it changes and how to do it. Give no recommendation, and the options `Done` and `Can't` (`dispatch request-approval` keeps its own answers). A safer alternative is a fact, not an option.
-- Add no option that breaks your rules or that no one would choose. Add an option not to act (`Hold`, `Leave it`) only where not acting is a real choice. The question names its cost.
-- A decision block in a comment, message or close reason is refused: ask in the issue's document, or `dispatch ask`.
-- Never repeat an open ask in a message.
-- Change an open ask's block with `dispatch edit-ask` (ask id) or `doc-edit`'s `replace` or `move` (block id). An answered ask is fixed: ask anew. `dispatch read --ref` takes either id.
+- An ask is a question for a person, never a request to another agent, and no agent hands one on. Ask an agent by envoy_send or a comment on the issue.
+- Change an open ask's block with `dispatch edit-ask` (ask id) or `doc-edit`'s `replace` or `move` (block id). `dispatch read --ref` takes either id.
 - Reply on an open ask with `dispatch comment --reply-to-ask`; `--turn agent` (a progress note) needs it. An approval request a newer version moved needs `request-approval` again.
-- When an answer's option and text disagree, the text wins.
 
 ## Choosing what to work on
 
