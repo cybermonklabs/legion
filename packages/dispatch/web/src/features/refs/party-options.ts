@@ -20,7 +20,7 @@ import { recordedRoles, roleHolders } from "./role-holders";
  * list while a picker or the mention options are open (`useAgentRows`), else the states of the
  * parties a draft names (`useAgentStates`) - and the issue's collaborators, both already fetched.
  *
- * The host supplies `useAgentText().cached`, which resolves registry titles without registering
+ * The host supplies `useCachedAgentText()`, which resolves registry titles without registering
  * candidates before the picker filters them. Drawn references and addressed parties hold their
  * own names.
  */

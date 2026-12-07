@@ -302,13 +302,14 @@ export function useRegistryTitles(): Pick<AgentRegistry, "title" | "titles"> {
 /**
  * The page's titles (`useRegistryTitles`) and `name`, which puts a session a text resolves into
  * the page's set (held there as `DraftNaming` says): collected while rendering and registered
- * after the commit, so a session a page names only in text keeps its current title. It reads
- * nothing itself; outside `CachedNaming`, while it holds a name it is a states reader of the
- * poller's (`TextNames`), so the shell's poller reads the chunk holding that name and refreshes it
- * at the page's one cadence even where nothing else on the page draws a state, and reads no chunk
- * while a full-list reader is open. `CachedNaming` keeps explicit cache-only consumers passive.
- * `name` is a new function at each naming generation: a change of `sources` or of `DraftNaming`,
- * and a route change.
+ * after the commit, or, where a component under the host renders without it (a list that folds by
+ * its own state), on a microtask after that render, so a session a page names only in text keeps
+ * its current title whichever component draws it. It reads nothing itself; outside
+ * `CachedNaming`, while it holds a name it is a states reader of the poller's (`TextNames`), so
+ * the shell's poller reads the chunk holding that name and refreshes it at the page's one cadence
+ * even where nothing else on the page draws a state, and reads no chunk while a full-list reader
+ * is open. `CachedNaming` keeps explicit cache-only consumers passive. `name` is a new function at
+ * each naming generation: a change of `sources` or of `DraftNaming`, and a route change.
  */
 export function useAgentTitles(...sources: readonly [unknown, ...unknown[]]): {
   readonly name: (sessionId: string) => void;

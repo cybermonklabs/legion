@@ -572,6 +572,9 @@ class TextNames extends Subscribed {
   #retired: (() => void)[] = [];
   #awaited: (() => void) | undefined;
   #uncount: (() => void) | undefined;
+  // How the host's hold of this generation held its names, once it has run (`#holdLater`).
+  #holding: { readonly counted: boolean; readonly keep: boolean } | undefined;
+  #holdQueued = false;
   #name = this.#makeName();
 
   constructor(page: RegistryPage) {
@@ -582,9 +585,41 @@ class TextNames extends Subscribed {
   readonly snapshot = (): ((sessionId: string) => void) => this.#name;
 
   #makeName(): (sessionId: string) => void {
-    return (sessionId) => {
-      if (!this.#held.has(sessionId)) this.#pending.add(sessionId);
+    const name = (sessionId: string) => {
+      if (this.#held.has(sessionId)) return;
+      this.#pending.add(sessionId);
+      if (name === this.#name) this.#holdLater();
     };
+    return name;
+  }
+
+  /** A component under the host can render without it, as a list that folds by its own state
+   *  does, and no effect of the host follows: what a render of this generation names after the
+   *  host's hold of it is held on a microtask, kept and counted as that hold was. Before that
+   *  hold, and from a render of a generation before, the host's next hold takes the names. This
+   *  hold ends no restart's wait, which is the host's hold's, and never uncounts. */
+  #holdLater(): void {
+    if (this.#holding === undefined || this.#holdQueued) return;
+    this.#holdQueued = true;
+    queueMicrotask(() => {
+      this.#holdQueued = false;
+      const holding = this.#holding;
+      if (holding === undefined) return;
+      this.#take(holding.keep);
+      if (holding.counted && this.#releases.length > 0) {
+        this.#uncount ??= this.#page.count("states");
+      }
+    });
+  }
+
+  /** Holds the names collected since the last hold in the page's set. */
+  #take(keep: boolean): void {
+    if (this.#pending.size === 0) return;
+    const sessions = [...this.#pending];
+    this.#pending.clear();
+    for (const session of sessions) this.#held.add(session);
+    const values = namesValues({ sessions });
+    if (values.length > 0) this.#releases.push(this.#page.name(values, keep));
   }
 
   /** A route change: the names held so far stay in the page's set, no longer kept, and the page
@@ -599,22 +634,19 @@ class TextNames extends Subscribed {
     this.#releases = [];
     this.#held.clear();
     this.#pending.clear();
+    this.#holding = undefined;
     this.#name = this.#makeName();
     this.notify();
   };
 
   /** Holds what the render that used `name` collected. A render before the latest restart used the
    *  name of the generation before: its hold leaves the count and that restart's wait as they are,
-   *  for the render with the new name to settle. */
+   *  for the render with the new name to settle. The hold of this generation says how a name
+   *  collected after it is held (`#holdLater`). */
   hold(name: (sessionId: string) => void, keep: boolean, counted: boolean): void {
-    if (this.#pending.size > 0) {
-      const sessions = [...this.#pending];
-      this.#pending.clear();
-      for (const session of sessions) this.#held.add(session);
-      const values = namesValues({ sessions });
-      if (values.length > 0) this.#releases.push(this.#page.name(values, keep));
-    }
+    this.#take(keep);
     if (name !== this.#name) return;
+    this.#holding = { counted, keep };
     if (counted && this.#releases.length > 0) this.#uncount ??= this.#page.count("states");
     else {
       this.#uncount?.();
@@ -638,6 +670,7 @@ class TextNames extends Subscribed {
     this.#uncount = undefined;
     for (const release of this.#releases) release();
     this.#releases = [];
+    this.#holding = undefined;
     this.#settle();
     for (const session of this.#held) this.#pending.add(session);
     this.#held.clear();

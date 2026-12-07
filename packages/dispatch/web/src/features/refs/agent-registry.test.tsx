@@ -1,31 +1,17 @@
-import { expect, jest, spyOn, test } from "bun:test";
-import {
-  environmentManager,
-  onlineManager,
-  QueryClient,
-  QueryClientProvider,
-} from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { expect, test } from "bun:test";
+import { onlineManager } from "@tanstack/react-query";
+import { act, screen } from "@testing-library/react";
 import { type ReactNode, StrictMode, useMemo } from "react";
-import {
-  MemoryRouter,
-  type NavigateFunction,
-  Route,
-  Routes,
-  useLocation,
-  useNavigate,
-} from "react-router-dom";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { Route, Routes, useLocation } from "react-router-dom";
+import { tick } from "../../__tests__/fake-clock";
+import { NOW, page, session } from "../../__tests__/registry-page";
 import { seedChunk, statesOf } from "../../__tests__/registry-states";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, NetworkError } from "../../api/client";
 import type { Agent, AgentStateRow } from "../../api/types";
 import { CachedAuthor } from "../conversation/CachedAuthor";
-import { type LineNames, referenceStandIns, useIssueNames } from "../issue-page/one-line";
-import { Publisher, publishedNames } from "../issue-page/projection-fixture";
 import { useAgentText, useCachedAgentText } from "./AgentName";
 import {
   AGENT_REGISTRY_POLL_MS,
-  AgentRegistryPoller,
   CachedNaming,
   DraftNaming,
   namesValues,
@@ -34,36 +20,7 @@ import {
   useAgentRows,
 } from "./agent-registry";
 import { mentionOptions } from "./party-options";
-import { ReferenceNamesProvider } from "./reference-names";
 import { roleHolders } from "./role-holders";
-
-// The preload imports TanStack before happy-dom, so TanStack defaults to server mode and schedules
-// no poll. These rows need browser mode and a fake clock to exercise the poller's interval.
-
-const NOW = Date.parse("2026-12-06T12:00:00Z");
-
-function session(sessionId: string, overrides: Partial<Agent> = {}): Agent {
-  return {
-    capabilities: ["steer"],
-    dir: "/w",
-    host: "host",
-    last_activity: null,
-    last_seen: NOW - 3 * 60_000,
-    machine_id: "host",
-    open_asks: 0,
-    roles: [],
-    session_id: sessionId,
-    state: "live",
-    title: `Title of ${sessionId}`,
-    ...overrides,
-  };
-}
-
-interface StatesRead {
-  readonly at: number;
-  readonly roles: readonly string[];
-  readonly sessions: readonly string[];
-}
 
 function Reader({
   name,
@@ -101,66 +58,6 @@ function Citation({
   return (
     <p data-testid={name}>{sessions.map((id) => text.author({ id, kind: "session" })).join(" ")}</p>
   );
-}
-
-let navigateTo: NavigateFunction | undefined;
-function Navigator(): ReactNode {
-  navigateTo = useNavigate();
-  return null;
-}
-
-function page(listed: () => readonly Agent[]) {
-  const wasServer = environmentManager.isServer();
-  environmentManager.setIsServer(() => false);
-  jest.useFakeTimers();
-  jest.setSystemTime(NOW);
-  const reads: StatesRead[] = [];
-  let failure: Error | undefined;
-  const answer = statesOf(listed);
-  const states = spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) => {
-    reads.push({ at: Date.now() - NOW, roles: [...roles], sessions: [...sessions] });
-    if (failure !== undefined) throw failure;
-    return answer(sessions, roles);
-  });
-  const fullReads: number[] = [];
-  const full = spyOn(api, "listAgents").mockImplementation(async () => {
-    fullReads.push(Date.now() - NOW);
-    return [...listed()];
-  });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const tree = (children: ReactNode) => (
-    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
-      <QueryClientProvider client={client}>
-        <Navigator />
-        <AgentRegistryPoller />
-        {children}
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  const view = render(tree(null));
-  return {
-    client,
-    failWith(error: Error | undefined) {
-      failure = error;
-    },
-    full,
-    fullReads,
-    reads,
-    states,
-    async show(children: ReactNode) {
-      view.rerender(tree(children));
-      await tick(0);
-    },
-    end() {
-      view.unmount();
-      realClock();
-      environmentManager.setIsServer(() => wasServer);
-      states.mockRestore();
-      full.mockRestore();
-      client.clear();
-      navigateTo = undefined;
-    },
-  };
 }
 
 const text = (name: string) => screen.getByTestId(name).textContent;
@@ -273,9 +170,7 @@ test("the route changes: the set starts again from the names the page draws now"
       </>
     );
     expect(view.reads.at(-1)?.sessions).toEqual(["s-1", "s-2"]);
-    await act(async () => {
-      await navigateTo?.("/issues/CORE-2");
-    });
+    await view.navigate("/issues/CORE-2");
     await tick(0);
     expect(text("c")).toBe("s-3:running:-");
     expect(view.reads.at(-1)?.sessions).toEqual(["s-1", "s-3"]);
@@ -301,9 +196,7 @@ test("the route changes: a text reader still naming its session keeps it in the 
     );
     expect(text("cite")).toBe("Title of s-1");
     const before = view.reads.length;
-    await act(async () => {
-      await navigateTo?.("/issues/CORE-2");
-    });
+    await view.navigate("/issues/CORE-2");
     await tick(0);
     expect(text("c")).toBe("s-3:running:-");
     expect(view.reads.slice(before).map(({ sessions }) => sessions)).toEqual([["s-1", "s-3"]]);
@@ -332,91 +225,13 @@ test("the route changes: the first read at the new route names no session a moun
     );
     expect(text("route-cite")).toBe("Title of s-1");
     const before = view.reads.length;
-    await act(async () => {
-      await navigateTo?.("/issues/CORE-2");
-    });
+    await view.navigate("/issues/CORE-2");
     await tick(0);
     expect(text("route-cite")).toBe("Title of s-2");
     expect(text("c")).toBe("s-3:running:-");
     expect(view.reads.slice(before).map(({ sessions }) => [...sessions].sort())).toEqual([
       ["s-2", "s-3"],
     ]);
-  } finally {
-    view.end();
-  }
-});
-
-/** A comment of the issue `CORE-1` the session `s-1` wrote. */
-const CITED = "dispatch://CORE-1/comment/c-1";
-
-/** `CITED` as the page's batched read publishes it, by its author (`ReferenceNameReading.cited`). */
-const CITED_BY_S1 = publishedNames(new Map([[CITED, ""]]), {
-  cited: new Map([[CITED, { author: { id: "s-1", kind: "session" } }]]),
-});
-
-/** `children` under the page's names store, with `CITED_BY_S1` published. */
-function CitedPage({ children }: { readonly children: ReactNode }): ReactNode {
-  return (
-    <ReferenceNamesProvider>
-      <Publisher published={CITED_BY_S1} />
-      {children}
-    </ReferenceNamesProvider>
-  );
-}
-
-test("the route changes inside the issue page: a line kept on the page's names names its cited author again, so the next poll reads that session and its rename reaches the line", async () => {
-  let listed = [session("s-1", { title: "Reviewer" })];
-  const view = page(() => listed);
-  // A line drawn once for the page's names and kept while they stand, as the Contents pane keeps
-  // its rows (`IssueContents.tsx`), so only a new `LineNames` calls `author` again.
-  function KeptLine({ lineNames }: { readonly lineNames: LineNames }): ReactNode {
-    const line = useMemo(() => {
-      const references = referenceStandIns(lineNames);
-      return references.named(references.standIn(`See ${CITED}.`));
-    }, [lineNames]);
-    return <p data-testid="line">{line}</p>;
-  }
-  function IssueLines(): ReactNode {
-    return <KeptLine lineNames={useIssueNames("CORE-1")} />;
-  }
-  try {
-    await view.show(
-      <CitedPage>
-        <IssueLines />
-      </CitedPage>
-    );
-    expect(text("line")).toBe("See CORE-1 · comment by Reviewer.");
-    await act(async () => {
-      await navigateTo?.("/issues/CORE-1/asks/a-1");
-    });
-    await tick(0);
-    const before = view.reads.length;
-    listed = [session("s-1", { title: "Release bot" })];
-    await tick(AGENT_REGISTRY_POLL_MS);
-    expect(view.reads.slice(before).map(({ sessions }) => sessions)).toEqual([["s-1"]]);
-    expect(text("line")).toBe("See CORE-1 · comment by Release bot.");
-  } finally {
-    view.end();
-  }
-});
-
-test("the page's names read where no line is drawn, as a closed reference list reads them, name no cited author for the states read, before or after a route change", async () => {
-  const view = page(() => [session("s-1")]);
-  function ClosedList(): ReactNode {
-    useIssueNames("CORE-1");
-    return null;
-  }
-  try {
-    await view.show(
-      <CitedPage>
-        <ClosedList />
-      </CitedPage>
-    );
-    await act(async () => {
-      await navigateTo?.("/issues/CORE-1/asks/a-1");
-    });
-    await tick(AGENT_REGISTRY_POLL_MS);
-    expect(view.reads).toEqual([]);
   } finally {
     view.end();
   }
@@ -505,9 +320,7 @@ test("text-only names resolve and refresh through scoped reads, release polling 
     await view.show(<Citation name="other" sessions={["s-2"]} />);
     expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1"], ["s-1"], ["s-1", "s-2"]]);
     expect(text("other")).toBe("Planner");
-    await act(async () => {
-      await navigateTo?.("/issues/CORE-2");
-    });
+    await view.navigate("/issues/CORE-2");
     await tick(0);
     expect(view.reads.at(-1)?.sessions).toEqual(["s-2"]);
     expect(view.fullReads).toEqual([]);
@@ -630,9 +443,7 @@ test("a mounted citation replaces its session, then navigation polls only its cu
     expect(text("cite")).toBe("Title of s-1");
     await view.show(<Citation name="cite" sessions={["s-2"]} />);
     expect(text("cite")).toBe("Title of s-2");
-    await act(async () => {
-      await navigateTo?.("/issues/CORE-2");
-    });
+    await view.navigate("/issues/CORE-2");
     await tick(0);
     const before = view.reads.length;
     await tick(AGENT_REGISTRY_POLL_MS);
@@ -747,9 +558,7 @@ test("memoized draft text keeps its name through an unrelated render without rec
     const before = view.reads.length;
     await tick(AGENT_REGISTRY_POLL_MS);
     expect(view.reads.slice(before).map(({ sessions }) => sessions)).toEqual([["s-1"]]);
-    await act(async () => {
-      await navigateTo?.("/issues/CORE-2");
-    });
+    await view.navigate("/issues/CORE-2");
     await tick(0);
     await tick(AGENT_REGISTRY_POLL_MS);
     expect(view.reads.at(-1)?.sessions).toEqual(["s-1"]);
@@ -768,9 +577,7 @@ test("a persistent text reader emptied in place releases its count and retains n
     const before = view.reads.length;
     await tick(AGENT_REGISTRY_POLL_MS);
     expect(view.reads).toHaveLength(before);
-    await act(async () => {
-      await navigateTo?.("/issues/CORE-2");
-    });
+    await view.navigate("/issues/CORE-2");
     await tick(0);
     await view.show(
       <>

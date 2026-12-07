@@ -1,11 +1,15 @@
 import { expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook } from "@testing-library/react";
-import { createElement, type ReactNode } from "react";
+import { act, renderHook, screen } from "@testing-library/react";
+import { createElement, type ReactNode, StrictMode, useEffect, useMemo, useState } from "react";
+import { Route, Routes } from "react-router-dom";
 
+import { tick } from "../../__tests__/fake-clock";
+import { page, session } from "../../__tests__/registry-page";
 import { seedChunk } from "../../__tests__/registry-states";
 import type { Actor, Agent } from "../../api/types";
-import { namesValues } from "../refs/agent-registry";
+import { useAgentText } from "../refs/AgentName";
+import { AGENT_REGISTRY_POLL_MS, DraftNaming, namesValues } from "../refs/agent-registry";
 import { POST_MARK_WORDS, type PostDeletion } from "../refs/post-marks";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { drawnLine, firstLineOf } from "./first-line";
@@ -367,6 +371,12 @@ function listed(sessionId: string, title: string, lastSeen: number): Agent {
   };
 }
 
+/** The plain line "See `reference`." as a line drawn on `lineNames` names it. */
+function line(lineNames: LineNames, reference: string): string {
+  const references = referenceStandIns(lineNames);
+  return references.named(references.standIn(`See ${reference}.`));
+}
+
 // A plain line's names are read once for every Contents entry, every sentence of the summary
 // and every group of the Spec view, and each is built again where they change. The page's rule
 // for an author is made anew at every poll of the agent registry, while a plain line reads it
@@ -401,13 +411,9 @@ test("a plain line's names are kept while a registry poll names the deleted post
         )
       ),
   });
-  const line = (lineNames: LineNames): string => {
-    const references = referenceStandIns(lineNames);
-    return references.named(references.standIn(`See ${comment}.`));
-  };
   try {
     const first = names.result.current;
-    expect(line(first)).toBe(
+    expect(line(first, comment)).toBe(
       `See KEY-1 · comment by Helper · ${POST_MARK_WORDS.deleted_by} Planner.`
     );
     // A poll that answers the registry anew: the helper, still live, was heard again.
@@ -420,10 +426,441 @@ test("a plain line's names are kept while a registry poll names the deleted post
       poll([listed(writer, "Reviewer", 1), listed(helper, "Helper", 2)]);
     });
     expect(names.result.current).not.toBe(first);
-    expect(line(names.result.current)).toBe(
+    expect(line(names.result.current, comment)).toBe(
       `See KEY-1 · comment by Helper · ${POST_MARK_WORDS.deleted_by} Reviewer.`
     );
   } finally {
     names.unmount();
   }
 });
+
+/** A comment of the issue `CORE-1`, which the lines below cite. */
+const CITED = "dispatch://CORE-1/comment/c-1";
+
+/** What the page's batched read publishes of `CITED` when `author` wrote it
+ *  (`ReferenceNameReading.cited`). */
+function citedBy(author: string) {
+  return publishedNames(new Map([[CITED, ""]]), {
+    cited: new Map([[CITED, { author: { id: author, kind: "session" } }]]),
+  });
+}
+
+/** `citedBy` for each author a row's page publishes, one value each, as a publisher's value
+ *  stands while its read does. */
+const CITED_BY = { "s-1": citedBy("s-1"), "s-3": citedBy("s-3") };
+
+/** `children` under the page's names store, on a page that publishes `CITED` by `author`. */
+function citedPage(author: keyof typeof CITED_BY, ...children: ReactNode[]): ReactNode {
+  return createElement(
+    ReferenceNamesProvider,
+    null,
+    createElement(Publisher, { published: CITED_BY[author] }),
+    ...children
+  );
+}
+
+/** Each drawn line's fold, by the line's test id: what a press on the twisty of the entry above
+ *  it sets. */
+type Folds = Map<string, (folded: boolean) => void>;
+
+/**
+ * The line `draw` names, drawn once for each `draw` and kept while it stands, as the Contents pane
+ * keeps its rows (`IssueContents.tsx`), so only a new `draw` - its host's new names - names its
+ * author again. It folds by its own state, as an entry folded above it does there, so a fold and
+ * an unfold draw it again in a render of its own, without its host's.
+ */
+function KeptLine({
+  draw,
+  folds,
+  testId,
+}: {
+  readonly draw: () => string;
+  readonly folds: Folds;
+  readonly testId: string;
+}): ReactNode {
+  const [folded, setFolded] = useState(false);
+  useEffect(() => {
+    folds.set(testId, setFolded);
+    return () => {
+      folds.delete(testId);
+    };
+  }, [folds, testId]);
+  const drawn = useMemo(() => (folded ? "" : draw()), [draw, folded]);
+  return createElement("p", { "data-testid": testId }, drawn);
+}
+
+/** The issue page's host of its lines, as `ContentsSlot` is: the page's names (`useIssueNames`),
+ *  and a line citing `CITED` kept on them. */
+function IssueLine({ folds }: { readonly folds: Folds }): ReactNode {
+  const lineNames = useIssueNames("CORE-1");
+  const draw = useMemo(() => () => line(lineNames, CITED), [lineNames]);
+  return createElement(KeptLine, { draw, folds, testId: "issue" });
+}
+
+/** A draft's host of its line, as a draft's reference pill is (`draft-pills.tsx`): the text of a
+ *  draft that cites the session `cites`, and a line naming that session kept on it. */
+function DraftLine({ cites, folds }: { readonly cites: string; readonly folds: Folds }): ReactNode {
+  const text = useAgentText(cites);
+  const draw = useMemo(() => () => text.author({ id: cites, kind: "session" }), [cites, text]);
+  return createElement(KeptLine, { draw, folds, testId: "draft" });
+}
+
+test("the route changes inside the issue page: a line kept on the page's names names its cited author again, so the next poll reads that session and its rename reaches the line", async () => {
+  let agents = [session("s-1", { title: "Reviewer" })];
+  const view = page(() => agents);
+  try {
+    await view.show(citedPage("s-1", createElement(IssueLine, { folds: new Map() })));
+    expect(screen.getByTestId("issue").textContent).toBe("See CORE-1 · comment by Reviewer.");
+    await view.navigate("/issues/CORE-1/asks/a-1");
+    await tick(0);
+    const before = view.reads.length;
+    agents = [session("s-1", { title: "Release bot" })];
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads.slice(before).map(({ sessions }) => sessions)).toEqual([["s-1"]]);
+    expect(screen.getByTestId("issue").textContent).toBe("See CORE-1 · comment by Release bot.");
+  } finally {
+    view.end();
+  }
+});
+
+test("the page's names read where no line is drawn, as a closed reference list reads them, name no cited author for the states read, before or after a route change", async () => {
+  const view = page(() => [session("s-1")]);
+  function ClosedList(): ReactNode {
+    useIssueNames("CORE-1");
+    return null;
+  }
+  try {
+    await view.show(citedPage("s-1", createElement(ClosedList)));
+    await view.navigate("/issues/CORE-1/asks/a-1");
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads).toEqual([]);
+  } finally {
+    view.end();
+  }
+});
+
+/** What a row's steps set of its page: who wrote `CITED`, as the page publishes it, whether the
+ *  issue's line is mounted, and whether the draft is, with the session it cites. */
+interface Scene {
+  readonly author: keyof typeof CITED_BY;
+  readonly draft: { readonly cites: "s-4" | "s-5"; readonly mounted: boolean };
+  readonly issue: boolean;
+}
+
+const NOTHING_DRAWN: Scene = {
+  author: "s-1",
+  draft: { cites: "s-4", mounted: false },
+  issue: false,
+};
+
+/** Sets the scene a `Stage` draws. */
+interface StageControl {
+  set?: (scene: Scene) => void;
+}
+
+/** A row's page: the issue's line at the issue's routes, and the draft at every route, under
+ *  `DraftNaming` as a draft's pills are. The scene is the stage's own state, so a step sets it
+ *  inside `act`, as it sets a fold. */
+function Stage({
+  control,
+  folds,
+}: {
+  readonly control: StageControl;
+  readonly folds: Folds;
+}): ReactNode {
+  const [{ author, draft, issue }, setScene] = useState(NOTHING_DRAWN);
+  useEffect(() => {
+    control.set = setScene;
+  }, [control]);
+  return citedPage(
+    author,
+    createElement(
+      Routes,
+      null,
+      createElement(Route, {
+        element: issue ? createElement(IssueLine, { folds }) : null,
+        path: "/issues/CORE-1/*",
+      }),
+      createElement(Route, { element: null, path: "*" })
+    ),
+    draft.mounted
+      ? createElement(
+          DraftNaming.Provider,
+          { value: JSON.stringify([draft.cites]) },
+          createElement(DraftLine, { cites: draft.cites, folds })
+        )
+      : null
+  );
+}
+
+/** A step of a row: a line mounted, unmounted, folded or unfolded, or the source of its names
+ *  changed - the page publishes `CITED` by its other author, or the draft cites its other
+ *  session - or the page's route moved. */
+type Step =
+  | `${"fold" | "mount" | "source" | "unfold" | "unmount"} ${"draft" | "issue"}`
+  | `to ${"/agents" | "/issues/CORE-1" | "/issues/CORE-1/asks/a-1"}`;
+
+/** What a row's page draws as it runs, and the sessions a states read may name: those the
+ *  issue's line drew since the route last changed, which the page keeps, and those the draft drew
+ *  in its naming generation, which leave with it (`DraftNaming`). */
+interface Lifetime {
+  drafted: Set<string>;
+  readonly folded: { draft: boolean; issue: boolean };
+  kept: Set<string>;
+  route: string;
+  scene: Scene;
+}
+
+const onIssuePage = (route: string) =>
+  route === "/issues/CORE-1" || route.startsWith("/issues/CORE-1/");
+
+/** The session each line draws now: none where it is not drawn, or folded. */
+function drawnOf({ folded, route, scene }: Lifetime): {
+  readonly draft: string | undefined;
+  readonly issue: string | undefined;
+} {
+  return {
+    draft: scene.draft.mounted && !folded.draft ? scene.draft.cites : undefined,
+    issue: scene.issue && onIssuePage(route) && !folded.issue ? scene.author : undefined,
+  };
+}
+
+/** Takes `step` on the page, inside `act`, and moves `life` with it. */
+async function take(
+  step: Step,
+  life: Lifetime,
+  {
+    control,
+    folds,
+    navigate,
+  }: {
+    readonly control: StageControl;
+    readonly folds: Folds;
+    readonly navigate: (to: string) => Promise<void>;
+  }
+): Promise<void> {
+  const { scene } = life;
+  const show = async (next: Scene) => {
+    life.scene = next;
+    await act(async () => {
+      control.set?.(next);
+    });
+  };
+  const fold = async (which: "draft" | "issue", folded: boolean) => {
+    const set = folds.get(which);
+    if (set === undefined) throw new Error(`${step}: the ${which} line is not drawn`);
+    life.folded[which] = folded;
+    await act(async () => {
+      set(folded);
+    });
+  };
+  switch (step) {
+    case "mount issue":
+      await show({ ...scene, issue: true });
+      break;
+    case "unmount issue":
+      life.folded.issue = false;
+      await show({ ...scene, issue: false });
+      break;
+    case "source issue":
+      await show({ ...scene, author: scene.author === "s-1" ? "s-3" : "s-1" });
+      break;
+    case "mount draft":
+      await show({ ...scene, draft: { ...scene.draft, mounted: true } });
+      break;
+    case "unmount draft":
+      life.folded.draft = false;
+      await show({ ...scene, draft: { ...scene.draft, mounted: false } });
+      break;
+    case "source draft":
+      await show({
+        ...scene,
+        draft: { ...scene.draft, cites: scene.draft.cites === "s-4" ? "s-5" : "s-4" },
+      });
+      break;
+    case "fold issue":
+    case "fold draft":
+      await fold(step === "fold issue" ? "issue" : "draft", true);
+      break;
+    case "unfold issue":
+    case "unfold draft":
+      await fold(step === "unfold issue" ? "issue" : "draft", false);
+      break;
+    default:
+      life.route = step.slice("to ".length);
+      // The issue's line leaves with the issue's page, and comes back with it unfolded.
+      if (!onIssuePage(life.route)) life.folded.issue = false;
+      await navigate(life.route);
+  }
+  // What each line draws now joins what a read may name, which starts again at a route change,
+  // and for the draft at each of its naming generations too.
+  const moved = step.startsWith("to ");
+  if (moved) life.kept = new Set();
+  if (moved || step === "mount draft" || step === "unmount draft" || step === "source draft") {
+    life.drafted = new Set();
+  }
+  const { draft, issue } = drawnOf(life);
+  if (issue !== undefined) life.kept.add(issue);
+  if (draft !== undefined) life.drafted.add(draft);
+}
+
+const LIFETIMES: readonly (readonly [string, readonly Step[]])[] = [
+  [
+    "a folded line unfolded after a move inside the issue page",
+    ["mount issue", "fold issue", "to /issues/CORE-1/asks/a-1", "unfold issue"],
+  ],
+  [
+    "a line folded and unfolded at one route, folded across a move and back, then unfolded",
+    [
+      "mount issue",
+      "fold issue",
+      "unfold issue",
+      "fold issue",
+      "to /issues/CORE-1/asks/a-1",
+      "to /issues/CORE-1",
+      "unfold issue",
+    ],
+  ],
+  [
+    "a folded line whose page publishes another author, unfolded, and its page left and opened again",
+    [
+      "mount issue",
+      "fold issue",
+      "source issue",
+      "unfold issue",
+      "to /agents",
+      "to /issues/CORE-1",
+      "fold issue",
+      "source issue",
+      "unfold issue",
+    ],
+  ],
+  [
+    "a draft that cites another session, folds and unfolds, and is closed and opened again",
+    [
+      "mount draft",
+      "source draft",
+      "fold draft",
+      "unfold draft",
+      "unmount draft",
+      "mount draft",
+      "fold draft",
+      "source draft",
+      "unfold draft",
+    ],
+  ],
+  [
+    "a draft folded and unfolded across moves to other pages",
+    [
+      "mount draft",
+      "fold draft",
+      "to /issues/CORE-1/asks/a-1",
+      "unfold draft",
+      "to /agents",
+      "fold draft",
+      "to /issues/CORE-1",
+      "unfold draft",
+      "unmount draft",
+    ],
+  ],
+  [
+    "a line and a draft folded across a move, unfolded, and mounted and unmounted around moves",
+    [
+      "mount issue",
+      "mount draft",
+      "fold issue",
+      "fold draft",
+      "to /issues/CORE-1/asks/a-1",
+      "unfold draft",
+      "unfold issue",
+      "unmount issue",
+      "to /issues/CORE-1",
+      "mount issue",
+      "source issue",
+      "unmount draft",
+      "fold issue",
+      "to /agents",
+      "mount draft",
+    ],
+  ],
+  [
+    "a line mounted and unmounted at the issue's routes and away from them",
+    [
+      "mount issue",
+      "to /agents",
+      "mount draft",
+      "to /issues/CORE-1",
+      "unmount issue",
+      "to /issues/CORE-1/asks/a-1",
+      "mount issue",
+      "fold issue",
+      "unmount issue",
+      "mount issue",
+    ],
+  ],
+];
+
+// The naming lifetime of a page's text names (`useAgentTitles`), step by step: a session a line
+// draws is held in the page's set whichever component's render named it - the host's, or a line's
+// own, as a fold's is - so the poll after each step reads it and the line shows its new title;
+// and the set holds only what was drawn since the route last changed, and of a draft, only what
+// it drew in its naming generation. Each step renames every session before that poll.
+test.each(
+  LIFETIMES.flatMap(([row, steps]) =>
+    ["", ", under StrictMode"].map((mode) => [row, mode, steps] as const)
+  )
+)(
+  "after each step, the next poll reads every session a line draws, and the page's reads name no session undrawn since the last route change: %s%s",
+  async (_row, mode, steps) => {
+    let renames = 0;
+    const title = (sessionId: string) => `${sessionId}, renamed ${renames} times`;
+    const view = page(() =>
+      ["s-1", "s-3", "s-4", "s-5"].map((id) => session(id, { title: title(id) }))
+    );
+    const control: StageControl = {};
+    const folds: Folds = new Map();
+    const life: Lifetime = {
+      drafted: new Set(),
+      folded: { draft: false, issue: false },
+      kept: new Set(),
+      route: "/issues/CORE-1",
+      scene: NOTHING_DRAWN,
+    };
+    try {
+      const stage = createElement(Stage, { control, folds });
+      await view.show(mode === "" ? stage : createElement(StrictMode, null, stage));
+      for (const [at, step] of steps.entries()) {
+        const after = `after ${steps.slice(0, at + 1).join(", ")}`;
+        const from = view.reads.length;
+        await take(step, life, { control, folds, navigate: view.navigate });
+        await tick(0);
+        renames += 1;
+        const polled = view.reads.length;
+        await tick(AGENT_REGISTRY_POLL_MS);
+        const { draft, issue } = drawnOf(life);
+        const poll = view.reads[polled]?.sessions ?? [];
+        expect(
+          [issue, draft].filter((id) => id !== undefined && !poll.includes(id)),
+          `${after}: drawn sessions the poll's read left out`
+        ).toEqual([]);
+        const named = new Set([...life.kept, ...life.drafted]);
+        expect(
+          [...new Set(view.reads.slice(from).flatMap(({ sessions }) => sessions))].filter(
+            (id) => !named.has(id)
+          ),
+          `${after}: sessions read that no line drew since the route last changed`
+        ).toEqual([]);
+        if (issue !== undefined) {
+          expect(screen.getByTestId("issue").textContent, after).toBe(
+            `See CORE-1 · comment by ${title(issue)}.`
+          );
+        }
+        if (draft !== undefined) {
+          expect(screen.getByTestId("draft").textContent, after).toBe(title(draft));
+        }
+      }
+    } finally {
+      view.end();
+    }
+  }
+);

@@ -295,19 +295,16 @@ function markedPersonName(
 export function useAgentText(...sources: readonly [unknown, ...unknown[]]): AgentText {
   const { name, registry } = useAgentTitles(...sources);
   const cached = useCachedLabels(registry);
-  // Each method names in this generation what it resolves, then answers as `cached` does, so each
-  // label has its one rule there.
+  // Each method names in this generation what it resolves, then answers by the rule `cached`
+  // answers by (`labelText` for a label of any reference), so each label has its one rule.
   return useMemo(() => {
     const nameRef = (ref: AgentRef) => {
       if (!("actor" in ref)) name(ref.sessionId);
       else if (isSessionActor(ref.actor)) name(ref.actor.id);
     };
-    // `labelText`'s words: a bare session id has no attribution, so its label is its `sessionText`.
     const label = (ref: AgentRef) => {
       nameRef(ref);
-      return "actor" in ref
-        ? cached.label(ref.actor)
-        : cached.sessionText(ref.sessionId, ref.storedTitle);
+      return labelText(ref, registry);
     };
     return {
       cached,
