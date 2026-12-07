@@ -59,19 +59,26 @@ func judgeAdded(t *testing.T, head map[string]string) (migrationResult, *checker
 	return result, c, template, added
 }
 
-// The runner's bounded retry, proven where release traffic blocks none of a transactional
-// migration's statements: a session holds a lock through all three of a fresh child's attempts,
-// each of which times out, so the child exits non-zero having recorded no row; once the session is
-// released, a fresh child on that same failed-attempt database runs the migration's SQL, commits
-// it and records exactly one complete row. Each row names the phase the attempts timed out in and
-// its effective bound, apart from the lock_timeout the runner's log names:
+// The runner's bounded retry: a session holds a lock through all three of a fresh child's
+// attempts, each of which times out, so the child exits non-zero having recorded no row; once the
+// session is released, a fresh child on that same failed-attempt database, neither copied nor
+// reset, runs the migration's SQL, commits it and records exactly one complete row. Each row names
+// the phase the attempts timed out in and its effective bound, apart from the lock_timeout the
+// runner's log names:
 //
-//   - transactional_first_lock: an ACCESS EXCLUSIVE holder on a table the runner first-locks
-//     blocks its SHARE UPDATE EXCLUSIVE first lock, under FirstLockTimeout, before the runner sends
-//     the migration's SQL. The migration declares a replaces identity, which its row records.
+//   - transactional_first_lock: where release traffic blocks none of a transactional migration's
+//     statements, an ACCESS EXCLUSIVE holder on a table the runner first-locks blocks its SHARE
+//     UPDATE EXCLUSIVE first lock, under FirstLockTimeout, before the runner sends the migration's
+//     SQL. The migration declares a replaces identity, which its row records.
 //   - alter_index_rename_statement: a session holding the index's pg_class row FOR UPDATE blocks
 //     the rename statement itself, after the first lock on its table was granted, under the
 //     migration's own 500 ms, while the runner's log names its own 5 s.
+//   - concurrent_index_build: the release's writer, held through every attempt of a child whose
+//     index build bound alone is one second (the proof's per-invocation option), keeps the
+//     concurrent build waiting, so each attempt times out in its index-build phase; the fresh
+//     child, under production's bound, drops any INVALID leftover and builds the index, which the
+//     index audit reads finished once, and checkApplied finds one complete row and no index left
+//     INVALID.
 //
 // Every safety run keeps production's settings: no child sets an index build bound but the proof's
 // failed child, and that only where a row names one (a concurrent build's proof, one second).
@@ -92,6 +99,8 @@ func TestTheRunnerTriesThreeTimesUnderAHolderThenAFreshRunCompletes(t *testing.T
 		// mode is the SQL's too.
 		sqlLock  string
 		recorded pgmigrate.Identity
+		// index is the index a concurrent build makes: one build of it finishes, the fresh child's.
+		index string
 	}{
 		{
 			name:     "transactional_first_lock",
@@ -114,6 +123,18 @@ func TestTheRunnerTriesThreeTimesUnderAHolderThenAFreshRunCompletes(t *testing.T
 			bound:   500 * time.Millisecond,
 			logged:  fmt.Sprintf("%dms", pgmigrate.LockTimeout.Milliseconds()),
 			sqlLock: "ShareUpdateExclusiveLock",
+		},
+		{
+			name:              "concurrent_index_build",
+			file:              "20261207150000_things_kind.up.sql",
+			sql:               "-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);\n",
+			proof:             "retry proof things",
+			holder:            holdWrite,
+			phase:             phaseIndexBuild,
+			bound:             proofIndexBuildTimeout,
+			logged:            fmt.Sprintf("%dms", proofIndexBuildTimeout.Milliseconds()),
+			indexBuildTimeout: proofIndexBuildTimeout,
+			index:             "things_kind",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -159,6 +180,9 @@ func TestTheRunnerTriesThreeTimesUnderAHolderThenAFreshRunCompletes(t *testing.T
 			if len(proof.Children) != 2 || proof.Children[1].Exit != 0 {
 				t.Fatalf("the proof's children %+v; want the failed child, then a fresh child that completed", proof.Children)
 			}
+			if proof.Children[0].Application == proof.Children[1].Application {
+				t.Errorf("the failed child and the fresh child ran as one application, %s; want a fresh process", proof.Children[0].Application)
+			}
 			commits := slices.DeleteFunc(slices.Clone(proof.Audit), func(a auditRow) bool { return a.Version != int64(added.Version) })
 			if len(commits) == 0 {
 				t.Fatalf("the proof's commit audit read no transaction that recorded version %d", added.Version)
@@ -170,6 +194,12 @@ func TestTheRunnerTriesThreeTimesUnderAHolderThenAFreshRunCompletes(t *testing.T
 				return a.Relation == proof.Options.Relation.OID && a.Mode == row.sqlLock && a.Granted
 			}) {
 				t.Errorf("the fresh child's commit holds no %s on %s, the migration's own statement's: %+v", row.sqlLock, proof.Options.Relation.Name, commits)
+			}
+			if row.index != "" {
+				builds := slices.DeleteFunc(slices.Clone(proof.Audit), func(a auditRow) bool { return a.LockType != "index target" })
+				if len(builds) != 1 || builds[0].Object != row.index || builds[0].Relation != proof.Options.Relation.OID || builds[0].PID == 0 {
+					t.Errorf("the proof's index audit read the finished builds %+v; want one, of %s on %s, the fresh child's", builds, row.index, proof.Options.Relation.Name)
+				}
 			}
 
 			if row.recorded == (pgmigrate.Identity{}) {
