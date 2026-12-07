@@ -664,7 +664,7 @@ func hasDoubleEncoding(path string) bool {
 // path too and a reader that reads another path than the literal one would read another resource.
 // The target rule (targetRefusal) is read last, below the overrides: under such a grant a request
 // goes through only when the resource its path names is the target's and its route is one of the
-// kind's confinedRoutes.
+// kind's confinedRoutes, or its path names none and its route is one of them that reaches none.
 func Admit(rules Rules, g Grant, r *Request) (*Kind, string) {
 	if g.Placeholder == "" {
 		return nil, "empty placeholder"

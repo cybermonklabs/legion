@@ -137,12 +137,16 @@ func markedResources(marker string, segs []string) []string {
 // opens with "{}" stands for a segment of the resource, any segment that ends with the rest of the
 // word and is longer than it ("{}" any segment that is not empty, "{}.git" a repository's name
 // and ".git"); every other word is a segment it equals. A route that is Under holds every path
-// below its own too.
+// below its own too. A route that is NoResource is one whose path names no resource of its kind,
+// since a call on it reaches none: its "{}" words stand for segments that are no resource (the
+// tenant of a token endpoint), and a call on it is carried only where its path names no resource
+// of the kind at all.
 type route struct {
-	Host    string
-	Methods []string
-	Path    []string
-	Under   bool
+	Host       string
+	Methods    []string
+	Path       []string
+	Under      bool
+	NoResource bool
 }
 
 // The methods of the routes below: every method a call under a repository is made with, git's
@@ -160,14 +164,22 @@ var (
 //   - github-repository: any call under /repos/{owner}/{repo} on the API host, and git's smart
 //     HTTP under /{owner}/{repo}.git on github.com;
 //   - azure-resource-group: GET and HEAD on /subscriptions/{s}/resourceGroups/{rg} and under it on
-//     management.azure.com, and no write: a PUT, PATCH, POST or DELETE under the group can name
-//     another group's resources in its body (a NIC on another group's subnet), which no semantic
-//     check reads;
+//     management.azure.com; and the kind's own token exchange, POST /{tenant}/oauth2/v2.0/token
+//     and /{tenant}/oauth2/token at Microsoft's token authority, login.microsoftonline.com, a
+//     route that names no resource (NoResource), since the exchange reaches none: the proxy makes
+//     it itself with the real federated token, held to the tenant and the application the name's
+//     own document names (proxy's azureBound), and answers the command a placeholder of the
+//     access token, so every Resource Manager call the command then makes is held to the group;
 //   - google-project: GET and HEAD under a project of Compute Engine and of BigQuery, and on the
-//     project itself in Resource Manager, and no write: a Compute insert can name another
-//     project's network or image in its body, and BigQuery's jobs.insert writes its body's
-//     destinationTable;
+//     project itself in Resource Manager;
 //   - tailscale-device: GET on a device and on its routes, and DELETE on a device.
+//
+// The routes of the three kinds beyond GitHub's are reads, and a device's own DELETE, which
+// affects that device alone: a PUT, PATCH, POST or DELETE under a group or a project can name
+// another group's or another project's resources in its body (a NIC on another group's subnet, a
+// Compute insert's network or image in another project, BigQuery's jobs.insert and the
+// destinationTable it writes), which no semantic check reads, so its path does not fix every
+// resource it affects.
 //
 // What no route holds is refused: GraphQL, batch routes, every other host of the kind, routes that
 // name no resource (GitHub's /repositories/{id}, /user, /orgs, /search, /gists, /app and
@@ -181,6 +193,8 @@ var confinedRoutes = map[string][]route{
 	},
 	TargetAzureResourceGroup: {
 		{Host: "management.azure.com", Methods: readMethods, Path: []string{"subscriptions", "{}", "resourcegroups", "{}"}, Under: true},
+		{Host: "login.microsoftonline.com", Methods: []string{"POST"}, Path: []string{"{}", "oauth2", "v2.0", "token"}, NoResource: true},
+		{Host: "login.microsoftonline.com", Methods: []string{"POST"}, Path: []string{"{}", "oauth2", "token"}, NoResource: true},
 	},
 	TargetGoogleProject: {
 		{Host: "compute.googleapis.com", Methods: readMethods, Path: []string{"compute", "v1", "projects", "{}"}, Under: true},
@@ -242,15 +256,18 @@ func routeOK(rt route, method, host string, segs []string) bool {
 	return true
 }
 
-// confined reports whether a call is on one of kind's confinedRoutes and on none of its
-// unconfinedRoutes.
-func confined(kind, method, host string, segs []string) bool {
+// confined reports whether a call is on one of kind's confinedRoutes whose NoResource is
+// noResource, and on none of its unconfinedRoutes: a call whose path names one resource is held to
+// the routes that fix it, and one whose path names none to the routes that reach none.
+func confined(kind, method, host string, segs []string, noResource bool) bool {
 	on := func(rt route) bool { return routeOK(rt, method, host, segs) }
-	return slices.ContainsFunc(confinedRoutes[kind], on) && !slices.ContainsFunc(unconfinedRoutes[kind], on)
+	return slices.ContainsFunc(confinedRoutes[kind], func(rt route) bool { return rt.NoResource == noResource && on(rt) }) &&
+		!slices.ContainsFunc(unconfinedRoutes[kind], on)
 }
 
 // targetRefusal is the target rule's answer on r under target t: "" for a call whose path names
-// exactly one resource of t's kind, one of t's, on a route of its kind that confines it; else the
+// exactly one resource of t's kind, one of t's, on a route of its kind that confines it, and for a
+// call whose path names none on a route of its kind that reaches none (route.NoResource); else the
 // refusal, which opens with one of the Reason words and names what the path named. The path is read
 // as the command's decoded path (Request.Path), folded where the kind folds; the resources of t are
 // folded alike.
@@ -263,6 +280,8 @@ func targetRefusal(t Target, r *Request) string {
 	segs := strings.Split(path, "/")
 	named := targetResources(t.Kind, segs)
 	switch {
+	case len(named) == 0 && confined(t.Kind, r.Method, r.ConnectHost, segs, true):
+		return ""
 	case len(named) == 0:
 		return ReasonNoResource + t.Kind
 	case len(named) > 1:
@@ -274,7 +293,7 @@ func targetRefusal(t Target, r *Request) string {
 		return resource == named[0]
 	}):
 		return ReasonOtherResource + named[0]
-	case !confined(t.Kind, r.Method, r.ConnectHost, segs):
+	case !confined(t.Kind, r.Method, r.ConnectHost, segs, false):
 		return ReasonNotConfined + r.Method + " on " + named[0]
 	}
 	return ""

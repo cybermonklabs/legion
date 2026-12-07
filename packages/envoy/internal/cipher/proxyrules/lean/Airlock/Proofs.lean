@@ -72,7 +72,8 @@ sent it, no encoded slash and no backslash, that the kind's `allow` and the bind
 allow the request (read from `no_widen`), that a request under either `allow` list or a target
 carries no method override header and no method override parameter, that the target rule refuses
 nothing (`targetWhy`: under a grant with a target, the path names exactly one resource of the
-target's kind, one of the target's, on a route of the kind that confines it), and that no header
+target's kind, one of the target's, on a route of the kind that confines it, or names none on a
+route of the kind that reaches none), and that no header
 of the incoming request carries the value. -/
 theorem check_ok {rules : Rules} {g : Grant} {value : String} {r : Request} {b : Binding}
     {k : Kind} (h : check rules g value r = .ok (b, k)) :
@@ -203,7 +204,8 @@ a `;` parameter and no escaped `/`, `.`, `\` or `%` once decoded, and that the c
 encoded slash and no backslash, and only on a request that carries no method override header and
 no method override parameter. Under a grant with a target it happens only where the target rule
 refuses nothing (`targetWhy`): on a path that names exactly one resource of the target's kind, one
-of the target's, on a route of the kind that confines it (R12).
+of the target's, on a route of the kind that confines it, or on a path that names none on a route
+of the kind that reaches none (R12).
 The answer goes to the same host, port, TLS name and Host, on the same path as the command sent
 it, with the same query.
 

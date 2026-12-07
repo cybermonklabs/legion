@@ -9,13 +9,15 @@ import (
 
 // The resources the rows below are about, one target and one other resource of each kind, in the
 // form a target names them (Target.Resources): a GitHub repository as owner/name, an Azure
-// resource group as its subscription and its name, a Google project id and a Tailscale device id.
+// resource group as its subscription and its name, a Google project id and a Tailscale device id;
+// and the tenant an Azure token exchange is made in, which is no resource.
 const (
 	ghTarget    = "o/a"
 	ghOther     = "o/b"
 	azSub       = "00000000-0000-4000-8000-000000000001"
 	azTarget    = azSub + "/rg-a"
 	azOther     = azSub + "/rg-b"
+	azTenant    = "00000000-0000-4000-8000-0000000000aa"
 	gcTarget    = "p-a"
 	gcOther     = "p-b"
 	tsTarget    = "d-a"
@@ -30,7 +32,7 @@ func targetRules() Rules {
 	return Rules{
 		Kinds: []Kind{
 			{Name: "github", Hosts: []string{"api.github.com", "github.com", "uploads.github.com"}},
-			{Name: "azure", Hosts: []string{"management.azure.com"}},
+			{Name: "azure", Hosts: []string{"management.azure.com", "login.microsoftonline.com"}},
 			{Name: "google", Hosts: []string{"compute.googleapis.com", "cloudresourcemanager.googleapis.com", "bigquery.googleapis.com", "storage.googleapis.com"}},
 			{Name: "tailscale", Hosts: []string{"api.tailscale.com"}},
 		},
@@ -151,11 +153,32 @@ func routePath(rt route, resource string) (string, bool) {
 	return b.String(), len(parts) == 0
 }
 
+// noResourcePath is the path of rt, a route whose path names no resource (route.NoResource): each
+// word of rt's path, with each word that opens with "{}" filled with a tenant's id and the rest of
+// the word after it, and one segment more for a route that holds the paths under it.
+func noResourcePath(rt route) string {
+	var b strings.Builder
+	for _, word := range rt.Path {
+		b.WriteString("/")
+		if rest, ok := strings.CutPrefix(word, "{}"); ok {
+			word = azTenant + rest
+		}
+		b.WriteString(word)
+	}
+	if rt.Under {
+		b.WriteString("/x")
+	}
+	return b.String()
+}
+
 // TestEachConfinedRouteFixesItsResource walks confinedRoutes: each route of each kind names, in
 // its own path, every part of the kind's resource, so the path fixes the resource a call on it
 // affects; a call of each of its methods on its host whose path names the target's resource is
 // carried, and the same call naming another resource of the kind is refused as one that names
-// another. Every kind a target is of has routes, and no route is one of its kind's
+// another. A route that names no resource (route.NoResource), the azure-resource-group kind's
+// token exchange at Microsoft's token authority, fixes every resource it affects, which is none:
+// its path names no resource of the kind, and a call of each of its methods on it is carried under
+// the target. Every kind a target is of has routes, and no route is one of its kind's
 // unconfinedRoutes.
 func TestEachConfinedRouteFixesItsResource(t *testing.T) {
 	other := map[string][2]string{
@@ -163,6 +186,10 @@ func TestEachConfinedRouteFixesItsResource(t *testing.T) {
 		TargetAzureResourceGroup: {azTarget, azOther},
 		TargetGoogleProject:      {gcTarget, gcOther},
 		TargetTailscaleDevice:    {tsTarget, tsOther},
+	}
+	unconfined := func(kind, method, host, path string) bool {
+		segs := strings.Split(path, "/")
+		return slices.ContainsFunc(unconfinedRoutes[kind], func(u route) bool { return routeOK(u, method, host, segs) })
 	}
 	for _, kind := range TargetKinds {
 		routes := confinedRoutes[kind]
@@ -173,6 +200,21 @@ func TestEachConfinedRouteFixesItsResource(t *testing.T) {
 		for _, rt := range routes {
 			if len(rt.Methods) == 0 {
 				t.Errorf("%s route %s %v takes no method", kind, rt.Host, rt.Path)
+			}
+			if rt.NoResource {
+				on := noResourcePath(rt)
+				if named := targetResources(kind, strings.Split(on, "/")); len(named) != 0 {
+					t.Errorf("%s route %s %v reaches no resource, and its path %s names %v", kind, rt.Host, rt.Path, on, named)
+				}
+				for _, method := range rt.Methods {
+					if why := targetReason(targetGrant(kind, pair[0]), method, rt.Host, on); why != "" {
+						t.Errorf("%s %s%s on its confined route that reaches no resource = %q; want it carried", method, rt.Host, on, why)
+					}
+					if unconfined(kind, method, rt.Host, on) {
+						t.Errorf("%s %s%s is both a confined route and one under it the rule refuses", method, rt.Host, on)
+					}
+				}
+				continue
 			}
 			on, fixed := routePath(rt, pair[0])
 			if !fixed {
@@ -188,8 +230,7 @@ func TestEachConfinedRouteFixesItsResource(t *testing.T) {
 				if why, want := targetReason(g, method, rt.Host, off), ReasonOtherResource+pair[1]; why != want {
 					t.Errorf("%s %s%s, another resource on that route, = %q; want %q", method, rt.Host, off, why, want)
 				}
-				segs := strings.Split(on, "/")
-				if slices.ContainsFunc(unconfinedRoutes[kind], func(u route) bool { return routeOK(u, method, rt.Host, segs) }) {
+				if unconfined(kind, method, rt.Host, on) {
 					t.Errorf("%s %s%s is both a confined route and one under it the rule refuses", method, rt.Host, on)
 				}
 			}
@@ -200,6 +241,13 @@ func TestEachConfinedRouteFixesItsResource(t *testing.T) {
 			t.Errorf("confinedRoutes holds routes of %q, which is no target kind", kind)
 		}
 	}
+	// The azure-resource-group kind's own token exchange, at both of Microsoft's token paths, is one
+	// of its routes that reach no resource, so a judged grant of the kind gets its access token.
+	for _, path := range []string{"/" + azTenant + "/oauth2/v2.0/token", "/" + azTenant + "/oauth2/token"} {
+		if why := targetReason(targetGrant(TargetAzureResourceGroup, azTarget), http.MethodPost, "login.microsoftonline.com", path); why != "" {
+			t.Errorf("the token exchange POST login.microsoftonline.com%s under a target of %s = %q; want it carried", path, TargetAzureResourceGroup, why)
+		}
+	}
 }
 
 // TestAnUnconfinedOperationIsRefused: under a grant with a target, a call no route of its kind's
@@ -207,13 +255,19 @@ func TestEachConfinedRouteFixesItsResource(t *testing.T) {
 // semantic check reads either: GraphQL, a batch route, BigQuery's jobs.insert, whose body names its
 // destinationTable, a route whose query selects the resource, GitHub's repositories by id, and the
 // writes under a repository whose effect its path does not fix (forks, transfer, generate and the
-// dispatches), with Azure's, Google's and Tailscale's own. A call that names no resource is refused
-// as such; one that names the target's on a route the list does not hold, as not confined.
+// dispatches), with Azure's, Google's and Tailscale's own. The confined routes of the three kinds
+// beyond GitHub's are reads (and a device's own DELETE), so a write under an Azure group, under a
+// Google project and on a Tailscale device is refused; and the Azure token exchange is carried at
+// its token authority alone, by POST on the token endpoint's own path. A call that names no
+// resource is refused as such; one that names the target's on a route the list does not hold, as
+// not confined.
 func TestAnUnconfinedOperationIsRefused(t *testing.T) {
 	const (
 		get, post, put = http.MethodGet, http.MethodPost, http.MethodPut
 		api            = "api.github.com"
 		arm            = "management.azure.com"
+		login          = "login.microsoftonline.com"
+		token          = "/" + azTenant + "/oauth2/v2.0/token"
 		rg             = "/subscriptions/" + azSub + "/resourceGroups/rg-a"
 		bq             = "bigquery.googleapis.com"
 		tailscale      = "api.tailscale.com"
@@ -244,6 +298,9 @@ func TestAnUnconfinedOperationIsRefused(t *testing.T) {
 		{"a method no route takes", gh, "PROPFIND", api, "/repos/o/a", ReasonNotConfined + "PROPFIND on " + ghTarget},
 		{"an upload host's route under the repository", gh, post, "uploads.github.com", "/repos/o/a/releases/1/assets", ReasonNotConfined + post + " on " + ghTarget},
 		{"azure: a write under the group", az, put, arm, rg + "/providers/Microsoft.Network/networkInterfaces/nic", ReasonNotConfined + put + " on " + azTarget},
+		{"azure: a GET of the token endpoint", az, get, login, token, ReasonNoResource + TargetAzureResourceGroup},
+		{"azure: a path under the token endpoint", az, post, login, token + "/x", ReasonNoResource + TargetAzureResourceGroup},
+		{"azure: a token exchange at the Resource Manager", az, post, arm, token, ReasonNoResource + TargetAzureResourceGroup},
 		{"azure: a deployment", az, get, arm, rg + "/providers/Microsoft.Resources/deployments/d", ReasonNotConfined + get + " on " + azTarget},
 		{"azure: moveResources", az, get, arm, rg + "/moveResources", ReasonNotConfined + get + " on " + azTarget},
 		{"azure: validateMoveResources", az, get, arm, rg + "/validateMoveResources", ReasonNotConfined + get + " on " + azTarget},
@@ -251,6 +308,8 @@ func TestAnUnconfinedOperationIsRefused(t *testing.T) {
 		{"google: a project number", gc, get, "cloudresourcemanager.googleapis.com", "/v1/projects/415104041262", ReasonOtherResource + "415104041262"},
 		{"google: another Google host", gc, get, "storage.googleapis.com", "/storage/v1/b?project=p-a", ReasonNoResource + TargetGoogleProject},
 		{"google: another Google host that names the project", gc, get, "storage.googleapis.com", "/v1/projects/p-a/buckets", ReasonNotConfined + get + " on " + gcTarget},
+		{"google: a write under the project", gc, post, "compute.googleapis.com", "/compute/v1/projects/p-a/zones/z/instances", ReasonNotConfined + post + " on " + gcTarget},
+		{"tailscale: a write on the device", ts, post, tailscale, "/api/v2/device/d-a", ReasonNotConfined + post + " on " + tsTarget},
 		{"tailscale: tags", ts, post, tailscale, "/api/v2/device/d-a/tags", ReasonNotConfined + post + " on " + tsTarget},
 		{"tailscale: authorized", ts, post, tailscale, "/api/v2/device/d-a/authorized", ReasonNotConfined + post + " on " + tsTarget},
 		{"tailscale: POST routes", ts, post, tailscale, "/api/v2/device/d-a/routes", ReasonNotConfined + post + " on " + tsTarget},
