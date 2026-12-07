@@ -349,7 +349,7 @@ const STATE_WORDS: Record<RecipientState, string> = {
 /**
  * The Inbox's compose dialog: a message to one or more agents, opened by the control row's **New
  * message** and by `n`, through the same composers and requests as the Agents page. The
- * recipients come from the live registry (`agentsQuery()`) in the shared list with a text box. One
+ * recipients come from the live registry (`useAgentRows`) in the shared list with a text box. One
  * recipient is `AgentMessageComposer`, its Issue picker above its message box: no issue picked is
  * one `POST /api/v1/agents/{session_id}/messages`, an issue picked is the comment that mentions the
  * session. Two or more are `BroadcastComposer`: when an issue is picked, one comment mentioning

@@ -1061,10 +1061,11 @@ export function MentionComposer({
   const agents = suppliedAgents ?? (holdsSessions ? sessions.agents : parties.agents);
   const options = useMemo(() => mentionOptions(agents, text), [agents, text]);
   // Send never goes in a mode read from a view of every session that has not answered: a press
-  // while that view waits for its first answer - its first frame, or after a refusal the one read
-  // of `GET /api/v1/agents` its list makes in place of it (`api/live-list-projection.ts`), a
-  // failure as much as a success - waits too, and goes by itself in the mode that answer gives,
-  // as Send would take it then (`useWaitingSend`).
+  // while that view, as held now, waits for its first answer - its first frame, or after a refusal
+  // the one read of `GET /api/v1/agents` its list makes in place of it
+  // (`api/live-list-projection.ts`), a failure as much as a success - waits too, and goes by
+  // itself in the mode that answer gives, as Send would take it then (`useWaitingSend`). The rows
+  // an earlier hold of the view left in its read are no answer (`useAgentStateRows`).
   const waitingSend = useWaitingSend(
     { anchor, edit, owner, replyTo, statement },
     holdsSessions && sessions.isPending,

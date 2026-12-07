@@ -20,6 +20,7 @@ import type {
 import { applyRevs } from "../delivery/lib/applyDelta";
 import {
   AgentRegistryViews,
+  type AgentsRead,
   agentStatesQuery,
   namesValues,
   useAgentRegistry,
@@ -334,14 +335,17 @@ function listFrames(): ListFrames {
   };
 }
 
-/** The chunk read of the sessions `sessions` names, which their scoped view is projected into. */
+/** The rows of the chunk read of the sessions `sessions` names, which their scoped view is
+ *  projected into. */
 function chunkRead(client: QueryClient, sessions: readonly string[]) {
-  return client.getQueryData<AgentStateRow[]>(agentStatesQuery(namesValues({ sessions })).queryKey);
+  return client.getQueryData<AgentsRead<AgentStateRow>>(
+    agentStatesQuery(namesValues({ sessions })).queryKey
+  )?.rows;
 }
 
 // While a view of every session supplies the page's names, the chunks' scoped views are let go,
 // and when it closes each resumes with the cursor it held, so Dispatch answers one delta of what
-// changed meanwhile (dispatch://INFRA-7334/comment/6bd2e6bd-fe08-4960-a2e1-4b0708c3d75c).
+// changed meanwhile.
 test("a scoped view a full-list reader paused resumes with its cursor and one delta when it closes", async () => {
   const view = page([session("s-1"), session("s-2")]);
   view.views.agents.hold();
@@ -510,7 +514,7 @@ test("a reader without seen gets state rows under the all states key", async () 
     expect(view.views.agents.subscribes().map((frame) => frame.view)).toEqual([
       { kind: "agents", all: true },
     ]);
-    const rows = view.client.getQueryData<AgentStateRow[]>(["agent-states", "all"]);
+    const rows = view.client.getQueryData<AgentsRead<AgentStateRow>>(["agent-states", "all"])?.rows;
     expect(rows?.[0].last_seen).toBeNull();
     expect(rows?.[0]).not.toHaveProperty("open_asks");
     expect(rows?.[0]).not.toHaveProperty("tmux_place");
@@ -536,6 +540,89 @@ for (const complete of [false, true]) {
     }
   });
 }
+
+// Whether an answer withheld a session belongs to the answer, not to the array of its rows: a
+// writer's patch of the read, which hands it another array of rows for the same answer, leaves a
+// session the view withheld unknown, never not running.
+test("a session an incomplete answer withheld reads unknown through a patched copy of its rows", async () => {
+  const view = page([session("s-1")]);
+  view.views.agents.complete(false);
+  try {
+    await view.show(
+      <>
+        <FullReader seen={false} />
+        <Reader ids={["s-1", "s-missing"]} />
+      </>
+    );
+    await waitFor(() => expect(reading().states).toEqual(["running", "unknown"]));
+    act(() => {
+      view.client.setQueryData<AgentsRead<AgentStateRow>>(["agent-states", "all"], (answer) =>
+        answer === undefined
+          ? answer
+          : { ...answer, rows: answer.rows.map((row) => ({ ...row, title: "Renamed" })) }
+      );
+    });
+    expect(reading().titles).toEqual(["Renamed", null]);
+    expect(reading().states).toEqual(["running", "unknown"]);
+    expect(reading("full")).toMatchObject({ complete: false, current: false });
+  } finally {
+    view.end();
+  }
+});
+
+// A view of every session held again over the rows its last hold left in its read: a session
+// that started since is not in those rows, so until the new hold's own answer names read what the
+// chunks' views last said, and the list reads pending. Its answer then names them.
+test("a second hold of the view of every session names nothing from the rows its first hold left", async () => {
+  const view = page([session("s-1")]);
+  try {
+    await view.show(
+      <>
+        <Reader ids={["s-1", "s-2"]} />
+        <FullReader seen={false} />
+      </>
+    );
+    await waitFor(() => expect(reading().states).toEqual(["running", "not-running"]));
+    const full = view.views.agents.subscribes().find((frame) => "all" in frame.view);
+    if (full === undefined) throw new Error("the view of every session was not subscribed");
+    await view.show(<Reader ids={["s-1", "s-2"]} />);
+    await waitFor(() =>
+      expect(view.views.sockets.latest().unsubscribes()).toContainEqual({
+        type: "unsubscribe",
+        sub: full.sub,
+      })
+    );
+    await waitFor(() =>
+      expect(view.client.getQueryState(["live", "agents", "all"])).toBeUndefined()
+    );
+    // s-2 starts: the chunks' view, held again, says so.
+    await view.views.agents.send([session("s-1"), session("s-2")]);
+    await waitFor(() => expect(reading().states).toEqual(["running", "running"]));
+
+    view.views.agents.hold();
+    await view.show(
+      <>
+        <Reader ids={["s-1", "s-2"]} />
+        <FullReader seen={false} />
+      </>
+    );
+    await waitFor(() =>
+      expect(view.views.agents.subscribes().filter((frame) => "all" in frame.view)).toHaveLength(2)
+    );
+    expect(reading().states).toEqual(["running", "running"]);
+    expect(reading("full")).toMatchObject({ current: false, isPending: true });
+
+    await view.views.agents.release();
+    await waitFor(() => expect(reading("full")).toMatchObject({ current: true, isPending: false }));
+    expect(reading("full").agents).toHaveLength(2);
+    expect(reading().states).toEqual(["running", "running"]);
+    // Names read the view of every session now: s-2 ends, and only that view says so.
+    await view.views.agents.send([session("s-1")]);
+    await waitFor(() => expect(reading().states).toEqual(["running", "not-running"]));
+  } finally {
+    view.end();
+  }
+});
 
 // Dispatch cuts the view of every session at its bound (5,000 rows; 2 here), and its `total`
 // counts the sessions past the cut: one of those is unknown, never not running, although the

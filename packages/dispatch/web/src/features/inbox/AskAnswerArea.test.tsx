@@ -222,7 +222,7 @@ test("opening the ask's @ picker offers a newly started session from its snapsho
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   // Cached rows from before Builder started must not replace the opening snapshot.
-  queryClient.setQueryData(["agents"], [planner]);
+  queryClient.setQueryData(["agents"], { complete: true, rows: [planner] });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>

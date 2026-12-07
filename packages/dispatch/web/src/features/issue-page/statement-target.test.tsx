@@ -103,7 +103,7 @@ function renderPage(
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
   client.setQueryData(["asks", KEY], asks);
   for (const read of ["comments", "issue-messages"]) client.setQueryData([read, KEY], []);
-  client.setQueryData(["agents"], []);
+  client.setQueryData(["agents"], { complete: true, rows: [] });
   const held: { writer?: OutlineWriter } = {};
   const view = render(
     <MemoryRouter>

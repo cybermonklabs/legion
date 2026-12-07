@@ -452,7 +452,7 @@ test("a turn's Reply sets the writer to reply to that turn", async () => {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  queryClient.setQueryData(["agents"], []);
+  queryClient.setQueryData(["agents"], { complete: true, rows: [] });
   const issue = { artifacts: [], key: KEY } as unknown as IssueDetails;
   let writer: OutlineWriter | undefined;
   function Probe(): ReactNode {
@@ -710,7 +710,7 @@ function drawHistory(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  queryClient.setQueryData(["agents"], []);
+  queryClient.setQueryData(["agents"], { complete: true, rows: [] });
   const issue = { artifacts: [], key: KEY, last_seq: 100000 } as unknown as IssueDetails;
   const history = (
     <HeldHistory
@@ -2909,7 +2909,7 @@ test("a turn past the first 20 entries is drawn by its address, also when the ad
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  queryClient.setQueryData(["agents"], []);
+  queryClient.setQueryData(["agents"], { complete: true, rows: [] });
   const issue = { artifacts: [], key: KEY } as unknown as IssueDetails;
   const at = (item: AddressedTurn) => (
     <MemoryRouter>
@@ -3565,7 +3565,7 @@ test("a turn its author edited reads edited after its author, and a turn its aut
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  queryClient.setQueryData(["agents"], []);
+  queryClient.setQueryData(["agents"], { complete: true, rows: [] });
   const issue = { artifacts: [], key: KEY } as unknown as IssueDetails;
   let unmount: (() => void) | undefined;
 
@@ -4657,7 +4657,7 @@ describe("the history is the issue's one timeline", () => {
       const queryClient = new DispatchQueryClient({
         defaultOptions: { queries: { retry: queryRetry, retryDelay: queryRetryDelay } },
       });
-      queryClient.setQueryData(["agents"], []);
+      queryClient.setQueryData(["agents"], { complete: true, rows: [] });
       const { unmount } = render(
         <MemoryRouter>
           <QueryClientProvider client={queryClient}>
@@ -4741,7 +4741,7 @@ describe("the history is the issue's one timeline", () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
-    queryClient.setQueryData(["agents"], []);
+    queryClient.setQueryData(["agents"], { complete: true, rows: [] });
     const { unmount } = render(
       <MemoryRouter>
         <QueryClientProvider client={queryClient}>
@@ -4848,7 +4848,7 @@ describe("the history is the issue's one timeline", () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
-    queryClient.setQueryData(["agents"], []);
+    queryClient.setQueryData(["agents"], { complete: true, rows: [] });
     const drawer: MarginDrawer = { open: true, setOpen: () => undefined, setPage: () => undefined };
     const issue = {
       artifacts: [],
@@ -5523,7 +5523,7 @@ function drawAtAddress(path: string, events: readonly DispatchEvent[] = [claim(1
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  queryClient.setQueryData(["agents"], []);
+  queryClient.setQueryData(["agents"], { complete: true, rows: [] });
   const hold: AddressHold = {};
   const view = render(
     <MemoryRouter initialEntries={[path]}>

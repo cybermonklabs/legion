@@ -687,7 +687,7 @@ test("the issue page's row draws a post reference by its citation, whole, and an
   };
   const text = `See ${COMMENT}, ${ASK} and ${edited}.`;
   const client = freshClient();
-  client.setQueryData(["agents"], []);
+  client.setQueryData(["agents"], { complete: true, rows: [] });
   const view = render(
     <QueryClientProvider client={client}>
       <MemoryRouter>

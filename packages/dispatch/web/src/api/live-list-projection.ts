@@ -1,8 +1,8 @@
-// A list view's body projected into the read the view replaces (INFRA-7334, decision 11). The page's
-// live socket holds a list view's body under a key of its own (`LiveSocket.subscribeList`, held
-// with `listViewQuery`). After each frame, the projection lands that body in the read the view
-// replaces - the agents roster's states, the Inbox's rows, the credential requests - as that read's
-// own answer: it runs the read's fetch, whose function answers from the body and sends no request
+// A list view's body projected into the read the view replaces. The page's live socket holds a
+// list view's body under a key of its own (`LiveSocket.subscribeList`, held with `listViewQuery`).
+// After each frame, the projection lands that body in the read the view replaces - the agents
+// roster's states, the Inbox's rows, the credential requests - as that read's own answer: it runs
+// the read's fetch, whose function answers from the body and sends no request
 // (`projectedReadQuery`).
 // So a frame counts as a read of the read's key for everything that counts a fetch's success (the
 // Inbox's `useInboxReads`, `keepAnswer` in `features/issue/issue-field-writes.ts`, the
@@ -11,13 +11,16 @@
 // local patch of a row of the read stays until a frame that carries that row replaces it, and a
 // frame that comes while a write holds the read back carries none. A process of an older build
 // refuses a list view it does not serve (`INVALID_FRAME`); the kind's fallback then reads its
-// route once, into the read, for each run of such refusals in a row.
+// route once, into the read, for each run of such refusals in a row. A view that has answered and
+// that Dispatch then refuses for another reason, which the socket sends again, fails the read with
+// that refusal until its next frame.
 //
 // A kind is a `LiveList`: its view, the keys of its body and of its read, how the read is made from
 // the body's rows, and its fallback. A page holds the view while it observes `listViewQuery(list)`
 // (`useListView`), and reads the read by `projectedReadQuery(list)`, which is the read's own
 // options: live-owned (`meta.live`), so the event feed's refreshes pass it by, and never stale, so
-// no focus or reconnect asks it again.
+// no focus or reconnect asks it again. The read outlives its view, so the rows it holds may be the
+// answer of a view let go since: `useLiveAnswered` says whether they answer the view as held now.
 import type {
   AgentsLiveBody,
   AgentsLiveView,
@@ -28,6 +31,7 @@ import type {
 } from "@legion/contracts";
 import {
   hashKey,
+  notifyManager,
   type QueryCacheNotifyEvent,
   type QueryClient,
   type QueryFunctionContext,
@@ -35,7 +39,9 @@ import {
   queryOptions,
   replaceEqualDeep,
   useQuery,
+  useQueryClient,
 } from "@tanstack/react-query";
+import { useSyncExternalStore } from "react";
 
 import { KEYS, ORDERS } from "../features/delivery/lib/applyDelta";
 import { type LiveListHandlers, liveSocketFor } from "./live-socket";
@@ -89,8 +95,6 @@ export interface LiveList<L extends LiveListName, R> {
    *  a page draws - whose subscription of the next set takes the last one's over, with a resume of
    *  the rows it holds (`LiveSocket.subscribeList`). */
   readonly slot?: string;
-  /** Keep answer identity where metadata belongs to the answer array, not its rows. */
-  readonly structuralSharing?: false;
 }
 
 /** What the projection keeps of one kind on one client. */
@@ -119,10 +123,69 @@ interface Projection {
   /** Ends the wait of a read's first answer for the view's snapshot when a refusal makes the route
    *  its answer. */
   refusal: { readonly promise: Promise<void>; readonly resolve: () => void };
+  /** Why Dispatch refused the view after it had answered, which the socket sends again: the read's
+   *  answer until the view's next frame or a refusal that makes the route its answer. */
+  failure: Error | undefined;
+  /** How many times the view was let go (its body left the cache), and that count as it stood
+   *  when the read's last settled answer began: the two are equal while that answer is of the view
+   *  as held now. */
+  holds: number;
+  answeredAt: number | undefined;
 }
 
 /** Each client's projections, by the hash of the read each lands in. */
 const projections = new WeakMap<QueryClient, Map<string, Projection>>();
+
+/** The reads of one client whose last settled answer is of their view as held now - a frame's
+ *  landing, a failure of the view, or the route's after a refusal - by hash
+ *  (`useLiveAnswered`). A listener is told in TanStack's batch, the one that tells the observers
+ *  of the read whose answer changed it, so a reader draws the two together. */
+class AnsweredReads {
+  readonly #reads = new Set<string>();
+  readonly #listeners = new Set<() => void>();
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    const told = notifyManager.batchCalls(listener);
+    this.#listeners.add(told);
+    return () => {
+      this.#listeners.delete(told);
+    };
+  };
+
+  has(readHash: string): boolean {
+    return this.#reads.has(readHash);
+  }
+
+  set(readHash: string, answered: boolean): void {
+    if (this.#reads.has(readHash) === answered) return;
+    if (answered) this.#reads.add(readHash);
+    else this.#reads.delete(readHash);
+    for (const listener of this.#listeners) listener();
+  }
+}
+
+const answeredReads = new WeakMap<QueryClient, AnsweredReads>();
+
+function answeredOf(client: QueryClient): AnsweredReads {
+  let reads = answeredReads.get(client);
+  if (reads === undefined) {
+    reads = new AnsweredReads();
+    answeredReads.set(client, reads);
+  }
+  return reads;
+}
+
+/** Whether the read `queryKey` holds an answer of its view as it is held now: its last settled
+ *  answer - a frame's landing, a failure of the view, or after a refusal the route's - came since
+ *  the view was last subscribed, and the view is still held. The rows a view let go leaves in its
+ *  read are no answer of the next hold, which reads false until its own first answer settles.
+ *  False with no key. */
+export function useLiveAnswered(queryKey: QueryKey | undefined): boolean {
+  const reads = answeredOf(useQueryClient());
+  const readHash = queryKey === undefined ? undefined : hashKey(queryKey);
+  const answered = () => readHash !== undefined && reads.has(readHash);
+  return useSyncExternalStore(reads.subscribe, answered, answered);
+}
 
 /** The options of the query that holds `list`'s view: its first load subscribes the view over the
  *  page's one live socket, which writes the snapshot and every later frame into the cache and
@@ -158,25 +221,37 @@ export function projectedReadQuery<L extends LiveListName, R>(list: LiveList<L, 
   return queryOptions({
     meta: { live: true },
     queryKey: list.readQuery.queryKey,
-    queryFn: (context) =>
-      list.answering === undefined
-        ? answer(context, list)
-        : list.answering(context.client, () => answer(context, list)),
+    // The hold an answer began in, so that one a let-go view's landing or route read finishes
+    // after the view went answers no later hold.
+    queryFn: async (context) => {
+      const projection = projectionOf(context.client, list);
+      const holds = projection.holds;
+      try {
+        return await (list.answering === undefined
+          ? answer(context, list)
+          : list.answering(context.client, () => answer(context, list)));
+      } finally {
+        projection.answeredAt = holds;
+      }
+    },
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,
     staleTime: Number.POSITIVE_INFINITY,
-    structuralSharing: list.structuralSharing,
   });
 }
 
 /** The read's answer: the view's body as the read, each local patch a frame has not carried kept,
- *  or the route's, where a refusal has made it due. */
+ *  or the route's, where a refusal has made it due, or the view's failure while one stands. */
 async function answer<L extends LiveListName, R>(
   context: QueryFunctionContext,
   list: LiveList<L, R>
 ): Promise<R> {
   const { client } = context;
   const projection = projectionOf(client, list);
+  if (projection.failure !== undefined) {
+    projection.landed = projection.frames;
+    throw projection.failure;
+  }
   let body = client.getQueryData<ListBodies[L]>(list.bodyQuery.queryKey);
   if (body === undefined && !projection.fallbackDue) {
     // The view's first answer, which also subscribes it where nothing holds it yet, unless a
@@ -236,13 +311,15 @@ function landed<L extends LiveListName, R>(
 }
 
 /** The projection of `list` on `client`, made at its first use: the handlers its view's
- *  subscription calls, and a watch of the read, which tells a writer's patches of it apart and
- *  lands again after a landing a later frame overtook. It lives while the cache holds its read or
- *  its view's body: once both have left - their last observers gone and collected, a sign-out's
- *  removal, a chunk of names the page holds no more - the watch ends and the next use makes a new
- *  one, so nothing a gone view or read left behind (a refusal's due route read, a patch) reaches
- *  a later one, and a page that draws ever new chunks keeps no watch per chunk it drew. A
- *  subscription of the view goes with its body, so no frame reaches a projection that ended. */
+ *  subscription calls, and a watch of the read and of the view's body: of the read, which tells a
+ *  writer's patches of it apart and lands again after a landing a later frame overtook; of the
+ *  body, which says when the view is let go or fails (`viewChanged`). It lives while the cache
+ *  holds its read or its view's body: once both have left - their last observers gone and
+ *  collected, a sign-out's removal, a chunk of names the page holds no more - the watch ends and
+ *  the next use makes a new one, so nothing a gone view or read left behind (a refusal's due route
+ *  read, a patch) reaches a later one, and a page that draws ever new chunks keeps no watch per
+ *  chunk it drew. A subscription of the view goes with its body, so no frame reaches a projection
+ *  that ended. */
 function projectionOf<L extends LiveListName, R>(
   client: QueryClient,
   list: LiveList<L, R>
@@ -263,6 +340,7 @@ function projectionOf<L extends LiveListName, R>(
         projection.frames += 1;
         // Dispatch took the view: the body is the read's answer again.
         projection.fallbackDue = false;
+        projection.failure = undefined;
         // Each patch whose row the frame carries - every row, for a snapshot - goes at the
         // landing, unless a write holds the read back: the frame may predate that write, and
         // would put back the row from before its press until Dispatch's next frame.
@@ -280,6 +358,7 @@ function projectionOf<L extends LiveListName, R>(
       },
       onRefused: () => {
         projection.fallbackDue = true;
+        projection.failure = undefined;
         projection.refusal.resolve();
         projection.refusal = Promise.withResolvers<void>();
         land(client, list);
@@ -296,6 +375,9 @@ function projectionOf<L extends LiveListName, R>(
     shown: client.getQueryData(list.readQuery.queryKey),
     fallbackDue: false,
     refusal: Promise.withResolvers<void>(),
+    failure: undefined,
+    holds: 0,
+    answeredAt: undefined,
   };
   byRead.set(readHash, projection);
   const cache = client.getQueryCache();
@@ -310,11 +392,41 @@ function projectionOf<L extends LiveListName, R>(
       stop();
       const held = projections.get(client);
       if (held?.get(readHash) === projection) held.delete(readHash);
+      answeredOf(client).set(readHash, false);
       return;
     }
-    heard(client, list, projection, readHash, event);
+    if (event.query.queryHash === bodyHash) viewChanged(client, list, projection, readHash, event);
+    else heard(client, list, projection, readHash, event);
   });
   return projection;
+}
+
+/** One change of the query that holds `list`'s view. Its removal lets the view go: the read's
+ *  last answer is no answer of a later hold, and nothing this hold left due - a refusal's route
+ *  read, a failure - reaches one. A view that has answered and then fails - Dispatch refused it,
+ *  and the socket sends it again, keeping its body - fails the read with that refusal until its
+ *  next frame (`answer`). */
+function viewChanged<L extends LiveListName, R>(
+  client: QueryClient,
+  list: LiveList<L, R>,
+  projection: Projection,
+  readHash: string,
+  event: QueryCacheNotifyEvent
+): void {
+  if (event.type === "removed") {
+    projection.holds += 1;
+    projection.fallbackDue = false;
+    projection.failure = undefined;
+    answeredOf(client).set(readHash, false);
+    return;
+  }
+  if (event.type !== "updated") return;
+  const { data, error, status } = event.query.state;
+  if (status !== "error" || data === undefined || error === null) return;
+  if (error === projection.failure) return;
+  projection.failure = error;
+  projection.frames += 1;
+  land(client, list);
 }
 
 /** Lands the view's body in the read as its answer (`answer`): the read's own fetch, which a read
@@ -328,8 +440,10 @@ function land<L extends LiveListName, R>(client: QueryClient, list: LiveList<L, 
 }
 
 /** One change of `client`'s cache, for the read `list` lands in: a writer's patch of it notes each
- *  row it changed, took out or put in; and a fetch of it that settled before a later frame or a
- *  due fallback could reach it is followed by a landing, while the view's body is held. */
+ *  row it changed, took out or put in; an answer of it says whether it answers the view as held
+ *  now (`useLiveAnswered`); and a fetch of it that settled before a later frame, a due fallback
+ *  or a failure of the view could reach it is followed by a landing, while the view's body is
+ *  held. */
 function heard<L extends LiveListName, R>(
   client: QueryClient,
   list: LiveList<L, R>,
@@ -342,9 +456,16 @@ function heard<L extends LiveListName, R>(
     projection.patches.clear();
     projection.served = new Map();
     projection.shown = undefined;
+    answeredOf(client).set(readHash, false);
     return;
   }
   if (event.type !== "updated") return;
+  if (
+    event.action.type === "error" ||
+    (event.action.type === "success" && event.action.manual !== true)
+  ) {
+    answeredOf(client).set(readHash, projection.answeredAt === projection.holds);
+  }
   const data = event.query.state.data as R | undefined;
   const key = KEYS[list.list] as (row: RowOf<L>) => string;
   if (event.action.type === "success" && event.action.manual === true) {

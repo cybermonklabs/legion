@@ -263,7 +263,7 @@ export function AgentConversationPage({
 }): ReactNode {
   // The session's own row, from a scoped view of it with `seen`: its state, its capabilities, its
   // host and directory, and when it was last seen, which the unresponsive note draws.
-  const { agents, complete, current, isError, isPending, refilling } = useAgentSeen(sessionId);
+  const { absent, agents, current, isError, isPending, refilling } = useAgentSeen(sessionId);
   const agent = agents.find((candidate) => candidate.session_id === sessionId);
   // The session a list has held, while this view shows it: only a session the view has seen
   // listed can leave the list. `agents` holds only rows a read returned, kept through a failed
@@ -293,14 +293,14 @@ export function AgentConversationPage({
   // session as unresponsive, or no longer at all. That list's word stands through a failed read -
   // refilling or unreachable - since only a read that returns a list changes it, as it does for
   // the header's `AgentUnresponsiveNote`, which reads the same kept rows: the header never reads
-  // Live beside that note. A list whose view withheld a session (`complete` false) says nothing of
-  // its absence: the session may be the one withheld. The header's presence reads it over a
-  // connection that stands; the empty slot and the line read it, after the relay's word, whatever
-  // the socket does.
+  // Live beside that note. Only a list whose answer withheld no session says the session is no
+  // longer listed (`absent`): one that withheld a session may have withheld this one. The
+  // header's presence reads it over a connection that stands; the empty slot and the line read
+  // it, after the relay's word, whatever the socket does.
   const listFact: ListFact | undefined =
     agent?.state === "unresponsive"
       ? "unresponsive"
-      : agent === undefined && seenListed === sessionId && complete
+      : seenListed === sessionId && absent(sessionId)
         ? "gone"
         : undefined;
   const shown = livePresence(status, listFact);

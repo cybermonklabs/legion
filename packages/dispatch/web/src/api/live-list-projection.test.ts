@@ -1,6 +1,6 @@
-// The projection's state table (INFRA-7334, decision 11): what a list view's frame does to the read
-// it replaces. Each row holds a test kind's view on the client's one socket, as a page's holder
-// does, and reads the read it is projected into, as a page's reader does.
+// The projection's state table: what a list view's frame does to the read it replaces. Each row
+// holds a test kind's view on the client's one socket, as a page's holder does, and reads the read
+// it is projected into, as a page's reader does.
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import type { CredentialRequestsLiveBody } from "@legion/contracts";
 import { until } from "@legion/test-fixtures/wait";
@@ -257,6 +257,31 @@ test("the projected read's queryFn sends no request", async () => {
   } finally {
     fetches.mockRestore();
   }
+});
+
+// A view that has answered and that Dispatch then refuses for another reason stays held, and the
+// socket sends it again. Until the view's next frame its read fails with that refusal, keeping the
+// rows it holds, rather than standing as the view's current answer.
+test("a refusal of a view that has answered fails its read, keeping its rows, until the view's next frame", async () => {
+  const { list, routeReads } = credentialTestList();
+  const { socket, sub, read } = await held(list);
+  socket.receive({ ...snapshotFrame, sub });
+  await settle();
+  expect(read.getCurrentResult().status).toBe("success");
+
+  socket.receive(errorFrame(sub, "INTERNAL_ERROR", "the viewer was not resolved"));
+  await settle();
+  const failed = read.getCurrentResult();
+  expect(failed.status, "the refused view's read stood as its answer").toBe("error");
+  expect(failed.error).toMatchObject({ code: "INTERNAL_ERROR" });
+  expect(failed.data).toEqual({ pending: snapshotBody.pending });
+
+  socket.receive({ ...deltaFrame, sub });
+  await settle();
+  const answered = read.getCurrentResult();
+  expect(answered.status).toBe("success");
+  expect(answered.data).toEqual({ pending: afterBody.pending });
+  expect(routeReads(), "reads of the route the view replaces").toBe(0);
 });
 
 // A projection lives while the cache holds its read or its view's body. A refusal while no read

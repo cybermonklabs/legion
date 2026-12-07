@@ -97,7 +97,7 @@ export function seedChunk(
   const { roles, sessions } = chunkNames(values);
   client.setQueryData(
     agentStatesQuery(values).queryKey,
-    statesAnswer(agents, sessions, roles),
+    { complete: true, rows: statesAnswer(agents, sessions, roles) },
     options
   );
 }

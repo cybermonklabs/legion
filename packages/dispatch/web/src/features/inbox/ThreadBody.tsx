@@ -734,9 +734,9 @@ function AgentThreadBody({
       />
       {/* A session the live list no longer holds takes no message at all, so the thread shows
           what the live view shows and offers no composer, as the Agents page's "Replied, no
-          longer connected" rows do. A list whose view withheld a session (`complete` false) says
-          nothing of one it does not hold: that session may be the one withheld. */}
-      {agent === undefined && !live.isPending && live.complete ? (
+          longer connected" rows do. Only an answer that withheld no session says a session it
+          does not hold has ended (`absent`): a withheld one may be this session. */}
+      {!live.isPending && live.absent(sessionId) ? (
         <p className={`mt-2 text-xs ${textMutedOnCanvas}`} data-testid="agent-session-ended">
           {ENDED_SESSION_LINE}
         </p>

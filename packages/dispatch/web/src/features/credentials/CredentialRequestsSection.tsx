@@ -215,7 +215,7 @@ export function CredentialRequestsSection({
 }: {
   credentials: CredentialRequests;
 }): ReactNode {
-  const { agents, complete, isError, isPending, refilling } = useAgentStates({
+  const list = useAgentStates({
     sessions: requests.flatMap((row) => [row.session?.enrollment, row.session?.request]),
   });
   if (status === "failed") {
@@ -239,14 +239,7 @@ export function CredentialRequestsSection({
             {awaitsDecision(row) ? <PendingRowLine row={row} /> : <ExpiredRowLines row={row} />}
             <div className="mt-0.5 flex flex-col gap-0.5 text-xs">
               {signInScopes(row) === null ? (
-                <CredentialSessionLines
-                  agents={agents}
-                  complete={complete}
-                  isError={isError}
-                  isPending={isPending}
-                  refilling={refilling}
-                  session={row.session}
-                />
+                <CredentialSessionLines list={list} session={row.session} />
               ) : (
                 <SignInReasonLine reason={row.reason} />
               )}

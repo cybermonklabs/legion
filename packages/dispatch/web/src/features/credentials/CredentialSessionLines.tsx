@@ -4,6 +4,7 @@ import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { CredentialSession } from "../../api/types";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { AgentName } from "../refs/AgentName";
+import type { AgentList } from "../refs/agent-registry";
 import {
   type CredentialSessionLine,
   type CredentialSessionRow,
@@ -63,36 +64,35 @@ function CredentialSessionLineText({
  * (`CredentialRequestsSection.tsx`, the one caller: a machine login carries no session id, so the
  * machine page's facts show none). Each id is an `AgentName` and its full id, and a line says in
  * words when its session isn't running or could not be checked, and why when the agent list is
- * refilling. Takes the registry's rows (and their loading/error state, and whether their view
- * withheld a session) as props rather than reading them itself: the Inbox renders one of these per
- * pending row and reads the states of every row's sessions once, in its page-level
+ * refilling. Takes the registry's list (its rows, their loading/error state, and its word on a
+ * session it does not list) as a prop rather than reading it itself: the Inbox renders one of
+ * these per pending row and reads the states of every row's sessions once, in its page-level
  * `useAgentStates` call, and that one read decides every line's status, so the words follow the
  * same read as each name's mark. Renders bare text/links, no wrapping element: the call site
  * supplies its own layout.
  */
 export function CredentialSessionLines({
-  agents,
-  complete,
-  isError,
-  isPending,
-  refilling,
+  list,
   session,
 }: {
-  agents: readonly CredentialSessionRow[];
-  complete: boolean;
-  isError: boolean;
-  isPending: boolean;
-  refilling: boolean;
+  list: Pick<
+    AgentList<CredentialSessionRow>,
+    "absent" | "agents" | "isError" | "isPending" | "refilling"
+  >;
   session: CredentialSession | undefined;
 }): ReactNode {
-  const lines = credentialSessionLines(session, agents, isError || isPending, complete);
+  const lines = credentialSessionLines(session, list, list.isError || list.isPending);
   if (lines.length === 0) {
     return <span className={textMutedOnCanvas}>No session named.</span>;
   }
   return (
     <>
       {lines.map((line) => (
-        <CredentialSessionLineText key={line.source ?? line.id} line={line} refilling={refilling} />
+        <CredentialSessionLineText
+          key={line.source ?? line.id}
+          line={line}
+          refilling={list.refilling}
+        />
       ))}
     </>
   );

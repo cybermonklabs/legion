@@ -828,8 +828,8 @@ export function useReferenceData(
   // read. That answer need not be complete: a view that withheld a session (`complete` false) can
   // hide the role's holder, so its "no holder" sends the reference to the collaborators too, and
   // a role the issue records is named on such a page. A role neither answer knows is no target
-  // only once a complete view lists no holder of it, since an incomplete view says nothing of a
-  // role nobody it lists holds: it then reads as the words its writer wrote, with no link. A
+  // only once the registry's answer says nobody holds it (`roleAbsent`), which only an answer that
+  // withheld no session says: it then reads as the words its writer wrote, with no link. A
   // collaborators answer made while the Legion registry did not answer holds no role of anyone,
   // so it is no answer about this one.
   const recordIssue = useContext(RecordIssue);
@@ -844,7 +844,8 @@ export function useReferenceData(
     (roleRoute !== undefined && recordedRoles(collaborators?.data?.agents).has(roleRoute.role));
   const roleUnknown =
     roleUnheld &&
-    registry.complete &&
+    roleRoute !== undefined &&
+    registry.roleAbsent(roleRoute.role) &&
     !roleKnown &&
     (collaborators === undefined ||
       collaborators.data?.legion_registry === "ok" ||

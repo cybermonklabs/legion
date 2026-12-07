@@ -1796,6 +1796,72 @@ test("Send pressed before the view of every session answers waits, then goes onc
   }
 });
 
+// The view of every session held again over the rows its last hold left in its read: a send that
+// named Planner held the view until the draft named nobody, and the view went. Builder started
+// since, so those rows do not list it. A draft that pastes Builder and is sent before the view's
+// new answer waits for that answer, and goes in the mode its rows give, Aside, never in Send, the
+// mode of a draft whose party no row lists.
+test("Send pressed while the view of every session is held again waits for its new answer, not the rows its last hold left", async () => {
+  const user = userEvent.setup();
+  const asidePlanner: Agent = { ...planner, capabilities: ["aside", "btw"] };
+  const builder: Agent = { ...worker, capabilities: ["aside"], session_id: "C", title: "Builder" };
+  const views = serveListViews();
+  views.agents.serve([asidePlanner]);
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { queryClient, view } = renderComposer();
+  const everySession = () =>
+    views.agents
+      .subscribes()
+      .filter(({ view }) => view.kind === "agents" && "all" in view && view.seen !== true);
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("[@Planner](dispatch://agent/A) first");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(createComment).toHaveBeenCalledWith(
+        "CORE-1",
+        { body: "[@Planner](dispatch://agent/A) first", delivery: "aside" },
+        keyedAttempt
+      )
+    );
+    // The sent draft named its party, and the emptied one names nobody: the view goes.
+    await waitFor(() => expect(field.value).toBe(""));
+    const first = everySession()[0];
+    if (first === undefined) throw new Error("the composer held no view of every session");
+    await waitFor(() =>
+      expect(views.sockets.latest().unsubscribes()).toContainEqual({
+        type: "unsubscribe",
+        sub: first.sub,
+      })
+    );
+    await waitFor(() =>
+      expect(queryClient.getQueryState(["live", "agents", "all"])).toBeUndefined()
+    );
+
+    views.agents.serve([asidePlanner, builder]);
+    views.agents.hold();
+    await user.click(field);
+    await user.paste("[@Builder](dispatch://agent/C) second");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText(COMPOSER_WORDS.waitingForSessions);
+    expect(everySession()).toHaveLength(2);
+    expect(createComment).toHaveBeenCalledTimes(1);
+
+    await views.agents.release();
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
+    expect(createComment).toHaveBeenLastCalledWith(
+      "CORE-1",
+      { body: "[@Builder](dispatch://agent/C) second", delivery: "aside" },
+      keyedAttempt
+    );
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+  }
+});
+
 // A process of an older build refuses the view of every session (`INVALID_FRAME`), and its list
 // reads `GET /api/v1/agents` once in its place (`api/live-list-projection.ts`): that read's answer
 // ends a waiting press as the view's first frame would, and the press goes in the mode its rows
@@ -1900,7 +1966,7 @@ test("opening the picker takes the live agents snapshot without refetching a rou
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  queryClient.setQueryData(["agents"], [planner]);
+  queryClient.setQueryData(["agents"], { complete: true, rows: [planner] });
   const view = render(
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <QueryClientProvider client={queryClient}>
