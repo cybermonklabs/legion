@@ -78,14 +78,14 @@
 # step of verification-results.sh, dispatch-claimant-delivery.sh and architecture-kinds.sh that
 # starts Dispatch give Dispatch the caller's raw DSN, and Dispatch opens its pool from that text
 # with pgxpool.ParseConfig (PoolConfig, packages/envoy/internal/dispatch/store/store.go). Two facts
-# keep those five safe. The pinned pgx reads these shapes as libpq does, because pgx v5.11.0's own
+# keep those five safe. The pinned pgx reads these shapes as libpq does, because pgx v5.13.0's own
 # pgconn/parse_url.go is written to match libpq's URI parser and says so in its first comment.
 # And all five run Dispatch with DISPATCH_DEV_SIGNIN=1, whose boot reads the host again with pgx
 # and refuses one that is not loopback (loopbackDatabase,
 # packages/envoy/cmd/dispatch/boot_config_features.go).
 #
-# Nothing enforces that pin. The pin is `github.com/jackc/pgx/v5 v5.11.0` in
-# packages/envoy/go.mod:31 and packages/daemon/go.mod:13, with its checksum in each go.sum.
+# Nothing enforces that pin. The pin is `github.com/jackc/pgx/v5 v5.13.0` in
+# packages/envoy/go.mod and packages/daemon/go.mod, with its checksum in each go.sum.
 # .github/dependabot.yml covers the github-actions ecosystem alone, so no automation raises pgx,
 # and no CI job runs `go mod tidy`, `go mod verify` or any other check that reads which pgx
 # version is in use. dispatch://INFRA-2338 tracks that gap. A raise is a deliberate edit of those

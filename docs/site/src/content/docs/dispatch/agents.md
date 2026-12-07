@@ -459,6 +459,13 @@ If a different row holds focus, it keeps focus.
   the session reports that the turn is running and can be stopped. Send still works while Stop
   waits for the session. The result stays visible until your next send or Stop press, even if a
   queued message starts another turn in the meantime.
+
+  When no session listened for the stop, the result says "The stop reached no session. Nothing
+  stopped."
+  When the session did not answer in time or its answer could not be read, the result says "The
+  session did not answer. The turn may still stop."
+  An older Dispatch build that does not say why it got no answer shows that same uncertain result.
+  The uncertain result changes to "The turn has ended." when the session reports that the pressed turn ended.
 - **Not run** means a stop removed a queued message before the session ran it. The message keeps
   that mark when anyone opens the conversation again. **Send again** sends its text as a new
   message in the current **Send as** mode.
