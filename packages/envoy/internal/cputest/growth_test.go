@@ -6,7 +6,7 @@ import "testing"
 // work at small and of scale times as many at large grows about scale times, and one of scale times
 // scale times as many at large, as a walk for each pair of units does, about scale times scale,
 // past any bound of the first. The inputs of a third pair take growthBuildSteps to build, many times
-// the work of a run, and its growth is still about scale: MeasureThread builds every run of a window
+// the work of a run, and its growth is still about scale: measureThread builds every run of a window
 // before the window opens, where a build in the window would read the smaller side's eight builds
 // against the larger side's one, under a growth of 2.
 func TestGrowthReadsHowTheWorkOfARunGrows(t *testing.T) {
