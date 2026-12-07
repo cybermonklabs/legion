@@ -180,7 +180,7 @@ Strict readers, including NATS session admission, reject missing or invalid vali
 Each holder uses its own monotonic send time plus `valid_for`, not receipt time or a difference between hosts' clocks.
 The opener, every resumed waiter and every cached use share that flight's deadline.
 The holder checks it again after proof or replay-storage work, and NATS after its final hold-row read.
-An exhausted answer admits nobody, without a same-request retry. Zero is expired.
+An exhausted answer admits nobody. Dispatch and the listener ask the broker once more for an answer that ran out during proof or replay-storage work, and decide the request on that answer, held to its own deadline, without checking the proof again; every other exhausted answer gets no same-request retry. Zero is expired.
 A passed not-held deadline keeps its separate unavailable outcome, and a live held token stays held.
 The absolute `exp` and `not_held_until` fields remain readable.
 They set no local admission timer, but still bound a NATS user's protocol expiry.

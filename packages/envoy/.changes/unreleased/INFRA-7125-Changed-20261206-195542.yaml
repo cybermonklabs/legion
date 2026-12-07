@@ -8,12 +8,14 @@ body: |-
   or the NATS hold row is read. An answer that names no `valid_for`, as every answer of a broker
   built before it does, or names a count outside 0 to 8, admits nobody and is answered as a broker
   that could not be reached (503 `BROKER_UNAVAILABLE`, NATS `broker_unreachable`); so is an answer
-  that ran out before admission. An answer of 0 is an expired token, or, where the person's
-  not-held deadline has passed, the existing deadline-passed refusal. The broker that writes
-  `valid_for` must be deployed before this release. The verifier's answer cache now holds 44,000
-  answers, and Dispatch and the listener export the most distinct live tokens they have seen at
-  once (`envoy_dispatch_broker_token_live_peak`, `envoy_listener_broker_token_live_peak`) beside
-  that capacity (`envoy_dispatch_broker_token_cache_capacity`,
+  that ran out before admission, though Dispatch and the listener first ask the broker once more
+  for an answer that ran out while the proof's replay record was written. An answer of 0 is an
+  expired token, or, where the person's not-held deadline has passed, the existing
+  deadline-passed refusal. The broker that writes `valid_for` must be deployed before this
+  release. The verifier's answer cache now holds 44,000 answers, and Dispatch and the listener
+  export the most distinct live tokens they have seen at once
+  (`envoy_dispatch_broker_token_live_peak`, `envoy_listener_broker_token_live_peak`) beside that
+  capacity (`envoy_dispatch_broker_token_cache_capacity`,
   `envoy_listener_broker_token_cache_capacity`).
 time: 2026-12-06T19:55:42Z
 custom:

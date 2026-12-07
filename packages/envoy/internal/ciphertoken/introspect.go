@@ -227,14 +227,16 @@ var errRanOut = fmt.Errorf("%w: its answer ran out before the caller was admitte
 
 // Exhausted is what a holder answers for answer, a live answer whose deadline, the send of its
 // introspection plus ValidFor, is not after the holder's clock: the answer admits nobody, not
-// even once, and is never asked for again within the request. An answer that holds for no time
-// at all (ValidFor 0) is one the broker counted none for: ErrStandingLapsed where the person's
-// not-held deadline bounded it (standingBound), ErrExpiring where the token's expiry did, and
-// ErrNotActive for an answer that names no expiry, which no validity can be counted against. An
-// answer that held for a while and ran out before its caller was admitted — an introspection
-// that took longer than its validity, a wait on another request's introspection, a proof check
-// whose replay store waited — is ErrBrokerUnreachable: the token may well be live, and its
-// caller comes back.
+// even once. An answer that holds for no time at all (ValidFor 0) is one the broker counted none
+// for: ErrStandingLapsed where the person's not-held deadline bounded it (standingBound),
+// ErrExpiring where the token's expiry did, and ErrNotActive for an answer that names no expiry,
+// which no validity can be counted against. An answer that held for a while and ran out before
+// its caller was admitted — an introspection that took longer than its validity, a wait on
+// another request's introspection — is ErrBrokerUnreachable: the token may well be live, and its
+// caller comes back. Such an answer is never asked for again within the request, with one
+// exception: for an answer that ran out while Verify checked its proof, because the replay store
+// waited, Verify asks the broker once more and decides on that answer (Verifier.Verify), so that
+// request is answered this error only where the fresh answer ran out too.
 func Exhausted(answer Introspection) error {
 	if answer.ValidFor == nil || *answer.ValidFor != 0 {
 		return errRanOut

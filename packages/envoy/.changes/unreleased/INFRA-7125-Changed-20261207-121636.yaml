@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  Dispatch and the Envoy listener no longer refuse with `503 BROKER_UNAVAILABLE` a request whose
+  broker answer was live when it was read and ran out while the request's DPoP proof was recorded
+  (Dispatch's Postgres insert, the listener's NATS create). They ask the broker once more and
+  decide the request on that answer, held to its own `valid_for` deadline, without checking the
+  spent proof again. The fresh answer must name the key the proof was checked against, or the
+  request is refused as a key mismatch (`401 BROKER_TOKEN_KEY_MISMATCH` in Dispatch, the listener's
+  `401`). A token revoked between the two answers is refused as not live, and a fresh answer that
+  also runs out on its way is still `503 BROKER_UNAVAILABLE`, after that one more introspection
+  and no third. A token used once per `valid_for`, as at ten times the projected load, found its
+  cached answer at its deadline and was refused this way; the second introspection now serves it.
+  Every admission still comes before its own answer's send plus `valid_for`, so the revocation
+  bound is unchanged.
+time: 2026-12-07T12:16:36Z
+custom:
+    Issue: INFRA-7125

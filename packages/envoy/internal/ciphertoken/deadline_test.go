@@ -3,7 +3,8 @@
 // validity the answer names (Introspection.ValidFor), measured on the verifier's own monotonic
 // clock. The deadline is checked for the request that opened the introspection, for each request
 // that waited on it, for each request the cache serves and again once a proof's replay store has
-// answered; one introspection is in flight for each token; the cache retains 44,000 answers; the
+// answered, where an answer that ran out meanwhile has the broker asked once more; one
+// introspection is in flight for each token; the cache retains 44,000 answers; the
 // verifier counts its peak of live tokens past what the cache retains; and an answer that names no
 // validity, as an older broker's does, admits nobody.
 package ciphertoken_test
@@ -162,15 +163,24 @@ func (s slowReplay) CheckAndSetDPoPProofUsed(ctx context.Context, jti, jkt, nonc
 //     validity, is ErrStandingLapsed.
 //   - Steps of the wall clock, a day forward and two back, with the monotonic clock standing still,
 //     keep the answer; the monotonic clock reaching the deadline ends it.
-//   - A proof whose replay store answers at the deadline is ErrBrokerUnreachable, its proof spent;
-//     one that answers a nanosecond before it is admitted.
+//   - A proof whose replay store answers a nanosecond before the deadline is admitted on its one
+//     introspection. One whose store answers at the deadline has the broker asked once more, and
+//     the request is decided on that answer, its proof not checked again: admitted as the fresh
+//     answer's caller; ErrNotActive where the token was revoked between the two answers;
+//     ErrKeyMismatch where the fresh answer names another key; and ErrBrokerUnreachable where the
+//     fresh answer also runs out on its way, after two introspections and not three.
 //
 // Controls, each failing its row: counting the validity from the answer's arrival keeps the answer
 // past the send plus three seconds (the first row) and admits the late waiter; counting it from a
 // waiter's own arrival admits the late waiter; live checking no deadline admits the answers that
 // arrived at or after theirs, the zeros and the expired flight; Verify checking none after the
-// proof admits the proof that answered at the deadline; deriving the deadline from Options.Now in
-// place of the elapsed clock ends the answer at the wall clock's step forward.
+// proof admits the first answer's caller at the deadline on one introspection, and the revoked,
+// the other key's and the slow fresh answer's rows; Verify answering an answer that ran out during
+// the proof check ErrBrokerUnreachable with no second introspection fails every row that asks
+// again; checking the proof again on the fresh answer refuses the fresh caller as a replay; not
+// comparing the fresh answer's key admits the other key; asking a third time costs the slow fresh
+// flight a third introspection; deriving the deadline from Options.Now in place of the elapsed
+// clock ends the answer at the wall clock's step forward.
 func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 	t.Run("the initial caller and a cached caller", func(t *testing.T) {
 		r := newDeadlineRig(t)
@@ -467,28 +477,62 @@ func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 		}
 	})
 
+	// The rows of a replay store that waits: each first answer holds three seconds, and what the
+	// broker says by the end of the wait (meanwhile) is its answer to a second introspection.
+	thief := newSigner(t)
+	fresh := func(jkt string) ciphertoken.Introspection {
+		answer := answerFor(jkt, 3)
+		answer.Session = "ses_fresh"
+		return answer
+	}
 	for _, row := range []struct {
-		name     string
-		wait     time.Duration
-		admitted bool
+		name      string
+		wait      time.Duration
+		meanwhile func(r *deadlineRig, token, jkt string)
+		// want is Verify's error, nil where it admits the caller of session.
+		want           error
+		session        string
+		introspections int64
 	}{
-		{"a nanosecond short of the deadline", 3*time.Second - time.Nanosecond, true},
-		{"to the deadline", 3 * time.Second, false},
+		{name: "a nanosecond short of the deadline", wait: 3*time.Second - time.Nanosecond,
+			session: "ses_a1b2c3", introspections: 1},
+		{name: "to the deadline, the broker asked again", wait: 3 * time.Second,
+			meanwhile: func(r *deadlineRig, token, jkt string) { r.broker.Says(token, fresh(jkt)) },
+			session:   "ses_fresh", introspections: 2},
+		{name: "to the deadline, the token revoked meanwhile", wait: 3 * time.Second,
+			meanwhile: func(r *deadlineRig, token, _ string) { r.broker.Says(token, ciphertoken.Introspection{}) },
+			want:      ciphertoken.ErrNotActive, introspections: 2},
+		{name: "to the deadline, the next answer bound to another key", wait: 3 * time.Second,
+			meanwhile: func(r *deadlineRig, token, _ string) { r.broker.Says(token, fresh(thief.jkt)) },
+			want:      ciphertoken.ErrKeyMismatch, introspections: 2},
+		{name: "to the deadline, the next answer running out on its way", wait: 3 * time.Second,
+			meanwhile: func(r *deadlineRig, token, jkt string) {
+				r.broker.Says(token, fresh(jkt))
+				r.arriveAfter(3 * time.Second)
+			},
+			want: ciphertoken.ErrBrokerUnreachable, introspections: 2},
 	} {
 		t.Run("a proof whose replay store waits "+row.name, func(t *testing.T) {
 			var r *deadlineRig
-			r = newDeadlineRig(t, func(o *ciphertoken.Options) {
-				o.Replay = slowReplay{DPoPReplayStorage: o.Replay, wait: func() { r.mono.advance(row.wait) }}
-			})
 			caller := newSigner(t)
 			const token = "a-token-whose-proof-takes-its-time"
+			r = newDeadlineRig(t, func(o *ciphertoken.Options) {
+				o.Replay = slowReplay{DPoPReplayStorage: o.Replay, wait: func() {
+					r.mono.advance(row.wait)
+					if row.meanwhile != nil {
+						row.meanwhile(r, token, caller.jkt)
+					}
+				}}
+			})
 			r.broker.Says(token, answerFor(caller.jkt, 3))
-			_, err := r.verifier.Verify(t.Context(), caller.at(resourcePath, token))
+			decided, err := r.verifier.Verify(t.Context(), caller.at(resourcePath, token))
 			switch {
-			case row.admitted && err != nil:
-				t.Fatalf("Verify with the replay store answering %s = %v, want admitted", row.name, err)
-			case !row.admitted && (!unavailable(err) || errors.Is(err, ciphertoken.ErrProofInvalid)):
-				t.Fatalf("Verify with the replay store answering %s = %v, want ErrBrokerUnreachable after the proof verified", row.name, err)
+			case row.want == nil && (err != nil || decided.Session != row.session):
+				t.Fatalf("Verify with the replay store answering %s = %+v, %v; want the caller of %s admitted", row.name, decided, err, row.session)
+			case row.want != nil && !errors.Is(err, row.want):
+				t.Fatalf("Verify with the replay store answering %s = %+v, %v; want %v", row.name, decided, err, row.want)
+			case r.broker.Count() != row.introspections:
+				t.Fatalf("Verify with the replay store answering %s cost %d introspections, want %d: an answer that ran out while its proof was checked is asked for once more, and only once", row.name, r.broker.Count(), row.introspections)
 			}
 		})
 	}

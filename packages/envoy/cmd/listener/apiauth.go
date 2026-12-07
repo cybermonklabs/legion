@@ -469,9 +469,9 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			caller, err := auth.brokers.verify(r)
 			if err != nil {
 				if spend != nil {
-					// The one refusal that comes after the proof was spent is the broker's answer
-					// running out while the proof was recorded, a 503, whose proof is given back
-					// as a route's 503 gives it back.
+					// The refusals that come after the proof was spent are those of the second
+					// answer Verify asks for when the first ran out while the proof was recorded;
+					// of them a 503 has its proof given back as a route's 503 gives it back.
 					w = &proofReleasingWriter{ResponseWriter: w, r: r, spend: spend, logger: auth.logger}
 				}
 				refuseBrokerToken(w, auth.logger, r, auth.brokers, err)
@@ -596,11 +596,14 @@ func (a listenerAPIAuth) readEdgeCaller(w http.ResponseWriter, r *http.Request) 
 // credential gets here, so the answer tells an unauthenticated caller nothing about which
 // credentials this listener takes.
 //
-// One 503 here comes after the proof is spent: an answer that ran out while the spent-proof
-// store recorded the proof (ciphertoken.Verifier.Verify). An edge listener gives a body-less
-// request's proof back on it, as on a route's 503 (proofReleasingWriter), so the retry Google's
-// load balancer sends is judged afresh; on every other listener, and for a request with a body,
-// the retry with that proof meets it as a replay, and the client's own retry signs a fresh one.
+// One 503 here comes after the proof is spent. An answer that ran out while the spent-proof store
+// recorded the proof has ciphertoken.Verifier.Verify ask the broker once more and decide the
+// request on that answer, so the 503 comes only where that second ask fails too: the broker gave
+// no answer, its answer ran out on its way, or its person's not-held deadline has passed. An edge
+// listener gives a body-less request's proof back on it, as on a route's 503
+// (proofReleasingWriter), so the retry Google's load balancer sends is judged afresh; on every
+// other listener, and for a request with a body, the retry with that proof meets it as a replay,
+// and the client's own retry signs a fresh one.
 // Every other 503 comes before the proof is spent, so a retry of the same request with the same
 // proof is judged afresh: the broker is asked before the proof is checked
 // (ciphertoken.Verify), and a spent-proof store that did not answer recorded nothing the
