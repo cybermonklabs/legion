@@ -8,7 +8,7 @@ The rows hold only what the prompt does not give.
 | Wake | What to do |
 | --- | --- |
 | `owner-step` | Yours alone: your acceptance (`acceptance:owner`); accept as section 6 says. "An owner-step" in wake-routing-steps.md says when it comes again. |
-| `design-approved` | Once every gated step is `approved`, release the children (section 2). On a version a person's answer to a decision block wrote, start nothing. |
+| `design-approved` | Once every gated step is `approved` or `open_on_basis`, release the children (section 2). On a version a person's answer to an ask block wrote, start nothing. |
 | `design-changes-requested` | Revise the document of the step whose `status` is `changes_requested` as the reason asks, then request approval again ("The armed gate" in `skill://legion-architect/references/design-gate.md`) and end your turn. A late one for an older version: answer its reason if the latest does not. |
 | `phase-finished` | Read the results recorded against the issue's checks (`dispatch results --issue <issue>`), the pull request and its review; tell the working role of any gap. A departure in `plan.md` under `## Departures from the spec`: keep the plan while the Summary, requirements, checks, scope and settled decisions hold, else change the spec ("After approval" in design-gate.md). |
 | `task-stopped`, `retro-held`, `plan-not-taken` | "The notices" in `skill://legion-architect/references/plan-changes.md`. |
@@ -23,5 +23,5 @@ The rows hold only what the prompt does not give.
 | `provider-errors` | "An agent of your tree that needs an action" in operations.md. |
 | `worker-background-stalled` | Read the activity hold. For an adoption hold, check the holding claim named in the reason. End a hung job, or ask the controller to stop or retry the claim. |
 | `held` | `reason: "escalated"`: the controller has it; start nothing. No `reason`: answer the `worker-died` that comes with it; only your `escalate` hands it to the controller. |
-| `volume-near-full` | The issue volume stayed above its low mark after a cache sweep; read the issue and pod it names, then free or report the bytes as "A full issue volume" in wake-routing-steps.md says. |
+| `volume-near-full` | The issue volume stayed above its low mark after a cache sweep; read the issue and the pod that `volume.podUid` names, then free or report the bytes as "A full issue volume" in wake-routing-steps.md says. |
 | A reply on an ask you follow | Answer in its thread (`dispatch comment --reply-to <comment id>`) when it carries a question, a disagreement, a correction or a fact you lack. Under an approval request you must revise or hand back, `--reply-to-ask <ask id> --turn agent`, since a default reply gives the turn to the person. An approval or a settled answer draws no reply. Relay it to the responsible role. |

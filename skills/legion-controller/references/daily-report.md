@@ -26,7 +26,7 @@ Post when its `Events:` show no `message.created` from today.
 
 ## What
 
-One `dispatch message --issue <report KEY> --body-file -` of at most 2,000 characters, written as `skill://dispatch-writing-specs`'s "Rules for the text" say:
+One `dispatch message --issue <report KEY> --body-file -` of at most 2,000 characters, written as `skill://plain-words` says:
 every issue by its `dispatch://` link and what it does for the reader, every pull request by its URL.
 A day with nothing finished says so in one sentence; when the lists do not fit, give each list's count and name its priority 0 and 1 issues in board rank order.
 

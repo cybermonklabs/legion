@@ -857,6 +857,7 @@ The listener Deployment `<hostname>-listener` runs `envoy-listener` alone.
 With `mergeWindowImage`, a separate Deployment runs the conflict worker.
 `mergeWindowRepos` names the repositories whose merge window Dispatch runs.
 It defaults to an empty list, which leaves the window off even if the worker runs.
+`mergeWindowQueueCaps` gives each of those repositories its merge queue cap, and no repository has one by default.
 Tailscale Serve on the front door is the tailnet ingress on port 443, and proxies to the app's
 ClusterIP Service on port 8766, which also serves Dispatch's API in-cluster to the namespaces
 `allowedNamespaces` names; a NetworkPolicy refuses every other namespace. The front door's SOCKS5
@@ -889,7 +890,7 @@ resources each of those is, the sandbox and the public origin in the paragraph u
 | Three ClusterIP Services and three NetworkPolicies (two Services with `natsInCluster`) | Dispatch's API on port 8766, to the `allowedNamespaces` and the front door; the front door's SOCKS5 proxy on port 1055, to the app and the listener, neither the Service nor that rule rendered with `natsInCluster`, which leaves the front door's policy admitting nothing; the listener's API on port 9020, to the app. Each policy admits those sources alone among pods (Kubernetes still admits each pod's own node). | Not built |
 | Three Deployments | The app at `replicas` pods, the front door at `frontDoorReplicas` (2 by default) and the listener at `listenerReplicas` (1 by default), each `Recreate` at one pod and `RollingUpdate` (`maxUnavailable: 0`, `maxSurge: 1`) above one, by its own count. With `replaceUnderHold: true`, the app and the listener are `Recreate` at any count, with no `rollingUpdate` block, and carry `pulumi.com/skipAwait: "true"`; the front door keeps its strategy ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)). Every pod carries required pod anti-affinity on `kubernetes.io/hostname` and a `topology.kubernetes.io/zone` spread with `minDomains: 2`, both over its own Deployment's pods, and every serving container a startup and a liveness probe ([The pods](#the-pods)). The app's pre-stop wait and termination grace period are `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 seconds by default, around the stop it is built for; the listener has a five-second pre-stop wait and a 40-second grace period for its own. The front door has 60 seconds, for its drain ([The front door](#the-front-door)). Every container has equal requests and limits. A pod template whose Deployment has no PodDisruptionBudget carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`; one whose Deployment has a budget does not. | Not built |
 | Up to three PodDisruptionBudgets | `<hostname>` with `appPdbMinAvailable`, `<hostname>-tailnet` with `frontDoorPdbMinAvailable` and `<hostname>-listener` with `listenerPdbMinAvailable`, each over its own Deployment's pods (`app=<name>`) alone, with that `minAvailable` and Kubernetes' default `unhealthyPodEvictionPolicy`, so a drain cannot take that workload below that many ready pods. | Not built |
-| With `mergeWindowImage` only: Deployment, ClusterIP Service and NetworkPolicy `<hostname>-merge-window` | The merge window's conflict worker, `envoy-merge-window` from the image `mergeWindowImage` pins by digest: one pod (16 CPU, 32Gi of memory and 1Gi of ephemeral storage, `Recreate`, probes on `/livez`; at 16 CPU the worker answered one base of cybermonklabs/legion, 14,960 questions, and one of the deployment repository, 8,871 questions, within the evaluator's 5-minute ask bound in each of four runs of each repository, as it did in three more runs on legion bases of 22,318 and 23,079 questions (eleven runs in all), each with a maintenance pass inside the base: `dispatchMergeWindowPod`) that runs as the image's non-root user with a read-only root filesystem, mounts no account token, and holds no Dispatch secret, since each request carries the fetch token it needs. Like the pods of the three Deployments above, it names `priorityClassName` when that input is set, carries the required anti-affinity on `kubernetes.io/hostname` and the `topology.kubernetes.io/zone` spread over its own Deployment's pods, and, with no PodDisruptionBudget, `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`. Its clones live on a generic ephemeral volume of 20Gi at `/var/lib/merge-window`, made and deleted with the pod by the cluster's default StorageClass, because Autopilot rejects a pod with more than 10Gi of ephemeral storage, an `emptyDir` included. The Service serves port 8780 and the policy admits the app's pods alone, since the worker's API has no authentication of its own. The app's `DISPATCH_MERGE_WINDOW_WORKER_URL` is `http://<hostname>-merge-window.<namespace>.svc.cluster.local:8780`. A non-empty `mergeWindowRepos` also renders `DISPATCH_MERGE_WINDOW_REPOS` in the app pod, with the entries joined by commas in input order. The component renders no image pull secret, and the release's first push creates the GHCR package `ghcr.io/cybermonklabs/legion/envoy-merge-window` private, so an organization owner sets that package public after that first push; until then the pod's pull fails and so does the update that renders it. Without `mergeWindowImage`, the worker and both settings are absent. `clusterOnly` refuses `mergeWindowImage` and a non-empty `mergeWindowRepos`. | Not built |
+| With `mergeWindowImage` only: Deployment, ClusterIP Service and NetworkPolicy `<hostname>-merge-window` | The merge window's conflict worker, `envoy-merge-window` from the image `mergeWindowImage` pins by digest: one pod (16 CPU, 32Gi of memory and 1Gi of ephemeral storage, `Recreate`, probes on `/livez`; at 16 CPU the worker answered one base of cybermonklabs/legion, 14,960 questions, and one of the deployment repository, 8,871 questions, within the evaluator's 5-minute ask bound in each of four runs of each repository, as it did in three more runs on legion bases of 22,318 and 23,079 questions (eleven runs in all), each with a maintenance pass inside the base: `dispatchMergeWindowPod`) that runs as the image's non-root user with a read-only root filesystem, mounts no account token, and holds no Dispatch secret, since each request carries the fetch token it needs. Like the pods of the three Deployments above, it names `priorityClassName` when that input is set, carries the required anti-affinity on `kubernetes.io/hostname` and the `topology.kubernetes.io/zone` spread over its own Deployment's pods, and, with no PodDisruptionBudget, `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`. Its clones live on a generic ephemeral volume of 20Gi at `/var/lib/merge-window`, made and deleted with the pod by the cluster's default StorageClass, because Autopilot rejects a pod with more than 10Gi of ephemeral storage, an `emptyDir` included. The Service serves port 8780 and the policy admits the app's pods alone, since the worker's API has no authentication of its own. The app's `DISPATCH_MERGE_WINDOW_WORKER_URL` is `http://<hostname>-merge-window.<namespace>.svc.cluster.local:8780`. A non-empty `mergeWindowRepos` also renders `DISPATCH_MERGE_WINDOW_REPOS` in the app pod, with the entries joined by commas in input order, and a non-empty `mergeWindowQueueCaps` renders `DISPATCH_MERGE_WINDOW_QUEUE_CAPS` there, its `owner/name=<cap>` entries in the order of the names. The component renders no image pull secret, and the release's first push creates the GHCR package `ghcr.io/cybermonklabs/legion/envoy-merge-window` private, so an organization owner sets that package public after that first push; until then the pod's pull fails and so does the update that renders it. Without `mergeWindowImage`, the worker and the settings are absent. `clusterOnly` refuses `mergeWindowImage`, a non-empty `mergeWindowRepos` and a non-empty `mergeWindowQueueCaps`. | Not built |
 
 Four inputs change what the first four rows register:
 
@@ -1211,6 +1212,12 @@ A non-empty list requires the digest-pinned `mergeWindowImage` and is refused wi
 The component refuses invalid repository names and any entry that contains commas or whitespace.
 Dispatch lowercases the names and ignores duplicates.
 
+`mergeWindowQueueCaps` is an optional map of a repository's `owner/name` to its merge queue cap, a whole number of at least 1: the merge window frees a pull request for entry into that repository's queue only while the queue holds fewer entries than its cap, ready ones first, the highest delivery rank first.
+The component renders the caps in `DISPATCH_MERGE_WINDOW_QUEUE_CAPS` as `owner/name=<cap>` entries, in the order of the names, separated by commas.
+An empty map is the default: the component omits the variable and no repository has a cap.
+Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, a cap below 1, and the map with `clusterOnly`.
+A change of a cap is a change of the app's environment, so the next update rolls the app, and the window judges by the new cap from its first pass after the restart.
+
 `databaseVersion` defaults to `POSTGRES_18`, `databaseTier` to `db-custom-4-15360`, `namespace`
 to `dispatch`, and `deletionProtection` to `true`; it sets both Pulumi's own guard and the Cloud SQL
 instance's `deletionProtectionEnabled`, which refuses a delete from the API or the console too,
@@ -1485,7 +1492,7 @@ with the clause naming each sign-in input still unset.
 Without the tailnet group the outside origin's host is not `publicOrigin`'s, as beside the front door it is not the front door's.
 An `envoyImage` whose `envoy-dispatch` predates the two
 settings ignores both, as it ignores every variable its settings table
-(`packages/envoy/cmd/dispatch/settings.go`) does not list.
+(`packages/envoy/cmd/dispatch/settings_<feature>.go`) does not list.
 
 `signInPasskey`, unset by default, renders `DISPATCH_SIGNIN_PASSKEY=1` on the app's container,
 right after `DISPATCH_OUTSIDE_ORIGIN`, which turns on Dispatch's passkey sign-in at `outsideOrigin`
@@ -1783,9 +1790,9 @@ rendered and `/api/v1` has no end. Arming the end needs an `envoy-infra` release
 input and no Dispatch release, but it takes effect only on an `envoyImage` whose `envoy-dispatch`
 reads the setting, the first `legion-envoy` release that carries pull request #4274 or a later
 one, the release that first serves `/api/v2`: an older one ignores it, as it ignores every
-variable its settings table (`packages/envoy/cmd/dispatch/settings.go`) does not list. Whatever
-this input says, a `/api/v1` route's answer of such a release, and an unknown `/api/v1` path's,
-carries a `Deprecation` header and a
+variable its settings table (`packages/envoy/cmd/dispatch/settings_<feature>.go`) does not list.
+Whatever this input says, a `/api/v1` route's answer of such a release, and an unknown
+`/api/v1` path's, carries a `Deprecation` header and a
 `Link` header: a route's own answer names the `/api/v2` route that answers for it, or
 `GET /api/v2`, and an unknown path's answer, the cookie-origin guard's refusal and, once the end
 has passed, the `410` name
@@ -1815,8 +1822,8 @@ rule refuses that `backlog` while an issue under the root is in work. Set it wit
 of the earlier setting serving beside the new one ([The pods](#the-pods)). Unset, nothing is
 rendered, so a deployment that leaves it unset renders the pod it always had. An `envoyImage`
 whose `envoy-dispatch` predates the setting ignores it, as it ignores every variable its
-settings table (`packages/envoy/cmd/dispatch/settings.go`) does not list. Setting or unsetting
-it replaces the app's pods as any change to its pod template does.
+settings table (`packages/envoy/cmd/dispatch/settings_<feature>.go`) does not list. Setting or
+unsetting it replaces the app's pods as any change to its pod template does.
 
 `legionStatusScope`, `false` by default, turns on Dispatch's refusal of three writes of a Legion
 issue: `true` renders `DISPATCH_LEGION_STATUS_SCOPE=on` on the `envoy-dispatch` container alone,
@@ -1827,14 +1834,15 @@ them to a credential that holds neither the `person` scope nor `legion-status`, 
 status write of the architect of an issue above, of the issue's own project. A Legion issue
 carries the `legion` label, in any letter case, or is under an issue of its own project that
 carries it. The setting's row in
-`packages/envoy/cmd/dispatch/settings.go`, which `envoy-dispatch settings` prints, is the one
+`packages/envoy/cmd/dispatch/settings_legion.go`, which `envoy-dispatch settings` prints, is the one
 place of the procedure: which releases to deploy first, and the four conditions on each project's
 Legion daemon and controller under which an operator sets the input. The refusal needs no
 one-time step and no crossing: a pod with the setting off beside one with it on takes those writes
 until the roll ends. Unset, nothing is rendered, so a deployment that leaves it unset renders the
 pod it always had. An `envoyImage` whose `envoy-dispatch` predates the setting ignores it, as it
-ignores every variable its settings table (`packages/envoy/cmd/dispatch/settings.go`) does not
-list. Setting or unsetting it replaces the app's pods as any change to its pod template does.
+ignores every variable its settings table (`packages/envoy/cmd/dispatch/settings_<feature>.go`)
+does not list. Setting or unsetting it replaces the app's pods as any change to its pod
+template does.
 
 `priorityClassName`, `appPdbMinAvailable`, `frontDoorPdbMinAvailable` and
 `listenerPdbMinAvailable` protect the pods from being displaced; with none set the component
@@ -1972,7 +1980,22 @@ App id: `aws:WebhookListener`'s `verdictAppId`, or its `reviewerAppId` where `ve
 given, since the listener then reads `ENVOY_REVIEWER_APP_ID` as its verdict App, so Dispatch's CI
 reconcile pass accepts the same App's `tester` and `architect` check runs as the listener.
 
-The Azure embedder's inputs are a third optional group, which takes no secret value either, and
+`mergeGroupCancels`, `cancelAppClientId`, `cancelAppId` (the cancel App's numeric ID), `cancelAppPrivateKeySecretName` and `cancelAppPrivateKeySecretKey` (all plain) turn on Dispatch's merge-group cancel.
+Each entry of `mergeGroupCancels` is `<owner>/<repo>/<workflow file>`, such as `acme/widgets/ci.yaml`: a workflow whose runs of a replaced or removed merge group Dispatch cancels from GitHub's `merge_group` webhook.
+The component renders the list in `DISPATCH_MERGE_GROUP_CANCELS`, in order, as given and separated by commas.
+The cancel runs under a GitHub App of its own, never the App above: `DISPATCH_CANCEL_APP_CLIENT_ID` and `DISPATCH_CANCEL_APP_ID` are plain env vars, and `DISPATCH_CANCEL_APP_PEM_B64` is a `secretKeyRef` to the key `cancelAppPrivateKeySecretKey` of the existing Kubernetes Secret `cancelAppPrivateKeySecretName` in the component's namespace, which holds that App's PEM private key or the base64 of that PEM.
+As with the App's key, the component never creates that Secret, the Deployment does not wait on it, and the key never enters Pulumi config, an output or the state: the component holds the Secret's name and key alone.
+The cancel App's three variables follow the App's three (and `DISPATCH_VERDICT_APP_ID` when given) on the app's `envoy-dispatch` container alone, after the list when it is given, and render only when the cancel App's inputs are set; unset, the app's pod template is unchanged.
+The four cancel App inputs are set all four or none, and a list needs them.
+The cancel App renders without a list too, and Dispatch builds no cancel from it, so unsetting `mergeGroupCancels` alone turns the cancel off.
+The component holds the list, whether the cancel App is set and its ID to the rules Dispatch's boot reads them by: the boot trims each value, counts a blank one as unset and takes a repeated entry once.
+Two refusals of the list are the component's own, since each element of Pulumi's list is one entry: a lone blank element, which the boot reads as no list (it refuses a blank entry beside others), and an element holding a comma, which the boot splits at its commas.
+The cancel App's key is never parsed here; Dispatch parses it at boot whenever the cancel App's three variables are set, with or without a list.
+So after the cancel is turned off by unsetting only `mergeGroupCancels`, the Secret must still exist and its key must still parse, or Dispatch does not start.
+The component renders these inputs whether or not the App above is set, but the cancel runs only where the Dispatch process also has its primary GitHub App, from the App's inputs or the data dir's `app.json`: that App's delivery intake records the `merge_group` events the cancel acts on, and without it the process logs `dispatch: merge group cancel off` and starts no cancel.
+`clusterOnly` refuses each of the five.
+
+The Azure embedder's inputs are another optional group, which takes no secret value either, and
 which reaches the app's `envoy-dispatch` container alone. `azureEmbedEndpoint` turns meaning search
 onto Azure AI Foundry: `DISPATCH_EMBEDDER=azure` and `DISPATCH_AZURE_EMBED_ENDPOINT`, the base URL
 the embeddings route is appended to (`https://<resource>.services.ai.azure.com/models`). It comes
@@ -2084,10 +2107,14 @@ service's, a `signInOutside` without the sign-in inputs, a `signInPasskey` witho
 or the sign-in inputs or beside `signInOutside`, a `signInWorkspaceDomains` without the sign-in
 inputs or with an entry Dispatch would refuse, an
 `appClientId`, `appId`, `appPrivateKeySecretName` or `appPrivateKeySecretKey` set without the
-others (each missing input named), an `appId` that is not digits or is 0, an
+others (each missing input named), an `appId` that is not digits or is outside 1 to
+9223372036854775807 (Dispatch reads it as an int64), an
 `appPrivateKeySecretName` that is not a DNS subdomain, an `appPrivateKeySecretKey` that is no
 Secret's key (as `seedSecretKey`'s rule above), a `verdictAppId` without the App, blank, or not a
-GitHub App id (a whole number above 0 with no leading zero), and an `agentSecretsUrl` that is not an absolute http(s) URL with no path; and,
+GitHub App id (a whole number above 0 with no leading zero),
+a `mergeGroupCancels` entry (named by its index) that is blank, that is not `<owner>/<repo>/<workflow file>`, whose repository `mergeWindowRepos` would refuse, or whose workflow is no file name ending in `.yaml` or `.yml` (letters, digits, `_`, `.` and `-`, starting with neither `.` nor `-`, with at most 251 characters before that ending), each checked with the whitespace around it trimmed,
+a `mergeGroupCancels` without the cancel App, a cancel App set in part (each missing input named, a blank value counting as unset), a `cancelAppId` that Dispatch does not read as a decimal number from 1 to 9223372036854775807 (a signed 64-bit integer), a `cancelAppPrivateKeySecretName` that is not a DNS subdomain, a `cancelAppPrivateKeySecretKey` that is no Secret's key,
+and an `agentSecretsUrl` that is not an absolute http(s) URL with no path; and,
 of the Azure embedder's group, any `azureEmbed` input without `azureEmbedEndpoint`, an endpoint
 without `azureEmbedTokensPerMinute` or with one below 1, both credential forms or neither,
 `azureTenantId` or `azureClientId` without the other, an `azureFederationAudience` without them or
@@ -4536,7 +4563,7 @@ Three clients ping the server every 1 s: the Legion daemon, on every connection 
 (`packages/daemon/internal/natsauth/natsauth.go`, `detectSilentCuts`), and Dispatch's server and the
 session listener's stream connection, through `bus.WithSilentCutDetection`
 (`packages/envoy/internal/bus/nats.go`), which Dispatch sets in `serverBus`
-(`packages/envoy/cmd/dispatch/main.go`) and the listener in `listenerStreamOptions`
+(`packages/envoy/cmd/dispatch/startup_message_bus.go`) and the listener in `listenerStreamOptions`
 (`packages/envoy/cmd/listener/main.go`). The TypeScript plugins ping every 10 s
 (`packages/envoy-client/src/nats-connection.ts`, `NATS_PING_INTERVAL_MS`). Each client PING sets
 the server's `lastIn`, so while these connections are up the server skips the 20 s PING. The 1 s
@@ -5150,9 +5177,11 @@ daemon code that writes the bucket brings the daemon's grant.
 filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs` and
 `legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
 on every Legion daemon's state lane); the key-value calls for `envoy_webhook_redelivery`;
-publication of every session's agent-stream control subject; and subscription to every session's
-agent-stream frames. A `gcp:NatsHub` user with `dispatchMachineId` holds it. No session shares the
-user, so it holds none of `SessionPermissions`: it is a direct publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
+publication of every session's agent-stream control subject; subscription to every session's
+agent-stream frames; and publication and subscription on `dispatch.rooms.>` for document-room
+messages and their replies under the same prefix. A `gcp:NatsHub` user with `dispatchMachineId`
+holds it. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
+publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
 Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, taken
 off, so it still publishes that lane: `envoy-dispatch` publishes every event there. It still
 denies GitHub's lane: Dispatch publishes nothing there, and its redelivery sweep asks GitHub to

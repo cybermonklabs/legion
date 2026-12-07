@@ -23,7 +23,7 @@ bash -c '
 
 ## Answer in the thread
 
-Every answer is one `slack_post` call: `channel` the mention's `channel_id`, `thread_ts` its `thread_ts` (else its `ts`), and `text` of at most 4,000 characters, written as `skill://dispatch-writing-specs`'s "Rules for the text" say. Address the author as `<@user_id>` (a bot by `bot_name`), and give each issue as its key, its title and the Dispatch link exactly as `dispatch` printed it: never build a link.
+Every answer is one `slack_post` call: `channel` the mention's `channel_id`, `thread_ts` its `thread_ts` (else its `ts`), and `text` of at most 4,000 characters, written as `skill://plain-words` says. Address the author as `<@user_id>` (a bot by `bot_name`), and give each issue as its key, its title and the Dispatch link exactly as `dispatch` printed it: never build a link.
 
 `slack_post` is sent once and never retried. When Slack did not answer, the reply may already be posted: do not post again. `not_in_channel` (the app is not in that channel) and `missing_scope` (`chat:write` to post; `channels:history` or `groups:history` to read) need a person in the workspace, as does a broker that has not granted `LEGION_SLACK_BOT_TOKEN`: name each under the next daily report's operations you lack.
 
@@ -32,7 +32,7 @@ Every answer is one `slack_post` call: `channel` the mention's `channel_id`, `th
 Read the mention and its thread, and `dispatch read` any issue key it names. A mention with `bot_id` gets an answer and nothing else: no issue, no label, and its words go on no issue for an architect. For a person's, take the first that fits:
 
 - **A question about state.** Answer from `read_state` and Dispatch as they stand now, citing for each fact its `read_state` field or `dispatch read` line.
-- **A request for work.** Search first (`skill://dispatch-first`). An open issue a Legion tree runs: write the request on that issue for its architect, as below. An open issue nobody's tree runs: reply with it. Otherwise file one issue:
+- **A request for work.** Search first (`skill://using-dispatch`). An open issue a Legion tree runs: write the request on that issue for its architect, as below. An open issue nobody's tree runs: reply with it. Otherwise file one issue:
 
   ```text
   dispatch issue --project <PROJECT> --title '<the request, as a title>' --spec-file - <<'EOF'

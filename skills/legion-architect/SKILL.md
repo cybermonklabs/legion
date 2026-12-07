@@ -15,7 +15,7 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
 
 - Check each claim against the code as fetched now (the default branch your addressing line names, or the head under review), and tell each reader you dispatch to do the same.
 
-- Before you end a turn that waits on a person, make sure their question is open: a decision block, a `dispatch ask` or `dispatch request-approval`.
+- Before you end a turn that waits on a person, make sure their question is open: an ask block, a `dispatch ask` or `dispatch request-approval`.
   A root's questions go on the root: one on a child starts no wait, and the tree stands still.
   A child's own architect opens none; it sends each question to the architect above it with `envoy_publish`.
 
@@ -35,7 +35,7 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
 
 2. Where you doubt that a design is the right thing to build, state the problem to `task(agent="design-outsider")` and read its answer with `wait`: it asks whether the thing should exist at all, what the smallest thing that gives the person what they asked for is, and what to delete.
 
-3. A root: write and edit the spec as `skill://legion-architect/references/design-gate.md` says, since a new version closes the gate, except two kinds it names.
+3. A root: write and edit the spec as `skill://legion-architect/references/design-gate.md` says: a new version closes the gate, except as its "After approval" says.
    A child: as `skill://legion-architect/references/decomposition.md`, "Creating children", says.
 
 4. Decompose, adopt, split across repositories or record a wait on other work as `skill://legion-architect/references/decomposition.md` says.
@@ -45,7 +45,7 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
    Before you stop a task or change a plan Legion runs, read `skill://legion-architect/references/plan-changes.md`.
 
 6. File every child before `dispatch request-approval` (or `register_gate` where your line gates no step):
-   the gate's opening starts the root's own first phase, and a later child runs beside it.
+   an open child holds the parent's phase (section 3).
 
 - Mark each requirement as a `requirement` block and write `verification.md` beside the spec:
   one `check` block per thing to prove, with `serves`, `surface` (`browser`, `cli` or `api`), `run`, `when` (`before_merge`, `after_merge` or `default_branch`) and `negative_control`.
@@ -57,7 +57,7 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
 ## 2. Children in flight
 
 - A root releases no child until every gated step is open:
-  `design-approved`, and under more than one step `gatedSteps` in `read_record` showing each `approved`.
+  `design-approved`, and under more than one step `gatedSteps` in `read_record` showing each `approved` or `open_on_basis`.
 
 - Set a child's dependencies as `skill://legion-architect/references/decomposition.md`, "Recording a wait on other work", says.
 
@@ -70,12 +70,14 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
 
 ## 3. Children complete
 
-A parent's own first phase waits while Dispatch shows an open child under it (`children-first`).
+An open child prevents each parent phase from starting.
+It stops a running phase in `awaiting_children`.
+The daemon resumes the parent when no open child remains.
 
 ## 4. Integration verification
 
-- Prove every criterion of your issue in its own pull request, from the evidence its task's steps give (`skill://legion-architect/references/acceptance.md`, "Accepting"), never in a child; never downgrade one.
-  A parent signs off only after its last round (`skill://legion-architect/references/acceptance.md`, "The last round").
+- Prove every criterion against the goal, using the task's evidence and completed children's serving checks.
+  Before accepting a parent, read "A parent's head" in `skill://legion-architect/references/acceptance.md`.
 
 - While the work is built, a role runs the application from the issue's branch and uses it as its user would:
   a passing check does not show that a person can do their job with it.

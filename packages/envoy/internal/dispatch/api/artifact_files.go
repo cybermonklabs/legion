@@ -22,8 +22,9 @@ import (
 
 // The file store's touchpoints on the artifact routes: an upload's object write before the
 // transaction (putUploadedFile), whether its row keeps the bytes too (fleetServesFilesFromRows),
-// and a version's download (serveFileVersion). storeArtifact and getArtifactVersion
-// (artifacts.go) call them; the rows they read and write are theirs.
+// a version's download (serveFileVersion), and the refusal of a version whose row holds no bytes
+// that no store read can serve (bytelessVersionRefusal). Their callers own the rows they read and
+// write.
 
 // putUploadedFile writes an upload's bytes to the file store under sha before storeArtifact opens
 // its transaction, and answers the request itself when the upload is refused or the store refuses
@@ -77,23 +78,26 @@ func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, writer 
 
 // refuseUploadBeforeItsObject answers, from the pool and locking nothing, the refusal
 // storeArtifact's transaction would make of a file or image upload by writer to target under
-// name, in that transaction's order: a project that does not exist, an issue's role document's
-// name or slug, behind the check of who writes an issue's spec or Verification document
-// (refuseFileUnderRoleName), an artifact the name or slug finds whose kind is not kind, a new
-// artifact whose name or reference key is past its bound, the check of who writes an issue's spec
-// or Verification document (refuseSpecWriterOfDocument), which passes a row of no issue without a
-// read, and last a first upload naming a token (namesToken), which storeArtifact's one statement of
-// that rule refuses (uploadNoTokenRefusal). The writer check judges the row the upload would store
-// or replace as the transaction does: the row the name or slug finds, or a new row with the slug
-// nextArtifactSlug gives it and no role, since only a document takes a role (documentRole) and a
-// document writes no object (putUploadedFile). A file is the issue's Verification document only by
-// its slug (specWriterDocumentName), so a file named verification.md, whose slug reads as that
-// document's, is refused here before its object is written: by the writer check where its writer
-// may not write that document, and else as a file under a role document's name. It reads as that
-// transaction reads, so the two refuse alike whenever nothing writes the owner's artifacts, or the
-// issue's chain and its role holders, between them; the transaction's checks still decide, under
-// the owner's lock. With no refusal it answers the id of the artifact the upload writes a version
-// of, "" for a new one, for the check of the token the upload names (refuseFileBase).
+// name, in that transaction's order: a project that does not exist; for an artifact the name or
+// slug finds, an issue's role document's name or slug, behind the check of who writes an issue's
+// spec or Verification document (refuseFileUnderRoleName), then a retired one
+// (readRetiredDocumentRefusal), then one whose kind is not kind; for a new artifact, a name past
+// its bound, a name on an issue that is a decisions document's (decisionsAreNodes), a role
+// document's slug (refuseFileUnderRoleName), or a reference key past its bound; then the check of
+// who writes an issue's spec or Verification document (refuseSpecWriterOfDocument), which passes
+// a row of no issue without a read; and last a first upload naming a token (namesToken), which
+// storeArtifact's one statement of that rule refuses (uploadNoTokenRefusal). The writer check
+// judges the row the upload would store or replace as the transaction does: the row the name or
+// slug finds, or a new row with the slug nextArtifactSlug gives it and no role, since only a
+// document takes a role (documentRole) and a document writes no object (putUploadedFile). A file
+// is the issue's Verification document only by its slug (specWriterDocumentName), so a file named
+// verification.md, whose slug reads as that document's, is refused here before its object is
+// written: by the writer check where its writer may not write that document, and else as a file
+// under a role document's name. It reads as that transaction reads, so the two refuse alike
+// whenever nothing writes the owner's artifacts, or the issue's chain and its role holders,
+// between them; the transaction's checks still decide, under the owner's lock. With no refusal it
+// answers the id of the artifact the upload writes a version of, "" for a new one, for the check
+// of the token the upload names (refuseFileBase).
 func (s *server) refuseUploadBeforeItsObject(ctx context.Context, target artifactTarget, writer specWriter, name, kind string, namesToken bool) (string, error) {
 	pool := s.deps.Store.Pool
 	if target.IssueKey == nil && target.Session == "" {
@@ -108,6 +112,9 @@ func (s *server) refuseUploadBeforeItsObject(ctx context.Context, target artifac
 		if err := refuseFileUnderRoleName(ctx, pool, writer, target, kind, name, &artifact, ""); err != nil {
 			return "", err
 		}
+		if artifact.Retired {
+			return "", readRetiredDocumentRefusal(ctx, pool, artifact, name)
+		}
 		if artifact.Kind != kind {
 			return "", artifactKindMismatch(name, artifact, kind)
 		}
@@ -115,6 +122,9 @@ func (s *server) refuseUploadBeforeItsObject(ctx context.Context, target artifac
 		return "", err
 	default:
 		if refusal := newArtifactNameRefusal(name); refusal != nil {
+			return "", refusal
+		}
+		if refusal := decisionsAreNodes(target, name); refusal != nil {
 			return "", refusal
 		}
 		slug, err := s.nextArtifactSlug(ctx, pool, target, name)
@@ -218,14 +228,9 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 		_, _ = w.Write(content)
 		return
 	}
-	if s.deps.Files == nil {
-		slog.Error("dispatch: a file version holds no bytes and no file store is configured", "artifact", artifactID, "version", number, "sha256", deref(sha))
-		writeError(w, r, apicode.FileStoreUnconfigured, "this file's bytes are in a store this server is not configured to read")
-		return
-	}
-	if sha == nil {
-		slog.Error("dispatch: a file version holds no bytes and records no hash to read them by", "artifact", artifactID, "version", number)
-		writeError(w, r, apicode.FileMissing, "this file's bytes cannot be found")
+	if s.deps.Files == nil || sha == nil {
+		refusal := s.bytelessVersionRefusal(artifactID, number, sha)
+		writeError(w, r, refusal.code, refusal.message)
 		return
 	}
 	object, err := s.deps.Files.Get(r.Context(), *sha)
@@ -262,6 +267,19 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 		slog.Error("dispatch: stream a file version from the file store", "artifact", artifactID, "version", number, "sha256", *sha, "error", err)
 		panic(http.ErrAbortHandler)
 	}
+}
+
+// bytelessVersionRefusal is the refusal of a version whose row holds no bytes, where the row alone
+// says no read of a file store can serve it: no file store is configured (FileStoreUnconfigured,
+// 503 FILE_STORE_UNAVAILABLE on /api/v1 and FILE_STORE_UNCONFIGURED on /api/v2), or one is and the
+// row records no hash to read the object by (500 FILE_MISSING). It logs the row it refuses.
+func (s *server) bytelessVersionRefusal(artifactID string, number int, sha *string) *apiError {
+	if s.deps.Files == nil {
+		slog.Error("dispatch: a file version holds no bytes and no file store is configured", "artifact", artifactID, "version", number, "sha256", deref(sha))
+		return errorf(apicode.FileStoreUnconfigured, "this file's bytes are in a store this server is not configured to read")
+	}
+	slog.Error("dispatch: a file version holds no bytes and records no hash to read them by", "artifact", artifactID, "version", number)
+	return errorf(apicode.FileMissing, "this file's bytes cannot be found")
 }
 
 // versionETag is the entity-tag of the bytes GET /api/v2/artifacts/{id}/versions/{number} sends

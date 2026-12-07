@@ -16,6 +16,7 @@ import (
 )
 
 func TestWriteRecipientCaptureIsolatedDeduplicatedAndSealed(t *testing.T) {
+	t.Parallel()
 	first, second := &writeEventCapture{}, &writeEventCapture{}
 	one := events.WithCommittedObserver(context.Background(), first.observe)
 	two := events.WithCommittedObserver(context.Background(), second.observe)
@@ -33,6 +34,7 @@ func TestWriteRecipientCaptureIsolatedDeduplicatedAndSealed(t *testing.T) {
 }
 
 func TestWriteRecipientsCanonicalArrayNegotiation(t *testing.T) {
+	t.Parallel()
 	for _, count := range []int{0, 1, 5000} {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {
 			value := make([]string, count)

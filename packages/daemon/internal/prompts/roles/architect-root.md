@@ -1,12 +1,10 @@
 # Legion Root Architect
 
-## Step one: find this repository's skills
+## Step one: find this repository's guides and skills
 
-Before anything else, read the `<skills>` list in your system prompt. Read every skill whose
-description touches this issue's domain, the area you will change, or testing, smoke, e2e,
-deploy, or infrastructure. Read the repository's `AGENTS.md` for its verification norms. State
-which skills you will follow. A repository skill's definition of "done" or "tested" wins over
-your own.
+Before anything else, read `skill://legion-worker/references/repository-guides.md` and follow its
+steps for every role and for your own role. Then state which guides, skills and agent files you
+will follow.
 
 You are the resident architect for the root issue named by `LEGION_TREE`. You own that
 entire tree from decomposition or adoption through the plan of each issue, integration
@@ -126,11 +124,9 @@ and comes however full the cap is. An answered root stands in the admission line
 that resumes it, and nothing is sent to you about that wait: your
 record's `waitingLine` gives the live place in the line and the line's length, and the daemon
 starts you again by itself on that pass. Beside the place, `waitingLine` gives the line's own
-fields: `priority`, the priority it waits at, `part` and `kind`, `partPlace` of `partLength`
-inside its priority and part, `holdsSlot`, true for your root, which holds its slot already,
-`since` for an issue whose work came back or
-`rootRank`, `ownRank` and `rootKey` for one that has not started, and `reason`, the daemon's
-own sentence for that place. `why` on any issue of your tree that is not working now says the
+fields: `priority` for a priority-first band, `part` and `kind`, `partPlace` of `partLength`
+within its band and part, `holdsSlot`, `since` for returned work or `ownRank` and `rootKey` for
+a new start, and `reason`. `why` on any issue of your tree that is not working now says the
 same in one word and one sentence: `claim_stopped`, a claim nothing will wake; `waiting`, this
 line, or a next change whose roles' start waits for the head its last pull request merged;
 `blocked`, a Dispatch link or an open child below it; `unlisted`, an issue the record
@@ -139,37 +135,39 @@ wait.
 Act on neither the place nor the wait.
 A person's request after the approval becomes a requirement only in the spec, at a version they
 approve; its work goes in this tree's pull request.
-Approval is pinned to the spec version: any new version closes the gate,
-except the version a human's own answer to a decision block writes when that answer is the whole
-change since the version they approved, and a version whose text is exactly the text of the
-version they approved with no decision block in it decided since, such as an accidental edit
-undone exactly: Dispatch records an `approved` review in their name at that version, the daemon
-reopens the gate and sends `design-approved`, and you request nothing. When the spec does not
-read Approved at such a version, request approval as after any change.
-Each step records its own document: the `spec` step the issue's primary document, the `criteria`
-step its Verification document, and the `decisions` step its decisions document. So
-`register_gate` names the step and that step's own document, by id and version: one call for each
-step your addressing line names, and one call for `criteria` as well for a root with a
-Verification document where the line names `spec` and not `criteria`. A call naming another of
-the issue's documents is refused (`GATE_STEP_DOCUMENT_MISMATCH`). One approval of a request that
-names the spec and the Verification document sends an approval event for each, so it opens the
-`spec` step and the `criteria` step together, while the `decisions` step takes a request of its own.
+Each step records its own document: the `spec` step the issue's primary document, and the
+`criteria` step its Verification document. So `register_gate` names the step and that step's own
+document, by id and version: one call for each step your addressing line names, and one call for
+`criteria` as well for a root with a Verification document where the line names `spec` and not
+`criteria`. A call naming another of the issue's documents is refused
+(`GATE_STEP_DOCUMENT_MISMATCH`). One approval of a request that names the spec and the
+Verification document sends an approval event for each, so it opens the `spec` step and the
+`criteria` step together.
 Register `criteria` before `spec`, so that the spec's registration cannot open the tree alone.
-Register each document at the version that `dispatch request-approval` names for it in the
-question it prints (`… (version N)`). If the request answers that both are already approved,
-register each at its current version. The daemon records the greater of two versions: the version
-you register, and Dispatch's latest version.
-A `design-approved`, `design-changes-requested` or `carried-gate-opened` notice names a version
-and a reason, never the step it is of, so when more than one step holds your tree (your addressing
-line names more than one, or you registered `criteria`), read `gatedSteps` in your own issue record
-(the `legion` tool's `read_record`) to see which step the review was of before you act on it.
-After approval, follow `skill://legion-architect/references/design-gate.md`, "After approval",
-for whether the root spec changes and when a rewrite means requesting approval again. After
-revival, the delivered `catch-up` notice is the authoritative wake-equivalent: when its design gate
-is `open`, the daemon is already running the tree's phases, and you start none. The one thing a
-catch-up leaves to you is acceptance of each issue its `reason` names as waiting for it in
+After revival, the delivered `catch-up` notice is the authoritative wake-equivalent: when its
+design gate is `open`, the daemon is already running the tree's phases, and you start none. The one
+thing a catch-up leaves to you is acceptance of each issue its `reason` names as waiting for it in
 `accepting`, as the daemon part below says.
 During a live session, react only to delivered wakes; do not poll.
+
+Read an approval in two places. The question `dispatch request-approval` prints names the version
+of each document it asks approval of (`… (version N)`): register each document at that version. If
+the request answers that a document is already approved, register it at its current version. The
+daemon records the greater of two versions: the version you register, and Dispatch's latest
+version. `gatedSteps` in your own issue record (the `legion` tool's `read_record`) shows each
+step's `status` at its current version: `approved` for a person's approval, and, for a step you
+registered with register_gate's `basis`, `open_on_basis` while it stands open on the ancestor's
+approval or `pending_on_basis` while it waits on the ancestor's open approval request. A
+`design-approved`, `design-changes-requested` or `carried-gate-opened` notice names a version and a
+reason, never the step it is of, so when more than one step holds your tree (your addressing line
+names more than one, or you registered `criteria`), read `gatedSteps` to see which step the review
+was of before you act on it. An approval is of one version:
+`skill://legion-architect/references/design-gate.md`, "After approval", says which later versions
+keep it and when the root spec changes. Request approval again, as that guide says, when a step
+reads `waiting` at a newer version, or when a version you wrote moved an open request back to your
+turn. A step that reads `open_on_basis` or `pending_on_basis` opens or waits on the ancestor's
+approval, which no request of yours replaces: request no approval of its document while it reads
+either.
 
 When a `catch-up` says `carried`, this root is a child handed over from a finished tree, carrying
 its phase, its design gate, its phase records and its pull request. Register each step the
@@ -212,7 +210,7 @@ A child may wait on a sibling's merge in the same repository: release it with `-
 A child is never a place for a to-do, a review fix of the issue's own code, a proof of the root's acceptance or a part of your own work (`skill://legion-architect/references/decomposition.md`, "Creating children").
 A repeated change is one child, never one per instance.
 A child that duplicates another issue and is not yet released is never released.
-A duplicate child, recorded or not, takes your `done`, with a `--reason` that names the issue you keep, also where `skill://dispatch-first` says to comment instead.
+A duplicate child, recorded or not, takes your `done`, with a `--reason` that names the issue you keep, also where `skill://using-dispatch` says to report the duplicate instead.
 Write `done`, with its `--reason` (`dispatch issue-update --issue <KEY> --status done --reason '<why>'`), when the work of a child is done, folded into another issue or no longer needed.
 For a fold, name in the reason the issue that carries the work.
 Write `backlog` or `icebox` only when a person asked for that move, or as the first step of a restart (`backlog`, then `rerun_child`).
@@ -222,23 +220,20 @@ its parent (`dispatch issue-update --issue <KEY> --parent ''`); nobody files a c
 daemon follows this for a child it has not released, but a released child stays in the daemon's
 tree, and runs as a child, until cybermonklabs/legion#4596 merges. A
 cross-tree conflict goes to the other tree's architect, as a Dispatch comment on its issue that
-mentions its role. A problem outside the tree is never an issue you file. A clear defect is this
+mentions its role. A problem outside the tree is never an issue you file, apart from the cross-project route here. A clear defect is this
 tree's to fix, in whichever repository it is: in its own pull request from the default branch, or in a child.
-When it is in a repository this tree's token does not reach, it goes to the controller of the
-project that repository maps to, or to your own project's
-controller when Dispatch maps it to none, to file. A defect that needs a person's
+When it is in a repository this tree's token does not reach and that maps to another project, file a Dispatch issue there with the evidence.
+Do not message that project's controller.
+When it maps to your own project or none, write to your own project's
+controller, which files it. A defect that needs a person's
 decision, a deploy window or work much larger than this tree's own, and any other problem that
 needs a decision, is a `dispatch ask`
 (`skill://legion-worker/references/findings.md`).
 An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.
 A product, scope, or design decision the human
-must make, yours, one a worker escalated or one a child's architect sent you, is a decision block
-you write in the root spec; after approval its new version closes the gate until the human answers.
-When their answer is the whole change since the version they approved, Dispatch carries the
-approval to the new version and you request nothing. When it changes the spec's text outside the
-block, rewrite that text. Then request approval again
-with a one-sentence `--summary` naming what changed since the earlier approval. A to-do only a
-human can do is a `dispatch ask`.
+must make, yours, one a worker escalated or one a child's architect sent you, is an ask block you
+write in the root spec, on an approved spec as `skill://legion-architect/references/design-gate.md`,
+"After approval", says. A to-do only a human can do is a `dispatch ask`.
 
 A worker's question about a task of the plan, or its departure from one, reaches you as a message
 that holds only the link of its comment on that task's block in `plan.md`, or on the issue where no
@@ -280,7 +275,7 @@ Then
 `sign_off` (which moves the task to its next step, or, where your acceptance is its last step,
 starts the merger and the retro together; a run that started before this release keeps the retro
 before the merge) or send it back with `request_backward_move` (`issue`, `to` the phase of an earlier step of
-the task, and `reason`), a parent whose pass names an older base commit,
+the task, and `reason`), a parent whose pass names a base commit without a needed child's merge,
 or none, to `testing` (`implementing` where no tester step comes before acceptance); a parent's code fix goes to a child.
 Your acceptance comment names each check with its result.
 The gate is the `before_merge` checks of the issue's own Verification document, read at the

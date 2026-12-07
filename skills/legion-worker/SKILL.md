@@ -75,9 +75,8 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
   Later phases push to that branch and edit that pull request.
 
 - No deferrals.
-  A finding that changes behaviour, hides an error, or breaks a gate is fixed in this pull request.
-  So is any clear fix in a file it touches: a later round costs a CI pass and a review, if any.
-  `Fast-follow:` reads `none` or names cleanup in files the pull request does not touch.
+  Fix defects this change causes and defects the request requires fixed in this pull request.
+  `Fast-follow:` reads `none` or names work outside that delivery.
 
 - The merge gate follows the task's `Steps:` line: each named step runs in order, then the merger with the retro beside it (before it, on a run that started before this release).
   The default task has tester evidence, reviewer approval and architect acceptance.

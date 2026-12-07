@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -84,8 +85,28 @@ func (capture *writeEventCapture) finish() []int64 {
 	return capture.ids
 }
 
+// writeCaptureKey is the context key under which nameWriteRecipients keeps its request's capture,
+// so the write it wraps can say the capture misses events (partialWriteRecipients).
+type writeCaptureKey struct{}
+
+// partialWriteRecipients marks the audience the write of ctx's request names as unknown: the write
+// finishes work an earlier attempt committed, whose events this request never observed, so the
+// events it did observe name only some of the people and sessions the write reaches. A context
+// that carries no capture (nameWriteRecipients) is left as it is.
+func partialWriteRecipients(ctx context.Context) {
+	if capture, ok := ctx.Value(writeCaptureKey{}).(*writeEventCapture); ok {
+		capture.mu.Lock()
+		capture.complete = false
+		capture.mu.Unlock()
+	}
+}
+
+// reportsWriteRecipients is whether route's answer names who its write reaches: every route but a
+// GET, a test hook and a computation that stores nothing (apiRoute.storesNothing). The handler
+// chain (routeHandler), the route's description (routes) and its OpenAPI answer (apiRoute.shape,
+// openAPIEmitter.responses) each ask it, so the answers and the documents agree.
 func reportsWriteRecipients(route apiRoute) bool {
-	return route.Method != http.MethodGet && !strings.Contains(route.Pattern, "/_test")
+	return route.Method != http.MethodGet && !route.storesNothing && !strings.Contains(route.Pattern, "/_test")
 }
 
 func (s *server) nameWriteRecipients(next http.HandlerFunc, previous ...*model.WriteRecipients) http.HandlerFunc {
@@ -94,7 +115,7 @@ func (s *server) nameWriteRecipients(next http.HandlerFunc, previous ...*model.W
 		if len(previous) > 0 && previous[0] != nil {
 			capture.ids, capture.complete = previous[0].EventIDs, true
 		}
-		r = r.WithContext(events.WithCommittedObserver(r.Context(), capture.observe))
+		r = r.WithContext(context.WithValue(events.WithCommittedObserver(r.Context(), capture.observe), writeCaptureKey{}, capture))
 		defer capture.finish()
 		next(&writeRecipientWriter{ResponseWriter: w, server: s, request: r, capture: capture}, r)
 	}
@@ -114,6 +135,11 @@ func (w *writeRecipientWriter) WriteHeader(status int) {
 	}
 	w.ResponseWriter.WriteHeader(status)
 }
+
+// Unwrap gives http.ResponseController and accesslog.MarkClosedByClient the writer this one
+// names recipients for, so a handler's flush reaches the connection and a request its client
+// closed is logged as one.
+func (w *writeRecipientWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func wantsWriteRecipients(r *http.Request) bool {
 	for _, value := range r.Header.Values("Prefer") {
@@ -426,27 +452,47 @@ func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 	return err
 }
 
+// refreshWriteRecipients is body, a kept answer, with the value of its write_recipients member read
+// again from the event ids it names against the routing as it stands now (writeRecipients), and
+// every other byte as the key kept it, its members' order and its last newline among them: a
+// replay whose audience has not moved since is its first answer byte for byte. A body whose top
+// level holds no such member, or holds null there, is answered as it is.
 func (s *server) refreshWriteRecipients(ctx context.Context, body []byte) []byte {
-	var stored struct {
-		Recipients *model.WriteRecipients `json:"write_recipients"`
-	}
-	if json.Unmarshal(body, &stored) != nil || stored.Recipients == nil {
+	start, end, found := topLevelMember(body, "write_recipients")
+	if !found {
 		return body
 	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(body, &fields) != nil {
+	var stored *model.WriteRecipients
+	if json.Unmarshal(body[start:end], &stored) != nil || stored == nil {
 		return body
 	}
-	var err error
-	fields["write_recipients"], err = json.Marshal(s.writeRecipients(ctx, stored.Recipients.EventIDs))
+	fresh, err := json.Marshal(s.writeRecipients(ctx, stored.EventIDs))
 	if err != nil {
 		return body
 	}
-	encoded, err := json.Marshal(fields)
-	if err != nil {
-		return body
+	return slices.Concat(body[:start], fresh, body[end:])
+}
+
+// topLevelMember is where the value of the member name of body, one JSON object, lies:
+// body[start:end], and found false where body is no object or holds no such member at its top
+// level.
+func topLevelMember(body []byte, name string) (start, end int, found bool) {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
+		return 0, 0, false
 	}
-	return encoded
+	var value json.RawMessage
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil || decoder.Decode(&value) != nil {
+			return 0, 0, false
+		}
+		if key == name {
+			offset := int(decoder.InputOffset())
+			return offset - len(value), offset, true
+		}
+	}
+	return 0, 0, false
 }
 
 func (s *server) recoveredPostRecipients(ctx context.Context, fresh any, current map[string]json.RawMessage) *model.WriteRecipients {

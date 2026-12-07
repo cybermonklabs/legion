@@ -474,6 +474,8 @@ type routeRow struct {
 	// RefusesClosedOwner is an upload the owner's closed state refuses before its body is
 	// spooled (refuseUploadToAClosedIssue).
 	RefusesClosedOwner bool
+	// NoRequestKey prevents a read-only computation from storing or replaying its answer.
+	NoRequestKey bool
 	// Replay is how a repeat of a keyed write that commits a recovery point is answered
 	// (keyedReplay), including uploads and writes that deliver to sessions. Nil for a route
 	// that commits no recovery point.
@@ -544,6 +546,10 @@ type apiRoute struct {
 	// may call for an approval request alone, on both versions: an approve-only token's keyed
 	// answer of any other ask is refused before its key is judged (gateApproveOnlyAskAnswer).
 	ApproveApprovalAsks bool
+	// storesNothing marks a computation that stores nothing: the mount of a row of kind
+	// kindComputation, at either version, and a /api/v1 route file whose successor is such a row
+	// (routes). Its answer names no write's recipients (reportsWriteRecipients).
+	storesNothing bool
 	// columns marks the mount of a routeRow, whose Query, Body and Authorities the decoder and the
 	// authority gate read and hold (apiRoute.decoded). A route file's declaration - a /api/v1
 	// route or a test hook - and a route a test builds by hand carry false: their facts are copied

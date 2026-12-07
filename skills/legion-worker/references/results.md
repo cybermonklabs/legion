@@ -34,6 +34,7 @@ A gap that a result lists, and that its author could close with the data and too
   Results at a head that is not required do not decide the check.
   After a push, record each `before_merge` check with no `ci_check` again at the new head.
   Run it again only when the change since its pass can affect what it drives; otherwise record its earlier pass at the new head with `--observed 'carried from <old sha>: <why the change cannot affect it>'`.
+  After a merge of the base, the role that made it records these, and no other role is asked for a result (`skill://legion-worker/references/conflicts-and-rewrites.md#reintegrating-the-base`).
 
 - An `after_merge` result counts only at a commit on the branch the issue's pull request merged into, or on the default branch.
   That commit must also be the merge of the work on that branch, or have it in its history.
@@ -47,7 +48,7 @@ A gap that a result lists, and that its author could close with the data and too
 - The tester tries to break the changed surface (wrong and boundary inputs, the second and the concurrent run, the party it must refuse) and writes a failing test for each way it breaks that no existing test catches.
   Lint, types and the unit and integration suites are CI's: read on GitHub the ones the head ran, rerun no lane as evidence, and wait for none; a slow suite the repository holds back on a pull request has no run at the head unless a label turns it on, and that is no gap in the tester's evidence.
 
-- On a new head, the tester reruns each check the change since the head it last tested can reach (for a merge of the base, `skill://legion-worker/references/conflicts-and-rewrites.md#reading-a-merge-of-the-base`) and records each other check with no `ci_check` at the new head unrun, its `--observed` naming the earlier pass and why the merge misses it.
+- On a new head in its own round, the tester reruns each check the change since the head it last tested can reach (for a merge of the base, `skill://legion-worker/references/conflicts-and-rewrites.md#reading-a-merge-of-the-base`) and records each other check with no `ci_check` at the new head unrun, its `--observed` naming the earlier pass and why the merge misses it.
 
 ## Never waiting on CI
 
@@ -59,7 +60,7 @@ A gap that a result lists, and that its author could close with the data and too
 - `merge-window` is Dispatch's merge window, posted after approval: exclude it from required checks and review, test, acceptance or fix decisions.
 
 - A required check missing at the head: read `gh pr view <n> --json mergeStateStatus` first.
-  `DIRTY` means the head conflicts with its base, so no `pull_request` run starts and a body edit re-judges nothing: merge the base forward.
+  `DIRTY` can mean the head conflicts with its base, so no `pull_request` run starts and a body edit re-judges nothing: merge the base forward once the conflict is confirmed (`skill://legion-worker/references/conflicts-and-rewrites.md#reintegrating-the-base`).
   A green `pull_request_target` run beside it proves nothing.
 
 ## When no surface reaches the changed path

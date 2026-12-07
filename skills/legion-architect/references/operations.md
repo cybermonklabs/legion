@@ -18,7 +18,7 @@ Name the agent by its issue and role, the action in plain words, and why, with w
 ```bash
 dispatch comment --issue '<KEY>' --mention 'role:legion-<project>-controller' --body-file - <<'EOF'
 Action on an agent
-<KEY> <role>: <the action: stop, retry, suspend, resume the agent, compact, or start it in a fresh session>, because <what you observed, with the numbers and when>
+The <role> for the issue that <what it delivers> (dispatch://<KEY>) needs this action: <stop, retry, suspend, resume the agent, compact, or start it in a fresh session>. <What you observed, with the numbers and when.>
 EOF
 ```
 
@@ -27,10 +27,13 @@ EOF
 - The controller replies under your comment with what it ran and the daemon's answer, or why it ran nothing.
   Wait for nothing: the rest of your tree's work goes on.
 
-- `provider-errors`: six turns of the agent in a row ended in a provider error, and the daemon keeps the task.
+- `provider-errors`: six turns of the agent in a row ended in a provider error.
+  Its `reason` names the cause and whether the daemon sends the task again: it keeps the task, but a run whose last turn ran no prompt of the daemon's leaves it no task to send.
   The daemon tells the controller too, which compacts the agent or starts it in a fresh session: ask it for nothing.
   For a rate limit or an overload, do nothing.
-  For a refusal of the content, ask the worker which step its turns end on and narrow that step, or move the issue back with `request_backward_move`.
+  For a refusal of the content (`cyber_policy`), ask the worker which step its turns end on and narrow that step, or move the issue back with `request_backward_move`.
+  For the session's cost cap (`cost_cap`), ask a person to raise the cap.
+  For `no_route`, no model the session may use can serve the turn, so the run sent no request: that cause clears when the usage that held the models back resets or a person raises the effort cap.
 
 - An agent that the operator or the controller suspended starts again only when one of them resumes the agent:
   the operator's resume lifts either suspension, and the controller's resume of the agent only its own.
@@ -42,7 +45,7 @@ EOF
 
 ## A clear defect another role writes to you
 
-A clear defect another role writes to you comes as a Dispatch comment that mentions your role, its first line `Clear defect from <role>`, or as the controller's reply under one, `Not filed: dispatch://<KEY>; role:<token> is mentioned here` (`skill://legion-architect/SKILL.md`, "Escalation judgment").
+A clear defect another role writes to you comes as a Dispatch comment that mentions your role, its first line `Clear defect from <role>`, or as a reply of the controller under a clear defect, which starts `Not filed: Legion already works on` and names your role (the older form: `Not filed: dispatch://<KEY>; role:<token> is mentioned here`) (`skill://legion-architect/SKILL.md`, "Escalation judgment").
 Carry it in this tree: in its own pull request from the default branch, or in a child.
 Reply under its evidence comment with the issue that carries it.
 It changes the root spec only where it changes the Summary, a requirement, a check or the scope (`skill://legion-architect/references/design-gate.md`, "After approval").
@@ -84,7 +87,10 @@ The controller holds no enqueue: it writes its own request, or a person's in the
 
 5. Read the pull request again (`headRefOid`, `mergeQueueEntry`, `autoMergeRequest`), and again on each later wake while it is open.
 
-6. When the head moved after step 4, no review approved it: post `dequeuePullRequest` or `disablePullRequestAutoMerge` at once, then begin again at step 1.
+6. When the head moved after step 4, read what moved it.
+   A merge of the base gets no `dequeuePullRequest` or `disablePullRequestAutoMerge`: read its remerge diff where it is not empty (`skill://legion-worker/references/conflicts-and-rewrites.md#reading-a-merge-of-the-base`).
+   Its push takes a queued entry out: enqueue the new head (steps 3 to 5) once its required reviews and checks pass.
+   Any other push has no approval: post `dequeuePullRequest` or `disablePullRequestAutoMerge` at once, then begin again at step 1.
 
 ## A re-run of your tree's CI run
 

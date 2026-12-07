@@ -1,6 +1,6 @@
 ---
 name: using-dispatch
-description: "Use when first using Dispatch in a session, recording accepted work, choosing a record, reporting results or checking who a write notifies."
+description: "Use when searching Dispatch for existing work, recording accepted work, choosing a record, reporting results, keeping a wait visible or checking who a write notifies."
 ---
 
 # Using Dispatch
@@ -68,8 +68,8 @@ Do not assume a stored or queued message was delivered.
 
 Dispatch shows the author. Start with the content, without introducing yourself or your role.
 Read `skill://plain-words` for descriptive links and text a reader can understand without your context.
-Dispatch resolves unique ID prefixes of at least eight hex digits in supported references.
-Use that support with descriptive links, not bare IDs or invented deep links.
+Dispatch resolves a unique id prefix of at least eight hex digits, both in a `dispatch` command and in the text it renders.
+Give a person a link and words that describe it, never a bare id or an invented deep link.
 When a repeated agent habit could work through product support, fix Dispatch rather than inventing another prose restriction.
 
 ## 4. Keep waits visible
