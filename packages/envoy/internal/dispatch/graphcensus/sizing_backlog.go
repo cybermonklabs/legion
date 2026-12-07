@@ -25,8 +25,8 @@ import (
 // that one text too, so the two figures cannot drift.
 //
 // form is the database's, read from its catalogue (readSizing): the sizing takes its readings
-// before a release's migrations run, on a database that holds the mark and none of the version
-// form's columns, and reads a document version there as the release before does.
+// before a release's migrations run, on a database that holds the mark and not the version form's
+// table, and reads a document version there as the release before does.
 func blockIndexBacklogQuery(form versions.Form) string {
 	return `
 	select count(*), min(owed.owed_at) from (` + refs.OwedBlockIndexDebts(form) + `

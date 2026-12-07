@@ -16,21 +16,30 @@ import (
 // no test of those writers holds its rows: a data set whose versions recorded nothing, or another
 // number, is not one the server writes.
 //
-// The test reads the record by SQL and adds the column where the database lacks it, which
-// changes nothing on this release's schema.
+// The test reads the record by SQL, in each version's form row, and makes the table of the
+// versions' forms where the database lacks it, which changes nothing on this release's schema.
 func TestTheSeedRecordsTheSchemaVersionOfEachVersion(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx,
-		`alter table artifact_versions add column if not exists schema_version integer`); err != nil {
-		t.Fatalf("add the schema_version column the database lacks: %v", err)
+	if _, err := database.Pool.Exec(ctx, `
+		create table if not exists artifact_version_forms (
+		  version_id uuid primary key,
+		  text_form smallint,
+		  delta_base integer,
+		  delta jsonb,
+		  text_sha256 bytea,
+		  text_length integer,
+		  schema_version integer
+		)`); err != nil {
+		t.Fatalf("make the table of the versions' forms the database lacks: %v", err)
 	}
 	seedAtOnce(t, testScale, database)
 
 	rows, err := database.Pool.Query(ctx, `
-		select artifact_id::text, number, markdown, schema_version from artifact_versions
-		 where markdown is not null order by artifact_id, number`)
+		select v.artifact_id::text, v.number, v.markdown, f.schema_version
+		  from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+		 where v.markdown is not null order by v.artifact_id, v.number`)
 	if err != nil {
 		t.Fatalf("read the seeded document versions: %v", err)
 	}

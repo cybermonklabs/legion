@@ -88,7 +88,7 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 // of its own, after every step that writes an event and before the settle step's checks, so that
 // settleOwedWork's check (checkKeywordFillCaughtUp) refuses a cursor it finds behind rather than
 // fill it again. The fill uses seedRun.form, including when --no-migrate leaves the database
-// without the version-form columns.
+// without the version form's table.
 func (r *seedRun) settleKeywordFill(ctx context.Context) error {
 	started := time.Now()
 	if err := textversions.FillToHorizon(ctx, r.database, events.NewHorizon(r.database.Pool), r.form); err != nil {

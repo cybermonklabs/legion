@@ -43,12 +43,12 @@ func subcommandOf(t *testing.T, binary, databaseURL string, args ...string) (int
 // an element this build does not know is. Each row is a database holding one document of two
 // indexed versions, the second of which holds known elements alone or beside an element this build
 // does not know, and declares nothing, this build's schema version or the one after it, written by
-// SQL; the database gains the schema_version column where it lacks it. The real binary runs
-// `census --store --sizing` over it, and its growth pass ends `census: sizing ok`: the replay reads
-// both versions, and counts the second unreadable where it declares a newer version or holds the
-// unknown element. The store census beside it refuses a store that holds no row of most kinds,
-// which is this database's, and says nothing of the replay, so the command's exit is held only to
-// having taken the census (not 2).
+// SQL in its form row; the database gains the table of the versions' forms where it lacks it. The
+// real binary runs `census --store --sizing` over it, and its growth pass ends `census: sizing ok`:
+// the replay reads both versions, and counts the second unreadable where it declares a newer
+// version or holds the unknown element. The store census beside it refuses a store that holds no
+// row of most kinds, which is this database's, and says nothing of the replay, so the command's
+// exit is held only to having taken the census (not 2).
 func TestTheSizingCensusCountsADeclaredNewerVersionUnreadable(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-dispatch")
@@ -70,7 +70,15 @@ func TestTheSizingCensusCountsADeclaredNewerVersionUnreadable(t *testing.T) {
 			database := storetest.Open(t)
 			ctx := context.Background()
 			if _, err := database.Pool.Exec(ctx, `
-				alter table artifact_versions add column if not exists schema_version integer;
+				create table if not exists artifact_version_forms (
+				  version_id uuid primary key,
+				  text_form smallint,
+				  delta_base integer,
+				  delta jsonb,
+				  text_sha256 bytea,
+				  text_length integer,
+				  schema_version integer
+				);
 				insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
 				insert into issues (key, project_key, number, title, created_by, rank) values
 					('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
@@ -106,7 +114,9 @@ func TestTheSizingCensusCountsADeclaredNewerVersionUnreadable(t *testing.T) {
 					t.Fatalf("record version %d indexed: %v", number+1, err)
 				}
 			}
-			if _, err := database.Pool.Exec(ctx, `update artifact_versions set schema_version = $2 where artifact_id = $1::uuid and number = 2`,
+			if _, err := database.Pool.Exec(ctx, `
+				insert into artifact_version_forms (version_id, schema_version)
+				select id, $2::integer from artifact_versions where artifact_id = $1::uuid and number = 2`,
 				document, declared); err != nil {
 				t.Fatalf("declare version 2's schema version: %v", err)
 			}

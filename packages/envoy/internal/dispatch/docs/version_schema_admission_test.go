@@ -25,8 +25,8 @@ import (
 // parses a stored version admits it by the schema version it declares before the parse, and
 // answers a version that declares one this build does not read as it answers an element this
 // build does not know. The test reaches each pass through the package's API and writes each
-// declaration by SQL, adding the schema_version column where the database lacks it
-// (addDeclaredColumn).
+// declaration by SQL, in the version's form row, making the table of the versions' forms where the
+// database lacks it (addDeclaredTable).
 
 // backgroundVariant is one row of what a stored version holds and declares: known elements alone,
 // or beside an element this build does not know (UnknownElementForTest), and the schema version
@@ -56,22 +56,32 @@ func backgroundVariants() []backgroundVariant {
 // unknownBlock is a typed block this build's manifest does not know, as a newer build writes one.
 const unknownBlock = "\n:::" + UnknownElementForTest + "{#newer-1}\nWritten by a newer build.\n:::\n"
 
-// addDeclaredColumn adds the schema_version column, with no constraint, where the database lacks
-// it. Where the migrations have run the column is there, so the statement changes nothing.
-func addDeclaredColumn(t *testing.T, database *store.Store) {
+// addDeclaredTable makes the table of the versions' forms, artifact_version_forms, with its
+// columns and its key and no other constraint, where the database lacks it. Where the migrations
+// have run the table is there, so the statement changes nothing.
+func addDeclaredTable(t *testing.T, database *store.Store) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(),
-		`alter table artifact_versions add column if not exists schema_version integer`); err != nil {
-		t.Fatalf("add the schema_version column the database lacks: %v", err)
+	if _, err := database.Pool.Exec(context.Background(), `
+		create table if not exists artifact_version_forms (
+		  version_id uuid primary key,
+		  text_form smallint,
+		  delta_base integer,
+		  delta jsonb,
+		  text_sha256 bytea,
+		  text_length integer,
+		  schema_version integer
+		)`); err != nil {
+		t.Fatalf("make the table of the versions' forms the database lacks: %v", err)
 	}
 }
 
-// declareVersion writes version number of artifactID as v holds it, by SQL: the markdown it stores
-// now, with unknownBlock after it where v holds an unknown element, and the schema version v
-// declares (null for none). Its other columns stay. It answers the markdown stored.
+// declareVersion writes version number of artifactID as v holds it, by SQL, in one statement: the
+// markdown it stores now, with unknownBlock after it where v holds an unknown element, and in its
+// form row the schema version v declares (null for none). Its other columns stay. It answers the
+// markdown stored.
 func declareVersion(t *testing.T, database *store.Store, artifactID string, number int, v backgroundVariant) string {
 	t.Helper()
-	addDeclaredColumn(t, database)
+	addDeclaredTable(t, database)
 	var stored string
 	if err := database.Pool.QueryRow(context.Background(),
 		`select markdown from artifact_versions where artifact_id = $1::uuid and number = $2`, artifactID, number).Scan(&stored); err != nil {
@@ -84,11 +94,19 @@ func declareVersion(t *testing.T, database *store.Store, artifactID string, numb
 	if v.declares > 0 {
 		declared = &v.declares
 	}
-	written, err := database.Pool.Exec(context.Background(),
-		`update artifact_versions set markdown = $3, schema_version = $4 where artifact_id = $1::uuid and number = $2`,
-		artifactID, number, stored, declared)
-	if err != nil || written.RowsAffected() != 1 {
-		t.Fatalf("store version %d of %s as %s: %v (%d rows)", number, artifactID, v.name, err, written.RowsAffected())
+	var written int64
+	if err := database.Pool.QueryRow(context.Background(), `
+		with version as (
+			update artifact_versions set markdown = $3 where artifact_id = $1::uuid and number = $2
+			returning id
+		), form as (
+			insert into artifact_version_forms (version_id, schema_version)
+			select id, $4::integer from version
+			on conflict (version_id) do update set schema_version = excluded.schema_version
+		)
+		select count(*) from version`,
+		artifactID, number, stored, declared).Scan(&written); err != nil || written != 1 {
+		t.Fatalf("store version %d of %s as %s: %v (%d rows)", number, artifactID, v.name, err, written)
 	}
 	return stored
 }
@@ -260,7 +278,7 @@ func declaredClosedIssueFollow(t *testing.T, v backgroundVariant) {
 	if _, err := database.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
 		t.Fatalf("close DOC-1: %v", err)
 	}
-	addDeclaredColumn(t, database)
+	addDeclaredTable(t, database)
 	markdown := "Context.\n\nWritten while the issue was closed.\n"
 	if v.unknown {
 		markdown += unknownBlock
@@ -270,9 +288,13 @@ func declaredClosedIssueFollow(t *testing.T, v backgroundVariant) {
 		declared = &v.declares
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into artifact_versions (artifact_id, number, markdown, authors, doc_update_version, schema_version)
-		values ($1::uuid, 2, $2, '[{"kind":"user","id":"alice"}]',
-			(select coalesce(max(version), 0) from doc_updates where artifact_id = $1::uuid), $3)
+		with version as (
+			insert into artifact_versions (artifact_id, number, markdown, authors, doc_update_version)
+			values ($1::uuid, 2, $2, '[{"kind":"user","id":"alice"}]',
+				(select coalesce(max(version), 0) from doc_updates where artifact_id = $1::uuid))
+			returning id
+		)
+		insert into artifact_version_forms (version_id, schema_version) select id, $3::integer from version
 	`, artifactID, markdown, declared); err != nil {
 		t.Fatalf("write version 2 while the issue is closed: %v", err)
 	}

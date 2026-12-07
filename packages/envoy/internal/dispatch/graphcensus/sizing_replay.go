@@ -26,7 +26,7 @@ import (
 // and the one before the first of them is the one whose next version lies inside it.
 //
 // form is the database's, read from its catalogue (readSizing): the sizing takes its readings
-// before a release's migrations run, on a database that holds none of the version form's columns,
+// before a release's migrations run, on a database that does not hold the version form's table,
 // and reads a version's text there as the release before does, with no declaration.
 func replayVersionsQuery(form versions.Form) string {
 	return `

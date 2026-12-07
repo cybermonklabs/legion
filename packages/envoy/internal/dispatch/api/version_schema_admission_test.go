@@ -4,8 +4,8 @@
 // the branch answers an element this build does not know.
 //
 // The test reaches each branch only through a route, the browser editor's socket or a database
-// write: it adds the schema_version column itself (addSchemaVersionColumn) and writes each
-// declaration by SQL.
+// write: it makes the table of the versions' forms itself (addVersionFormTable) and writes each
+// declaration by SQL, in the version's form row.
 package api
 
 import (
@@ -64,12 +64,13 @@ func declaredVariants() []declaredVariant {
 	}
 }
 
-// storeDeclaredVersion writes version number of artifactID as v holds it, by SQL: the markdown it
-// stores now, with declaredNewerElement after it where v holds an unknown element, and the schema
-// version v declares (null for none). Its renderer version stays. It answers the markdown stored.
+// storeDeclaredVersion writes version number of artifactID as v holds it, by SQL, in one
+// statement: the markdown it stores now, with declaredNewerElement after it where v holds an
+// unknown element, and in its form row the schema version v declares (null for none). Its renderer
+// version stays. It answers the markdown stored.
 func storeDeclaredVersion(t *testing.T, database *store.Store, artifactID string, number int, v declaredVariant) string {
 	t.Helper()
-	addSchemaVersionColumn(t, database)
+	addVersionFormTable(t, database)
 	stored := versionText(t, database, artifactID, number)
 	if v.unknown {
 		stored += declaredNewerElement
@@ -78,22 +79,31 @@ func storeDeclaredVersion(t *testing.T, database *store.Store, artifactID string
 	if v.declares > 0 {
 		declared = &v.declares
 	}
-	written, err := database.Pool.Exec(context.Background(),
-		`update artifact_versions set markdown = $3, schema_version = $4 where artifact_id = $1::uuid and number = $2`,
-		artifactID, number, stored, declared)
-	if err != nil || written.RowsAffected() != 1 {
-		t.Fatalf("store version %d of %s as %s: %v (%d rows)", number, artifactID, v.name, err, written.RowsAffected())
+	var written int64
+	if err := database.Pool.QueryRow(context.Background(), `
+		with version as (
+			update artifact_versions set markdown = $3 where artifact_id = $1::uuid and number = $2
+			returning id
+		), form as (
+			insert into artifact_version_forms (version_id, schema_version)
+			select id, $4::integer from version
+			on conflict (version_id) do update set schema_version = excluded.schema_version
+		)
+		select count(*) from version`,
+		artifactID, number, stored, declared).Scan(&written); err != nil || written != 1 {
+		t.Fatalf("store version %d of %s as %s: %v (%d rows)", number, artifactID, v.name, err, written)
 	}
 	return stored
 }
 
 // insertDeclaredVersion inserts version number of artifactID by SQL, as a write of another
 // process could leave it: markdown, with declaredNewerElement after it where v holds an unknown
-// element, declaring what v declares, with the authors, the renderer version and the update cursor
-// of the version before it, so the document owes no settlement past it.
+// element, with the authors, the renderer version and the update cursor of the version before it,
+// so the document owes no settlement past it, and in the same statement its form row, declaring
+// what v declares.
 func insertDeclaredVersion(t *testing.T, database *store.Store, artifactID string, number int, markdown string, v declaredVariant) {
 	t.Helper()
-	addSchemaVersionColumn(t, database)
+	addVersionFormTable(t, database)
 	if v.unknown {
 		markdown += declaredNewerElement
 	}
@@ -101,13 +111,20 @@ func insertDeclaredVersion(t *testing.T, database *store.Store, artifactID strin
 	if v.declares > 0 {
 		declared = &v.declares
 	}
-	written, err := database.Pool.Exec(context.Background(), `
-		insert into artifact_versions (artifact_id, number, markdown, authors, renderer_version, doc_update_version, schema_version)
-		select artifact_id, $2, $3, authors, renderer_version, doc_update_version, $4
-		from artifact_versions where artifact_id = $1::uuid and number = $2 - 1
-	`, artifactID, number, markdown, declared)
-	if err != nil || written.RowsAffected() != 1 {
-		t.Fatalf("insert version %d of %s as %s: %v (%d rows)", number, artifactID, v.name, err, written.RowsAffected())
+	var written int64
+	if err := database.Pool.QueryRow(context.Background(), `
+		with version as (
+			insert into artifact_versions (artifact_id, number, markdown, authors, renderer_version, doc_update_version)
+			select artifact_id, $2, $3, authors, renderer_version, doc_update_version
+			from artifact_versions where artifact_id = $1::uuid and number = $2 - 1
+			returning id
+		), form as (
+			insert into artifact_version_forms (version_id, schema_version)
+			select id, $4::integer from version
+		)
+		select count(*) from version
+	`, artifactID, number, markdown, declared).Scan(&written); err != nil || written != 1 {
+		t.Fatalf("insert version %d of %s as %s: %v (%d rows)", number, artifactID, v.name, err, written)
 	}
 }
 
@@ -194,7 +211,7 @@ func TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse(t *testing.T) {
 // document holds the variant.
 func declaredStoredReads(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
-	addSchemaVersionColumn(t, database)
+	addVersionFormTable(t, database)
 	issue := createInteractionIssue(t, handler, "SVR", "Reads of declared versions", "The spec.\n")
 	owner, project := "/api/v1/issues/"+issue.Key, "/api/v1/projects/SVR"
 	type documents struct {
@@ -278,7 +295,7 @@ func declaredStoredReads(t *testing.T) {
 // draws it without them, the call read as text.
 func declaredPinnedFootnotes(t *testing.T) {
 	handler, database := blockIndexHandler(t)
-	addSchemaVersionColumn(t, database)
+	addVersionFormTable(t, database)
 	createReferenceAPIProject(t, handler, "SVF")
 	variants := declaredVariants()
 	issues := make([]model.Issue, len(variants))
@@ -324,7 +341,7 @@ func declaredDecisionWalk(t *testing.T) {
 		t.Run(v.name, func(t *testing.T) {
 			t.Parallel()
 			handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
-			addSchemaVersionColumn(t, database)
+			addVersionFormTable(t, database)
 			createReferenceAPIProject(t, handler, "SVD")
 			issue := createSpecIssue(t, handler, "SVD", "A spec.\n")
 			agentUploadAs(t, handler, issue.Key, "walk.md", document(itemsUnderTheBlockBound-8, before, ""), nil)
@@ -519,7 +536,7 @@ func declaredStoredText(t *testing.T) {
 // rendering, and the anchor writes a new version from the live tree.
 func declaredSnapshot(t *testing.T) {
 	handler, database := blockIndexHandler(t)
-	addSchemaVersionColumn(t, database)
+	addVersionFormTable(t, database)
 	createReferenceAPIProject(t, handler, "SVS")
 	another := pmdoc.RendererVersion - 1
 	for _, v := range declaredVariants() {
@@ -576,7 +593,7 @@ func declaredSettlement(t *testing.T) {
 // does too, so its rows are those two.
 func declaredRebuild(t *testing.T) {
 	handler, database, broken := newBrokenTestServer(t)
-	addSchemaVersionColumn(t, database)
+	addVersionFormTable(t, database)
 	issue := createArtifactIssue(t, handler)
 	for index, v := range declaredVariants() {
 		for at, rebuild := range []struct {
@@ -627,7 +644,7 @@ func declaredSpecForm(t *testing.T) {
 			reparentFormIssue(t, tree.handler, b.Key, tree.root)
 			approveRevisionThrough(t, tree, tree.handler, a, termLine("lease", leaseDefinition), termLine("lease", second), 2)
 			awaitSettled(t, tree.database, y.PrimaryArtifactID, x.PrimaryArtifactID, a.PrimaryArtifactID)
-			addSchemaVersionColumn(t, tree.database)
+			addVersionFormTable(t, tree.database)
 			storeDeclaredVersion(t, tree.database, y.PrimaryArtifactID, 1, v)
 			storeDeclaredVersion(t, tree.database, x.PrimaryArtifactID, 1, v)
 			storeDeclaredVersion(t, tree.database, a.PrimaryArtifactID, 1, v)

@@ -123,7 +123,7 @@ type SizingReport struct {
 // this build's migrations have not reached. So the form its document versions are stored in is
 // read once from the catalogue (versions.ReadForm), and each read of a version's text, the replay
 // of the moved parents and the backlog's dates, is written for that form: on a database without
-// the version form's columns it is the release before's own SQL.
+// the version form's table it is the release before's own SQL.
 func readSizing(ctx context.Context, tx pgx.Tx) (*SizingReport, error) {
 	report := &SizingReport{Limit: pgmigrate.CensusTableLimit}
 	form, err := versions.ReadForm(ctx, tx)

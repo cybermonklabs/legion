@@ -284,8 +284,8 @@ func owedColumn(row, column string) string {
 //
 // form is the database's: versions.HeadForm for the tick, which only ever runs on a migrated
 // database, and the form the census read from the catalogue (versions.ReadForm), since it takes
-// its readings before a release's migrations run, where the database holds the mark and none of
-// the version form's columns.
+// its readings before a release's migrations run, where the database holds the mark and not the
+// version form's table.
 func OwedBlockIndexDebts(form versions.Form) string {
 	return owedBlockIndexDebtsFrom(form) + `
 		where b.version is null or ` + OwedMarkListed("b", "$1::integer")
@@ -297,7 +297,7 @@ func OwedBlockIndexDebts(form versions.Form) string {
 // this branch's migrations run (R4), where migration 20261116221539 has not added store_owed_at
 // either and the backfill has marked nothing, and reads this one there; the tick only ever runs
 // on a migrated database and reads the full text. It binds nothing. Such a database is older than
-// the version form's columns too, so it reads a document version in the base's form
+// the version form's table too, so it reads a document version in the base's form
 // (versions.BaseForm), where every document version holds its markdown.
 var OwedBlockIndexDebtsBeforeTheMark = owedBlockIndexDebtsFrom(versions.BaseForm) + `
 		where b.version is null`

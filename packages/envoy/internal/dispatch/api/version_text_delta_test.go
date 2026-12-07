@@ -4,10 +4,11 @@
 // delta keeps its stored search vector.
 //
 // Each test reaches the code only through an HTTP route or a database read or write: it writes
-// its own deltas (deltaOf, deltaRow) rather than calling the versions package, and it adds the
-// version form's columns itself (addVersionFormColumns). Every version is written whole through
-// the server and then turned into a delta by an UPDATE through the migrated triggers. The first
-// assertion of each test reads a delta row through GET /api/v1/artifacts/{id}/versions/{n}.
+// its own deltas (deltaOf, deltaRow) rather than calling the versions package, and it makes the
+// version form's table itself (addVersionFormTable). Every version is written whole through the
+// server and then turned into a delta by one statement, which records the delta in the version's
+// form row and sets its markdown null, through the migrated triggers. The first assertion of each
+// test reads a delta row through GET /api/v1/artifacts/{id}/versions/{n}.
 package api
 
 import (
@@ -42,19 +43,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// addVersionFormColumns adds each column of the version form that the database lacks, with no
-// constraint. Where the migrations have run all six are there, so the statement changes nothing.
-func addVersionFormColumns(t *testing.T, database *store.Store) {
+// addVersionFormTable makes the table of the versions' forms, artifact_version_forms, with its
+// columns and its key and no other constraint, where the database lacks it. Where the migrations
+// have run the table is there, so the statement changes nothing.
+func addVersionFormTable(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
-		alter table artifact_versions
-		  add column if not exists text_form smallint,
-		  add column if not exists delta_base integer,
-		  add column if not exists delta jsonb,
-		  add column if not exists text_sha256 bytea,
-		  add column if not exists text_length integer,
-		  add column if not exists schema_version integer`); err != nil {
-		t.Fatalf("add the columns of migration 20261203203220_artifact_versions_text_form the database lacks: %v", err)
+		create table if not exists artifact_version_forms (
+		  version_id uuid primary key,
+		  text_form smallint,
+		  delta_base integer,
+		  delta jsonb,
+		  text_sha256 bytea,
+		  text_length integer,
+		  schema_version integer
+		)`); err != nil {
+		t.Fatalf("make the table of migration 20261203203220_artifact_versions_text_form the database lacks: %v", err)
 	}
 }
 
@@ -95,16 +99,27 @@ func deltaOf(base, text string) []byte {
 	return bytes.TrimSuffix(encoded.Bytes(), []byte("\n"))
 }
 
-// deltaRow turns version number of artifactID into a delta row: text_form 2, delta, delta_base
-// number + 1, text_sha256 and text_length, with markdown and content null. It writes what it is
-// given, so a test can store a corrupt delta; turnIntoDeltas writes valid ones.
+// deltaRow turns whole version number of artifactID into a delta row, in one statement: its form
+// row records text_form 2, delta, delta_base number + 1, text_sha256 and text_length, and keeps the
+// schema version it records, and the version's markdown and content are set null. It writes what
+// it is given, so a test can store a corrupt delta; turnIntoDeltas writes valid ones.
 func deltaRow(t *testing.T, database *store.Store, artifactID string, number int, delta, sum []byte, length int) {
 	t.Helper()
 	tag, err := database.Pool.Exec(t.Context(), `
-		update artifact_versions
-		   set text_form = 2, delta_base = number + 1, delta = $3::jsonb, text_sha256 = $4, text_length = $5,
-		       markdown = null, content = null
-		 where artifact_id = $1::uuid and number = $2`, artifactID, number, string(delta), sum, length)
+		with form as (
+		  insert into artifact_version_forms as f (version_id, text_form, delta_base, delta, text_sha256, text_length)
+		  select v.id, 2, v.number + 1, $3::jsonb, $4, $5
+		    from artifact_versions v
+		   where v.artifact_id = $1::uuid and v.number = $2 and v.markdown is not null
+		  on conflict (version_id) do update
+		     set text_form = excluded.text_form, delta_base = excluded.delta_base, delta = excluded.delta,
+		         text_sha256 = excluded.text_sha256, text_length = excluded.text_length
+		  returning f.version_id
+		)
+		update artifact_versions v
+		   set markdown = null, content = null
+		  from form
+		 where v.id = form.version_id`, artifactID, number, string(delta), sum, length)
 	if err != nil {
 		t.Fatalf("turn version %d of %s into a delta: %v", number, artifactID, err)
 	}
@@ -178,7 +193,7 @@ func turnIntoDeltas(t *testing.T, database *store.Store, artifactID string, numb
 	}
 }
 
-// deltaRig is a server on a database of its own that holds the version form's columns, with the
+// deltaRig is a server on a database of its own that holds the version form's table, with the
 // test hooks in, so settle can quiesce its documents (POST /api/v1/artifacts/_test/quiesce), and
 // the keyword table's reach margin of the as-of searches (asOfReachMargin).
 type deltaRig struct {
@@ -190,7 +205,7 @@ type deltaRig struct {
 func newDeltaRig(t *testing.T) *deltaRig {
 	t.Helper()
 	database := storetest.Open(t)
-	addVersionFormColumns(t, database)
+	addVersionFormTable(t, database)
 	database.TextVersionsReachMargin = asOfReachMargin
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{store: database, testHooks: true})
 	return &deltaRig{handler: handler, database: database, served: served}
@@ -773,7 +788,7 @@ func deltaVersionEntries(doc any) map[int]map[string]any {
 
 // TestADeltaRowReadsAsItsWholeRow: each version of the world (seedDeltaWorld) is written whole
 // through the routes, read through every read of the walk (deltaWorld.reads), then turned into a
-// delta by an UPDATE through the migrated triggers, by the chain rule, and read again. The
+// delta (deltaRow) through the migrated triggers, by the chain rule, and read again. The
 // rows are chains of 0, 1 and 15 deltas, an empty text, a multibyte text whose copies fall beside
 // multibyte characters, a text equal to the version after it (one copy), a second artifact with
 // the same version numbers between the rows, a document an older renderer wrote, a former file
@@ -862,12 +877,13 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		}
 		for _, artifact := range world.artifacts {
 			rows, err := rig.database.Pool.Query(t.Context(), `
-				select number,
-				       case when text_form is null then markdown else artifact_version_text(markdown, text_form, artifact_id, number) end,
-				       coalesce(size, text_length, octet_length(markdown))::bigint,
-				       artifact_version_text_sha256(artifact_id, number), search::text,
-				       text_form, (markdown is null and text_form is null)
-				  from artifact_versions where artifact_id = $1::uuid order by number`, artifact.id)
+				select v.number,
+				       case when v.markdown is not null then v.markdown else artifact_version_text(v.artifact_id, v.number) end,
+				       coalesce(v.size, octet_length(v.markdown), f.text_length)::bigint,
+				       artifact_version_text_sha256(v.artifact_id, v.number), v.search::text,
+				       f.text_form, (v.markdown is null and f.text_form is null)
+				  from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+				 where v.artifact_id = $1::uuid order by v.number`, artifact.id)
 			if err != nil {
 				t.Fatalf("%s: read its versions through the SQL accessor: %v", artifact.row, err)
 			}
@@ -885,7 +901,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 				isDelta := slices.Contains(artifact.deltas, number)
 				switch {
 				case isDelta != (form != nil && *form == 2):
-					t.Errorf("%s: version %d has text_form %v, want 2 for a delta row and null for a whole one (a delta: %t)", artifact.row, number, pointed(form), isDelta)
+					t.Errorf("%s: version %d's form row records text_form %v, want 2 for a delta row and none for a whole one (a delta: %t)", artifact.row, number, pointed(form), isDelta)
 				case !reflect.DeepEqual(text, wholeVersion.text):
 					t.Errorf("%s: version %d's text through the SQL accessor is %q, and %q while it was whole", artifact.row, number, deref(text), deref(wholeVersion.text))
 				case !reflect.DeepEqual(size, wholeVersion.size):
@@ -909,11 +925,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		// The multibyte row's copies start and end beside multibyte characters, and the rows of
 		// a text equal to the version after it are one copy of it.
 		var ops []json.RawMessage
-		var stored string
-		if err := rig.database.Pool.QueryRow(t.Context(), `select delta::text from artifact_versions where artifact_id = $1::uuid and number = 1`,
-			world.multibyte.id).Scan(&stored); err != nil {
-			t.Fatalf("read the multibyte row's delta: %v", err)
-		}
+		stored := storedDelta(t, rig.database, world.multibyte.id, 1)
 		if err := json.Unmarshal([]byte(stored), &ops); err != nil || len(ops) != 3 {
 			t.Fatalf("the multibyte row's delta is %s; want a copy, an insert and a copy", stored)
 		}
@@ -931,10 +943,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 			if first, second := artifact.version(t, 1).text, artifact.version(t, 2).text; first == nil || second == nil || *first != *second {
 				t.Fatalf("%s: version 1 is %q and version 2 %q; want the named version equal to the version before it", artifact.row, deref(first), deref(second))
 			}
-			if err := rig.database.Pool.QueryRow(t.Context(), `select delta::text from artifact_versions where artifact_id = $1::uuid and number = 1`,
-				artifact.id).Scan(&stored); err != nil {
-				t.Fatalf("%s: read its version 1's delta: %v", artifact.row, err)
-			}
+			stored = storedDelta(t, rig.database, artifact.id, 1)
 			if want := fmt.Sprintf("[[0, %d]]", len(*artifact.version(t, 1).text)); stored != want {
 				t.Errorf("%s: version 1's delta is %s; want the one copy %s", artifact.row, stored, want)
 			}
@@ -1156,26 +1165,31 @@ func deltaInsertOf(t *testing.T, delta string) ([]any, int, string) {
 	return nil, 0, ""
 }
 
-// storedDelta is the delta version number of artifactID holds, as text.
+// storedDelta is the delta the form row of version number of artifactID holds, as text.
 func storedDelta(t *testing.T, database *store.Store, artifactID string, number int) string {
 	t.Helper()
 	var delta string
-	if err := database.Pool.QueryRow(t.Context(), `select delta::text from artifact_versions where artifact_id = $1::uuid and number = $2`,
+	if err := database.Pool.QueryRow(t.Context(), `
+		select f.delta::text from artifact_version_forms f join artifact_versions v on v.id = f.version_id
+		 where v.artifact_id = $1::uuid and v.number = $2`,
 		artifactID, number).Scan(&delta); err != nil {
 		t.Fatalf("read the delta of version %d of %s: %v", number, artifactID, err)
 	}
 	return delta
 }
 
-// rewriteDelta stores ops as the delta of version number of artifactID, leaving its text_sha256
-// and text_length as they are.
+// rewriteDelta stores ops as the delta in the form row of version number of artifactID, leaving
+// the text_sha256 and text_length it records as they are.
 func rewriteDelta(t *testing.T, database *store.Store, artifactID string, number int, ops []any) {
 	t.Helper()
 	encoded, err := json.Marshal(ops)
 	if err != nil {
 		t.Fatalf("encode a delta: %v", err)
 	}
-	seedExec(t, database, "rewrite a delta", `update artifact_versions set delta = $3::jsonb where artifact_id = $1::uuid and number = $2`,
+	seedExec(t, database, "rewrite a delta", `
+		update artifact_version_forms f set delta = $3::jsonb
+		  from artifact_versions v
+		 where f.version_id = v.id and v.artifact_id = $1::uuid and v.number = $2`,
 		artifactID, number, string(encoded))
 }
 
@@ -1233,26 +1247,38 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 		}},
 		{"a changed text_sha256", "axolotl", 3, []int{1, 2}, "XX001", "", func(t *testing.T, id string, _ map[int]string) {
 			seedExec(t, database, "change a text_sha256", `
-				update artifact_versions set text_sha256 = set_byte(text_sha256, 0, get_byte(text_sha256, 0) # 255)
-				 where artifact_id = $1::uuid and number = 1`, id)
+				update artifact_version_forms f set text_sha256 = set_byte(f.text_sha256, 0, get_byte(f.text_sha256, 0) # 255)
+				  from artifact_versions v
+				 where f.version_id = v.id and v.artifact_id = $1::uuid and v.number = 1`, id)
 		}},
 		{"a chain of 16 deltas", "pangolin", 17, []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}, "XX001", "", nil},
 		{"a missing successor", "okapi", 3, []int{1, 2}, "XX001", "", func(t *testing.T, id string, _ map[int]string) {
-			seedExec(t, database, "delete a delta's successor", `delete from artifact_versions where artifact_id = $1::uuid and number = 2`, id)
+			seedExec(t, database, "delete a delta's successor", `
+				with gone as (delete from artifact_versions where artifact_id = $1::uuid and number = 2 returning id)
+				delete from artifact_version_forms f using gone where f.version_id = gone.id`, id)
 		}},
 		{"a successor that is a file row", "tapir", 3, []int{1}, "XX001", "", func(t *testing.T, id string, _ map[int]string) {
 			content := []byte("The tapir's second version, stored as a file.")
 			sum := sha256.Sum256(content)
 			seedExec(t, database, "make a delta's successor a file row", `
-				update artifact_versions
-				   set markdown = null, content = $2, mime = 'text/plain', size = $3, sha256 = $4, schema_version = null
-				 where artifact_id = $1::uuid and number = 2`, id, content, len(content), hex.EncodeToString(sum[:]))
+				with file as (
+					update artifact_versions
+					   set markdown = null, content = $2, mime = 'text/plain', size = $3, sha256 = $4
+					 where artifact_id = $1::uuid and number = 2
+					returning id
+				)
+				update artifact_version_forms f set schema_version = null from file where f.version_id = file.id`,
+				id, content, len(content), hex.EncodeToString(sum[:]))
 		}},
 		{"a delta that builds invalid UTF-8", "dugong", 3, []int{1, 2}, "22021", "", func(t *testing.T, id string, texts map[int]string) {
 			offset := strings.Index(texts[2], "é")
 			built := []byte{texts[2][offset]}
 			sum := sha256.Sum256(built)
-			deltaRow(t, database, id, 1, []byte(fmt.Sprintf("[[%d, 1]]", offset)), sum[:], len(built))
+			seedExec(t, database, "store a delta that builds invalid UTF-8", `
+				update artifact_version_forms f set delta = $2::jsonb, text_sha256 = $3, text_length = $4
+				  from artifact_versions v
+				 where f.version_id = v.id and v.artifact_id = $1::uuid and v.number = 1`,
+				id, fmt.Sprintf("[[%d, 1]]", offset), sum[:], len(built))
 		}},
 		{"a delta whose copies repeat far past its recorded length", "wombat", 3, []int{1, 2}, "XX001", "builds more than its recorded length", func(t *testing.T, id string, texts map[int]string) {
 			rewriteDelta(t, database, id, 1, slices.Repeat([]any{[2]int{0, len(texts[2])}}, deltaCorruptCopies))
@@ -1317,7 +1343,7 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 
 			var text string
 			err := database.Pool.QueryRow(t.Context(), `
-				select artifact_version_text(markdown, text_form, artifact_id, number) from artifact_versions
+				select artifact_version_text(artifact_id, number) from artifact_versions
 				 where artifact_id = $1::uuid and number = 1`, doc.id).Scan(&text)
 			var refused *pgconn.PgError
 			if !errors.As(err, &refused) || refused.Code != doc.sqlstate || !strings.Contains(refused.Message, doc.message) {
@@ -1353,9 +1379,10 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 			}
 
 			var length int64
-			if err := database.Pool.QueryRow(t.Context(), `select text_length from artifact_versions where artifact_id = $1::uuid and number = 1`,
-				doc.id).Scan(&length); err != nil {
-				t.Fatalf("read the corrupt version's text_length: %v", err)
+			if err := database.Pool.QueryRow(t.Context(), `
+				select f.text_length from artifact_version_forms f join artifact_versions v on v.id = f.version_id
+				 where v.artifact_id = $1::uuid and v.number = 1`, doc.id).Scan(&length); err != nil {
+				t.Fatalf("read the text_length the corrupt version's form row records: %v", err)
 			}
 			for _, target := range []string{"/api/v1/artifacts/" + doc.id, twin, "/api/v2/artifacts/" + doc.id + "/versions?limit=100"} {
 				answer := rig.get(t, target, false)

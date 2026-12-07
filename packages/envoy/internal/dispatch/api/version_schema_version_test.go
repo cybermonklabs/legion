@@ -3,7 +3,7 @@
 // build's manifest, and a file version records none.
 //
 // The test reaches each writer only through a route or the browser editor's socket and reads the
-// record by SQL, and it adds the column itself (addSchemaVersionColumn).
+// record by SQL, in the version's form row, and it makes that table itself (addVersionFormTable).
 package api
 
 import (
@@ -47,8 +47,10 @@ func requireRecordedSchemaVersion(t *testing.T, database *store.Store, row, arti
 	t.Helper()
 	var markdown *string
 	var recorded *int
-	if err := database.Pool.QueryRow(t.Context(),
-		`select markdown, schema_version from artifact_versions where artifact_id = $1::uuid and number = $2`,
+	if err := database.Pool.QueryRow(t.Context(), `
+		select v.markdown, f.schema_version
+		  from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+		 where v.artifact_id = $1::uuid and v.number = $2`,
 		artifactID, number).Scan(&markdown, &recorded); err != nil {
 		t.Fatalf("%s: read version %d of %s: %v", row, number, artifactID, err)
 	}
@@ -113,7 +115,7 @@ func TestAStoredVersionRecordsTheSchemaVersionThatReadsIt(t *testing.T) {
 			return broken
 		},
 	})
-	addSchemaVersionColumn(t, database)
+	addVersionFormTable(t, database)
 	documents := deps.Docs.(*docs.Service)
 
 	issue := createInteractionIssue(t, handler, "SCHV", "Record the schema version of each version", schemaVersionParagraphs)

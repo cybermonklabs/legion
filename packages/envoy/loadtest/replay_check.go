@@ -57,12 +57,13 @@ func (f *dbFlags) connect(ctx context.Context) (*pgx.Conn, error) {
 }
 
 // versionForm is the form the Dispatch database behind q stores a document version in, read from
-// the columns public.artifact_versions holds (versions.ReadFormIn), the schema every statement of
-// this package names. One loadgen runs against the Dispatch of another checkout too (README,
-// "Before and after across commits"), whose database may hold none of the version form's columns
-// and none of its functions, so each statement of this package that reads a version's text or its
-// size is written for the form read here (versions.Form.TextOf, SizeOf, DocumentSizeOf): on such a
-// database it reads the markdown and size columns alone.
+// whether public holds the table of the versions' forms, artifact_version_forms
+// (versions.ReadFormIn), public being the schema every statement of this package names. One
+// loadgen runs against the Dispatch of another checkout too (README, "Before and after across
+// commits"), whose database may hold neither that table nor the version form's functions, so each
+// statement of this package that reads a version's text or its size is written for the form read
+// here (versions.Form.TextOf, SizeOf, DocumentSizeOf): on such a database it reads the markdown and
+// size columns alone.
 func versionForm(ctx context.Context, q versions.Querier) (versions.Form, error) {
 	return versions.ReadFormIn(ctx, q, "public")
 }

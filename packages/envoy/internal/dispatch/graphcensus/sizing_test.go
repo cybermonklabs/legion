@@ -1281,7 +1281,7 @@ func TestTheSizingReadsADatabaseBeforeTheVersionForm(t *testing.T) {
 			t.Fatalf("read the form of %s: %v", c.name, err)
 		}
 		if form.HasTextForm() != c.formed {
-			t.Fatalf("%s holds the version form's columns: %t, want %t: the test proves nothing of the other schema", c.name, form.HasTextForm(), c.formed)
+			t.Fatalf("%s holds the version form's table: %t, want %t: the test proves nothing of the other schema", c.name, form.HasTextForm(), c.formed)
 		}
 		seedSizedHistory(t, c.database)
 	}

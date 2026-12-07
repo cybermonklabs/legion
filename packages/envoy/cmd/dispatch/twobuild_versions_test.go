@@ -228,18 +228,6 @@ func awaitDatabaseClockPast(t *testing.T, database *store.Store, at time.Time) {
 	})
 }
 
-// databaseHoldsColumn reports whether the database's table holds column.
-func databaseHoldsColumn(t *testing.T, database *store.Store, table, column string) bool {
-	t.Helper()
-	var held bool
-	if err := database.Pool.QueryRow(context.Background(), `
-		select exists (select from information_schema.columns where table_schema = 'public' and table_name = $1 and column_name = $2)
-	`, table, column).Scan(&held); err != nil {
-		t.Fatalf("read whether %s holds the column %s: %v", table, column, err)
-	}
-	return held
-}
-
 // awaitKeywordFillPast waits until the keyword table's fill has stored a reach at or past cut, of
 // rules no earlier than rules (0 for any), so a search at cut reads the stored reach and is neither
 // refused nor made to compute it again (store.TextVersionsAt).
@@ -682,7 +670,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	ctx := context.Background()
 	builds := newTwoBuildsOnThePreviousSchema(t)
 	previous := builds.startPrevious(t, nil)
-	previousRecords := databaseHoldsColumn(t, builds.database, "artifact_versions", "schema_version")
+	previousRecords := hasTable(t, builds.database, "artifact_version_forms")
 	world := writePreviousWorld(t, builds)
 	awaitNothingOwed(t, builds.database)
 	awaitKeywordFillPast(t, builds.database, world.cut, 0)
@@ -752,8 +740,8 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	}
 
 	current := builds.startCurrent(t, nil)
-	if !databaseHoldsColumn(t, builds.database, "artifact_versions", "text_form") {
-		t.Fatalf("the %s started on the database and it holds no artifact_versions.text_form: its migrations did not run", builds.currentName())
+	if !hasTable(t, builds.database, "artifact_version_forms") {
+		t.Fatalf("the %s started on the database and it holds no artifact_version_forms: its migrations did not run", builds.currentName())
 	}
 	awaitNothingOwed(t, builds.database)
 	awaitKeywordFillPast(t, builds.database, world.cut, store.TextVersionsRules)
@@ -785,12 +773,12 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	}
 	var rewritten int
 	if err := builds.database.Pool.QueryRow(ctx, `
-		select count(*) from artifact_versions where text_form is not null or delta is not null or ($1 and schema_version is not null)
+		select count(*) from artifact_version_forms where text_form is not null or delta is not null or ($1 and schema_version is not null)
 	`, !previousRecords).Scan(&rewritten); err != nil {
-		t.Fatalf("count the rows that hold a delta or a schema version: %v", err)
+		t.Fatalf("count the form rows that hold a delta or a schema version: %v", err)
 	}
 	if rewritten != 0 {
-		problems = append(problems, fmt.Sprintf("%d version rows hold a delta, or a schema version the previous build did not write, once the %s started", rewritten, builds.currentName()))
+		problems = append(problems, fmt.Sprintf("%d version form rows hold a delta, or a schema version the previous build did not write, once the %s started", rewritten, builds.currentName()))
 	}
 	if len(problems) > 0 {
 		t.Errorf("%d answers and facts differ from the manifest the previous build (%s) answered at its own schema:\n%s",
@@ -901,21 +889,21 @@ func versionMarkdownThrough(t *testing.T, p *dispatchProcess, artifactID string,
 // opens; the test records which build wrote each version. The other build reads each document and
 // each version through the routes that return version text (servedDocument.reads), and each answer
 // equals the writer's own answer to the same read, but for the members a server makes again on
-// each read; and each version it reads holds what its writer wrote. No row holds a delta
+// each read; and each version it reads holds what its writer wrote. No form row holds a delta
 // (text_form and delta are null). Each version this build wrote records pmdoc.DocumentSince of its
-// text as its schema version; each the previous build wrote records none, unless the previous
-// build's own migrations made the column, as this tree built as the previous build does in
-// dispatch-two-builds-same; a file records none. This build's process, found in the registry by
-// its commit, has its row in server_process_version_forms at processes.VersionForms, and the
-// previous build's has no row there, or one at VersionForms where its own migrations made that
-// table. Last, the CLI of each build, against the other build's server, reads the plan's former
-// file version, the plan's document version and a version the other build wrote
-// (`dispatch doc-read --version <n>`), each as it is stored.
+// text as its schema version in its form row; each the previous build wrote records none, unless
+// the previous build's own migrations made artifact_version_forms, as this tree built as the
+// previous build does in dispatch-two-builds-same; a file records none. This build's process,
+// found in the registry by its commit, has its row in server_process_version_forms at
+// processes.VersionForms, and the previous build's has no row there, or one at VersionForms where
+// its own migrations made that table. Last, the CLI of each build, against the other build's
+// server, reads the plan's former file version, the plan's document version and a version the
+// other build wrote (`dispatch doc-read --version <n>`), each as it is stored.
 func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 	ctx := context.Background()
 	builds := newTwoBuildsOnThePreviousSchema(t)
 	builds.startPrevious(t, nil)
-	previousRecords := databaseHoldsColumn(t, builds.database, "artifact_versions", "schema_version")
+	previousRecords := hasTable(t, builds.database, "artifact_version_forms")
 	previousForms := "no row"
 	if hasTable(t, builds.database, "server_process_version_forms") {
 		previousForms = strconv.Itoa(processes.VersionForms)
@@ -974,17 +962,20 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 	awaitNothingOwed(t, builds.database)
 
 	var deltas int
-	if err := builds.database.Pool.QueryRow(ctx, `select count(*) from artifact_versions where text_form is not null or delta is not null`).Scan(&deltas); err != nil {
-		t.Fatalf("count the rows that hold a delta: %v", err)
+	if err := builds.database.Pool.QueryRow(ctx, `select count(*) from artifact_version_forms where text_form is not null or delta is not null`).Scan(&deltas); err != nil {
+		t.Fatalf("count the form rows that hold a delta: %v", err)
 	}
 	if deltas != 0 {
-		t.Errorf("%d version rows hold text_form or delta; every row either build writes is whole", deltas)
+		t.Errorf("%d version form rows hold text_form or delta; every row either build writes is whole", deltas)
 	}
 
 	for _, version := range written {
 		var recorded *int
 		var stored *string
-		if err := builds.database.Pool.QueryRow(ctx, `select schema_version, markdown from artifact_versions where artifact_id = $1::uuid and number = $2`,
+		if err := builds.database.Pool.QueryRow(ctx, `
+			select f.schema_version, v.markdown
+			  from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+			 where v.artifact_id = $1::uuid and v.number = $2`,
 			version.document.id, version.number).Scan(&recorded, &stored); err != nil {
 			t.Fatalf("read %s version %d: %v", version.document.name, version.number, err)
 		}

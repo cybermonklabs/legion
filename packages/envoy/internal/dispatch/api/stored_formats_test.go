@@ -6,9 +6,9 @@
 // The test reaches each read only through a seam the base commit has - a route and a database
 // write - so the same file runs at the base, which records the answers each fixture is held to
 // (-update-stored-formats), and fails there only on the declared version, which the base parses
-// as the known content it holds. It calls no function of the package beside the routes. It adds
-// the schema_version column itself, which changes nothing at the head and at the base gives the
-// declaration a column to stand in.
+// as the known content it holds. It calls no function of the package beside the routes. It makes
+// the table of the versions' forms itself (addVersionFormTable), which changes nothing at the head
+// and at the base gives the declaration a table to stand in.
 package api
 
 import (
@@ -127,37 +127,41 @@ func readStoredFormatRows(t *testing.T, fixture string) [3]storedFormatRow {
 	return [3]storedFormatRow(document)
 }
 
-// storedVersionColumns is each column of artifact_versions in database that a captured row maps
-// onto: every column but the row's identity (id, artifact_id, number) and its time (created_at),
-// which stay as this build's server wrote them, since the reviews, the events and the cut read
-// the version by them, and its search vector, which the table's trigger builds from the markdown
-// as each release's insert built it.
-func storedVersionColumns(t *testing.T, database *store.Store) []string {
+// storedColumns is each column of table in database, in its order, but the columns kept leaves
+// out. Of artifact_versions a captured row maps onto every column but the row's identity (id,
+// artifact_id, number) and its time (created_at), which stay as this build's server wrote them,
+// since the reviews, the events and the cut read the version by them, and its search vector, which
+// the table's trigger builds from the markdown as each release's insert built it; of
+// artifact_version_forms, onto every column but the version's id, which is the version row's.
+func storedColumns(t *testing.T, database *store.Store, table string, kept ...string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
 		select column_name::text from information_schema.columns
-		where table_schema = 'public' and table_name = 'artifact_versions' and is_generated = 'NEVER'
-			and column_name not in ('id', 'artifact_id', 'number', 'created_at', 'search')
-		order by ordinal_position`)
+		where table_schema = 'public' and table_name = $1 and is_generated = 'NEVER'
+			and column_name::text <> all($2::text[])
+		order by ordinal_position`, table, kept)
 	if err != nil {
-		t.Fatalf("read the columns of artifact_versions: %v", err)
+		t.Fatalf("read the columns of %s: %v", table, err)
 	}
 	columns, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("read the columns of artifact_versions: %v", err)
+		t.Fatalf("read the columns of %s: %v", table, err)
 	}
 	return columns
 }
 
 // storeCapturedRow writes row over version number of artifactID by SQL, as the release that
-// captured it stored it: each column of this build the row holds takes the captured value
-// (jsonb_populate_record maps it onto the column's type), and each column the row lacks, one that
-// release did not have, takes its default, the value the migration that added it gave every row
-// stored before it: null for each nullable column, so schema_version is null as on every row from
-// before the record, and doc_update_version's 0.
+// captured it stored it: each column of this build's artifact_versions the row holds takes the
+// captured value (jsonb_populate_record maps it onto the column's type), and each column the row
+// lacks, one that release did not have, takes its default, the value the migration that added it
+// gave every row stored before it: null for each nullable column, and doc_update_version's 0. The
+// same statement writes the version's form row. A release before the table of the versions' forms
+// wrote no form row, so a row that holds none of that table's columns leaves the version none, and
+// the version records no schema version, as every row from before the record; a row that holds
+// one, as a declared schema version, is the version's form row, each column it lacks null.
 func storeCapturedRow(t *testing.T, database *store.Store, artifactID string, number int, row storedFormatRow) {
 	t.Helper()
-	columns := storedVersionColumns(t, database)
+	columns := storedColumns(t, database, "artifact_versions", "id", "artifact_id", "number", "created_at", "search")
 	sets := make([]string, len(columns))
 	for index, column := range columns {
 		name := pgx.Identifier{column}.Sanitize()
@@ -167,27 +171,35 @@ func storeCapturedRow(t *testing.T, database *store.Store, artifactID string, nu
 			sets[index] = name + " = default"
 		}
 	}
+	form := `delete from artifact_version_forms f using version where f.version_id = version.id`
+	formColumns := storedColumns(t, database, "artifact_version_forms", "version_id")
+	if slices.ContainsFunc(formColumns, func(column string) bool { _, held := row[column]; return held }) {
+		names, values, updates := make([]string, len(formColumns)), make([]string, len(formColumns)), make([]string, len(formColumns))
+		for index, column := range formColumns {
+			name := pgx.Identifier{column}.Sanitize()
+			names[index], values[index], updates[index] = name, "captured."+name, name+" = excluded."+name
+		}
+		form = `insert into artifact_version_forms (version_id, ` + strings.Join(names, ", ") + `)
+			select version.id, ` + strings.Join(values, ", ") + `
+			  from version, jsonb_populate_record(null::artifact_version_forms, $3::jsonb) captured
+			on conflict (version_id) do update set ` + strings.Join(updates, ", ")
+	}
 	captured, err := json.Marshal(row)
 	if err != nil {
 		t.Fatalf("encode the captured row: %v", err)
 	}
-	written, err := database.Pool.Exec(t.Context(), `
-		update artifact_versions set `+strings.Join(sets, ", ")+`
-		from jsonb_populate_record(null::artifact_versions, $3::jsonb) captured
-		where artifact_versions.artifact_id = $1::uuid and artifact_versions.number = $2`,
-		artifactID, number, string(captured))
-	if err != nil || written.RowsAffected() != 1 {
-		t.Fatalf("store the captured row as version %d of %s: %v (%d rows)", number, artifactID, err, written.RowsAffected())
-	}
-}
-
-// addSchemaVersionColumn adds the schema_version column, with no constraint, where the database
-// lacks it. Where the migrations have run the column is there, so the statement changes nothing.
-func addSchemaVersionColumn(t *testing.T, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(),
-		`alter table artifact_versions add column if not exists schema_version integer`); err != nil {
-		t.Fatalf("add the schema_version column the database lacks: %v", err)
+	var written int64
+	err = database.Pool.QueryRow(t.Context(), `
+		with version as (
+			update artifact_versions set `+strings.Join(sets, ", ")+`
+			from jsonb_populate_record(null::artifact_versions, $3::jsonb) captured
+			where artifact_versions.artifact_id = $1::uuid and artifact_versions.number = $2
+			returning artifact_versions.id
+		), form as (`+form+`)
+		select count(*) from version`,
+		artifactID, number, string(captured)).Scan(&written)
+	if err != nil || written != 1 {
+		t.Fatalf("store the captured row as version %d of %s: %v (%d rows)", number, artifactID, err, written)
 	}
 }
 
@@ -213,9 +225,9 @@ type storedFormatDocument struct {
 func writeStoredFormat(t *testing.T, rows [3]storedFormatRow) *storedFormatDocument {
 	t.Helper()
 	handler, database, _ := newTestServer(t, testServerOptions{})
-	// The column a declaration stands in: at the head the statement changes nothing, and at the
-	// base it adds the column, which no reader there reads.
-	addSchemaVersionColumn(t, database)
+	// The table a declaration stands in: at the head the statement changes nothing, and at the
+	// base it makes the table, which no reader there reads.
+	addVersionFormTable(t, database)
 	createReferenceAPIProject(t, handler, storedFormatProject)
 	d := &storedFormatDocument{
 		handler: handler, database: database, rows: rows,

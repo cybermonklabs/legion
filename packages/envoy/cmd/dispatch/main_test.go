@@ -2862,8 +2862,15 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 	if versionBytes <= keywordRestoreBatchBytes {
 		t.Fatalf("the narrowed rows' vectors hold %d bytes, one batch's %d at most; the test needs more than one batch", versionBytes, keywordRestoreBatchBytes)
 	}
-	if _, err := database.Pool.Exec(ctx, `update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`, artifact, number); err != nil {
-		t.Fatalf("take away the vector of spec version %d of %s: %v", number, artifact, err)
+	// The update that sets the markdown null keeps the row's vector (artifact_versions_search keeps
+	// it, as for a row turned into a delta), so a statement of its own nulls the vector after it.
+	for _, statement := range []string{
+		`update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`,
+		`update artifact_versions set search = null where artifact_id = $1::uuid and number = $2`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement, artifact, number); err != nil {
+			t.Fatalf("take away the vector of spec version %d of %s: %v", number, artifact, err)
+		}
 	}
 	code, out = runKeywordVersionsRestore(t, database)
 	want := fmt.Sprintf("keyword-versions-restore: written=%d failed=%d stale=0 failed_rows=%s\n", len(narrowed)-len(gone), len(gone), strings.Join(gone, ","))
