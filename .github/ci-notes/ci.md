@@ -89,15 +89,9 @@ In an audit-mode run (the `schedule` event, or a dispatch whose `audit` input is
 
 Each job ends with the ci-ok-report step (#ci-oks-classes-are-read-off-each-jobs-if).
 
-The shared `.github/actions/setup-bazel` action alone enables unprivileged user namespaces for every shard entry before its configuration groups run.
-The shard caller leaves `restore-cache` and `restore-disk-cache` at their `true` defaults, so the action runs its namespace step.
-The machine watch needs its own user, mount and PID namespaces and a private tmpfs mount.
-The launcher's role-namespace tests need these namespaces too.
-
-Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor, so the action sets `kernel.apparmor_restrict_unprivileged_userns=0` on its disposable GitHub runner.
+Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor, so `.github/actions/setup-bazel` sets `kernel.apparmor_restrict_unprivileged_userns=0` on its disposable GitHub runner.
 The `sysctl` command keeps `|| true` because a runner image without that key has no such restriction.
 The following `unshare --user --map-root-user --mount --pid --fork --mount-proc true` is the verdict: a failure fails the step.
-The tests still fail rather than skip when their namespace prerequisites are refused under `GITHUB_ACTIONS=true`.
 
 Shard and browser jobs end within 60 minutes, the reader role's one-hour session.
 
@@ -444,14 +438,12 @@ one that carries the ci-ok-report step: ci-ok.sh fails a result for a job in non
 classes. The list is a JSON array written over lines rather than one long one, and it is the one
 list of ci-ok's this file keeps: a job outside the accounting is a decision, which no `if:` says.
 
-## Why changes, pr-title, cancel-started and ci-ok run on arm64
+## Why a job runs on arm64 when nothing it runs depends on the architecture
 
-changes, pr-title, cancel-started and ci-ok run on arm64: pr-title, cancel-started and ci-ok run
-JavaScript actions and shell scripts over the image's own gh, jq, yq, git and coreutils, and
-`changes` copies images and runs Bazel's queries, so the architecture reaches nothing they
-compute; at busy hours the x64 pool queues a job for about 15 minutes where the arm64 pool starts
-one in seconds (INFRA-4222). priority-conflicts runs there for the same reason: git, jq and gh
-are all it runs.
+A job of this workflow whose block cites this section runs on arm64, because nothing it runs
+depends on the architecture: it runs JavaScript actions and shell scripts over the image's own gh,
+jq, yq, git and coreutils, and its own note names anything else it runs. At busy hours the x64 pool
+queues a job for about 15 minutes where the arm64 pool starts one in seconds (INFRA-4222).
 
 ## The quality report in the lint job
 
@@ -692,16 +684,6 @@ release it tags into the previous pin and whose pull request the deployment's Le
 (.github/ci-notes/release-envoy-listener.md#why-release_publish-pushes-the-branch-that-pins-the-previous-dispatch-build),
 and `bazel-shards plan` checks the commit a dispatch names; each refuses a commit older than
 legion-envoy-v30.11.0.
-
-## Why the container smoke test is a job of its own
-
-The container smoke test, the envoy-infra plugin's live tests, and the image both run. Its own
-job, gated on envoy_smoke: the image is built from the Dispatch SPA and the Bun workspace as
-well as the Go sources, so a Dispatch-only change changes the image and must smoke it, without
-running envoy-go's whole Go suite. When the smoke lived in envoy-go, PR #1562 (packages/dispatch
-only) skipped envoy-go and never smoked the image it changed (run 36494702052).
-.github/scripts/check-image-trigger-paths.sh fails the build when envoy_smoke misses a file the
-build reads.
 
 ## Why the reusable browser build has no publication scopes
 

@@ -26,8 +26,7 @@ the row and every matching pin under `.github`, including the shell-script consu
 `main` holds a recipe ahead of its pin until the independent pin update merges.
 Rule 10 compares the current recipe with the declared immutable base's recipe under that base's own hash rule.
 The run chooses `CI_BASE_SHA` once in `changes`, preserving main underneath the whole merge group.
-Only the package check's `arm64-base` configuration forwards that SHA into its native key.
-The check runs at the checkout, fetches that exact base when absent and passes it as `RECIPE_BASE`.
+The package check reads that SHA as the [ci-images note](ci-job-ci-images.md#what-the-changes-job-copies-and-why-the-order-is-the-point) says.
 Its Git reads use that immutable commit, not an undeclared branch ref.
 It extracts the base's context, workflow, hash module and helper when present.
 Older rules run without a helper. A base rule that requires a missing helper fails.

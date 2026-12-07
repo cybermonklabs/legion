@@ -14,6 +14,7 @@ A value's own arithmetic stays beside the value.
 It copies every row of `.github/ci-images.yaml` that ghcr.io/cybermonklabs/legion/ci does not hold, and every tool asset of `.github/ci-tools.yaml` (#what-the-changes-job-copies-and-why-the-order-is-the-point).
 A fork's run skips the copy, since GitHub gives it no `packages: write`.
 Then it runs `bazel run //tools/bazelci/cmd/bazel-shards -- plan` over `.github/ci/configurations.json`, with 6 x86-64 and 4 arm64 shard entries, and writes `$RUNNER_TEMP/shard-plan.json` and its label files.
+`changes` copies images and runs Bazel's queries, so the architecture reaches nothing it computes, and it runs on arm64 (.github/ci-notes/ci.md#why-a-job-runs-on-arm64-when-nothing-it-runs-depends-on-the-architecture).
 
 The configuration file holds one configuration for each distinct set of flags: its runner architecture, its job (shard, browser or lint), its command (`test`, or `build` for targets that only compile), its startup flags and flags, and the target patterns of the units it was made from.
 The package doc of `tools/bazelci/cmd/bazel-shards` says what each field is.

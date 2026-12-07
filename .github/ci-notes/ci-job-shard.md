@@ -3,8 +3,18 @@
 Derivations of `.github/workflows/ci.yaml#shard`.
 A value's own arithmetic stays beside the value.
 
+[Source context for “The shard, browser and lint jobs run the plan's entries” copied from ci.md](ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries)
 [Source context for “The services every shard job starts” copied from ci.md](ci.md#the-services-every-shard-job-starts)
 [Source context for “The router: every check a pull request or the merge queue runs” copied from ci.md](ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs)
+
+## The shard, browser and lint jobs run the plan's entries
+
+The shared `.github/actions/setup-bazel` action alone enables unprivileged user namespaces for every shard entry before its configuration groups run.
+The shard caller leaves `restore-cache` and `restore-disk-cache` at their `true` defaults, so the action runs its namespace step.
+The machine watch needs its own user, mount and PID namespaces and a private tmpfs mount.
+The launcher's role-namespace tests need these namespaces too.
+
+The tests still fail rather than skip when their namespace prerequisites are refused under `GITHUB_ACTIONS=true`.
 
 ## The services every shard job starts
 

@@ -11,7 +11,7 @@ A value's own arithmetic stays beside the value.
 
 ## What the changes job does: the image copy and the shard plan
 
-The same build configuration compiles `//tools/bazelci/cmd/bazel-capture`, whose package has no
+The `x86-64-build` configuration compiles `//tools/bazelci/cmd/bazel-capture`, whose package has no
 tests; the existing `//tools/...` test patterns hold the uploader, sweep, replay and recorder tests.
 The capture workspaces under tools/bazelci/testdata stay fixtures, excluded from outer Bazel
 traversal by `.bazelignore` and from Gazelle by the root BUILD file.

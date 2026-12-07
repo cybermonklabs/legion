@@ -86,7 +86,7 @@ jobs:
   changes:
     name: changes
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
-    # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
+    # why: .github/ci-notes/ci.md#why-a-job-runs-on-arm64-when-nothing-it-runs-depends-on-the-architecture
     runs-on: ubuntu-24.04-arm
     # The copy's 25 minutes, which the ci-images job held for it, and the plan's queries. The
     # earlier 49-configuration plan took 156 s on two shared CPUs, 2 to 5 s per query.
@@ -703,7 +703,7 @@ jobs:
     name: priority-conflicts
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
-    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
+    # arm64, as .github/ci-notes/ci.md#why-a-job-runs-on-arm64-when-nothing-it-runs-depends-on-the-architecture says.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -743,7 +743,7 @@ jobs:
     # why: .github/ci-notes/ci-job-pr-title.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
     if: ${{ !github.event.pull_request.draft }}
-    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
+    # arm64, as .github/ci-notes/ci.md#why-a-job-runs-on-arm64-when-nothing-it-runs-depends-on-the-architecture says.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -827,7 +827,7 @@ jobs:
   cancel-started:
     name: cancel-started
     if: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' }}
-    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
+    # arm64, as .github/ci-notes/ci.md#why-a-job-runs-on-arm64-when-nothing-it-runs-depends-on-the-architecture says.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -863,7 +863,7 @@ jobs:
 
       - priority-conflicts
     if: ${{ always() }}
-    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
+    # arm64, as .github/ci-notes/ci.md#why-a-job-runs-on-arm64-when-nothing-it-runs-depends-on-the-architecture says.
     runs-on: ubuntu-24.04-arm
     # The verdict step's 10 and the hold step's 175 (the reconcile step's 10 runs only when the
     # hold does not), with four over for the checkout, the two refusals and the classes' read.

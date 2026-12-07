@@ -35,14 +35,14 @@ It exports the binaries' paths, the JSON report's path (#what-a-leg-keeps-after-
 
 Where a leg runs:
 
-- The shard and alone legs run in the browser image of .github/ci-images.yaml, which .github/docker/browser.Dockerfile builds, by its digest, through `docker run --network host` with the checkout and Bazel's output base mounted at their own paths.
+- The legs whose targets run `.github/scripts/dispatch-browser-target.sh` with `--in-image` (`packages/dispatch/BUILD.bazel`) run in the browser image of .github/ci-images.yaml, which .github/docker/browser.Dockerfile builds, by its digest, through `docker run --network host` with the checkout and Bazel's output base mounted at their own paths.
   Main's `browser-image-publish.yaml` publishes this image after a recipe change merges.
   A later trusted `mirror-ci-images.sh pin-built` operation verifies main's attestation and updates the row and this shell-script consumer.
   A full-lane shard leg runs WebKit and Firefox projects beside Chromium's, and `firefox-alone` and `webkit-alone` are alone legs, so these legs need the browsers' system libraries and the DejaVu font the image installs: without that font a layout row of the reasoning link measured 0.8 px off (the Dockerfile's comment names the runs).
   The leg's Playwright runs there whole, and not against a browser server in the image: `download.path()`, which `e2e/download-names.e2e.ts` reads, throws on a remote browser.
   In the image the leg's stacks take PostgreSQL 18 with pgvector from the image's own binaries (`DISPATCH_E2E_PG_BIN`) and a shard leg's file store is the image's `weed`, since a process in the container reaches no Docker daemon to run their images.
   The container takes the runner's four CPUs and all but a gigabyte of its 16 GB, which a leg had in the `container:` job that ran it before, and the wrapper removes it however the test ends, since a container whose `docker run` client Bazel's timeout kills keeps running.
-- The multiprocess, embedder and visual legs run on the runner, and each stack's Postgres is a `docker run` of `DISPATCH_E2E_PG_IMAGE` (`e2e/harness-postgres.ts`).
+- The legs whose targets run `.github/scripts/dispatch-browser-target.sh` without `--in-image` (`packages/dispatch/BUILD.bazel`) run on the runner, and each stack's Postgres is a `docker run` of `DISPATCH_E2E_PG_IMAGE` (`e2e/harness-postgres.ts`).
   They hold the Chromium of the pinned `@playwright/test` (`bazel/playwright`, the `chromium` tool of `bazel/tools/defs.bzl`), the pinned Bun with `@bun_deps`' install placed in the checkout, the Go SDK and PostgreSQL's `psql`, which the seed runs (`e2e/psql.ts`).
   The visual leg runs its Playwright in the pinned Playwright image (`e2e/visual-run.sh`), whose own comments say why.
 
@@ -52,7 +52,7 @@ A value a target reads that is no file is a fixed `--test_env` of its configurat
 
 - `DISPATCH_E2E_PG_CONNECTIONS=1012`, the connections each stack's Postgres must allow beyond its superuser reserve: `testlimits.ServerConnections`, 8 processes at once times `store.ConnectionsPerProcess` (124) plus 20, which `internal/dispatch/store/cmd/connections` prints.
   The wrapper runs that binary, which the target holds, and refuses another value, naming the one to write, so a change to the store's pools fails the targets by name rather than starving a stack.
-- `DISPATCH_E2E_FILE_STORE_ENDPOINT=http://127.0.0.1:18333` and `DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files`, the address and the bucket of the store a shard leg starts (.github/ci-notes/ci-job-dispatch-browser.md#the-file-store-the-shard-job-starts-and-the-flags-it-needs).
+- `DISPATCH_E2E_FILE_STORE_ENDPOINT=http://127.0.0.1:18333` and `DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files`, the address and the bucket of the store that a leg whose configuration sets them starts (.github/ci-notes/ci-job-dispatch-browser.md#the-file-store-the-shard-job-starts-and-the-flags-it-needs).
 - `DISPATCH_E2E_PG_IMAGE`, the pgvector copy by digest, for the legs on the runner.
 - `LC_ALL=C.UTF-8` and `LANG=C.UTF-8`: Chromium on Linux turns a download's name into a file name in the locale's own encoding, so in the C locale a name outside ASCII cannot be one and the file saves as `download` (net/base/filename_util_internal.cc, FilePathToString16, through base's SysNativeMBToWide).
 
@@ -133,7 +133,7 @@ So the report takes, for each target, the blob report of the highest attempt, pr
 
 ## Why the merge job runs on arm64
 
-arm64, for the reason .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 gives (INFRA-4222).
+arm64, for the reason .github/ci-notes/ci.md#why-a-job-runs-on-arm64-when-nothing-it-runs-depends-on-the-architecture gives (INFRA-4222).
 The report runs `playwright merge-reports`, which starts no browser, and two scripts over jq, with the Bun Bazel fetched for the runner's machine.
 At busy hours the x64 pool held the 35-second merge job for about 35 minutes (run 44126172228 on 2026-11-17), and it holds every browser run's report.
 
