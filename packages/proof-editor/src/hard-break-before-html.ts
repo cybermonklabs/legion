@@ -39,8 +39,10 @@
  * inline HTML. Both spellings are those of the `hardbreak` case of the Go renderer
  * (packages/envoy/internal/dispatch/pmdoc/render_inline.go).
  *
- * Where a line ending cannot stand (a table cell, an ATX heading), the default writes a space for
- * the break, and both handlers write as the defaults do. Writer only: a parse runs no handler.
+ * In a heading and in a table cell, both handlers write a break before inline HTML, and the HTML,
+ * as the defaults do: the rules above hold only on the lines `htmlOnBreakLines` finds, a set the Go
+ * renderer defines the same way. Where a line ending cannot stand (a table cell, an ATX heading),
+ * the default writes a space for the break. Writer only: a parse runs no handler.
  * `./lib` and `./lib-headless` spread `hardBreakHandlers`, which holds both and a `root` handler
  * that writes as the default does, in their markdown writer's `handlers`.
  */
@@ -127,24 +129,27 @@ function indexIn(parent: Parent, node: Break | Html, state: State): number {
 
 /**
  * Whether `parent`'s child at `index` is a hard break that the default handler writes with a line
- * ending (a backslash and a line ending), and the child after it is inline HTML. Such a break
- * writes its backslash, or its two spaces after a backslash, without the line ending, and the HTML
- * after it opens with the line ending. Both handlers ask it, at one point of the writing (the stack
- * and the unsafe patterns the default reads are the same for two siblings), so they cannot
- * disagree.
+ * ending (a backslash and a line ending), and the child after it is inline HTML on the line a hard
+ * break opens in a paragraph outside a table cell (`breakLineHtml`). Such a break writes its
+ * backslash, or its two spaces after a backslash, without the line ending, and the HTML after it
+ * opens with the line ending. Both handlers ask it, at one point of the writing (the stack and the
+ * unsafe patterns the default reads are the same for two siblings), so they cannot disagree.
  */
 function breaksLineBeforeHtml(parent: Parent, index: number, state: State, info: Info): boolean {
   const child = parent.children[index];
+  const next = parent.children[index + 1];
   return (
     child?.type === "break" &&
-    parent.children[index + 1]?.type === "html" &&
+    next?.type === "html" &&
+    breakLineHtml.get(state)?.has(next) === true &&
     defaultHandlers.break(child, parent, state, info).endsWith("\n")
   );
 }
 
 /** remark-stringify `break` handler: the default, with two spaces for its backslash after a
  *  backslash, and before inline HTML (`breaksLineBeforeHtml`) without the line ending of either
- *  spelling, which it leaves to the HTML. */
+ *  spelling, which it leaves to the HTML. Before any other inline HTML, in a heading or a table
+ *  cell, it writes the default. */
 function breakBeforeHtmlHandler(
   node: Break,
   parent: Parent | undefined,
@@ -153,13 +158,10 @@ function breakBeforeHtmlHandler(
 ): string {
   const written = defaultHandlers.break(node, parent, state, info);
   const spelled = written.endsWith("\n") && info.before === "\\" ? "  \n" : written;
-  if (
-    parent !== undefined &&
-    breaksLineBeforeHtml(parent, indexIn(parent, node, state), state, info)
-  ) {
-    return spelled.slice(0, -1);
-  }
-  return spelled;
+  if (parent === undefined) return spelled;
+  const index = indexIn(parent, node, state);
+  if (parent.children[index + 1]?.type !== "html") return spelled;
+  return breaksLineBeforeHtml(parent, index, state, info) ? spelled.slice(0, -1) : written;
 }
 // A peek reads the first character alone. The default's is the one this handler writes, except
 // after a backslash, where this handler writes a space: there the peek's backslash is what makes
@@ -173,11 +175,12 @@ interface TreeNode {
   readonly children?: readonly TreeNode[];
 }
 
-/** Each html node of `root` that stands in a paragraph on the line a hard break node opens, with
- *  no other line ending between the two in the tree: no line feed in a text (Milkdown writes a soft
- *  break as one), in code or in HTML, whatever remark writes for it. It is Go's
- *  `htmlOnBreakLines` (packages/envoy/internal/dispatch/pmdoc/render_inline.go) over the editor's
- *  tree, where a mark is a parent of what it holds: one walk of the tree. */
+/** Each html node of `root` that stands on the line a hard break node opens in a paragraph outside
+ *  a table cell, with no other line ending between the two in the tree: no line feed in a text
+ *  (Milkdown writes a soft break as one), in code or in HTML, whatever remark writes for it. A
+ *  heading and a table cell hold none. The Go renderer's `htmlOnBreakLines`
+ *  (packages/envoy/internal/dispatch/pmdoc/render_inline.go) is the same definition over Go's
+ *  tree; this one reads the editor's tree, where a mark is a parent of what it holds, in one walk. */
 function htmlOnBreakLines(root: TreeNode): ReadonlySet<TreeNode> {
   const found = new Set<TreeNode>();
   let open = false;
@@ -190,6 +193,7 @@ function htmlOnBreakLines(root: TreeNode): ReadonlySet<TreeNode> {
     for (const child of node.children ?? []) phrasing(child);
   };
   const flow = (node: TreeNode): void => {
+    if (node.type === "heading" || node.type === "tableCell") return;
     if (node.type !== "paragraph") {
       for (const child of node.children ?? []) flow(child);
       return;
@@ -202,7 +206,8 @@ function htmlOnBreakLines(root: TreeNode): ReadonlySet<TreeNode> {
 }
 
 /** The html nodes of the tree each writer state writes that stand on the line a hard break node
- *  opens (`htmlOnBreakLines`): none where the writing starts below the tree's root. */
+ *  opens in a paragraph outside a table cell (`htmlOnBreakLines`): none where the writing starts
+ *  below the tree's root. */
 const breakLineHtml = new WeakMap<State, ReadonlySet<TreeNode>>();
 
 /** remark-stringify `root` handler: the default, after it reads which html nodes of the tree stand
@@ -212,24 +217,20 @@ function rootHandler(node: Root, parent: Parent | undefined, state: State, info:
   return defaultHandlers.root(node, parent, state, info);
 }
 
-/** The blocks in which a break writes a line ending and whose last child ends its line.
- *  ATX headings reach neither handler's line-ending branch. */
-const BLOCK_PARENTS: Readonly<Record<string, true>> = { paragraph: true, heading: true };
-
 /** Whether nothing follows the first line of inline HTML whose value is `value` on that line,
  *  `parent` being the HTML's parent and `next` the node after it there: the value holds a line
- *  ending, which ends that line, or the HTML is the last child of a block (`BLOCK_PARENTS`), or the
- *  text after it opens with a line ending. The handler is handed the HTML's own phrasing parent,
- *  and the last child of an emphasis, strong, delete or link has that mark's closing (`*`, `**`,
- *  `~~`, `](…)`) after it on its line. Milkdown's commonmark preset writes a soft line break
- *  (`hardbreak` with `isInline`) as the text "\n", so a soft break after the HTML is such a text,
- *  as is a text whose own value opens with a line feed. Anything else is written on the HTML's
- *  line: a hard break after it, for one, writes its backslash there. */
+ *  ending, which ends that line, or the HTML is the last child of its paragraph, or the text after
+ *  it opens with a line ending. The handler is handed the HTML's own phrasing parent, and the last
+ *  child of an emphasis, strong, delete or link has that mark's closing (`*`, `**`, `~~`, `](…)`)
+ *  after it on its line. Milkdown's commonmark preset writes a soft line break (`hardbreak` with
+ *  `isInline`) as the text "\n", so a soft break after the HTML is such a text, as is a text whose
+ *  own value opens with a line feed. Anything else is written on the HTML's line: a hard break
+ *  after it, for one, writes its backslash there. */
 function firstLineEnds(value: string, parent: Parent, next: Phrasing | undefined): boolean {
   return (
     value.includes("\n") ||
     (next === undefined
-      ? BLOCK_PARENTS[parent.type] === true
+      ? parent.type === "paragraph"
       : next.type === "text" && next.value.startsWith("\n"))
   );
 }

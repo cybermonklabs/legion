@@ -37,7 +37,12 @@
  * headless engine must read that back as the tree with that line's one space and the marks off its
  * leaves; it must read Go's writing of the rows under a mark on text back too. And inline HTML
  * holding a line feed on a line no hard break node opens, after text, after a soft line break and
- * after a line feed in text, which each writer must write as remark's own handlers do.
+ * after a line feed in text, which each writer must write as it is.
+ *
+ * Then a heading of level 1, one of level 2 and one of level 3 in a quote, and a table cell, each
+ * holding the text `x`, a hard break and `<div>` or HTML whose second line is `- y`: there neither
+ * writer judges the line the break opens or a later line of the HTML, and each must write exactly
+ * the markdown of its row, the HTML as it is.
  *
  * The last tests hold both writers to Go's writing of every row of the grid Go's test of the rule
  * writes (`TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine`, in
@@ -225,12 +230,27 @@ for (const [mark, html, written] of markedRows) {
   });
 }
 
-/** `node` with the content of its first paragraph, at any depth, replaced by `content`. */
-function withParagraph(node: DocumentJSON, content: readonly DocumentJSON[]): DocumentJSON {
-  if (node.type === "paragraph") return { ...node, content: [...content] };
+/** `node` with the content of its first paragraph, down each first child, mapped by `map`. */
+function withParagraph(
+  node: DocumentJSON,
+  map: (content: readonly DocumentJSON[]) => DocumentJSON[]
+): DocumentJSON {
+  if (node.type === "paragraph") return { ...node, content: map(node.content ?? []) };
   const [first, ...rest] = node.content ?? [];
   if (first === undefined) throw new Error(`the ${node.type} holds no paragraph`);
-  return { ...node, content: [withParagraph(first, content), ...rest] };
+  return { ...node, content: [withParagraph(first, map), ...rest] };
+}
+
+/** The headless engine's reading of the text `x`, a hard break and `<i>a</i>` where the paragraph
+ *  stands (`containers`), its paragraph holding `content` instead, as Go's `hardBreakRowTree`
+ *  builds it. */
+function rowTree(
+  engine: HeadlessProofEditor,
+  where: keyof typeof containers,
+  content: readonly DocumentJSON[]
+): DocumentJSON {
+  const read = engine.parseMarkdown(`${containers[where][1]}<i>a</i>\n`).toJSON() as DocumentJSON;
+  return withParagraph(read, () => [...content]);
 }
 
 /** `markdown`, a writing at the top level, as both writers write it where its paragraph stands:
@@ -379,8 +399,7 @@ for (const [name, content, written, read, liveWritten = written] of markRows) {
   for (const where of ["at the top level", "in a bullet list item", "in a quote"] as const) {
     test(`both writers judge a delimiter row in HTML on a hard break's line ${name} ${where}`, async () => {
       const engine = await createHeadlessProof();
-      const parsed = engine.parseMarkdown(`${containers[where][1]}<i>a</i>\n`).toJSON();
-      const tree = withParagraph(parsed as DocumentJSON, content);
+      const tree = rowTree(engine, where, content);
       const [headless, live] = await bothWritings(engine, tree);
       expect(headless).toBe(writtenIn(where, written));
       expect(live).toBe(writtenIn(where, liveWritten));
@@ -408,8 +427,7 @@ for (const [mark, a] of marks) {
     for (const where of ["in a bullet list item", "in a quote"] as const) {
       test(`the engine reads Go's writing of a delimiter row in HTML after ${mark.type} and ${JSON.stringify(after)} ${where}`, async () => {
         const engine = await createHeadlessProof();
-        const parsed = engine.parseMarkdown(`${containers[where][1]}<i>a</i>\n`).toJSON();
-        const tree = withParagraph(parsed as DocumentJSON, [
+        const tree = rowTree(engine, where, [
           textNode("x"),
           breakNode,
           textNode("a", mark),
@@ -427,12 +445,12 @@ for (const [mark, a] of marks) {
 
 /**
  * Each row: inline HTML holding a line feed on a line no hard break node opens, which both writers
- * write as remark's own handlers do: after the text `x ` on the paragraph's first line, after a
- * soft line break (a hard break with isInline, which Milkdown writes as a line feed), after the
- * text `x` and a line feed, and after the text `x`, a hard break and inline code holding a line
- * feed, which ends the break's line in the tree: remark writes that line feed as it is, or, before
- * `#`, as a space, there before HTML that emphasis holds. A later line keeps its leading
- * whitespace, and remark puts a space for a line ending right before the HTML.
+ * write as it is, each later line as the value holds it: after the text `x ` on the paragraph's
+ * first line, after a soft line break (a hard break with isInline, which Milkdown writes as a line
+ * feed), after the text `x` and a line feed, and after the text `x`, a hard break and inline code
+ * holding a line feed, which ends the break's line in the tree: remark writes that line feed as it
+ * is, or, before `#`, as a space, there before HTML that emphasis holds. A later line keeps its
+ * leading whitespace, and remark puts a space for a line ending right before the HTML.
  */
 const offBreakRows: readonly (readonly [
   name: string,
@@ -478,16 +496,98 @@ const offBreakRows: readonly (readonly [
 
 for (const [name, content, written] of offBreakRows) {
   for (const where of ["at the top level", "in a bullet list item", "in a quote"] as const) {
-    test(`both writers write inline HTML ${name} as remark does ${where}`, async () => {
+    test(`both writers write inline HTML ${name} as it is ${where}`, async () => {
       const engine = await createHeadlessProof();
-      const parsed = engine.parseMarkdown(`${containers[where][1]}<i>a</i>\n`).toJSON();
       const markdown = writtenIn(where, written);
-      const [headless, live] = await bothWritings(
-        engine,
-        withParagraph(parsed as DocumentJSON, content)
-      );
+      const [headless, live] = await bothWritings(engine, rowTree(engine, where, content));
       expect(headless).toBe(markdown);
       expect(live).toBe(markdown);
+    });
+  }
+}
+
+/** The HTML values of the rows below: `<div>`, on which both readers open a block of HTML at the
+ *  start of a line, and HTML whose second line, `- y`, opens a list there. */
+const blockHtml = ["<div>", '<span a="\n- y\n">'] as const;
+
+/**
+ * Each row: a heading or a table cell, the block holding the text `x`, a hard break and inline HTML
+ * (`blockHtml`), and what both writers write for each HTML value. Neither writer judges the line
+ * the break opens there or a later line of the HTML (`htmlOnBreakLines` in
+ * src/hard-break-before-html.ts), so the break and the HTML are written as the defaults write them,
+ * the HTML as it is. A heading of level 1 or 2 holding a break is written setext, where
+ * `containerPhrasing` writes a space for the line ending the break writes before the HTML. A
+ * heading of level 3 is written ATX, and a table cell as a cell, each on one line, where the break
+ * is a space; the heading stands in a quote, whose marker opens each later line of the HTML.
+ * `TestInlineHTMLAfterAHardBreakInAHeadingOrATableCellIsWrittenAsItIs` in
+ * packages/envoy/internal/dispatch/pmdoc holds Go's writer to the same rule.
+ */
+const blockRows: readonly (readonly [
+  name: string,
+  block: (content: DocumentJSON[]) => DocumentJSON,
+  written: readonly [div: string, span: string],
+])[] = [
+  [
+    "a heading of level 1",
+    (content) => ({ type: "heading", attrs: { level: 1 }, content }),
+    ["x\\ <div>\n========\n", 'x\\ <span a="\n- y\n">\n==\n'],
+  ],
+  [
+    "a heading of level 2",
+    (content) => ({ type: "heading", attrs: { level: 2 }, content }),
+    ["x\\ <div>\n--------\n", 'x\\ <span a="\n- y\n">\n--\n'],
+  ],
+  [
+    "a heading of level 3 in a quote",
+    (content) => ({
+      type: "blockquote",
+      content: [{ type: "heading", attrs: { level: 3 }, content }],
+    }),
+    ["> ### x <div>\n", '> ### x <span a="\n> - y\n> ">\n'],
+  ],
+  [
+    "a table cell",
+    (content) => ({
+      type: "table",
+      content: [
+        {
+          type: "table_header_row",
+          content: [
+            {
+              type: "table_header",
+              attrs: { alignment: null },
+              content: [{ type: "paragraph", content: [textNode("a")] }],
+            },
+          ],
+        },
+        {
+          type: "table_row",
+          content: [
+            {
+              type: "table_cell",
+              attrs: { alignment: null },
+              content: [{ type: "paragraph", content }],
+            },
+          ],
+        },
+      ],
+    }),
+    [
+      "| a       |\n| ------- |\n| x <div> |\n",
+      '| a                  |\n| ------------------ |\n| x <span a="\n- y\n"> |\n',
+    ],
+  ],
+];
+
+for (const [name, block, written] of blockRows) {
+  for (const [index, html] of blockHtml.entries()) {
+    test(`both writers write ${JSON.stringify(html)} after a hard break in ${name} as it is`, async () => {
+      const engine = await createHeadlessProof();
+      const tree: DocumentJSON = {
+        type: "doc",
+        content: [block([textNode("x"), breakNode, htmlNode(html)])],
+      };
+      expect(await bothWritings(engine, tree)).toEqual([written[index], written[index]]);
     });
   }
 }
@@ -551,15 +651,6 @@ type GridRow = {
   readonly asHeld: boolean;
 };
 
-/** `node` with `after` following the content of its first paragraph, which each container's first
- *  child holds. */
-function withAfter(node: DocumentJSON, after: GridNodes): DocumentJSON {
-  if (node.type === "paragraph") return { ...node, content: [...(node.content ?? []), ...after] };
-  const [first, ...rest] = node.content ?? [];
-  if (first === undefined) throw new Error(`the grid's ${node.type} holds no paragraph`);
-  return { ...node, content: [withAfter(first, after), ...rest] };
-}
-
 const {
   containers: gridContainers,
   html: gridHtml,
@@ -602,11 +693,15 @@ const grid: readonly GridRow[] = gridValues.flatMap((value) => {
     return {
       name: `${JSON.stringify(value.html)} ${ending.name === "" ? "" : `${ending.name} `}${container.name}`,
       bulleted: container.name === "in a bullet list item",
-      tree: withAfter(container.tree, [html, ...after]),
+      tree: withParagraph(container.tree, (content) => [...content, html, ...after]),
       markdown,
-      read: withAfter(container.tree, [engineHtml, ...read]),
+      read: withParagraph(container.tree, (content) => [...content, engineHtml, ...read]),
       editor: value.editor?.[index] ?? markdown,
-      editorRead: withAfter(container.tree, [editorEngineHtml, ...editorRead]),
+      editorRead: withParagraph(container.tree, (content) => [
+        ...content,
+        editorEngineHtml,
+        ...editorRead,
+      ]),
       fixedPoint: value.fixedPoint === true && !held,
       asHeld: held,
     };

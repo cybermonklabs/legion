@@ -157,15 +157,16 @@ func hardBreakRowTree(t *testing.T, before string, children ...*Node) *Node {
 	return tree
 }
 
-// Inline HTML holding a line feed on a line no hard break node opens is written as the base writes
-// it: Go judges the later lines of HTML on the line a hard break opens alone (htmlOnBreakLines).
-// Each markdown reads as a paragraph of the text `x ` and such HTML, a later line of which ends in
-// a space or a tab, at the top level, in a bullet list item and in a quote, and Go writes it back as
-// it is. Then the text `x`, a soft line break or a line feed in text, and HTML whose later line
-// opens with two spaces stand in each container: Go writes the soft break as a space and the line
-// feed as a backslash break, and the HTML as it is. So does the text `x`, a hard break, and inline
-// code holding a line feed, which ends the break's line, before HTML whose later line is `-- `.
-func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsTheBaseWritesIt(t *testing.T) {
+// Inline HTML holding a line feed on a line no hard break node opens is written as it is, each
+// later line as the value holds it: Go judges the later lines of HTML on the line a hard break
+// opens alone (htmlOnBreakLines). Each markdown reads as a paragraph of the text `x ` and such
+// HTML, a later line of which ends in a space or a tab, at the top level, in a bullet list item and
+// in a quote, and Go writes it back as it is. Then the text `x`, a soft line break or a line feed
+// in text, and HTML whose later line opens with two spaces stand in each container: Go writes the
+// soft break as a space and the line feed as a backslash break, and the HTML as it is. So does the
+// text `x`, a hard break, and inline code holding a line feed, which ends the break's line, before
+// HTML whose later line is `-- `.
+func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs(t *testing.T) {
 	t.Parallel()
 	for _, markdown := range []string{
 		"x <span a=\"\nfoo \n\">\n", "- x <span a=\"\nfoo \n\">\n", "> x <span a=\"\nfoo \n\">\n",
@@ -200,6 +201,50 @@ func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsTheBaseWritesIt(t *testing.
 			want := writings[container.name][form]
 			if written, err := Render(tree); err != nil || written != want {
 				t.Errorf("%s, %s: Go writes %q (%v), want %q", inlineShape(firstNodeOfType(tree, "paragraph")), container.name, written, err, want)
+			}
+		}
+	}
+}
+
+// In a heading and in a table cell, Go writes a hard break before inline HTML as it writes any
+// hard break there, and the HTML as it is: neither the line the break opens nor a later line of
+// the HTML is judged (htmlOnBreakLines). Each tree holds the text `x`, a hard break and either
+// `<div>`, on which both readers open a block of HTML at a line's start, or HTML whose second
+// line, `- y`, opens a list there: in a heading of level 1 and in one of level 2, which Go writes
+// setext, the break a backslash and a line ending; in a heading of level 3 in a quote, which Go
+// writes ATX, the break a space; and in a table's body cell, the break a space.
+// tests/hard-break-before-html.test.ts in packages/proof-editor holds the browser editor's writers
+// to the same rule.
+func TestInlineHTMLAfterAHardBreakInAHeadingOrATableCellIsWrittenAsItIs(t *testing.T) {
+	t.Parallel()
+	values := [2]string{"<div>", "<span a=\"\n- y\n\">"}
+	// markdown reads as the block, whose text (a table cell's paragraph) the row's nodes replace;
+	// writes is Go's writing of each value there.
+	for _, row := range []struct {
+		name, markdown, block string
+		writes                [2]string
+	}{
+		{"a heading of level 1", "# h\n", "heading", [2]string{"x\\\n<div>\n===\n", "x\\\n<span a=\"\n- y\n\">\n===\n"}},
+		{"a heading of level 2", "## h\n", "heading", [2]string{"x\\\n<div>\n---\n", "x\\\n<span a=\"\n- y\n\">\n---\n"}},
+		{"a heading of level 3 in a quote", "> ### h\n", "heading", [2]string{"> ### x <div>\n", "> ### x <span a=\"\n- y\n\">\n"}},
+		{"a table cell", "| a |\n| --- |\n| b |\n", "table_cell", [2]string{"| a |\n| --- |\n| x <div> |\n", "| a |\n| --- |\n| x <span a=\"\n- y\n\"> |\n"}},
+	} {
+		for index, value := range values {
+			tree, err := Parse(row.markdown)
+			if err != nil {
+				t.Fatalf("Parse(%q): %v", row.markdown, err)
+			}
+			textblock := firstNodeOfType(tree, row.block)
+			if textblock.Type == "table_cell" {
+				textblock = textblock.Children[0]
+			}
+			textblock.Children = []*Node{
+				{Type: "text", Text: "x"},
+				{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}},
+				{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}},
+			}
+			if written, err := Render(tree); err != nil || written != row.writes[index] {
+				t.Errorf("%s, %q: Go writes %q (%v), want %q", row.name, value, written, err, row.writes[index])
 			}
 		}
 	}

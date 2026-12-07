@@ -459,8 +459,10 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			// cannot interrupt a paragraph, so the line stays the paragraph's and both readers take
 			// the spaces off it. HTML on which neither reader opens a block, such as `<i>`, stands
 			// at the line's start. The browser editor's writer spells the break so too
-			// (packages/proof-editor/src/hard-break-before-html.ts). A hard break the tree holds as
-			// a line feed in text (writtenLineBreaks) opens no such line (breakLineHTML).
+			// (packages/proof-editor/src/hard-break-before-html.ts). The line is judged only where
+			// breakLineHTML holds the HTML: in a paragraph outside a table cell, after a hard break
+			// node, which a line feed in text the tree holds is not (writtenLineBreaks). In a
+			// heading of level 1 or 2 the HTML stands at the line's start as it is.
 			if index+1 < len(nodes) && nodes[index+1].Type == "html" && r.breakLineHTML[nodes[index+1]] {
 				r.htmlLineAt = r.b.Len()
 			}
@@ -591,12 +593,12 @@ func (r *renderer) htmlProbeHead() string {
 // where no reader opens a block, ends the paragraph or makes a heading or a table of the lines
 // above. A line no text holds as the paragraph's, and every line after it, is written as the value
 // holds it, behind the prefix: a line of whitespace alone ends the paragraph however it is
-// indented, and where even four columns in do not keep the line in the paragraph - a line opening
-// a typed directive, which Go's reader refuses in a paragraph however it is indented
-// (paragraphDirectiveReason) - no other indentation does. Each probe reads the containers'
-// openers, a lone `|`, which is a paragraph line no table heads, the line above and the candidate:
-// one line of the value besides the candidate, so the probes and the writing are linear in the
-// value's size. Every other value is written as it is.
+// indented, and where even four columns in do not keep the line in the paragraph - a typed block's
+// opening, and, where no quote's marker opens the line, any directive, each of which Go's reader
+// refuses in a paragraph however it is indented (paragraphDirectiveReason) - no other indentation
+// does. Each probe reads the containers' openers, a lone `|`, which is a paragraph line no table
+// heads, the line above and the candidate: one line of the value besides the candidate, so the
+// probes and the writing are linear in the value's size. Every other value is written as it is.
 func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine bool) {
 	first, rest, multiline := strings.Cut(value, "\n")
 	if !multiline || !onBreakLine {
@@ -675,18 +677,22 @@ func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine bool) {
 }
 
 // htmlOnBreakLines is each html node of written, which asWritten wrote from doc, that stands in
-// doc on the line a hard break node opens: in a paragraph or heading, after a hard break that is
-// no soft break, with no other line ending between the two - no soft break, no line feed in text,
-// code included, and no HTML value holding a line feed. It reads doc's own nodes, since asWritten
-// writes a soft break as a space and a line feed in text as a hard break. asWritten keeps doc's
-// blocks, and each textblock's html nodes in their order, so the two trees are walked together. It
-// is nil where no html node stands so.
+// doc on the line a hard break node opens in a paragraph outside a table cell: after a hard break
+// that is no soft break, with no other line ending between the two - no soft break, no line feed
+// in text, code included, and no HTML value holding a line feed. It reads doc's own nodes, since
+// asWritten writes a soft break as a space and a line feed in text as a hard break. asWritten
+// keeps doc's blocks, and each textblock's html nodes in their order, so the two trees are walked
+// together. It is nil where no html node stands so. A heading and a table cell hold none, so no
+// line a hard break opens there is judged, nor any later line of its HTML: the HTML is written as
+// it is. The browser editor's writer reads the same set (htmlOnBreakLines in
+// packages/proof-editor/src/hard-break-before-html.ts).
 func htmlOnBreakLines(doc, written *Node) map[*Node]bool {
 	var found map[*Node]bool
 	var walk func(node, written *Node)
 	walk = func(node, written *Node) {
 		switch node.Type {
-		case "paragraph", "heading":
+		case "heading", "table_cell", "table_header":
+		case "paragraph":
 			open, next := false, 0
 			for _, child := range node.Children {
 				switch child.Type {

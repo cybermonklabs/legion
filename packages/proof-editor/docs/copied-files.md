@@ -223,8 +223,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     Dispatch owns the language table, Shiki worker, request queue and read-only styles.
 
 69. `src/lib.ts` and `src/lib-headless.ts` import `hardBreakHandlers` from `./hard-break-before-html` and spread it in their markdown writer's `handlers`, as its `root`, `break` and `html` handlers, beside `proofMark` and `dispatchMark`, with a comment naming the module: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
-    They write a hard break that stands right before inline HTML as the Go renderer writes it: a backslash, a line ending, then the HTML, four spaces past the paragraph's content where either reader opens a block of HTML at the start of the line (micromark, or goldmark's block parser, which Go's reader keeps).
-    After text that ends in a backslash they write any hard break as two spaces and a line ending, as the Go renderer writes it.
+    In a paragraph outside a table cell, they write a hard break that stands right before inline HTML as the Go renderer writes it: a backslash, a line ending, then the HTML, four spaces past the paragraph's content where either reader opens a block of HTML at the start of the line (micromark, or goldmark's block parser, which Go's reader keeps).
+    After text that ends in a backslash they write a hard break as two spaces and a line ending, as the Go renderer writes it, except before inline HTML in a heading or a table cell, where both handlers write as the defaults do.
 
 ## The two micromark copies
 

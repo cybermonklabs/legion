@@ -50,8 +50,9 @@ type renderer struct {
 	// 0 before any such line.
 	htmlLine int
 	// breakLineHTML is each html node of the tree being written that stands on the line a hard
-	// break node opens in the tree as the caller gave it (htmlOnBreakLines): writeInlineHTML judges
-	// the later lines of those alone.
+	// break node opens, in a paragraph outside a table cell, in the tree as the caller gave it
+	// (htmlOnBreakLines): indentHTMLLine judges the line of those alone, and writeInlineHTML
+	// their later lines.
 	breakLineHTML map[*Node]bool
 	// openers is each text `<` the inline run being written wrote as it is (angleOpener), and
 	// escapedOpeners those of them its writing again escapes (writeInlineRun).
