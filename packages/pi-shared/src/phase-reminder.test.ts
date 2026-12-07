@@ -1415,6 +1415,51 @@ test("a notice no session held the architect role for is published again by the 
   expect(entries.at(-1)).toMatchObject({ count: 3, reported: true });
 });
 
+// A 4xx the listener gives the same notice however often it is sent — the message refused for
+// itself (400), or a capability refusal (403) — is final: no later reminder of the run tells the
+// architect anything a repeat could change, so the next delivered reminder publishes nothing. A
+// 404 that says no session holds the role is no such answer: that notice is published again
+// (above).
+test("a notice the listener refuses with a final 4xx is not published again", async () => {
+  for (const refusal of [
+    { status: 400, body: { error: "message is required", expected: ["message"] } },
+    {
+      status: 403,
+      body: {
+        error: "the role's holder does not advertise the delivery mode",
+        reason: "capability",
+        holder: "ses_architect",
+      },
+    },
+  ]) {
+    const { reminder, timers, sent, published } = rig({
+      publish: async () => {
+        throw new EnvoyApiError({
+          method: "POST",
+          url: "http://listener.test/v1/messages/publish",
+          status: refusal.status,
+          responseBody: JSON.stringify(refusal.body),
+        });
+      },
+    });
+
+    expect(await reminder.settle(said("Pushed."))).toBeString();
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(1);
+
+    // The run's next reminder reaches the worker, and tells the architect nothing again.
+    const delivered = sent.length;
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(sent).toHaveLength(delivered + 1);
+    expect({ status: refusal.status, published: published.length }).toEqual({
+      status: refusal.status,
+      published: 1,
+    });
+  }
+});
+
 // No turn starts on a reminder that never reached the worker, so no settle would arm the next
 // one: the runner uncounts it and arms the next itself, and the reminding goes on.
 test("a reminder the host failed to deliver is not counted, and the next is armed", async () => {
