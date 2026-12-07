@@ -18,13 +18,62 @@ import (
 // ManifestVersion is the arrival manifest's own schema_version.
 const ManifestVersion = 1
 
+// RunPurpose is the purpose a run declares, the event contract's run_purpose, which chooses the
+// arrival population its manifest must hold. A capacity run is the root proof of the capacity
+// repository's queue under CapacityTarget arrivals; heldout_validation and settings_reading are
+// the performance purposes, which replay one copy of each frozen observed arrival of their own
+// repository and cohort.
+type RunPurpose string
+
+const (
+	PurposeCapacity          RunPurpose = "capacity"
+	PurposeHeldoutValidation RunPurpose = "heldout_validation"
+	PurposeSettingsReading   RunPurpose = "settings_reading"
+)
+
+// CapacityTarget is the copies in all of a capacity run's arrival manifest: 9,440 ready pull
+// requests for a recorded week.
+const CapacityTarget = 9440
+
+// ParseRunPurpose reads a run purpose, refusing a word that names none.
+func ParseRunPurpose(word string) (RunPurpose, error) {
+	purpose := RunPurpose(word)
+	if err := purpose.validate(); err != nil {
+		return "", err
+	}
+	return purpose, nil
+}
+
+// Performance says whether the purpose is a performance purpose, heldout_validation or
+// settings_reading, rather than capacity.
+func (p RunPurpose) Performance() bool {
+	return p == PurposeHeldoutValidation || p == PurposeSettingsReading
+}
+
+func (p RunPurpose) validate() error {
+	if p != PurposeCapacity && !p.Performance() {
+		return fmt.Errorf("run purpose %q is none of %s, %s and %s", p, PurposeCapacity, PurposeHeldoutValidation, PurposeSettingsReading)
+	}
+	return nil
+}
+
+// target is the copies in all a run of the purpose expects of n ready sources: CapacityTarget for
+// capacity, and n, one of each, for a performance purpose.
+func (p RunPurpose) target(n int) int {
+	if p.Performance() {
+		return n
+	}
+	return CapacityTarget
+}
+
 // Manifest is the arrival manifest of a census reading: the window's digest and the cohort span
 // the census read, the census reading's own digest (SourceDigest, the document it is drawn
 // from), N, the seed and the target, each ready source in arrival order with its copy count, and
 // the sources the remainder drew, in the order drawn. Each of the N ready sources has
 // ⌊Target/N⌋ copies at its ready second, and the Target − N·⌊Target/N⌋ sources of the remainder
 // one more. It names no census repository: the census reading it names by digest binds it, and
-// every source is of the one repository that reading holds.
+// every source is of the one repository that reading holds. Nor does it name a run purpose: the
+// run that reads it declares one, and holds it to that purpose's population (ValidatePopulation).
 type Manifest struct {
 	CohortEnd        time.Time        `json:"cohort_end"`
 	CohortFrom       time.Time        `json:"cohort_from"`
@@ -107,13 +156,41 @@ func (m Manifest) Copies() []Copy {
 // few rows the census holds; and any incomplete row, by name, since a manifest that left one out
 // would understate N's arrivals. Then N is the ready rows alone, carry_in and never_ready rows
 // counting for nothing, and it refuses N = 0, which has no arrival to copy, and a target below N.
-// It reads no network and draws nothing but the remainder.
+// It reads no network and draws nothing but the remainder. BuildPurposeManifest is the draw of
+// the target a run purpose expects.
 func BuildManifest(census Census, censusDigest string, seed uint64, target int, producerRevision string) (Manifest, error) {
-	if err := census.validate(); err != nil {
+	ready, err := readySources(census, censusDigest)
+	if err != nil {
+		return Manifest{}, err
+	}
+	return drawManifest(census, censusDigest, ready, seed, target, producerRevision)
+}
+
+// BuildPurposeManifest draws the arrival manifest of census that a run of purpose expects
+// (ValidatePopulation), refusing for every purpose what BuildManifest refuses: for capacity,
+// CapacityTarget copies of the census's N ready sources; for a performance purpose, one copy of
+// each of them, N in all, so its census's repository and cohort are its own and its seed draws no
+// remainder, though the manifest names it. Its wire is R1's, and no member of it names the
+// purpose: the run that reads it declares it.
+func BuildPurposeManifest(purpose RunPurpose, census Census, censusDigest string, seed uint64, producerRevision string) (Manifest, error) {
+	if err := purpose.validate(); err != nil {
 		return Manifest{}, fmt.Errorf("arrival manifest: %w", err)
 	}
+	ready, err := readySources(census, censusDigest)
+	if err != nil {
+		return Manifest{}, err
+	}
+	return drawManifest(census, censusDigest, ready, seed, purpose.target(len(ready)), producerRevision)
+}
+
+// readySources is the ready sources of census, in its row order, once the census decides N:
+// BuildManifest's refusals but the target's.
+func readySources(census Census, censusDigest string) ([]ManifestSource, error) {
+	if err := census.validate(); err != nil {
+		return nil, fmt.Errorf("arrival manifest: %w", err)
+	}
 	if !inputDigest(censusDigest) {
-		return Manifest{}, fmt.Errorf("arrival manifest: census digest %q is no SHA-256", censusDigest)
+		return nil, fmt.Errorf("arrival manifest: census digest %q is no SHA-256", censusDigest)
 	}
 	var refusals []string
 	if census.DiscoveryStatus != DiscoveryComplete {
@@ -133,13 +210,19 @@ func BuildManifest(census Census, censusDigest string, seed uint64, target int, 
 		}
 	}
 	if len(refusals) > 0 {
-		return Manifest{}, fmt.Errorf("arrival manifest: census reading %s does not decide N: %s", censusDigest, strings.Join(refusals, "; "))
+		return nil, fmt.Errorf("arrival manifest: census reading %s does not decide N: %s", censusDigest, strings.Join(refusals, "; "))
 	}
+	if len(ready) == 0 {
+		return nil, fmt.Errorf("arrival manifest: census reading %s has no ready row, and an empty cohort has no arrival to copy", censusDigest)
+	}
+	return ready, nil
+}
+
+// drawManifest is the manifest of census's N ready sources for target copies: each source has
+// ⌊target/N⌋ copies, and the sources the remainder draws one more. It refuses a target below N.
+func drawManifest(census Census, censusDigest string, ready []ManifestSource, seed uint64, target int, producerRevision string) (Manifest, error) {
 	n := len(ready)
-	switch {
-	case n == 0:
-		return Manifest{}, fmt.Errorf("arrival manifest: census reading %s has no ready row, and an empty cohort has no arrival to copy", censusDigest)
-	case target < n:
+	if target < n {
 		return Manifest{}, fmt.Errorf("arrival manifest: target %d is below N = %d ready rows, each of which arrives at least once", target, n)
 	}
 	slices.SortFunc(ready, compareArrivals)
@@ -213,7 +296,8 @@ func WriteManifest(path string, m Manifest) (string, int64, error) {
 // ReadManifest reads an arrival manifest strictly and answers it with its digest: an unknown or
 // a missing member, a null, another schema_version, sources of two repositories or out of
 // arrival order, copy counts the target and N do not give, and a remainder that is not the
-// seed's draw are each refused.
+// seed's draw are each refused. A reader of a run's inputs then holds it to the population the
+// run's purpose expects (ValidatePopulation).
 func ReadManifest(path string) (Manifest, string, error) {
 	var m Manifest
 	digest, err := readDocument("arrival manifest", path, &m)
@@ -224,6 +308,52 @@ func ReadManifest(path string) (Manifest, string, error) {
 		return Manifest{}, "", fmt.Errorf("%w (%s)", err, path)
 	}
 	return m, digest, nil
+}
+
+// PopulationContext is what a run's inputs declare of the arrivals the run expects: its purpose,
+// the repository whose queue it plays and, where the context has one, the cohort [CohortFrom,
+// CohortEnd) its arrivals were ready in. A context with no cohort leaves both zero.
+type PopulationContext struct {
+	Purpose    RunPurpose
+	Repository string
+	CohortFrom time.Time
+	CohortEnd  time.Time
+}
+
+// ValidatePopulation holds an arrival manifest to the population a run's context expects, as each
+// reader of a run's inputs does once ReadManifest has read it: copies of the context's own
+// repository, of its cohort where it declares one, CapacityTarget of them for capacity and one of
+// each of the N sources for a performance purpose. So a capacity manifest stands in for no run of
+// another repository and no performance run, and a performance manifest, or a manifest of any
+// other target, for no capacity run. It refuses a context that names no purpose or repository, or
+// half a cohort, and a manifest ReadManifest would refuse.
+func (m Manifest) ValidatePopulation(ctx PopulationContext) error {
+	if err := ctx.Purpose.validate(); err != nil {
+		return fmt.Errorf("arrival manifest: %w", err)
+	}
+	if !raw.IsRepositoryName(ctx.Repository) {
+		return fmt.Errorf("arrival manifest: a %s run declares the repository %q, which is no owner/name", ctx.Purpose, ctx.Repository)
+	}
+	if ctx.CohortFrom.IsZero() != ctx.CohortEnd.IsZero() {
+		return fmt.Errorf("arrival manifest: a %s run declares one end of a cohort and not the other", ctx.Purpose)
+	}
+	if err := m.validate(); err != nil {
+		return err
+	}
+	if repository := m.Sources[0].Repository; repository != ctx.Repository {
+		return fmt.Errorf("arrival manifest: its copies are of %s, and a %s run of %s takes no copy of another repository", repository, ctx.Purpose, ctx.Repository)
+	}
+	if !ctx.CohortFrom.IsZero() && (!m.CohortFrom.Equal(ctx.CohortFrom) || !m.CohortEnd.Equal(ctx.CohortEnd)) {
+		return fmt.Errorf("arrival manifest: its cohort is [%s, %s), and the %s run's is [%s, %s)", m.CohortFrom.Format(time.RFC3339),
+			m.CohortEnd.Format(time.RFC3339), ctx.Purpose, ctx.CohortFrom.Format(time.RFC3339), ctx.CohortEnd.Format(time.RFC3339))
+	}
+	if want := ctx.Purpose.target(m.N); m.Target != want {
+		if ctx.Purpose.Performance() {
+			return fmt.Errorf("arrival manifest: target %d over N = %d sources, and a %s run expects %d, one copy of each source", m.Target, m.N, ctx.Purpose, want)
+		}
+		return fmt.Errorf("arrival manifest: target %d over N = %d sources, and a %s run expects %d copies", m.Target, m.N, ctx.Purpose, want)
+	}
+	return nil
 }
 
 func (m Manifest) validate() error {

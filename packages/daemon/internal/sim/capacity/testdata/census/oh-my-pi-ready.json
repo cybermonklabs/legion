@@ -1,0 +1,231 @@
+{
+  "capacity_input_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+  "census_repository": "cybermonklabs/oh-my-pi",
+  "cohort_end": "2026-12-06T00:00:00Z",
+  "cohort_from": "2026-11-29T00:00:00Z",
+  "discovery_reasons": [],
+  "discovery_status": "complete",
+  "producer_revision": "hand-written",
+  "required_check_course": {
+    "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "source": "window",
+    "status": "collected"
+  },
+  "rows": [
+    {
+      "base_at_readiness": "main",
+      "evidence": {
+        "approvals": [
+          {
+            "admission": null,
+            "basis": "write_permission",
+            "permission": {
+              "level": "maintain",
+              "read_at": "2026-12-07T09:00:00Z",
+              "timing": "current_only"
+            },
+            "review_id": "3301",
+            "reviewer": "a-maintainer",
+            "reviewer_type": "User",
+            "submitted_at": "2026-11-28T17:40:00Z"
+          }
+        ],
+        "code_owners": [],
+        "code_scanning": {
+          "app_id": "57789",
+          "check_run_id": "9001",
+          "completed_at": "2026-11-28T17:20:00Z",
+          "conclusion": "success",
+          "context": "CodeQL"
+        },
+        "queue_entries": [
+          {
+            "at": "2026-11-28T18:05:00Z",
+            "event_id": "88000"
+          }
+        ],
+        "required_approvals": 1,
+        "required_checks": [
+          {
+            "app_id": "15368",
+            "check_run_id": "9002",
+            "completed_at": "2026-11-28T18:00:00Z",
+            "conclusion": "success",
+            "context": "ci-ok"
+          },
+          {
+            "app_id": "15368",
+            "check_run_id": "9003",
+            "completed_at": "2026-11-28T17:10:00Z",
+            "conclusion": "success",
+            "context": "pr-title"
+          }
+        ]
+      },
+      "head": "0410041004100410041004100410041004100410",
+      "number": 410,
+      "ready_at": "2026-11-28T18:00:00Z",
+      "reason": "ready_before_cohort",
+      "repository": "cybermonklabs/oh-my-pi",
+      "status": "carry_in"
+    },
+    {
+      "base_at_readiness": "main",
+      "evidence": {
+        "approvals": [
+          {
+            "admission": null,
+            "basis": "write_permission",
+            "permission": {
+              "level": "write",
+              "read_at": "2026-12-07T09:00:00Z",
+              "timing": "current_only"
+            },
+            "review_id": "3501",
+            "reviewer": "a-maintainer",
+            "reviewer_type": "User",
+            "submitted_at": "2026-12-02T09:50:00Z"
+          }
+        ],
+        "code_owners": [],
+        "code_scanning": {
+          "app_id": "57789",
+          "check_run_id": "9511",
+          "completed_at": "2026-12-02T09:40:00Z",
+          "conclusion": "success",
+          "context": "CodeQL"
+        },
+        "queue_entries": [],
+        "required_approvals": 1,
+        "required_checks": [
+          {
+            "app_id": "15368",
+            "check_run_id": "9512",
+            "completed_at": "2026-12-02T10:00:05Z",
+            "conclusion": "success",
+            "context": "ci-ok"
+          },
+          {
+            "app_id": "15368",
+            "check_run_id": "9513",
+            "completed_at": "2026-12-02T09:30:00Z",
+            "conclusion": "success",
+            "context": "pr-title"
+          }
+        ]
+      },
+      "head": "0421042104210421042104210421042104210421",
+      "number": 421,
+      "ready_at": "2026-12-02T10:00:05Z",
+      "reason": null,
+      "repository": "cybermonklabs/oh-my-pi",
+      "status": "ready"
+    },
+    {
+      "base_at_readiness": "main",
+      "evidence": {
+        "approvals": [
+          {
+            "admission": null,
+            "basis": "write_permission",
+            "permission": {
+              "level": "write",
+              "read_at": "2026-12-07T09:00:00Z",
+              "timing": "current_only"
+            },
+            "review_id": "3502",
+            "reviewer": "a-maintainer",
+            "reviewer_type": "User",
+            "submitted_at": "2026-12-03T09:51:00Z"
+          }
+        ],
+        "code_owners": [],
+        "code_scanning": {
+          "app_id": "57789",
+          "check_run_id": "9521",
+          "completed_at": "2026-12-03T09:41:00Z",
+          "conclusion": "success",
+          "context": "CodeQL"
+        },
+        "queue_entries": [],
+        "required_approvals": 1,
+        "required_checks": [
+          {
+            "app_id": "15368",
+            "check_run_id": "9522",
+            "completed_at": "2026-12-03T10:00:09Z",
+            "conclusion": "success",
+            "context": "ci-ok"
+          },
+          {
+            "app_id": "15368",
+            "check_run_id": "9523",
+            "completed_at": "2026-12-03T09:31:00Z",
+            "conclusion": "success",
+            "context": "pr-title"
+          }
+        ]
+      },
+      "head": "0422042204220422042204220422042204220422",
+      "number": 422,
+      "ready_at": "2026-12-03T10:00:09Z",
+      "reason": null,
+      "repository": "cybermonklabs/oh-my-pi",
+      "status": "ready"
+    },
+    {
+      "base_at_readiness": "main",
+      "evidence": {
+        "approvals": [
+          {
+            "admission": null,
+            "basis": "write_permission",
+            "permission": {
+              "level": "write",
+              "read_at": "2026-12-07T09:00:00Z",
+              "timing": "current_only"
+            },
+            "review_id": "3503",
+            "reviewer": "a-maintainer",
+            "reviewer_type": "User",
+            "submitted_at": "2026-12-01T09:52:00Z"
+          }
+        ],
+        "code_owners": [],
+        "code_scanning": {
+          "app_id": "57789",
+          "check_run_id": "9531",
+          "completed_at": "2026-12-01T09:42:00Z",
+          "conclusion": "success",
+          "context": "CodeQL"
+        },
+        "queue_entries": [],
+        "required_approvals": 1,
+        "required_checks": [
+          {
+            "app_id": "15368",
+            "check_run_id": "9532",
+            "completed_at": "2026-12-01T10:00:01Z",
+            "conclusion": "success",
+            "context": "ci-ok"
+          },
+          {
+            "app_id": "15368",
+            "check_run_id": "9533",
+            "completed_at": "2026-12-01T09:32:00Z",
+            "conclusion": "success",
+            "context": "pr-title"
+          }
+        ]
+      },
+      "head": "0423042304230423042304230423042304230423",
+      "number": 423,
+      "ready_at": "2026-12-01T10:00:01Z",
+      "reason": null,
+      "repository": "cybermonklabs/oh-my-pi",
+      "status": "ready"
+    }
+  ],
+  "schema_version": 1,
+  "window_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+}

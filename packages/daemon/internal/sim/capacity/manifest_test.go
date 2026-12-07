@@ -493,7 +493,7 @@ func TestAManifestOfAnIncompleteCensusIsRefused(t *testing.T) {
 func TestTheCensusReadingIsReadStrictly(t *testing.T) {
 	t.Parallel()
 	names := []string{"discovery-complete-empty.json", "discovery-incomplete.json", "discovery-not-collected.json",
-		"five-ready.json", "incomplete-row.json", "ready.json", "unknown-base.json"}
+		"five-ready.json", "incomplete-row.json", "oh-my-pi-ready.json", "ready.json", "unknown-base.json"}
 	entries, err := os.ReadDir(filepath.Join("testdata", "census"))
 	if err != nil {
 		t.Fatal(err)
@@ -749,5 +749,164 @@ func TestTheCensusReadingIsReadStrictly(t *testing.T) {
 		}, "ordered"},
 	} {
 		refused(name, edited(t, unboundFile, mutation.edit), mutation.want)
+	}
+}
+
+// A capacity manifest holds 9,440 copies of its census's ready sources, and a performance
+// manifest one copy of each ready source of its own census's repository and cohort at its ready
+// second, with nothing drawn, under a digest of its own. What each purpose's builder writes, its
+// reader takes once ReadManifest has read it (ValidatePopulation), and nothing else stands in: no
+// manifest of another purpose's population, another repository or another cohort, and no manifest
+// of a capacity shape but another target. A context that names no purpose, no repository or one
+// end of a cohort is refused. Every purpose refuses a census that does not decide N, with its
+// reasons, and an empty cohort, rather than draw a population of none.
+func TestPurposeSpecificArrivalPopulationsStaySeparate(t *testing.T) {
+	t.Parallel()
+	const legion, ohMyPi = "cybermonklabs/legion", "cybermonklabs/oh-my-pi"
+	performances := []RunPurpose{PurposeHeldoutValidation, PurposeSettingsReading}
+	dir := t.TempDir()
+	// built is the manifest purpose expects of a census fixture, written and read back by
+	// ReadManifest, with its digest and the census's.
+	built := func(purpose RunPurpose, fixture string) (Manifest, string, string) {
+		t.Helper()
+		census, censusDigest := readCensusFixture(t, fixture)
+		m, err := BuildPurposeManifest(purpose, census, censusDigest, 7, "test")
+		if err != nil {
+			t.Fatalf("%s of %s: %v", purpose, fixture, err)
+		}
+		path := filepath.Join(dir, string(purpose)+"-"+fixture)
+		written, _, err := WriteManifest(path, m)
+		if err != nil {
+			t.Fatalf("%s of %s: %v", purpose, fixture, err)
+		}
+		read, digest, err := ReadManifest(path)
+		if err != nil || digest != written || digest != fileDigest(t, path) || !reflect.DeepEqual(read, m) || read.SourceDigest != censusDigest {
+			t.Fatalf("%s of %s read back with digest %s, written %s, census %s: %v", purpose, fixture, digest, written, read.SourceDigest, err)
+		}
+		return read, digest, censusDigest
+	}
+	cohortOf := func(fixture string) (time.Time, time.Time) {
+		t.Helper()
+		census, _ := readCensusFixture(t, fixture)
+		return census.CohortFrom, census.CohortEnd
+	}
+	legionFrom, legionEnd := cohortOf("ready.json")
+	ohMyPiFrom, ohMyPiEnd := cohortOf("oh-my-pi-ready.json")
+	takes := func(name string, m Manifest, ctx PopulationContext) {
+		t.Helper()
+		if err := m.ValidatePopulation(ctx); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	refuses := func(name string, m Manifest, ctx PopulationContext, want string) {
+		t.Helper()
+		if err := m.ValidatePopulation(ctx); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v; want a refusal naming %q", name, err, want)
+		}
+	}
+
+	// The root capacity manifest of ready.json's three ready sources: 9440 = 3·3146 + 2.
+	capacityM, capacityDigest, capacityCensus := built(PurposeCapacity, "ready.json")
+	if capacityM.Target != CapacityTarget || capacityM.N != 3 || len(capacityM.Copies()) != 9440 || len(capacityM.Remainder) != 2 {
+		t.Fatalf("the capacity manifest has target %d, N %d, %d copies and %d drawn; want 9440, 3, 9440 and 2",
+			capacityM.Target, capacityM.N, len(capacityM.Copies()), len(capacityM.Remainder))
+	}
+	takes("capacity of its repository and cohort", capacityM, PopulationContext{PurposeCapacity, legion, legionFrom, legionEnd})
+	takes("capacity of its repository, no cohort declared", capacityM, PopulationContext{Purpose: PurposeCapacity, Repository: legion})
+	refuses("capacity of another repository", capacityM, PopulationContext{Purpose: PurposeCapacity, Repository: ohMyPi}, "of "+legion)
+	refuses("capacity of another cohort", capacityM, PopulationContext{PurposeCapacity, legion, ohMyPiFrom, ohMyPiEnd}, "cohort")
+	for _, purpose := range performances {
+		refuses("the capacity manifest for "+string(purpose), capacityM, PopulationContext{purpose, legion, legionFrom, legionEnd}, "expects 3, one copy of each source")
+	}
+
+	// The performance manifests of oh-my-pi-ready.json: its three ready rows once each, in the
+	// order of their ready seconds, and not its carry_in row 410.
+	wantCopies := []struct {
+		id string
+		at time.Time
+	}{
+		{ohMyPi + "#423/1", time.Date(2026, 12, 1, 10, 0, 1, 0, time.UTC)},
+		{ohMyPi + "#421/1", time.Date(2026, 12, 2, 10, 0, 5, 0, time.UTC)},
+		{ohMyPi + "#422/1", time.Date(2026, 12, 3, 10, 0, 9, 0, time.UTC)},
+	}
+	for _, purpose := range performances {
+		m, digest, census := built(purpose, "oh-my-pi-ready.json")
+		copies := m.Copies()
+		if m.N != 3 || m.Target != 3 || len(m.Remainder) != 0 || len(copies) != len(wantCopies) {
+			t.Fatalf("%s: N %d, target %d, %d drawn and %d copies; want 3, 3, none and 3", purpose, m.N, m.Target, len(m.Remainder), len(copies))
+		}
+		for i, c := range copies {
+			if c.ID != wantCopies[i].id || !c.Source.ReadyAt.Equal(wantCopies[i].at) || c.Source.Copies != 1 || c.Drawn {
+				t.Errorf("%s: copy %d is %s at %s of %d copies, drawn %t; want %s at %s, the one copy", purpose, i, c.ID, c.Source.ReadyAt,
+					c.Source.Copies, c.Drawn, wantCopies[i].id, wantCopies[i].at)
+			}
+		}
+		if digest == capacityDigest || census == capacityCensus {
+			t.Errorf("%s: the manifest's digest %s and census %s are the capacity manifest's", purpose, digest, census)
+		}
+		for _, other := range performances {
+			takes(string(purpose)+" for "+string(other), m, PopulationContext{other, ohMyPi, ohMyPiFrom, ohMyPiEnd})
+		}
+		refuses(string(purpose)+" for capacity", m, PopulationContext{PurposeCapacity, ohMyPi, ohMyPiFrom, ohMyPiEnd}, "expects 9440 copies")
+		refuses(string(purpose)+" of another repository", m, PopulationContext{purpose, legion, ohMyPiFrom, ohMyPiEnd}, "of "+ohMyPi)
+		refuses(string(purpose)+" of another cohort", m, PopulationContext{purpose, ohMyPi, legionFrom, legionEnd}, "cohort")
+	}
+
+	// A performance manifest of the capacity census's own repository and cohort is no capacity
+	// manifest, and a 9440-copy manifest of another repository stands in for no capacity run of
+	// this one.
+	ownPerformance, ownDigest, _ := built(PurposeHeldoutValidation, "ready.json")
+	if ownPerformance.Target != 3 || ownDigest == capacityDigest {
+		t.Fatalf("heldout_validation of ready.json has target %d and digest %s, the capacity manifest's %s", ownPerformance.Target, ownDigest, capacityDigest)
+	}
+	takes("heldout_validation of the capacity census", ownPerformance, PopulationContext{PurposeHeldoutValidation, legion, legionFrom, legionEnd})
+	refuses("heldout_validation of the capacity census for capacity", ownPerformance, PopulationContext{PurposeCapacity, legion, legionFrom, legionEnd}, "expects 9440 copies")
+	foreignCapacity, _, _ := built(PurposeCapacity, "oh-my-pi-ready.json")
+	takes("capacity of oh-my-pi", foreignCapacity, PopulationContext{Purpose: PurposeCapacity, Repository: ohMyPi})
+	refuses("capacity of oh-my-pi for legion", foreignCapacity, PopulationContext{Purpose: PurposeCapacity, Repository: legion}, "of "+ohMyPi)
+
+	// A manifest of the capacity shape but another target stands in for no purpose.
+	census, censusDigest := readCensusFixture(t, "ready.json")
+	small, err := BuildManifest(census, censusDigest, 7, 12, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refuses("a 12-copy manifest for capacity", small, PopulationContext{PurposeCapacity, legion, legionFrom, legionEnd}, "expects 9440 copies")
+	refuses("a 12-copy manifest for heldout_validation", small, PopulationContext{PurposeHeldoutValidation, legion, legionFrom, legionEnd}, "expects 3")
+
+	// A context names one of the three purposes, a repository, and both ends of a cohort or
+	// neither; a manifest ReadManifest would refuse is refused here too.
+	for _, purpose := range []RunPurpose{"", "performance", "Capacity"} {
+		refuses(fmt.Sprintf("purpose %q", purpose), capacityM, PopulationContext{Purpose: purpose, Repository: legion}, "run purpose")
+		if _, err := ParseRunPurpose(string(purpose)); err == nil {
+			t.Errorf("ParseRunPurpose read %q", purpose)
+		}
+		if m, err := BuildPurposeManifest(purpose, census, censusDigest, 7, "test"); err == nil || !reflect.DeepEqual(m, Manifest{}) {
+			t.Errorf("BuildPurposeManifest drew a manifest of N %d for purpose %q: %v", m.N, purpose, err)
+		}
+	}
+	for _, purpose := range append([]RunPurpose{PurposeCapacity}, performances...) {
+		if read, err := ParseRunPurpose(string(purpose)); err != nil || read != purpose {
+			t.Errorf("ParseRunPurpose(%q) answered %q: %v", purpose, read, err)
+		}
+	}
+	refuses("no repository", capacityM, PopulationContext{Purpose: PurposeCapacity}, "owner/name")
+	refuses("one end of a cohort", capacityM, PopulationContext{Purpose: PurposeCapacity, Repository: legion, CohortFrom: legionFrom}, "one end")
+	refuses("a manifest of nothing", Manifest{}, PopulationContext{Purpose: PurposeCapacity, Repository: legion}, "schema_version")
+
+	// Every purpose refuses a census that does not decide N, with its reasons, and an empty one.
+	for _, purpose := range append([]RunPurpose{PurposeCapacity}, performances...) {
+		for fixture, want := range map[string]string{
+			"incomplete-row.json":           legion + "#6104",
+			"unknown-base.json":             legion + "#6107",
+			"discovery-not-collected.json":  ReasonDiscoveryNotCollected,
+			"discovery-incomplete.json":     ReasonDiscoveryIncomplete,
+			"discovery-complete-empty.json": "no ready row",
+		} {
+			census, digest := readCensusFixture(t, fixture)
+			if m, err := BuildPurposeManifest(purpose, census, digest, 7, "test"); err == nil || !strings.Contains(err.Error(), want) || !reflect.DeepEqual(m, Manifest{}) {
+				t.Errorf("%s of %s gave a manifest of N %d: %v; want a refusal naming %q", purpose, fixture, m.N, err, want)
+			}
+		}
 	}
 }

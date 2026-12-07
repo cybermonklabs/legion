@@ -427,20 +427,42 @@ const (
 	DrawStay DrawKind = "stay"
 	// DrawAnswer is the run's draw of the time a person takes to answer an ask.
 	DrawAnswer DrawKind = "answer"
+	// DrawFlakeIntroduction is the run's draw of the moment a new flaky test appears.
+	DrawFlakeIntroduction DrawKind = "flake-introduction"
+	// DrawFlakePlacement is the run's draw of the job a new flaky test lives in.
+	DrawFlakePlacement DrawKind = "flake-placement"
+	// DrawFlakeLifetime is the run's draw of how long a flaky test lives before its fix.
+	DrawFlakeLifetime DrawKind = "flake-lifetime"
+	// DrawFlakeFailure is the run's draw of whether an active flaky test fails a job instance.
+	DrawFlakeFailure DrawKind = "flake-failure"
+	// DrawHeldoutDuration is a held-out validation run's draw of a job's intrinsic work duration
+	// from its other-day fit.
+	DrawHeldoutDuration DrawKind = "heldout-duration"
+	// DrawHeldoutOutcome is a held-out validation run's draw of a job's outcome from its other-day
+	// fit.
+	DrawHeldoutOutcome DrawKind = "heldout-outcome"
 )
 
 // streams is the stream each kind of draw reads, the letters of the word that names it, so no
-// two kinds share a stream and a stream says what draws it.
+// two kinds share a stream and a stream says what draws it. A kind added here reads a stream of
+// its own, and the streams of the kinds before it are as they were, so a run's draws of those
+// kinds keep their values.
 var streams = map[DrawKind]uint64{
-	DrawAdmission: 0x61646d6974, // "admit"
-	DrawMerge:     0x6d65726765, // "merge"
-	DrawConflict:  0x636f6e666c, // "confl"
-	DrawScenario:  0x7363656e61, // "scena"
-	DrawLoop:      0x6c6f6f7073, // "loops"
-	DrawSegment:   0x7365676d74, // "segmt"
-	DrawSendBack:  0x73656e6462, // "sendb"
-	DrawStay:      0x73746179,   // "stay"
-	DrawAnswer:    0x616e737772, // "answr"
+	DrawAdmission:         0x61646d6974, // "admit"
+	DrawMerge:             0x6d65726765, // "merge"
+	DrawConflict:          0x636f6e666c, // "confl"
+	DrawScenario:          0x7363656e61, // "scena"
+	DrawLoop:              0x6c6f6f7073, // "loops"
+	DrawSegment:           0x7365676d74, // "segmt"
+	DrawSendBack:          0x73656e6462, // "sendb"
+	DrawStay:              0x73746179,   // "stay"
+	DrawAnswer:            0x616e737772, // "answr"
+	DrawFlakeIntroduction: 0x666c6b696e, // "flkin"
+	DrawFlakePlacement:    0x666c6b706c, // "flkpl"
+	DrawFlakeLifetime:     0x666c6b6c69, // "flkli"
+	DrawFlakeFailure:      0x666c6b6661, // "flkfa"
+	DrawHeldoutDuration:   0x686f647572, // "hodur"
+	DrawHeldoutOutcome:    0x686f6f7574, // "hoout"
 }
 
 // draws is a run's sources, one for each kind of draw.

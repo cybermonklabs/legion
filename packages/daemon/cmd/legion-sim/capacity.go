@@ -264,39 +264,53 @@ func newSourcesCommand(stdout io.Writer) *cobra.Command {
 	return cmd
 }
 
-// newManifestCommand is `legion-sim capacity manifest --census <file> --seed <n> --target <n>
-// --out <file>`: it reads a census reading strictly (capacity.ReadCensus), draws its arrival
-// manifest (capacity.BuildManifest), records the build's commit as the manifest's producer, and
-// writes the manifest atomically. It reads no network: a person or role uploads the file.
+// newManifestCommand is `legion-sim capacity manifest [--purpose <capacity|heldout_validation|
+// settings_reading>] --census <file> --seed <n> [--target 9440] --out <file>`: it reads a census
+// reading strictly (capacity.ReadCensus), draws the arrival manifest its run purpose expects
+// (capacity.BuildPurposeManifest), records the build's commit as the manifest's producer, and
+// writes the manifest atomically. It reads no network: a person or role uploads the file, a
+// performance purpose's as a document of its own, never as a version of the capacity manifest.
 func newManifestCommand(stdout io.Writer) *cobra.Command {
-	var censusPath, seed, target, out string
+	var purposeWord, censusPath, seed, target, out string
 	cmd := &cobra.Command{
 		Use:   "manifest",
-		Short: "draw the arrival manifest of a census reading, without network reads",
-		Long: "Draw the arrival manifest of a census reading: each ready row's head arrives at its\n" +
-			"ready second as ⌊target/N⌋ copies, and the target − N·⌊target/N⌋ sources a seeded draw\n" +
-			"takes arrive once more. It refuses a census whose discovery is not complete or that holds\n" +
-			"an incomplete row, naming them, a census with no ready row, and a target below N.",
+		Short: "draw the arrival manifest a run purpose expects of a census reading, without network reads",
+		Long: "Draw the arrival manifest a run purpose expects of a census reading. For capacity, the\n" +
+			"default, each ready row's head arrives at its ready second as ⌊9440/N⌋ copies, and the\n" +
+			"9440 − N·⌊9440/N⌋ sources a seeded draw takes arrive once more: --target is required and\n" +
+			"must be 9440. For heldout_validation and settings_reading, each ready row of the census's\n" +
+			"own repository and cohort arrives once at its ready second, N copies in all, and nothing is\n" +
+			"drawn: --target is refused. For every purpose it refuses a census whose discovery is not\n" +
+			"complete or that holds an incomplete row, naming them, a census with no ready row, and an\n" +
+			"N above the target.",
 		Args: noArguments,
-		RunE: func(*cobra.Command, []string) error {
-			for _, field := range []struct{ flag, value string }{{"--census", censusPath}, {"--seed", seed}, {"--target", target}, {"--out", out}} {
+		RunE: func(c *cobra.Command, _ []string) error {
+			for _, field := range []struct{ flag, value string }{{"--census", censusPath}, {"--seed", seed}, {"--out", out}} {
 				if field.value == "" {
 					return usageError{fmt.Errorf("%s is required", field.flag)}
 				}
+			}
+			purpose, err := capacity.ParseRunPurpose(purposeWord)
+			if err != nil {
+				return usageError{fmt.Errorf("--purpose: %w", err)}
 			}
 			drawSeed, err := strconv.ParseUint(seed, 10, 64)
 			if err != nil {
 				return usageError{fmt.Errorf("--seed %q is no decimal from 0 to 18446744073709551615", seed)}
 			}
-			copies, err := strconv.Atoi(target)
-			if err != nil || copies < 1 {
-				return usageError{fmt.Errorf("--target %q is no positive decimal", target)}
+			switch {
+			case purpose.Performance() && c.Flags().Changed("target"):
+				return usageError{fmt.Errorf("--target is refused for %s: each of the census's N ready rows arrives once, N copies in all", purpose)}
+			case !purpose.Performance() && target == "":
+				return usageError{fmt.Errorf("--target is required for %s", purpose)}
+			case !purpose.Performance() && target != strconv.Itoa(capacity.CapacityTarget):
+				return usageError{fmt.Errorf("--target %q: a %s manifest holds %d copies", target, purpose, capacity.CapacityTarget)}
 			}
 			census, censusDigest, err := capacity.ReadCensus(censusPath)
 			if err != nil {
 				return err
 			}
-			m, err := capacity.BuildManifest(census, censusDigest, drawSeed, copies, commitOf(""))
+			m, err := capacity.BuildPurposeManifest(purpose, census, censusDigest, drawSeed, commitOf(""))
 			if err != nil {
 				return err
 			}
@@ -304,14 +318,18 @@ func newManifestCommand(stdout io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(stdout, "census: %s\nn: %d\ncopies: %d each, %d drawn with one more\nsha256: %s\nsize: %d\n",
-				censusDigest, m.N, m.Target/m.N, len(m.Remainder), digest, size)
+			fmt.Fprintf(stdout, "purpose: %s\ncensus: %s\nn: %d\ncopies: %d each, %d drawn with one more, %d in all\nsha256: %s\nsize: %d\n",
+				purpose, censusDigest, m.N, m.Target/m.N, len(m.Remainder), m.Target, digest, size)
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&purposeWord, "purpose", string(capacity.PurposeCapacity),
+		"the run purpose whose arrivals the manifest holds: capacity, heldout_validation or settings_reading")
 	cmd.Flags().StringVar(&censusPath, "census", "", "the census reading to draw from, read strictly")
-	cmd.Flags().StringVar(&seed, "seed", "", "the remainder draw's seed, a decimal from 0 to 18446744073709551615; required, 0 included")
-	cmd.Flags().StringVar(&target, "target", "", "the copies the manifest makes in all, such as 9440 for a recorded week")
+	cmd.Flags().StringVar(&seed, "seed", "", "the remainder draw's seed, a decimal from 0 to 18446744073709551615; required, 0 included, "+
+		"and named by a performance manifest, which draws nothing")
+	cmd.Flags().StringVar(&target, "target", "", "the copies a capacity manifest makes in all: required for capacity, and 9440, "+
+		"a recorded week's; refused for a performance purpose, whose N ready rows each arrive once")
 	cmd.Flags().StringVar(&out, "out", "", "the JSON arrival manifest to write atomically")
 	return cmd
 }

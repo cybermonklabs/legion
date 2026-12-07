@@ -3,6 +3,7 @@ package sim
 import (
 	"errors"
 	"fmt"
+	"math/bits"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -651,13 +652,40 @@ func sourceTerminal(pull *window.PullRequest, end time.Time) (string, time.Time)
 // identity is the FNV-1a hash of its parts, each followed by a zero byte, which is the PCG's
 // stream.
 func keyedDraw(seed uint64, parts ...string) *rand.Rand {
-	const offset, prime = 14695981039346656037, 1099511628211
-	key := uint64(offset)
+	return rand.New(rand.NewPCG(seed, foldParts(fnvOffset, parts)))
+}
+
+// keyedKindDraw is keyedDraw of one question of kind: its identity is the letters of kind's
+// stream word, then the question's own stable logical identity, such as a job instance's copy,
+// group, workflow, job and attempt. No two kinds share a stream word, and the re-entry, conflict
+// and job questions of a capacity run begin with no stream word, so a question of one kind never
+// draws as a question of another kind does, nor as those questions do, and none of them moves a
+// kind's stream (draws.of). The identity is the question's alone: an artifact's digest, a file's
+// path or a run's digest names no question and is never part of it. A kind with no stream is a
+// mistake of this package's own, which every run asking it would meet, so it stops the program.
+func keyedKindDraw(seed uint64, kind DrawKind, identity ...string) *rand.Rand {
+	stream, held := streams[kind]
+	if !held {
+		panic(fmt.Sprintf("sim: the draw kind %q has no stream", kind))
+	}
+	key := uint64(fnvOffset)
+	for shift := 56 - bits.LeadingZeros64(stream)/8*8; shift >= 0; shift -= 8 {
+		key = (key ^ stream>>shift&0xff) * fnvPrime
+	}
+	return rand.New(rand.NewPCG(seed, foldParts(key*fnvPrime, identity)))
+}
+
+// The FNV-1a hash's offset basis and prime, of 64 bits.
+const fnvOffset, fnvPrime = 14695981039346656037, 1099511628211
+
+// foldParts is the FNV-1a hash key with each of parts' bytes folded in, each part followed by a
+// zero byte.
+func foldParts(key uint64, parts []string) uint64 {
 	for _, part := range parts {
 		for i := range len(part) {
-			key = (key ^ uint64(part[i])) * prime
+			key = (key ^ uint64(part[i])) * fnvPrime
 		}
-		key *= prime
+		key *= fnvPrime
 	}
-	return rand.New(rand.NewPCG(seed, key))
+	return key
 }

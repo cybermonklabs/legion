@@ -591,7 +591,7 @@ An `incomplete` discovery keeps every candidate it found, and its reasons say wh
 
 ## Draw an arrival manifest
 
-An arrival manifest says which copies of each pull request that was ready in a recorded cohort arrive, and at which second, so that the cohort carries a target load: 9,440 ready pull requests for a recorded week.
+An arrival manifest says which copies of each pull request that was ready in a recorded cohort arrive, and at which second, so that the cohort carries the load its run's purpose expects: for a capacity run, 9,440 ready pull requests for a recorded week.
 `capacity manifest` draws it from a census reading, a JSON file that says which pull requests of the census repository were ready in the cohort, and when:
 
 ```sh
@@ -599,9 +599,21 @@ An arrival manifest says which copies of each pull request that was ready in a r
 ```
 
 It sends no request.
-It prints the census reading's sha256, N, the copies each source has and how many sources the remainder drew, and the manifest's sha256 and size.
-The same census reading, seed and target give the same file, byte for byte.
-`--seed` and `--target` are required: a seed is a decimal from 0 to 18446744073709551615, and 0 is a seed like any other.
+It prints the run purpose, the census reading's sha256, N, the copies each source has, how many sources the remainder drew and the copies in all, and the manifest's sha256 and size.
+The same census reading, purpose, seed and target give the same file, byte for byte.
+`--seed` is required: a seed is a decimal from 0 to 18446744073709551615, and 0 is a seed like any other.
+
+`--purpose` names the run purpose the manifest is for, and is `capacity` where it is not given:
+
+- `capacity`: `--target` is required, and must be 9440.
+
+- `heldout_validation` and `settings_reading`, the performance purposes: each `ready` row of the census reading's own repository and cohort arrives once, at its ready second, N copies in all, and nothing is drawn, though the manifest names its seed.
+  `--target` is refused.
+  Such a manifest is a document of its own, uploaded under a name of its own, never as a version of the capacity manifest.
+
+The manifest names no purpose, and its members are the same for each.
+The run that reads it declares its purpose and its repository, and its cohort where it has one, and the simulator holds the manifest to that population (`capacity.Manifest.ValidatePopulation`): 9,440 copies for a capacity run and one copy of each source for a performance run, all of that repository and cohort.
+So no manifest stands in for a run of another purpose, repository or cohort.
 
 ### The census reading
 
