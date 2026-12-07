@@ -1,10 +1,11 @@
 // Package specresults is what every recorder of a result of a check of the spec files shares (R12
 // of the spec): the reads of GitHub a result is judged by, each held for the life of the process
 // (Reads), which are the check run a job's run names (Reads.CheckRun), what the spec files at a
-// commit hold (Reads.FilesAt) and whether the workflow file a job ran shows a check run to be a run
-// of a check's job (Reads.JobOfCheckRun); whether a run's repository is its project's default
-// repository, and which projects default to a repository (IsProjectsDefaultRepository,
-// DefaultRepositoryProjects); what a result keeps of what the job observed
+// commit hold (Reads.FilesAt), whether the workflow file a job ran shows a check run to be a run
+// of a check's job (Reads.JobOfCheckRun) and the jobs that file holds (Reads.JobsAt); whether a
+// run's repository is its project's default repository, and which projects default to a
+// repository (IsProjectsDefaultRepository, DefaultRepositoryProjects); what a result keeps of what
+// the job observed
 // (CutObserved); the one writer of spec_check_results (Insert), which writes each result with the
 // recorder its row names, and its read (Results); and the record of Dispatch's own reads of
 // CI-results runs, one for each run and attempt, with the results each read wrote or its refusal
@@ -531,6 +532,19 @@ func (c *Reads) workflowAt(ctx context.Context, reader *Repository, commit, path
 		}
 		return workflowJobs(checkrunjob.ReadJobs(content)), nil
 	})
+}
+
+// JobsAt is what the workflow file at path in reader's repository at commit says of its jobs, read
+// as JobOfCheckRun reads the file (workflowAt): the process's cached answer, or the file GitHub
+// serves read with checkrunjob.ReadJobs, whose Problem is set too where the file is over
+// notes.MaxFileSize or GitHub's answer for it over the response limit. An error is GitHub's
+// failure to answer, which the caller judges (GitHub's 403 or 404 is
+// githubapp.ErrRepositoryUnreadable). The results route reads with it the jobs of the file a GitHub
+// Actions token's job ran, at the token's job_workflow_sha, and maps the check run's name to its
+// job with checkrunjob.JobOf (package api's spec_results.go).
+func (c *Reads) JobsAt(ctx context.Context, reader *Repository, commit, path string) (checkrunjob.Jobs, error) {
+	jobs, err := c.workflowAt(ctx, reader, commit, path)
+	return checkrunjob.Jobs(jobs), err
 }
 
 // CutObserved is what a result keeps of what a job observed: the text whole when it is

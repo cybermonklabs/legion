@@ -164,6 +164,8 @@ var settings = []setting{
 		Description: "OIDC issuer whose projected service-account tokens authenticate as agents."},
 	{Name: "DISPATCH_OIDC_AUDIENCE", Required: "when `DISPATCH_OIDC_ISSUER` is set",
 		Description: "Audience those service-account tokens must carry."},
+	{Name: "DISPATCH_RESULTS_OIDC_AUDIENCE", Default: "no GitHub Actions token is taken", Required: "no",
+		Description: "Audience a CI job's own GitHub Actions OIDC token must carry for `POST /api/v1/projects/{key}/results` to take it as the job's credential: the `audience` the job asks GitHub for. Dispatch verifies such a bearer against GitHub Actions' issuer, `https://token.actions.githubusercontent.com`, and its published keys, read on the first such token, this audience and the token's expiry, before the service-account verifier sees it; one it takes is a results-only credential that writes only that route, for a `pull_request`, `merge_group` or `schedule` run of `.github/workflows/ci.yaml` of the project's default repository, at the `head_sha` of the job's check run. Unset, a GitHub Actions token is answered as any other JWT bearer, and the route takes only the secrets broker's results token."},
 	{Name: "DISPATCH_AGENT_SECRETS_URL", Required: "no",
 		Description: "Base URL of the secrets broker's API, an absolute http(s) URL with no path; set, the credential-request pages are on. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 	{Name: "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", Required: "when `DISPATCH_AGENT_SECRETS_URL` is set",

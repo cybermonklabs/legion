@@ -278,6 +278,10 @@ UNKNOWN_CHECK 400
 WAIT_INPUT 400
 
 # Added on main after c8a44f97.
+ACTIONS_ISSUER_UNAVAILABLE 503 # INFRA-6586, a CI job's own GitHub Actions token writes its project's results and nothing else
+ACTIONS_TOKEN_AUDIENCE 401 # INFRA-6586, a CI job's own GitHub Actions token writes its project's results and nothing else
+ACTIONS_TOKEN_EXPIRED 401 # INFRA-6586, a CI job's own GitHub Actions token writes its project's results and nothing else
+ACTIONS_TOKEN_INVALID 401 # INFRA-6586, a CI job's own GitHub Actions token writes its project's results and nothing else
 ANSWERED_ASK_KEPT 409 # #4173, an answered ask's block stays in its document, and only a person's own write takes it out
 APPROVE_ONLY_TOKEN 403 # #5239, an approve-only token calls only the routes the approve list names, and answers only an approval request
 ARTIFACT_EXPIRED 409 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
@@ -297,7 +301,9 @@ CHECK_NOT_IN_FILES 409 # #4184, a CI run's token writes its project's results an
 CHECK_NOT_THIS_JOBS 409 # #4184, a CI run's token writes its project's results and nothing else
 CHECK_RUN_NOT_SHOWN 403 # #4184, a CI run's token writes its project's results and nothing else
 CHECK_RUN_NOT_THE_RUNS 403 # #4184, a CI run's token writes its project's results and nothing else
+CHECK_RUN_NO_JOB 409 # INFRA-6586, a CI job's own GitHub Actions token writes its project's results and nothing else
 CHECK_RUN_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
+COMMIT_NOT_THE_CHECK_RUNS 403 # INFRA-6586, a CI job's own GitHub Actions token writes its project's results and nothing else
 COMMIT_NOT_THE_RUNS 403 # #4184, a CI run's token writes its project's results and nothing else
 DECISIONS_ARE_NODES 409 # #4173, decisions and the readings under them are nodes of the spec, and no decisions document is written
 DELETE_CONTENDED 409 # #3512, the author of a comment or an issue message can correct or delete it
@@ -337,6 +343,7 @@ RESULTS_ONLY_TOKEN 403 # #4184, a CI run's token writes its project's results an
 RESULTS_SCOPE_REQUIRED 403 # #4184, a CI run's token writes its project's results and nothing else
 ROLE_HOLDER_FORBIDDEN 403 # #4228, the Legion daemon publishes the session of each role of an issue
 ROLE_HOLDER_NOT_PROVEN 403 # #4725, a project's proven-sessions setting takes a role-holder publication only on a credential that proves the daemon's session
+RUN_EVENT_REFUSED 403 # INFRA-6586, a CI job's own GitHub Actions token writes its project's results and nothing else
 RUN_NOT_THE_PAIRS 403 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
 SEARCH_BUSY 503 # #6358, meaning search refuses work above its concurrent request limit
 SEARCH_COVERAGE_FOLD_BEHIND 503 # #5293, the coverage route reads kept counts
@@ -353,6 +360,7 @@ STEP_INPUT 400 # #4400, record each phase of an issue as a step
 STEP_OTHER_ISSUE 409 # #4400, record each phase of an issue as a step
 STEP_WRITER 403 # #4400, record each phase of an issue as a step
 VERSION_NOT_FOUND 404 # #4179, refuse an approval request that breaks the form of The Spec
+WORKFLOW_NOT_CI 403 # INFRA-6586, a CI job's own GitHub Actions token writes its project's results and nothing else
 WORKFLOW_NOT_SHOWN 409 # #4184, a CI run's token writes its project's results and nothing else
 WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 

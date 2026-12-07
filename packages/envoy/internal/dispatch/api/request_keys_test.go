@@ -377,8 +377,9 @@ func TestAPanickingHandlerReleasesItsKey(t *testing.T) {
 // A key belongs to the login that sent it. Another person's identical request under the same key
 // is another request; the same person under another casing of the identity header is the same
 // person; the shared agent token's keys are its own. A CI job's results token names its result
-// entry's person, who sent nothing: its keys are its run's, the repository and the check run of
-// its job, so two runs or two legs of one entry never replay each other's writes.
+// entry's person, who sent nothing, and its own GitHub Actions token names no person: the keys of
+// either are its run's, the repository and the check run of its job, so two runs or two legs of
+// one entry never replay each other's writes.
 func TestAKeyBelongsToItsLogin(t *testing.T) {
 	t.Parallel()
 	rig := newKeyedRig(t, answerRun)
@@ -412,6 +413,8 @@ func TestAKeyBelongsToItsLogin(t *testing.T) {
 		"that person's own token": {model.Actor{Kind: "session", Owner: &owner}, false, "carol@example.com"},
 		"a CI job's results token": {model.Actor{Kind: "session", Owner: &owner, Credential: &model.Credential{ResultsOnly: true, CI: run}},
 			false, "ci-run:example-org/example-repo#97"},
+		"a CI job's own GitHub Actions token": {model.Actor{Credential: &model.Credential{ResultsOnly: true, Actions: &model.ActionsRun{Repository: "example-org/example-repo", CheckRun: 98}}},
+			false, "ci-run:example-org/example-repo#98"},
 		"a service token":        {model.Actor{Service: &service}, false, "service:" + service},
 		"the shared agent token": {model.Actor{}, false, requestKeyAgentToken},
 	} {

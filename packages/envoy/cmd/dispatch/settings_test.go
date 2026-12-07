@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -1761,6 +1762,32 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Errorf("OIDCAudience = %q", boot.OIDCAudience)
 			}
 			refusedWith(t, map[string]string{"DISPATCH_OIDC_ISSUER": "https://issuer.example"}, "DISPATCH_OIDC_AUDIENCE")
+		},
+		// The audience reaches the verifier main hands the router (actionsTokenVerifier), whose
+		// issuer is GitHub Actions' own: a token naming that issuer is the verifier's to judge, and
+		// one naming another issuer is not. Unset, there is no verifier, and the router takes no
+		// GitHub Actions token.
+		"DISPATCH_RESULTS_OIDC_AUDIENCE": func(t *testing.T) {
+			boot := resolveWith(t, map[string]string{"DISPATCH_RESULTS_OIDC_AUDIENCE": " dispatch-results "})
+			if boot.ResultsOIDCAudience != "dispatch-results" {
+				t.Errorf("ResultsOIDCAudience = %q", boot.ResultsOIDCAudience)
+			}
+			verifier := actionsTokenVerifier(boot)
+			if verifier == nil {
+				t.Fatal("DISPATCH_RESULTS_OIDC_AUDIENCE=dispatch-results: actionsTokenVerifier answered no verifier")
+			}
+			issuer := oidctest.New(t)
+			key := issuer.PublishKey(t, "github-actions-key")
+			for iss, picked := range map[string]bool{oidc.GitHubActionsIssuer: true, issuer.URL(): false} {
+				claims := issuer.Claims("repo:example-org/example-repo:pull_request", "dispatch-results")
+				claims["iss"] = iss
+				if got := verifier.Issues(issuer.Mint(t, key, claims)); got != picked {
+					t.Errorf("the verifier of DISPATCH_RESULTS_OIDC_AUDIENCE picks a token naming the issuer %s: %t, want %t", iss, got, picked)
+				}
+			}
+			if unset := resolveWith(t, nil); unset.ResultsOIDCAudience != "" || actionsTokenVerifier(unset) != nil {
+				t.Errorf("unset: ResultsOIDCAudience = %q, verifier %v; want neither", unset.ResultsOIDCAudience, actionsTokenVerifier(unset))
+			}
 		},
 		"DISPATCH_AGENT_SECRETS_URL": func(t *testing.T) {
 			tokenFile := writeFile(t, "account-token", "account-token")
