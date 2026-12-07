@@ -58,6 +58,7 @@ var versionTextRoutes = []versionTextRoute{
 	// An agent conversation holds no document (artifacts.go), so this twin stays a file read of the version, with no parse of its blocks (serveArtifactVersion).
 	{route: "GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}", class: returnsVersionText, handler: "(*server).getArtifactVersion"},
 	{route: "GET /api/v1/agents/{session_id}/messages", class: noVersion, handler: "(*server).listAgentMessages"},
+	{route: "GET /api/v1/agents/{session_id}/stream/history", class: noVersion, handler: "(*server).getAgentStreamHistory"},
 	{route: "GET /api/v1/artifacts/{id}", class: returnsVersionText, handler: "(*server).getArtifact"},
 	// Calls documentOwnerForHandler -> loadArtifact (runs artifactVersionsStatement, discards artifact.Versions).
 	{route: "GET /api/v1/artifacts/{id}/asks", class: versionMetadata, handler: "(*server).listArtifactAsks"},
@@ -206,6 +207,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/agents/{session_id}/answers", class: noVersion, handler: "(*server).listSessionAnswersV2"},
 	{route: "GET /api/v2/agents/{session_id}/artifacts", class: returnsVersionText, handler: "(*server).listAgentArtifactsV2"},
 	{route: "GET /api/v2/agents/{session_id}/messages", class: noVersion, handler: "(*server).listAgentMessagesV2"},
+	{route: "GET /api/v2/agents/{session_id}/stream/history", class: noVersion, handler: "(*server).getAgentStreamHistory"},
 	// Returns latest_version_size, as the artifact reads do, and with include=text reaches documentText -> storedText/versionOfText + storedAskedText; refuses as_of so VersionAskedText is unreachable.
 	{route: "GET /api/v2/artifacts/{id}", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getArtifactV2"},
 	// Calls documentOwnerFromRequest -> loadArtifact (discards artifact.Versions).
