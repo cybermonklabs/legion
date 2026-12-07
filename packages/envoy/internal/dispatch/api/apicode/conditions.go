@@ -749,6 +749,18 @@ var (
 	SearchRecordOfAnotherCaller = Condition{"search record of another caller"}
 )
 
+// The conditions of who may see a node a write makes.
+var (
+	// VisibilityNotAdmittedForKind is a write that names a visibility the kind of node it writes
+	// does not take: `author` on a comment (POST /api/v2/issues/{key}/comments and
+	// /api/v2/artifacts/{id}/comments), since not every read of a comment binds the visibility
+	// predicate.
+	VisibilityNotAdmittedForKind = Condition{"visibility not admitted for the kind"}
+	// AuthorProvedByNobody is a write that keeps a node for its author, from a credential that
+	// proves no author: the deployment's shared agent bearer.
+	AuthorProvedByNobody = Condition{"author proved by nobody"}
+)
+
 // The conditions of what a deployment configures.
 var (
 	// BrokerUnconfigured is a request to a route that relays to the secrets broker, on a Dispatch

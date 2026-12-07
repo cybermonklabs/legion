@@ -88,6 +88,10 @@ type stepRecordsRig struct {
 	// sup is the supervisor of the boot running now (overrides.supervising), which settled waits
 	// on.
 	sup atomic.Pointer[supervisor]
+	// clock, where it is set, is the clock each later boot's daemon runs on (overrides.clock) in
+	// place of fakeRuntime's stillClock, whose timers never fire. A test sets it where a hold it
+	// reaches lapses only at a timer, as an adoption held for a turn's report does at its grace.
+	clock supervise.Clock
 }
 
 // settled waits, to the test binary's deadline, until every send a machine of the running boot
@@ -365,6 +369,9 @@ func (r *stepRecordsRig) boot() {
 	o.totalsClock = r.readClock
 	o.supervising = func(sup *supervisor, _ func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
 		r.sup.Store(sup)
+	}
+	if r.clock != nil {
+		o.clock = r.clock
 	}
 	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
