@@ -25,9 +25,9 @@ import (
 )
 
 // The environment of TestAsOfMeaningCostOnASyntheticCorpus: the database it builds the corpus in
-// and times it on, the factor of every count, the memory and the parallel workers of the build of
-// embeddings_cosine, and the one query and the one cut it times in place of every query and every
-// cut.
+// and times it on, the factor of every count, the memory and the parallel workers of the builds of
+// each index of asOfSyntheticVectorIndexes, and the one query and the one cut it times in place of
+// every query and every cut.
 const (
 	asOfSyntheticURLEnv     = "DISPATCH_ASOF_SYNTHETIC_URL"
 	asOfSyntheticScaleEnv   = "DISPATCH_ASOF_SYNTHETIC_SCALE"
@@ -101,7 +101,7 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // through psql) and name it in DISPATCH_ASOF_SYNTHETIC_URL. DISPATCH_ASOF_SYNTHETIC_SCALE (a
 // factor, default 1) multiplies every count: 0.01 proves the test end to end in minutes, where 1
 // writes 1.65 million vectors of 6 KB each, which needs a machine with room for them and their
-// index. DISPATCH_ASOF_SYNTHETIC_MAINTENANCE_WORK_MEM (default 1GB) and
+// indexes. DISPATCH_ASOF_SYNTHETIC_MAINTENANCE_WORK_MEM (default 1GB) and
 // DISPATCH_ASOF_SYNTHETIC_WORKERS (default 2) are the maintenance_work_mem and the
 // max_parallel_maintenance_workers of the indexes' builds. DISPATCH_ASOF_SYNTHETIC_QUERY, when set,
 // is the one query the test times in place of asOfSyntheticQueries, embedded and checked as they
@@ -328,8 +328,8 @@ func asOfSyntheticCheckQueries(t *testing.T, database *store.Store, queries []st
 
 // buildAsOfSyntheticCorpus builds the corpus of counts in an empty, migrated database: it writes
 // the event log into corpus.events, derives the present tables from it, fills the keyword table to
-// its newest event, loads the embeddings and builds embeddings_cosine. It answers the time of each
-// step.
+// its newest event, loads the embeddings and builds each index of asOfSyntheticVectorIndexes. It
+// answers the time of each step.
 func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, memory string, workers int) []string {
 	t.Helper()
 	ctx := t.Context()

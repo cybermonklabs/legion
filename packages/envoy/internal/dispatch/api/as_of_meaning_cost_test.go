@@ -202,12 +202,14 @@ func asOfSyntheticUnit(random *rand.Rand, components []float64) {
 	}
 }
 
-// asOfSyntheticVectorIndexes is every HNSW index of embeddings: embeddings_cosine, which holds
-// every kind's vectors, and the index of each kind's vectors alone that search's issue, ask and
-// message arms read (searchMeaningArmIndexes). The load drops each, so no row is inserted into a
-// graph one at a time, and asOfSyntheticFinish builds each again.
+// asOfSyntheticVectorIndexes is every HNSW index of embeddings, in the order the load builds them:
+// embeddings_cosine, which holds every kind's vectors and which search's document and comment arms
+// read, then the index of each kind's vectors alone that the issue, ask and message arms read
+// (searchMeaningArmIndexes). The load drops each, so no row is inserted into a graph one at a
+// time, and asOfSyntheticFinish builds each again.
 var asOfSyntheticVectorIndexes = []string{
-	"embeddings_cosine", "embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block",
+	searchMeaningArmIndexes["document"], searchMeaningArmIndexes["issue"],
+	searchMeaningArmIndexes["ask"], searchMeaningArmIndexes["message"],
 }
 
 // dropAsOfSyntheticVectorIndexes drops each of asOfSyntheticVectorIndexes before a bulk load of
@@ -222,8 +224,9 @@ func dropAsOfSyntheticVectorIndexes(t *testing.T, database *store.Store) {
 }
 
 // asOfSyntheticFinish builds each of asOfSyntheticVectorIndexes that is missing, as its newest
-// migration writes it (asOfMigrationIndex), under maintenance_work_mem memory and
-// max_parallel_maintenance_workers workers, and vacuums embeddings. It answers the time of each.
+// migration writes it (asOfMigrationIndexes, read once, at the first missing index), under
+// maintenance_work_mem memory and max_parallel_maintenance_workers workers, and vacuums embeddings.
+// It answers the time of each.
 func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, workers int) []string {
 	t.Helper()
 	ctx := t.Context()
@@ -237,6 +240,7 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 		t.Fatalf("set the memory and the workers of the builds of the vector indexes: %v", err)
 	}
 	var steps []string
+	var statements map[string]string
 	for _, index := range asOfSyntheticVectorIndexes {
 		var present bool
 		if err := conn.QueryRow(ctx, `select to_regclass('public.' || $1) is not null`, index).Scan(&present); err != nil {
@@ -245,7 +249,13 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 		if present {
 			continue
 		}
-		statement := asOfMigrationIndex(t, index)
+		if statements == nil {
+			statements = asOfMigrationIndexes(t, asOfSyntheticVectorIndexes)
+		}
+		statement, ok := statements[index]
+		if !ok {
+			t.Fatalf("no migration under ../store/migrations creates the index %s", index)
+		}
 		started := time.Now()
 		if _, err := conn.Exec(ctx, statement); err != nil {
 			t.Fatalf("build %s: %v", index, err)
@@ -263,10 +273,11 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 	return append(steps, fmt.Sprintf("vacuum of embeddings %v", time.Since(started).Round(time.Millisecond)))
 }
 
-// asOfMigrationIndex is the statement that creates the index name in the newest migration that
-// creates it, as the migration writes it. Comments are read past, so a comment that quotes the
-// statement is not taken for it.
-func asOfMigrationIndex(t *testing.T, name string) string {
+// asOfMigrationIndexes is, for each of names, the statement that creates that index in the newest
+// migration that creates it, as the migration writes it; a name no migration creates has no key.
+// It reads each migration once, past its comments, so a comment that quotes a statement is not
+// taken for it.
+func asOfMigrationIndexes(t *testing.T, names []string) map[string]string {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join("..", "store", "migrations", "*.up.sql"))
 	if err != nil {
@@ -274,21 +285,24 @@ func asOfMigrationIndex(t *testing.T, name string) string {
 	}
 	slices.Sort(files)
 	comment := regexp.MustCompile(`--[^\n]*`)
-	creates := regexp.MustCompile(`(?is)create index (?:concurrently )?(?:if not exists )?` + regexp.QuoteMeta(name) + `\s.*?;`)
-	statement := ""
+	creates := make(map[string]*regexp.Regexp, len(names))
+	for _, name := range names {
+		creates[name] = regexp.MustCompile(`(?is)create index (?:concurrently )?(?:if not exists )?` + regexp.QuoteMeta(name) + `\s.*?;`)
+	}
+	statements := make(map[string]string, len(names))
 	for _, file := range files {
 		body, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatalf("read %s: %v", file, err)
 		}
-		if found := creates.Find(comment.ReplaceAll(body, nil)); found != nil {
-			statement = string(found)
+		body = comment.ReplaceAll(body, nil)
+		for name, create := range creates {
+			if found := create.Find(body); found != nil {
+				statements[name] = string(found)
+			}
 		}
 	}
-	if statement == "" {
-		t.Fatalf("no migration under ../store/migrations creates the index %s", name)
-	}
-	return statement
+	return statements
 }
 
 // asOfSyntheticClock places the corpus's events in time: share is the share of production's log

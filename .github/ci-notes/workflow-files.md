@@ -16,7 +16,9 @@ can always read it.
 The check's own header says what an oversized workflow file does: above GitHub's cap it starts
 no run at all, and it says so with a run that holds no jobs, no annotation and no error. Turn
 that on ci.yaml itself and the pull request is stuck with nothing to read. ci.yaml carries this
-check in its `ci-filters` job, but a ci.yaml that crossed the cap starts no run, so that job
+check as the target //.github/scripts:check_workflow_files, which the pattern set
+`ci-filters/ci-filters` of the configuration arm64-actionlint puts in an arm64 shard job, but a
+ci.yaml that crossed the cap starts no run, so that job
 never runs, `ci-ok` is never reported, main's ruleset holds the pull request on a check that
 will never arrive, and nothing on the pull request says why. A check that lives only inside the
 file it measures cannot report on the one change that breaks it. This workflow is a few
@@ -33,9 +35,10 @@ this check has to speak on.
 
 No `merge_group` trigger. .github/scripts/ci_workflow_rules.py's
 check_one_merge_group_workflow holds ci.yaml to be the only workflow of this repository that
-runs on a merge group, and a merge group runs ci.yaml, whose `ci-filters` job carries this same
-check. So a group is covered already, and a run here would both repeat that check and be the
-second merge-group workflow that rule refuses.
+runs on a merge group, and a merge group runs ci.yaml, whose shard job runs this same check
+(//.github/scripts:check_workflow_files, configuration arm64-actionlint). So a group is covered
+already, and a run here would both repeat that check and be the second merge-group workflow that
+rule refuses.
 
 ## What a newer push cancels
 

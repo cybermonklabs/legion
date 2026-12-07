@@ -489,12 +489,16 @@ exports_files(
     ],
 )
 
-# What the census of the Dispatch web package's guides and scripts (the step "Check the web
-# package's guides and scripts", whose files //.github/ci/jobs:dispatch-ui_steps holds) reads in
-# this package where a place or a citation now stands: the workflows whose steps run a script of
-# packages/dispatch (the scripts group's first kind), docs/testing.md and its per-rule guides,
-# whose commands are places of the fourth kind, and the files that cite a section of
-# packages/dispatch/README.md (the guidance group). The daily run finds a new one.
+# What the census groups `guidance` and `scripts` of the Dispatch web package (`bun run
+# census:structure --group guidance --group scripts`, packages/dispatch/web/scripts/census/groups/)
+# read in this package where a place or a citation now stands: the workflows whose steps run a
+# script of packages/dispatch (the scripts group's first kind), docs/testing.md and its per-rule
+# guides, whose commands are places of the fourth kind, and the files that cite a section of
+# packages/dispatch/README.md (the guidance group). No target runs those two groups now: the step
+# that ran them, "Check the web package's guides and scripts", left with the dispatch-ui job's
+# workflow, and //packages/dispatch:census_names runs the names group alone. The one holder of
+# this filegroup, //.github/ci/jobs:dispatch-ui_steps (job_steps_test, bazel/sh/job-steps.sh),
+# parses its YAML files and runs no census.
 # keep
 filegroup(
     name = "reads_dispatch_census",

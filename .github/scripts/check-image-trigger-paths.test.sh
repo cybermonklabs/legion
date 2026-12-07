@@ -991,16 +991,16 @@ run_check "$root"
 check "a positive draft test on the needed changes job is refused" "$(is "$status" 1)"
 check "  and names that job" "$(contains "$out" 'jobs.changes builds or calls an image, and its if: is narrowed by')"
 
-# ci.yaml's shape: the changes job every image gate is inherited from skips a merge-group re-run
-# attempt, which runs on the commit attempt 1 ran on, so the build's coverage is unchanged and
-# the filter beside the gate is still read.
+# ci.yaml's shape: its changes job's if:, parentheses and all, skips a merge-group re-run attempt
+# and nothing else. A re-run runs on the commit attempt 1 ran on, so the build's coverage is
+# unchanged and the filter beside the gate is still read.
 root=$(fixture gate-attempt-on-changes)
 gate_probe "$root" "  docker:
     needs: changes
     if: needs.changes.outputs.img == 'true'
     runs-on: ubuntu-24.04
 "
-changes_if "$root" "\${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}"
+changes_if "$root" "\${{ (github.event_name != 'merge_group' || github.run_attempt == '1') }}"
 run_check "$root"
 check "the merge-group re-run guard on the needed changes job passes" "$(is "$status" 0)"
 check "  and the build job's filter is still read" "$(contains "$out" 'jobs.docker.if (jobs.changes filter img)')"

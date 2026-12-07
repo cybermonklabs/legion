@@ -13,7 +13,7 @@ bazel/test-inventory.sh                                            # check every
 ```
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports:
-`ci.yaml`'s `lint` job runs `bazel run //:gazelle -- -mode=diff` and `bazel/test-inventory.sh` on every non-draft run and fails on drift.
+`ci.yaml`'s `lint` job runs `bazel run //:gazelle -- -mode=diff` and `bazel/test-inventory.sh` on every run and fails on drift.
 CI runs each target under `--config=ci`, which reads a test's result back from the remote cache that `.github/actions/setup-bazel` starts where a run already passed the same inputs, so a test whose inputs a change does not reach is served and not run (`.github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads`).
 `--config=ci --config=audit` runs every action and every test again and reads no result from a cache, as the daily audit run does.
 A value a test reads must be the same in every kind of run, or its key differs in each and it is never served:
@@ -27,7 +27,6 @@ the target's own, and each workspace whose directory is a directory of the targe
 the runner puts each `package_fields.json` in place of the `package.json` it was written from.
 So a `scripts` change in one workspace's manifest leaves the action key of each Bun target of another workspace the same, and a run that reads the cache serves that target from it;
 a change to a read field runs each target that installs from it.
-CI's change selection (bazel-diff) still reaches each target that holds that workspace's `package_fields`, since the field rule's input is the whole manifest.
 A target that reads more of another manifest holds it whole and says why in `WHOLE_MANIFEST_READS` of `.github/scripts/ci-bazel-jobs.test.sh`, whose `lock-inputs` case holds these rules;
 a target whose command runs `bun pm pack` holds `//:bun_workspace_fields`, since the pack loads every workspace the root manifest lists and refuses a missing one, and so does a target that reads the install fields of every manifest (the root's `catalog` among them);
 and a target that stands for an install outside Bazel (a CI job's step, an image build) holds `//:bun_frozen_install_inputs`, every manifest whole.

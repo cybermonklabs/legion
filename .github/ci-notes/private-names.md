@@ -35,8 +35,9 @@ pull_request_target and environment branch protections changes"). So a pull requ
 this file runs main's copy of it, and the private-names Environment, which admits main alone,
 admits the run.
 
-The types are the ones on which the head or the text can change: `opened`, `synchronize`,
-`reopened`, `ready_for_review` (ci.yaml's four) and `edited` (pr-title.yaml's one). A draft is
+The types are the ones on which the head or the text can change, `opened`, `synchronize` and
+`reopened` (ci.yaml's three) and `edited` (pr-title.yaml's one), and `ready_for_review`, which
+starts the check on a draft .github/scripts/private-names-sweep.sh passes over. A draft is
 checked too: the run is seconds long. `branches: [main]` keeps it to pull requests into main.
 
 From 2026-12-02 GitHub blocks `pull_request_target` in a public repository unless an Actions

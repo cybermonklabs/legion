@@ -54,5 +54,7 @@ later without a hand edit:
 
 To rebalance, move test names between groups in `packages/daemon/internal/daemon/test_groups.bzl`
 based on each target's test times in the `test.xml` and `test.log` files the shard jobs keep in
-their `bazel-kept-shard-*` artifacts (each Go test runs with `-test.v=test2json` under
-`--config=ci`).
+their `bazel-results-shard-<entry>-<attempt>` artifacts (each Go test runs with
+`-test.v=test2json` under `--config=ci`; docs/testing/which-tests-a-ci-job-ran.md says how to read
+them). Read a scheduled run's: it runs every target again, where another run's served target
+keeps the times of the run that wrote its cache entry.

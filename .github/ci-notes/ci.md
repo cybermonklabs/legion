@@ -99,7 +99,7 @@ So `browser-embedder` keeps `e2e_embedder` and the `dispatch-browser-pr` step ta
 | `test` | `lane:test` |
 
 A lane adds exactly its suite's held-back labels, not the other suites.
-Labels are read without regard to case from the run's event, at the next push, reopen or ready-for-review; adding a label alone starts no run.
+Labels are read without regard to case from the run's event, at the next push or reopen; adding a label alone starts no run.
 An unknown label, `full-ci` included, enables nothing.
 The target planner uses neither changed paths nor prior workflow verdicts.
 Merge groups, `workflow_dispatch` runs (including the full scratch cache drills) and main's scheduled audit request all configured targets.
@@ -327,7 +327,8 @@ The browser jobs run on x86-64, since the browser targets run Playwright's brows
 
 No `paths:`: every change starts this workflow, and run policy alone holds back the sixteen slow suites on ordinary pull requests. No `branches:`
 on pull_request: a pull request on any base is tested. No `edited`: a title or body edit starts
-no run (pr-title.yaml checks those). `ready_for_review` starts a run, as a push does. No
+no run (pr-title.yaml checks those). No `ready_for_review`: a draft's run already runs every job
+at its head, and marking the draft ready changes no input of that run. No
 `closed`: tests-closed.yaml cancels a closed pull request's run
 (.github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled).
 merge_group runs the router on the merge queue's commit of each queued group, the entries ahead
@@ -586,7 +587,7 @@ and the queue reads it as a check of its own, so a verdict that needed it would 
 required check wait for the other.
 `changelog-fragments` gives pull request authors warnings and never gates a merge.
 It checks out the pull request's merge commit and checks only fragments added relative to its first parent.
-It runs on a pull request's run, a draft's included, and needs no other job.
+It runs on a pull request's run and needs no other job.
 Use `--custom Issue=pr<number>` for the filename's issue part and the `Issue` field.
 The checker finds deployment project prefixes in the repository's `legion/<KEY>-<number>` branches.
 In other fields and the body, it warns only for keys with one of those prefixes, apart from `LEGION` and the placeholder `ACME`.
@@ -1154,14 +1155,14 @@ tests of their code stay in the race build. Those are out of the race build alto
 (//go:build !race), and the two render-reuse storms run fewer seeds and fewer edits under it
 (raceEnabled), so this is their full-size run. The API's two tests of the work of the walks of the
 list of terms read raceEnabled too: the race build walks each of their sizes and holds what each
-walk found, and the API's target in the step (`api_norace_test`) counts each walk's statements in a
+walk found, and the API's target in the pattern set (`api_norace_test`) counts each walk's statements in a
 build of the package's tests with coverage counters (spec_form_terms_counted_test.go), on the
 service's Postgres, and runs the 1 MB bound. On the same Postgres it runs the API's three tests
 of the fill of the fields priority_members stores (`//go:build !race`): the priorities read keeps
 its answer while the fill runs, and answers as the walk over a row of an issue gone before it, on
 the corpus of production's counts its binary builds (priority_read_fields_fill_test.go), and the
 cost of an append beside the fill, which skips unless DISPATCH_APPEND_COST is 1
-(priority_members_append_cost_test.go). The API's second target in the step
+(priority_members_append_cost_test.go). The API's second target in the pattern set
 (`api_pg_stat_test`) runs the four on the Postgres the job's step "Start a Postgres that preloads
 pg_stat_statements" starts (DISPATCH_PG_STAT_DATABASE_URL, which the target's env names as its
 server's variable, storetest's DatabaseURLFromEnv): the bound's test reads each statement's
@@ -1194,18 +1195,22 @@ checks that every `//go:build !race` test and every `raceEnabled` test of a pack
 is covered by a plain unit, so a test added to either and missing from a plain target fails CI
 naming it.
 
-The step's one `bazel test` runs the unit's four targets (`bus_norace_test`, `api_norace_test`,
-`api_pg_stat_test` and `docs_norace_test`) at the same time, as Bazel runs the test targets it is
-given when no `exclusive` tag holds one apart.
+The configuration arm64-pg-stat's four targets (`bus_norace_test`, `api_norace_test`,
+`api_pg_stat_test` and `docs_norace_test`) need not share one `bazel test`: bazel-shards splits
+the arm64 labels over the arm64 shard entries, and each entry runs its share of them in one
+`bazel test` of its arm64-pg-stat group. That `bazel test` runs the targets it is given at the
+same time, as Bazel does when no `exclusive` tag holds one apart.
 That is safe because none of their tests holds a bound on the wall clock, and the rows that a load
 on the runner can fail stay in envoy-go-alone, as above. Each moved row is still a serial test in
 its own test process, so no other test runs in that process while the row reads its heap or its
-thread's CPU time. Each target keeps its own test log and events file, `-test.run`, GODEBUG and
-database URL, and runs under the step's 8-minute `--test_timeout`.
+thread's CPU time. Each target keeps its own `test.log` and `test.xml`.
+It keeps its own `-test.run`, GODEBUG and database URL, and runs under the configuration's
+8-minute `--test_timeout`.
 The test timeout is derived in
 [the targets' timing note](ci-job-envoy-go.md#why-the-race-impossible-targets-have-an-eight-minute-test-timeout).
-`bazel test` names each target that failed and fails the step if any did.
-Running all four targets in one step lets the pg-stat target's 223 s run beside the others
+`bazel test` names each target that failed and fails its group if any did, and the shard job
+fails with that group.
+Where the four share an entry, the pg-stat target's 223 s runs beside the others in that group
 rather than after them.
 
 ## Why every shard job starts a second Postgres
@@ -1252,14 +1257,16 @@ render the bundled chart from the path in the hub's registration.
 
 The checks whose subject is text: each module's `internal/textcheck` package, the Dispatch API's
 static source checks, which read the module's own source, and the two pure pins of
-`packages/daemon`'s supervise table. The job also runs each test whose data is the whole tree
-(`//:tree`) and that lint does not run itself, in a target apart from its package's other tests,
-so a change anywhere runs those tests and not the rest of their package. None of them opens a
-database or starts a container, so the job carries no service and no `bun install`, and the
-three Go lanes (`daemon-go`, `envoy-go` and `envoy-infra-build`) exclude those targets from their
-units (`.github/scripts/go_name_lists.py` holds the split targets in step). Those targets depend
-on the trees they walk, so a change to a checked text reaches them, and every change reaches the
-whole-tree tests; they run in the pattern set from text-checks (configuration arm64-timeout-900).
+`packages/daemon`'s supervise table. The pattern set also holds each test whose data is the whole
+tree (`//:tree`) and that lint does not run itself, in a target apart from its package's other
+tests, so a change anywhere runs those tests and not the rest of their package. None of them opens
+a database, starts a container or needs `bun install`; they run in the pattern set from
+text-checks (configuration arm64-timeout-900), so in an arm64 shard entry, which starts the
+Postgres and NATS services as every shard entry does. The three Go lanes (`daemon-go`, `envoy-go`
+and `envoy-infra-build`) exclude those targets from their units
+(`.github/scripts/go_name_lists.py` holds the split targets in step). Those targets depend on the
+trees they walk, so a change to a checked text reaches them, and every change reaches the
+whole-tree tests.
 
 ## The race lane: what it runs, why it is three jobs, and what is not in it
 
@@ -1295,13 +1302,14 @@ code flow and the test NATS servers), envoy-go-race-api and envoy-go-race-docs, 
 .github/ci-notes/ci.md#why-the-document-service-runs-alone-under-the-race-detector,
 say why the document service runs alone.
 
-api sits apart, on a runner of its own, because isolation is what made it fast: sharing a
+api then sat apart, on a runner of its own, because isolation is what made it fast: sharing a
 runner, the race binaries contended for the four vCPUs, and alone api fell from 1099.487 s to
 746.718 s. The packages left in envoy-go-race shared one runner until their sum, about 4,000 s
-of package time over four slots, set that job's 20 minutes; they now run in six legs, a runner
-each, the listener's tests split over two of them and the Dispatch store's over two more
-([why](#why-envoys-go-tests-run-in-legs)). Running a heavy package apart also reads its seconds
-as its own job's, and leaves the others' numbers standing when one is red.
+of package time over four slots, set that job's 20 minutes; they then ran in six legs, a runner
+each, the listener's tests split over two of them and the Dispatch store's over two more. Their
+targets now run in the arm64 shard entries, which the plan makes with `--shards-arm64 4`.
+Running a heavy package apart also read its seconds as its own job's, and left the others'
+numbers standing when one was red.
 
 envoy-go-race-api's tests drive the Dispatch store, so its job carries the lane's Postgres
 service.
@@ -1667,8 +1675,8 @@ pr-title, another check main's ruleset requires of this router, and with `ci-ok`
 `private-names` one of the jobs of this file named for a required check. A pull request's title, body and commit
 messages reach main's squash commit, the generated release notes and GitHub's pages, and its
 comments and reviews are public on its page, so this job checks them, and that the title is a
-conventional commit subject, at every push to a pull request, when a draft is marked ready,
-and on the merge queue's group. It holds no secret, so it checks the
+conventional commit subject, at every push to a pull request and on the merge queue's group. It
+holds no secret, so it checks the
 rules check-private-names.sh spells; .github/workflows/private-names.yaml checks the same text
 and the head's files with the deployment's own list, and reports `private-names` on each pull
 request's head (.github/ci-notes/private-names.md).

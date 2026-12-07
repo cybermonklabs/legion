@@ -1574,7 +1574,6 @@ go_test(
         # The workspace and module files the host go reads where a test runs it: go run of
         # cmd/cipher-refgen, go list of cmd/dispatch and go test -c of this package.
         "//:go_work",  # keep
-        "//packages/cipher-client:srcs",  # keep
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
         "//packages/contracts:files_fixtures_live_any",  # keep
@@ -1587,7 +1586,6 @@ go_test(
         "//packages/contracts:fixtures/priority-ids.json",  # keep
         "//packages/contracts:schemas/dispatch-openapi.json",  # keep
         "//packages/contracts:schemas/dispatch-openapi-v2.json",  # keep
-        "//packages/contracts:srcs",  # keep
         "//packages/envoy-client:dispatch_cli",  # keep
         "//packages/envoy-client:srcs",  # keep
         "//packages/envoy/cmd/cipher:files_any_go_but_all_any_test_go",  # keep
@@ -1801,7 +1799,8 @@ go_test_part(
 
 # The repository walks (REPOSITORY_WALKS), with the whole tree in their data; text-checks' unit,
 # which starts no database, runs them on every change, keeping unrelated changes out of
-# envoy-go-race-api.
+# envoy-go-race-api. Its own data holds none of api_test's tools, so it takes none of the env
+# that names them: no walk runs Bun.
 # keep
 go_test_part(
     name = "api_repository_walk_test",
@@ -1811,6 +1810,7 @@ go_test_part(
         anchored(REPOSITORY_WALKS),
     ],
     data = ["//:tree"],
+    env = {},
 )
 
 # The rows the race build cannot judge, alone on a runner (envoy-go's alone unit): the issue-list
@@ -1904,7 +1904,8 @@ go_test_part(
 # the untagged module-wide source scans (MODULE_SOURCE_GUARDS). Carrying //packages/envoy:tree
 # here alone keeps unrelated edits under packages/envoy/ off envoy-go-race-api and the other
 # api_test parts. The guards' graph lists and type-checks cmd/dispatch with the host go
-# (copy_lock_order_test.go), which reads :commands_go_srcs and //:go_work.
+# (copy_lock_order_test.go), which reads :commands_go_srcs and //:go_work. Its own data holds
+# none of api_test's tools, so it takes none of the env that names them: no guard runs Bun.
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -1944,6 +1945,7 @@ go_test_part(
         "//:go_work",
         "//packages/envoy:tree",
     ],
+    env = {},
 )
 
 # Job envoy-go-build (unit envoy-go-build/compile-only): api's tests built with the benchdb tag and

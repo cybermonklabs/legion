@@ -18,7 +18,7 @@
 # no mode, or that names more than one, fails naming both.
 #
 #   tree     every refusal that reads the files of this tree alone. It makes no network read, so
-#            ci.yaml's lint job runs it, and lint runs on every non-draft run. A change that
+#            ci.yaml's lint job runs it, and lint runs on every run. A change that
 #            names a third-party registry again can touch any file of the tree, and an image
 #            job's targets hold few of those files, so this half must read every change.
 #   package  the two refusals that read the package, over the network.
