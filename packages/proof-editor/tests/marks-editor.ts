@@ -9,6 +9,7 @@ import {
 } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { withDomWindow } from "./dom-window";
+import { withDomGlobals } from "./paste";
 
 /**
  * The keydown each chord `press` sends, as a browser reports it. A browser reports Shift+Z as key
@@ -20,6 +21,8 @@ const KEYS = {
   "Mod-y": { key: "y", keyCode: 89, ctrlKey: true, shiftKey: false },
   Backspace: { key: "Backspace", keyCode: 8, ctrlKey: false, shiftKey: false },
   Enter: { key: "Enter", keyCode: 13, ctrlKey: false, shiftKey: false },
+  Tab: { key: "Tab", keyCode: 9, ctrlKey: false, shiftKey: false },
+  "Shift-Tab": { key: "Tab", keyCode: 9, ctrlKey: false, shiftKey: true },
 } as const;
 
 export function keyEvent(chord: keyof typeof KEYS): KeyboardEvent {
@@ -28,6 +31,13 @@ export function keyEvent(chord: keyof typeof KEYS): KeyboardEvent {
     cancelable: true,
     ...KEYS[chord],
   });
+}
+
+export function pressKey(view: EditorView, chord: keyof typeof KEYS): KeyboardEvent {
+  const event = keyEvent(chord);
+  // The checkbox plugin checks the browser's global constructor during DOM dispatch.
+  withDomGlobals(["KeyboardEvent"], () => view.dispatchEvent(event));
+  return event;
 }
 
 /**

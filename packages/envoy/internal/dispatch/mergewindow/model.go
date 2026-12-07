@@ -105,9 +105,8 @@ type Readiness struct {
 // queue found it: the pull request it names (Number, 0 where GitHub named none) at the head it
 // names (Head), the entry's head commit (Group, "" where GitHub answered none), its place as
 // GitHub numbers it (Position, 0 where none was read) and its state (State, GitHub's
-// MergeQueueEntryState: QUEUED while GitHub builds no merge group for it, AWAITING_CHECKS,
-// MERGEABLE, LOCKED or UNMERGEABLE once it does; "" where none was read), and AgainstHeld,
-// whether a client put it in the queue against a held verdict: the window's check posted at Head
+// MergeQueueEntryState, or "" where none was read), and AgainstHeld, whether a client put it
+// in the queue against a held verdict: the window's check posted at Head
 // was a failure when a read of the queue first found it there.
 type QueueEntry struct {
 	Number, Position   int

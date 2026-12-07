@@ -638,18 +638,18 @@ export function pictureReference(attrs: {
   return { caption: alt === "" ? (named?.slug ?? "") : alt, named, route, source };
 }
 
-/** Draws a pending picture's caption without loading an image. */
 export function pendingPictureSpec(attrs: {
   readonly alt?: unknown;
   readonly src?: unknown;
 }): DOMOutputSpec | undefined {
   if (!isPendingPictureAddress(String(attrs.src ?? ""))) return;
-  const alt = String(attrs.alt ?? "");
-  const caption = alt.trim() === "" ? "picture" : alt;
+  const alt = String(attrs.alt ?? "").trim();
+  const caption = alt === "" ? "picture" : alt;
+  const name = `Uploading ${caption}`;
   return [
     "span",
-    { "data-dispatch-pending-picture": "", role: "img", "aria-label": `Uploading ${caption}` },
-    caption,
+    { "data-dispatch-pending-picture": "", role: "img", "aria-label": name },
+    `${name}…`,
   ];
 }
 
