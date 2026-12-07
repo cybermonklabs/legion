@@ -137,7 +137,7 @@ jobs:
         run: |
           git apply faults/acquire-without-guard.patch
           trap 'git apply -R faults/acquire-without-guard.patch' EXIT
-          ../../../.github/scripts/quint-check.sh violate fixture.qnt --seed 0x51a7 --samples 10000 --steps 12 --tlc-fallback --heap 2G --workers 1 mutex
+          ../../../.github/scripts/quint-check.sh violate fixture.qnt --seed 0x51a7 --samples 10000 --steps 12 --tlc-fallback --heap 2G --workers 1 holdersEntered
       # why: .github/ci-notes/ci.md#what-model-fixture-runs
       - id: check-fixture-mutex-holds-in-tlc
         name: Hold mutex in TLC

@@ -24,6 +24,8 @@ module fixture {
   action step = nondet c = CLIENTS.oneOf() any { acquire(c), release(c) }
 
   invariant mutex = holders.size() <= 1
+  // Each holder has entered: acquire adds a client to both sets, with or without its guard.
+  invariant holdersEntered = holders.subseteq(entered)
   observation bothEntered = entered == CLIENTS
 
   run lockTest = init.then(acquire("a")).then(release("a")).then(acquire("b")).expect(mutex and bothEntered)
