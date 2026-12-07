@@ -328,6 +328,9 @@ func TestOneGrantsCarriedCallsShareOneRead(t *testing.T) {
 	fake := r.fake(t)
 	start := fake.Now()
 	ownClient, sharedClient := r.client(workerPlaceholder), r.client(sharedPlaceholder)
+	// Warm this client's HTTP/2 connection before starting fifty streams: concurrent cold
+	// dials can finish CONNECT reads after the calls joined, which are not watch reads.
+	served(t, r, sharedClient, sharedPlaceholder, "/v1/warm-shared")
 	// The rig's grant's calls are each for one of its two names, and the second grant's for its one.
 	var workerCalls, betaCalls, sharedCalls []*heldCall
 	next := 0
@@ -723,6 +726,65 @@ func TestAHandledCallsTwoGrantDependenciesAreChecked(t *testing.T) {
 		wantGrants(t, r, registry)
 		if entry == nil || heldEntry(r.proxy, testGrantID) != nil || !cleared(entry) {
 			t.Fatal("the connection's grant's values are held after its watch read it ended; want them gone and cleared")
+		}
+	})
+}
+
+func TestAFailedGrantReadingCannotHideTheOtherGrantsRefusal(t *testing.T) {
+	for _, failed := range []string{workerPlaceholder, peerPlaceholder} {
+		t.Run(failed, func(t *testing.T) {
+			r, watched, _ := newCarriedRig(t, enrollmentRules())
+			r.addGrant(peerPlaceholder, peerGrantID, testEnrollID, peerName, peerValue)
+			info := connInfo{grant: watchedConnection(t, watched, peerPlaceholder)}
+			chosen := pair{name: peerName, slot: requests.SlotValue}
+			watched.refuseConnection(failed, databaseDown)
+			presented := r.proxy.readCarried(t.Context(), workerPlaceholder, "", false)
+			handled := r.proxy.readCarried(t.Context(), peerPlaceholder, "", true)
+			if cut := r.proxy.carryRefusal(r.fake(t).Now(), info, chosen, presented, handled); cut != nil {
+				t.Fatalf("a failed read beside a live grant ended the call: %+v", cut)
+			}
+
+			revoked, grantID := peerPlaceholder, peerGrantID
+			if failed == peerPlaceholder {
+				revoked, grantID = workerPlaceholder, testGrantID
+			}
+			watched.endGrant(revoked, grantID)
+			if revoked == workerPlaceholder {
+				presented = r.proxy.readCarried(t.Context(), revoked, "", false)
+			} else {
+				handled = r.proxy.readCarried(t.Context(), revoked, "", true)
+			}
+			cut := r.proxy.carryRefusal(r.fake(t).Now(), info, chosen, presented, handled)
+			if cut == nil || cut.status != http.StatusProxyAuthRequired || cut.code != codeGrantNotLive {
+				t.Fatalf("the read proving revocation beside a failed read decided %+v; want 407 %s at that read", cut, codeGrantNotLive)
+			}
+		})
+	}
+	t.Run("a withdrawn handled name", func(t *testing.T) {
+		r, watched, _ := newCarriedRig(t, enrollmentRules())
+		r.addGrant(peerPlaceholder, peerGrantID, testEnrollID, peerName, peerValue)
+		info := connInfo{grant: watchedConnection(t, watched, peerPlaceholder)}
+		chosen := pair{name: peerName, slot: requests.SlotValue}
+		presented := r.proxy.readCarried(t.Context(), workerPlaceholder, "", false)
+		handled := r.proxy.readCarried(t.Context(), peerPlaceholder, "", true)
+		if cut := r.proxy.carryRefusal(r.fake(t).Now(), info, chosen, presented, handled); cut != nil {
+			t.Fatalf("live grants keeping the chosen name ended the call: %+v", cut)
+		}
+
+		watched.refuseConnection(workerPlaceholder, databaseDown)
+		presented = r.proxy.readCarried(t.Context(), workerPlaceholder, "", false)
+		if cut := r.proxy.carryRefusal(r.fake(t).Now(), info, chosen, presented, handled); cut != nil {
+			t.Fatalf("a failed presented read with the handled name kept ended the call: %+v", cut)
+		}
+
+		withheld := watchedConnection(t, watched, peerPlaceholder)
+		withheld.Names = maps.Clone(withheld.Names)
+		delete(withheld.Names, chosen.name)
+		watched.setConnection(peerPlaceholder, withheld)
+		handled = r.proxy.readCarried(t.Context(), peerPlaceholder, "", true)
+		cut := r.proxy.carryRefusal(r.fake(t).Now(), info, chosen, presented, handled)
+		if cut == nil || cut.status != http.StatusForbidden || cut.code != codeNoBoundName {
+			t.Fatalf("the handled read withdrawing the chosen name beside a failed presented read decided %+v; want 403 %s at that read", cut, codeNoBoundName)
 		}
 	})
 }

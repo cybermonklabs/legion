@@ -3017,6 +3017,8 @@ The series counts only the calls that the airlock forwards, so it is not the cou
 
 Each broker pod keeps in memory the real values its airlock's proxy read for a grant, in one entry per grant.
 The first request of a grant on a pod reads the grant's values and makes its entry, and later requests of that grant on that pod use the entry.
+The gauge counts an entry only while it holds a value generation or an unspent check token.
+A failed first acquisition holds neither, so it adds nothing to the gauge and a later `407` reports no removal for it.
 An entry leaves the pod, its values cleared, at the first of these moments:
 
 - the grant's end, for a grant that has one;
@@ -3034,6 +3036,9 @@ The proxy makes the grant's entry, as a request does, and holds the token as the
 A release on a pod that holds a value generation of the grant it would still spend mints no check token: that generation answers the check.
 A check token stays in the memory of its own pod; another pod mints its own token at its first call of the grant.
 An entry that leaves the pod with that token unspent gives the token back to GitHub, and so does a release whose pod's proxy does not take the token.
+An unspent check token has a one-minute spend window from hand-off, shortened to the start of its last five minutes if that comes sooner.
+At that deadline the proxy gives it back, even for a grant with no explicit end.
+This returns a check token promptly when the session's proxy requests reach another pod.
 Each pod's cache is its own, in memory, and empty when the pod starts.
 
 The proxy's `407` to a request whose read of its grant found the grant ended carries `Cipher-Proxy-Values-Removed`: the number of entries that read took out of this pod's cache.

@@ -802,17 +802,19 @@ func cutJoined(cut *cutConn, c net.Conn) {
 // every request on it is read by, and the one whose value it carries, whose names and values the
 // checks after the readings are about. The checks read nothing, so every call of a grant is
 // checked at each of its reads for the cost of one read.
+// A failed presented-grant read does not skip those checks when the handled grant was read:
+// only a missing or inconclusive handled reading leaves its name, values and slot unchecked.
 func (s *Server) carryRefusal(now time.Time, info connInfo, chosen pair, presented, handled *grantReading) *cutCall {
 	if expires := info.grant.Expires; expires != nil && !now.Before(*expires) {
 		return &cutCall{http.StatusProxyAuthRequired, codeGrantNotLive, "this grant expired while the proxy carried this call"}
 	}
-	if presented != nil && presented.decided {
+	if presented != nil && presented.cut != nil {
 		return presented.cut
 	}
-	if handled != presented && handled != nil && handled.decided {
+	if handled != nil && handled.cut != nil {
 		return handled.cut
 	}
-	if handled == nil {
+	if handled == nil || handled.decided {
 		return nil
 	}
 	if _, carried := handled.grant.Names[chosen.name]; !carried {

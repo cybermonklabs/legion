@@ -86,6 +86,8 @@ The route uses the existing 45-second request deadline.
 Each pod's airlock proxy holds the real values it read for a grant in memory, one entry per grant.
 An entry leaves at the grant's end, one hour after a request last used it, and when a read of the grant's connection finds the grant revoked, expired or of an ended enrollment.
 An access token exchanged for an `azure-login` name leaves its grant's entry at the token's own expiry.
+An unspent check-mint token is given back after at most one minute, or at the start of its last five minutes if sooner.
+The gauge and removal header count only entries holding a value generation or an unspent check token, not a failed acquisition's bookkeeping.
 The proxy's `407` to a request whose read took an entry out carries `Cipher-Proxy-Values-Removed`, the number of entries taken out.
 The proxy sets it after the removal and before the `407`.
 A `407` that took nothing out carries no such header, and the proxy removes a service's own header of that name.

@@ -12,6 +12,7 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -29,8 +30,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -362,10 +365,13 @@ func TestAnOldGenerationCannotEvictItsReplacement(t *testing.T) {
 		done := r.callInBackground(r.client(workerPlaceholder), http.MethodGet, "https://"+boundHost+"/v1/held", "", "Authorization", "Bearer "+workerPlaceholder)
 		testwait.Receive(t, "the first generation's read of the grant's values to begin", gate.arrived)
 		first := heldEntry(r.proxy, testGrantID)
+		if got := valueEntriesOf(t, registry); got != 0 {
+			t.Fatalf("broker_airlock_value_entries = %d while the first acquisition is pending; want 0", got)
+		}
 
 		r.grants.endGrant(ender, testGrantID)
 		answer, body := connectWith(t, r, ender)
-		refusedEnded(t, "a CONNECT whose read found the grant ended", answer, body, "1")
+		refusedEnded(t, "a CONNECT whose read found the grant ended", answer, body, "")
 		r.grants.setValues(testGrantID, storedValues(workerName, replaced))
 		served(t, r, r.client(second), second, "/v1/replacement")
 		replacement := heldEntry(r.proxy, testGrantID)
@@ -466,6 +472,23 @@ func TestAnEndedRequestReportsOnlyCompletedValueRemoval(t *testing.T) {
 		refusedEnded(t, "a CONNECT of an ended grant this pod never read", answer, body, "")
 		if n := valueEntriesOf(t, registry); n != 0 {
 			t.Fatalf("broker_airlock_value_entries = %d; want 0", n)
+		}
+	})
+	t.Run("none after a failed value acquisition", func(t *testing.T) {
+		r, registry := newCacheRig(t, Options{Clock: fakeClock()})
+		r.grants.refuseValues(databaseDown)
+		if _, err := r.proxy.valuesFor(t.Context(), testConnection()); !errors.Is(err, databaseDown) {
+			t.Fatalf("the failed acquisition answered %v; want its read error", err)
+		}
+		before := valueEntriesOf(t, registry)
+		if before != 0 {
+			t.Errorf("broker_airlock_value_entries = %d after a failed first acquisition; want 0", before)
+		}
+		r.grants.endGrant(workerPlaceholder, testGrantID)
+		answer, body := connectWith(t, r, workerPlaceholder)
+		refusedEnded(t, "an ended grant whose value acquisition failed", answer, body, "")
+		if after := valueEntriesOf(t, registry); after != before || after != 0 {
+			t.Fatalf("broker_airlock_value_entries went from %d to %d; want no counted entry or removal", before, after)
 		}
 	})
 	t.Run("a watch read takes the entry out, and the request after it says none", func(t *testing.T) {
@@ -606,6 +629,137 @@ func TestAnEndedRequestReportsOnlyCompletedValueRemoval(t *testing.T) {
 			}
 			answer, body, _ = onConnection(t, client, profileRepository, holder)
 			refusedEnded(t, "the request after that", answer, body, "")
+		})
+	}
+}
+
+func TestAFailedValueAcquisitionCanBeRetried(t *testing.T) {
+	r, registry := newCacheRig(t, Options{Clock: fakeClock()})
+	r.grants.refuseValues(databaseDown)
+	if _, err := r.proxy.valuesFor(t.Context(), testConnection()); !errors.Is(err, databaseDown) {
+		t.Fatalf("the failed acquisition answered %v; want its read error", err)
+	}
+	if got := valueEntriesOf(t, registry); got != 0 {
+		t.Fatalf("broker_airlock_value_entries = %d after failure; want 0", got)
+	}
+	r.grants.refuseValues(nil)
+	takeValues(t, r, cacheGrant{id: testGrantID, placeholder: workerPlaceholder})
+	takeValues(t, r, cacheGrant{id: testGrantID, placeholder: workerPlaceholder})
+	if got, reads := valueEntriesOf(t, registry), r.grants.valueReads(testGrantID); got != 1 || reads != 2 {
+		t.Fatalf("after retry and reuse: broker_airlock_value_entries = %d, value reads = %d; want 1 and 2", got, reads)
+	}
+}
+
+func TestAnUnspentHandoffHasABoundedSpendWindow(t *testing.T) {
+	fake := fakeClock()
+	r, registry := newCacheRig(t, Options{Clock: fake})
+	r.grants.setPolicyVersion("")
+	start := fake.Now()
+	if !r.proxy.HandOff(testGrantID, nil, &requests.HandedValues{}) {
+		t.Fatal("the empty cache refused a hand-off")
+	}
+	if !r.proxy.HoldsValues(testGrantID) || valueEntriesOf(t, registry) != 1 {
+		t.Fatal("the hand-off is not held and counted")
+	}
+	fake.Set(start.Add(time.Minute - time.Nanosecond))
+	if !r.proxy.HoldsValues(testGrantID) || valueEntriesOf(t, registry) != 1 {
+		t.Fatal("the hand-off left before its one-minute spend window ended")
+	}
+	fake.Set(start.Add(time.Minute))
+	held := heldEntry(r.proxy, testGrantID)
+	held.mu.Lock()
+	pending := held.handed != nil
+	held.mu.Unlock()
+	if pending || r.proxy.HoldsValues(testGrantID) || valueEntriesOf(t, registry) != 0 {
+		t.Fatal("the unspent hand-off is still held or counted at its one-minute deadline")
+	}
+	r.grants.endGrant(workerPlaceholder, testGrantID)
+	answer, body := connectWith(t, r, workerPlaceholder)
+	refusedEnded(t, "the grant after its hand-off was returned", answer, body, "")
+}
+
+func TestAnUnspentCheckTokenIsGivenBackWithinItsSpendWindow(t *testing.T) {
+	for _, tc := range []struct {
+		lifetime    time.Duration
+		expectEarly bool
+	}{
+		{lifetime: time.Hour, expectEarly: false},
+		{lifetime: 5*time.Minute + 30*time.Second, expectEarly: true},
+	} {
+		t.Run(tc.lifetime.String(), func(t *testing.T) {
+			fake := clocktest.New(time.Now())
+			registry := metrics.New()
+			world := readWorld()
+			world.stored[0].Tags[policy.TagDefaultGrant] = policy.DefaultGrantSession
+			world.github.Lifetime = tc.lifetime
+			pr := newProfileRig(t, readProfile("", readOnly, `[{"method":"GET","pathPrefix":"/repos/"}]`), world, Options{
+				Clock: fake, ValueEntries: NewValueEntries(registry),
+			})
+			m := pr.grants.machine.Load()
+			m.AirlockPod = pr.proxy
+			app := secrets.GitHubApp{Base: pr.minting.URL()}
+			returned := make(chan struct{}, 1)
+			m.GiveBacks = map[string]requests.GiveBack{policy.TypeGitHubApp: func(ctx context.Context, name, value, form string) {
+				app.GiveBack(ctx, name, value, form)
+				returned <- struct{}{}
+			}}
+			var entry *grantValues
+			t.Cleanup(func() {
+				if entry == nil {
+					return
+				}
+				entry.mu.Lock()
+				pending := entry.handed != nil
+				entry.mu.Unlock()
+				if pending {
+					pr.proxy.Shutdown(testwait.Context(t))
+					testwait.Receive(t, "the unspent check token to finish give-back before the stand-in closes", returned)
+				}
+			})
+			fake.Set(time.Now())
+			start := fake.Now()
+			grantID, _ := pr.grant(t, profileName, profileTarget)
+			entry = heldEntry(pr.proxy, grantID)
+			if entry == nil {
+				t.Fatal("the release did not hand its check token to the proxy")
+			}
+			if !entry.ends.IsZero() {
+				t.Fatalf("the grant carries explicit end %s; want no explicit end under default-grant=session", entry.ends)
+			}
+			entry.mu.Lock()
+			handed := entry.handed
+			entry.mu.Unlock()
+			if handed == nil || !pr.proxy.HoldsValues(grantID) || valueEntriesOf(t, registry) != 1 {
+				t.Fatal("the release did not leave a spendable, counted check token")
+			}
+			if mints := pr.mintsAsked(t); len(mints) != 1 {
+				t.Fatalf("the release sent %d token requests; want one", len(mints))
+			}
+			before := len(pr.minting.Requests())
+			due := start.Add(handedSpendWindow)
+			if margin := handed.Expires().Add(-mintAgainBefore); margin.Before(due) {
+				due = margin
+			}
+			if tc.expectEarly != due.Before(start.Add(handedSpendWindow)) {
+				t.Fatalf("spend deadline %s vs window %s (token expires %s); expectEarly=%v", due, start.Add(handedSpendWindow), handed.Expires(), tc.expectEarly)
+			}
+			fake.Set(due.Add(-time.Nanosecond))
+			if !pr.proxy.HoldsValues(grantID) || len(pr.minting.Requests()) != before {
+				t.Fatal("the hand-off was returned before its spend deadline")
+			}
+			fake.Set(due)
+			if !fake.Now().Before(handed.Expires()) || pr.proxy.HoldsValues(grantID) || valueEntriesOf(t, registry) != 0 {
+				t.Fatal("the hand-off was not returned and uncounted before token expiry")
+			}
+			testwait.Receive(t, "the unspent check token to be given back at its spend deadline", returned)
+			seen := pr.minting.Requests()[before:]
+			if len(seen) != 1 || seen[0].Method != http.MethodDelete || seen[0].Path != "/installation/token" {
+				t.Fatalf("the spend deadline sent %d requests; want one installation-token revoke", len(seen))
+			}
+			token := strings.TrimPrefix(seen[0].Header.Get("Authorization"), "Bearer ")
+			if got := pr.reaches(t, token, profileRepository); got != http.StatusUnauthorized {
+				t.Fatalf("the returned token still reaches its repository: status %d; want 401", got)
+			}
 		})
 	}
 }

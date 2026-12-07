@@ -29,11 +29,16 @@ import (
 // reads them again, which costs that request one run of the release checks.
 const valueUnusedFor = time.Hour
 
+// handedSpendWindow gives a release's check token one minute to reach this pod's first proxy
+// request. A call sent to another pod cannot spend it, so return an unused token well before its
+// one-hour life ends, rather than keeping it for the entry's full unused hour.
+const handedSpendWindow = time.Minute
+
 // NewValueEntries registers broker_airlock_value_entries on r, the gauge Options.ValueEntries
 // takes: how many grants' entries the airlock's proxy holds on this pod.
 func NewValueEntries(r *metrics.Registry) *metrics.Gauge {
 	return r.NewGauge("broker_airlock_value_entries",
-		"Grant entries whose real values the airlock's proxy holds on this pod: one for each grant it read values for and still holds them for. An access token the proxy exchanged for an azure-login name is part of its grant's entry and is not counted on its own.")
+		"Grant entries holding a real-value generation or an unspent check-mint hand-off on this pod. A failed first acquisition is not counted. An access token exchanged for an azure-login name is part of its grant's entry and is not counted on its own.")
 }
 
 // grantValues is one grant's entry on this pod: the grant's real values, read once for each value
@@ -85,9 +90,10 @@ type grantValues struct {
 	// entry as its next generation (Server.HandOff), nil for none, and handedAt the drop count
 	// it was handed at: the entry's next read spends it in place of a mint while the policy
 	// version, the drops and its own margin of expiry are as they were (takeHanded), and gives
-	// it back otherwise. An entry that leaves the cache gives back a hand-off it never spent.
-	handed   *requests.HandedValues
-	handedAt uint64
+	// it back otherwise. handedUntil bounds its spend window and precedes its expiry margin.
+	handed      *requests.HandedValues
+	handedAt    uint64
+	handedUntil time.Time
 
 	// The fields below are the cache's, read and written under valueCache.mu.
 
@@ -104,6 +110,8 @@ type grantValues struct {
 	// its place in that index.
 	due time.Time
 	at  int
+	// counted is whether the entry holds a value generation or a hand-off, not just bookkeeping.
+	counted bool
 }
 
 // held is the grant's values when they may still be used, and the drop count the read that took
@@ -164,13 +172,26 @@ func (g *grantValues) hasValues() bool {
 // handOff makes handed the entry's next generation (Server.HandOff), and reports whether it did:
 // it does not for an entry that has left the cache, one that holds a hand-off already, or one
 // whose held values may still be used, since the proxy spends those and would never spend it.
-func (g *grantValues) handOff(now time.Time, version string, keep bool, handed *requests.HandedValues) bool {
+func (c *valueCache) handOff(g *grantValues, now time.Time, version string, keep bool, handed *requests.HandedValues) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	until := now.Add(handedSpendWindow)
+	if expires := handed.Expires(); !expires.IsZero() {
+		if margin := expires.Add(-mintAgainBefore); margin.Before(until) {
+			until = margin
+		}
+	}
 	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.gone || g.handed != nil || g.freshLocked(now, version, keep) {
+	if g.gone || g.handed != nil || g.freshLocked(now, version, keep) || !now.Before(until) {
+		g.mu.Unlock()
 		return false
 	}
-	g.handed, g.handedAt = handed, g.drops
+	g.handed, g.handedAt, g.handedUntil = handed, g.drops, until
+	g.mu.Unlock()
+	c.countLocked(g, true)
+	g.due = g.deadline()
+	heap.Fix(&c.index, g.at)
+	c.settleLocked(now)
 	return true
 }
 
@@ -184,16 +205,19 @@ func (g *grantValues) holds(now time.Time, version string, keep bool) bool {
 
 // takeHanded takes the entry's hand-off out of it for the read about to run, and answers it where
 // that read may spend it: under the policy version it was minted under, with no name of the
-// grant reread since it was handed, and with more than mintAgainBefore of its earliest value's
-// life left - the rules held holds the proxy's own values to, so a hand-off is never spent where
-// a value the proxy read would not be. One the read may not spend is given back, and nil is
-// answered: the read mints for itself. keep is Options.KeepValues, which holds it across all
-// three, as it holds the proxy's own values.
-func (g *grantValues) takeHanded(now time.Time, version string, keep bool) *requests.HandedValues {
+// grant reread since it was handed, before its spend deadline and with at least mintAgainBefore
+// of its earliest value's life left. One the read may not spend is given back, and nil is
+// answered: the read mints for itself. keep is Options.KeepValues, which holds it across policy,
+// name and expiry changes, but never past its spend window.
+func (c *valueCache) takeHanded(g *grantValues, now time.Time, version string, keep bool) *requests.HandedValues {
+	c.mu.Lock()
 	g.mu.Lock()
 	handed, spendable := g.handed, g.handed != nil && g.spendableLocked(now, version, keep)
 	g.handed = nil
+	c.countLocked(g, g.values != nil)
 	g.mu.Unlock()
+	c.entries.Set(c.count)
+	c.mu.Unlock()
 	if !spendable {
 		handed.GiveBack()
 		return nil
@@ -203,6 +227,9 @@ func (g *grantValues) takeHanded(now time.Time, version string, keep bool) *requ
 
 // spendableLocked is takeHanded's rule for the entry's hand-off, read under g.mu.
 func (g *grantValues) spendableLocked(now time.Time, version string, keep bool) bool {
+	if !now.Before(g.handedUntil) {
+		return false
+	}
 	if keep {
 		return true
 	}
@@ -212,13 +239,17 @@ func (g *grantValues) spendableLocked(now time.Time, version string, keep bool) 
 // keep holds what one read answered, and the policy version it ran under, unless a name was
 // dropped while that read ran or the entry left the cache: such an answer is the request that
 // asked for it and no later one's.
-func (g *grantValues) keep(values map[string]requests.AirlockSecret, version string, drops uint64) {
+func (c *valueCache) keep(g *grantValues, values map[string]requests.AirlockSecret, version string, drops uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.gone || g.drops != drops {
 		return
 	}
 	g.values, g.version, g.keptAt = values, version, drops
+	c.countLocked(g, true)
+	c.entries.Set(c.count)
 }
 
 // drop takes name out of this grant's values and leaves every other name of it in place.
@@ -243,14 +274,19 @@ func (g *grantValues) drop(name string) {
 	g.drops++
 }
 
-// deadline is the first moment the entry, or an access token it holds, leaves the cache: the
-// grant's end, valueUnusedFor after the entry's last use, or an access token's expiry. It is
-// read under the cache's lock.
+// deadline is the first moment the entry, an access token or an unspent hand-off leaves the
+// cache: the grant's end, valueUnusedFor after its last use, a token's expiry or the hand-off's
+// spend deadline. It is read under the cache's lock.
 func (g *grantValues) deadline() time.Time {
 	due := g.used.Add(valueUnusedFor)
 	if !g.ends.IsZero() && g.ends.Before(due) {
 		due = g.ends
 	}
+	g.mu.Lock()
+	if g.handed != nil && g.handedUntil.Before(due) {
+		due = g.handedUntil
+	}
+	g.mu.Unlock()
 	for _, token := range g.access {
 		if expires := token.expiry(); !expires.IsZero() && expires.Before(due) {
 			due = expires
@@ -273,6 +309,20 @@ func (g *grantValues) expireAccess(now time.Time) {
 			token.clear()
 		}
 	}
+}
+
+// expireHanded returns a check token when no request can spend its hand-off any more.
+func (g *grantValues) expireHanded(now time.Time) bool {
+	g.mu.Lock()
+	handed := g.handed
+	if handed == nil || now.Before(g.handedUntil) {
+		g.mu.Unlock()
+		return false
+	}
+	g.handed = nil
+	g.mu.Unlock()
+	handed.GiveBack()
+	return true
 }
 
 // clear empties an entry that has left the cache: its values, the version they were read under
@@ -322,7 +372,7 @@ func (g *grantValues) clear() {
 // request. A use moves an entry's deadline later and leaves its place in the index, which the
 // timer finds when it fires and moves on (expire); a token kept with an earlier expiry moves it
 // at once (reindex). A request in flight when its grant's entry leaves keeps the values it was
-// handed, and holds nothing in the cache after (grantValues.keep). What ends a grant's reach is
+// handed, and holds nothing in the cache after (valueCache.keep). What ends a grant's reach is
 // the connection read, which refuses a placeholder whose grant has ended whatever the cache still
 // holds, so no request is handed an entry of an ended grant; the cache's rules bound how long the
 // pod holds the values, and an entry dropped early costs the grant's next request one more read.
@@ -330,6 +380,7 @@ type valueCache struct {
 	clock clock.Clock
 	// entries is Options.ValueEntries, set to the count of entries at each change of it.
 	entries *metrics.Gauge
+	count   int64
 
 	// gens is the count of value generations begun so far, each one's number: an entry's making
 	// begins one (take), and so does each read that replaces an entry's held values (advance). It
@@ -418,9 +469,13 @@ func (c *valueCache) end(grantID string, before uint64) int {
 	if !ok || held.gen > before {
 		return 0
 	}
+	removed := 0
+	if held.counted {
+		removed = 1
+	}
 	c.removeLocked(held)
 	c.settleLocked(now)
-	return 1
+	return removed
 }
 
 // close takes every entry out of the cache and clears it, stops the timer and sets the gauge to
@@ -438,9 +493,9 @@ func (c *valueCache) close() {
 }
 
 // expire is the timer's own: each entry the index holds at or before now leaves whole when its
-// grant has ended or nothing took it for valueUnusedFor, and otherwise loses every access token
-// that has expired and goes back into the index at its deadline. Then the timer is armed at the
-// index's first deadline again.
+// grant has ended or nothing took it for valueUnusedFor, and otherwise loses every expired access
+// token and returns any hand-off past its spend deadline. It goes back into the index at its
+// deadline, and the timer is armed at the index's first deadline again.
 func (c *valueCache) expire() {
 	now := c.clock.Now()
 	c.mu.Lock()
@@ -454,6 +509,9 @@ func (c *valueCache) expire() {
 			continue
 		}
 		held.expireAccess(now)
+		if held.expireHanded(now) {
+			c.countLocked(held, held.hasValues())
+		}
 		held.due = held.deadline()
 		heap.Fix(&c.index, 0)
 	}
@@ -534,8 +592,23 @@ func (c *valueCache) dropName(name string) {
 	}
 }
 
+// countLocked counts only entries that hold a generation or a hand-off. The cache lock also
+// covers the transitions that change this count, so an end reports exactly its gauge removal.
+func (c *valueCache) countLocked(held *grantValues, present bool) {
+	if c.grants[held.grant] != held || held.counted == present {
+		return
+	}
+	held.counted = present
+	if present {
+		c.count++
+	} else {
+		c.count--
+	}
+}
+
 // removeLocked takes held out of the cache and clears it.
 func (c *valueCache) removeLocked(held *grantValues) {
+	c.countLocked(held, false)
 	heap.Remove(&c.index, held.at)
 	delete(c.grants, held.grant)
 	held.clear()
@@ -545,7 +618,7 @@ func (c *valueCache) removeLocked(held *grantValues) {
 // deadline, or stops it when the index is empty. now is the clock's moment its caller read, for the
 // timer's first arm, whose wait is a span.
 func (c *valueCache) settleLocked(now time.Time) {
-	c.entries.Set(int64(len(c.grants)))
+	c.entries.Set(c.count)
 	if len(c.index) == 0 {
 		if !c.armed.IsZero() {
 			c.timer.Stop()
@@ -598,7 +671,7 @@ func (x *valueIndex) Pop() any {
 // since the read, or a minted value coming within mintAgainBefore of its expiry - or the entry
 // leaves the cache (valueCache). A read that replaces values the entry held begins the entry's
 // next generation (advance), and a read of an entry a session's release handed a value it minted
-// for its check spends that value in place of a mint (grantValues.takeHanded,
+// for its check spends that value in place of a mint (valueCache.takeHanded,
 // requests.HandedValues.Read). Requests of the grant that arrive while a read runs wait for it
 // and answer from what it kept, so concurrent first uses cost one read and one mint of each name.
 // Each call is a use of the entry, which keeps it from leaving for valueUnusedFor.
@@ -625,7 +698,7 @@ func (s *Server) valuesFor(ctx context.Context, grant requests.AirlockConnection
 	if fresh {
 		return values, nil
 	}
-	handed := held.takeHanded(now, version, s.keepValues)
+	handed := s.values.takeHanded(held, now, version, s.keepValues)
 	if held.hasValues() {
 		s.values.advance(held)
 	}
@@ -646,7 +719,7 @@ func (s *Server) valuesFor(ctx context.Context, grant requests.AirlockConnection
 	}
 	// The version the read itself ran under, not the one read above: a reload between the two
 	// would otherwise mark this answer as made under a policy it was not.
-	held.keep(values, readVersion, drops)
+	s.values.keep(held, values, readVersion, drops)
 	return values, nil
 }
 
@@ -669,7 +742,7 @@ func (s *Server) HoldsValues(grantID string) bool {
 func (s *Server) HandOff(grantID string, expires *time.Time, handed *requests.HandedValues) bool {
 	now := s.clock.Now()
 	held := s.values.take(requests.AirlockConnection{GrantID: grantID, Expires: expires}, now)
-	return held.handOff(now, s.grants.PolicyVersion(), s.keepValues, handed)
+	return s.values.handOff(held, now, s.grants.PolicyVersion(), s.keepValues, handed)
 }
 
 // DropName drops name's value from every grant this pod holds values for, leaving the rest of

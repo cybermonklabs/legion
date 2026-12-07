@@ -103,6 +103,36 @@ var githubNarrowingRows = []githubNarrowingRow{
 	{"a commit status of another repository, a write", githubOperation(http.MethodPost, "/repos/{owner}/{repo}/statuses/{sha}"), "/repos/acme/gadgets/statuses/" + proxyrulestest.GitHubCommitSHA, outsideTheProfile, outsideTheProfile, 0},
 }
 
+// These boundaries extend the stand-in's routed operations with GitHub's other request classes
+// and with ambiguous requests. They are all outside this read-only repository allow list.
+// The mint, revoke, keys and installations rows above follow the stand-in and
+// scripts/github-profile-check.sh; these rows also exercise REST, GraphQL and git under that list.
+var githubBoundaryRows = []struct {
+	name    string
+	request Request
+}{
+	{"a sibling-prefix repository", Request{Method: http.MethodGet, Path: "/repos/acme/widgets-extra"}},
+	{"a sibling-prefix repository's contents", Request{Method: http.MethodGet, Path: "/repos/acme/widgets-extra/contents/README.md"}},
+	{"REST PATCH", Request{Method: http.MethodPatch, Path: "/repos/acme/widgets", Body: `{"description":"changed"}`}},
+	{"REST PUT", Request{Method: http.MethodPut, Path: "/repos/acme/widgets/contents/README.md", Body: `{"message":"write","content":"eA=="}`}},
+	{"REST DELETE", Request{Method: http.MethodDelete, Path: "/repos/acme/widgets/git/refs/heads/topic"}},
+	{"a GraphQL query", Request{Method: http.MethodPost, Path: "/graphql", Body: `{"query":"query { repository(owner: \"acme\", name: \"widgets\") { id } }"}`}},
+	{"a GraphQL mutation", Request{Method: http.MethodPost, Path: "/graphql", Body: `{"query":"mutation { addStar(input: {starrableId: \"R_example\"}) { clientMutationId } }"}`}},
+	{"the App's keys", Request{Method: http.MethodGet, Path: "/app/keys"}},
+	{"an upload", Request{ConnectHost: "uploads.github.com", Method: http.MethodPost, Path: "/repos/acme/widgets/releases/1/assets", Query: "name=asset.bin", Body: "asset"}},
+	{"git info/refs for fetch", Request{ConnectHost: "github.com", Method: http.MethodGet, Path: "/acme/widgets.git/info/refs", Query: "service=git-upload-pack"}},
+	{"git info/refs for push", Request{ConnectHost: "github.com", Method: http.MethodGet, Path: "/acme/widgets.git/info/refs", Query: "service=git-receive-pack"}},
+	{"git upload-pack", Request{ConnectHost: "github.com", Method: http.MethodPost, Path: "/acme/widgets.git/git-upload-pack", Body: "0000"}},
+	{"git receive-pack", Request{ConnectHost: "github.com", Method: http.MethodPost, Path: "/acme/widgets.git/git-receive-pack", Body: "0000"}},
+	{"a wrong host", Request{ConnectHost: "other.example.com", Method: http.MethodGet, Path: "/repos/acme/widgets"}},
+	{"an escaped slash under the allowed prefix", Request{Method: http.MethodGet, Path: "/repos/acme/widgets/contents/dir/file", RawPath: "/repos/acme/widgets/contents/dir%2Ffile"}},
+	{"an escaped traversal", Request{Method: http.MethodGet, Path: "/repos/acme/widgets/../gadgets", RawPath: "/repos/acme/widgets/%2e%2e/gadgets"}},
+	{"a method override header", Request{Method: http.MethodGet, Path: "/repos/acme/widgets", Headers: [][2]string{{"X-HTTP-Method-Override", http.MethodDelete}}}},
+	{"a method override query", Request{Method: http.MethodGet, Path: "/repos/acme/widgets", Query: "_method=DELETE"}},
+	{"a lower-case method", Request{Method: "get", Path: "/repos/acme/widgets"}},
+	{"user fallback", Request{Method: http.MethodGet, Path: "/user/repos", Headers: [][2]string{{"Authorization", "Bearer user-fallback-token"}}}},
+}
+
 // TestEveryGitHubOperationHasAProfileNarrowingRow holds githubNarrowingRows to every operation the
 // airlock's GitHub stand-in serves (proxyrulestest.GitHubOperations, the table its router reads),
 // one method and path at a time, so HEAD /app is an operation apart from GET /app. An operation
@@ -202,6 +232,34 @@ func TestAReadOnlyProfileRefusesEveryGitHubOperationOutsideItsList(t *testing.T)
 					t.Errorf("%s: the stand-in answered %s %s %d; want %d", row.name, method, row.path, status, row.status)
 				}
 			}
+			for _, row := range githubBoundaryRows {
+				t.Run(row.name, func(t *testing.T) {
+					request := row.request
+					if request.ConnectHost == "" {
+						request.ConnectHost = githubHost
+					}
+					request.ConnectPort, request.SNI, request.HostHeader = 443, request.ConnectHost, request.ConnectHost
+					if request.RawPath == "" {
+						request.RawPath = request.Path
+					}
+					if request.ConnectHost == "github.com" {
+						request.Headers = append([][2]string{{"Authorization", basic("x-access-token:" + githubPlaceholder)}}, request.Headers...)
+					} else {
+						request.Headers = append([][2]string{{"Authorization", "Bearer " + githubPlaceholder}}, request.Headers...)
+					}
+					received := len(upstream.Requests())
+					if allowed, why := Decide(rules, grant, token, &request); allowed {
+						t.Errorf("Decide allowed %s %s (%s); want refusal under the repository profile", request.Method, request.Path, why)
+					}
+					if out := Rewrite(rules, grant, token, &request); out != nil {
+						sendToGitHubStand(t, client, upstream.URL(), out)
+						t.Error("Rewrite carried a request outside the profile")
+					}
+					if got := len(upstream.Requests()) - received; got != 0 {
+						t.Errorf("the stand-in received %d requests; want refusal before forwarding", got)
+					}
+				})
+			}
 		})
 	}
 }
@@ -254,7 +312,11 @@ func mintGitHubReadToken(t *testing.T, client *http.Client, base string) string 
 // sends one upstream, its method, its path and its headers, and answers the stand-in's status.
 func sendToGitHubStand(t *testing.T, client *http.Client, base string, r *Request) int {
 	t.Helper()
-	request, err := http.NewRequestWithContext(t.Context(), r.Method, base+r.Path, nil)
+	target := base + r.RawPath
+	if r.Query != "" {
+		target += "?" + r.Query
+	}
+	request, err := http.NewRequestWithContext(t.Context(), r.Method, target, strings.NewReader(r.Body))
 	if err != nil {
 		t.Fatal(err)
 	}
