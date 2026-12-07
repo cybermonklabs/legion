@@ -16,9 +16,11 @@ const (
 )
 
 // Route is one read of the raw input of a window. For Dispatch and GitHub, Pattern is the route's
-// path with the query the collector sends, each value it fills in written in braces. For a log,
-// Pattern is the msg of a line kind the reader keeps, or, where Prefix, the start every msg of the
-// kind shares.
+// path with the query the collector sends, each value it fills in written in braces, and a value
+// it sends one of several of written as those values joined by "|": the page sizes a capacity
+// listing is read at, the largest first, a smaller one where GitHub keeps refusing a page of the
+// larger. For a log, Pattern is the msg of a line kind the reader keeps, or, where Prefix, the
+// start every msg of the kind shares.
 type Route struct {
 	System  System
 	Pattern string
@@ -49,11 +51,11 @@ var httpRoutes = []Route{
 	{System: GitHub, Pattern: "/repos/{owner}/{repo}/pulls?state=all&sort=created&direction=asc&per_page=100"},
 	{System: GitHub, Pattern: "/repos/{owner}/{repo}/actions/runs?created={range}&per_page=100"},
 	{System: GitHub, Pattern: "/repos/{owner}/{repo}/actions/runs/{run_id}"},
-	{System: GitHub, Pattern: "/repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=all&per_page=100"},
-	{System: GitHub, Pattern: "/repos/{owner}/{repo}/activity?ref={ref}&per_page=100"},
-	{System: GitHub, Pattern: "/repos/{owner}/{repo}/commits/{sha}/check-runs?filter=all&per_page=100"},
-	{System: GitHub, Pattern: "/repos/{owner}/{repo}/pulls/{number}/commits?per_page=100"},
-	{System: GitHub, Pattern: "/repos/{owner}/{repo}/actions/workflows?per_page=100"},
+	{System: GitHub, Pattern: "/repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=all&per_page=100|50|25"},
+	{System: GitHub, Pattern: "/repos/{owner}/{repo}/activity?ref={ref}&per_page=100|50|25"},
+	{System: GitHub, Pattern: "/repos/{owner}/{repo}/commits/{sha}/check-runs?filter=all&per_page=100|50|25"},
+	{System: GitHub, Pattern: "/repos/{owner}/{repo}/pulls/{number}/commits?per_page=100|50|25"},
+	{System: GitHub, Pattern: "/repos/{owner}/{repo}/actions/workflows?per_page=100|50|25"},
 	{System: GitHub, Pattern: "/repos/{owner}/{repo}/collaborators/{login}/permission"},
 	{System: GitHub, Pattern: "/repos/{owner}/{repo}/contents/{path}?ref={sha}"},
 	{System: GitHub, Pattern: "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs"},

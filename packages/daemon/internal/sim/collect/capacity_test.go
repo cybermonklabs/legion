@@ -630,6 +630,209 @@ func TestACollectionReadsEveryAttemptsJobs(t *testing.T) {
 	}
 }
 
+// pagedJobsPath is the jobs listing of acme/repo-1's run 9100, which pagedJobs serves.
+const pagedJobsPath = "/repos/acme/repo-1/actions/runs/9100/jobs"
+
+// pagedJobs is a capacityHandler serving total jobs of run 9100 at whatever page size a request
+// asks for, each page but the last linking the next, as GitHub pages a listing. A page refusal
+// gives an answer of its own is answered with that alone.
+func (f *fixture) pagedJobs(t *testing.T, total int, refusal func(size, page int) func(http.ResponseWriter)) func(http.ResponseWriter, *http.Request) bool {
+	return func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != pagedJobsPath {
+			return false
+		}
+		query := r.URL.Query()
+		size, err := strconv.Atoi(query.Get("per_page"))
+		page := 1
+		if p := query.Get("page"); p != "" && err == nil {
+			page, err = strconv.Atoi(p)
+		}
+		if err != nil || query.Get("filter") != "all" || size < 1 || page < 1 {
+			t.Errorf("jobs query = %v", query)
+			http.Error(w, `{"message":"Bad Request"}`, http.StatusBadRequest)
+			return true
+		}
+		if answer := refusal(size, page); answer != nil {
+			answer(w)
+			return true
+		}
+		from, to := (page-1)*size+1, min(page*size, total)
+		if to < total {
+			w.Header().Set("Link", fmt.Sprintf(`<%s%s?filter=all&per_page=%d&page=%d>; rel="next"`, f.cfg.GitHubAPI, pagedJobsPath, size, page+1))
+		}
+		var jobs []string
+		for n := from; n <= to; n++ {
+			jobs = append(jobs, jobJSON(n, 9100, 1))
+		}
+		fmt.Fprintf(w, `{"total_count":%d,"jobs":[%s]}`, total, strings.Join(jobs, ","))
+		return true
+	}
+}
+
+// refusingPage2 answers page 2 of a listing at each of sizes with answer, and no other page.
+func refusingPage2(answer func(http.ResponseWriter), sizes ...int) func(size, page int) func(http.ResponseWriter) {
+	return func(size, page int) func(http.ResponseWriter) {
+		if page == 2 && slices.Contains(sizes, size) {
+			return answer
+		}
+		return nil
+	}
+}
+
+// badGateway is GitHub's 502 Bad Gateway, which it answers some page shapes with on every read.
+func badGateway(w http.ResponseWriter) {
+	http.Error(w, `{"message":"Bad Gateway"}`, http.StatusBadGateway)
+}
+
+// cutAnswer starts a 200 answer and closes the connection part way through its body, so the
+// reader gets no whole answer, as a page too large to serve can end. A close before the status
+// line would not do: Go's transport sends a GET that meets one on a reused connection again by
+// itself, a request the fake would count and the collector would not.
+func cutAnswer(w http.ResponseWriter) {
+	w.Header().Set("Content-Length", "4096")
+	w.WriteHeader(http.StatusOK)
+	fmt.Fprint(w, `{"total_count":`)
+	w.(http.Flusher).Flush()
+	panic(http.ErrAbortHandler)
+}
+
+// GitHub can answer a page too large for it to serve with a 5xx, or with no whole answer, on
+// every read: page 2 of a run's jobs at 100 a page answered 502 Bad Gateway through every retry,
+// while the same listing read whole at 50 a page. A capacity listing whose page the reader still
+// meets such a refusal on after its retries is read again from its first page at half the page
+// size, and the first size that reads it whole is the file written; where every size is refused,
+// the collection stops naming the path and each size, and writes no file of the listing.
+func TestAListingPageGitHubKeepsRefusingIsReadAtASmallerPageSize(t *testing.T) {
+	const jobsPath = pagedJobsPath
+	const total = 195
+	for _, row := range []struct {
+		name    string
+		refusal func(size, page int) func(http.ResponseWriter)
+		// read is the page size that reads the listing whole, 0 where none does.
+		read int
+		// requests is every request the listing sends, hand-worked from the reader's
+		// retryAttempts, and outcome what its stderr line says after that count.
+		requests int
+		outcome  string
+	}{{
+		name:    "page 2 answers 502 at 100 a page",
+		refusal: refusingPage2(badGateway, 100),
+		read:    50,
+		// Page 1 at 100 a page, retryAttempts reads of its page 2, then the four pages of 50,
+		// 50, 50 and 45 jobs.
+		requests: 1 + retryAttempts + 4,
+		outcome:  "; after the reader's retries, per_page=100 page 2 answered 502 Bad Gateway; per_page=50 read the listing whole",
+	}, {
+		name:    "page 2 gets no whole answer at 100 a page",
+		refusal: refusingPage2(cutAnswer, 100),
+		read:    50,
+		// Page 1 at 100 a page, retryAttempts reads of its page 2, each cut short, then the four
+		// pages of 50, 50, 50 and 45 jobs.
+		requests: 1 + retryAttempts + 4,
+		outcome:  "; after the reader's retries, per_page=100 page 2 got no whole answer; per_page=50 read the listing whole",
+	}, {
+		name:    "page 2 answers 502 at every page size",
+		refusal: refusingPage2(badGateway, 100, 50, 25),
+		// At each of 100, 50 and 25 a page: page 1, then retryAttempts reads of page 2.
+		requests: 3 * (1 + retryAttempts),
+		outcome: "; after the reader's retries, per_page=100 page 2 answered 502 Bad Gateway, " +
+			"per_page=50 page 2 answered 502 Bad Gateway, per_page=25 page 2 answered 502 Bad Gateway",
+	}} {
+		t.Run(row.name, func(t *testing.T) {
+			f := newFixture(t, filepath.Join(t.TempDir(), "raw"))
+			// The capacity reads are a census collection's.
+			f.cfg.CensusRepository = "acme/repo-1"
+			var said bytes.Buffer
+			f.cfg.Stderr = &said
+			f.capacityHandler = f.pagedJobs(t, total, row.refusal)
+			sent := func() int {
+				n := 0
+				for _, request := range f.github.all() {
+					if request.path == jobsPath {
+						n++
+					}
+				}
+				return n
+			}
+			_, err := Collect(context.Background(), f.cfg)
+			if n := sent(); n != row.requests {
+				t.Errorf("the jobs listing sent %d requests, want %d", n, row.requests)
+			}
+			if line := fmt.Sprintf("collect: GET %s: %d requests%s\n", jobsPath, row.requests, row.outcome); !strings.Contains(said.String(), line) {
+				t.Errorf("stderr holds no line %q:\n%s", line, said.String())
+			}
+			jobsDir := filepath.Join(f.cfg.Out, filepath.FromSlash(capacityPath("acme/repo-1", "jobs")))
+			if row.read == 0 {
+				if err == nil {
+					t.Fatal("a listing GitHub refuses at every page size ended no collection")
+				}
+				for _, named := range []string{jobsPath, "per_page=100", "per_page=50", "per_page=25"} {
+					if !strings.Contains(err.Error(), named) {
+						t.Errorf("the collection's error names no %s: %v", named, err)
+					}
+				}
+				entries, err := os.ReadDir(jobsDir)
+				if err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+				for _, entry := range entries {
+					if strings.HasPrefix(entry.Name(), "9100.") {
+						t.Errorf("the listing GitHub refused left %s", entry.Name())
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := os.ReadFile(filepath.Join(jobsDir, "9100.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sizes, want []int
+			for left := total; left > 0; left -= row.read {
+				want = append(want, min(left, row.read))
+			}
+			seen := map[int64]bool{}
+			for _, page := range linesOf(body) {
+				count, jobs, err := raw.ParseJobs(page)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if count != total {
+					t.Errorf("a page's total_count = %d, want %d", count, total)
+				}
+				sizes = append(sizes, len(jobs))
+				for _, job := range jobs {
+					if seen[job.ID] {
+						t.Errorf("the jobs file holds job %d twice", job.ID)
+					}
+					seen[job.ID] = true
+				}
+			}
+			if !slices.Equal(sizes, want) || len(seen) != total {
+				t.Errorf("the jobs file holds pages of %v jobs, %d distinct; want pages of %v, %d distinct", sizes, len(seen), want, total)
+			}
+			facts, err := raw.ReadCapacity(f.cfg.Out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if jobs := facts.Repositories["acme/repo-1"].Jobs[9100]; len(jobs) != total {
+				t.Errorf("the capacity facts hold %d of run 9100's jobs, want %d", len(jobs), total)
+			}
+			// A resume takes the file written at the smaller page size whole and lists the jobs
+			// no more.
+			f.cfg.Resume = true
+			if _, err := Collect(context.Background(), f.cfg); err != nil {
+				t.Fatal(err)
+			}
+			if n := sent(); n != row.requests {
+				t.Errorf("the resume sent %d requests for the jobs listing it holds whole", n-row.requests)
+			}
+		})
+	}
+}
+
 func TestTheReviewerPermissionsAreRead(t *testing.T) {
 	f := newFixture(t, filepath.Join(t.TempDir(), "raw"))
 	f.cfg.CensusRepository = "acme/repo-1"

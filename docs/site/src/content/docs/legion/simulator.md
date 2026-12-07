@@ -342,7 +342,7 @@ It also prints `collect: GET <path>: <N> requests` for each GitHub listing it re
 It takes hours on a window of several days, mostly waiting on GitHub's quota.
 
 Each `collect` makes these GitHub reads of each repository of the window, whatever its other flags.
-Each listing is read 100 items to a page, one request a page, and every read is held to `--github-reserve` and `--github-rate`:
+Each listing is read 100 items to a page wherever GitHub serves it whole at that size, one request a page, and every read is held to `--github-reserve` and `--github-rate`:
 
 - The repository itself, whose canonical name the collection reads it under.
 
@@ -356,7 +356,7 @@ A collection given `--census-repository` makes these capacity reads of each repo
 
 - Each pull request's commits.
 
-- Every run of every event in the reach, and every attempt's jobs of each run: one request for each 100 jobs of a run.
+- Every run of every event in the reach, and every attempt's jobs of each run: one request for each 100 jobs of a run, and more for a run whose jobs GitHub keeps refusing a page of at that size (below).
 
 - The activity record of the default branch and of each pull request's base and head branch, every page of it from the branch's creation: on 2026-12-06 the record of the `main` branch of cybermonklabs/legion was 51 pages.
 
@@ -371,6 +371,9 @@ A collection given `--census-repository` makes these capacity reads of each repo
 - For each `pull_request`, `pull_request_review` and `pull_request_target` run whose referenced workflows name no revision of its event's ref, the log of one job of the run that ran: the collection keeps only the log's checkout lines and its digest.
 
 - Each workflow file and `CODEOWNERS` file at each revision the runs and the base branch's activity name, and at the clone's `HEAD`, the candidate revision: git reads it from the clone, and one contents request reads it where the clone does not hold it.
+
+GitHub can answer a page too large for it to serve with a 5xx, or with no whole answer, on every read, so where a page of a pull request's commits, a run's jobs, an activity record, a head's check runs or the workflow list still meets one after the collection's own retries, the collection reads that listing again from its first page at 50 items a page, then at 25, keeps the first that reads whole, and its `collect: GET <path>: <N> requests` line counts every request of each size and names each size refused and the one that read.
+A 404, a rate limit and any other refusal try no other size, and where every size is refused, the collection stops with an error that names the path and each size, and writes no file of that listing, so `--resume` reads it again.
 
 The census repository that `--census-repository` names gets two listings more, which no other repository gets:
 

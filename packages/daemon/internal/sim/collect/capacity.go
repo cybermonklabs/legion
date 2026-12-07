@@ -35,18 +35,16 @@ func (c *collection) putCapacity(name string, value any) error {
 	return c.put(name, body)
 }
 
-// capacityPages takes whole files on resume and validates every page with the
-// same parser as raw.Build. Fresh pages are atomically published as one listing.
+// capacityPages takes whole files on resume, written at whichever page size, and validates every
+// page with the same parser as raw.Build. Fresh pages are atomically published as one listing,
+// the one capacityListing read whole.
 func (c *collection) capacityPages(ctx context.Context, r *repoReads, name string, first *url.URL) ([]json.RawMessage, error) {
 	pages, held, err := c.reuseLines(name)
 	if err != nil {
 		return nil, err
 	}
 	if !held {
-		before := c.counts.GitHubReads
-		pages, err = c.github.pages(ctx, r.owner, first)
-		fmt.Fprintf(c.stderr(), "collect: GET %s: %d requests\n", first.Path, c.counts.GitHubReads-before)
-		if err != nil {
+		if pages, err = c.capacityListing(ctx, r, first); err != nil {
 			return nil, err
 		}
 	}
@@ -68,6 +66,57 @@ func (c *collection) capacityPages(ctx context.Context, r *repoReads, name strin
 		}
 	}
 	return pages, nil
+}
+
+// capacityPageSizes is each page size a capacity listing is read at, the largest first, each
+// half the one before. A page too large for GitHub to serve can answer a 5xx, or no whole answer
+// within the client's timeout, on every read: page 2 of a run's 195 jobs at 100 a page answered
+// 502 Bad Gateway through every retry of two whole collections, while the same listing read
+// whole at 50 and at 30 a page.
+var capacityPageSizes = [...]int{pageSize, pageSize / 2, pageSize / 4}
+
+// capacityListing reads the listing first starts at each size of capacityPageSizes in turn, each
+// from its first page, and answers the pages of the first size that reads it whole. A page the
+// reader still meets a refusal for now on after its own retries (retryableGitHub: a 5xx, no whole
+// answer) ends that size's read and drops its pages; any other failure, a 404, a rate limit or
+// another 4xx, ends the listing as it is, with no other size, and a listing so refused at every
+// size fails naming the path and each size. It prints every request all sizes sent on one line,
+// with each size refused and the size that read. An inventory whose page paths are its evidence
+// (readCensusInventory) is no capacity listing and takes no other size.
+func (c *collection) capacityListing(ctx context.Context, r *repoReads, first *url.URL) ([]json.RawMessage, error) {
+	before := c.counts.GitHubReads
+	var refused []string
+	var last error
+	for _, size := range capacityPageSizes {
+		listing := *first
+		q := listing.Query()
+		q.Set("per_page", strconv.Itoa(size))
+		listing.RawQuery = q.Encode()
+		read := 0
+		pages, err := c.github.pageListing(ctx, r.owner, &listing, func(string, string) { read++ })
+		if !retryableGitHub(err) {
+			outcome := ""
+			if len(refused) > 0 {
+				outcome = "; after the reader's retries, " + strings.Join(refused, ", ")
+				if err == nil {
+					outcome += fmt.Sprintf("; per_page=%d read the listing whole", size)
+				}
+			}
+			fmt.Fprintf(c.stderr(), "collect: GET %s: %d requests%s\n", first.Path, c.counts.GitHubReads-before, outcome)
+			return pages, err
+		}
+		what := "got no whole answer"
+		var refusal *serverRefusal
+		if errors.As(err, &refusal) {
+			what = fmt.Sprintf("answered %d %s", refusal.status, http.StatusText(refusal.status))
+		}
+		refused = append(refused, fmt.Sprintf("per_page=%d page %d %s", size, read+1, what))
+		last = err
+	}
+	fmt.Fprintf(c.stderr(), "collect: GET %s: %d requests; after the reader's retries, %s\n", first.Path,
+		c.counts.GitHubReads-before, strings.Join(refused, ", "))
+	return nil, fmt.Errorf("collect: GET %s: GitHub served the listing whole at no page size tried, after the reader's "+
+		"retries (%s): %w", first.Path, strings.Join(refused, ", "), last)
 }
 
 func paged(first *url.URL) *url.URL {
