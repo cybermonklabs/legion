@@ -6201,7 +6201,7 @@ Dispatch writes one line per served request, always, with no setting to turn it 
 It is written at INFO when the request ends, through the process's own logger:
 
 ```
-time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues caller_kind=session caller=session-0123456789abcdef host=a.example.test address=203.0.113.9 peer=192.0.2.1 user_agent=dispatch-cli/1.0 status=201 elapsed_ms=10 bytes=412 db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0 credential=shared-token
+time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues caller_kind=session caller=session-0123456789abcdef host=a.example.test address=203.0.113.9 peer=192.0.2.1 user_agent=dispatch-cli/1.0 status=201 elapsed_ms=10 bytes=412 db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0 commit=0123456789abcdef0123456789abcdef01234567 credential=shared-token
 ```
 
 Dispatch writes one `dispatch: agent stop` Info line for each call to the live stream relay.
@@ -6310,6 +6310,12 @@ Each item below names a field of the line, then what it holds.
   `0` when the request read no roster, as a list with no routed issue does.
   The read of the stored copy is a statement, so its time is in `db_ms` and `db_calls` too.
 
+- `commit`
+
+  The commit the process that served the request registers under: the legion commit its image build stamped (the Dockerfile's `LEGION_COMMIT`), which `/healthz` names as `commit`; `""` in an unstamped build.
+  A reader of the log filters on it to read one release's lines apart from another's while two builds serve one database.
+  It is the request line's alone, not a field of every line the process writes: the announcement that every live server process serves one build (`msg="dispatch: every live server process serves one build; announced it"`) names the commit it announces, once.
+
 - `credential`
 
   Only on a `session` line: the credential behind the session.
@@ -6384,6 +6390,7 @@ Each item below names a field of the line, then what it holds.
   The line is still written, and the panic still reaches the server.
 
 The four fields after `bytes` are on every line, `0` when the request spent nothing there, and they come right after it: a production look (`packages/dispatch/e2e/acceptance/priorities-production.sh`) reads `user_agent`, `status`, `elapsed_ms` and `bytes` as fields next to each other, so no field goes between them.
+`commit` follows them, on every line too.
 The line never carries a token, a cookie, a query string, a request body or a response body; a search's line carries `search_key` in place of its query, and a live socket's line carries `web_build` from the one query parameter that names it.
 The text in it a caller wrote, `method`, `path`, a session's `caller`, `host`, `address`, `user_agent` and `web_build`, is each cut to 256 bytes.
 

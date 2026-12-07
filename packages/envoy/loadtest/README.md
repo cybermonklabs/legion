@@ -109,7 +109,7 @@ same step before and after its change, and compares the two rows.
 | `routes-spec-loop-2026-11-03.txt` | The spec loop's route mix: the seven routes of its driver's reads (Route mix, below) |
 | `routes-spec-loop-sensitivity-2026-11-07.txt` | That mix with its two meaning searches served by the proposal's own comment listing, for INFRA-988's report (The sensitivity mix, below) |
 | `routes-polls.txt` | The polls run's route mix: the question map and the answers poll at ten times production's mean rates (The polls run, below) |
-| `testdata/request-lines-production.txt`, `testdata/request-lines-stack.txt` | Dispatch's request lines as production's log and a stack's `dispatch.log` wrote them, each with the command that captured it on its first lines, which `server_latency_test.go` reads |
+| `testdata/request-lines-production.txt`, `testdata/request-lines-stack.txt` | Dispatch's request lines as production's log and a stack's `dispatch.log` wrote them, each with the command that captured it on its first lines, and production's with one line written as a build stamped with its commit writes it (`commit`), which `server_latency_test.go` reads |
 | `testdata/summary-polls.json` | The `requests.routes` and `set_aside` of the polls capture step's `summary.json`, with the command that captured it, which `server_latency_test.go` reads |
 | `stack.sh` | The local stack: `setup`, `start`, `seed`, `reset` (and `reset --replay`), `restart-dispatch`, `stop`, `status`, `build-info`, `loadgen`, `replay-seed-patch-check`, `replay-seed`, which seeds the LINUX replay, runs `replay-check-seed` and dumps the database only when it passed, and the replay's `replay-manifest`, `replay-get` and `replay-prepare` |
 | `replay.sh` | The LINUX replay's `stack.sh` commands, sourced by it: `replay-seed-patch-check`, `replay-seed`, `replay-manifest`, `replay-get`, `replay-prepare` and the `reset --replay` that resets from a prepared template |
@@ -894,8 +894,10 @@ most 1,000 ms, and 1,000 × 5xx at most the count.
 `server_latency_test.go` holds it to two captured logs: `testdata/request-lines-production.txt`
 (production's request log) and `testdata/request-lines-stack.txt` (a stack's `dispatch.log`), each
 with the command that captured it on its first lines and with `host`, `address` and `peer` replaced
-by documentation values; and to `testdata/summary-polls.json`, the schedule of the polls capture
-step (two minutes at 101.58 requests a second, the head's `loadgen` against the base's server).
+by documentation values, production's with one answers poll written as a build stamped with its
+commit writes it (`commit` after `roster_wait_ms`); and to `testdata/summary-polls.json`, the
+schedule of the polls capture step (two minutes at 101.58 requests a second, the head's `loadgen`
+against the base's server).
 
 ## The document-room steps
 

@@ -10,6 +10,10 @@
 // addresses each caller still uses before one is retired. A request refused before any route read
 // it writes the same line (Refused).
 //
+// Each line names the commit its process registers under, which cmd/dispatch gives every route
+// through Committed, so a reader of the log keeps the lines of one release apart from another's
+// while two builds serve one database; a build that carries none writes commit="".
+//
 // A request served at a past time records where its cut came from (NoteCut): cut=as_of for the
 // query's as_of, or cut=token for the cut of the caller's read-only token. A request served at
 // no cut carries no cut field. The line never carries the time of the cut.
@@ -364,6 +368,30 @@ func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc) {
 	serveLogged(w, r, RefusedRoute, peerAddress, refuse, clock.Real())
 }
 
+// commitKey carries the commit the process that serves the request registers under (Committed).
+type commitKey struct{}
+
+// Committed serves next with commit on every request's context, so each line under it (Handler,
+// Refused) names that commit. cmd/dispatch wraps its routes in it, beside Observed, with the
+// commit its process registers under (processes.Instance), so a reader of the log keeps one
+// release's lines apart from another's while a release rolls. The line writes commit as it is
+// given, "" for a build that carries none; a request no Committed handler served, which is how
+// this package's tests and every handler outside cmd/dispatch run, writes "" too. The commit is
+// the request line's alone, not an attribute of the default logger: a line the process writes
+// through that logger, such as its announcement that every process serves one build, names only
+// the commit it is given.
+func Committed(commit string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), commitKey{}, commit)))
+	})
+}
+
+// commitOf is the commit ctx carries (Committed), "" for none.
+func commitOf(ctx context.Context) string {
+	commit, _ := ctx.Value(commitKey{}).(string)
+	return commit
+}
+
 // serveLogged serves r with next through a recorder the authentication layer names the caller on
 // (Note), and writes the request's line under route once next returns or panics, with the address
 // address reads from r and the time next took on clk.
@@ -653,7 +681,8 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	// The four timings come right after bytes and before every field a line may leave out, on
 	// every line: a production look reads user_agent, status, elapsed_ms and bytes as one run of
 	// adjacent fields (packages/dispatch/e2e/acceptance/priorities-production.sh), so nothing goes
-	// between them.
+	// between them. The commit follows them, on every line too, so a reader that keeps the lines
+	// of one release (Committed) finds it at one place.
 	attrs := []any{
 		"method", Clip(r.Method),
 		"route", route,
@@ -671,6 +700,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 		"db_calls", rec.timing.statements.Load(),
 		"db_wait_ms", time.Duration(rec.timing.poolWait.Load()).Milliseconds(),
 		"roster_wait_ms", time.Duration(rec.timing.rosterWait.Load()).Milliseconds(),
+		"commit", commitOf(r.Context()),
 	}
 	if credential != "" {
 		attrs = append(attrs, "credential", credential)

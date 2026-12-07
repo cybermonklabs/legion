@@ -224,8 +224,10 @@ func pollsLog(t *testing.T, qmap, answers map[int]int) string {
 
 // TestTheServerLatencyReducerReadsCapturedRequestLines holds loadgen server-latency to Dispatch's
 // request lines as two logs wrote them, production's and a stack's (testdata/request-lines-*.txt,
-// each with its capture command), and to the generator's schedule a step's summary.json holds
-// (testdata/summary-polls.json, captured from the polls capture step).
+// each with its capture command; production's also holds one answers poll written as a build
+// stamped with its commit writes it, which the reducer reads with the rest), and to the
+// generator's schedule a step's summary.json holds (testdata/summary-polls.json, captured from the
+// polls capture step).
 func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 	from := latencyWindowStart.Format(time.RFC3339Nano)
 	both := []string{questionMapRoute, answersRoute}
@@ -234,7 +236,7 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 		r := serverLatencyOver(t, readTestdata(t, "request-lines-production.txt"),
 			"--from", "2026-12-03T19:00:00Z", "--routes", routesFile(t, both...))
 		r.wantPass(t)
-		r.wantCells(t, answersRoute, map[string]string{"count": "10", "p50 ms": "3", "p95 ms": "5", "p99 ms": "5",
+		r.wantCells(t, answersRoute, map[string]string{"count": "11", "p50 ms": "3", "p95 ms": "5", "p99 ms": "5",
 			"max ms": "5", "≥ 1 s": "0", "5xx": "0", "503": "0", "mean db_ms": "2.8", "verdict": "pass"})
 		r.wantCells(t, questionMapRoute, map[string]string{"count": "5", "p50 ms": "8", "p95 ms": "11", "p99 ms": "11",
 			"max ms": "11", "mean db_ms": "8.2", "verdict": "pass"})
@@ -260,7 +262,7 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 		r := serverLatencyOver(t, readTestdata(t, "request-lines-production.txt"),
 			"--from", "2026-12-03T19:33:00Z", "--to", "2026-12-03T19:33:55.5Z")
 		r.wantCells(t, questionMapRoute, map[string]string{"count": "3", "max ms": "11"})
-		if _, ok := r.rows[answersRoute]; ok || !strings.Contains(r.out, "3 in the window, 12 outside it") {
+		if _, ok := r.rows[answersRoute]; ok || !strings.Contains(r.out, "3 in the window, 13 outside it") {
 			t.Errorf("the answers lines before --from and the question-map lines after --to are read:\n%s", r.out)
 		}
 	})

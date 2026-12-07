@@ -1899,8 +1899,9 @@ func main() {
 			githubreads.CIReconcile:        reconciler != nil,
 		}}
 	}
-	// Every route's request is timed into the request series as its line is written.
-	observed := accesslog.Observed(accesslog.NewObserver(met, mountedMethods()), routesHandler)
+	// Every route's request is timed into the request series as its line is written, and its line
+	// names the commit this process registers under (processes.Instance, below).
+	observed := accesslog.Observed(accesslog.NewObserver(met, mountedMethods()), accesslog.Committed(buildCommit, routesHandler))
 	handler := dispatchHandler(observed, met, database, natsClient, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,

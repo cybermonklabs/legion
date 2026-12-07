@@ -65,3 +65,7 @@ loadgen mix-redact -in raw/requestlines/<capture>.json -entry <entry> -out testd
   answered 0 entries (the same sha256 as above). A request that came through the in-cluster Service
   names its host (`host-service.json`), one that came through the tailnet names the tailnet's
   (`host-tailnet.json`); both hosts are placeholders.
+- **`priorities-commit.json` is written, not captured.**
+  Its line is `priorities-full.json`'s with `commit=<sha>` right after `roster_wait_ms`, as a build
+  stamped with its commit writes it (`accesslog.Committed`), so the tests read the field before a
+  capture of production can hold it.
