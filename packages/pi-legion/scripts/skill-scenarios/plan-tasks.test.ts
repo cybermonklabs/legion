@@ -28,8 +28,13 @@ test("a task's body is its content blocks: a container's prose without its own l
     ].join("\n")
   );
   expect(planTasks(nested.blocks)).toEqual([
-    { id: "parent", steps: "implementer reviewer", body: "Build the parent.\n\nAfter the child." },
-    { id: "claude-gpt", steps: "planner", body: "The child." },
+    {
+      id: "parent",
+      steps: "implementer reviewer",
+      parent: null,
+      body: "Build the parent.\n\nAfter the child.",
+    },
+    { id: "claude-gpt", steps: "planner", parent: null, body: "The child." },
   ]);
 
   const contained = storedNestingText(
@@ -57,15 +62,45 @@ test("a task's body is its content blocks: a container's prose without its own l
     {
       id: "parent",
       steps: "implementer reviewer",
+      parent: null,
       body: "Build the parent.\n\nCallout prose.\n\nitem one\n\nitem two\n\nquoted line",
     },
-    { id: "claude-gpt", steps: "planner", body: "The child." },
+    { id: "claude-gpt", steps: "planner", parent: null, body: "The child." },
   ]);
 
   const flat = storedText(
     ':::plan_task{#a steps="implementer reviewer"}\nFirst on Claude.\n\nThen on GPT.\n:::\n'
   );
   expect(planTasks(flat.blocks)).toEqual([
-    { id: "a", steps: "implementer reviewer", body: "First on Claude.\n\nThen on GPT." },
+    {
+      id: "a",
+      steps: "implementer reviewer",
+      parent: null,
+      body: "First on Claude.\n\nThen on GPT.",
+    },
+  ]);
+});
+
+// Catches: a task's `parent` left out of its record, or kept as the markdown writes it rather than
+// as the parser decodes it, so the scorer reads a plan's parents (plan-refusal.ts) from no record or
+// from another value than Legion's daemon reads. A task that names no parent records null, as the
+// control.
+test("a task's record holds its parent as the parser decodes it, and null where it names none", () => {
+  const reference = "dispatch://DEMO-21/artifact/plan-md";
+  const stored = storedText(
+    [
+      ':::plan_task{#a steps="implementer"}',
+      "The first.",
+      ":::",
+      "",
+      `:::plan_task{#b steps="reviewer" parent="${reference}#b-a"}`,
+      "The second.",
+      ":::",
+      "",
+    ].join("\n")
+  );
+  expect(planTasks(stored.blocks).map(({ id, parent }) => ({ id, parent }))).toEqual([
+    { id: "a", parent: null },
+    { id: "b", parent: `${reference}#b-a` },
   ]);
 });

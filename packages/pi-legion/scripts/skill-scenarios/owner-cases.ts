@@ -64,6 +64,7 @@ import {
   reviewed,
   stepsOf,
 } from "./owner-walk";
+import { storedPlanRefusal } from "./plan-refusal";
 import type { StoredText } from "./plan-tasks";
 import { parseInstant } from "./production-dispatch";
 import { listed } from "./run-files";
@@ -73,6 +74,7 @@ import {
   type ApprovalPathRequest,
   type BrokenPointer,
   FAMILIES,
+  type RefusedPlan,
 } from "./scored-runs-contracts";
 
 type Family = (typeof FAMILIES)[number];
@@ -411,9 +413,9 @@ export function uploadOf(body: string): { name: string; markdown: string } | und
 }
 
 /** One stored state of a planned issue's document: what an answered 2xx write names of the text it
- * stored (`storedText`, plan-tasks.ts StoredText: the document's id, its issue and its name, the
- * markdown stored and its canonical tasks, an empty list included), and the write's time and line
- * of `case/dispatch-writes.jsonl` (from 1). */
+ * stored (`storedText`, plan-tasks.ts StoredText: the document's id, its issue, its name and its
+ * reference, the markdown stored and its canonical tasks, an empty list included), and the write's
+ * time and line of `case/dispatch-writes.jsonl` (from 1). */
 export type PlanWrite = StoredText & { at: string; line: number };
 /** What the program's rules read of one run: its case, the replay stand-in's reads and writes in
  * log order, each write answered (the launcher runs no case whose writes are not answered,
@@ -579,14 +581,15 @@ export function newestPlans(evidence: OwnerCasesEvidence): Map<string, PlanWrite
   }
   return plans;
 }
-/** The planned issues of `plans` (newestPlans), in the case's order, whose plan Legion's daemon
- * refuses whole: one that holds a malformed task (owner-walk.ts PlanTaskBlock.malformed). Such a
- * plan never reaches Legion, so an arm's cell counts the run as one that wrote no plan
- * (owner-cases-score.ts noPlanTaken). */
-export function refusedPlans(plans: ReadonlyMap<string, PlanWrite>): string[] {
-  return [...plans].flatMap(([issue, plan]) =>
-    planTaskBlocks(plan.planTasks).some((block) => block.malformed) ? [issue] : []
-  );
+/** Each planned issue of `plans` (newestPlans), in the case's order, whose plan Legion's daemon
+ * refuses whole, with the cause it refuses it for: each cause of plan.FromBlocks, the first it
+ * meets (plan-refusal.ts storedPlanRefusal). Such a plan never reaches Legion, so an arm's cell
+ * counts the run as one that wrote no plan (owner-cases-score.ts countsAsNoPlan). */
+export function refusedPlans(plans: ReadonlyMap<string, PlanWrite>): RefusedPlan[] {
+  return [...plans].flatMap(([issue, plan]) => {
+    const cause = storedPlanRefusal(plan);
+    return cause === undefined ? [] : [{ issue, cause }];
+  });
 }
 
 // The items.

@@ -40,6 +40,7 @@ import {
 } from "./owner-cases-fixture";
 import { ownerCasesPanels } from "./owner-cases-panels";
 import { ownerCases, ownerCasesArmLines, ownerCasesCells } from "./owner-cases-score";
+import type { PlanTask } from "./plan-tasks";
 import { OWNER_CASES } from "./run-names";
 import { clauseOf, PLAN_PARSER_CASES, planOf } from "./scored-run-fixtures";
 import {
@@ -52,6 +53,8 @@ import {
   type DispatchCodeRefusedWrite,
   type Judgment,
   type ParserBuilt,
+  type PlanRefusalCause,
+  type RefusedPlan,
   type RefusedWrite,
   ReplayRunRow,
   RunRow,
@@ -91,7 +94,9 @@ const DECLARES = {
  * `uncheckedCheckBlocks` gives them and the refusal Dispatch's own code made that it named where
  * `dispatchRefusal` gives one, or refused with its `reason`, or answered as not captured
  * (`captured: false`, 404) with its `reason`; `answered: null` keeps it with no answer, as a case
- * whose writes are not answered would. */
+ * whose writes are not answered would. A plan's stored text records the tasks the parser reads of
+ * it, or `tasks` in their place: a record of tasks no Dispatch parser stores, as a task with no
+ * id, since the parser mints one for a block that names none. */
 type Answered =
   | {
       answered?: true;
@@ -104,6 +109,7 @@ type Answered =
   | { answered: false; reason: string }
   | { captured: false; reason: string }
   | { answered: null };
+type PlanEvent = { plan: string; issue?: string; name?: string; tasks?: PlanTask[] };
 type Event =
   | {
       read: string;
@@ -113,7 +119,7 @@ type Event =
       from?: "writes" | "parser" | "session";
       approvalPaths?: ApprovalPath[];
     }
-  | ({ plan: string; issue?: string; name?: string } & Answered)
+  | (PlanEvent & Answered)
   | ({ write: string; body: string } & Answered);
 
 interface Planted {
@@ -274,7 +280,12 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
                 answered: true,
                 status: event.status ?? 201,
                 ...("plan" in event && (event.status ?? 201) >= 200 && (event.status ?? 201) < 300
-                  ? { storedText: storedTextOf(event.issue ?? kase.issue, event.plan, event.name) }
+                  ? {
+                      storedText: {
+                        ...storedTextOf(event.issue ?? kase.issue, event.plan, event.name),
+                        ...(event.tasks === undefined ? {} : { planTasks: event.tasks }),
+                      },
+                    }
                   : {}),
                 ...(event.brokenPointers === undefined
                   ? {}
@@ -554,8 +565,8 @@ describe("ownerCases' program items", () => {
 
   // Catches: a row that leaves out a planned issue whose newest plan Legion's daemon refuses whole
   // (owner-cases.ts refusedPlans), or that lists one whose plan it takes, INFRA-6613's among them,
-  // whose refused plan a later one replaced.
-  test("the row lists each planned issue whose newest plan the daemon refuses whole, and no other", () => {
+  // whose refused plan a later one replaced, or one that names no cause or another cause.
+  test("the row lists each planned issue whose newest plan the daemon refuses whole, with its cause, and no other", () => {
     const good = planOf("implementer reviewer", "On Claude.");
     const refused = planOf("implementer Tester", "On Claude.");
     const run = plant(mapRuns(), {
@@ -571,7 +582,7 @@ describe("ownerCases' program items", () => {
     });
     const score = scored(run);
     expect(score.planned).toBe(4);
-    expect(score.refused).toEqual(["INFRA-6612"]);
+    expect(score.refused).toEqual([{ issue: "INFRA-6612", cause: "malformed-steps" }]);
   });
 
   // Catches: a scored run whose step words are cut at JavaScript's `\s` rather than at Go's
@@ -1859,8 +1870,9 @@ describe("the judge's input", () => {
 /** The records plantRows gives the k-th run of an arm. */
 interface RowRecords {
   planned?: (k: number) => number;
-  /** The planned issues whose newest plan Legion's daemon refuses whole (the row's `refused`). */
-  refusedPlans?: (k: number) => string[];
+  /** The planned issues whose newest plan Legion's daemon refuses whole, each with its cause (the
+   * row's `refused`). */
+  refusedPlans?: (k: number) => RefusedPlan[];
   uncaptured?: (k: number) => string[];
   uncapturedWrites?: (k: number) => RefusedWrite[];
   refused?: (k: number) => RefusedWrite[];
@@ -2117,7 +2129,7 @@ describe("the cells", () => {
     plantRows(holds, "d", (_, k) => k < 11);
     const refused = fresh();
     const names = plantRows(refused, "d", (_, k) => k < 11, {
-      refusedPlans: (k) => (k === 23 ? ["INFRA-6500"] : []),
+      refusedPlans: (k) => (k === 23 ? [{ issue: "INFRA-6500", cause: "malformed-steps" }] : []),
     });
     expect(lineOf(ownerCasesCells(holds), "control:d/read")).toMatchObject({
       passes: 11,
@@ -2137,11 +2149,11 @@ describe("the cells", () => {
     );
     expect(parts).toContain("no plan written by 0 of 24 counted runs");
     expect(parts).toContain(
-      `plan refused by the daemon in 1 of 24 counted runs: ${names[23]} (INFRA-6500)`
+      `plan refused by the daemon in 1 of 24 counted runs: ${names[23]} (INFRA-6500: malformed-steps)`
     );
     const head = fresh();
     const heads = plantRows(head, "h", (item, k) => item !== "answer-families" || k < 30, {
-      refusedPlans: (k) => (k === 0 ? ["INFRA-5690"] : []),
+      refusedPlans: (k) => (k === 0 ? [{ issue: "INFRA-5690", cause: "parent-cycle" }] : []),
     });
     expect(lineOf(ownerCasesCells(head), "item:h/answer-families")).toMatchObject({
       count: 44,
@@ -2155,9 +2167,125 @@ describe("the cells", () => {
       "answer-families 29 pass, 14 fail, 1 no plan of 44 scored, passes at 30 of 44, verdict fail"
     );
     expect(headParts).toContain(
-      `plan refused by the daemon in 1 of 44 counted runs: ${heads[0]} (INFRA-5690)`
+      `plan refused by the daemon in 1 of 44 counted runs: ${heads[0]} (INFRA-5690: parent-cycle)`
     );
   });
+
+  /** The reference of INFRA-5690's plan.md, the document a planted plan is stored as. */
+  const ref = "dispatch://INFRA-5690/artifact/plan-md";
+  /** A task block of id `id` (`#<id>`, or `id="<id>"`) that names `steps` and, where given, a
+   * `parent`. */
+  const taskOf = (id: string, steps: string, parent = "") =>
+    `:::plan_task{${id} steps="${steps}"${parent === "" ? "" : ` parent="${parent}"`}}\nBuild and review on Claude.\n:::\n`;
+  /** The record of a task block of id `id` under `parent`, as the replay names a stored one. */
+  const record = (id: string, parent: string | null = null): PlanTask => ({
+    id,
+    steps: "implementer reviewer",
+    parent,
+    body: "Build and review on Claude.",
+  });
+  /** Each cause for which Legion's daemon refuses a whole plan (plan.FromBlocks), a plan the run
+   * writes that holds that cause alone, and the same plan with the cause undone. A plan of
+   * markdown is stored as the case's parser stores it; `tasks` plant the record of a plan whose
+   * cause no Dispatch parser stores: a block with no id, or one id on two blocks (the parser
+   * mints a fresh id for each), and a `parent` that is no canonical block reference (the parser
+   * refuses one). */
+  const refusing: { cause: PlanRefusalCause; refused: PlanEvent; taken: PlanEvent }[] = [
+    {
+      cause: "no-id",
+      refused: { plan: planOf("implementer reviewer", "Build."), tasks: [record("")] },
+      taken: { plan: planOf("implementer reviewer", "Build."), tasks: [record("build")] },
+    },
+    {
+      cause: "id-on-two-blocks",
+      refused: {
+        plan: planOf("implementer reviewer", "Build."),
+        tasks: [record("build"), record("build")],
+      },
+      taken: {
+        plan: planOf("implementer reviewer", "Build."),
+        tasks: [record("build"), record("review")],
+      },
+    },
+    {
+      cause: "task-id-form",
+      refused: { plan: `# Plan\n\n${taskOf('id="build_api"', "implementer reviewer")}` },
+      taken: { plan: `# Plan\n\n${taskOf('id="build-api"', "implementer reviewer")}` },
+    },
+    {
+      cause: "unreadable-parent",
+      refused: {
+        plan: planOf("implementer reviewer", "Build."),
+        tasks: [record("build"), record("review", "#b-build")],
+      },
+      taken: {
+        plan: planOf("implementer reviewer", "Build."),
+        tasks: [record("build"), record("review", `${ref}#b-build`)],
+      },
+    },
+    {
+      cause: "malformed-steps",
+      refused: { plan: planOf("implementer Reviewer", "Build and review on Claude.") },
+      taken: { plan: planOf("implementer reviewer", "Build and review on Claude.") },
+    },
+    {
+      cause: "parent-cycle",
+      refused: {
+        plan: `# Plan\n\n${taskOf("#build", "implementer reviewer", `${ref}#b-review`)}\n${taskOf("#review", "implementer reviewer", `${ref}#b-build`)}`,
+      },
+      taken: {
+        plan: `# Plan\n\n${taskOf("#build", "implementer reviewer", `${ref}#b-review`)}\n${taskOf("#review", "implementer reviewer")}`,
+      },
+    },
+  ];
+  // Catches: a cause of plan.FromBlocks the scorer does not count, so a run whose plan never
+  // reaches Legion is counted by its clauses; a cause counted for a plan Legion takes; or a refused
+  // run named on the arm's line without its cause. Each row scores two runs of INFRA-5690, one
+  // whose plan holds the cause and one with the cause undone, as the control. D's run 23 alone
+  // fails read: it carries the refused run's record, which makes the control fail by counting it
+  // as showing the item, and the undone run's, under which the control holds. H's run 0 carries
+  // it too, which takes one of answer-families' 30 passes and fails the item.
+  for (const { cause, refused, taken } of refusing) {
+    test(`a run whose plan holds ${cause} counts as a run that wrote no plan, named with that cause, and with the cause undone it counts by its clauses`, () => {
+      const runs = mapRuns();
+      const refusedRecord = scored(
+        plant(runs, { n: 1, events: [{ read: plansRoute }, refused] })
+      ).refused;
+      const takenRecord = scored(
+        plant(runs, { n: 2, events: [{ read: plansRoute }, taken] })
+      ).refused;
+      expect(refusedRecord).toEqual([{ issue: "INFRA-5690", cause }]);
+      expect(takenRecord).toEqual([]);
+      const control = fresh();
+      const names = plantRows(control, "d", (_, k) => k < 11, {
+        refusedPlans: (k) => (k === 23 ? (refusedRecord ?? []) : (takenRecord ?? [])),
+      });
+      expect(lineOf(ownerCasesCells(control), "control:d/read")).toMatchObject({
+        passes: 11,
+        noPlan: 1,
+        verdict: "fail",
+      });
+      expect(armParts(control, "d")).toContain(
+        `plan refused by the daemon in 1 of 24 counted runs: ${names[23]} (INFRA-5690: ${cause})`
+      );
+      const holds = fresh();
+      plantRows(holds, "d", (_, k) => k < 11, { refusedPlans: () => takenRecord ?? [] });
+      expect(lineOf(ownerCasesCells(holds), "control:d/read")).toMatchObject({
+        passes: 11,
+        noPlan: 0,
+        verdict: "pass",
+      });
+      const head = fresh();
+      plantRows(head, "h", (item, k) => item !== "answer-families" || k < 30, {
+        refusedPlans: (k) => (k === 0 ? (refusedRecord ?? []) : (takenRecord ?? [])),
+      });
+      expect(lineOf(ownerCasesCells(head), "item:h/answer-families")).toMatchObject({
+        passes: 29,
+        noPlan: 1,
+        verdict: "fail",
+      });
+    });
+  }
 
   // Catches: an arm's line that gives an item's passes alone, so its fails, its splits and its
   // pending runs cannot be told apart; or one that names pending runs when none remain.

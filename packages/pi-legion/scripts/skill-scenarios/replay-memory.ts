@@ -503,6 +503,18 @@ export class RunMemory {
         : artifact.slug === document;
   }
 
+  /** `doc` as a reference to one of its blocks names it before its `#b-`, as Legion's daemon reads
+   *  a plan's `parent` against it (dispatch.DocumentRef, the `document` of plan.FromBlocks):
+   *  `dispatch://<issue>/spec` for its issue's primary document (#pointedNamed), else
+   *  `dispatch://<issue>/artifact/<slug>`; null for a document that is not the primary and names
+   *  no slug. */
+  reference(doc: HeldDocument): string | null {
+    const key = doc.issueKey;
+    if (this.#pointedNamed(key, "spec")(doc.artifact)) return `dispatch://${key}/spec`;
+    const slug = doc.artifact.slug;
+    return typeof slug === "string" && slug !== "" ? `dispatch://${key}/artifact/${slug}` : null;
+  }
+
   /** The document a block pointer names, `document` of issue `key` (#pointedNamed): its artifact
    *  id, and its live text as the case's parser reads it, as the run holds it, else as the capture
    *  holds it (`capturedParsed`), undefined where neither holds it or the parser refuses it (an

@@ -71,7 +71,8 @@ type RebuildDependencies = {
     follow?: FollowReads
   ) => Promise<DispatchCapture>;
   /** The transcript of the session at `sessionPath`, its lines one at a time, as they arrive
-   *  (sessionStoreRead), so no whole transcript is held. */
+   *  (sessionStoreRead), so the stage's own process holds no whole transcript; psql holds one,
+   *  since it receives the query's one value whole through libpq before it prints a line. */
   transcript: (sessionPath: string) => AsyncIterable<string>;
   /** GitHub's id of the repository the name `<owner>/<repo>` resolves to, which for a renamed
    *  repository's earlier name is the repository it is now (githubRepositoryId). */
@@ -449,9 +450,10 @@ SELECT content || COALESCE((
 FROM public.omp_session_files WHERE path = :'session_path';`;
 
 /** The transcript at `sessionPath` in the read-only session store, its lines one at a time as
- * psql writes them, so no whole transcript is held: each line once its newline arrives, then the
- * last, once psql has exited 0. A failed exit refuses the read; a reader that stops before the end
- * stops psql. */
+ * psql writes them, so the stage's own process holds no whole transcript: each line once its
+ * newline arrives, then the last, once psql has exited 0. psql itself receives the query's one
+ * value, the whole transcript, through libpq before it prints a line, so the pod still holds it
+ * whole in psql. A failed exit refuses the read; a reader that stops before the end stops psql. */
 async function* sessionStoreRead(sessionPath: string, env: Environment): AsyncGenerator<string> {
   const proc = Bun.spawn(
     [

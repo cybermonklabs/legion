@@ -107,6 +107,17 @@ const repositorySchema = new URL(
   import.meta.url
 );
 
+/** The fixture's Dispatch: its read of the case's issue answered with `issueBody`, and each other
+ * read with `otherBody`, every one captured. */
+function dispatchAnswering(issueBody: unknown, otherBody: unknown) {
+  return async (_: unknown, paths: readonly string[]) => ({
+    answers: paths.map((route) =>
+      capturedAnswer(route, route === issuePath ? issueBody : otherBody)
+    ),
+    uncaptured: [],
+  });
+}
+
 function fixture(task = "Decide the next action.") {
   const dir = fresh();
   const objects = new Map<string, string>();
@@ -124,14 +135,7 @@ function fixture(task = "Decide the next action.") {
       },
       blockSchema: async (_commit: string, _directory: string) =>
         readFile(repositorySchema, "utf8"),
-      async dispatch(_: unknown, paths: readonly string[]) {
-        return {
-          answers: paths.map((route) =>
-            capturedAnswer(route, route === issuePath ? issue : [before])
-          ),
-          uncaptured: [],
-        };
-      },
+      dispatch: dispatchAnswering(issue, [before]),
       async *transcript(sessionPath: string) {
         expect(sessionPath).toBe(kase.session.path);
         yield JSON.stringify({
@@ -206,21 +210,10 @@ test("rebuild refuses a case of another repository", async () => {
   expect(fetches).toEqual([]);
 });
 
-/** The fixture's Dispatch with its issue read naming `resolved` as the issue's repository
- * (`resolved_repo`), as Dispatch names it as of a turn before the repository's rename. */
-function resolvingTo(resolved: string) {
-  return async (_: unknown, paths: readonly string[]) => ({
-    answers: paths.map((route) =>
-      capturedAnswer(route, route === issuePath ? { ...issue, resolved_repo: resolved } : [before])
-    ),
-    uncaptured: [],
-  });
-}
-
 /** GitHub's id of the repository each name these rows read resolves to: `sjawhar/legion`, the
  * case's repository's name before its rename, resolves to `cybermonklabs/legion`, as GitHub
- * answered both on 2026-12-07; `example-org/other-repo` is another repository. The names GitHub
- * read, in order, go in `read`. */
+ * answered both; `example-org/other-repo` is another repository. The names GitHub read, in order,
+ * go in `read`. */
 function githubIds(read: string[]) {
   const ids: Record<string, number> = {
     "cybermonklabs/legion": 1146927990,
@@ -248,7 +241,7 @@ test("rebuild stages a case whose issue Dispatch names by an earlier name that G
     {},
     {
       ...deps,
-      dispatch: resolvingTo("sjawhar/legion"),
+      dispatch: dispatchAnswering({ ...issue, resolved_repo: "sjawhar/legion" }, [before]),
       repositoryId: githubIds(read),
       async runJobs(object) {
         staged = StagedCase.parse(JSON.parse(stagedObject(objects, object)));
@@ -270,7 +263,11 @@ test("rebuild refuses a case whose issue Dispatch names in a repository GitHub r
     kase,
     dir,
     {},
-    { ...deps, dispatch: resolvingTo("example-org/other-repo"), repositoryId: githubIds(read) }
+    {
+      ...deps,
+      dispatch: dispatchAnswering({ ...issue, resolved_repo: "example-org/other-repo" }, [before]),
+      repositoryId: githubIds(read),
+    }
   ).catch((error: unknown) => error);
   expect(result).toEqual(
     new Error(
@@ -291,7 +288,7 @@ test("rebuild refuses a case whose repository's earlier name GitHub could not be
     {},
     {
       ...deps,
-      dispatch: resolvingTo("sjawhar/legion"),
+      dispatch: dispatchAnswering({ ...issue, resolved_repo: "sjawhar/legion" }, [before]),
       async repositoryId(name) {
         throw new Error(`GET https://api.github.com/repos/${name} answered 503`);
       },
@@ -4372,17 +4369,10 @@ withGo.describe("a legion built from this checkout", () => {
   // member beside the token id staged with it.
   test("answers the stage's credentials scan: an act's token id in a captured read staged, a secret beside it refused by generic-api-key", async () => {
     const tokenId = randomUUID();
-    /** The fixture's Dispatch, each read but the issue's answered with a comment whose author
-     *  acted under a personal token, as Dispatch names that token's id in the author's `act`. */
-    function actedUnder(act: Record<string, string>) {
-      const author = { kind: "person", id: "person-1", act: { session: "ses-owner", ...act } };
-      return async (_: unknown, paths: readonly string[]) => ({
-        answers: paths.map((route) =>
-          capturedAnswer(route, route === issuePath ? issue : [{ ...before, author }])
-        ),
-        uncaptured: [],
-      });
-    }
+    // Each read but the issue's is answered with a comment whose author acted under a personal
+    // token, as Dispatch names that token's id in the author's `act`.
+    const author = { kind: "person", id: "person-1" };
+    const acting = { session: "ses-owner", token_id: tokenId };
     const scanCredentials = (file: string) => scanForCredentials(file, legion);
     const staged = fixture();
     await rebuild(
@@ -4391,7 +4381,9 @@ withGo.describe("a legion built from this checkout", () => {
       {},
       {
         ...staged.deps,
-        dispatch: actedUnder({ token_id: tokenId, token_name: "ci" }),
+        dispatch: dispatchAnswering(issue, [
+          { ...before, author: { ...author, act: { ...acting, token_name: "ci" } } },
+        ]),
         scanCredentials,
       }
     );
@@ -4404,7 +4396,12 @@ withGo.describe("a legion built from this checkout", () => {
       {},
       {
         ...secret.deps,
-        dispatch: actedUnder({ token_id: tokenId, token: randomBytes(20).toString("hex") }),
+        dispatch: dispatchAnswering(issue, [
+          {
+            ...before,
+            author: { ...author, act: { ...acting, token: randomBytes(20).toString("hex") } },
+          },
+        ]),
         scanCredentials,
       }
     ).catch((error: unknown) => error);

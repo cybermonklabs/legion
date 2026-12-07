@@ -116,10 +116,11 @@ export interface PlanTaskBlock {
   malformed: boolean;
   body: string;
 }
-/** A word of `steps` as plan.ParseSteps's strings.Fields cuts one: a run of characters outside
- * Unicode White_Space, which is the set Go's unicode.IsSpace reports. It differs from JavaScript's
- * `\s` on U+0085 and U+FEFF (packages/contracts/src/go-blank.ts). */
-const STEP_WORD = /\P{White_Space}+/gu;
+/** A word of `steps` as plan.ParseSteps's strings.Fields cuts one, and of `parent` as
+ * plan.ParentOf's does (plan-refusal.ts): a run of characters outside Unicode White_Space, which is
+ * the set Go's unicode.IsSpace reports. It differs from JavaScript's `\s` on U+0085 and U+FEFF
+ * (packages/contracts/src/go-blank.ts). */
+export const STEP_WORD = /\P{White_Space}+/gu;
 /** Canonical tasks with their decoded steps cut into words; no Markdown parsing happens here. A
  * task whose steps hold a word and name no role is malformed; a task with no `steps`, or with one
  * of no word, names no step, which ParseSteps takes, and is not. */

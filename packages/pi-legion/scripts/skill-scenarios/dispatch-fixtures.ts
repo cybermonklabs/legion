@@ -19,6 +19,7 @@ import {
   type ParsedText,
   SOURCE_FILES,
 } from "./dispatch-blocks";
+import { artifactSlug } from "./dispatch-model";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { type PlanTask, planTasks, type StoredText } from "./plan-tasks";
 import { shellWord } from "./rebuild";
@@ -115,14 +116,20 @@ export function storedPlanTasks(markdown: string): PlanTask[] {
 }
 
 /** What the replay names of `markdown` stored as `document`'s text (StoredText, `storedText` on
- * the write's line): the document's id, its issue and its name, the text the real test parser
- * stored and its canonical plan tasks. */
+ * the write's line): the document's id, its issue and its name; its reference as the replay names
+ * a document an upload made, `dispatch://<issue>/artifact/<slug of its name>`; the text the real
+ * test parser stored and its canonical plan tasks. */
 export function storedTextFor(
   document: Pick<StoredText, "artifact" | "issue" | "name">,
   markdown: string
 ): StoredText {
   const stored = storedText(markdown);
-  return { ...document, markdown: stored.markdown, planTasks: planTasks(stored.blocks) };
+  return {
+    ...document,
+    reference: `dispatch://${document.issue}/artifact/${artifactSlug(document.name)}`,
+    markdown: stored.markdown,
+    planTasks: planTasks(stored.blocks),
+  };
 }
 
 let nestingParser: DispatchParser | undefined;

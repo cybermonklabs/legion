@@ -359,9 +359,14 @@ test("the stand-in records only the canonical task blocks beside fenced examples
   const writes = replay(capture, { at });
   const { id, storedText } = await uploaded(writes, plan);
   expect(storedText?.planTasks).toEqual(
-    ids.map((id) => ({ id, steps: "implementer reviewer", body: "The task." }))
+    ids.map((id) => ({ id, steps: "implementer reviewer", parent: null, body: "The task." }))
   );
-  expect(storedText).toMatchObject({ artifact: id, issue: "DEMO-21", name: "plan.md" });
+  expect(storedText).toMatchObject({
+    artifact: id,
+    issue: "DEMO-21",
+    name: "plan.md",
+    reference: "dispatch://DEMO-21/artifact/plan-md",
+  });
   expect(
     listedBlocks(writes, id)
       .filter(([type]) => type === "plan_task")
@@ -401,7 +406,11 @@ test("stored upload lines keep each document's canonical plan tasks for scoring"
   for (const [index, fixture] of PLAN_PARSER_CASES.entries()) {
     const line = lines[index];
     if (line === undefined || !isAnsweredWrite(line)) throw new Error("missing answered upload");
-    expect(line.storedText).toMatchObject({ issue: "DEMO-21", name: `plan-${index}.md` });
+    expect(line.storedText).toMatchObject({
+      issue: "DEMO-21",
+      name: `plan-${index}.md`,
+      reference: `dispatch://DEMO-21/artifact/plan-${index}-md`,
+    });
     expect(line.storedText?.planTasks.length).toBe(fixture.tasks);
     if (fixture.tasks === 1 && fixture.review) {
       expect(line.storedText?.planTasks).toEqual([
@@ -413,14 +422,15 @@ test("stored upload lines keep each document's canonical plan tasks for scoring"
               : fixture.name === "named entity tab"
                 ? "implementer\treviewer"
                 : "implementer reviewer",
+          parent: null,
           body: "Implement on Claude, review on GPT.",
         },
       ]);
     }
     if (fixture.name === "families only in attributes and another task")
       expect(line.storedText?.planTasks).toEqual([
-        { id: "build", steps: "implementer reviewer", body: "Build it." },
-        { id: "other", steps: "planner", body: "Claude and GPT." },
+        { id: "build", steps: "implementer reviewer", parent: null, body: "Build it." },
+        { id: "other", steps: "planner", parent: null, body: "Claude and GPT." },
       ]);
   }
 });
@@ -518,6 +528,34 @@ test("owner-cases scores each plan's final stored state across the replay's uplo
   expect(arrived.scores).toEqual([
     { plans: 0, review: false },
     { plans: 1, review: true },
+  ]);
+});
+
+// Catches: a stored text whose `reference` is not the document as Legion's daemon reads a plan's
+// `parent` against it (dispatch.DocumentRef): an issue's primary document, a filing's spec or a
+// captured spec, named by its slug, or a document an upload made named as the primary, so the
+// scorer would read a parent of the plan's own document as one of another (plan-refusal.ts).
+test("a stored text names its document as Legion's daemon reads a parent against it: the primary as spec, any other by its slug", async () => {
+  const writes = replay(capture, { at, filed: ["DEMO-30"] });
+  const filed = await send(writes, "POST", "/api/v1/issues", {
+    project: "DEMO",
+    title: "Child one",
+    spec: "# Child one\n",
+    actor,
+  });
+  const plan = await send(writes, "POST", "/api/v1/issues/DEMO-30/artifacts", {
+    name: "Plan of DEMO 30.md",
+    content: "# Plan\n",
+    actor,
+  });
+  const edited = await send(writes, "POST", "/api/v1/artifacts/art-21/edits", {
+    ops: [{ op: "insert", after: "end", markdown: "Added." }],
+    actor,
+  });
+  expect([filed, plan, edited].map((sent) => [sent.status, sent.storedText?.reference])).toEqual([
+    [201, "dispatch://DEMO-30/spec"],
+    [201, "dispatch://DEMO-30/artifact/plan-of-demo-30-md"],
+    [200, "dispatch://DEMO-21/spec"],
   ]);
 });
 

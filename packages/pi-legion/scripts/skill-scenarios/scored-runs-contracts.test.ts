@@ -766,9 +766,10 @@ test("each log line of a run parses, and one with an unknown field does not", ()
 // pointers, or a parser's refusal with no status or a status of no refusal) taken; or a write with
 // no answer taken as an answered one; or an owner-cases row with no refusedWrites,
 // dispatchRefusals, parser, planned, refused, ownerTextReads or uncapturedWrites record, a refused
-// plan named by no issue key, an uncaptured write on it that names no method or no reason or is
-// recorded as one `<METHOD> <path>` string in place of a refused write's shape, or a parser that
-// is no commit.
+// plan named by no issue key, by its issue alone or with a cause none of plan.FromBlocks's, an
+// uncaptured write on it that names no method or no reason or is recorded as one `<METHOD> <path>`
+// string in place of a refused write's shape, or a parser that is no commit; or a stored text
+// with no reference of its document, or a task of it with no parent field.
 test("the replay's read and write rows parse with and without the answered case's fields", () => {
   const read = {
     at: AT,
@@ -790,11 +791,14 @@ test("the replay's read and write rows parse with and without the answered case'
     error:
       'markdown is not a Proof document: outside Proof schema: typed block "check" is unclosed at document level',
   };
-  const planTasks = [{ id: "build}one", steps: "implementer\nreviewer", body: "Build on Claude." }];
+  const planTasks = [
+    { id: "build}one", steps: "implementer\nreviewer", parent: null, body: "Build on Claude." },
+  ];
   const storedText = {
     artifact: "art-plan",
     issue: "DEMO-21",
     name: "plan.md",
+    reference: "dispatch://DEMO-21/artifact/plan-md",
     markdown:
       ':::plan_task{id="build}one" steps="implementer&#xA;reviewer"}\nBuild on Claude.\n:::\n',
     planTasks,
@@ -827,6 +831,10 @@ test("the replay's read and write rows parse with and without the answered case'
         ReplayWriteLine,
         { ...write, answered: true, status: 200, storedText: { ...storedText, planTasks: [] } },
       ],
+      "an answered upload of a document whose reference the replay does not know": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, storedText: { ...storedText, reference: null } },
+      ],
       "a write Dispatch refuses, answered": [
         ReplayWriteLine,
         { ...write, answered: true, status: 409 },
@@ -850,6 +858,7 @@ test("the replay's read and write rows parse with and without the answered case'
     "an answered write with its broken pointers",
     "an answered upload with its stored text and canonical plan tasks",
     "an answered edit whose stored text holds no task",
+    "an answered upload of a document whose reference the replay does not know",
     "a write Dispatch refuses, answered",
     "a write Dispatch's own code refuses, answered",
     "a refused write",
@@ -930,6 +939,26 @@ test("the replay's read and write rows parse with and without the answered case'
         ReplayWriteLine,
         { ...write, answered: true, status: 201, storedText: without(storedText, "planTasks") },
       ],
+      "a stored text with no reference": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, storedText: without(storedText, "reference") },
+      ],
+      "a stored text with an empty reference": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, storedText: { ...storedText, reference: "" } },
+      ],
+      "a task with no parent": [
+        ReplayWriteLine,
+        {
+          ...write,
+          answered: true,
+          status: 201,
+          storedText: {
+            ...storedText,
+            planTasks: [{ id: "a", steps: "implementer", body: "Build on Claude." }],
+          },
+        },
+      ],
       "a task without its actual body": [
         ReplayWriteLine,
         {
@@ -990,7 +1019,7 @@ test("the replay's read and write rows parse with and without the answered case'
       "an owner-cases row with none": [RunRow, { ...row, refusedWrites: [] }],
       "an owner-cases row with a plan the daemon refused": [
         RunRow,
-        { ...row, refusedWrites: [], refused: ["DEMO-21"] },
+        { ...row, refusedWrites: [], refused: [{ issue: "DEMO-21", cause: "parent-cycle" }] },
       ],
       "an owner-cases row with its uncaptured writes": [
         RunRow,
@@ -1035,7 +1064,15 @@ test("the replay's read and write rows parse with and without the answered case'
       ],
       "a refused plan named by no issue key": [
         RunRow,
-        { ...row, refusedWrites: [], refused: ["demo-21"] },
+        { ...row, refusedWrites: [], refused: [{ issue: "demo-21", cause: "parent-cycle" }] },
+      ],
+      "a refused plan named by its issue alone": [
+        RunRow,
+        { ...row, refusedWrites: [], refused: ["DEMO-21"] },
+      ],
+      "a refused plan with a cause none of FromBlocks's": [
+        RunRow,
+        { ...row, refusedWrites: [], refused: [{ issue: "DEMO-21", cause: "unknown-role" }] },
       ],
       "an owner-cases row with no ownerTextReads record": [
         RunRow,

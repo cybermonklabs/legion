@@ -6,26 +6,33 @@
 import { z } from "zod";
 import { issueKey, nonEmpty } from "./record-values";
 
-/** One `plan_task` block of a stored text (`planTasks`): its id, the value of its `steps` attribute
- *  as the parser decodes it, null where the block names none, and its body: the canonical markdown
- *  of each content block it holds, a block that holds no other block, in document order with a
- *  blank line between two, leaving out every block a nested `plan_task` holds. So the body holds
- *  neither its own opening or closing line and attributes, nor a container's, nor another task's
- *  text. */
+/** One `plan_task` block of a stored text (`planTasks`): its id, the values of its `steps` and
+ *  `parent` attributes as the parser decodes them, each null where the block names none, and its
+ *  body: the canonical markdown of each content block it holds, a block that holds no other block,
+ *  in document order with a blank line between two, leaving out every block a nested `plan_task`
+ *  holds. So the body holds neither its own opening or closing line and attributes, nor a
+ *  container's, nor another task's text. */
 export const PlanTask = z.strictObject({
   id: z.string(),
   steps: z.string().nullable(),
+  parent: z.string().nullable(),
   body: z.string(),
 });
 export type PlanTask = z.infer<typeof PlanTask>;
 
 /** A text document's stored state after a write that stored its text (`storedText` on the write's
- *  line, replay-writes.ts): the document's id, its issue and its name, the markdown stored, and its
- *  plan tasks (PlanTask) in document order, an empty list where the text holds none. */
+ *  line, replay-writes.ts): the document's id, its issue and its name; the document as a reference
+ *  to one of its blocks names it before its `#b-`, which Legion's daemon reads each task's `parent`
+ *  against (`reference`, the `document` of plan.FromBlocks, as dispatch.DocumentRef writes it):
+ *  `dispatch://<issue>/spec` for its issue's primary document, `dispatch://<issue>/artifact/<slug>`
+ *  for any other, null for one the replay knows neither as its issue's primary nor by a slug; the
+ *  markdown stored, and its plan tasks (PlanTask) in document order, an empty list where the text
+ *  holds none. */
 export const StoredText = z.strictObject({
   artifact: nonEmpty,
   issue: issueKey,
   name: nonEmpty,
+  reference: nonEmpty.nullable(),
   markdown: z.string(),
   planTasks: z.array(PlanTask),
 });
@@ -68,7 +75,14 @@ export function planTasks(blocks: readonly TextBlock[]): PlanTask[] {
       const next = held[index + 1];
       if (next === undefined || !holds(block, next)) body.push(block.markdown);
     }
-    const steps = task.attributes?.find((attribute) => attribute.name === "steps")?.value;
-    return [{ id: task.id, steps: steps ?? null, body: body.join("\n\n") }];
+    const attributes = new Map(task.attributes?.map((each) => [each.name, each.value]));
+    return [
+      {
+        id: task.id,
+        steps: attributes.get("steps") ?? null,
+        parent: attributes.get("parent") ?? null,
+        body: body.join("\n\n"),
+      },
+    ];
   });
 }
