@@ -11,9 +11,24 @@ import (
 // checkStatesSeqVersion is the version of the migration that adds the cursor of the boot's
 // catch-up of check states, so the test can migrate through everything before it whatever lands
 // beside it.
-const checkStatesSeqVersion = 20261206060718
+const checkStatesSeqVersion = 20261207134403
 
-// 20261206060718 gives every issue the release before recorded a catch-up cursor of 0, so its
+// runTheCheckStatesWaysBack runs on conn, newest first, the way back of this migration, which drops
+// issues.check_states_seq, and that of 20261207134402_check_states, which drops check_states and
+// check_state_sets, each with its own version row: the cursor's runs with the check states'
+// whenever that one runs. A test that walks the ways back of every migration above an older one
+// down to that one runs them first of all, before the way back of
+// 20261207001429_production_check_of_each_merge, since the ways back of a rollback run newest first.
+func runTheCheckStatesWaysBack(t *testing.T, conn *wayBackConn) {
+	t.Helper()
+	for _, version := range []int{checkStatesSeqVersion, checkStatesVersion} {
+		if _, err := conn.run(t, checkStatesWayBack(t, version), ""); err != nil {
+			t.Fatalf("run the way back of %d: %v", version, err)
+		}
+	}
+}
+
+// 20261207134403 gives every issue the release before recorded a catch-up cursor of 0, so its
 // first catch-up reads its event log from the start. The column is nullable with a default of 0
 // and refuses a negative number. The release before names no column it adds, and its insert of an
 // issue still lands, at 0.
@@ -59,7 +74,7 @@ func TestTheCheckStatesCursorMigrationAndItsWayBack(t *testing.T) {
 	must(`update issues set check_states_seq = 7 where key = 'ACME-1'`)
 
 	must(checkStatesWayBack(t, checkStatesSeqVersion))
-	const left = `select row((select count(*) from issues), (select count(*) from schema_version where version = 20261206060718),
+	const left = `select row((select count(*) from issues), (select count(*) from schema_version where version = 20261207134403),
 		(select count(*) from information_schema.columns where table_schema = current_schema() and table_name = 'issues' and column_name = 'check_states_seq'))::text`
 	if got, want := rowsAsText(t, store, left), []string{"(2,0,0)"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the way back (issues, the migration's row, the cursor column) = %v, want %v: both issues kept, the row and the column gone", got, want)

@@ -13,7 +13,7 @@ import (
 
 // checkStatesVersion is the version of the migration this file tests, so the test can migrate
 // through everything before it whatever lands beside it.
-const checkStatesVersion = 20261206060717
+const checkStatesVersion = 20261207134402
 
 // checkStatesWayBack is the transaction the header of migration version gives an operator to run
 // through psql: its lines from `begin;` through `commit;`, each without the header's marker. A
@@ -50,7 +50,7 @@ func checkStatesWayBack(t *testing.T, version int) string {
 	return ""
 }
 
-// 20261206060717 creates the two tables of the check states, empty, and keeps every issue the
+// 20261207134402 creates the two tables of the check states, empty, and keeps every issue the
 // release before recorded. The release before names neither table, and its insert of an issue
 // still lands.
 //
@@ -85,7 +85,7 @@ func TestTheCheckStatesMigrationAndItsWayBack(t *testing.T) {
 	exec(`insert into check_state_sets (issue, repo, head, checks, dispatch_seq) values ('ACME-1', 'acme/widgets', 'h', '{k1}', 5)`)
 
 	exec(checkStatesWayBack(t, checkStatesVersion))
-	const left = `select row((select count(*) from issues), (select count(*) from schema_version where version = 20261206060717))::text`
+	const left = `select row((select count(*) from issues), (select count(*) from schema_version where version = 20261207134402))::text`
 	if got, want := rowsAsText(t, store, tables), []string{"", ""}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the tables after the way back = %v, want neither", got)
 	}

@@ -40,8 +40,8 @@ const (
 	statesHeadTwo   = "2222222222222222222222222222222222222222"
 	statesHeadThree = "3333333333333333333333333333333333333333"
 
-	checkStatesMigrationFile       = "internal/store/migrations/20261206060717_check_states.up.sql"
-	checkStatesCursorMigrationFile = "internal/store/migrations/20261206060718_check_states_seq.up.sql"
+	checkStatesMigrationFile       = "internal/store/migrations/20261207134402_check_states.up.sql"
+	checkStatesCursorMigrationFile = "internal/store/migrations/20261207134403_check_states_seq.up.sql"
 )
 
 // stateLogs is the stand-in Dispatch of the boot's catch-up (awaitingDispatch) holding one event

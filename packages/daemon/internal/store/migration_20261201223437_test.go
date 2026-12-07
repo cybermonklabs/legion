@@ -355,9 +355,11 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // The way back of the release that closes an issue when its checks pass, run as its header carries it:
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
-// the rows the release before cannot decode and keeps every other. Twenty migrations stand above
-// this one. The test migrates the store through 20261207001429_production_check_of_each_merge,
-// so it holds all of them, and their ways back run first, newest first: the production
+// the rows the release before cannot decode and keeps every other. Twenty-two migrations stand
+// above this one. The test migrates the store through 20261207134403_check_states_seq, so it
+// holds all of them, and their ways back run first, newest first: the check states cursor's
+// 20261207134403, which drops issues.check_states_seq, 20261207134402_check_states', which
+// drops check_states and check_state_sets (runTheCheckStatesWaysBack), the production
 // check of each merge's, 20261205212853_claim_launch_failure_times', which takes its keys
 // off the queued supervise starts and notices and drops its columns of claims, issues
 // and plan_tasks, 20261205174728_release_cyber_policy_holds', which deletes only its
@@ -396,10 +398,11 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
-	migrateThrough(t, store, checkOfEachMergeVersion)
+	migrateThrough(t, store, checkStatesSeqVersion)
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
+	runTheCheckStatesWaysBack(t, conn)
 	if _, err := conn.run(t, wayBackOf(t, checkOfEachMergeVersion, "production check of each merge"), ""); err != nil {
 		t.Fatalf("run the way back of the production check of each merge: %v", err)
 	}
@@ -480,7 +483,7 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	t.Parallel()
 	blockA, blockB := doneByChecksWayBack(t)
-	// The store holds every migration, fourteen of them above the outbox kinds, and seeded
+	// The store holds every migration, sixteen of them above the outbox kinds, and seeded
 	// runs the ways back of eleven of those first, newest first, as a rollback past them
 	// runs them: 20261205212853_claim_launch_failure_times', which takes its keys off
 	// the queued supervise starts and notices and drops its columns of claims, issues and
@@ -494,7 +497,9 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	// 20261203110224_claim_session_agent's, which drops claims.session_agent and its function, and
 	// 20261203085337_phase_step_key's, which writes the key (issue, role) of phases again. Seeded
 	// runs neither the production check of each merge's, which touches only its own version
-	// row, production_checks and queued check_bound rows, nor 20261204085751_cap_prompt's, and
+	// row, production_checks and queued check_bound rows, nor the check states' two,
+	// 20261207134402_check_states' and 20261207134403_check_states_seq's, which touch only their
+	// own tables and issues.check_states_seq, nor 20261204085751_cap_prompt's, and
 	// 20261205224500_pod_releases_issue_suspending carries none. This test compares the store only
 	// with itself before block B.
 	seeded := func(t *testing.T) (*Store, *wayBackConn) {

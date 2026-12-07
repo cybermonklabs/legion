@@ -1,4 +1,4 @@
--- 20261206060717_check_states.up.sql — the daemon keeps the newest state of each before_merge
+-- 20261207134402_check_states.up.sql — the daemon keeps the newest state of each before_merge
 -- check at each head of an issue, and each head's set of checks, from Dispatch's
 -- check.state_changed (intake.DispatchCheckState).
 --
@@ -19,7 +19,7 @@
 --   begin;
 --   drop table if exists check_states;
 --   drop table if exists check_state_sets;
---   delete from schema_version where version = 20261206060717;
+--   delete from schema_version where version = 20261207134402;
 --   commit;
 --   SQL
 --
@@ -28,7 +28,7 @@
 -- deleted, store.apply finds no row of this version and runs this file again, which creates the
 -- tables empty. Without the way back, the rows this release held stand, and the roll-forward's
 -- catch-up of check states holds the state events the release before took as no fact, which come
--- after its cursor. With it, and with the way back of 20261206060718_check_states_seq, which runs
+-- after its cursor. With it, and with the way back of 20261207134403_check_states_seq, which runs
 -- with it, the roll-forward's first boot reads from the start the event log of each issue that is
 -- not done and does not linger, and holds that issue's states again.
 create table check_states (

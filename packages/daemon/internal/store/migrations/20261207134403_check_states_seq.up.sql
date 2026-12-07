@@ -1,4 +1,4 @@
--- 20261206060718_check_states_seq.up.sql — the cursor of the boot's catch-up of check states.
+-- 20261207134403_check_states_seq.up.sql — the cursor of the boot's catch-up of check states.
 --
 -- issues.check_states_seq is the sequence of the issue's Dispatch event log up to which the
 -- daemon's boot has read its check.state_changed events (the daemon's catchUpCheckStates,
@@ -18,7 +18,7 @@
 --   PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
 --   begin;
 --   alter table issues drop column if exists check_states_seq;
---   delete from schema_version where version = 20261206060718;
+--   delete from schema_version where version = 20261207134403;
 --   commit;
 --   SQL
 --
@@ -26,7 +26,7 @@
 -- rather than to the release before, which needs neither. With the column gone and the row
 -- deleted, store.apply finds no row of this version and runs this file again, which adds the
 -- column at 0, so the roll-forward's first catch-up reads each issue's event log from the start.
--- The way back of 20261206060717_check_states drops the states and leaves this cursor, so that way
+-- The way back of 20261207134402_check_states drops the states and leaves this cursor, so that way
 -- back runs with this one: with the cursor kept, the roll-forward's catch-up would read each log
 -- only after it, and the states the drop took would be held again only when each check's next
 -- event arrives.
