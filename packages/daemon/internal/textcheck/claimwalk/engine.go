@@ -20,6 +20,9 @@ type ssaStatement struct {
 }
 
 func walkSSA(root, table string, methods ...string) (Result, error) {
+	if err := libpgQueryMissing(); err != nil {
+		return Result{}, err
+	}
 	relation := newTableRelation(table)
 	var output Result
 	var found []ssaStatement

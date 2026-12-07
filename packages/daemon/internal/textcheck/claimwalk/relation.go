@@ -1,13 +1,10 @@
 package claimwalk
 
 import (
-	"errors"
 	"slices"
 	"strings"
-	"sync"
 
 	pg_query "github.com/pganalyze/pg_query_go/v6"
-	"github.com/pganalyze/pg_query_go/v6/parser"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
@@ -30,12 +27,6 @@ type tableRead struct {
 func newTableRelation(table string) *tableRelation {
 	return &tableRelation{table: table, reads: map[string]tableRead{}, named: map[string]bool{}}
 }
-
-// libpgQuery makes the walk's calls of libpg_query one at a time:
-// pg_query_scan and pg_query_parse each point the process's standard error
-// at a pipe of their own until they return, so two calls at once can leave
-// it at a pipe one of them has closed.
-var libpgQuery sync.Mutex
 
 // relationWords are the tokens after which namesRelation counts a token that
 // names the table: FROM, JOIN, UPDATE, INTO, USING, TABLE, ONLY, TRUNCATE,
@@ -198,34 +189,15 @@ func holdsRelation(message protoreflect.Message, table string) bool {
 	return found
 }
 
-// scan gives the tokens PostgreSQL's scanner reads in reading.
-func scan(reading string) ([]*pg_query.ScanToken, error) {
-	libpgQuery.Lock()
-	defer libpgQuery.Unlock()
-	result, err := pg_query.Scan(reading)
-	if err != nil {
-		return nil, err
-	}
-	return result.GetTokens(), nil
-}
-
-// parse gives the parse tree PostgreSQL's parser reads in reading.
-func parse(reading string) (*pg_query.ParseResult, error) {
-	libpgQuery.Lock()
-	defer libpgQuery.Unlock()
-	return pg_query.Parse(reading)
-}
-
 // errorOffset is the byte of reading, a text the scanner refused with err,
-// at which err places the refusal: libpg_query counts the characters before
-// it, plus one, by the lengths their UTF-8 lead bytes give. It is reading's
-// first byte where err gives no place, and its last where err places the
-// refusal at its end.
+// at which err places the refusal (refusalCursor): libpg_query counts the
+// characters before it, plus one, by the lengths their UTF-8 lead bytes
+// give. It is reading's first byte where err gives no place, and its last
+// where err places the refusal at its end.
 func errorOffset(reading string, err error) int {
 	offset := 0
-	var refusal *parser.Error
-	if errors.As(err, &refusal) {
-		for characters := 1; characters < refusal.Cursorpos && offset < len(reading); characters++ {
+	if cursor, ok := refusalCursor(err); ok {
+		for characters := 1; characters < cursor && offset < len(reading); characters++ {
 			offset += utf8LeadLength(reading[offset])
 		}
 	}

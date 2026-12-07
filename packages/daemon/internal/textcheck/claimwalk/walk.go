@@ -423,7 +423,10 @@
 // the table, and is neither parsed nor scanned. Where the scanner refuses a
 // reading, the walk refuses the send at its line, naming the text. The walk
 // calls libpg_query one call at a time: each call points the process's
-// standard error at a pipe of its own until it returns.
+// standard error at a pipe of its own until it returns. pg_query_go builds
+// libpg_query only with cgo, so the walk runs only where cgo is on; a build
+// with cgo off, such as a cross build for another platform, compiles the
+// package and Walk refuses before it loads any source.
 //
 // Every folded string constant expression that names the table as a relation
 // must reach the text of a send the walk reads. The walk reads the whole text
