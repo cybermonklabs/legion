@@ -25,11 +25,12 @@ const holdSigningKey = "spec-vector-hold"
 // the columns processes.Register writes, this build's document schema numbers
 // (pmdoc.SchemaVersion, pmdoc.SchemaCreatable), owner lock protocol (store.OwnerLockProtocol) and
 // Legion state intake (processes.LegionStateIntake), that it reads the excerpts a document owes
-// from the document's row (processes.ExcerptsOwedByDocument), no embedder and no bucket, but with
-// keyword_spec_vectors 0, the one column that may differ: a row at 0 in the fleet columns reads
-// as a build before them, which holds every document read-only
-// (processes.Process.PredatesFleetColumns). The row's heartbeat is its insert's now(), which the
-// fleet read counts for store.OwnerLockLegacyWindow, longer than any test.
+// from the document's row (processes.ExcerptsOwedByDocument), that it holds block texts by the
+// rule (block_spans true), no embedder and no bucket, but with keyword_spec_vectors 0, the one
+// column that may differ: a row at 0 in the fleet columns reads as a build before them, which
+// holds every document read-only (processes.Process.PredatesFleetColumns). The row's heartbeat is
+// its insert's now(), which the fleet read counts for store.OwnerLockLegacyWindow, longer than
+// any test.
 //
 // It answers release, which deletes the row at once so the pass writes again; the test's cleanup
 // deletes it otherwise, and a second delete does nothing.
@@ -39,8 +40,8 @@ func HoldSpecVectors(t testing.TB, database *store.Store) (release func()) {
 	if err := database.Pool.QueryRow(t.Context(), `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys, schema_version,
 			schema_creatable, embedder_identity, file_store, owner_lock_protocol, legion_state_intake,
-			excerpts_owed_by_document, keyword_spec_vectors)
-		values (gen_random_uuid(), '', '', $1, $2, $3, '', false, $4, $5, $6, 0)
+			excerpts_owed_by_document, keyword_spec_vectors, block_spans)
+		values (gen_random_uuid(), '', '', $1, $2, $3, '', false, $4, $5, $6, 0, true)
 		returning instance::text`,
 		[]string{holdSigningKey}, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol,
 		processes.LegionStateIntake, processes.ExcerptsOwedByDocument).Scan(&instance); err != nil {

@@ -22,15 +22,16 @@ const (
 	blockSpansCopyMigration = 20261202155453
 )
 
-// mainBlockTextsUpsert is main's statement from internal/dispatch/refs/blocks.go:632-634, as an
-// earlier release's build runs it directly against document_block_texts.
+// mainBlockTextsUpsert is an earlier release's upsert of document_block_texts, which that release
+// runs directly against the table.
 const mainBlockTextsUpsert = `
 	insert into document_block_texts (artifact_id, block_id, version, text)
 	select $1::uuid, t.id, $2, t.text from unnest($3::text[], $4::text[]) as t (id, text)
 	on conflict (artifact_id, block_id, version) do update set text = excluded.text`
 
-// mainProcessRegisterInsert is main's registration insert from
-// internal/dispatch/processes/processes.go:398-402, omitting block_spans.
+// mainProcessRegisterInsert is an earlier release's registration insert into server_processes. It
+// names no block_spans, so its row holds the column's default false, and C1's check (block_spans)
+// refuses it.
 const mainProcessRegisterInsert = `
 	insert into server_processes (instance, commit, dashboard_build, signing_keys,
 		schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
@@ -563,9 +564,10 @@ func TestARemovedDocumentLeavesNothingOwed(t *testing.T) {
 	c2SQL := readBlockSpansTestdata(t, "block_texts_contract_2_drop.sql")
 
 	// api imports store, so calling api's HTTP removal route from package store would be an import
-	// cycle; both builds remove a document with `delete from artifacts where id = $1`
-	// (D/api/artifact_removal.go:167). Here we test both a document with legacy rows alone and one
-	// that also carries held spans rows referencing a holder in document_block_spans.
+	// cycle; both builds remove a document with `delete from artifacts where id = $1` (api's removal
+	// route, removeArtifact in internal/dispatch/api/artifact_removal.go). Here we test both a
+	// document with legacy rows alone and one that also carries held spans rows referencing a holder
+	// in document_block_spans.
 	cases := []struct {
 		name      string
 		withSpans bool
