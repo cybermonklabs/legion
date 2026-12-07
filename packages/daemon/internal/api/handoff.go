@@ -273,12 +273,6 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// A tester's plugin below the testing completion contract still sends its verdict, which the
 	// route takes and ignores: the check states decide the testing move, so nothing below reads the
 	// verdict's value, the key's verdict segment stays empty and the tester's row holds none.
-	verdictIgnored := grant.Role == claim.RoleTester && c.PluginContract < entryNumber(testingCompletionContract)
-	if req.Verdict != "" && !verdictIgnored {
-		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_NOT_TAKEN",
-			"A phase completion carries no verdict. Dispatch's check states decide the testing move. Send the completion again without verdict.")
-		return
-	}
 	// A tester may name the step to return to on any contract, whatever verdict it sent: the
 	// testing move uses the step only when the check states fail it.
 	if refusal := returnToRefusal(req, grant.Role == claim.RoleTester, fmt.Sprintf("this completion of phase %s of %s", issue.Phase, grant.Issue)); refusal != nil {
