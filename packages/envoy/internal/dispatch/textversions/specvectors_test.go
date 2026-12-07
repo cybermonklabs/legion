@@ -54,8 +54,8 @@ const issueSweptShare = 0.656
 
 // TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion reads two clones of a fixture of
 // production's shape (textversionstest.WriteProductionShape at sizeScale) filled with every row
-// whole (FillToHorizon): the template sizeTemplate, before the sweep, and sweptSizeTemplate, the
-// same rows after one whole sweep of the pass (SweepToEnd), which its Fill ran. It has three
+// whole (fillTemplateEvents): the template sizeTemplate, before the sweep, and sweptSizeTemplate,
+// the same rows after one whole sweep of the pass (SweepToEnd), which its Fill ran. It has three
 // leaves, each run only where the one before it passed.
 //
 // The first, on a clone of sizeTemplate, holds the fixture to the production figures it stands for
@@ -151,9 +151,9 @@ func TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion(t *testing.T
 // TestTheSweepStoresAReplacedIssueVersionsSpecVectorOnce clones its fixture, the template
 // sweepTemplate: short specs that hold each kind of version the pass handles
 // (textversionstest.WriteVersionKinds) and an issue whose replaced version is the halved spec
-// (textversionstest.WriteHalvedVersion), filled with every row whole (FillToHorizon). It has four
-// leaves over the clone, each starting from the state the one before it leaves, so each runs only
-// where the one before it passed.
+// (textversionstest.WriteHalvedVersion), filled with every row whole (fillTemplateEvents). It has
+// four leaves over the clone, each starting from the state the one before it leaves, so each runs
+// only where the one before it passed.
 //
 // The first sweeps the clone (SweepToEnd), which answers no error, so no comparison raised. Each
 // replaced issue version of every issue but the halved spec's is then marked 'version', and holds
@@ -164,14 +164,16 @@ func TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion(t *testing.T
 // version must name (VersionKinds). Each issue's latest version is whole and unmarked, and every
 // mark names an issue row. The second reads the halved spec's issue alone, whose replaced version
 // is the one row whose parts pass the size guard, and which issue_search_vector halved: that row
-// is marked 'row' and whole, with fewer lexemes than its spec version. It is read apart because
-// the rule's read makes each row's whole vector again, which for the halved spec alone takes a
-// third of a second or more. With its rows read, every issue row is, and the sweep examined each
-// replaced one and narrowed those marked 'version'. The third holds the relation
-// (store.TextVersions) to giving each 'version' row's whole vector back at a cut at which that
-// version holds. In the fourth a second sweep writes nothing; then, once the fill writes a new
-// spec version of two issues, the next batch narrows the version each replaced: a batch over the
-// issue's key (filler.sweepKeys) for one issue, and the next whole sweep for the other.
+// is marked 'row' and whole, with fewer lexemes than its spec version. Its rows' whole vectors are
+// the ones sweepTemplate's Fill made with issue_search_vector (sweepVersions.halvedWhole): making
+// the halved spec's again takes most of a second, and the function and the key, title and
+// markdown it reads are the ones the rule read would use here. With its rows read, every issue row
+// is, and the sweep examined each replaced one and narrowed those marked 'version'. The third
+// holds the relation (store.TextVersions) to giving each 'version' row's whole vector back at a
+// cut at which that version holds. In the fourth a second sweep writes nothing; then, once the
+// fill writes a new spec version of two issues, the next batch narrows the version each replaced:
+// a batch over the issue's key (filler.sweepKeys) for one issue, and the next whole sweep for the
+// other.
 func TestTheSweepStoresAReplacedIssueVersionsSpecVectorOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.OpenFilled(t, sweepTemplate)
@@ -207,7 +209,7 @@ func TestTheSweepStoresAReplacedIssueVersionsSpecVectorOnce(t *testing.T) {
 
 	if !t.Run("the halved spec's version is kept whole by the size guard", func(t *testing.T) {
 		halved := written.halved
-		halvedRows := issueRowsUnderTheRule(t, database, halved.Issue)
+		halvedRows := issueRowsWithWholes(t, database, written.halvedWhole, halved.Issue)
 		requireSweptRows(t, halvedRows, "after the sweep")
 		for _, row := range requireKeptWhole(t, halvedRows, halved, "the halved spec") {
 			if row.wholeLexemes >= row.specLexemes {
@@ -855,123 +857,164 @@ func keywordTableSizes(t *testing.T, database *store.Store) tableSizes {
 	return sizes
 }
 
-// TestTheSpecVectorPassWritesNothingWhileAnEarlierBuildServes fills three issues' events with
-// every row whole and runs the fill and its pass under Run while a live server_processes row stands
-// at keyword_spec_vectors 0 (textversionstest.HoldSpecVectors), a process of a build that reads a
-// narrowed row's stored vector as its whole one: the pass says it writes nothing, and every issue
-// row stays whole and unmarked, replaced rows that recompose among them. Once that row is gone and
-// the fill is woken, the pass's first sweep narrows and marks each replaced row as the rule
-// decides, and leaves each latest version whole and unmarked.
+// TestTheSpecVectorPassWritesNothingWhileAnEarlierBuildServes clones issuesTemplate, three issues'
+// events written and none filled, and has two leaves over the clone and one running fill, the
+// second run only where the first passed. The fill, and the live server_processes row the first
+// leaf writes at keyword_spec_vectors 0 (textversionstest.HoldSpecVectors), a process of a build
+// that reads a narrowed row's stored vector as its whole one, are the parent test's, which stops
+// the fill and deletes the row once it ends, so they last through the leaves. The fill runs on a
+// fake clock that stands still (Config.Clock), so a batch's rest takes no time and no timer of the
+// fill fires: after its first pass, it runs a pass when the test wakes it (Fill.Wake), and its
+// hold, renewed on no clock that moves, is planted to last a day.
+//
+// In the first the fill and its pass run under Run while that row stands, and fill the events with
+// every row whole: the pass says it writes nothing, and every issue row stays whole and unmarked,
+// replaced rows that recompose among them. In the second that row is gone and the fill is woken:
+// the pass's first sweep narrows and marks each replaced row as the rule decides, and leaves each
+// latest version whole and unmarked.
 func TestTheSpecVectorPassWritesNothingWhileAnEarlierBuildServes(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	textversionstest.SeedProject(t, database)
-	broker := events.NewBroker()
-	var written []textversionstest.Written
-	for n := 1; n <= 3; n++ {
-		written = append(written, textversionstest.WriteIssue(t, database, broker, n)...)
-	}
-	release := textversionstest.HoldSpecVectors(t, database)
-	fill := startFill(t, database, nil, true)
-	fill.AwaitLine(t, sweepHeldMessage)
-	var ids []int64
-	for _, event := range written {
-		if event.Versions > 0 {
-			ids = append(ids, event.ID)
+	database := storetest.OpenFilled(t, issuesTemplate)
+	written := issuesWritten
+	parent := t
+	// What the first leaf leaves for the second: the running fill, and the delete of the
+	// server_processes row that holds the pass.
+	var (
+		fill    *fillProcess
+		release func()
+	)
+
+	if !t.Run("while a process of an earlier build serves, the pass writes nothing and every issue row stays whole", func(t *testing.T) {
+		release = textversionstest.HoldSpecVectors(parent, database)
+		fill = startFillFor(t, parent, database, nil, true, func(config *Config) {
+			config.Clock = clocktest.New(fakeStart)
+		})
+		// The fake never moves to the hold's renewals, so the hold is kept live on the database's
+		// clock however long the test takes.
+		plantHoldExpiry(t, database, awaitLiveHolder(t, database, "a fill to take the hold"), 24*time.Hour)
+		// The wait ends on a batch the pass writes too, which the check below then fails on at
+		// once, rather than on the held line alone, which such a pass never logs.
+		testwait.Until(t, "the keyword spec vector pass to say it writes nothing, or to write a batch (the fill's log)", func() (string, bool) {
+			return fill.Log(), fill.Logged(t, sweepHeldMessage) || fill.Logged(t, sweepMessage) || fill.Logged(t, sweptMessage)
+		})
+		var ids []int64
+		for _, event := range written {
+			if event.Versions > 0 {
+				ids = append(ids, event.ID)
+			}
 		}
-	}
-	textversionstest.AwaitRowsUntil(t, database, ids, nil)
-	if fill.Logged(t, sweptMessage) || fill.Logged(t, sweepMessage) {
-		t.Fatalf("the pass wrote a batch while a process of an earlier build serves:\n%s", fill.Log())
-	}
-	if marks := countMarks(t, database); marks != 0 {
-		t.Fatalf("the pass wrote %d marks while a process of an earlier build serves; want none", marks)
-	}
-	narrowable := 0
-	for _, row := range issueRowsUnderTheRule(t, database) {
-		if !row.storedWhole {
-			t.Errorf("%s/%d does not hold its whole vector while a process of an earlier build serves", row.id, row.seq)
+		textversionstest.AwaitRowsUntil(t, database, ids, nil)
+		if fill.Logged(t, sweptMessage) || fill.Logged(t, sweepMessage) {
+			t.Fatalf("the pass wrote a batch while a process of an earlier build serves:\n%s", fill.Log())
 		}
-		if !row.latest && row.expected == "version" {
-			narrowable++
+		if marks := countMarks(t, database); marks != 0 {
+			t.Fatalf("the pass wrote %d marks while a process of an earlier build serves; want none", marks)
 		}
-	}
-	if narrowable == 0 {
-		t.Fatal("no replaced issue row recomposes, so the check that the held pass narrows none cannot fail")
+		narrowable := 0
+		for _, row := range issueRowsUnderTheRule(t, database) {
+			if !row.storedWhole {
+				t.Errorf("%s/%d does not hold its whole vector while a process of an earlier build serves", row.id, row.seq)
+			}
+			if !row.latest && row.expected == "version" {
+				narrowable++
+			}
+		}
+		if narrowable == 0 {
+			t.Fatal("no replaced issue row recomposes, so the check that the held pass narrows none cannot fail")
+		}
+	}) {
+		return
 	}
 
-	release()
-	fill.Wake()
-	fill.AwaitLine(t, sweptMessage)
-	requireSweptRows(t, issueRowsUnderTheRule(t, database), "once the process of the earlier build is gone")
-	if marks := countMarks(t, database); marks == 0 {
-		t.Fatal("the pass marked no row once the process of the earlier build was gone")
-	}
+	t.Run("once that process is gone, the first sweep narrows each replaced row as the rule decides", func(t *testing.T) {
+		release()
+		fill.Wake()
+		fill.AwaitLine(t, sweptMessage)
+		requireSweptRows(t, issueRowsUnderTheRule(t, database), "once the process of the earlier build is gone")
+		if marks := countMarks(t, database); marks == 0 {
+			t.Fatal("the pass marked no row once the process of the earlier build was gone")
+		}
+	})
 }
 
-// TestTheSpecVectorPassWritesNothingOnceItsHoldIsLost runs batches of the pass as a holder of the
-// fill's hold runs them (filler.holder). A batch under the live hold narrows the replaced rows of
-// one issue. Then the hold lapses and another holder takes it: the next batch, of a first sweep or
-// over an issue's key, finds that duty_holds no longer names its holder, answers duty.ErrHoldLost,
-// as a fill batch does, and writes nothing, no row and no mark. Then the event log is reset under
-// the fill's cursor: a batch with no hold finds the reset, answers it, and writes nothing, and so
-// does a sweep to the end, which answers an error; the next fill batch empties the table.
+// TestTheSpecVectorPassWritesNothingOnceItsHoldIsLost clones filledIssuesTemplate, three issues'
+// events filled with every row whole, and runs batches of the pass on it as a holder of the fill's
+// hold runs them (filler.holder). It has three leaves over the clone, each run only where the one
+// before it passed; the holds they take are the parent test's, released once it ends. In the
+// first the filler takes the hold, and a batch under the live hold narrows the replaced rows of
+// one issue. In the second the hold lapses and another holder takes it: the next batch, of a first
+// sweep or over an issue's key, finds that duty_holds no longer names its holder, answers
+// duty.ErrHoldLost, as a fill batch does, and writes nothing, no row and no mark. In the third the
+// event log is reset under the fill's cursor: a batch with no hold finds the reset, answers it,
+// and writes nothing, and so does a sweep to the end, which answers an error; the next fill batch
+// empties the table.
 func TestTheSpecVectorPassWritesNothingOnceItsHoldIsLost(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	textversionstest.SeedProject(t, database)
-	broker := events.NewBroker()
-	for n := 1; n <= 3; n++ {
-		textversionstest.WriteIssue(t, database, broker, n)
-	}
-	ctx := t.Context()
-	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
-		t.Fatalf("fill the issues' events: %v", err)
-	}
-	holder := uuid.New()
-	hold, err := duty.TryHold(ctx, database.Pool, fillHoldName, holder, holdOptions)
-	if err != nil || hold == nil {
-		t.Fatalf("take the fill's hold: %v, %v", hold, err)
-	}
-	t.Cleanup(func() { _ = hold.Release(context.Background()) })
+	database := storetest.OpenFilled(t, filledIssuesTemplate)
+	parent := t
 	fill := testFiller(database, nil, io.Discard)
-	fill.holder = holder
-	if result, err := fill.sweepKeys(ctx, []string{"ACME-1"}); err != nil || result.narrowed == 0 {
-		t.Fatalf("a batch over ACME-1 under the live hold did %+v, %v; want its replaced rows narrowed", result, err)
-	}
-	held := keywordState(t, database)
+	// What the first leaf leaves for the ones after it: the fill's hold, and the keyword table and
+	// its marks once the batch under the live hold wrote.
+	var (
+		hold *duty.Hold
+		held string
+	)
 
-	if err := hold.Lapse(ctx); err != nil {
-		t.Fatalf("let the fill's hold lapse: %v", err)
-	}
-	taken, err := duty.TryHold(ctx, database.Pool, fillHoldName, uuid.New(), holdOptions)
-	if err != nil || taken == nil {
-		t.Fatalf("another holder takes the lapsed hold: %v, %v", taken, err)
-	}
-	t.Cleanup(func() { _ = taken.Release(context.Background()) })
-	if result, err := fill.sweepFrom(ctx, sweepKey{}); !errors.Is(err, duty.ErrHoldLost) {
-		t.Errorf("a first sweep's batch whose hold another holder took did %+v, %v; want duty.ErrHoldLost", result, err)
-	}
-	if result, err := fill.sweepKeys(ctx, []string{"ACME-2", "ACME-3"}); !errors.Is(err, duty.ErrHoldLost) {
-		t.Errorf("a batch over two issues' keys whose hold another holder took did %+v, %v; want duty.ErrHoldLost", result, err)
-	}
-	if got := keywordState(t, database); got != held {
-		t.Fatalf("the batches whose hold was lost wrote: the table and its marks went from %s to %s", held, got)
+	if !t.Run("a batch under the live hold narrows the replaced rows of one issue", func(t *testing.T) {
+		fill.holder = uuid.New()
+		var err error
+		if hold, err = duty.TryHold(t.Context(), database.Pool, fillHoldName, fill.holder, holdOptions); err != nil || hold == nil {
+			t.Fatalf("take the fill's hold: %v, %v", hold, err)
+		}
+		parent.Cleanup(func() { _ = hold.Release(context.Background()) })
+		if result, err := fill.sweepKeys(t.Context(), []string{"ACME-1"}); err != nil || result.narrowed == 0 {
+			t.Fatalf("a batch over ACME-1 under the live hold did %+v, %v; want its replaced rows narrowed", result, err)
+		}
+		held = keywordState(t, database)
+	}) {
+		return
 	}
 
-	if _, err := database.Pool.Exec(ctx, `truncate events restart identity cascade`); err != nil {
-		t.Fatalf("reset the event log: %v", err)
+	if !t.Run("a batch whose hold another holder took answers duty.ErrHoldLost and writes nothing", func(t *testing.T) {
+		ctx := t.Context()
+		if err := hold.Lapse(ctx); err != nil {
+			t.Fatalf("let the fill's hold lapse: %v", err)
+		}
+		taken, err := duty.TryHold(ctx, database.Pool, fillHoldName, uuid.New(), holdOptions)
+		if err != nil || taken == nil {
+			t.Fatalf("another holder takes the lapsed hold: %v, %v", taken, err)
+		}
+		// The other holder keeps the hold until the test ends, through the third leaf too.
+		parent.Cleanup(func() { _ = taken.Release(context.Background()) })
+		if result, err := fill.sweepFrom(ctx, sweepKey{}); !errors.Is(err, duty.ErrHoldLost) {
+			t.Errorf("a first sweep's batch whose hold another holder took did %+v, %v; want duty.ErrHoldLost", result, err)
+		}
+		if result, err := fill.sweepKeys(ctx, []string{"ACME-2", "ACME-3"}); !errors.Is(err, duty.ErrHoldLost) {
+			t.Errorf("a batch over two issues' keys whose hold another holder took did %+v, %v; want duty.ErrHoldLost", result, err)
+		}
+		if got := keywordState(t, database); got != held {
+			t.Fatalf("the batches whose hold was lost wrote: the table and its marks went from %s to %s", held, got)
+		}
+	}) {
+		return
 	}
-	fill.holder = uuid.Nil
-	if result, err := fill.sweepFrom(ctx, sweepKey{}); err != nil || !result.reset || result.examined != 0 {
-		t.Errorf("a first sweep's batch over a log reset under the cursor did %+v, %v; want the reset found and nothing written", result, err)
-	}
-	if swept, err := SweepToEnd(ctx, database); err == nil || swept != (SpecVectorSweep{}) {
-		t.Errorf("a sweep to the end over a log reset under the cursor did %+v, %v; want an error and nothing written", swept, err)
-	}
-	if got := keywordState(t, database); got != held {
-		t.Fatalf("the batches over a reset log wrote: the table and its marks went from %s to %s", held, got)
-	}
+
+	t.Run("a batch and a sweep to the end over a log reset under the cursor write nothing", func(t *testing.T) {
+		ctx := t.Context()
+		if _, err := database.Pool.Exec(ctx, `truncate events restart identity cascade`); err != nil {
+			t.Fatalf("reset the event log: %v", err)
+		}
+		fill.holder = uuid.Nil
+		if result, err := fill.sweepFrom(ctx, sweepKey{}); err != nil || !result.reset || result.examined != 0 {
+			t.Errorf("a first sweep's batch over a log reset under the cursor did %+v, %v; want the reset found and nothing written", result, err)
+		}
+		if swept, err := SweepToEnd(ctx, database); err == nil || swept != (SpecVectorSweep{}) {
+			t.Errorf("a sweep to the end over a log reset under the cursor did %+v, %v; want an error and nothing written", swept, err)
+		}
+		if got := keywordState(t, database); got != held {
+			t.Fatalf("the batches over a reset log wrote: the table and its marks went from %s to %s", held, got)
+		}
+	})
 }
 
 // keywordState is a digest of every row of the keyword table, its vector included, and of every
@@ -989,14 +1032,13 @@ func keywordState(t *testing.T, database *store.Store) string {
 	return "rows " + rows + ", marks " + marks
 }
 
-// staleIssues is how many issues with a primary document
-// TestAMarkAnEarlierBuildsResetLeavesCountsAsNone writes, and staleWords the word each of the
-// versions of an issue's primary document holds of its own, one version for each; staleMarks also
-// writes one issue with no primary document and one replaced version, which the earlier sweep
-// marks 'row'. Together the earlier fill leaves staleMarkCount marks (one 'row', the rest
-// 'version'). staleBound bounds the pass's delete of those marks in its pass half
-// (Config.staleMarks): 2, so three batches delete two marks each and take no row, and a fourth
-// deletes the last mark and narrows.
+// staleIssues is how many issues with a primary document staleTemplate holds, and staleWords the
+// word each of the versions of an issue's primary document holds of its own, one version for
+// each; its Fill also writes one issue with no primary document and one replaced version, which
+// the earlier sweep marks 'row' (writeStaleIssues). Together the earlier fill leaves
+// staleMarkCount marks (one 'row', the rest 'version'). staleBound bounds the pass's delete of
+// those marks in its pass half (Config.staleMarks): 2, so three batches delete two marks each and
+// take no row, and a fourth deletes the last mark and narrows.
 const (
 	staleIssues = 2
 	staleBound  = 2
@@ -1006,23 +1048,47 @@ var staleWords = []string{"alpha", "bravo", "charlie", "delta"}
 
 var staleMarkCount = staleIssues*(len(staleWords)-1) + 1
 
-// TestAMarkAnEarlierBuildsResetLeavesCountsAsNone leaves marks of a keyword table that a fill of
-// a build before migration 20261202072449 emptied and filled again (staleMarks): the relation
-// (store.TextVersions) reads each row as unmarked, and a search at a past time answers as it does
-// with no mark. Then, in a database of its own each: once a fill of this build takes its hold, the
-// first sweep of its pass, with its delete of such marks bounded to staleBound a batch, deletes
-// them in more than one batch that takes no row, at most staleBound a batch, says at INFO how many
-// it deleted, and only then takes rows, marking each replaced version as the rule decides under
-// the cursor row's token; and a restore (RestoreSpecVectors) writes no row, leaves no mark and
-// counts each mark it deleted as stale.
+// TestAMarkAnEarlierBuildsResetLeavesCountsAsNone clones staleTemplate, the marks of a keyword
+// table that a fill of a build before migration 20261202072449 emptied and filled again, and has
+// three leaves. The first, run before the other two, holds what the relation (store.TextVersions)
+// answered over those marks, which the template's Fill read (staleRead): it reads each row as
+// unmarked, and a search at a past time answers as it does with no mark. Then, each on a clone of
+// its own, the second on the parent's and the third on one it makes: once a fill of this build
+// takes its hold, the first sweep of its pass, with its delete of such marks bounded to staleBound
+// a batch, deletes them in more than one batch that takes no row, at most staleBound a batch, says
+// at INFO how many it deleted, and only then takes rows, marking each replaced version as the rule
+// decides under the cursor row's token; and a restore (RestoreSpecVectors) writes no row, leaves
+// no mark and counts each mark it deleted as stale. The fill runs on a fake clock that stands still
+// (Config.Clock), so a batch's rest takes no time, and its hold, renewed on no clock that moves, is
+// planted to last a day.
 func TestAMarkAnEarlierBuildsResetLeavesCountsAsNone(t *testing.T) {
 	t.Parallel()
+	database := storetest.OpenFilled(t, staleTemplate)
+	read := staleRead
+
+	if !t.Run("the relation reads each row under an earlier fill's mark as unmarked", func(t *testing.T) {
+		for _, row := range read.rows {
+			if !row.stored || !row.matched {
+				t.Errorf("at %s the relation answers %s/%d, under a mark an earlier fill left, with its stored vector as search: %t, and as match_search: %t; want both",
+					row.startedAt, row.id, row.seq, row.stored, row.matched)
+			}
+		}
+		if !slices.Equal(read.marked, read.unmarked) {
+			t.Errorf("a search at a past time answers, beside the marks an earlier fill left,\n  %v\nand with no mark\n  %v\nwant the same", read.marked, read.unmarked)
+		}
+		if !slices.ContainsFunc(read.marked, func(answer string) bool { return !strings.HasSuffix(answer, ": []") }) {
+			t.Fatalf("no search for a dropped lexeme found a row, so the comparison proves nothing: %v", read.marked)
+		}
+	}) {
+		return
+	}
+
 	t.Run("the pass of a new hold", func(t *testing.T) {
 		t.Parallel()
-		database := staleMarks(t)
 		var mu sync.Mutex
 		var batches []sweepResult
 		fill := startFillWith(t, database, nil, true, func(config *Config) {
+			config.Clock = clocktest.New(fakeStart)
 			config.staleMarks = staleBound
 			config.sweepWritten = func(_ context.Context, _ pgx.Tx, result sweepResult) {
 				mu.Lock()
@@ -1030,6 +1096,9 @@ func TestAMarkAnEarlierBuildsResetLeavesCountsAsNone(t *testing.T) {
 				batches = append(batches, result)
 			}
 		})
+		// The fake never moves to the hold's renewals, so the hold is kept live on the database's
+		// clock however long the test takes.
+		plantHoldExpiry(t, database, awaitLiveHolder(t, database, "a fill to take the hold"), 24*time.Hour)
 		fill.AwaitLine(t, sweptMessage)
 		var stale, marks int
 		if err := database.Pool.QueryRow(t.Context(), `
@@ -1077,7 +1146,7 @@ func TestAMarkAnEarlierBuildsResetLeavesCountsAsNone(t *testing.T) {
 	})
 	t.Run("the restore", func(t *testing.T) {
 		t.Parallel()
-		database := staleMarks(t)
+		database := storetest.OpenFilled(t, staleTemplate)
 		rows := strings.SplitN(keywordState(t, database), ", marks ", 2)[0]
 		restore, err := RestoreSpecVectors(t.Context(), database)
 		t.Logf("the restore over the marks an earlier fill left did written=%d failed=%d stale=%d", restore.Written, restore.Failed, restore.Stale)
@@ -1090,278 +1159,101 @@ func TestAMarkAnEarlierBuildsResetLeavesCountsAsNone(t *testing.T) {
 	})
 }
 
-// staleMarks writes staleIssues issues, each with a version of its primary document for each of
-// staleWords, each version with its event in a transaction of its own, so each replaced issue
-// version holds at a cut of its own, plus one issue with no primary document and one replaced
-// version; fills them and sweeps them (SweepToEnd), which marks each replaced version with a
-// primary document 'version' and the replaced version with none 'row'; and writes a differing
-// document vector of each spec version the
-// first issue's marked rows name (textversionstest.WriteDifferingSpecVector), each with the first
-// lexeme of its vector dropped, a word of no key or title. Then it empties the keyword table as a
-// fill of a build before migration 20261202072449 does where it finds the log reset, with that
-// build's statements, in one transaction: it deletes the rows and the cursor row and writes the
-// cursor row again, naming its columns, so the row takes a new token, and leaves the marks, which
-// that build knows nothing of. It fills the table again with no pass (FillToHorizon). The first
-// issue's rows under the marks then hold their whole vectors and do not recompose from their spec
-// versions, so a relation that counted the marks would answer another search for them. It holds
-// the relation to answering each issue row, at a cut at which it holds, with its stored vector as
-// its search and its match_search, and a search at each replaced version's cut for each dropped
-// lexeme, matched through match_search and ranked on search, to answering as it does once the
-// marks are deleted, and answers the database.
-func staleMarks(t *testing.T) *store.Store {
-	t.Helper()
-	database := storetest.Open(t)
-	textversionstest.SeedProject(t, database)
-	broker := events.NewBroker()
-	ctx := t.Context()
-	const title = "Rotate the signing keys"
-	markdown := func(number int) string {
-		word := staleWords[number-1]
-		return "# Rotation " + word + "\n\nMove each signing key to its successor, then audit the verifiers of " + word + "."
-	}
-	for n := 1; n <= staleIssues; n++ {
-		var issue textversionstest.WrittenIssue
-		textversionstest.Commit(t, database, func(tx pgx.Tx) {
-			issue = textversionstest.InsertIssue(t, tx, n, title, markdown(1))
-			textversionstest.AppendEvents(t, tx, broker, issue.Event("issue.created", title))
-		})
-		for number := 2; number <= len(staleWords); number++ {
-			textversionstest.Commit(t, database, func(tx pgx.Tx) {
-				textversionstest.AppendEvents(t, tx, broker, issue.InsertVersion(t, tx, number, markdown(number)))
-			})
-		}
-	}
-	var keptWhole textversionstest.WrittenIssue
-	textversionstest.Commit(t, database, func(tx pgx.Tx) {
-		keptWhole = textversionstest.InsertIssue(t, tx, staleIssues+1, title)
-		textversionstest.AppendEvents(t, tx, broker, keptWhole.Event("issue.created", title))
-	})
-	textversionstest.Commit(t, database, func(tx pgx.Tx) {
-		textversionstest.AppendEvents(t, tx, broker, keptWhole.Event("issue.updated", title+" again"))
-	})
-	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
-		t.Fatalf("fill the issues' events: %v", err)
-	}
-	if swept, err := SweepToEnd(ctx, database); err != nil || swept.Narrowed != staleIssues*(len(staleWords)-1) || swept.KeptWhole != 1 {
-		t.Fatalf("the sweep did %+v, %v; want %d replaced issue versions narrowed and 1 kept whole", swept, err, staleIssues*(len(staleWords)-1))
-	}
-
-	rows, err := database.Pool.Query(ctx, `
-		select distinct v.spec_artifact_id::text, v.spec_version, (tsvector_to_array(a.search))[1]
-		  from search_text_versions_spec s
-		  join search_text_versions v on v.kind = 'issue' and v.id = s.id and v.event_seq = s.event_seq
-		  join artifact_versions a on a.artifact_id = v.spec_artifact_id and a.number = v.spec_version
-		 where s.spec_vector = 'version' and v.id = $1
-		 order by 2`, textversionstest.Project+"-1")
-	if err != nil {
-		t.Fatalf("read the spec versions the first issue's marked rows name: %v", err)
-	}
-	type differing struct {
-		version textversionstest.SpecVersion
-		dropped string
-	}
-	written, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (differing, error) {
-		d := differing{version: textversionstest.SpecVersion{Issue: textversionstest.Project + "-1"}}
-		err := row.Scan(&d.version.Artifact, &d.version.Number, &d.dropped)
-		return d, err
-	})
-	if err != nil || len(written) != len(staleWords)-1 {
-		t.Fatalf("the first issue's marked rows name the spec versions %v, %v; want %d", written, err, len(staleWords)-1)
-	}
-	for _, d := range written {
-		textversionstest.WriteDifferingSpecVector(t, database.Pool, d.version)
-	}
-
-	var before, after string
-	if err := database.Pool.QueryRow(ctx, `select token::text from search_text_versions_fill where id = 1`).Scan(&before); err != nil {
-		t.Fatalf("read the cursor row's token: %v", err)
-	}
-	// The reset of the earlier build's fill: its emptyTableQuery, emptyCursorQuery and
-	// createCursorQuery, which names the columns it knows.
-	textversionstest.Commit(t, database, func(tx pgx.Tx) {
-		for _, statement := range []string{`delete from public.search_text_versions`, `delete from public.search_text_versions_fill`} {
-			if _, err := tx.Exec(ctx, statement); err != nil {
-				t.Fatalf("empty the keyword table as an earlier build's fill does (%s): %v", statement, err)
-			}
-		}
-		if _, err := tx.Exec(ctx, `insert into public.search_text_versions_fill (id, event_id, holder, rules) values (1, 0, $1, $2)
-		    on conflict (id) do nothing`, nil, RulesVersion); err != nil {
-			t.Fatalf("write the cursor row again as an earlier build's fill does: %v", err)
-		}
-	})
-	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
-		t.Fatalf("fill the issues' events again: %v", err)
-	}
-	if err := database.Pool.QueryRow(ctx, `select token::text from search_text_versions_fill where id = 1`).Scan(&after); err != nil {
-		t.Fatalf("read the token of the cursor row written again: %v", err)
-	}
-	if after == before {
-		t.Fatalf("the cursor row written again holds the token %s of the row before it; want a new one", after)
-	}
-	var marks, rowMarks, apart int
-	if err := database.Pool.QueryRow(ctx, `
-		select count(*),
-		       count(*) filter (where s.spec_vector = 'row'),
-		       count(*) filter (where s.spec_vector = 'version' and a.search is not null
-		                          and v.search <> (ts_filter(v.search, '{a}') || setweight(a.search, 'C')))
-		  from search_text_versions_spec s
-		  join search_text_versions v on v.kind = 'issue' and v.id = s.id and v.event_seq = s.event_seq
-		  left join artifact_versions a on a.artifact_id = v.spec_artifact_id and a.number = v.spec_version`).Scan(&marks, &rowMarks, &apart); err != nil {
-		t.Fatalf("read the marks the earlier fill left: %v", err)
-	}
-	if marks != staleMarkCount || rowMarks != 1 || apart != len(written) {
-		t.Fatalf("the earlier fill left %d marks (%d 'row'), of which %d name a row that does not recompose; want %d (1 'row'), and %d: the test needs marks a relation that counted them would answer another search for",
-			marks, rowMarks, apart, staleMarkCount, len(written))
-	}
-
-	var cuts []time.Time
-	for _, row := range issueRowsUnderTheRule(t, database) {
-		var stored, matched bool
-		if err := database.Pool.QueryRow(ctx, `
-			select r.search = v.search, r.match_search = v.search
-			  from `+store.TextVersions{Cut: row.startedAt}.SQL()+` r
-			  join search_text_versions v on v.kind = r.kind and v.id = r.id and v.event_seq = r.event_seq
-			 where r.kind = 'issue' and r.id = $1 and r.event_seq = $2`, row.id, row.seq).Scan(&stored, &matched); err != nil {
-			t.Fatalf("read %s/%d through the relation at its start, %s: %v", row.id, row.seq, row.startedAt, err)
-		}
-		if !stored || !matched {
-			t.Errorf("at %s the relation answers %s/%d, under a mark an earlier fill left, with its stored vector as search: %t, and as match_search: %t; want both",
-				row.startedAt, row.id, row.seq, stored, matched)
-		}
-		if !row.latest {
-			cuts = append(cuts, row.startedAt)
-		}
-	}
-	// Each search matches match_search by the query's words alone, its querytree with each phrase
-	// operator made &, as a search at a past time does (api.searchAsOfQueryWords), and keeps and
-	// ranks the rows whose search matches the query.
-	searches := func(tx pgx.Tx) []string {
-		t.Helper()
-		var answers []string
-		for _, cut := range cuts {
-			for _, d := range written {
-				var hits []string
-				if err := tx.QueryRow(ctx, `
-					select coalesce(array_agg(r.id || '/' || r.event_seq || ' ' || ts_rank_cd(r.search, x.q)::text order by r.id, r.event_seq), '{}')
-					  from `+store.TextVersions{Cut: cut}.SQL()+` r
-					  cross join (select quote_literal($1::text)::tsquery as q) x
-					 where r.kind = 'issue' and r.match_search @@ regexp_replace(querytree(x.q), '<[0-9]*-?>', '&', 'g')::tsquery and r.search @@ x.q`, d.dropped).Scan(&hits); err != nil {
-					t.Fatalf("search for %q at %s: %v", d.dropped, cut, err)
-				}
-				answers = append(answers, fmt.Sprintf("%q at %s: %v", d.dropped, cut.Format(time.RFC3339Nano), hits))
-			}
-		}
-		return answers
-	}
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the searches: %v", err)
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	marked := searches(tx)
-	if _, err := tx.Exec(ctx, `delete from search_text_versions_spec`); err != nil {
-		t.Fatalf("delete the marks for the searches with none: %v", err)
-	}
-	if unmarked := searches(tx); !slices.Equal(marked, unmarked) {
-		t.Errorf("a search at a past time answers, beside the marks an earlier fill left,\n  %v\nand with no mark\n  %v\nwant the same", marked, unmarked)
-	}
-	if !slices.ContainsFunc(marked, func(answer string) bool { return !strings.HasSuffix(answer, ": []") }) {
-		t.Fatalf("no search for a dropped lexeme found a row, so the comparison proves nothing: %v", marked)
-	}
-	return database
-}
-
-// TestTheSpecVectorSweepNamesAVectorThatChanged sweeps three issues' rows (SweepToEnd), then
-// writes another vector into the artifact_versions.search of one spec version that a 'version'
-// row names, past the trigger that makes it, and nulls another's, with the markdown it is made of.
-// A sweep to the end then counts each 'version' row that names either, and narrows nothing more;
-// and the first sweep of a new hold under Run logs, at ERROR, that a keyword version names a spec
-// vector that changed, with their count, naming each of them.
+// TestTheSpecVectorSweepNamesAVectorThatChanged clones filledIssuesTemplate, three issues' events
+// filled with every row whole, and has two leaves over the clone, the second run only where the
+// first passed. The first sweeps the issues' rows (SweepToEnd), then writes another vector into
+// the artifact_versions.search of one spec version that a 'version' row names, past the trigger
+// that makes it, and nulls another's, with the markdown it is made of: a sweep to the end then
+// counts each 'version' row that names either, and narrows nothing more. In the second the first
+// sweep of a new hold under Run logs, at ERROR, that a keyword version names a spec vector that
+// changed, with their count, naming each of them.
 func TestTheSpecVectorSweepNamesAVectorThatChanged(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	textversionstest.SeedProject(t, database)
-	broker := events.NewBroker()
-	for n := 1; n <= 3; n++ {
-		textversionstest.WriteIssue(t, database, broker, n)
-	}
-	ctx := t.Context()
-	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
-		t.Fatalf("fill the issues' events: %v", err)
-	}
-	if swept, err := SweepToEnd(ctx, database); err != nil || swept.Narrowed == 0 || swept.Changed != 0 {
-		t.Fatalf("the sweep did %+v, %v; want rows narrowed and no vector changed", swept, err)
-	}
-	type specVersion struct {
-		artifact string
-		number   int
-	}
-	var changed []specVersion
-	rows, err := database.Pool.Query(ctx, `
-		select distinct v.spec_artifact_id::text, v.spec_version
-		  from search_text_versions_spec s join search_text_versions v on v.kind = 'issue' and v.id = s.id and v.event_seq = s.event_seq
-		 where s.spec_vector = 'version'
-		 order by 1, 2
-		 limit 2`)
-	if err != nil {
-		t.Fatalf("read the spec versions the narrowed rows name: %v", err)
-	}
-	changed, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (specVersion, error) {
-		var version specVersion
-		err := row.Scan(&version.artifact, &version.number)
-		return version, err
-	})
-	if err != nil || len(changed) != 2 {
-		t.Fatalf("the narrowed rows name the spec versions %v, %v; the test needs two", changed, err)
-	}
-	// The second vector is nulled with its markdown, which its trigger makes it of: while the
-	// markdown stands, a trigger copies the vector into document_search, which holds no null one.
-	for index, statement := range []string{
-		`update artifact_versions set search = to_tsvector('english', 'a vector the pass never compared') where artifact_id = $1::uuid and number = $2`,
-		`update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement, changed[index].artifact, changed[index].number); err != nil {
-			t.Fatalf("change the vector of spec version %d of %s: %v", changed[index].number, changed[index].artifact, err)
-		}
-	}
-	var nulled bool
-	if err := database.Pool.QueryRow(ctx, `select search is null from artifact_versions where artifact_id = $1::uuid and number = $2`,
-		changed[1].artifact, changed[1].number).Scan(&nulled); err != nil || !nulled {
-		t.Fatalf("spec version %d of %s holds a vector once its markdown is null: %t, %v; want none", changed[1].number, changed[1].artifact, !nulled, err)
-	}
+	database := storetest.OpenFilled(t, filledIssuesTemplate)
+	// What the first leaf leaves for the second: the 'version' rows that name a changed vector.
 	var naming []string
-	if err := database.Pool.QueryRow(ctx, `
-		select array_agg(s.id || '/' || s.event_seq order by s.id, s.event_seq)
-		  from search_text_versions_spec s join search_text_versions v on v.kind = 'issue' and v.id = s.id and v.event_seq = s.event_seq
-		 where s.spec_vector = 'version'
-		   and ((v.spec_artifact_id = $1::uuid and v.spec_version = $2) or (v.spec_artifact_id = $3::uuid and v.spec_version = $4))`,
-		changed[0].artifact, changed[0].number, changed[1].artifact, changed[1].number).Scan(&naming); err != nil {
-		t.Fatalf("read the rows that name the changed vectors: %v", err)
-	}
-	if len(naming) < 2 || len(naming) > changedShown {
-		t.Fatalf("%d 'version' rows name the two changed vectors (%v); the test needs from two to %d", len(naming), naming, changedShown)
+
+	if !t.Run("a sweep to the end counts each 'version' row that names a changed vector, and narrows nothing more", func(t *testing.T) {
+		ctx := t.Context()
+		if swept, err := SweepToEnd(ctx, database); err != nil || swept.Narrowed == 0 || swept.Changed != 0 {
+			t.Fatalf("the sweep did %+v, %v; want rows narrowed and no vector changed", swept, err)
+		}
+		type specVersion struct {
+			artifact string
+			number   int
+		}
+		var changed []specVersion
+		rows, err := database.Pool.Query(ctx, `
+			select distinct v.spec_artifact_id::text, v.spec_version
+			  from search_text_versions_spec s join search_text_versions v on v.kind = 'issue' and v.id = s.id and v.event_seq = s.event_seq
+			 where s.spec_vector = 'version'
+			 order by 1, 2
+			 limit 2`)
+		if err != nil {
+			t.Fatalf("read the spec versions the narrowed rows name: %v", err)
+		}
+		changed, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (specVersion, error) {
+			var version specVersion
+			err := row.Scan(&version.artifact, &version.number)
+			return version, err
+		})
+		if err != nil || len(changed) != 2 {
+			t.Fatalf("the narrowed rows name the spec versions %v, %v; the test needs two", changed, err)
+		}
+		// The second vector is nulled with its markdown, which its trigger makes it of: while the
+		// markdown stands, a trigger copies the vector into document_search, which holds no null
+		// one.
+		for index, statement := range []string{
+			`update artifact_versions set search = to_tsvector('english', 'a vector the pass never compared') where artifact_id = $1::uuid and number = $2`,
+			`update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`,
+		} {
+			if _, err := database.Pool.Exec(ctx, statement, changed[index].artifact, changed[index].number); err != nil {
+				t.Fatalf("change the vector of spec version %d of %s: %v", changed[index].number, changed[index].artifact, err)
+			}
+		}
+		var nulled bool
+		if err := database.Pool.QueryRow(ctx, `select search is null from artifact_versions where artifact_id = $1::uuid and number = $2`,
+			changed[1].artifact, changed[1].number).Scan(&nulled); err != nil || !nulled {
+			t.Fatalf("spec version %d of %s holds a vector once its markdown is null: %t, %v; want none", changed[1].number, changed[1].artifact, !nulled, err)
+		}
+		if err := database.Pool.QueryRow(ctx, `
+			select array_agg(s.id || '/' || s.event_seq order by s.id, s.event_seq)
+			  from search_text_versions_spec s join search_text_versions v on v.kind = 'issue' and v.id = s.id and v.event_seq = s.event_seq
+			 where s.spec_vector = 'version'
+			   and ((v.spec_artifact_id = $1::uuid and v.spec_version = $2) or (v.spec_artifact_id = $3::uuid and v.spec_version = $4))`,
+			changed[0].artifact, changed[0].number, changed[1].artifact, changed[1].number).Scan(&naming); err != nil {
+			t.Fatalf("read the rows that name the changed vectors: %v", err)
+		}
+		if len(naming) < 2 || len(naming) > changedShown {
+			t.Fatalf("%d 'version' rows name the two changed vectors (%v); the test needs from two to %d", len(naming), naming, changedShown)
+		}
+
+		if swept, err := SweepToEnd(ctx, database); err != nil || swept != (SpecVectorSweep{Changed: len(naming)}) {
+			t.Errorf("the sweep after the change did %+v, %v; want %d rows counted as naming a changed vector, and nothing else", swept, err, len(naming))
+		}
+	}) {
+		return
 	}
 
-	if swept, err := SweepToEnd(ctx, database); err != nil || swept != (SpecVectorSweep{Changed: len(naming)}) {
-		t.Errorf("the sweep after the change did %+v, %v; want %d rows counted as naming a changed vector, and nothing else", swept, err, len(naming))
-	}
-	fill := startFill(t, database, nil, true)
-	fill.AwaitLine(t, sweptMessage)
-	var lines []map[string]any
-	for _, line := range logtest.JSONLines(t, fill.Log()) {
-		if line["msg"] == changedMessage {
-			lines = append(lines, line)
+	t.Run("the first sweep of a new hold logs at ERROR each row that names a changed vector", func(t *testing.T) {
+		fill := startFill(t, database, nil, true)
+		fill.AwaitLine(t, sweptMessage)
+		var lines []map[string]any
+		for _, line := range logtest.JSONLines(t, fill.Log()) {
+			if line["msg"] == changedMessage {
+				lines = append(lines, line)
+			}
 		}
-	}
-	if len(lines) != 1 || lines[0]["level"] != "ERROR" || lines[0]["count"] != float64(len(naming)) {
-		t.Fatalf("the new hold's first sweep logged %v; want one ERROR line %q with count %d:\n%s", lines, changedMessage, len(naming), fill.Log())
-	}
-	named, _ := lines[0]["rows"].([]any)
-	for _, key := range naming {
-		if !slices.ContainsFunc(named, func(row any) bool { text, _ := row.(string); return strings.HasPrefix(text, key+":") }) {
-			t.Errorf("the line names %v; want %s among them", named, key)
+		if len(lines) != 1 || lines[0]["level"] != "ERROR" || lines[0]["count"] != float64(len(naming)) {
+			t.Fatalf("the new hold's first sweep logged %v; want one ERROR line %q with count %d:\n%s", lines, changedMessage, len(naming), fill.Log())
 		}
-	}
+		named, _ := lines[0]["rows"].([]any)
+		for _, key := range naming {
+			if !slices.ContainsFunc(named, func(row any) bool { text, _ := row.(string); return strings.HasPrefix(text, key+":") }) {
+				t.Errorf("the line names %v; want %s among them", named, key)
+			}
+		}
+	})
 }
 
 // kindBytes is one kind's rows of the keyword table and their live bytes: of their body and
@@ -1484,10 +1376,32 @@ type ruleRow struct {
 // spec version has markdown and no vector. It fails t where it reads no row.
 func issueRowsUnderTheRule(t *testing.T, database *store.Store, ids ...string) []ruleRow {
 	t.Helper()
+	return issueRowsWithWholes(t, database, nil, ids...)
+}
+
+// wholeVector is an issue row's whole vector as issue_search_vector made it, as text, by the row's
+// key and event_seq.
+type wholeVector struct {
+	id    string
+	seq   int32
+	whole string
+}
+
+// issueRowsWithWholes is issueRowsUnderTheRule, but for each row wholes names it takes the whole
+// vector from wholes instead of making it again: one issue_search_vector made earlier of the same
+// key, title and markdown, which the function, immutable, makes the same each time
+// (sweepVersions.halvedWhole).
+func issueRowsWithWholes(t *testing.T, database *store.Store, wholes []wholeVector, ids ...string) []ruleRow {
+	t.Helper()
+	var keys, vectors []string
+	var seqs []int32
+	for _, w := range wholes {
+		keys, seqs, vectors = append(keys, w.id), append(seqs, w.seq), append(vectors, w.whole)
+	}
 	filter, of := "", ""
-	var arguments []any
+	arguments := []any{keys, seqs, vectors}
 	if len(ids) > 0 {
-		filter, of, arguments = " and v.id = any($1::text[])", " of "+strings.Join(ids, ", "), []any{ids}
+		filter, of, arguments = " and v.id = any($4::text[])", " of "+strings.Join(ids, ", "), append(arguments, ids)
 	}
 	rows, err := database.Pool.Query(t.Context(), `
 		select v.id, v.event_seq, v.started_at,
@@ -1505,7 +1419,9 @@ func issueRowsUnderTheRule(t *testing.T, database *store.Store, ids ...string) [
 		  from search_text_versions v
 		  left join artifact_versions av on av.artifact_id = v.spec_artifact_id and av.number = v.spec_version
 		  left join search_text_versions_spec s on s.id = v.id and s.event_seq = v.event_seq
-		  cross join lateral (select issue_search_vector(v.id, v.body, av.markdown) as whole offset 0) e
+		  cross join lateral (select coalesce((select w.whole::tsvector from unnest($1::text[], $2::int[], $3::text[]) w(id, seq, whole)
+		                                        where w.id = v.id and w.seq = v.event_seq),
+		                                      issue_search_vector(v.id, v.body, av.markdown)) as whole offset 0) e
 		  cross join lateral (select ts_filter(e.whole, '{a}') as head, setweight(av.search, 'C') as spec offset 0) p
 		 where v.kind = 'issue'`+filter+`
 		 order by v.id, v.event_seq`, arguments...)

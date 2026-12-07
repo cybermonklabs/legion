@@ -151,8 +151,9 @@ func OneEach(ids ...int64) []Written {
 // events appended through broker as the routes append them: one of every type a rule reads, each
 // changing the text it reads, so each starts one version, and two that start none, an
 // issue.updated that keeps the title and an issue.claimed, a type no rule reads. It answers each
-// event with the versions it starts.
-func WriteIssue(t testing.TB, database *store.Store, broker *events.Broker, n int) []Written {
+// event with the versions it starts. It fails through t, a Failer, so a filled template's Fill
+// writes it as a test does.
+func WriteIssue(t Failer, database *store.Store, broker *events.Broker, n int) []Written {
 	t.Helper()
 	var written []Written
 	Commit(t, database, func(tx pgx.Tx) { written = writeIssue(t, tx, broker, n) })
@@ -161,7 +162,7 @@ func WriteIssue(t testing.TB, database *store.Store, broker *events.Broker, n in
 
 // writeIssue writes WriteIssue's issue ACME-n, its primary document and its events in tx, and
 // answers each event with the versions it starts.
-func writeIssue(t testing.TB, tx pgx.Tx, broker *events.Broker, n int) []Written {
+func writeIssue(t Failer, tx pgx.Tx, broker *events.Broker, n int) []Written {
 	t.Helper()
 	title := fmt.Sprintf("Rotate the signing keys of region %d", n)
 	issue := InsertIssue(t, tx, n, title, fmt.Sprintf("# Rotation %d\n\nMove each signing key to its successor.", n))
