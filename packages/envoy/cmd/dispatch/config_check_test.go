@@ -123,6 +123,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_SERVER_URL":                        {"https://example.com/invalid-secret", nil},
 	"DISPATCH_SERVED_ORIGINS":                    {"https://example.com/invalid-secret", nil},
 	"DISPATCH_FORMER_ORIGINS":                    {"https://example.com/invalid-secret", nil},
+	"DISPATCH_CONVERSATION_FRAME_ORIGINS":        {"http://invalid-secret.example", nil},
 	"DISPATCH_TRUSTED_PROXY_RANGES":              {"invalid-secret", nil},
 	"NATS_URLS":                                  {"http://invalid-secret.example", nil},
 	"NATS_NKEY_SEED":                             {"invalid-secret", nil},

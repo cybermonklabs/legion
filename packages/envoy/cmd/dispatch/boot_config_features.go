@@ -160,6 +160,9 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	problems.invalid("DISPATCH_SERVED_ORIGINS", err)
 	boot.FormerOrigins, err = parseOriginList("DISPATCH_FORMER_ORIGINS", env.get("DISPATCH_FORMER_ORIGINS"))
 	problems.invalid("DISPATCH_FORMER_ORIGINS", err)
+	// Their hosts beside Dispatch's own addresses are checked with those (checkConversationFrameOrigins).
+	boot.ConversationFrameOrigins, err = parseConversationFrameOrigins(env.get(conversationFrameSetting))
+	problems.invalid(conversationFrameSetting, err)
 	boot.TrustedProxyRanges, err = parseTrustedProxyRanges(env.get("DISPATCH_TRUSTED_PROXY_RANGES"))
 	problems.invalid("DISPATCH_TRUSTED_PROXY_RANGES", err)
 	if problems.stop() {

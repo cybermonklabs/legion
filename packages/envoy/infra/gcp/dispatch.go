@@ -330,6 +330,17 @@ type DispatchArgs struct {
 	// name at any port as Dispatch compares them when it starts, which refuses every such pair:
 	// the component refuses each, naming the input resolved later. Unset renders nothing.
 	FormerOrigins []string `pulumi:"formerOrigins,optional"`
+	// ConversationFrameOrigins are the sites that may frame an issue's conversation page
+	// (/issues/<key>/conversation), rendered comma-joined, in the order given, as
+	// DISPATCH_CONVERSATION_FRAME_ORIGINS right after DISPATCH_TRUSTED_PROXY_RANGES, or after the
+	// last of Dispatch's address settings where that renders none: that page then answers
+	// Content-Security-Policy: frame-ancestors with these origins alone and no X-Frame-Options,
+	// and every other page refuses every frame whatever this holds. Each is an https origin
+	// weborigin.Parse takes, written as a browser writes it (one trailing slash is trimmed), on a
+	// host of none of Dispatch's own addresses (the canonical address, the front door's name,
+	// servedOrigins and formerOrigins, compared by name at any port), as Dispatch refuses to start
+	// on any other. Unset renders nothing, and the conversation page carries no frame protection.
+	ConversationFrameOrigins []string `pulumi:"conversationFrameOrigins,optional"`
 	// TrustedProxyRanges are the proxies, such as a load balancer's, whose X-Forwarded-For
 	// Dispatch trusts, rendered comma-joined, in the order given, as DISPATCH_TRUSTED_PROXY_RANGES
 	// after Dispatch's address settings: for a request whose connection comes from inside one of
@@ -635,6 +646,16 @@ type DispatchArgs struct {
 	// nothing made under it is left.
 	SigningKeyGenerations []int `pulumi:"signingKeyGenerations,optional"`
 
+	// SharedAgentToken, true when unset, gives Dispatch the shared agent token: the RandomPassword
+	// <hostname>-agent-token, which the Secret <hostname>-dispatch holds as DISPATCH_AGENT_TOKEN,
+	// the app's envoy-dispatch container reads and the agentToken output carries. False registers
+	// no such password, puts DISPATCH_AGENT_TOKEN in no Secret and no container, and makes
+	// agentToken "", so Dispatch accepts no shared agent token and every caller presents a
+	// credential of its own. An envoy-dispatch built before DISPATCH_AGENT_TOKEN became optional
+	// refuses to start without it, so false needs an envoyImage whose envoy-dispatch does not
+	// require the setting.
+	SharedAgentToken *bool `pulumi:"sharedAgentToken,optional"`
+
 	// AppCpu and appMemory size the app Deployment's envoy-dispatch container, as Kubernetes
 	// quantities set as both its request and its limit: 1 CPU and 4Gi by default. The pod's
 	// cloud-sql-proxy sidecar is sized by proxyCpu and proxyMemory, and the front door and the
@@ -747,6 +768,27 @@ type DispatchArgs struct {
 	AzureTenantId           pulumi.StringInput `pulumi:"azureTenantId,optional"`
 	AzureClientId           pulumi.StringInput `pulumi:"azureClientId,optional"`
 	AzureFederationAudience *string            `pulumi:"azureFederationAudience,optional"`
+}
+
+// Annotate sets the schema description of sharedAgentToken: pulumi-go-provider's infer reads an
+// input's description from Annotate alone, never from the field's Go comment. It describes only
+// sharedAgentToken, sets no default (nil stays true in code, and a schema default would change what
+// the engine sends) and sets no token (DispatchArgs's inputs are inline in the component's schema,
+// not a named type).
+func (a *DispatchArgs) Annotate(an infer.Annotator) {
+	an.Describe(&a.SharedAgentToken,
+		"Whether to give Dispatch a shared agent token. "+
+			"When true (the default when unset), the component generates the RandomPassword "+
+			"<hostname>-agent-token, puts it in the Secret <hostname>-dispatch as "+
+			"DISPATCH_AGENT_TOKEN for the app's envoy-dispatch container to read, and exports it "+
+			"as the agentToken output. "+
+			"When false, it generates no such password, sets DISPATCH_AGENT_TOKEN in no Secret "+
+			"and no container, and exports agentToken as the empty string, so Dispatch accepts "+
+			"no shared agent token and every caller presents a credential of its own. "+
+			"An envoyImage whose envoy-dispatch still requires DISPATCH_AGENT_TOKEN (one built "+
+			"before the Dispatch release that makes the setting optional) refuses to start with "+
+			"false. "+
+			"clusterOnly refuses this input.")
 }
 
 // DispatchClusterArgs name the GKE cluster existingCluster runs Dispatch in, as the gcp provider's
@@ -890,6 +932,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("formerOrigins[%d]", i), true
 		}
 	}
+	for i, origin := range args.ConversationFrameOrigins {
+		if bus.HoldsSeed(origin) {
+			return fmt.Sprintf("conversationFrameOrigins[%d]", i), true
+		}
+	}
 	for i, cidr := range args.TrustedProxyRanges {
 		if bus.HoldsSeed(cidr) {
 			return fmt.Sprintf("trustedProxyRanges[%d]", i), true
@@ -929,7 +976,10 @@ type Dispatch struct {
 	DatabaseInstance pulumi.StringOutput `pulumi:"databaseInstance"`
 	Kubeconfig       pulumi.StringOutput `pulumi:"kubeconfig"`
 	Principal        pulumi.StringOutput `pulumi:"principal"`
-	AgentToken       pulumi.StringOutput `pulumi:"agentToken" provider:"secret"`
+	// AgentToken is the shared agent token, DISPATCH_AGENT_TOKEN on the app's container. It is ""
+	// with sharedAgentToken false, where Dispatch takes no shared agent token, and under
+	// clusterOnly.
+	AgentToken pulumi.StringOutput `pulumi:"agentToken" provider:"secret"`
 	// ServiceAccountIssuer and ServiceAccountSubject are the issuer and subject of the app's
 	// service-account tokens: the cluster's OIDC issuer, and those pods' Kubernetes service
 	// account. A federated credential trusting the pair (an Azure identity's, for the keyless form)
@@ -967,19 +1017,22 @@ type Dispatch struct {
 // inputs are unset, where the component renders none of those settings, consumerNames is "" when
 // its input is unset, where it renders no ENVOY_CONSUMER_NAMES, and signingKeyGenerations is the
 // generations the component registers a signing key for, in the order the server holds them, [0]
-// when its input is unset. replaceUnderHold is the writer hold's update rule for the app's and the
-// listener's Deployments (heldReplacement). frontDoor and signInOn are the two groups of inputs a
-// consumer sets together or not at all: frontDoor is set when any tailnet input is, where the
-// component builds the front door and Dispatch is reached at its tailnet name, and signInOn when
-// any sign-in input is, where the app runs browser sign-in. publicOrigin is Dispatch's canonical
+// when its input is unset. sharedAgentToken is true unless its input is false, where the component
+// generates no shared agent token and renders DISPATCH_AGENT_TOKEN nowhere. replaceUnderHold is the
+// writer hold's update rule for the app's and the listener's Deployments (heldReplacement).
+// frontDoor and signInOn are the two groups of inputs a consumer sets together or not at all:
+// frontDoor is set when any tailnet input is, where the component builds the front door and
+// Dispatch is reached at its tailnet name, and signInOn when any sign-in input is, where the app
+// runs browser sign-in. publicOrigin is Dispatch's canonical
 // address where its input is set, beside a front door or without one, and "" where it is unset,
 // and iap is iapAudience set, where a browser's person is the one IAP's signed header names; the
 // Input itself is rendered from args, since it may be another resource's output. servedOrigins
 // is what DISPATCH_SERVED_ORIGINS renders: the front door's name where publicOrigin is the
 // canonical address beside it, then the servedOrigins input's entries; formerOrigins is what
-// DISPATCH_FORMER_ORIGINS renders, and trustedProxyRanges what DISPATCH_TRUSTED_PROXY_RANGES
-// renders. Each entry of the two origin lists is written as a browser writes it
-// (newDispatchOriginList), and each of the three lists is empty where nothing renders.
+// DISPATCH_FORMER_ORIGINS renders, trustedProxyRanges what DISPATCH_TRUSTED_PROXY_RANGES
+// renders, and conversationFrameOrigins what DISPATCH_CONVERSATION_FRAME_ORIGINS renders. Each
+// entry of the three origin lists is written as a browser writes it (newDispatchOriginList,
+// newDispatchFrameOrigins), and each of the four lists is empty where nothing renders.
 // preStopSeconds and graceSeconds are the app pod's preStop wait and
 // terminationGracePeriodSeconds, with their defaults applied (newDispatchDrain).
 // With neither group and no publicOrigin the component is the sandbox: Dispatch is reached in the
@@ -1014,6 +1067,7 @@ type dispatchSettings struct {
 	publicOrigin                                string
 	servedOrigins, formerOrigins                []string
 	trustedProxyRanges                          []string
+	conversationFrameOrigins                    []string
 	iap                                         bool
 	tags                                        []string
 	images                                      struct{ envoy, tailscale, proxy, tools string }
@@ -1040,6 +1094,7 @@ type dispatchSettings struct {
 	consumerNames                               string
 	replaceUnderHold                            bool
 	signingKeyGenerations                       []int
+	sharedAgentToken                            bool
 	appResources                                dispatchAppResources
 	pprofPort                                   int
 	apiV1End                                    string
@@ -1391,6 +1446,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
 		{"formerOrigins", len(args.FormerOrigins) > 0},
+		{"conversationFrameOrigins", len(args.ConversationFrameOrigins) > 0},
 		{"trustedProxyRanges", len(args.TrustedProxyRanges) > 0},
 		{"iapAudience", args.IapAudience != nil},
 		{"loadBalancerSourceRanges", len(args.LoadBalancerSourceRanges) > 0},
@@ -1434,6 +1490,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"senderMessagesPerMinute", args.SenderMessagesPerMinute != nil},
 		{"senderMessageBurst", args.SenderMessageBurst != nil},
 		{"signingKeyGenerations", len(args.SigningKeyGenerations) > 0},
+		{"sharedAgentToken", args.SharedAgentToken != nil},
 		{"appCpu", args.AppCpu != nil},
 		{"appMemory", args.AppMemory != nil},
 		{"proxyCpu", args.ProxyCpu != nil},
@@ -1624,19 +1681,24 @@ type dispatchAddress struct {
 }
 
 // refuseDispatchSharedHost refuses origin, the address name names, as a core.InputError naming
-// input, when an address taken before it has its host name. Dispatch picks the address a request
-// came to by its Host, and it refuses to start on two of its addresses with one host name,
-// compared by name alone at any port (weborigin.SameHostName, which its boot compares them with:
-// checkServedOrigins in packages/envoy/cmd/dispatch/signin.go), so a pod rendered with such a pair
-// would never start.
-func refuseDispatchSharedHost(input, name string, origin *url.URL, taken []dispatchAddress) error {
+// input, when an address taken before it has its host name, saying why: Dispatch picks the
+// address a request came to by its Host, and it refuses to start on two of its addresses with one
+// host name, compared by name alone at any port (weborigin.SameHostName, which its boot compares
+// them with: checkServedOrigins in packages/envoy/cmd/dispatch/signin.go), so a pod rendered with
+// such a pair would never start; and it refuses a site that may frame the conversation page on one
+// of its own addresses' host names (newDispatchFrameOrigins) the same way.
+func refuseDispatchSharedHost(input, name string, origin *url.URL, taken []dispatchAddress, why string) error {
 	for _, other := range taken {
 		if weborigin.SameHostName(origin, other.origin) {
-			return core.InputErrorf(input, "%s's host %s is %s: each address of Dispatch's needs a host of its own", name, origin.Hostname(), other.owner)
+			return core.InputErrorf(input, "%s's host %s is %s: %s", name, origin.Hostname(), other.owner, why)
 		}
 	}
 	return nil
 }
+
+// dispatchOwnHost is why refuseDispatchSharedHost refuses an address of Dispatch's on the host of
+// another.
+const dispatchOwnHost = "each address of Dispatch's needs a host of its own"
 
 // newDispatchOriginList judges servedOrigins or formerOrigins, which input names, and returns its
 // entries as DISPATCH_SERVED_ORIGINS or DISPATCH_FORMER_ORIGINS renders them, nil for none, with
@@ -1666,13 +1728,44 @@ func newDispatchOriginList(input string, entries []string, googleSignIn bool, ta
 				return nil, nil, core.InputErrorf(input, "%s's %w", name, err)
 			}
 		}
-		if err := refuseDispatchSharedHost(input, name, origin, taken); err != nil {
+		if err := refuseDispatchSharedHost(input, name, origin, taken, dispatchOwnHost); err != nil {
 			return nil, nil, err
 		}
 		taken = append(taken, dispatchAddress{owner: name + "'s", origin: origin})
 		origins = append(origins, origin.String())
 	}
 	return origins, taken, nil
+}
+
+// newDispatchFrameOrigins judges conversationFrameOrigins as Dispatch's boot judges
+// DISPATCH_CONVERSATION_FRAME_ORIGINS (parseConversationFrameOrigins and
+// checkConversationFrameOrigins in packages/envoy/cmd/dispatch/frame_origins.go), so no pod is
+// rendered with a list its boot refuses, and returns its entries as that variable renders them,
+// nil for none. Each entry must be a web origin weborigin.Parse takes, whose refusals it prefixes
+// with the entry's path; https, since a page served over plain HTTP may frame no page of
+// Dispatch's; and on a host none of taken has, every address of Dispatch's the component renders,
+// compared by name at any port as refuseDispatchSharedHost compares them, since the input names
+// other sites. Each refusal is a core.InputError naming the input, whose message names the entry
+// by its index; dispatchSeededInput has refused a seed in any entry already, so a refusal may
+// quote one.
+func newDispatchFrameOrigins(entries []string, taken []dispatchAddress) ([]string, error) {
+	const input = "conversationFrameOrigins"
+	var origins []string
+	for i, entry := range entries {
+		name := fmt.Sprintf("%s[%d]", input, i)
+		origin, err := weborigin.Parse(entry)
+		if err != nil {
+			return nil, core.InputErrorf(input, "%s: %w", name, err)
+		}
+		if origin.Scheme != "https" {
+			return nil, core.InputErrorf(input, "%s must be an https origin: a page served over plain HTTP may frame no page of Dispatch's", name)
+		}
+		if err := refuseDispatchSharedHost(input, name, origin, taken, "the input names other sites, and a page of Dispatch's own needs no setting to frame one"); err != nil {
+			return nil, err
+		}
+		origins = append(origins, origin.String())
+	}
+	return origins, nil
 }
 
 // refuseDispatchTrustedProxyRanges judges trustedProxyRanges, which every mode that runs the app
@@ -2105,7 +2198,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			if err != nil {
 				return dispatchSettings{}, err
 			}
-			if err := refuseDispatchSharedHost("publicOrigin", "publicOrigin", origin, taken); err != nil {
+			if err := refuseDispatchSharedHost("publicOrigin", "publicOrigin", origin, taken, dispatchOwnHost); err != nil {
 				return dispatchSettings{}, err
 			}
 			publicOrigin = origin.String()
@@ -2140,7 +2233,12 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	servedOrigins = append(servedOrigins, listed...)
 	// A former address serves no sign-in, so the Google client need list no callback of it.
-	formerOrigins, _, err := newDispatchOriginList("formerOrigins", args.FormerOrigins, false, taken)
+	formerOrigins, taken, err := newDispatchOriginList("formerOrigins", args.FormerOrigins, false, taken)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
+	// The sites that may frame the conversation page are none of the addresses taken above.
+	conversationFrameOrigins, err := newDispatchFrameOrigins(args.ConversationFrameOrigins, taken)
 	if err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2328,6 +2426,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.servedOrigins = servedOrigins
 	s.formerOrigins = formerOrigins
 	s.trustedProxyRanges = slices.Clone(args.TrustedProxyRanges)
+	s.conversationFrameOrigins = conversationFrameOrigins
 	s.iap = args.IapAudience != nil
 	s.agentSecretsURL = agentSecretsURL
 	s.agentSecretsAudience = args.AgentSecretsAudience
@@ -2414,6 +2513,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if s.signingKeyGenerations, err = newDispatchSigningKeyGenerations(args); err != nil {
 		return dispatchSettings{}, err
 	}
+	s.sharedAgentToken = args.SharedAgentToken == nil || *args.SharedAgentToken
 	if s.appResources, err = newDispatchAppResources(args); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -3036,7 +3136,7 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	comp.Principal = database.principal
 	comp.ServiceAccountUid = uids.app
 	comp.ListenerServiceAccountUid = uids.listener
-	comp.AgentToken = database.agentToken.Result
+	comp.AgentToken = database.agentToken
 	comp.Url = pulumi.String(s.serverURL()).ToStringOutput()
 	// The app's pods run as ServiceAccount <hostname> in the component's namespace, the account
 	// newDispatchKubernetes registers, and Kubernetes names a token's subject after it. The
