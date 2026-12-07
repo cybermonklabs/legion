@@ -63,6 +63,12 @@ jobs:
         uses: ./.github/actions/setup-bun
       - if: steps.ci-filters.outputs.cache-hit != 'true'
         run: bun install --frozen-lockfile
+      # The same command the changes job runs before its generation: the listings compile the
+      # files it writes (.github/ci-notes/ci.md#the-changes-job-writes-the-contract-files-before-it-computes-the-filters).
+      - if: steps.ci-filters.outputs.cache-hit != 'true'
+        name: Write the generated contract files
+        timeout-minutes: 6
+        run: bun run contracts
       - if: steps.ci-filters.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/ci-filters-base"

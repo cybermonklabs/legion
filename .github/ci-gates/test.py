@@ -4,13 +4,15 @@
 # (the test.<filter>.py files beside this one), whose reads this job's filter carries too, since
 # the job must be selected for the step to run in it (ci_filter_coverage.gate_read_sets adds
 # them) - and the Bun suites of scripts/, all but three harnesses queued through the harness pool.
-# One go command is left, the build a Bun test starts: the listener's. This job's bun test of
+# One go command is left, the build a Bun test starts: the listener's, beside the Dispatch server
+# the job's `bun run contracts` compiles, which every `bun test` at the root needs first, since the
+# root bunfig.toml names the stamp preload. This job's bun test of
 # scripts/e2e/lib leaves out nats-image.test.ts and worker-tar.test.ts (E2E_LIB_TESTS): lint
 # runs both on every run, so the natsfloor build that nats-image.test.ts starts is lint's.
 GATE = gate("test", "test", runs=[
     script_run("scripts/e2e/lib/held-port.test.ts", 'const build = Bun.spawnSync(["go", "build", "-o", listener, "./cmd/listener"], {',
                at("test", E2E_LIB_TESTS), ENVOY, ["./cmd/listener"], mode="build"),
-], reads=reads(
+] + contract_runs(at("test", CONTRACTS_WRITE)), reads=reads(
     # Every harness step but three queues its harness through the pool, and the wait step is the
     # verdict on them, so a change to the pool must start this job whatever gate it hits.
     (".github/scripts/harness-pool.sh",
@@ -67,4 +69,5 @@ GATE = gate("test", "test", runs=[
                                     "reads that row's two sources"),
 ) + envoy_client_dep("`scripts/e2e/lib/operator-dispatch.ts#sessionDispatchSettings`, "
                      "`scripts/dispatch/ask-census.ts#DispatchClient`")
+  + contract_outputs(at("test", CONTRACTS_WRITE))
   + setup_go("test", f"{DAEMON}/go.mod") + bun_job("test") + bun_test_run("test", "Test the Dispatch census script"))

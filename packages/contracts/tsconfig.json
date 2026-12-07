@@ -13,6 +13,7 @@
     "scripts/**/*.ts",
     "../../scripts/contracts.ts",
     "../../scripts/contracts.test.ts",
+    "../../scripts/contracts-fixture.ts",
     "../../scripts/contracts-step-problems.test.ts"
   ]
 }

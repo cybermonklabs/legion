@@ -9,15 +9,19 @@ The harness pool itself, its wait and its record, is `.github/ci-notes/ci.md#the
 ## Which steps run in the pool, and in which group
 
 lint queues its thirty independent check commands through the harness pool, longest first, each
-multi-line script an exported shell function as in envoy-go-build, in two groups. Twenty-five are
+multi-line script an exported shell function as in envoy-go-build, in two groups. Twenty-three are
 queued after checkout, the `ci-filters` download, Setup Bun, `bun install`, the bun.lock check, the
 base step and the base-commit fetch: the install gives them node_modules; the bun.lock check rewrites
 bun.lock, which check-playwright-version.sh and the tree-wide scans read; on a merge group the base
 step finds main's commit under the group and fetches it; and the fetch step fetches each base commit
 the daemon API contract check, ShellCheck and the quality report compare with that the checkout
 lacks. Those two steps are the job's only fetches with a depth, and they run one after the other, so
-no pooled command fetches with a depth. Five are queued after setup-go and the `go-notices` restore,
-since every command that runs `go` takes the PATH and cache they leave. The daemon API contract
+no pooled command fetches with a depth. Seven are queued after setup-go, the `go-notices` restore
+and the plain step that writes the generated contract files (`bun run contracts`, docs/contracts.md):
+five run `go` and take the PATH and cache those steps leave, and two read the files that step
+writes, check-ts-filters.sh, whose listings hold the generated modules, and the worker tar test,
+a `bun test` at the root, whose bunfig.toml names the stamp preload. The step that writes the files
+runs `go` itself, so it comes after the restore. The daemon API contract
 check and ShellCheck share one pooled command: the contract check runs only while `JOB_STATUS` is
 `success`, then ShellCheck whatever the contract check did, and the command fails when either
 failed. The citation check's test and check share one command (`&&`, so the check runs only when its

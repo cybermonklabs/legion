@@ -21,7 +21,9 @@ name: CI job sessions-script
 #
 # No install: the suite and the script it spawns import node: builtins and bun alone, so the Bun
 # the setup action installs is the whole of what they need and this job's filter names no
-# lockfile.
+# lockfile. The suite runs from scripts/sessions, where no bunfig.toml names a preload: the
+# root's names the contract files' freshness check, which loads installed packages and reads files
+# this job neither installs nor writes.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -85,7 +87,8 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
 
       - name: Test the session message-wait script
-        run: .github/scripts/bun_test_run.py scripts-sessions bun test scripts/sessions
+        working-directory: scripts/sessions
+        run: ../../.github/scripts/bun_test_run.py scripts-sessions bun test
 
       - name: Keep the bun test reports
         if: always()

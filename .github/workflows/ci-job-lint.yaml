@@ -24,9 +24,11 @@ name: CI job lint
 # checkout's shallow file under a lock, so no second such fetch may run beside either; after them
 # none of those three fetches a commit. Before the five commands that run go: setup-go and the
 # go-notices restore, since each pooled command takes the PATH the steps before it left, and no go
-# command may write the module cache while the restore extracts into it. The quality report's
-# build, the boundary step (golangci-lint over Dispatch's server) and the worktree of HEAD the
-# report reads are plain steps after those five are queued, and run while they do. The boundary
+# command may write the module cache while the restore extracts into it; then the step that writes
+# the generated contract files, which runs go too, before those five and the two commands that
+# read those files are queued. The quality report's build, the boundary step (golangci-lint over
+# Dispatch's server) and the worktree of HEAD the report reads are plain steps after those seven
+# are queued, and run while they do. The boundary
 # step ends before the report is queued, since both install golangci-lint into one directory and
 # run it; the report reads that worktree and writes nothing in the checkout.
 # The report-only quality report runs in a second pool of its own, in
@@ -226,18 +228,6 @@ jobs:
           # shellcheck disable=SC2016 # the pooled bash -c expands these, not this step's shell
           .github/scripts/harness-pool.sh start daemon-api-contract-then-shellcheck bash -c 'failed=0; if [[ $JOB_STATUS == success ]]; then .github/scripts/check-daemon-api-contract.sh || failed=1; else echo "The daemon API contract check is skipped: the job was $JOB_STATUS, not success, when this command was queued"; fi; bash -e -c pooled_shellcheck || failed=1; exit "$failed"'
 
-      # After the install, which is what gives it node_modules: it lists each Bun gate's tsc
-      # program with `bunx tsc --listFilesOnly`, and the modules each entry a gate's job runs
-      # loads with `bun build --metafile`, and holds every such file to that gate's filter in the
-      # filters this run's changes job computed, so the TypeScript half of what those filters must
-      # select is derived rather than hand-kept. In this job because the ci-filters job has neither
-      # Bun nor node_modules, and because this one is gated by no `changes` output, so a change
-      # anywhere can start it.
-      - name: Check every Bun gate's filter selects the files its typecheck compiles
-        env:
-          CI_FILTERS_FILE: ${{ runner.temp }}/ci-filters/ci-filters.computed.yaml
-        run: .github/scripts/harness-pool.sh start check-ts-filters .github/scripts/check-ts-filters.sh
-
       # A package's `bun run lint` checks only the paths its recipe names. This is the command the
       # root README.md's "Development" section documents, over the whole tree, so a fixture,
       # config or test file that Biome would rewrite fails here instead of on the next person who
@@ -254,13 +244,6 @@ jobs:
       # a merge group alone) and after the merge, and this job runs on every change.
       - name: Check each image stage copies every file its Bun builds read
         run: .github/scripts/harness-pool.sh start check-image-build-inputs .github/scripts/check-image-build-inputs.sh
-
-      # The test checks every tracked tar call against tar-options.sh's cases and checks the
-      # worker image's tar sources under packages/daemon/docker/tar, which the test job's filter
-      # does not select. It runs here, on every change, and only here: the test job's bun test of
-      # scripts/e2e/lib leaves this file out.
-      - name: Check the worker image's tar sources and that every tar option called has a tar-options.sh case
-        run: .github/scripts/harness-pool.sh start worker-tar-test .github/scripts/bun_test_run.py scripts-e2e-lib-worker-tar bun test scripts/e2e/lib/worker-tar.test.ts
 
       # The names census of the Dispatch web package, whose group is
       # packages/dispatch/web/scripts/census/groups/names.ts: no production file of its web/src
@@ -419,6 +402,35 @@ jobs:
             ~/.cache/legion
           key: go-notices-${{ runner.arch }}-${{ runner.os }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-notices-{0}-{1}-', runner.arch, runner.os) }}
+
+      # The worker tar and NATS floor tests queued below run `bun test` at the root, whose
+      # bunfig.toml names the stamp preload, and check-ts-filters.sh lists each program with the
+      # generated modules it compiles, so the outputs are written first: in a plain step after the
+      # go-notices restore above, since the command's emitter steps compile the Dispatch server
+      # under go.work with this Go, whose version go.work pins too, and write the module cache that
+      # restore names; and before those three commands are queued.
+      - name: Write the generated contract files
+        run: bun run contracts
+
+      # After the install, which is what gives it node_modules: it lists each Bun gate's tsc
+      # program with `bunx tsc --listFilesOnly`, and the modules each entry a gate's job runs
+      # loads with `bun build --metafile`, and holds every such file to that gate's filter in the
+      # filters this run's changes job computed, so the TypeScript half of what those filters must
+      # select is derived rather than hand-kept. In this job because the ci-filters job has neither
+      # Bun nor node_modules, and because this one is gated by no `changes` output, so a change
+      # anywhere can start it. After the contract files are written, whose generated modules its
+      # listings hold.
+      - name: Check every Bun gate's filter selects the files its typecheck compiles
+        env:
+          CI_FILTERS_FILE: ${{ runner.temp }}/ci-filters/ci-filters.computed.yaml
+        run: .github/scripts/harness-pool.sh start check-ts-filters .github/scripts/check-ts-filters.sh
+
+      # The test checks every tracked tar call against tar-options.sh's cases and checks the
+      # worker image's tar sources under packages/daemon/docker/tar, which the test job's filter
+      # does not select. It runs here, on every change, and only here: the test job's bun test of
+      # scripts/e2e/lib leaves this file out.
+      - name: Check the worker image's tar sources and that every tar option called has a tar-options.sh case
+        run: .github/scripts/harness-pool.sh start worker-tar-test .github/scripts/bun_test_run.py scripts-e2e-lib-worker-tar bun test scripts/e2e/lib/worker-tar.test.ts
 
       # Every Go archive a release ships carries THIRD_PARTY_NOTICES, written at build time with
       # the build's own GOOS, GOARCH and CGO_ENABLED (release.yaml's legion_build job and

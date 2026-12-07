@@ -1,12 +1,7 @@
 CHECK_STEP = at("check", CONTRACTS_CHECK, CONTRACTS_FILE)
 COMMAND_TESTS = "Test the contracts command"
 
-GATE = gate("contracts", "contracts", runs=[
-    script_run(f"{CONTRACTS_REGISTER}/dispatch-api-{version}.yaml",
-               f"go run {{overlay}} ./cmd/dispatch openapi --version {number} --out {{out}}/packages/contracts/schemas/{document}",
-               f"run by scripts/contracts.ts in {CHECK_STEP}", ENVOY, ["./cmd/dispatch"], mode="build")
-    for version, number, document in (("v1", 1, "dispatch-openapi.json"), ("v2", 2, "dispatch-openapi-v2.json"))
-], reads=contracts_package_reads() + reads(
+GATE = gate("contracts", "contracts", runs=contract_runs(CHECK_STEP), reads=contracts_package_reads() + reads(
     ("packages/contracts/**", f"{CHECK_STEP}: the generator scripts, the sources they import, the register reader and "
                               "stamp modules the command imports, and the committed documents and fixtures it compares"),
     (f"{CONTRACTS_REGISTER}/**", f"{CHECK_STEP}: scripts/contracts.ts reads every register file"),

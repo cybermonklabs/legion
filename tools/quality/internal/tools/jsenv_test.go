@@ -74,6 +74,36 @@ func TestPrepareJSWithTheGeneratedAPIIsReady(t *testing.T) {
 	}
 }
 
+// A tree whose root package.json has the `contracts` script generates nothing on install, so its
+// generated files are what `bun run contracts` writes, which the stamp marks.
+func TestPrepareJSWithTheContractsScriptAndNoStampIsUnreadable(t *testing.T) {
+	prepareJSFakeBun(t, 0)
+	root := t.TempDir()
+	testgit.Write(t, root, map[string]string{
+		"package.json":                                     `{"scripts": {"contracts": "bun scripts/contracts.ts"}}` + "\n",
+		"packages/contracts/package.json":                  "{}\n",
+		"packages/contracts/src/dispatch-api.generated.ts": "export {};\n",
+	})
+	err := PrepareJS(context.Background(), root)
+	var u *run.Unreadable
+	if !errors.As(err, &u) || !strings.Contains(u.Reason, "packages/contracts/generated/stamp.json is missing after bun run contracts") {
+		t.Fatalf("err = %v, want *run.Unreadable naming the stamp bun run contracts writes", err)
+	}
+}
+
+func TestPrepareJSWithTheContractsScriptAndItsStampIsReady(t *testing.T) {
+	prepareJSFakeBun(t, 0)
+	root := t.TempDir()
+	testgit.Write(t, root, map[string]string{
+		"package.json":                            `{"scripts": {"contracts": "bun scripts/contracts.ts"}}` + "\n",
+		"packages/contracts/package.json":         "{}\n",
+		"packages/contracts/generated/stamp.json": "{}\n",
+	})
+	if err := PrepareJS(context.Background(), root); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPrepareJSFailedInstallIsUnreadableAndNotRunAgain(t *testing.T) {
 	prepareJSFakeBun(t, 1)
 	root := t.TempDir()

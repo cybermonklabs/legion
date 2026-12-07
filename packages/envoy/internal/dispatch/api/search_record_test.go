@@ -1827,7 +1827,7 @@ func TestTheSearchAnswerCarriesItsRecordID(t *testing.T) {
 // searchResultsV2BeforeTheRecord is GET /api/v2/search-results's answer as the build at 5dd96109
 // declared it (v2_misc.go's searchResultsV2 there), with no search_id: what a Go client built
 // before the record decodes the answer into, and a TypeScript one reads by the same members
-// (packages/contracts/src/dispatch-api-v2.ts declares types alone).
+// (`@legion/contracts/generated/dispatch-api-v2` declares types alone).
 type searchResultsV2BeforeTheRecord struct {
 	page[model.SearchResult]
 	Reachable int                      `json:"reachable"`

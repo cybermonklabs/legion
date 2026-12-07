@@ -1,6 +1,7 @@
 # The dashboard's and the proof editor's fast checks
 # (.github/ci-notes/ci.md#the-dashboards-and-the-proof-editors-lint-typecheck-unit-tests-build-and
-# says what they are). No go command runs here.
+# says what they are). Their one go command is the Dispatch server's compile in `bun run
+# contracts`, which both jobs run before their typechecks, tests and build.
 # ci.yaml's dispatch-ui calls a file of two jobs, which run at once: dispatch-ui, whose id is the
 # caller's, and dispatch-ui-harness, which holds the dashboard's typecheck, the census of the
 # programs CI typechecks and its e2e/__tests__ lane; a citation of a step of the second names it
@@ -13,7 +14,7 @@ DISPATCH_UI_PROGRAMS = at("dispatch-ui-harness", "Check every TypeScript file is
 CENSUS = at("dispatch-ui", "Check the web package's guides and scripts")
 SCRIPTS_GROUP = "`packages/dispatch/web/scripts/census/groups/scripts.ts#WORKFLOW` reads its steps"
 CITING = "`packages/dispatch/web/scripts/census/groups/guidance.ts#citingFiles` lists it, since it"
-GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
+GATE = gate("dispatch_ui", "dispatch-ui", runs=contract_runs(at("dispatch-ui", CONTRACTS_WRITE)), reads=reads(
     # install-zsh sources .github/scripts/ci-tools.sh, which bun_job already lists.
     (".github/actions/install-zsh/**", at("dispatch-ui-harness", "Install zsh", DISPATCH_UI_FILE)),
     ("packages/dispatch/**", f"{DISPATCH_UI_TYPECHECK}, {DISPATCH_UI_PROGRAMS}, test, build, check:classes, check:asset-sizes and check:clones in packages/dispatch"),
@@ -105,7 +106,8 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
                      "above import, and `packages/dispatch/e2e/read-token-live.ts#brokerCredential` imports "
                      "@legion/envoy-client/broker-credential, so this job's program holds envoy-client's sources "
                      "(check-ts-filters.sh measures it)")
-  + dispatch_api_types(DISPATCH_UI_TYPECHECK) + bun_job("dispatch-ui")
+  + contract_outputs(at("dispatch-ui", CONTRACTS_WRITE), src=False) + setup_go("dispatch-ui", f"{ENVOY}/go.mod")
+  + bun_job("dispatch-ui")
   + biome(f"{at('dispatch-ui', 'Check proof editor copies')} formats both sides of each copy with Biome")
   + bun_test_run("dispatch-ui", "Test dispatch dashboard"))
 GATE = with_reads(GATE, [

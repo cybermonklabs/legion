@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import type { components, SplitOwnedSchemaName } from "./dispatch-api.generated";
+import type { components, SplitOwnedSchemaName } from "../generated/dispatch-api-v1/index";
 import {
   AskAnchorArtifactSchema,
   AskBlockArtifactSchema,
@@ -24,7 +24,7 @@ import { ReplyBlockSchema } from "./dispatch-api-refs";
  * because the two spellings are the same type. Before that, each name *was* the document's type
  * and could not drift from it; after it, the equality is a fact about today's two definitions.
  * A probe run once says nothing about the next regeneration: a field whose Go type changes is
- * rendered into `components` by `bun run gen:api` and leaves the schema beside it alone, and the
+ * rendered into `components` by `bun run contracts` and leaves the schema beside it alone, and the
  * split would then read a shape the route table no longer answers with, with nothing to say so.
  *
  * This file is what says so. `scripts/gen-api.ts` renders the same list it filters the aliases by

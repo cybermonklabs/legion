@@ -10,6 +10,7 @@
 // a TypeScript constant reaches the Go that gen-go.ts writes and then the document the Go emits in
 // one run. In check mode each Go compile reads the regenerated files of the scratch directory
 // through `go -overlay`, never the committed copies.
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -38,9 +39,22 @@ import {
   SCRIPT_GENERATORS,
   type Step,
 } from "../packages/contracts/scripts/contracts-register";
-import { type Listing, writeStamp } from "../packages/contracts/scripts/contracts-stamp";
+import {
+  GENERATED,
+  type Listing,
+  listingLines,
+  publishStamp,
+  readStampOf,
+} from "../packages/contracts/scripts/contracts-stamp";
 
-export type ProblemKind = "register" | "pin" | "graph" | "inventory" | "drift" | "tracking";
+export type ProblemKind =
+  | "register"
+  | "pin"
+  | "graph"
+  | "inventory"
+  | "drift"
+  | "tracking"
+  | "header";
 
 export interface Problem {
   kind: ProblemKind;
@@ -58,10 +72,14 @@ export interface Resolved {
 }
 
 /** The directories a step's Go compile reads files from: each package of its closure, a package
- * that has no file yet included, and each directory a `go:embed` pattern of one names. */
+ * that has no file yet included, and each directory a `go:embed` pattern of one names; with the
+ * listings the stamp records of them (goClosure's, through the same embedListing) and each file
+ * a pattern names alone. */
 export interface GoDirectories {
   packages: Set<string>;
   embedded: string[];
+  listings: Listing[];
+  embedFiles: string[];
 }
 
 const DEFAULT_ROOT = resolve(import.meta.dir, "..");
@@ -225,7 +243,13 @@ function insideRoot(root: string, path: string): string | undefined {
   return rel === "" || rel.startsWith("..") || resolve(root, rel) !== path ? undefined : rel;
 }
 
-function tsClosure(root: string, entry: string): string[] {
+interface BundleInput {
+  imports?: { path: string; original?: string; external?: boolean }[];
+}
+
+/** The inputs `bun build` reads from `entry`, keyed by path as its metafile writes them, with
+ * every package import left out of the bundle (`--packages=external`) and recorded as external. */
+function bundleInputs(root: string, entry: string): Record<string, BundleInput> {
   const scratch = mkdtempSync(join(tmpdir(), "contracts-ts-closure-"));
   try {
     const built = spawn(
@@ -252,15 +276,70 @@ function tsClosure(root: string, entry: string): string[] {
     ) {
       throw new Error(`bun build ${entry} wrote a metafile with no inputs`);
     }
-    const files = Object.keys(meta.inputs)
-      .filter((path) => !path.startsWith("node_modules/") && !path.includes("/node_modules/"))
-      .map((path) => insideRoot(root, resolve(root, path)))
-      .filter((path): path is string => path !== undefined);
-    if (files.length === 0) throw new Error(`bun build ${entry} read no file of the repository`);
-    return files;
+    return meta.inputs as Record<string, BundleInput>;
   } finally {
     rmSync(scratch, { force: true, recursive: true });
   }
+}
+
+/** A repository file outside node_modules, relative to `root`, or undefined. */
+function sourceFile(root: string, path: string): string | undefined {
+  const file = insideRoot(root, resolve(root, path));
+  return file === undefined || file.split("/").includes("node_modules") ? undefined : file;
+}
+
+/** Where a package import of `importer` leads when Bun resolves it as it does at run time (the
+ * importer's node_modules, the package's exports and its `bun` condition): a file of this
+ * repository outside node_modules, the source of a workspace package, with the nearest
+ * package.json above it, whose name and exports map the import there. An installed package, a
+ * builtin and an import Bun cannot resolve lead nowhere. */
+function workspaceImport(
+  root: string,
+  specifier: string,
+  importer: string
+): { file: string; manifest: string } | undefined {
+  let target: string;
+  try {
+    target = realpathSync(Bun.resolveSync(specifier, dirname(join(root, importer))));
+  } catch {
+    return undefined;
+  }
+  const file = sourceFile(root, target);
+  if (file === undefined) return undefined;
+  for (let dir = dirname(file); ; dir = dirname(dir)) {
+    const manifest = dir === "." ? "package.json" : `${dir}/package.json`;
+    if (isFile(root, manifest)) return { file, manifest };
+    if (dir === ".") return undefined;
+  }
+}
+
+/** The repository files `entry` executes, as Bun runs it: what `bun build` bundles from it, and
+ * for each package import that resolves to a workspace package of this repository
+ * (workspaceImport), the closure of the file it resolves to and the package.json that maps it,
+ * transitively. An installed package is no file of the closure: bun.lock and the pins in
+ * package.json, which the stamp records, stand for it. */
+function tsClosure(root: string, entry: string): string[] {
+  const files = new Set<string>();
+  const pending = [entry];
+  const bundled = new Set<string>();
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    if (bundled.has(next)) continue;
+    bundled.add(next);
+    for (const [path, input] of Object.entries(bundleInputs(root, next))) {
+      const file = sourceFile(root, path);
+      if (file === undefined) continue;
+      files.add(file);
+      for (const imported of input.imports ?? []) {
+        if (!imported.external) continue;
+        const local = workspaceImport(root, imported.original ?? imported.path, file);
+        if (local === undefined) continue;
+        files.add(local.manifest);
+        pending.push(local.file);
+      }
+    }
+  }
+  if (files.size === 0) throw new Error(`bun build ${entry} read no file of the repository`);
+  return [...files];
 }
 
 function goModules(root: string, step: Step): [string, string][] {
@@ -298,6 +377,8 @@ export function goDirectories(root: string, step: Step): GoDirectories {
   const modules = goModules(root, step).sort((a, b) => b[0].length - a[0].length);
   const packages = new Set<string>();
   const embedded: string[] = [];
+  const listings: Listing[] = [];
+  const embedFiles: string[] = [];
   for (const line of listed.stdout.split("\n").filter(Boolean)) {
     const [importPath = "", dir = "", patterns = ""] = line.split("|");
     let absolute: string | undefined;
@@ -311,15 +392,33 @@ export function goDirectories(root: string, step: Step): GoDirectories {
     const packageDir = absolute === undefined ? undefined : insideRoot(root, absolute);
     if (packageDir === undefined) continue;
     packages.add(packageDir);
+    listings.push({ dir: packageDir, recursive: false });
     for (const raw of patterns.split(" ").filter(Boolean)) {
       embedded.push(`${packageDir}/${raw.replace(/^all:/, "").split("/")[0]}`);
+      const listing = embedListing(root, packageDir, raw);
+      if (listing !== undefined) listings.push(listing);
+      else embedFiles.push(`${packageDir}/${raw.replace(/^all:/, "")}`);
     }
   }
   if (packages.size === 0)
     throw new Error(
       `go list -e -deps ${pattern} for step ${step.id} found no package in the repository, so what its compile reads is unknown`
     );
-  return { packages, embedded };
+  return { packages, embedded, listings, embedFiles };
+}
+
+/** The listing the stamp records for a go:embed pattern of the package at packageDir: the
+ * directory it names, every level, or the directory a glob of it lies in; none for a pattern
+ * that names one file. */
+function embedListing(root: string, packageDir: string, raw: string): Listing | undefined {
+  const embedded = raw.replace(/^all:/, "");
+  const absolute = join(root, packageDir, embedded);
+  if (existsSync(absolute) && statSync(absolute).isDirectory()) {
+    return { dir: `${packageDir}/${embedded}`, recursive: true };
+  }
+  return isGlob(embedded)
+    ? { dir: dirname(`${packageDir}/${embedded}`), recursive: false }
+    : undefined;
 }
 
 function goClosure(root: string, step: Step, pattern: string): Resolved {
@@ -346,13 +445,8 @@ function goClosure(root: string, step: Step, pattern: string): Resolved {
       files.push(`${packageDir}/${file}`);
     }
     for (const raw of embedPatterns.split(" ").filter(Boolean)) {
-      const embedded = raw.replace(/^all:/, "");
-      const absolute = join(root, packageDir, embedded);
-      if (existsSync(absolute) && statSync(absolute).isDirectory()) {
-        listings.push({ dir: `${packageDir}/${embedded}`, recursive: true });
-      } else if (isGlob(embedded)) {
-        listings.push({ dir: dirname(`${packageDir}/${embedded}`), recursive: false });
-      }
+      const listing = embedListing(root, packageDir, raw);
+      if (listing !== undefined) listings.push(listing);
     }
   }
   if (files.length === 0)
@@ -362,10 +456,27 @@ function goClosure(root: string, step: Step, pattern: string): Resolved {
   return { files, listings };
 }
 
-/** The files each step reads: its paths and the imports of its TypeScript entry, and with `go`,
- * the Go files and embedded files of its Go package with every package it imports. The Go
- * closure is read after the steps run, since a package of it may be one a step writes, and once
- * per package, directory and environment. */
+/** The in-repository TypeScript files a step may execute: its `ts_closure`, and each existing
+ * TypeScript file its commands name (namedTypeScript) that it does not write. A runner (`bun`,
+ * `node`, `bunx tsx`, ...) may start any of them, and stepProblems refuses one the step does not
+ * declare, so each is an entry whose imports `bun build` reads as inputs too. */
+function typeScriptEntries(root: string, step: Step): string[] {
+  const outputs = new Set(step.outputs.map((output) => output.path));
+  const entries = new Set<string>();
+  if (step.inputs.ts_closure) entries.add(step.inputs.ts_closure);
+  for (const text of [step.run, step.list ?? ""]) {
+    for (const { forms } of namedTypeScript(text, step.cwd)) {
+      const file = forms.find((form) => !outputs.has(form) && isFile(root, form));
+      if (file !== undefined) entries.add(file);
+    }
+  }
+  return [...entries].sort();
+}
+
+/** The files each step reads: its paths and the imports of each TypeScript file it names
+ * (typeScriptEntries), and with `go`, the Go files and embedded files of its Go package with
+ * every package it imports. The Go closure is read after the steps run, since a package of it
+ * may be one a step writes, and once per package, directory and environment. */
 export function resolveInputs(
   root: string,
   steps: Step[],
@@ -381,8 +492,7 @@ export function resolveInputs(
       if (isGlob(pattern)) for (const file of expandGlob(root, pattern)) files.add(file);
       else files.add(pattern);
     }
-    const entry = step.inputs.ts_closure;
-    if (entry) {
+    for (const entry of typeScriptEntries(root, step)) {
       const closure = tsClosures.get(entry) ?? tsClosure(root, entry);
       tsClosures.set(entry, closure);
       for (const file of closure) files.add(file);
@@ -592,12 +702,26 @@ export function inventory(
   return problems;
 }
 
-/** Each committed output that differs from the scratch run's, and each output its entry marks
- * `tracked` that git does not track, which drift would otherwise pass over. */
+/** Go's mark of a generated file, which must stand on one line before the package clause. */
+const GO_GENERATED = /^\/\/ Code generated .* DO NOT EDIT\.$/;
+
+function hasGoHeader(text: string): boolean {
+  for (const line of text.split("\n")) {
+    if (GO_GENERATED.test(line)) return true;
+    if (line.startsWith("package ")) return false;
+  }
+  return false;
+}
+
+/** Each committed output that differs from the scratch run's, and the commit rule
+ * (docs/contracts.md): an output its entry marks `tracked` is tracked, with a reason and the
+ * child that ends it; any other tracked output is a Go file, with Go's one-line header before its
+ * package clause; every other output lies under GENERATED, which git ignores; and git tracks no
+ * file under GENERATED that no entry names. */
 export function drift(root: string, out: string, entries: Entry[]): Problem[] {
   const named = namedOutputs(entries);
   if (named.size === 0) return [];
-  const listed = spawn(["git", "ls-files", "-z", "--", ...named.keys()], root);
+  const listed = spawn(["git", "ls-files", "-z", "--", ...named.keys(), GENERATED], root);
   if (listed.exitCode !== 0) {
     return [
       {
@@ -608,21 +732,52 @@ export function drift(root: string, out: string, entries: Entry[]): Problem[] {
   }
   const tracked = new Set(listed.stdout.split("\0").filter(Boolean));
   const problems: Problem[] = [];
+  for (const path of tracked) {
+    if (!named.has(path)) {
+      problems.push({
+        kind: "tracking",
+        file: path,
+        message: `${path}: git tracks it, and no register entry names it: every file under ${GENERATED} is a build output, which git ignores`,
+      });
+    }
+  }
   for (const entry of entries) {
+    const fail = (kind: ProblemKind, file: string, message: string) =>
+      problems.push({ kind, entry: entry.id, file, message: `${file}: ${message}` });
     for (const step of entry.steps) {
-      for (const output of step.outputs) {
-        if (output.tracked !== undefined && !tracked.has(output.path)) {
-          problems.push({
-            kind: "tracking",
-            entry: entry.id,
-            file: output.path,
-            message: `${output.path}: ${entry.id} marks it tracked, and git does not track it`,
-          });
+      for (const { path, tracked: mark } of step.outputs) {
+        if (mark !== undefined) {
+          if (!tracked.has(path))
+            fail("tracking", path, `${entry.id} marks it tracked, and git does not track it`);
+          if (mark.reason.trim() === "" || mark.child.trim() === "") {
+            fail(
+              "tracking",
+              path,
+              `${entry.id} marks it tracked with no reason or no child that ends it`
+            );
+          }
+        } else if (path.endsWith(".go")) {
+          if (tracked.has(path) && !hasGoHeader(readFileSync(join(root, path), "utf8"))) {
+            fail(
+              "header",
+              path,
+              "the committed Go file has no line `// Code generated ... DO NOT EDIT.` before its package clause"
+            );
+          }
+        } else if (tracked.has(path)) {
+          fail(
+            "tracking",
+            path,
+            `git tracks it, and ${entry.id} marks it no tracked file: a generated file other than a Go file is a build output under ${GENERATED}, which git ignores`
+          );
+        } else if (!path.startsWith(GENERATED)) {
+          fail("tracking", path, `a build output outside ${GENERATED}, which git ignores`);
         }
       }
     }
   }
   for (const path of tracked) {
+    if (!named.has(path)) continue;
     const committed = existsSync(join(root, path)) ? readFileSync(join(root, path)) : undefined;
     if (committed === undefined || !committed.equals(readFileSync(join(out, path)))) {
       problems.push({
@@ -888,18 +1043,90 @@ function requireTools(steps: Step[]) {
   }
 }
 
+/** What the files and directory listings a write may read hold before its steps run: the sha256
+ * of each file, and each directory's listing without the outputs a step writes. The files are each
+ * register file, the command's own modules, every input the TypeScript and path reads name, each
+ * file a go:embed pattern names, and every file in the listings of each Go package and embedded
+ * directory the Go compiles read, which the stamp records (goDirectories). */
+interface InputContents {
+  files: Map<string, string>;
+  listings: Map<string, string[]>;
+}
+
+function listingWithoutOutputs(
+  root: string,
+  dir: string,
+  recursive: boolean,
+  outputs: Set<string>
+) {
+  return listingLines(root, dir, recursive).filter(
+    (line) => !outputs.has(`${dir}/${line.slice(2)}`)
+  );
+}
+
+function inputContents(
+  root: string,
+  files: Iterable<string>,
+  listings: Listing[],
+  outputs: Set<string>
+): InputContents {
+  const read: InputContents = { files: new Map(), listings: new Map() };
+  const add = (path: string) => {
+    if (outputs.has(path) || read.files.has(path) || !isFile(root, path)) return;
+    read.files.set(
+      path,
+      createHash("sha256")
+        .update(readFileSync(join(root, path)))
+        .digest("hex")
+    );
+  };
+  for (const path of files) add(path);
+  for (const { dir, recursive } of listings) {
+    if (!statSync(join(root, dir), { throwIfNoEntry: false })?.isDirectory()) continue;
+    const lines = listingLines(root, dir, recursive);
+    for (const line of lines) if (line.startsWith("f ")) add(`${dir}/${line.slice(2)}`);
+    read.listings.set(dir, listingWithoutOutputs(root, dir, recursive, outputs));
+  }
+  return read;
+}
+
 /** Writes every output into the tree, then the stamp of every input read. Nothing is written
- * when the register holds no entry, a step's inputs are wrong or a tool is missing. */
+ * when the register holds no entry, a step's inputs are wrong or a tool is missing, and no stamp
+ * is written when an input changed while the steps ran: an input the stamp records then holds
+ * other bytes than the outputs were made from. */
 export function writeContracts(rootArg: string): string {
   const root = realpathSync(rootArg);
   const { entries, steps, problems } = plan(root);
   if (problems.length > 0) throw new Error(formatProblems(problems));
   if (entries.length === 0) throw new Error(NO_ENTRY);
   requireTools(steps);
+  const outputs = new Set(steps.flatMap((step) => step.outputs.map((output) => output.path)));
   const before = resolveInputs(root, steps, { go: false });
-  runSteps(orderSteps(entries, steps, before, goDirectoriesOf(root, steps)), root, root, {
-    mode: "write",
-  });
+  const goDirectories = goDirectoriesOf(root, steps);
+  // A directory listed both by itself and every level down is read every level down, as the
+  // stamp's listings merge it below.
+  const watched = new Map<string, Listing>([
+    [REGISTER_DIR, { dir: REGISTER_DIR, recursive: false }],
+  ]);
+  const embedFiles: string[] = [];
+  for (const directories of goDirectories.values()) {
+    for (const { dir, recursive } of directories.listings) {
+      watched.set(dir, { dir, recursive: (watched.get(dir)?.recursive ?? false) || recursive });
+    }
+    embedFiles.push(...directories.embedFiles);
+  }
+  const readBefore = inputContents(
+    root,
+    [
+      ...entries.map((entry) => entry.file),
+      ...EXTRA_STAMP_INPUTS,
+      ...[...before.values()].flatMap(({ files }) => files),
+      ...embedFiles,
+    ],
+    [...watched.values()],
+    outputs
+  );
+  runSteps(orderSteps(entries, steps, before, goDirectories), root, root, { mode: "write" });
   const resolved = resolveInputs(root, steps, { go: true });
   const files = new Set<string>(entries.map((entry) => entry.file));
   for (const path of EXTRA_STAMP_INPUTS) if (existsSync(join(root, path))) files.add(path);
@@ -916,7 +1143,28 @@ export function writeContracts(rootArg: string): string {
       });
     }
   }
-  return writeStamp(root, [...files], [...listings.values()]);
+  // The stamp is read first and compared after, so an input that changes between the two reads
+  // is either in the stamp, and compared, or seen by the next freshness check.
+  const stamp = readStampOf(root, [...files], [...listings.values()]);
+  const changed: string[] = [];
+  for (const [path, record] of Object.entries(stamp.files)) {
+    if (outputs.has(path)) continue;
+    const earlier = readBefore.files.get(path);
+    if (earlier === undefined) changed.push(`${path} (added)`);
+    else if (earlier !== record.sha256) changed.push(path);
+  }
+  for (const [dir, { recursive }] of Object.entries(stamp.listings)) {
+    const earlier = readBefore.listings.get(dir) ?? [];
+    if (!isDeepStrictEqual(earlier, listingWithoutOutputs(root, dir, recursive, outputs))) {
+      changed.push(`listing of ${dir}`);
+    }
+  }
+  if (changed.length > 0) {
+    throw new Error(
+      `an input changed while the command ran, so the outputs may come from its earlier bytes and no stamp was written: ${changed.join(", ")}. Run \`bun run contracts\` again.`
+    );
+  }
+  return publishStamp(root, stamp);
 }
 
 /** Every problem `contracts:check` reports, with the steps run into a scratch directory. */

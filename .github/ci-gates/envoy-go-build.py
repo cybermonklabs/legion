@@ -18,7 +18,7 @@ PMDOC_DIFF_STEP = "Compare pmdoc's reading with the browser editor's"
 SERVICE_BUILD_PKGS = ["./cmd/dispatch", "./cmd/listener", "./internal/cipher/wake", "./internal/dispatch/envoy",
                       "./loadtest/listenerclient", "./internal/testnats/cmd/refillrig"]
 
-GATE = gate("envoy_go_build", "envoy-go-build", exact=[
+GATE = gate("envoy_go_build", "envoy-go-build", runs=contract_runs(at("envoy-go-build", CONTRACTS_WRITE)), exact=[
     # The services, and listenerwire's four envoy client packages, queued right before the
     # listenerwire step so its clients test's go list -deps -export reads their export data from the
     # cache where the build has written it.
@@ -148,7 +148,7 @@ GATE = gate("envoy_go_build", "envoy-go-build", exact=[
              "spec-check guard reads every file under it")
       for glob in (".github/workflows/**", ".github/actions/**", ".github/scripts/**", "scripts/**")],
 ) + setup_go("envoy-go-build", f"{ENVOY}/go.mod") + bun_job("envoy-go-build")
-  + dispatch_api_types(at("envoy-go-build", PMDOC_TYPECHECK_STEP))
+  + contract_outputs(at("envoy-go-build", CONTRACTS_WRITE))
   + darwin_vet_reads("envoy-go-build", ENVOY_DARWIN_VET, ENVOY)
   + install_gotestsum("envoy-go-build") + go_test_events("envoy-go-build")
   + harness_pool_reads("envoy-go-build"))

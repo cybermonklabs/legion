@@ -10,7 +10,7 @@ steps:
   - id: gen-go-block-schema
     kind: generator
     generator: {kind: script, script: packages/contracts/scripts/gen-go.ts}
-    run: "bun packages/contracts/scripts/gen-go.ts --only packages/envoy/internal/dispatch/pmdoc/schema_generated.go,packages/contracts/src/block-schema.generated.ts --out-root {out}"
+    run: "bun packages/contracts/scripts/gen-go.ts --only packages/envoy/internal/dispatch/pmdoc/schema_generated.go,packages/contracts/generated/block-schema/types.ts,packages/contracts/generated/block-schema/index.ts --out-root {out}"
     list: "bun packages/contracts/scripts/gen-go.ts --list-outputs"
     inputs:
       ts_closure: packages/contracts/scripts/gen-go.ts
@@ -21,7 +21,8 @@ steps:
     outputs:
       - path: packages/envoy/internal/dispatch/pmdoc/schema_generated.go
         exception: {child: closed-sets}
-      - path: packages/contracts/src/block-schema.generated.ts
+      - path: packages/contracts/generated/block-schema/types.ts
+      - path: packages/contracts/generated/block-schema/index.ts
 writers:
   - {path: packages/envoy/internal/dispatch/pmdoc, releases: [legion-envoy-v]}
   - {path: packages/proof-editor, releases: [legion-envoy-v]}

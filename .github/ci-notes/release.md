@@ -261,6 +261,14 @@ ones its tag will hold. A release no fragment belongs to renders no file, and th
 line fold-notes prints says which of the two it was, since publish cannot look into the
 artifact before it downloads it.
 
+## Why pi_legion_build installs Go
+
+The pack's prepack runs pi-legion's `build`, which runs `bun run contracts` first
+(docs/contracts.md), whose emitter steps compile the Dispatch server: the job installs the Go
+packages/envoy/go.mod pins, with no cache, since a release job restores none. The push paths at
+the head of release.yaml name contracts/** and scripts/contracts.ts for the worker image, whose
+plugin stage runs that same pack.
+
 ## Why pi_legion_build reads the tags before setup-bun
 
 First, before setup-bun, as pi_envoy_build's version step is, and releasing again a tag

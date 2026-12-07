@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { BlockTypeSchema } from "./block-schema.generated";
+import type { BlockTypeSchema } from "../generated/block-schema/index";
 import {
   type Actor,
   ActorActSchema,

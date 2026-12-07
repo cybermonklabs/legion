@@ -1,7 +1,15 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  watch,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
 
 const output = resolve(import.meta.dir, "../../envoy/internal/contracts/generated.go");
@@ -14,14 +22,17 @@ const blockSchemaOutput = resolve(
   import.meta.dir,
   "../../envoy/internal/dispatch/pmdoc/schema_generated.go"
 );
-const blockSchemaTypes = resolve(import.meta.dir, "../src/block-schema.generated.ts");
+const blockSchemaTypes = [
+  resolve(import.meta.dir, "../generated/block-schema/types.ts"),
+  resolve(import.meta.dir, "../generated/block-schema/index.ts"),
+];
 const dashboardPagesCopy = resolve(
   import.meta.dir,
   "../../envoy/internal/dispatch/text/dashboard-pages.json"
 );
 const dispatchFrameOutputs = [
   resolve(import.meta.dir, "../../envoy/internal/contracts/dispatch_frame_generated.go"),
-  resolve(import.meta.dir, "../schemas/dispatch-frame.schema.json"),
+  resolve(import.meta.dir, "../generated/dispatch-frame/schema.json"),
   resolve(import.meta.dir, "../fixtures/dispatch-frame-verdicts.json"),
 ];
 const daemonKeyedOutput = resolve(
@@ -34,7 +45,7 @@ const generated = [
   envelopeOutput,
   dispatchToolsOutput,
   blockSchemaOutput,
-  blockSchemaTypes,
+  ...blockSchemaTypes,
   dashboardPagesCopy,
   ...dispatchFrameOutputs,
   daemonKeyedOutput,
@@ -79,8 +90,8 @@ function filesUnder(root: string, dir = ""): string[] {
 
 describe.skipIf(skip)("gen-go", () => {
   // The generator shells out to gofmt, so Bun's 5 s default cannot cover a cold CI runner. The
-  // render goes to a scratch root, never over the committed files, so a constant changed in
-  // TypeScript without regenerating fails here instead of being rewritten in place.
+  // render goes to a scratch root, never over the tree's files, so a constant changed in
+  // TypeScript without `bun run contracts` fails here instead of being rewritten in place.
   test("the committed Go contract is what the generator emits, without a question schema", async () => {
     const root = mkdtempSync(join(tmpdir(), "gen-go-out-"));
     scratch.push(root);
@@ -136,6 +147,44 @@ describe.skipIf(skip)("gen-go", () => {
     const refused = generate("--only", "packages/envoy/nothing.go", "--out-root", root);
     expect(refused.exitCode).not.toBe(0);
     expect(refused.stderr).toContain("gen-go writes no packages/envoy/nothing.go");
+  }, 120_000);
+
+  // A second render over an unchanged root changes nothing, so a run of `bun run contracts` beside
+  // another one rewrites no file and moves no listing the stamp records. A changed output is
+  // replaced whole, and its directory, a Go package whose listing the stamp records, sees no entry
+  // but the output itself (the watch would see a temporary file written there, as Go would).
+  test("an unchanged output is left alone, and a changed one is replaced with no other entry beside it", async () => {
+    const root = mkdtempSync(join(tmpdir(), "gen-go-rewrite-"));
+    scratch.push(root);
+    const one = relative(repoRoot, output);
+    expect(generate("--only", one, "--out-root", root).exitCode).toBe(0);
+    const target = join(root, one);
+    const first = statSync(target, { bigint: true });
+    expect(generate("--only", one, "--out-root", root).exitCode).toBe(0);
+    const second = statSync(target, { bigint: true });
+    expect([second.ino, second.mtimeNs, second.ctimeNs]).toEqual([
+      first.ino,
+      first.mtimeNs,
+      first.ctimeNs,
+    ]);
+
+    const rendered = await Bun.file(target).text();
+    writeFileSync(target, "package contracts\n");
+    const seen: string[] = [];
+    const { promise: done, resolve: replaced } = Promise.withResolvers<void>();
+    const watcher = watch(dirname(target), (_event, name) => {
+      seen.push(String(name));
+      if (name === basename(target)) replaced();
+    });
+    try {
+      expect(generate("--only", one, "--out-root", root).exitCode).toBe(0);
+      await done;
+    } finally {
+      watcher.close();
+    }
+    expect(await Bun.file(target).text()).toBe(rendered);
+    expect([...new Set(seen)]).toEqual([basename(target)]);
+    expect(filesUnder(root)).toEqual([one]);
   }, 120_000);
 
   // Run from a scratch directory, so a flag read as another flag's value (`--out-root --only`)

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Actor, AskResolution, Project } from "./dispatch-api.generated";
+import type { Actor, AskResolution, Project } from "../generated/dispatch-api-v1/index";
 import type {
   AskAnsweredEventPayload,
   AskEditEventPayload,

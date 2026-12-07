@@ -254,8 +254,9 @@ const READER_MODULES: readonly string[] = [
   "packages/dispatch/web/src/features/refs/head-refs.ts",
 ];
 
-/** The API's generated contract, whose trees name the stored texts (`TREED_FIELDS`). */
-const API_CONTRACT = "packages/contracts/src/dispatch-api.generated.ts";
+/** The API's generated contract, whose trees name the stored texts (`TREED_FIELDS`): the types
+ *  `bun run contracts` renders from the `/api/v1` document. */
+const API_CONTRACT = "packages/contracts/generated/dispatch-api-v1/types.ts";
 
 /** A stored text the contract's scan cannot name (`TREED_FIELDS`), since no `<field>_tree` stands
  *  beside it in the generated contract: a writer's own words, where a mention reads as

@@ -40,7 +40,21 @@ PI_ENVOY_BUILDS = [
     PI_PLUGIN_NOTICES,
 ]
 
-PI_LEGION_BUILDS = [
+# What `bun run contracts` runs with Bun, which a package script that reads a generated output runs
+# first (docs/contracts.md): the command itself and the two generator scripts its register steps
+# start, each with the files it imports by path. These rows leave every package out, so a workspace
+# package a generator imports by name, which `scripts/contracts.ts#tsClosure` follows, is not
+# followed here; no generator imports one by name. The register, the schemas the generators open
+# by path and the Go the emitter steps compile are no import, so this check does not see them;
+# the image trigger check reads every COPY of them.
+CONTRACTS_COMMAND_BUILDS = [
+    ("bundle", ".", "scripts/contracts.ts", ["--target", "bun", "--packages", "external"]),
+    ("bundle", "packages/contracts", "scripts/gen-go.ts", ["--target", "bun", "--packages", "external"]),
+    ("bundle", "packages/contracts", "scripts/gen-api.ts", ["--target", "bun", "--packages", "external"]),
+]
+
+# The Legion plugin's `build` (packages/pi-legion/package.json) runs the contracts command first.
+PI_LEGION_BUILDS = CONTRACTS_COMMAND_BUILDS + [
     ("bundle", "packages/pi-legion", "extensions/legion.ts", PI_PLUGIN_ARGS),
     PI_PLUGIN_NOTICES,
 ]
@@ -54,14 +68,14 @@ CLAUDE_ENVOY_BUILDS = [
     ("reported", "packages/claude-envoy", "scripts/build.ts", ["buildBundles", "buildLegionPlugin"]),
 ]
 
-# The listener image's web stage: the contracts' Go code generator, then Vite's build of the
-# dashboard. Vite resolves `@legion/contracts` and the proof editor to their sources through each
-# package's own exports (`packages/contracts/package.json#browser` for the first), and the `bun`
-# condition gives Bun the same sources. Each Web
+# The listener image's web stage: `build:web`, which runs the contracts command and then Vite's
+# build of the dashboard. Vite resolves `@legion/contracts` and the proof editor to their sources
+# through each package's own exports (`packages/contracts/package.json#browser` for the first), and
+# the `bun` condition gives Bun the same sources. Each Web
 # Worker the page starts with `new Worker(new URL(...))` is a bundle of its own that Bun does not
 # follow from the page, so each is a row; so is the config, which Vite loads, with its packages
 # left out since `bun install` puts them in place.
-WEB_BUILDS = [
+WEB_BUILDS = CONTRACTS_COMMAND_BUILDS + [
     ("bundle", "packages/dispatch", "web/src/main.tsx", ["--target", "browser", "--conditions", "bun"]),
     ("bundle", "packages/dispatch", "web/src/features/refs/markdown-parse.worker.ts",
      ["--target", "browser", "--conditions", "bun"]),
@@ -74,7 +88,5 @@ STAGES = [
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "dist/envoy.js", PI_ENVOY_BUILDS),
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "dist/legion.js", PI_LEGION_BUILDS),
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "scripts/build.ts --out", CLAUDE_ENVOY_BUILDS),
-    ("packages/envoy/docker/Dockerfile", "web", "/repo", "bun run gen:go",
-     [("bundle", "packages/contracts", "scripts/gen-go.ts", ["--target", "bun"])]),
     ("packages/envoy/docker/Dockerfile", "web", "/repo", "bun run build:web", WEB_BUILDS),
 ]

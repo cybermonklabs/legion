@@ -238,7 +238,12 @@ The [longest dashboard job](https://github.com/cybermonklabs/legion/actions/runs
 took 141 s. The [longest remainder](https://github.com/cybermonklabs/legion/actions/runs/46928804842/job/143631866255)
 after excluding the Bun dependency install was 110 s (116 s minus 6 s for Bun).
 The wrapper allows up to 220 s for two attempts, each with a 105 s limit and 5 s before a forced kill.
-The 110 s measured remainder plus that bound fits in 6 minutes.
+The job also writes the contract files and builds contracts for the container legs
+([its section](#why-the-dashboard-job-builds-contracts-for-the-container-legs)): setup-go, the
+go-envoy-test restore (14 to 22 s, .github/ci-notes/ci-caches.md), the compile of the Dispatch
+server that restore leaves current, `build:dispatch` and a second upload, which no run has
+measured yet.
+The 110 s measured remainder, that bound and two minutes for those steps fit in 8 minutes.
 This measurement does not guarantee future run times.
 
 ## What a job that runs rows downloads in place of a dashboard build
@@ -481,7 +486,9 @@ sum to 424 s with the pull counted at 355 s (the image pull itself took at most 
 changes by the browser step alone: 2,040 + 120 + 120 + 120 + 120 + 486 + 180 + 120 = 3,306 s,
 or 55 min 6 s, and the job allows 56 minutes. Those 72 legs' shard jobs ran 705 to 1,161 s, and
 one first download of the binaries reached its two-minute limit (run 47495844252, job
-145600978524) and its second attempt took 24 s.
+145600978524) and its second attempt took 24 s. The two reads of the dashboard job's contracts
+build ([its section](#why-the-dashboard-job-builds-contracts-for-the-container-legs)) add 120 s
+each: 3,546 s, or 59 min 6 s, and the job allows 60 minutes.
 
 The rows behind those seconds were the suite of the head those runs measured. Listed
 again at this change's head, the suite holds 1,427 rows in 194 files, which is two
@@ -612,7 +619,7 @@ refusal would otherwise surface in a stack's own log, far from this cause.
 
 ## Why every job that runs the suite builds contracts first
 
-WHY EVERY JOB THAT RUNS THE SUITE CARRIES THIS STEP. Playwright loads
+WHY EVERY JOB THAT RUNS THE SUITE HAS A CONTRACTS BUILD IN PLACE. Playwright loads
 packages/dispatch/e2e/playwright.config.ts before it runs anything of this suite's own,
 and that config imports e2e/api.ts, which imports `@legion/contracts`. Playwright's
 runner is Node, which takes that package's `default` export condition - `dist/`, which is
@@ -620,10 +627,30 @@ gitignored - so a checkout that has never built it dies while the config loads, 
 `Cannot find module @legion/contracts/dist/index.js`. No hook of the suite can be early
 enough: `globalSetup` runs after the config has loaded. A workstation gets the build from
 `bun run e2e`, which carries `build:contracts`; a job that runs Playwright itself needs
-this step. It runs `build:dispatch`, the contracts entries Dispatch imports and no other
+the build too. It is `build:dispatch`, the contracts entries Dispatch imports and no other
 (`.github/workflows/ci-job-dispatch-ui.yaml#Build contracts for the suites that spawn Playwright` says
 how that list grows), so it compiles no module the dispatch_browser filter's listed
-block leaves out.
+block leaves out. The jobs on the host run it in a step of their own; the shard and alone
+jobs download the dashboard job's
+([below](#why-the-dashboard-job-builds-contracts-for-the-container-legs)).
+
+## Why the dashboard job builds contracts for the container legs
+
+`build:dispatch` starts with `bun run contracts` (docs/contracts.md), whose emitter steps compile
+the Dispatch server, and the shard and alone jobs' container has no Go
+([the shard job's section](#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget) says why
+no go command runs there). So the dashboard job, on the host, with the Go and the go-envoy-test
+entry every job that writes the contract files takes
+(.github/ci-notes/ci.md#why-a-job-that-writes-the-contract-files-restores-go-envoy-test), builds
+them once after the dashboard and uploads packages/contracts/dist as `<job>-contracts`. Each leg
+of those two jobs reads it as it reads the dashboard
+([below](#what-a-job-that-runs-rows-downloads-in-place-of-a-dashboard-build)): a first read with a
+two-minute limit, a second through `.github/scripts/dispatch-browser-fetch-artifact.sh` when the
+first did not complete, each into its own directory under packages/contracts/out, and a move of the
+completed one to packages/contracts/dist, which must not exist before it. The two reads are each
+job's two added 120 s in its budget's sum. The two-process, embedder and visual jobs run on the
+host with Go of their own and keep their own step, whose `build:dispatch` writes the contract
+files first.
 
 ## What the shard job's PostgreSQL reading records, and why it is a script
 
@@ -753,8 +780,9 @@ The shard job calls Playwright directly so it uses the downloaded dashboard with
 it. `bun run e2e` would run Vite again. The run starts
 its own servers: `globalSetup` starts this run's stacks on ports the OS chooses and
 writes them into the environment every worker inherits, and `globalTeardown` stops them
-(e2e/global-setup.ts, e2e/harness-pool.ts). The contracts step, "Build contracts for dispatch e2e", is what
-Playwright's own Node runner needs, for the reason that step gives.
+(e2e/global-setup.ts, e2e/harness-pool.ts). The contracts build placed before it, the dashboard job's
+([its section](#why-the-dashboard-job-builds-contracts-for-the-container-legs)), is what Playwright's own Node
+runner needs.
 
 The browser step's body, its command, flags and sampler included, is .github/scripts/dispatch-browser-shard-suite.sh.
 
@@ -1158,12 +1186,6 @@ actions/upload-artifact keeps no executable bit, so all five arrive at mode 0644
 and `packages/dispatch/e2e/harness-bus.ts#natsdBinary` refuses a natsd that is not, and that
 refusal would otherwise surface in a stack's own log, far from this cause.
 
-## Why the alone job builds contracts
-
-The shard job's step of this name, for the reason it gives: Playwright's Node runner
-reads `@legion/contracts` out of a build this checkout has to make before the config
-loads, and the entries Dispatch imports are all it needs.
-
 ## What the alone job's PostgreSQL reading records
 
 The shard job's step of this name, on this job's one stack: what the image's PostgreSQL
@@ -1178,8 +1200,9 @@ The alone job calls Playwright directly so it uses the downloaded dashboard with
 it. `bun run e2e` would run Vite again. The run starts
 its own servers: `globalSetup` starts this run's stacks on ports the OS chooses and
 writes them into the environment every worker inherits, and `globalTeardown` stops them
-(e2e/global-setup.ts, e2e/harness-pool.ts). The contracts step, "Build contracts for dispatch e2e", is what
-Playwright's own Node runner needs, for the reason that step gives.
+(e2e/global-setup.ts, e2e/harness-pool.ts). The contracts build placed before it, the dashboard job's
+([its section](#why-the-dashboard-job-builds-contracts-for-the-container-legs)), is what Playwright's own Node
+runner needs.
 
 The browser step's body, its command, flags and sampler included, is .github/scripts/dispatch-browser-alone-suite.sh.
 
