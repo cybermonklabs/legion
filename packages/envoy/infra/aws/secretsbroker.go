@@ -306,6 +306,9 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 	if args.SubnetIds != nil && args.VpcId == nil {
 		return fail("vpcId", "subnetIds is given without vpcId: give both, or neither for the component's own network")
 	}
+	if args.Tailnet != nil && args.SubnetIds != nil {
+		return fail("tailnet", "tailnet keeps its node's state on EFS, with a mount target in each subnet, and subnetIds is a list the component cannot count before it resolves: serve on the tailnet from the component's own network (leave vpcId and subnetIds unset), or use certificateArn")
+	}
 	seen := map[string]bool{}
 	for i, p := range args.Peers {
 		if !peerKeyRe.MatchString(p.Key) || seen[p.Key] || p.Key == "database" {

@@ -29,6 +29,15 @@ func minimalBrokerArgs() *envoyaws.SecretsBrokerArgs {
 	}
 }
 
+// certificateBrokerArgs are the image and a certificate as its way in, behind the component's own
+// load balancer on its own network.
+func certificateBrokerArgs() *envoyaws.SecretsBrokerArgs {
+	args := minimalBrokerArgs()
+	args.Tailnet = nil
+	args.CertificateArn, args.Hostname = pulumi.String("arn:aws:acm:us-west-2:000000000000:certificate/example"), "secrets.internal.example"
+	return args
+}
+
 func runDefaultBroker(t *testing.T, args *envoyaws.SecretsBrokerArgs) (map[string]pulumitest.Registration, error) {
 	t.Helper()
 	m := newBrokerMocks(t)
@@ -149,6 +158,30 @@ func TestSecretsBrokerRolesCarryTheBoundary(t *testing.T) {
 	require.Equal(t, 7, roles)
 }
 
+// On a tailnet the broker's node keeps its state on EFS, as Dispatch's does: the task mounts the
+// tsnet-state volume, the node is not ephemeral, and the service runs one task at a time after its
+// mount targets. Behind the load balancer none of it is made.
+func TestSecretsBrokerTailnetNodeOutlivesItsTask(t *testing.T) {
+	children, err := runDefaultBroker(t, minimalBrokerArgs())
+	require.NoError(t, err)
+	require.Equal(t, "aws:efs/fileSystem:FileSystem", children["agent-secrets-tsnet-efs"].Type)
+	require.Contains(t, children, "agent-secrets-task-tsnet-efs-write")
+	task := children["agent-secrets-broker-task"].Inputs
+	definitions := task["containerDefinitions"].StringValue()
+	require.Contains(t, definitions, "?ephemeral=false&preauthorized=true")
+	require.Contains(t, definitions, `{"name": "TS_STATE_DIR", "value": "/var/lib/tailscale"}`)
+	require.Contains(t, task["volumes"].ArrayValue()[0].ObjectValue(), resource.PropertyKey("efsVolumeConfiguration"))
+	service := children["agent-secrets-broker-service"]
+	require.Equal(t, 100.0, service.Inputs["deploymentMaximumPercent"].NumberValue())
+	require.Equal(t, 0.0, service.Inputs["deploymentMinimumHealthyPercent"].NumberValue())
+	require.Contains(t, strings.Join(service.RPC.GetDependencies(), " "), "agent-secrets-tsnet-efs-mt-0")
+
+	certificate, err := runDefaultBroker(t, certificateBrokerArgs())
+	require.NoError(t, err)
+	require.NotContains(t, certificate, "agent-secrets-tsnet-efs")
+	require.NotContains(t, certificate["agent-secrets-broker-task"].Inputs, resource.PropertyKey("volumes"))
+}
+
 // An existing database replaces the Aurora the component makes; the bootstrap signs in as its
 // master and the grants name its resource id.
 func TestSecretsBrokerOnAnExistingDatabase(t *testing.T) {
@@ -180,9 +213,7 @@ func TestSecretsBrokerStorageUnderTheAwsManagedKey(t *testing.T) {
 // A named VPC with a certificate and no vpcCidr: the load balancer admits the named VPC's CIDR,
 // read through the component's provider.
 func TestSecretsBrokerCertificateOnANamedVpcReadsItsCidr(t *testing.T) {
-	args := minimalBrokerArgs()
-	args.Tailnet = nil
-	args.CertificateArn, args.Hostname = pulumi.String("arn:aws:acm:us-west-2:000000000000:certificate/example"), "secrets.internal.example"
+	args := certificateBrokerArgs()
 	args.VpcId, args.SubnetIds = pulumi.String("vpc-named"), pulumi.ToStringArray([]string{"subnet-a", "subnet-b"})
 	children, err := runDefaultBroker(t, args)
 	require.NoError(t, err)
@@ -211,6 +242,9 @@ func TestSecretsBrokerRefusals(t *testing.T) {
 		}},
 		{"an image by tag", "image", func(a *envoyaws.SecretsBrokerArgs) { a.Image = "example.registry/envoy:latest" }},
 		{"subnets without a vpc", "vpcId", func(a *envoyaws.SecretsBrokerArgs) { a.SubnetIds = pulumi.ToStringArray([]string{"s"}) }},
+		{"a tailnet on a named VPC", "tailnet", func(a *envoyaws.SecretsBrokerArgs) {
+			a.VpcId, a.SubnetIds = pulumi.String("vpc-named"), pulumi.ToStringArray([]string{"subnet-a"})
+		}},
 		{"an existing database beside a capacity", "databaseMaxCapacity", func(a *envoyaws.SecretsBrokerArgs) {
 			a.DatabaseMaxCapacity = &capacity
 			a.ExistingDatabase = &envoyaws.SecretsBrokerDatabaseArgs{

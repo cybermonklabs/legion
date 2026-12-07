@@ -387,12 +387,22 @@ func (b *brokerBuild) newService() error {
 		}}
 		serviceWaits = append(serviceWaits, l.rule)
 	}
-
+	var volumes ecs.TaskDefinitionVolumeArray
+	var tailnetState *tailnetNodeState
+	if args.Tailnet != nil {
+		if tailnetState, err = newTailnetNodeState(b.ctx, s.name, b.tags, filesystemPlace{
+			vpcId: b.vpcId, subnets: b.network.subnets, taskGroup: b.taskGroup,
+		}, b.roles.task, b.child); err != nil {
+			return err
+		}
+		waits = append(waits, tailnetState.write)
+		volumes = append(volumes, tailnetState.volume())
+	}
 	task, err := ecs.NewTaskDefinition(b.ctx, s.logical("broker-task"), &ecs.TaskDefinitionArgs{
 		Family: pulumi.String(s.physical("broker")), Cpu: pulumi.String("256"), Memory: pulumi.String("512"),
 		NetworkMode: pulumi.String("awsvpc"), RequiresCompatibilities: pulumi.StringArray{pulumi.String("FARGATE")},
 		ExecutionRoleArn: b.roles.execution.Arn, TaskRoleArn: b.roles.task.Arn, ContainerDefinitions: b.containerDefinitions(),
-		Tags: b.tags(""),
+		Volumes: volumes, Tags: b.tags(""),
 	}, withOpts(b.child, pulumi.DependsOn(waits), b.keptPolicies())...)
 	if err != nil {
 		return err
@@ -413,6 +423,9 @@ func (b *brokerBuild) newService() error {
 	if loadBalancers != nil {
 		serviceArgs.LoadBalancers = loadBalancers
 		serviceArgs.HealthCheckGracePeriodSeconds = pulumi.Int(60)
+	}
+	if tailnetState != nil {
+		serviceWaits = append(serviceWaits, tailnetState.oneTaskAtATime(serviceArgs)...)
 	}
 	if b.service, err = ecs.NewService(b.ctx, s.logical("broker-service"), serviceArgs, withOpts(b.child,
 		pulumi.DependsOn(serviceWaits), pulumi.Timeouts(&pulumi.CustomTimeouts{Create: "15m", Update: "15m"}))...); err != nil {

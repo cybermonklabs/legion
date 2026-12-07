@@ -3,13 +3,15 @@ package aws
 import (
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ec2"
+	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ecs"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/iam"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 )
 
 // The pieces aws:Dispatch and aws:SecretsBroker register alike: a named role, the ECS task
 // execution policy on it, an inline policy, an /ecs/ log group, the rules between two security
-// groups, and the ordering after the operator's kept secret policies.
+// groups, the ordering after the operator's kept secret policies, and a tailnet sidecar's node
+// state.
 
 // namedRole is a role a component names before it exists: its physical name and IAM path (none for
 // the account's /), the service that assumes it, its tags and boundary (none when nil).
@@ -80,4 +82,53 @@ func afterPolicies(policies pulumi.StringArrayInput) pulumi.ResourceOption {
 		return pulumi.DependsOn(nil)
 	}
 	return pulumi.DependsOnInputs(policies.ToStringArrayOutput().ApplyT(func([]string) []pulumi.Resource { return nil }).(pulumi.ResourceArrayOutput))
+}
+
+// tailnetNodeState is the EFS file system a tailnet sidecar keeps its node's state on, so the node
+// keeps its name, and with it its MagicDNS name, across tasks and deploys, with the task role's
+// write grant: the task definition carries volume(), which tailnetSidecar mounts at
+// tailnetStateDir, and waits for write; the service runs one task at a time (oneTaskAtATime).
+type tailnetNodeState struct {
+	fs    *fileSystem
+	write pulumi.Resource
+}
+
+// newTailnetNodeState registers <name>-tsnet-efs with its group, NFS rules, one mount target per
+// subnet and its access point (owned by root, which containerboot runs as), and
+// <name>-task-tsnet-efs-write on taskRole. tags gives a child's tags from its service suffix.
+func newTailnetNodeState(ctx *pulumi.Context, name string, tags func(string) pulumi.StringMap, place filesystemPlace,
+	taskRole *iam.Role, child []pulumi.ResourceOption,
+) (*tailnetNodeState, error) {
+	fs, err := newFileSystem(ctx, name, "tsnet-efs", tags("-tsnet"), place, child, fileSystemShape{
+		groupDescription: "EFS mount targets for " + name + " tsnet state",
+		groupTags:        tags("-tsnet-efs"),
+		ruleNames:        [2]string{name + "-tsnet-efs-ingress", name + "-tsnet-nfs-egress"},
+		owner:            0,
+		root:             "/tsnet-state",
+		permissions:      "700",
+		accessPointTags:  tags("-tsnet-ap"),
+	})
+	if err != nil {
+		return nil, err
+	}
+	write, err := newInlinePolicy(ctx, name+"-task-tsnet-efs-write", taskRole.ID(),
+		fs.fileSystem.Arn.ApplyT(func(arn string) string { return efsWritePolicy([]string{arn}) }).(pulumi.StringOutput), child)
+	if err != nil {
+		return nil, err
+	}
+	return &tailnetNodeState{fs: fs, write: write}, nil
+}
+
+// volume is the task definition's tsnet-state volume, which tailnetSidecar mounts.
+func (t *tailnetNodeState) volume() ecs.TaskDefinitionVolumeArgs {
+	return t.fs.volume(tailnetStateVolume)
+}
+
+// oneTaskAtATime sets the service to stop its task before it starts the next, so the node the new
+// task starts is the one the old task stopped being, under the same name, rather than a second node
+// that takes a suffixed name; it returns what the service waits for besides.
+func (t *tailnetNodeState) oneTaskAtATime(service *ecs.ServiceArgs) []pulumi.Resource {
+	service.DeploymentMaximumPercent = pulumi.Int(100)
+	service.DeploymentMinimumHealthyPercent = pulumi.Int(0)
+	return t.fs.mountTargets
 }

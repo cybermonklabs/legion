@@ -113,31 +113,15 @@ func (b *dispatchBuild) newService() error {
 		volumes = append(volumes, scratchVolumes(brokerCallerContainer)...)
 	}
 	waits := append([]pulumi.Resource{attachment, read, exec, assetRead, filesAccess, bedrock}, b.secretPolicies...)
-	var tailnetState *fileSystem
+	var tailnetState *tailnetNodeState
 	if args.Tailnet != nil {
-		// The sidecar's node state, so the node keeps its name, and with it tailnet.dnsName, across
-		// tasks and deploys. containerboot runs as root.
-		if tailnetState, err = newFileSystem(b.ctx, s.name, "tsnet-efs", b.tags("-tsnet"), filesystemPlace{
+		if tailnetState, err = newTailnetNodeState(b.ctx, s.name, b.tags, filesystemPlace{
 			vpcId: b.vpcId, subnets: b.network.subnets, taskGroup: b.taskGroup,
-		}, b.child, fileSystemShape{
-			groupDescription: "EFS mount targets for " + s.name + " tsnet state",
-			groupTags:        b.tags("-tsnet-efs"),
-			ruleNames:        [2]string{s.logical("tsnet-efs-ingress"), s.logical("tsnet-nfs-egress")},
-			owner:            0,
-			root:             "/tsnet-state",
-			permissions:      "700",
-			accessPointTags:  b.tags("-tsnet-ap"),
-		}); err != nil {
+		}, b.roles.task, b.child); err != nil {
 			return err
 		}
-		write, err := b.inlinePolicy("task-tsnet-efs-write", b.roles.task, tailnetState.fileSystem.Arn.ApplyT(func(arn string) string {
-			return efsWritePolicy([]string{arn})
-		}).(pulumi.StringOutput))
-		if err != nil {
-			return err
-		}
-		waits = append(waits, write)
-		volumes = append(volumes, tailnetState.volume(tailnetStateVolume))
+		waits = append(waits, tailnetState.write)
+		volumes = append(volumes, tailnetState.volume())
 	}
 	task, err := b.fargateDefinition("task", s.physical(""), "1024", "4096", b.roles.execution, b.roles.task,
 		definitions, volumes, "", waits, b.keptPolicies())
@@ -170,11 +154,7 @@ func (b *dispatchBuild) newService() error {
 		serviceWaits = append(serviceWaits, rule)
 	}
 	if tailnetState != nil {
-		// One task at a time, so the node the new task starts is the one the old task stopped
-		// being, under the same name, rather than a second node that takes a suffixed name.
-		serviceArgs.DeploymentMaximumPercent = pulumi.Int(100)
-		serviceArgs.DeploymentMinimumHealthyPercent = pulumi.Int(0)
-		serviceWaits = append(serviceWaits, tailnetState.mountTargets...)
+		serviceWaits = append(serviceWaits, tailnetState.oneTaskAtATime(serviceArgs)...)
 	}
 	serviceWaits = append(serviceWaits, b.network.egress()...)
 	b.service, err = ecs.NewService(b.ctx, s.logical("service"), serviceArgs, withOpts(b.child,
