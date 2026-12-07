@@ -20,8 +20,8 @@ import (
 )
 
 // passState is a repository's row of merge_window_passes as a pass reads it. watched is its
-// watched_at, or the pass's now where the repository has no row yet: the pass's insert then stores
-// that time.
+// watched_at, or the pass's now where the repository has no row yet: whichever pass write first
+// inserts the row stores that time, and no later write moves it.
 type passState struct {
 	completed, pending string
 	retryAt            time.Time

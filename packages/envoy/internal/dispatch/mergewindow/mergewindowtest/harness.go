@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -75,7 +77,9 @@ type PostedCheckRun struct {
 }
 
 // GitHub is the harness's fake GitHub: the App's installation and token mint, the reconcile's
-// queue, search, direct and rules reads, and the check runs the evaluator posts.
+// queue, open pull request list, direct and rules reads, and the check runs the evaluator posts.
+// It also answers a search of approved open pull requests, for a negative control whose
+// reconcile searches.
 type GitHub struct {
 	t           *testing.T
 	mu          sync.Mutex
@@ -96,9 +100,10 @@ type GitHub struct {
 	servePulls bool
 	pullReads  []PullRead
 	pullGates  map[int]chan struct{}
-	// queueFailures and queuePullsHidden are FailQueueReads' and HideQueuePulls'.
+	// queueFailures and queuePullsHidden are FailQueueReads' and HideQueuePulls', and staleSearch
+	// is StaleSearch's.
 	queueFailures                                  int
-	queuePullsHidden                               bool
+	queuePullsHidden, staleSearch                  bool
 	checkCreateFault                               *CheckCreateFault
 	publicationReads                               int
 	publicationReadStatus, publicationReadFailures int
@@ -181,6 +186,15 @@ func (g *GitHub) HideQueuePulls() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.queuePullsHidden = true
+}
+
+// StaleSearch makes each later search of approved open pull requests answer no pull request at
+// all, as a search index that trails every approval does. The reconcile reads the list of open
+// pull requests, which this leaves as it is, so only a reconcile that searches misses them.
+func (g *GitHub) StaleSearch() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.staleSearch = true
 }
 
 // SetPull makes p the pull request the fake answers by p.Number.
@@ -511,16 +525,20 @@ func NewHarnessOn(t *testing.T, database *store.Store, origin *Origin) *Harness 
 			return delivery.LoadWindowSnapshot(ctx, database.Pool, repo, now)
 		},
 	}
-	h.exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{ci-ok}', now())`, Repo, origin.SHA("main"))
+	h.Exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{ci-ok}', now())`, Repo, origin.SHA("main"))
 	h.work = origin.Clone(t)
 	return h
 }
 
-func (h *Harness) exec(statement string, args ...any) {
+// Exec runs statement on the harness's database, failing the test on an error, and answers its
+// command tag.
+func (h *Harness) Exec(statement string, args ...any) pgconn.CommandTag {
 	h.t.Helper()
-	if _, err := h.Store.Pool.Exec(h.t.Context(), statement, args...); err != nil {
+	tag, err := h.Store.Pool.Exec(h.t.Context(), statement, args...)
+	if err != nil {
 		h.t.Fatalf("%s: %v", strings.TrimSpace(statement), err)
 	}
+	return tag
 }
 
 // Issue writes issue key of project at priority (none for a negative one) and board rank, as a
@@ -535,8 +553,8 @@ func (h *Harness) Issue(key, project string, priority int, rank string) {
 	if err != nil {
 		h.t.Fatalf("issue key %q has no number", key)
 	}
-	h.exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project)
-	h.exec(`
+	h.Exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project)
+	h.Exec(`
 		insert into issues (key, project_key, number, title, status, priority, created_by, rank)
 		values ($1, $2, $3, $1, 'todo', $4, '{"kind":"system","id":"merge-window-test"}', $5)
 		on conflict (key) do update set priority = excluded.priority, rank = excluded.rank`, key, project, number, p, rank)
@@ -1201,11 +1219,11 @@ func labelNodes(names []string) []any {
 	return nodes
 }
 
-// graphQL answers the reconcile's three queries: the queue, the search of approved open pull
-// requests, and the direct read of numbered ones. A read of reviews that asks for the writers'
-// alone (writersOnly:true) is answered those alone. It also takes GitHub's dequeuePullRequest
-// mutation, the pull request named by the variable number, or by an id PR_<number>, and keeps it
-// (Dequeues).
+// graphQL answers the reconcile's three queries: the queue, the list of open pull requests, and
+// the direct read of numbered ones. It also answers a search of approved open pull requests, for
+// a negative control whose reconcile searches. A read of reviews that asks for the writers' alone
+// (writersOnly:true) is answered those alone. It also takes GitHub's dequeuePullRequest mutation,
+// the pull request named by the variable number, or by an id PR_<number>, and keeps it (Dequeues).
 func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Query     string         `json:"query"`
@@ -1252,10 +1270,21 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 		}
 		data["repository"] = map[string]any{"nameWithOwner": Repo, "defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": g.base}},
 			"mergeQueue": map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": entries}}}
+	case strings.Contains(body.Query, "pullRequests(states:OPEN"):
+		pulls := g.sorted()
+		cursor, _ := body.Variables["cursor"].(string)
+		start, _ := strconv.Atoi(cursor)
+		end := min(start+100, len(pulls))
+		nodes := make([]any, end-start)
+		for i, p := range pulls[start:end] {
+			nodes[i] = p.node(writersOnly)
+		}
+		data["repository"] = map[string]any{"nameWithOwner": Repo,
+			"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": end < len(pulls), "endCursor": strconv.Itoa(end)}, "nodes": nodes}}
 	case strings.Contains(body.Query, "search("):
 		var nodes []any
 		for _, p := range g.sorted() {
-			if p.approved() {
+			if p.approved() && !g.staleSearch {
 				nodes = append(nodes, p.node(writersOnly))
 			}
 		}

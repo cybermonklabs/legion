@@ -833,6 +833,18 @@ func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 		requireGaveWay(t, verdicts, 1, why)
 		requireKind(t, verdicts, 2, mergewindow.Queued, queuedTitle(2))
 	})
+	// A pull request whose reviews were not read gives way past the bound like every other head;
+	// within it, the same pull request is Not judged on its reviews. Negative control: judging its
+	// unread reviews before the give-way leaves #2 Not judged on its reviews in the gap, and the row
+	// fails.
+	t.Run("a pull request whose reviews were not read gives way too", func(t *testing.T) {
+		reviewsUnread := func(p *mergewindow.PullRequest) { p.Approvals, p.Unread = nil, []string{mergewindow.UnreadReviews} }
+		unreadQ := linked(2, "ACME-1", &read, reviewsUnread)
+		verdicts := evaluate(snapshotOf(stale, now, p, unreadQ))
+		requireGaveWay(t, verdicts, 2, why)
+		requireGaveWay(t, verdicts, 1, why)
+		requireKind(t, evaluate(snapshotOf(fresh, now, p, unreadQ)), 2, mergewindow.NotJudged, "Not judged: the reviews of #2")
+	})
 }
 
 // No event marks the moment a repository gives way, so the evaluator's pass is due then: a pass
@@ -1040,6 +1052,20 @@ func TestStaleApprovalStillGetsAVerdict(t *testing.T) {
 	verdicts := mergewindow.Evaluate(s, answer(s, append(conflictEdges(headOf(1), headOf(2)), conflictEdges(headOf(1), headOf(3))...)...)).Heads
 	requireKind(t, verdicts, 1, mergewindow.Held, "Held by #2", 2)
 	requireKind(t, verdicts, 3, mergewindow.Free, freeTitle(3))
+}
+
+// A pull request whose reviews were not read may hold an approval no read has returned yet, as
+// when a writer's later review event overwrote the approval a writers-only read returned: it gets
+// a verdict, Not judged, so the head it shares with #2 posts no success on #2's verdict alone.
+// Negative control: a subject rule that asks for an approval read gives #1 no verdict, and the
+// shared head succeeds on #2.
+func TestAPullRequestWhoseReviewsAreUnreadIsNotJudged(t *testing.T) {
+	t.Parallel()
+	reviewsUnread := func(p *mergewindow.PullRequest) { p.Approvals, p.Unread = nil, []string{mergewindow.UnreadReviews} }
+	s := window(pull(1, issueRank(1, "ACME", "A"), reviewsUnread), pull(2, issueRank(2, "ACME", "A"), atHead(headOf(1))))
+	verdicts := mergewindow.Evaluate(s, answer(s)).Heads
+	requireKind(t, verdicts, 1, mergewindow.NotJudged, "")
+	requireKind(t, verdicts, 2, mergewindow.Free, "")
 }
 
 func TestMergeGroupNeedsNoRead(t *testing.T) {

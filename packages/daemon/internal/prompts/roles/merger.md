@@ -41,7 +41,6 @@ A run that started before this release keeps the retro before the merge: its `St
    Act on what it prints:
 
    - A `success`, or no run at the head (`{"status":null,"conclusion":null,"title":null}`): go on with the merge.
-     A `success` whose title starts `Could not judge, holds nothing: ` is such a success.
      A `mergeStateStatus` of `DIRTY` is a head that conflicts with its base: merge the base forward first (*A head that conflicts with its base*, below).
    - A `failure` whose title starts `Held by `, `Not judged: `, `Waiting for the queue cap: ` or `Waiting for #` is a wait.
      `Waiting for the queue cap: ` is the repository's merge queue cap: the title names your pull request and the cap, and the run's summary names the queue's length and how many pull requests wait above yours, numbers the window updates in place as the queue moves.

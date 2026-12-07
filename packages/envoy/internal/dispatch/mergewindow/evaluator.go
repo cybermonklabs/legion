@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -51,7 +52,7 @@ const (
 	// stamped build is a new identity at each release on its own (Evaluator.Build); an unstamped
 	// one, a test's or a build from a changed checkout, has only this and conflicts.MethodVersion
 	// to tell it apart.
-	verdictRules = 5
+	verdictRules = 6
 )
 
 // connectionBuild is this binary's build, read once: the commit the image build stamps.
@@ -140,10 +141,12 @@ func (e *Evaluator) Pass(ctx context.Context) time.Time {
 	return next
 }
 
-// pass judges every repository once, posts the new runs of each installation as its repositories
-// are judged (publish), then posts every repository's patches (patch), so every create of every
-// repository posts before any patch, and then ends each repository's pass (end). An installation's
-// creates wait for its own repositories and for the installations judged before it in the pass.
+// pass first stands down, judging nothing, while a project's delivery-rank setting is one this
+// build cannot read (settingsReadable). Otherwise it judges every repository once, posts the new
+// runs of each installation as its repositories are judged (publish), then posts every
+// repository's patches (patch), so every create of every repository posts before any patch, and
+// then ends each repository's pass (end). An installation's creates wait for its own repositories
+// and for the installations judged before it in the pass.
 //
 // A pass that judges any repository of the installation also judges each held one whose check token
 // is cached, so its failures go first. A held repository without a token, an unread repository,
@@ -152,6 +155,9 @@ func (e *Evaluator) Pass(ctx context.Context) time.Time {
 func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	ctx = githubrate.WithCaller(ctx, GitHubCaller)
 	next := e.clock().Now().Add(PassInterval)
+	if !e.settingsReadable(ctx, lease) {
+		return next
+	}
 	reads := publicationReadBudget{remaining: publicationReadsPerPass}
 	members := make([]*member, 0, len(e.Repos))
 	for k, repo := range e.Repos {
@@ -208,6 +214,40 @@ func sooner(a, b time.Time) time.Time {
 		return b
 	}
 	return a
+}
+
+// settingsReadable reads every project's stored delivery-rank setting (deliveryrank.SettingColumn)
+// on the lease's connection, and answers whether this build reads each one
+// (deliveryrank.ParseSetting). A value it cannot read is one a later release stored, whose ranks
+// this build's rule (CompareRank) does not know, and the whole pass stands down on it, judging no
+// repository: a pass that went on with unread ranks would keep posting verdicts beside that
+// release's own. Standing down leaves the window's verdicts to that release: each process retries a
+// pass until one of its own runs (duty.WokenLoop.Retry), so a process of the release that stores
+// the value takes the lease for its own pass. duty.Exclusive frees the lease after this pass as
+// after any pass.
+func (e *Evaluator) settingsReadable(ctx context.Context, lease *pgxpool.Conn) bool {
+	type setting struct{ project, value string }
+	rows, err := lease.Query(ctx, `select p.key, `+deliveryrank.SettingColumn+` from projects p order by p.key`)
+	var settings []setting
+	if err == nil {
+		settings, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (setting, error) {
+			var s setting
+			err := row.Scan(&s.project, &s.value)
+			return s, err
+		})
+	}
+	if err != nil {
+		e.log().Error("dispatch: merge window: the pass stands down: read the projects' delivery-rank settings", "error", err)
+		return false
+	}
+	for _, s := range settings {
+		if _, err := deliveryrank.ParseSetting(s.value); err != nil {
+			e.log().Warn("dispatch: merge window: the pass stands down: a project's delivery-rank setting is one this build cannot read",
+				"project", s.project, "value", s.value)
+			return false
+		}
+	}
+	return true
 }
 
 // passCost is what one repository's pass did, for its log line.
@@ -492,9 +532,12 @@ func (p *publication) deferSuccesses() {
 }
 
 // classify reads what the pass needs of m's repository before it judges it, and calls GitHub for
-// nothing: its snapshot (snapshot), the runs published at the heads whose queue move waits
-// (published) and its pass state (readPass), from which it sets m's class, the snapshot as the pass
-// judges it (GiveWayUnreadSince), its fingerprint and its wake.
+// nothing: its snapshot (snapshot), its pass state (readPass) and then the runs published at the
+// heads whose queue move waits (published), from which it sets m's class, the snapshot as the pass
+// judges it (GiveWayUnreadSince), its fingerprint and its wake. The pass state comes first because
+// its watched_at gives a repository never read whole its give-way moment (giveWayAt): where a read
+// after the snapshot fails, m's wake is the give-way moment known by then, or a minute from now if
+// that is sooner.
 func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	ctx, log := m.ctx, m.log
 	m.class, m.now = classUnread, e.clock().Now()
@@ -503,10 +546,9 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		log.Error("dispatch: merge window: read the window", "error", err)
 		return
 	}
-	if s.Published, err = e.published(ctx, lease, m.repo, s); err != nil {
-		log.Error("dispatch: merge window: read the runs published at heads whose queue move waits", "error", err)
-		m.wake = m.now.Add(time.Minute)
-		return
+	// Before readPass supplies watched_at, only a complete read's deadline is known.
+	if s.readAt != nil {
+		m.wake = giveWayAt(s, time.Time{})
 	}
 	for _, entry := range s.Queue {
 		if entry.AgainstHeld {
@@ -521,15 +563,21 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	state, err := e.readPass(ctx, lease, m.repo, heads, m.now)
 	if err != nil {
 		log.Error("dispatch: merge window: read the completed input", "error", err)
-		m.wake = m.now.Add(time.Minute)
+		m.wake = sooner(m.wake, m.now.Add(time.Minute))
 		return
 	}
 	s = GiveWayUnreadSince(s, state.watched, m.now)
+	m.unread, m.wake = s.Unread, giveWayAt(s, state.watched)
+	if s.Published, err = e.published(ctx, lease, m.repo, s); err != nil {
+		log.Error("dispatch: merge window: read the runs published at heads whose queue move waits", "error", err)
+		m.wake = sooner(m.wake, m.now.Add(time.Minute))
+		return
+	}
 	build := e.Build
 	if build == "" {
 		build = connectionBuild()
 	}
-	m.snapshot, m.unread, m.fingerprint, m.wake = s, s.Unread, fingerprintOf(build, s), giveWayAt(s, state.watched)
+	m.snapshot, m.fingerprint = s, fingerprintOf(build, s)
 	if s.GiveWay && m.token == "" {
 		// PostgreSQL keeps microseconds, so the marker compares equal on every replica.
 		since := state.watched.Truncate(time.Microsecond)
@@ -565,8 +613,8 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget) (*publication, time.Time) {
 	ctx, log, now, s := m.ctx, m.log, m.now, m.snapshot
 	// Committed before the repository's first check-run write, not after it. A failed pass
-	// can never leave the old completed input authorizing a later skip. watched_at is set by
-	// the insert alone, so the first time stored stays.
+	// can never leave the old completed input authorizing a later skip. Whichever pass write
+	// first inserts the row stores watched_at; no later write moves it.
 	if _, err := lease.Exec(ctx, `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
 		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
 		failures = case when merge_window_passes.pending = excluded.pending then merge_window_passes.failures else 0 end`, m.repo, m.fingerprint, now); err != nil {
@@ -1139,7 +1187,7 @@ func (e *Evaluator) post(p *publication, c change) {
 		return
 	}
 	if reservation == 0 {
-		p.cost.deferred = p.left
+		p.cost.deferred += p.left
 		p.stop(due)
 		return
 	}
