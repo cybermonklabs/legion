@@ -418,6 +418,8 @@ Check, in order:
    Under board rank alone, there is only one band and `waitingLine.priority` is absent.
    Check `admission.rank.unread` or the `rank:` line if the daemon starts nothing from the line.
    The daemon waits for a current decision from Dispatch before it starts an issue from the line.
+   It does not wait where `admission.rank.unread` says `Dispatch has no delivery-rank route: it runs a release before the reader release`.
+   It then starts the line in the order it used before that release, priority first, and logs `delivery rank fallback` at each read.
 
 5. **GitHub refuses its branch.** Before the architect starts, the daemon creates the issue's
    branch, `legion/<KEY>`, on GitHub in the issue's recorded repository at its recorded default
@@ -481,6 +483,8 @@ its slot already, and its `why.state` is `waiting`.
 `waitingLine.priority` gives the decision's band only under priority first.
 If the decision is not current, the daemon lists the waiting issues but starts none of them from the line, this resume included,
 and the root's `reason` says that the daemon starts no issue from the line until it reads Dispatch's delivery rank decision.
+Where Dispatch serves no delivery-rank route, the daemon resumes the root in the order it used before the reader release,
+and the `reason` says that Dispatch serves no delivery-rank route, so the line takes the order before the reader release.
 Nothing is sent to its architect about
 the wait, and the daemon resumes the root by itself on that pass, so neither the
 place nor the wait is anything to act on.
@@ -1799,6 +1803,18 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   of that claim reaches the store. Each such write is owed, and the first decision after that time
   makes it, so a claim whose every write is refused tries one write in each probe interval and
   starts no process. The daemon asks the claim's agent for its state before it sends it anything.
+  An end the operator or the controller asks for inside that window is the one write it does not
+  hold back: `legion claims stop`, `legion claims suspend`, and the operator's close of a tree,
+  whose stops of the tree's other claims are part of it. Such a request is not what the pacing is
+  for: each makes one claim write and one read of the row, however often it is asked, while the
+  pacing is there to stop a claim retrying a write the store keeps refusing. Holding one back told
+  the asker to wait while the end stayed owed in memory alone — a daemon that stopped inside the
+  window lost it, and the row kept the claim as it was, its session still listed in Dispatch with
+  no process behind it. Each such request still passes its own refusals first: a stop still
+  cannot end a tree's root, and a close is still put to the tree's own rule. A write the store
+  refuses again fails the request with that refusal. The daemon's own decisions are paced as
+  before, those that name the operator included (a boot's session conflict, the boot's stop of a
+  controller an earlier boot launched).
   A read that fails or finds no row writes `supervise: the claim could not be read again from the
   store after a refused write` at Warn instead, with `store=`, `found=`, `error=` and `retry=`.
   The claim then decides nothing until a read lands, and the read is tried again every

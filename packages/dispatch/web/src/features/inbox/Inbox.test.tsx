@@ -6421,6 +6421,47 @@ test("?item= naming a thread row whose read lands while a pointer moves over the
   }
 });
 
+test("a thread read held during a row press cannot open the default pane before that row's click", async () => {
+  const narrow = widenToReadingPane();
+  const rows = [
+    inboxIssue("ask-a", "CORE-1", "Which approach?"),
+    inboxIssue("ask-b", "CORE-2", "Which format?"),
+  ];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const threads = holdThreadsRead();
+  const { unmount } = renderInbox("/?assignee=everyone");
+
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
+    const age = shortRow("ask-b").querySelector("time");
+    if (age === null) throw new Error("ask-b has no age to press");
+    // Send only the native stages of this press so the thread read lands after the move,
+    // before the down. A complete user-event click cannot insert the read at that boundary.
+    fireEvent.pointerMove(age);
+    await threads.land([]);
+    expect(selectedIds()).toEqual([]);
+    fireEvent.pointerDown(age);
+    expect(selectedIds()).toEqual([]);
+    expect(screen.queryByTestId("inbox-pane")).not.toBeInTheDocument();
+    // Release the raw press that let the read land between its stages; user-event would add another press.
+    fireEvent.pointerUp(age);
+    // Send only this press's click in the release's task, before the hold's release timer can run.
+    fireEvent.click(age);
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    expect(address()).toBe("/?item=ask-b&assignee=everyone");
+    expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
+  } finally {
+    unmount();
+    narrow();
+    threads.restore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 test("a thread read that answers no rows at all (`rows: null`) still lets the column take its first row", async () => {
   const narrow = widenToReadingPane();
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
