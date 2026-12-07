@@ -118,11 +118,17 @@ async function expectNewestInView(page: Page, card: Locator, label: string): Pro
 /** The three reads the Conversation's list is built from. */
 const READS = ["asks", "comments", "messages"] as const;
 
-/** Matches the Conversation's read `read` for `issueKey`. */
+/** Matches the Conversation's read `read` for `issueKey`. Its comments read is the paged one
+ *  (`order=activity`), which the margin's flat list of the issue's comments, on the same path,
+ *  is not: holding that one too would hold a read the Conversation does not wait on. */
 function conversationRead(issueKey: string, read: (typeof READS)[number]): (url: URL) => boolean {
-  return read === "asks"
-    ? asksThreadRead(issueKey)
-    : (url) => url.pathname === `/api/v1/issues/${issueKey}/${read}`;
+  if (read === "asks") return asksThreadRead(issueKey);
+  if (read === "comments") {
+    return (url) =>
+      url.pathname === `/api/v1/issues/${issueKey}/comments` &&
+      url.searchParams.get("order") === "activity";
+  }
+  return (url) => url.pathname === `/api/v1/issues/${issueKey}/${read}`;
 }
 
 /** Opens the Conversation on a fresh page with `last` held until the other two reads have

@@ -57,6 +57,12 @@ import { asUser } from "./users";
  * action and reads it once.
  */
 
+// The rows measure the page's own main thread, and a trace measures into it: every Playwright
+// action, a `waitForFunction` and an `evaluate` included, takes a trace snapshot that walks the
+// whole document in that thread. The snapshot at the end of `drawnInPage`'s wait was one task of
+// 396 ms after the draw, inside the window the rows measure. So no row of this file is traced.
+test.use({ trace: "off" });
+
 declare global {
   interface Window {
     /** Every long task the page has run since its first script, as the browser reported it. */

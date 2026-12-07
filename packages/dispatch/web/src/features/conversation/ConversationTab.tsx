@@ -132,6 +132,7 @@ import {
 import { DraftOffer } from "./KeptDraftOffers";
 import { GoneReply, KeptReply } from "./KeptReply";
 import { MentionComposer } from "./MentionComposer";
+import { FIRST_CARDS, HeldUntilNear, type NearCards, useNearCards } from "./near-cards";
 import { ReplyButton } from "./ReplyButton";
 import { ReplyTurn, ThreadReplies, TurnActions } from "./ReplyTurn";
 import type { CarriedBlockIds } from "./send-request";
@@ -153,6 +154,16 @@ interface ConversationTabProps {
   onFirstPlacement?: () => void;
   state: UserState | undefined;
   visible: boolean;
+}
+
+/** Whether a read has answered at least once, with its data or its failure (TanStack's
+ *  `dataUpdatedAt`, `errorUpdatedAt`), whatever it is doing now: a read fetched again keeps
+ *  both, though one that holds no answer reads `pending` while it is out. */
+function answeredOnce(read: {
+  readonly dataUpdatedAt: number;
+  readonly errorUpdatedAt: number;
+}): boolean {
+  return read.dataUpdatedAt > 0 || read.errorUpdatedAt > 0;
 }
 
 const FILTERS: readonly { readonly label: string; readonly value: ConversationFilter }[] = [
@@ -184,6 +195,14 @@ function recipientOf(deliveries: readonly MessageDelivery[], target: string | nu
  *  draws the marks again and none of the cards (`sameConversation` compares no `unread`): on the
  *  largest issue that is a thousand cards (dispatch://INFRA-7630). */
 const UnreadFromContext = createContext<string | undefined>(undefined);
+
+/** The roster delivery capabilities are judged against (`capabilitiesForTarget`), which the tab
+ *  provides and each component that judges one reads for itself: `undefined` while the agent
+ *  list's read is not current, when every capability is unknown. A card carries no list of its
+ *  own, so the list's read settling after the tab mounts - from no list to the list - draws those
+ *  few components again and none of the cards: on the largest issue that is a thousand cards
+ *  (dispatch://INFRA-7630). */
+const ConversationAgents = createContext<readonly Agent[] | undefined>(undefined);
 
 /**
  * Where the mark goes on a card that draws no metadata line to carry it: over the card's
@@ -258,7 +277,6 @@ function replyTargetFor(
  *  a delivered reply (a human's follow-up on a targeted thread) shows its attempt and keeps the
  *  retry row while unanswered, and every reply can be replied to, on a closed issue too. */
 function ConversationReply({
-  agents,
   currentReplyId,
   issueKey,
   markRef,
@@ -267,7 +285,6 @@ function ConversationReply({
   replyDisabled,
   root,
 }: {
-  agents: readonly Agent[] | undefined;
   currentReplyId: string | undefined;
   issueKey: string;
   /** The shared thread read mark (`useMarkThreadRead`), on the thread's newest reply. */
@@ -277,6 +294,7 @@ function ConversationReply({
   replyDisabled: boolean;
   root: MessageConversation;
 }): ReactNode {
+  const agents = useContext(ConversationAgents);
   const queryClient = useQueryClient();
   const text = useAgentText();
   const targetName = recipientOf(reply.deliveries ?? [], root.root.target);
@@ -348,14 +366,12 @@ function ConversationReply({
 }
 
 function Thread({
-  agents,
   currentReplyId,
   issueKey,
   onReply,
   replyDisabled,
   root,
 }: {
-  agents: readonly Agent[] | undefined;
   currentReplyId: string | undefined;
   issueKey: string;
   onReply: (target: ReplyTarget) => void;
@@ -380,7 +396,6 @@ function Thread({
     <ThreadReplies>
       {shown.map((reply) => (
         <ConversationReply
-          agents={agents}
           currentReplyId={currentReplyId}
           issueKey={issueKey}
           key={reply.id}
@@ -400,7 +415,6 @@ function TurnPin({ onPin, pinned }: { onPin: () => void; pinned: boolean }): Rea
 }
 
 function MessageTurn({
-  agents,
   current,
   currentReplyId,
 
@@ -412,7 +426,6 @@ function MessageTurn({
   register,
   replyDisabled,
 }: {
-  agents: readonly Agent[] | undefined;
   current: boolean;
   currentReplyId: string | undefined;
 
@@ -463,7 +476,6 @@ function MessageTurn({
         </TurnActions>
       </div>
       <Thread
-        agents={agents}
         currentReplyId={currentReplyId}
         issueKey={issueKey}
         onReply={onReply}
@@ -650,13 +662,11 @@ function commentReplyTarget(
  *  targeted-message card's retry row is held (`DeliveryRetry`), not disabled. The pressed one
  *  keeps the focus and its Tab stop, and a press of any of them sends nothing. */
 function CommentDeliveryList({
-  agents,
   deleted,
   deliveries,
   onRetry,
   retrying,
 }: {
-  agents: readonly Agent[] | undefined;
   /** The comment's deletion, where its author deleted it (`postDeletion`): a deleted comment's
    *  mention is sent again in no mode (`resendable`). */
   deleted: PostDeletion | null;
@@ -664,6 +674,7 @@ function CommentDeliveryList({
   onRetry: (delivery: CommentDeliveryAttempt) => void;
   retrying: boolean;
 }): ReactNode {
+  const agents = useContext(ConversationAgents);
   if (deliveries.length === 0) return null;
   // Asked once for the comment: every attempt of a deleted comment offers no Retry and earns none
   // of the guidance that names one, so the attempt its delete ended reads the delete's words alone.
@@ -740,7 +751,6 @@ function CommentDeliveryList({
 
 function CommentTurn({
   actionFailure,
-  agents,
   issueArtifacts,
   composerClassName,
   current,
@@ -769,9 +779,6 @@ function CommentTurn({
   viewerLogin,
 }: {
   actionFailure: CommentActionFailure | undefined;
-  /** The roster delivery capabilities are judged against; `undefined` while the agent list's
-   *  read is not current, when every capability is unknown (`capabilitiesForTarget`). */
-  agents: readonly Agent[] | undefined;
   issueArtifacts: ConversationTabProps["issueArtifacts"];
   composerClassName?: string;
   current: boolean;
@@ -913,7 +920,6 @@ function CommentTurn({
         showReference={false}
         renderDeliveries={(comment) => (
           <CommentDeliveryList
-            agents={agents}
             deleted={postDeletion(comment)}
             deliveries={deliveriesFor(comment.id)}
             onRetry={(delivery) => retryGuard.guard(() => retry.mutate(delivery))}
@@ -961,7 +967,6 @@ function CommentTurn({
 }
 
 function TargetedMessageTurn({
-  agents,
   current,
   currentReplyId,
   issueKey,
@@ -970,7 +975,6 @@ function TargetedMessageTurn({
   register,
   replyDisabled,
 }: {
-  agents: readonly Agent[] | undefined;
   current: boolean;
   currentReplyId: string | undefined;
   issueKey: string;
@@ -979,6 +983,9 @@ function TargetedMessageTurn({
   register?: DwellRef;
   replyDisabled: boolean;
 }): ReactNode {
+  // The card judges its delivery's capabilities itself, so it is one of the few drawn again when
+  // the agent list's read settles (`ConversationAgents`).
+  const agents = useContext(ConversationAgents);
   const queryClient = useQueryClient();
   const text = useAgentText();
   const targetName = recipientOf(item.root.deliveries ?? [], item.root.target);
@@ -1030,7 +1037,6 @@ function TargetedMessageTurn({
       targetName={targetName}
       thread={
         <Thread
-          agents={agents}
           currentReplyId={currentReplyId}
           issueKey={issueKey}
           onReply={onReply}
@@ -1062,10 +1068,12 @@ interface ConversationActions {
 /** What every card of the tab draws from alike, memoized on its own values. Where a card's
  *  composer's draft lives - the issue, the tab's send name, the phone layout that moves a
  *  comment's reply into its thread - is handed each card on its own (`ConversationTurnProps`), so
- *  none of this decides it. */
+ *  none of this decides it. Each value changes only by the reader's own act or the issue's: a
+ *  send, the issue closing, its artifacts changing, another person signing in (which mounts the
+ *  shell afresh). The agent list, whose read settles after the tab mounts, is no value here but a
+ *  context of its own (`ConversationAgents`), so its answer draws no card again. */
 interface TurnShared {
   readonly actions: ConversationActions;
-  readonly agents: readonly Agent[] | undefined;
   /** The docked composer, or one beneath its send name, has a send out: every Reply holds. */
   readonly composerSending: boolean;
   readonly isClosed: boolean;
@@ -1110,9 +1118,10 @@ function sameTurn(previous: ConversationTurnProps, next: ConversationTurnProps):
 /**
  * One card of the list, drawn again only when what it draws changes (`sameTurn`): its
  * conversation's records, its own place in the tab's state, or what every card shares. The tab
- * renders on every keystroke of the docked composer, every step of the list's draw and every read
- * that answers, and the largest issue holds a thousand cards (dispatch://INFRA-7630): a card drawn
- * on each of those renders would cost the page the square of the list.
+ * renders on every keystroke of the docked composer and every read that answers, the list on
+ * every step of its draw (`DrawnTurns`), and the largest issue holds a thousand cards
+ * (dispatch://INFRA-7630): a card drawn on each of those renders would cost the page the square
+ * of the list.
  */
 const ConversationTurn = memo(function ConversationTurn({
   actionFailure,
@@ -1131,11 +1140,10 @@ const ConversationTurn = memo(function ConversationTurn({
   sendKey,
   shared,
 }: ConversationTurnProps): ReactNode {
-  const { actions, agents, composerSending, isClosed } = shared;
+  const { actions, composerSending, isClosed } = shared;
   if (item.kind === "targeted-message") {
     return (
       <TargetedMessageTurn
-        agents={agents}
         current={current}
         currentReplyId={currentReplyId}
         issueKey={issueKey}
@@ -1149,7 +1157,6 @@ const ConversationTurn = memo(function ConversationTurn({
   if (item.kind === "message") {
     return (
       <MessageTurn
-        agents={agents}
         issueKey={issueKey}
         current={current}
         currentReplyId={currentReplyId}
@@ -1178,7 +1185,6 @@ const ConversationTurn = memo(function ConversationTurn({
       <CommentTurn
         actionFailure={actionFailure}
         hideReplyComposer={hideReplyComposer}
-        agents={agents}
         issueArtifacts={shared.issueArtifacts}
         isPhone={isPhoneViewport}
         onPhoneThreadToggle={() => actions.openPhoneThread(item.root.id)}
@@ -1237,6 +1243,59 @@ const ConversationTurn = memo(function ConversationTurn({
     </li>
   );
 }, sameTurn);
+
+/**
+ * The cards of the list drawn so far: the first of `shown`, more in each task after
+ * (`useDrawnCount`), from the first again on another `resetKey` (another issue or filter), each
+ * held until it comes near the screen (`HeldUntilNear`). The steps are this component's own state,
+ * so a step draws this list alone and not the tab around it: the tab's commit measures the
+ * reader's place (`ViewportAnchor`, whose `enabled` reads the page's style to find what scrolls)
+ * and draws the docked composer again, which on the largest issue cost each step 46 to 76 ms at
+ * 390 px (dispatch://INFRA-7630). A step only adds cards below the ones drawn, so it moves nothing
+ * above the reader, which is all a commit of the tab measures for. `turnProps` gives each card's
+ * props as the tab's latest render defines them. The tab waits for the card a link names to be on
+ * the page, so this tells it whether that card (`focusId`) is drawn (`onFocusDrawn`) each time
+ * that changes, and the tab renders for it then alone.
+ */
+function DrawnTurns({
+  cards,
+  focusId,
+  onFocusDrawn,
+  resetKey,
+  shown,
+  turnProps,
+}: {
+  cards: NearCards;
+  focusId: string | undefined;
+  onFocusDrawn: (id: string | undefined) => void;
+  resetKey: string;
+  shown: readonly Conversation[];
+  turnProps: (item: Conversation) => ConversationTurnProps;
+}): ReactNode {
+  const drawnCount = useDrawnCount(shown.length, resetKey);
+  const focusAt = focusId === undefined ? -1 : shown.findIndex((item) => item.id === focusId);
+  const focusDrawn = focusAt >= 0 && focusAt < drawnCount;
+  useEffect(() => {
+    onFocusDrawn(focusDrawn ? focusId : undefined);
+  }, [focusDrawn, focusId, onFocusDrawn]);
+  // Each card's element, kept for as long as the tab's render that defined `turnProps` and
+  // `shown` stands: a step draws the elements of the cards it adds and hands React the very
+  // element it drew every other card with, which React goes past without drawing its wrapper or
+  // comparing its props, so a step allocates for its own cards alone. A render of the tab hands
+  // a new `turnProps`, and every card's element is drawn anew from it.
+  const elements = useMemo(() => new Map<string, ReactNode>(), [cards, shown, turnProps]);
+  return shown.slice(0, drawnCount).map((item, index) => {
+    const kept = elements.get(item.id);
+    if (kept !== undefined) return kept;
+    const element = (
+      <HeldUntilNear cards={cards} first={index < FIRST_CARDS} id={item.id} key={item.id}>
+        <ConversationTurn {...turnProps(item)} />
+      </HeldUntilNear>
+    );
+    elements.set(item.id, element);
+    return element;
+  });
+}
 
 /**
  * The issue's Conversation. Its groups, in this order (the layout rule of
@@ -1426,12 +1485,11 @@ export function ConversationTab({
       ),
     [filter, heldCardReplies, openThreads, phone.holds, reached]
   );
-  // The cards the list draws now: the first of `shown`, more in each task after (`useDrawnCount`),
-  // from the first again on another issue or filter. What reads the list as a whole - the unread
+  // The card a link names (`focus`) once the list has drawn it (`DrawnTurns`), which a card far
+  // down the list is some steps after it is shown. What reads the list as a whole - the unread
   // count, the jump, a landing's filter - reads `shown`; what needs a card on the page waits for
-  // it to be drawn.
-  const drawnCount = useDrawnCount(shown.length, `${issueKey} ${filter}`);
-  const drawn = useMemo(() => shown.slice(0, drawnCount), [drawnCount, shown]);
+  // this.
+  const [drawnFocus, setDrawnFocus] = useState<string>();
   // Counted over the list as shown, which is the list the pill acts on: it jumps to the first
   // card on the page, so a count taken over the whole set would name unread conversations the
   // filter is hiding and land on a card carrying no `New` mark.
@@ -1527,13 +1585,18 @@ export function ConversationTab({
   // the newest card of what is drawn. The number is the newest activity's own millisecond, since
   // the list is ordered by activity. Passed while a read is still pending, the hook's first
   // placement would find no card and scroll to the top, and a read answering last without
-  // changing the newest time would leave the reader there (INFRA-303).
-  const loading = asks.isPending || comments.isPending || messages.isPending || handoffs.isPending;
+  // changing the newest time would leave the reader there (INFRA-303). A read counts once it has
+  // answered, with its data or its failure (`answeredOnce`), whatever it does after: TanStack puts
+  // a failed read that holds no answer back to `pending` while it is fetched again (a window
+  // focus, a Retry), and a list taken down for that would come back with the reader at the top of
+  // the page and nothing to place them at the newest card (`e2e/phone-landing.e2e.ts`).
+  const loading = ![asks, comments, messages, handoffs].every(answeredOnce);
   const newestShown = loading ? undefined : shown.at(0);
   const latestItemSeq = newestShown === undefined ? undefined : Date.parse(newestShown.at);
   // Each read that failed, as the list says so: a first read that failed, or a read again of it
   // (an event's) - which leaves what it returned before on the list. A page of older comments
-  // that failed is said under the list instead, where its threads would be.
+  // that failed is said under the list instead, where its threads would be. A failed read that is
+  // fetched again is `pending` while it is out, so its line goes until it answers.
   const failures = [
     comments.isError && !isFetchNextPageError ? "Could not load the comments." : undefined,
     asks.isError ? "Could not load the questions." : undefined,
@@ -1541,9 +1604,12 @@ export function ConversationTab({
     handoffs.isError ? "Could not load the handoffs." : undefined,
   ].filter((failure) => failure !== undefined);
   const olderLeft = comments.data?.pages.at(-1)?.remaining ?? 0;
-  // The list of turns, held in state so the hook watches the node the list has now: the list is
+  // The list of turns, held in state so the hooks watch the node the list has now: the list is
   // unmounted while the reads are out.
   const [turnList, setTurnList] = useState<HTMLElement | null>(null);
+  // Which cards have come near the screen: a card far from it holds the reads of the references
+  // it draws until it does (`near-cards.tsx`).
+  const nearCards = useNearCards(turnList);
   const follow = useFollowLatest({
     enabled: visible,
     latestItemSeq,
@@ -1576,11 +1642,12 @@ export function ConversationTab({
       return;
     }
     // Nothing to anchor on until the card the link names is on the page: drawn, which a card far
-    // down the list is some steps after it is shown (`useDrawnCount`). The landing effect resets
-    // the filter for one the current bucket hides, and `drawn` brings this effect back. `drawn`
-    // also changes whenever a thread opens (`openThreads` is one of the inputs of `shown`), which
-    // is when a named reply's own row mounts.
-    if (!drawn.some((conversation) => conversation.id === focus.id)) {
+    // down the list is some steps after it is shown (`drawnFocus`), and still shown, which the
+    // list says of a card that has left it a commit after it left. The landing effect resets the
+    // filter for one the current bucket hides, and the card's draw brings this effect back.
+    // `shown` also changes whenever a thread opens (`openThreads` is one of its inputs), which is
+    // when a named reply's own row mounts.
+    if (drawnFocus !== focus.id || !shown.some((conversation) => conversation.id === focus.id)) {
       return;
     }
     // The reply the link names is the anchor when it names one; a card with no reply named, or
@@ -1600,7 +1667,7 @@ export function ConversationTab({
         scrolledToFocus.current = focus.id;
       }
     }
-  }, [drawn, focus, visible]);
+  }, [drawnFocus, focus, shown, visible]);
 
   // A link to a comment (`/issues/<key>/comments/<id>`, from a Replies row, the Inbox, search or
   // a copied reference) opens that comment's thread as it lands, so its replies are on screen:
@@ -1609,7 +1676,8 @@ export function ConversationTab({
   const openedFocusThread = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!visible || focus === undefined || openedFocusThread.current === focus.id) return;
-    const root = drawn.find(
+    if (drawnFocus !== focus.id) return;
+    const root = shown.find(
       (item): item is Extract<Conversation, { kind: "comment" }> =>
         item.kind === "comment" && item.id === focus.id
     );
@@ -1617,7 +1685,7 @@ export function ConversationTab({
     openedFocusThread.current = focus.id;
     if (isPhoneViewport) phone.open(root.root.id);
     else setThreadOpen(root.root.id, true);
-  }, [drawn, focus, isPhoneViewport, phone.open, setThreadOpen, visible]);
+  }, [drawnFocus, focus, isPhoneViewport, phone.open, setThreadOpen, shown, visible]);
 
   // The issue's read mark, and the only writer of it: the newest conversation three-quarters on
   // screen for a second reads the issue through its head. A single watermark cannot say "I read
@@ -1718,14 +1786,43 @@ export function ConversationTab({
   const shared = useMemo(
     (): TurnShared => ({
       actions,
-      agents,
       composerSending,
       isClosed,
       issueArtifacts,
       viewerLogin,
     }),
-    [actions, agents, composerSending, isClosed, issueArtifacts, viewerLogin]
+    [actions, composerSending, isClosed, issueArtifacts, viewerLogin]
   );
+  // Each card's props, as this render defines them (`DrawnTurns`).
+  const turnProps = (item: Conversation): ConversationTurnProps => {
+    const current = item.id === focus?.id;
+    const comment = item.kind === "comment" ? item : undefined;
+    return {
+      actionFailure:
+        comment !== undefined && commentActions.actionFailure?.id === comment.root.id
+          ? commentActions.actionFailure
+          : undefined,
+      asksUpdatedAt: item.kind === "ask" ? asks.dataUpdatedAt : 0,
+      current,
+      currentReplyId: current ? focus?.replyId : undefined,
+      editingCommentId: comment === undefined ? undefined : editingIn.get(comment.root.id),
+      expanded: comment !== undefined && openThreads.has(comment.root.id),
+      hideReplyComposer:
+        comment !== undefined &&
+        replyTo?.parentKind === "comment" &&
+        replyTo.id === comment.root.id,
+      isPhoneViewport,
+      issueKey,
+      item,
+      pendingAction: comment !== undefined && commentActions.pendingActionIds.has(comment.root.id),
+      pinned: isPinnedConversation(issueState.dismissed ?? [], item.id),
+      // A thread covering the list hides its copy of the newest card, so that copy gives up the
+      // mark's ref while one is open; the thread's own card carries it below.
+      register: item.id === newestId && phoneThread === undefined ? registerNewest : undefined,
+      sendKey,
+      shared,
+    };
+  };
 
   if (loading) {
     return <p className={textMutedOnCanvas}>Loading conversation…</p>;
@@ -1828,7 +1925,8 @@ export function ConversationTab({
         </p>
       ))}
       <ol
-        // The hook watches this list's newest card for the pill (`use-follow-latest.ts`).
+        // The hooks watch this list's newest card for the pill (`use-follow-latest.ts`) and each
+        // card's nearness to the screen (`near-cards.tsx`).
         ref={setTurnList}
         aria-hidden={phoneThread === undefined ? undefined : true}
         aria-label="Conversation turns"
@@ -1836,46 +1934,16 @@ export function ConversationTab({
         inert={phoneThread === undefined ? undefined : true}
       >
         <UnreadFromContext.Provider value={unreadFrom}>
-          {drawn.map((item) => {
-            const current = item.id === focus?.id;
-            const comment = item.kind === "comment" ? item : undefined;
-            return (
-              <ConversationTurn
-                actionFailure={
-                  comment !== undefined && commentActions.actionFailure?.id === comment.root.id
-                    ? commentActions.actionFailure
-                    : undefined
-                }
-                asksUpdatedAt={item.kind === "ask" ? asks.dataUpdatedAt : 0}
-                current={current}
-                currentReplyId={current ? focus?.replyId : undefined}
-                editingCommentId={
-                  comment === undefined ? undefined : editingIn.get(comment.root.id)
-                }
-                expanded={comment !== undefined && openThreads.has(comment.root.id)}
-                hideReplyComposer={
-                  comment !== undefined &&
-                  replyTo?.parentKind === "comment" &&
-                  replyTo.id === comment.root.id
-                }
-                isPhoneViewport={isPhoneViewport}
-                issueKey={issueKey}
-                item={item}
-                key={item.id}
-                pendingAction={
-                  comment !== undefined && commentActions.pendingActionIds.has(comment.root.id)
-                }
-                pinned={isPinnedConversation(issueState.dismissed ?? [], item.id)}
-                // A thread covering the list hides its copy of the newest card, so that copy gives
-                // up the mark's ref while one is open; the thread's own card carries it below.
-                register={
-                  item.id === newestId && phoneThread === undefined ? registerNewest : undefined
-                }
-                sendKey={sendKey}
-                shared={shared}
-              />
-            );
-          })}
+          <ConversationAgents.Provider value={agents}>
+            <DrawnTurns
+              cards={nearCards}
+              focusId={focus?.id}
+              onFocusDrawn={setDrawnFocus}
+              resetKey={`${issueKey} ${filter}`}
+              shown={shown}
+              turnProps={turnProps}
+            />
+          </ConversationAgents.Provider>
         </UnreadFromContext.Provider>
       </ol>
       {/* The older comment threads: said to be on their way while pages of them are out, and
@@ -1917,41 +1985,42 @@ export function ConversationTab({
           </header>
           {phoneThread === undefined ? null : (
             <ol className="min-h-0 flex-1 overflow-y-auto px-4 pb-32">
-              <CommentTurn
-                actionFailure={
-                  commentActions.actionFailure?.id === phoneThread.root.id
-                    ? commentActions.actionFailure
-                    : undefined
-                }
-                agents={agents}
-                issueArtifacts={issueArtifacts}
-                composerClassName={`fixed inset-x-0 bottom-0 z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
-                current={phoneThread.id === focus?.id}
-                currentReplyId={phoneThread.id === focus?.id ? focus?.replyId : undefined}
-                viewerLogin={viewer.data?.login ?? ""}
-                editingCommentId={editingIn.get(phoneThread.root.id)}
-                expanded={openThreads.has(phoneThread.root.id)}
-                forceExpanded
-                hideReplyComposer={phoneReplyTargetsThread}
-                hideUnreadMark
-                isClosed={isClosed}
-                issueKey={issueKey}
-                item={phoneThread}
-                isPhone
-                key={phoneThread.id}
-                onAction={(id, kind) => commentActions.mutateItem({ id, kind })}
-                onEditingChange={(id) => setEditing(phoneThread.root.id, id)}
-                onPhoneThreadToggle={phone.leave}
-                onRetryAction={commentActions.retryItem}
-                pendingAction={commentActions.pendingActionIds.has(phoneThread.root.id)}
-                onPin={() => pinConversation(phoneThread.id)}
-                onReply={phone.beginReply}
-                pinned={isPinnedConversation(issueState.dismissed ?? [], phoneThread.id)}
-                register={phoneThreadIsNewest ? registerNewest : undefined}
-                replyDisabled={composerSending}
-                sendKey={sendKey}
-                setExpanded={(open) => setThreadOpen(phoneThread.root.id, open)}
-              />
+              <ConversationAgents.Provider value={agents}>
+                <CommentTurn
+                  actionFailure={
+                    commentActions.actionFailure?.id === phoneThread.root.id
+                      ? commentActions.actionFailure
+                      : undefined
+                  }
+                  issueArtifacts={issueArtifacts}
+                  composerClassName={`fixed inset-x-0 bottom-0 z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
+                  current={phoneThread.id === focus?.id}
+                  currentReplyId={phoneThread.id === focus?.id ? focus?.replyId : undefined}
+                  viewerLogin={viewer.data?.login ?? ""}
+                  editingCommentId={editingIn.get(phoneThread.root.id)}
+                  expanded={openThreads.has(phoneThread.root.id)}
+                  forceExpanded
+                  hideReplyComposer={phoneReplyTargetsThread}
+                  hideUnreadMark
+                  isClosed={isClosed}
+                  issueKey={issueKey}
+                  item={phoneThread}
+                  isPhone
+                  key={phoneThread.id}
+                  onAction={(id, kind) => commentActions.mutateItem({ id, kind })}
+                  onEditingChange={(id) => setEditing(phoneThread.root.id, id)}
+                  onPhoneThreadToggle={phone.leave}
+                  onRetryAction={commentActions.retryItem}
+                  pendingAction={commentActions.pendingActionIds.has(phoneThread.root.id)}
+                  onPin={() => pinConversation(phoneThread.id)}
+                  onReply={phone.beginReply}
+                  pinned={isPinnedConversation(issueState.dismissed ?? [], phoneThread.id)}
+                  register={phoneThreadIsNewest ? registerNewest : undefined}
+                  replyDisabled={composerSending}
+                  sendKey={sendKey}
+                  setExpanded={(open) => setThreadOpen(phoneThread.root.id, open)}
+                />
+              </ConversationAgents.Provider>
             </ol>
           )}
           {phone.replyTo === null ? null : (

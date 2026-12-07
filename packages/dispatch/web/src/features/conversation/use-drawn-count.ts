@@ -6,10 +6,10 @@ const FIRST_STEP = 10;
 /** How long a step's render and commit may take: each step is sized from what the step before it
  *  took per card, so the tasks that draw the list stay well under the page's long-task bound
  *  however heavy its cards are. */
-const STEP_BUDGET_MS = 60;
+const STEP_BUDGET_MS = 25;
 
 /** The most cards one step draws, whatever the step before it took. */
-const MOST_STEP = 40;
+const MOST_STEP = 15;
 
 /**
  * How many of a list's `total` cards to draw now: `FIRST_STEP` at first, then more in each task

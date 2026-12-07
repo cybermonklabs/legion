@@ -147,6 +147,15 @@ export interface MarginSheetModel {
   };
 }
 
+/** The document element's attribute that says a margin sheet stands expanded, which
+ *  `styles.css` docks the editor's selection bar by. */
+const SHEET_EXPANDED_ATTRIBUTE = "data-margin-sheet-expanded";
+
+/** How many margin sheets stand expanded now: the attribute stays while any does. The app mounts
+ *  one sheet at a time (`Margin` draws Details' or the column's), but a test can mount several, and
+ *  one sheet unmounting must not take the attribute from another. */
+let expandedSheets = 0;
+
 interface MarginSheetProps {
   /** The desktop margin is collapsed to its rail: the sheet stays mounted, hidden, holding only
    *  its composer. */
@@ -178,9 +187,10 @@ interface MarginSheetProps {
  *
  * Below `xl` the margin is a sheet fixed at the foot of the screen, collapsed to its toggle or
  * expanded as a modal dialog up to 85dvh; from `xl` up it is a sticky column beside the
- * document. While it is expanded it publishes its height as `--margin-sheet-height`, and the
- * editor's selection bar docks 12 px above the sheet's top edge (`styles.css`), so the bar
- * neither covers the sheet's controls nor leaves the reader's reach.
+ * document. While it is expanded it publishes its height as `--margin-sheet-height`, and marks
+ * the document element (`data-margin-sheet-expanded`), and below `80rem` the editor's selection
+ * bar docks 12 px above the sheet's top edge (`styles.css`), so the bar neither covers the
+ * sheet's controls nor leaves the reader's reach.
  */
 export function MarginSheet({
   collapsed = false,
@@ -283,6 +293,20 @@ export function MarginSheet({
       root.style.removeProperty("--margin-sheet-height");
     };
   }, [dialog.containerRef, modalSheet]);
+  // Whether a sheet stands expanded, on the document element, which `styles.css` reads to dock
+  // the editor's selection bar: by the sheet's own expanded state alone, in Details and the
+  // column as in the compact sheet, as the rule read the sheet's `data-expanded` before. An
+  // attribute rather than a `:has()` search for the sheet: under one, every element the page
+  // added had the browser search the whole document for it again (dispatch://INFRA-7630).
+  useLayoutEffect(() => {
+    if (!sheet.expanded) return;
+    expandedSheets += 1;
+    document.documentElement.setAttribute(SHEET_EXPANDED_ATTRIBUTE, "");
+    return () => {
+      expandedSheets -= 1;
+      if (expandedSheets === 0) document.documentElement.removeAttribute(SHEET_EXPANDED_ATTRIBUTE);
+    };
+  }, [sheet.expanded]);
 
   return (
     <>
