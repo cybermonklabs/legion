@@ -347,7 +347,7 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 		t.Fatalf("before the lane ran, Dispatch lists %+v, want no holder", got)
 	}
 	run()
-	if got, want := holders(), []dispatch.RoleHolder{{Role: "tester", Session: "ses-tester"}}; !reflect.DeepEqual(got, want) {
+	if got, want := holders(), []dispatch.RoleHolder{{Role: "tester", Session: "ses-tester", Claim: string(tester), WorksStep: true}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the publication, Dispatch lists %+v, want %+v", got, want)
 	}
 
@@ -380,11 +380,12 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 	}
 }
 
-// scratchRoleHolders is the set of role holders the scratch Dispatch at baseURL names on issue, read
-// with the agent token token.
+// scratchRoleHolders is the set of role holders the scratch Dispatch at baseURL names on issue, with
+// the claim each holds its role by, read with the agent token token off the /api/v2 set route the
+// daemon publishes to, so a test sees the set as the daemon published it.
 func scratchRoleHolders(t *testing.T, baseURL, token, issue string) []dispatch.RoleHolder {
 	t.Helper()
-	status, body := dispatchAnswerWith(t, baseURL, http.MethodGet, "/api/v1/issues/"+url.PathEscape(issue)+"/role-holders", nil, bearing(token))
+	status, body := dispatchAnswerWith(t, baseURL, http.MethodGet, "/api/v2/issues/"+url.PathEscape(issue)+"/role-holder-session-set", nil, bearing(token))
 	if status != http.StatusOK {
 		t.Fatalf("read the role holders of %s = %d %s", issue, status, body)
 	}

@@ -418,6 +418,8 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
   let readItsWidth = false;
   for (const width of LAYOUT_WIDTHS) {
     const resized = route.reuseWide === true && RESIZED_WIDTHS.has(width) && readItsWidth;
+    // This reading starts at a new width. Do not resize under the pointer left by the last click.
+    await page.mouse.move(0, 0);
     await page.setViewportSize({ height: HEIGHT, width });
     if (resized) {
       // `waitForInboxCountQuiet`'s window of at least 500 ms is the time a page that redraws for
