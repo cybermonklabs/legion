@@ -74,13 +74,10 @@ export function useInboxAskForm() {
 }
 
 /**
- * The press the reader's own composer Send on `thread` went out under, from its write's answer
- * until the Inbox's list draws the read that answer brought: undefined outside an Inbox, for no
- * thread, and from then on. The composer holds it through that time (`useHeldThroughAnswer`),
- * because a read can settle while a pointer's travel or press over the list still draws the older
- * one (`useMotionHold`), with the thread's row in it: so the box goes in the commit that takes
- * the row away while the press is still live, and its hand-off finds the row gone
- * (`landAfterOwnSend`), as an Answer's or a Reply's form does (`InboxOwnSend.settling`).
+ * The press the reader's own composer Send on `thread` went out under, while the Inbox keeps that
+ * Send (`keepsSend` in `useInboxOwnSend` says until when, and why): undefined outside an Inbox,
+ * for no thread, and from then on. The composer holds the press through that time
+ * (`useHeldThroughAnswer`), as an Answer's or a Reply's form is kept (`InboxOwnSend.settling`).
  */
 export function useInboxComposerHold(thread: string | undefined): WritePress | undefined {
   const host = useContext(InboxOwnSendContext);
@@ -221,6 +218,21 @@ export function useInboxOwnSend({
         (order !== undefined && order <= ask.through)
       );
     });
+  /** Whether `mark`, the reader's own Send on row `id`, still keeps its Send: an Answer's or a
+   *  Reply's form (`settling`), or a composer Send's press (`composerHold`). It keeps it while the
+   *  read its write's answer brought is out, while a newer press of the ask has overtaken it, for
+   *  that press's own refusal (a composer's mark has no ask, so no press overtakes it), and while
+   *  the row is in the drawn list and the list does not draw the newest read yet (`readsAdopted`).
+   *  A read can settle while a pointer's travel or press over the list still draws the older one
+   *  (`useMotionHold`), with the row in it: so the form or the composer's box goes in the commit
+   *  that takes its row away, while its press is still live (`useHeldThroughAnswer`), and its
+   *  hand-off finds the row gone (`landAfterOwnSend`). The composer's press is kept from the
+   *  answer on, not only once the read settles: a hold begun then would begin in that commit's
+   *  passive effects, which can run after the read's own hold has let the press end
+   *  (`focus-place.ts`'s `afterComponents`). A mark that keeps nothing goes a commit later
+   *  (`afterSelection`). */
+  const keepsSend = (id: string, mark: SendMark): boolean =>
+    mark.settledAt === undefined || !noNewerPress(mark.ask) || (inInbox(id) && !readsAdopted);
 
   const markSent = (id: string, readBack: Promise<void>, ask?: AskSendMark, press?: WritePress) => {
     const mark: SendMark = { ask, press, settledAt: undefined };
@@ -364,41 +376,23 @@ export function useInboxOwnSend({
           const id = form.closest(ROW_SELECTOR)?.getAttribute(ROW_ATTRIBUTE) ?? paneId;
           return id !== undefined && leaving(id);
         },
-        // The form stays until the list draws the read its Send waited on (`readsAdopted`): a
-        // read can settle while a pointer's travel or press over the list still draws the older
-        // one (`useMotionHold`), with the row in it. So the form goes in the commit that takes its
-        // row away, while its press is still live (`useHeldThroughAnswer`), and its hand-off finds
-        // the row gone (`landAfterOwnSend`).
+        // The form stays while its mark keeps its Send (`keepsSend`).
         settling: (press) => {
           if (pendingAsks.current.get(press.ask.id)?.ask.press === press) return true;
           for (const [id, mark] of sentHere.current) {
-            if (
-              mark.ask?.press === press &&
-              (mark.settledAt === undefined ||
-                !noNewerPress(mark.ask) ||
-                (inInbox(id) && !readsAdopted))
-            ) {
-              return true;
-            }
+            if (mark.ask?.press === press && keepsSend(id, mark)) return true;
           }
           return false;
         },
         onAskSendStart,
         onAskSendRefused,
         onAskSendLanded,
-        // The composer's press stays live from its write's answer, while its read is still out,
-        // until the list draws that read (`useInboxComposerHold`): a hold begun only once the read
-        // settles would begin in that commit's passive effects, which can run after the read's own
-        // hold has let the press end (`focus-place.ts`'s `afterComponents`).
+        // The composer's press stays live while its mark keeps its Send (`keepsSend`,
+        // `useInboxComposerHold`).
         composerHold: (thread) => {
           for (const id of composerRows(thread)) {
             const mark = sentHere.current.get(id);
-            if (
-              mark?.press !== undefined &&
-              (mark.settledAt === undefined || (inInbox(id) && !readsAdopted))
-            ) {
-              return mark.press;
-            }
+            if (mark?.press !== undefined && keepsSend(id, mark)) return mark.press;
           }
           return undefined;
         },
@@ -406,15 +400,11 @@ export function useInboxOwnSend({
       };
     },
     // Give the selection one commit to attribute the departed row to the write before dropping
-    // its mark. The focus an own Send took lands as `landAfterOwnSend` says.
+    // its mark, once the mark keeps its Send no longer (`keepsSend`). The focus an own Send took
+    // lands as `landAfterOwnSend` says.
     afterSelection: () => {
       for (const [id, mark] of sentHere.current) {
-        if (
-          mark.settledAt !== undefined &&
-          mark.settledAt < thisRender &&
-          noNewerPress(mark.ask) &&
-          (!inInbox(id) || readsAdopted)
-        ) {
+        if (mark.settledAt !== undefined && mark.settledAt < thisRender && !keepsSend(id, mark)) {
           sentHere.current.delete(id);
         }
       }
