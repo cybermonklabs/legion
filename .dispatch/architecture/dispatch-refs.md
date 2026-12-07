@@ -1,6 +1,6 @@
 ---
 title: Reference graph
-parent: dispatch-server
+parent: dispatch-graph
 depends_on: [contracts, dispatch-model, dispatch-pmdoc, dispatch-store, dispatch-text, dispatch-versions]
 paths: [packages/envoy/internal/dispatch/refs]
 ---

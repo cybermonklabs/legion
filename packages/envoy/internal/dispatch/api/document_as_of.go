@@ -23,12 +23,14 @@ import (
 // do not give (leaveOut).
 
 // versionAtTheCutStatement reads the newest version of document $1 that the artifact_versions
-// shadow gives at the cut: its text (versions.TextOf, the empty text for a file version), the
-// schema version it declares (versions.SchemaVersionOf, 0 for none) and the document token that
-// its writer stored with it, null for a version stored with no token. A document with no version
-// then reads no row.
+// shadow gives at the cut: its number, its text (versions.TextOf, the empty text for a file
+// version), the schema version it declares (versions.SchemaVersionOf, 0 for none), the document
+// token that its writer stored with it, null for a version stored with no token, and whether it is
+// a file version (versions.IsFile) whose row holds no content and no sha256. A document with no
+// version then reads no row.
 var versionAtTheCutStatement = `
-		select coalesce(` + versions.TextOf("v") + `, ''), coalesce(` + versions.SchemaVersionOf("v") + `, 0), v.document_token
+		select v.number, coalesce(` + versions.TextOf("v") + `, ''), coalesce(` + versions.SchemaVersionOf("v") + `, 0), v.document_token,
+			` + versions.IsFile("v") + ` and v.content is null and v.sha256 is null
 		from artifact_versions v where v.artifact_id = $1
 		order by v.number desc limit 1`
 
@@ -54,17 +56,22 @@ const blockIndexAtTheCutStatement = `
 
 // versionAtTheCut reads document artifactID's newest version at the cut ctx carries: its markdown
 // ("" for a document with no version then) with the schema version it declares, which admits it
-// before a parse of it, and the document token stored with it (nil for none). With blocks it also
-// reads what the block index recorded of that version's blocks: the text of each block, by block
-// id (blockIndexAtTheCutStatement). One batch sends the statements; each caller names the batch's
-// error.
+// before a parse of it, and the document token stored with it (nil for none). Where that version
+// is a file version whose row has null content and sha256, it holds no text, not even an empty
+// one, and the read answers as its error the refusal GET …/versions/{number} answers for that
+// version (bytelessVersionRefusal), which the routes that read a document at a cut publish as
+// asOfTypelessVersionAtACut. With blocks it also reads what the block index recorded of that
+// version's blocks: the text of each block, by block id (blockIndexAtTheCutStatement). One batch
+// sends the statements; each caller names the batch's error.
 func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks bool) (versions.Stored, *string, map[string]string, error) {
+	var number int
 	var stored versions.Stored
 	var token *string
+	var typeless bool
 	var texts map[string]string
 	batch := &pgx.Batch{}
 	batch.Queue(versionAtTheCutStatement, artifactID).QueryRow(func(row pgx.Row) error {
-		if err := row.Scan(&stored.Text, &stored.SchemaVersion, &token); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if err := row.Scan(&number, &stored.Text, &stored.SchemaVersion, &token, &typeless); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		return nil
@@ -84,6 +91,9 @@ func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks 
 	}
 	if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
 		return versions.Stored{}, nil, nil, err
+	}
+	if typeless {
+		return versions.Stored{}, nil, nil, s.bytelessVersionRefusal(artifactID, number, nil)
 	}
 	return stored, token, texts, nil
 }
