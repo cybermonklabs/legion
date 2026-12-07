@@ -36,6 +36,11 @@ interface FoldState {
    *  that puts a block in the fold or takes one from it, at any depth. A list item's fold holds
    *  no IDs: it hides the item's blocks after its first paragraph. */
   folds: ReadonlyMap<number, ReadonlySet<string> | undefined>;
+  /** Where each fold ends (`foldEnd`), by the fold's position: read wherever the full walk builds
+   *  the state, and kept or mapped with the folds wherever a change keeps them (`keptFolds`,
+   *  `grownByBatch`), so that whether a change lies outside every fold is read with no walk of a
+   *  section. */
+  ends: ReadonlyMap<number, number>;
   decorations: FoldDecorations;
 }
 
@@ -63,10 +68,10 @@ export function foldRange(doc: Node, pos: number): FoldRange | undefined {
   return { from: pos + node.nodeSize, to: sectionEnd(doc, pos) };
 }
 
-/** The siblings in the section of the heading at `pos`, with their positions. */
-function sectionBlocks(doc: Node, pos: number): OutlineNode[] {
+/** The siblings in the section of the heading at `pos`, which ends at `end`, with their
+ *  positions. */
+function sectionBlocks(doc: Node, pos: number, end = sectionEnd(doc, pos)): OutlineNode[] {
   const $pos = doc.resolve(pos);
-  const end = sectionEnd(doc, pos);
   const blocks: OutlineNode[] = [];
   let at = pos + ($pos.nodeAfter?.nodeSize ?? 0);
   for (let index = $pos.index() + 1; at < end; index++) {
@@ -78,16 +83,18 @@ function sectionBlocks(doc: Node, pos: number): OutlineNode[] {
 }
 
 /** The blocks the fold at `pos` hides in `doc`: a list item's blocks after its first paragraph,
- *  and the siblings in a heading's section that `held` names. */
+ *  and the siblings in a heading's section that `held` names. `end` is where the fold ends
+ *  (`foldEnd`), where the caller has read it already. */
 function hiddenBlocks(
   doc: Node,
   pos: number,
-  held: ReadonlySet<string> | undefined
+  held: ReadonlySet<string> | undefined,
+  end?: number
 ): OutlineNode[] {
   const node = doc.nodeAt(pos);
   if (node?.type.name === "heading") {
     if (!held) return [];
-    return sectionBlocks(doc, pos).filter((block) => {
+    return sectionBlocks(doc, pos, end).filter((block) => {
       const id = blockIdOf(block.node);
       return id !== null && held.has(id);
     });
@@ -99,6 +106,31 @@ function hiddenBlocks(
     });
   }
   return blocks;
+}
+
+/** Where the fold at `pos` in `doc` ends, as `foldRange` reads it. A heading's section ends at the
+ *  start of the block that ends it, the next heading of the same or a higher level among its
+ *  siblings, or else at the end of its parent: the document's end for a heading at the top level,
+ *  and the end of the block that holds a heading inside another block, a list item or a quote.
+ *  A list item's fold ends at the end of the item's content. A block put in at the end joins
+ *  the section or the item. */
+function foldEnd(doc: Node, pos: number): number {
+  const node = doc.nodeAt(pos);
+  return node?.type.name === "list_item" ? pos + node.nodeSize - 1 : sectionEnd(doc, pos);
+}
+
+/** Whether the change that rewrote `from` to `to` of a document lies wholly outside every fold
+ *  `ends` names, each by its position with its end (`foldEnd`): for each fold, the change ends
+ *  at or before the fold's heading or list item, or starts after the fold's end. The documents
+ *  agree outside the change, so each fold's heading or list item, every block of its section or
+ *  item at any depth, and the block that ends its section stay as they were, at the same place
+ *  or moved by the change's length. A change that starts at a fold's end can change the fold: a
+ *  block put in there joins the section or the item, and a change to the heading there, such as
+ *  a lower level, makes the section end elsewhere. The same test holds for a heading inside
+ *  another block, whose section ends at the end of that block where no heading ends it. */
+function outsideEveryFold(ends: ReadonlyMap<number, number>, from: number, to: number): boolean {
+  for (const [pos, end] of ends) if (to > pos && from <= end) return false;
+  return true;
 }
 
 /** The span of `before` that a change to `after` rewrote, from the first position where the two
@@ -272,12 +304,15 @@ class FoldDecorations extends BaseDecorationSet {
     return new FoldDecorations(top.sort(byPosition), nested);
   }
 
-  /** This set through `mapping`, a change that rewrote only inline content inside one textblock,
-   *  from `from` on, and so moved no block's edge. Each top-level decoration that ends at or
-   *  before `from` stays the same object, and each later one moves as `NodeType.map` moves it,
-   *  with no check of its block, which the change cannot have moved. The set itself comes back
-   *  where no hidden block ends after `from`. */
-  mapInline(mapping: Mapping, from: number, doc: Node): FoldDecorations {
+  /** This set through `mapping`, a change from `from` on that leaves every hidden block whole: one
+   *  that rewrote only inline content inside one textblock, or one wholly outside every fold
+   *  (`outsideEveryFold`). Each hidden block lies wholly before the rewritten span, wholly after
+   *  it, or holds it inside one of its lines, and the documents agree outside that span, so the
+   *  change moved no block's edge and took no top-level block off the top level. Each top-level
+   *  decoration that ends at or before `from` stays the same object, and each later one moves as
+   *  `NodeType.map` moves it, with no check of its block. The set itself comes back where no
+   *  hidden block ends after `from`. */
+  mapAround(mapping: Mapping, from: number, doc: Node): FoldDecorations {
     const first = firstAfter(this.top, from, "to");
     const nestedMoves = this.nested.find(from).length > 0;
     if (first === this.top.length && !nestedMoves) return this;
@@ -318,12 +353,14 @@ function foldDecorations(doc: Node, hidden: readonly (readonly OutlineNode[])[])
 }
 
 /** The folds after `tr`, a transaction without a fold change, where it cannot change the blocks
- *  any fold hides: a change of selection alone, or a change, the reader's or another reader's,
- *  that rewrote only inline content inside one textblock (typing, a deletion inside a line, a
- *  mark) and so adds, removes and moves no block. Each fold and each hidden block keeps its
- *  place or moves with the text before it, mapped from the previous set with no walk of the
- *  document; where nothing moves, the previous state comes back. Undefined where the full walk
- *  must decide: any other change, and a caret inside a hidden block, which opens its fold. */
+ *  any fold hides: a change of selection alone; a change, the reader's or another reader's, that
+ *  rewrote only inline content inside one textblock (typing, a deletion inside a line, a mark)
+ *  and so adds, removes and moves no block; or one that lies wholly outside every fold
+ *  (`outsideEveryFold`), such as an Enter, a paste or a deletion among the blocks the reader
+ *  sees. Each fold, its end and each hidden block keeps its place or moves with the change
+ *  before it, mapped from the previous state with no walk of the document or of a section; where
+ *  nothing moves, the previous state comes back. Undefined where the full walk must decide: any
+ *  other change, and a caret inside a hidden block, which opens its fold. */
 function keptFolds(tr: Transaction, previous: FoldState, before: Node): FoldState | undefined {
   const after = tr.doc;
   let kept = previous;
@@ -337,26 +374,29 @@ function keptFolds(tr: Transaction, previous: FoldState, before: Node): FoldStat
     const toAfter = end.b + overlap;
     const $from = before.resolve(from);
     const $fromAfter = after.resolve(from);
-    if (
-      !$from.parent.isTextblock ||
-      !$from.sameParent(before.resolve(to)) ||
-      !$fromAfter.parent.isTextblock ||
-      !$fromAfter.sameParent(after.resolve(toAfter)) ||
-      blockIdOf($fromAfter.parent) !== blockIdOf($from.parent)
-    )
-      return undefined;
-    // A change after every hidden block moves no fold and no hidden block. Otherwise the change
-    // maps them by the documents' own difference, not by `tr.mapping`: y-prosemirror writes
-    // another reader's change, and a local replace of the whole document writes the reader's, as
-    // one step that maps every position as deleted. The difference is exact for each position
-    // outside the rewritten text, where every fold and every hidden block's edge lies, so the one
-    // map serves the reader's own transactions and the room's.
-    const mapping = new Mapping([new StepMap([from, to - from, toAfter - from])]);
-    const decorations = previous.decorations.mapInline(mapping, from, after);
-    if (decorations !== previous.decorations) {
+    const inline =
+      $from.parent.isTextblock &&
+      $from.sameParent(before.resolve(to)) &&
+      $fromAfter.parent.isTextblock &&
+      $fromAfter.sameParent(after.resolve(toAfter)) &&
+      blockIdOf($fromAfter.parent) === blockIdOf($from.parent);
+    if (!inline && !outsideEveryFold(previous.ends, from, to)) return undefined;
+    // Each fold, and each block it hides, lies before the fold's end, so a change after every
+    // end moves nothing. Otherwise the change maps them by the documents' own difference, not by
+    // `tr.mapping`: y-prosemirror writes another reader's change, and a local replace of the
+    // whole document writes the reader's, as one step that maps every position as deleted. The
+    // difference is exact for each position outside the rewritten span, where every fold, its
+    // end and every hidden block's edge lies, so the one map serves the reader's own
+    // transactions and the room's.
+    let moves = false;
+    for (const at of previous.ends.values()) moves ||= at > from;
+    if (moves) {
+      const mapping = new Mapping([new StepMap([from, to - from, toAfter - from])]);
       const folds = new Map<number, ReadonlySet<string> | undefined>();
       for (const [pos, holds] of previous.folds) folds.set(mapping.map(pos), holds);
-      kept = { folds, decorations };
+      const ends = new Map<number, number>();
+      for (const [pos, at] of previous.ends) ends.set(mapping.map(pos), mapping.map(at));
+      kept = { folds, ends, decorations: previous.decorations.mapAround(mapping, from, after) };
     }
   }
   // A caret inside a hidden block opens its fold: the full walk applies that rule.
@@ -503,13 +543,13 @@ export const outlinerFoldsPlugin = $prose(
     new Plugin<FoldState>({
       key: outlineFoldsKey,
       state: {
-        init: () => ({ folds: new Map(), decorations: noHiddenBlocks }),
+        init: () => ({ folds: new Map(), ends: new Map(), decorations: noHiddenBlocks }),
         apply(tr, previous, oldState) {
           const change = tr.getMeta(outlineFoldsKey) as FoldChange | undefined;
           if (!tr.docChanged && !tr.selectionSet && !change) return previous;
           if (previous.folds.size === 0 && !change) return previous;
           // A batch of the document's build changes only the folds whose sections it extends,
-          // and leaves every other fold, and the decorations, as they were (`grownByBatch`).
+          // and leaves every other fold, its end and the decorations as they were (`grownByBatch`).
           const batch = !change && tr.getMeta(BUILD_BATCH_META) === true;
           const grown = batch ? grownByBatch(tr, previous.folds, oldState.doc) : undefined;
           if (batch && !grown) return previous;
@@ -575,9 +615,11 @@ export const outlinerFoldsPlugin = $prose(
               ? tr.selection.from
               : undefined;
           const kept = new Map<number, ReadonlySet<string> | undefined>();
+          const ends = new Map<number, number>();
           const hidden: OutlineNode[][] = [];
           for (const [pos, holds] of folds) {
-            const blocks = hiddenBlocks(tr.doc, pos, holds);
+            const end = foldEnd(tr.doc, pos);
+            const blocks = hiddenBlocks(tr.doc, pos, holds, end);
             const was =
               touched.size > 0 ? touched.get(tr.doc.nodeAt(pos)?.attrs.blockId) : undefined;
             // A fold that hides no block any more is gone. A heading's fold that no longer finds
@@ -601,6 +643,7 @@ export const outlinerFoldsPlugin = $prose(
               continue;
             hidden.push(blocks);
             kept.set(pos, holds);
+            ends.set(pos, end);
           }
           if (
             !tr.docChanged &&
@@ -610,7 +653,7 @@ export const outlinerFoldsPlugin = $prose(
             )
           )
             return previous;
-          return { folds: kept, decorations: foldDecorations(tr.doc, hidden) };
+          return { folds: kept, ends, decorations: foldDecorations(tr.doc, hidden) };
         },
       },
       view(view) {

@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import type { Node } from "@milkdown/kit/prose/model";
 import { EditorState, NodeSelection, Plugin, TextSelection } from "@milkdown/kit/prose/state";
-import type { EditorView } from "@milkdown/kit/prose/view";
+import type { Decoration, EditorView } from "@milkdown/kit/prose/view";
 import type { Window as HappyDomWindow } from "happy-dom";
 import { comment } from "proof-sdk-upstream/src/editor/plugins/marks";
 import {
@@ -35,6 +35,7 @@ import { dispatchAsOwnUndoStep, EditorUndoManager } from "../src/shared-undo";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
 import { press, withMarksEditor } from "./marks-editor";
+import { pastePlainText, withHTMLElementGlobal } from "./paste";
 import { everyBlockText, paragraphs } from "./progressive-build-fixture";
 
 function paragraph(doc: Node, text: string): { node: Node; pos: number } {
@@ -1934,6 +1935,224 @@ test("typing above a folded heading, the reader's and a peer's, moves the fold w
       ]);
       expect(foldedAt(view)).toEqual([paragraph(view.state.doc, "Folded").pos]);
       expect(hiddenTexts(view)).toEqual(["Hidden one", "Hidden two", "Hidden three"]);
+    },
+    { undo: "shared" }
+  );
+});
+
+/** The texts of the large section `twoFoldsDocument` holds. */
+const largeSection = Array.from({ length: 50 }, (_, index) => `Hidden ${index + 1}`);
+
+/** A small section and a large one to fold, with visible blocks between and after them. The
+ *  shared fragment holds "Before fold" at index 3, "Folded" at 4 and "Below" at `belowIndex`. */
+const twoFoldsDocument = `## Top\n\nTop hidden\n\n## Between\n\nBefore fold\n\n## Folded\n\n${largeSection.join("\n\n")}\n\n## Below\n\nVisible below\n\nLast\n`;
+const belowIndex = largeSection.length + 5;
+
+/** The top-level blocks of `twoFoldsDocument`, with `between` in place of "Before fold" and
+ *  `after` in place of "Visible below" and "Last". */
+function twoFoldsTexts(between: string[], after: string[]): string[] {
+  return ["Top", "Top hidden", "Between", ...between, "Folded", ...largeSection, "Below", ...after];
+}
+
+/** Fold "Top" and "Folded" in `twoFoldsDocument`, with the caret in "Between". */
+function foldTwoSections(view: EditorView): void {
+  caretIn(view, "Between", 0);
+  expect(toggleFold(view, paragraph(view.state.doc, "Top").pos)).toBe(true);
+  expect(toggleFold(view, paragraph(view.state.doc, "Folded").pos)).toBe(true);
+  expect(hiddenTexts(view)).toEqual(["Top hidden", ...largeSection]);
+}
+
+/** The decorations of the top-level blocks the reader's folds hide, in document order. */
+function topHidden(view: EditorView): readonly Decoration[] {
+  return outlineFoldsKey.getState(view.state)?.decorations.top ?? [];
+}
+
+/** Runs `change`, then holds that both folds of `twoFoldsDocument` stay closed over the same
+ *  blocks, and that the fold set was mapped through the change rather than built again: each
+ *  decoration of a hidden block that ends before the change is still the same object, where a
+ *  set built again makes every decoration anew. */
+function keepsFoldsMapped(view: EditorView, change: () => void): void {
+  const doc = view.state.doc;
+  const drawn = topHidden(view);
+  change();
+  expect(foldedAt(view)).toEqual([
+    paragraph(view.state.doc, "Top").pos,
+    paragraph(view.state.doc, "Folded").pos,
+  ]);
+  expect(hiddenTexts(view)).toEqual(["Top hidden", ...largeSection]);
+  const from = doc.content.findDiffStart(view.state.doc.content);
+  if (from === null) throw new Error("The change changed nothing");
+  const unmoved = drawn.filter((decoration) => decoration.to <= from);
+  expect(unmoved.length).toBeGreaterThan(0);
+  const now = topHidden(view);
+  expect(unmoved.filter((decoration, index) => now[index] !== decoration)).toEqual([]);
+}
+
+/** A change outside every fold of `twoFoldsDocument`, as the reader makes it and as another
+ *  reader's change brings it, with the top-level blocks it leaves. */
+interface OutsideChange {
+  change: string;
+  texts: string[];
+  reader(view: EditorView): void;
+  peer(fragment: Y.XmlFragment): void;
+}
+
+const outsideChanges: OutsideChange[] = [
+  {
+    change: "Enter in a paragraph before a large folded section",
+    texts: twoFoldsTexts(["Before ", "fold"], ["Visible below", "Last"]),
+    reader(view) {
+      caretIn(view, "Before fold", 7);
+      expect(press(view, "Enter", {})).toBe(true);
+    },
+    peer(fragment) {
+      peerTextAt(fragment, 3).delete(7, 4);
+      fragment.insert(4, [peerParagraph("fold")]);
+    },
+  },
+  {
+    change: "Enter in a paragraph after a large folded section",
+    texts: twoFoldsTexts(["Before fold"], ["Visible ", "below", "Last"]),
+    reader(view) {
+      caretIn(view, "Visible below", 8);
+      expect(press(view, "Enter", {})).toBe(true);
+    },
+    peer(fragment) {
+      peerTextAt(fragment, belowIndex + 1).delete(8, 5);
+      fragment.insert(belowIndex + 2, [peerParagraph("below")]);
+    },
+  },
+  {
+    change: "deletion of a whole visible block after a large folded section",
+    texts: twoFoldsTexts(["Before fold"], ["Last"]),
+    reader(view) {
+      const block = paragraph(view.state.doc, "Visible below");
+      view.dispatch(view.state.tr.delete(block.pos, block.pos + block.node.nodeSize));
+    },
+    peer(fragment) {
+      fragment.delete(belowIndex + 1, 1);
+    },
+  },
+  {
+    change: "paste of two blocks between two folded sections",
+    // The paste's first block joins the paragraph the caret ends, and its second follows it.
+    texts: twoFoldsTexts(["Before foldPasted one", "Pasted two"], ["Visible below", "Last"]),
+    reader(view) {
+      caretIn(view, "Before fold", "Before fold".length);
+      withHTMLElementGlobal(() => pastePlainText(view, "Pasted one\n\nPasted two"));
+    },
+    peer(fragment) {
+      peerTextAt(fragment, 3).insert("Before fold".length, "Pasted one");
+      fragment.insert(4, [peerParagraph("Pasted two")]);
+    },
+  },
+];
+
+// A change that lies wholly outside every fold keeps each fold closed, and the fold set is mapped
+// through it, not built again with a decoration for each block the folds hide.
+for (const { change, texts, reader, peer } of outsideChanges) {
+  test(`the reader's ${change} keeps every fold closed and maps the fold set without building it again`, async () => {
+    await withMarksEditor(
+      twoFoldsDocument,
+      ({ view }) => {
+        foldTwoSections(view);
+        keepsFoldsMapped(view, () => reader(view));
+        expect(blockTexts(view.state.doc)).toEqual(texts);
+      },
+      { undo: "shared" }
+    );
+  });
+
+  test(`a peer's ${change} keeps every fold closed and maps the fold set without building it again`, async () => {
+    await withMarksEditor(
+      twoFoldsDocument,
+      ({ view, ydoc }) => {
+        foldTwoSections(view);
+        keepsFoldsMapped(view, () => fromPeer(ydoc, peer));
+        expect(blockTexts(view.state.doc)).toEqual(texts);
+      },
+      { undo: "shared" }
+    );
+  });
+}
+
+test("the reader's retyping of the heading that ends a folded section to a lower level walks the folds again, and the fold holds the blocks it held", async () => {
+  await withMarksEditor(
+    twoFoldsDocument,
+    ({ view, ydoc }) => {
+      foldTwoSections(view);
+      const drawn = topHidden(view);
+      const below = paragraph(view.state.doc, "Below");
+      view.dispatch(
+        view.state.tr.setNodeMarkup(below.pos, undefined, { ...below.node.attrs, level: 3 })
+      );
+      // The change starts at the block that ends the section, so the full walk decides, and
+      // builds the set again: "Top hidden" is drawn by a new decoration.
+      expect(topHidden(view)[0]).not.toBe(drawn[0]);
+      // The section now runs to the document's end. The reader's own change keeps the fold
+      // closed over the blocks it held, and the blocks the section gained stay drawn.
+      expect(foldedAt(view)).toEqual([
+        paragraph(view.state.doc, "Top").pos,
+        paragraph(view.state.doc, "Folded").pos,
+      ]);
+      expect(hiddenTexts(view)).toEqual(["Top hidden", ...largeSection]);
+      // A peer's Enter in a block the section gained puts a block in the folded section, which
+      // opens the fold.
+      fromPeer(ydoc, (fragment) => {
+        peerTextAt(fragment, belowIndex + 1).delete(8, 5);
+        fragment.insert(belowIndex + 2, [peerParagraph("below")]);
+      });
+      expect(blockTexts(view.state.doc).slice(belowIndex)).toEqual([
+        "Below",
+        "Visible ",
+        "below",
+        "Last",
+      ]);
+      expect(foldedAt(view)).toEqual([paragraph(view.state.doc, "Top").pos]);
+      expect(hiddenTexts(view)).toEqual(["Top hidden"]);
+    },
+    { undo: "shared" }
+  );
+});
+
+test("a peer's retyping of the heading that ends a folded section to a lower level opens the fold, whose section gained blocks", async () => {
+  await withMarksEditor(
+    twoFoldsDocument,
+    ({ view, ydoc }) => {
+      foldTwoSections(view);
+      // A number, as the schema's `level` is and as y-prosemirror writes it from a heading node;
+      // Yjs types an element's attributes as strings unless told otherwise.
+      fromPeer(ydoc, (fragment) =>
+        (
+          peerElement(fragment, belowIndex) as Y.XmlElement<Record<string, string | number>>
+        ).setAttribute("level", 3)
+      );
+      expect(view.state.doc.child(belowIndex).attrs.level).toBe(3);
+      expect(foldedAt(view)).toEqual([paragraph(view.state.doc, "Top").pos]);
+      expect(hiddenTexts(view)).toEqual(["Top hidden"]);
+    },
+    { undo: "shared" }
+  );
+});
+
+test("a peer's Enter inside a large folded section opens that fold and keeps the other closed", async () => {
+  await withMarksEditor(
+    twoFoldsDocument,
+    ({ view, ydoc }) => {
+      foldTwoSections(view);
+      // The peer splits "Hidden 25" after "Hidden ": its second half is a new block.
+      fromPeer(ydoc, (fragment) => {
+        peerTextAt(fragment, 29).delete(7, 2);
+        fragment.insert(30, [peerParagraph("25")]);
+      });
+      expect(blockTexts(view.state.doc).slice(28, 32)).toEqual([
+        "Hidden 24",
+        "Hidden ",
+        "25",
+        "Hidden 26",
+      ]);
+      expect(foldedAt(view)).toEqual([paragraph(view.state.doc, "Top").pos]);
+      expect(hiddenTexts(view)).toEqual(["Top hidden"]);
     },
     { undo: "shared" }
   );
