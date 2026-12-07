@@ -1,14 +1,19 @@
 package store_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func revisionCandidate(t *testing.T, base int64, digest string, full bool, start time.Time, names map[string]policyrev.Fields) policyrev.Candidate {
@@ -128,5 +133,72 @@ func TestPolicyRevisionTransactionHoldsItsInvariants(t *testing.T) {
 				t.Fatalf("observation = %d %s, want %d %s", head.ValidatedRevision, head.ValidatedAt, first.Revision, wantTime)
 			}
 		})
+	}
+}
+
+// TestASharedHeadReadThatWaitsBehindACommitReadsTheRevisionItCommitted: a fenced transaction's
+// head read (store.SharePolicyHead) that queues behind a commit of the next revision, which holds
+// the head for update as CommitPolicyRevision does, answers that revision whole once the commit
+// lands: its revision, snapshot digest, profile generation, file and configuration digests and
+// descriptor version beside the validation pair. Under READ COMMITTED a statement that takes the
+// share lock and reads the revision row in one join re-reads the locked head row after its wait
+// but keeps the revision row it read before it, so the join answers the new revision with no row
+// of it: an empty digest and generation 0, which the fence refuses as a generation this process
+// cannot reach.
+func TestASharedHeadReadThatWaitsBehindACommitReadsTheRevisionItCommitted(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t)
+	ctx := t.Context()
+	start := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	candidate := revisionCandidate(t, 0, "first", true, start, nil)
+	candidate.ProfileGeneration, candidate.ProfileFileDigest = 2, "file"
+	first, err := st.CommitPolicyRevision(ctx, candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := st.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the commit of the next revision: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `select 1 from policy_head where singleton for update`); err != nil {
+		t.Fatalf("lock the head as a commit does: %v", err)
+	}
+	var second int64
+	if err := holder.QueryRow(ctx, `insert into policy_revisions
+		(snapshot_digest,profile_generation,profile_file_digest,configuration_digest,descriptor_version,snapshot)
+		values ('second',2,'file','configuration',1,'{}') returning revision`).Scan(&second); err != nil {
+		t.Fatalf("insert the next revision: %v", err)
+	}
+	if _, err := holder.Exec(ctx, `update policy_head set revision=$1 where singleton`, second); err != nil {
+		t.Fatalf("move the head to the next revision: %v", err)
+	}
+	type headRead struct {
+		head policyrev.Head
+		err  error
+	}
+	answered := make(chan headRead, 1)
+	go func() {
+		var read headRead
+		read.err = pgx.BeginFunc(ctx, st.Pool, func(tx pgx.Tx) error {
+			var err error
+			read.head, err = store.SharePolicyHead(ctx, tx)
+			return err
+		})
+		answered <- read
+	}()
+	storetest.AwaitLockWaiters(t, st.Pool, holder, 1)
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("commit the next revision: %v", err)
+	}
+	got := testwait.Receive(t, "the shared head read the commit held", answered)
+	if got.err != nil {
+		t.Fatalf("the shared head read: %v", got.err)
+	}
+	got.head.ValidatedAt = got.head.ValidatedAt.UTC()
+	want := policyrev.Head{Revision: second, SnapshotDigest: "second", ProfileGeneration: 2, ProfileFileDigest: "file",
+		ConfigurationDigest: "configuration", DescriptorVersion: 1, ValidatedRevision: first.Revision, ValidatedAt: first.ValidatedAt}
+	if !reflect.DeepEqual(got.head, want) {
+		t.Fatalf("the shared head read that waited behind the commit of revision %d answered %+v; want that revision's identity %+v", second, got.head, want)
 	}
 }

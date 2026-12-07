@@ -204,8 +204,9 @@ type Requests interface {
 type Options struct {
 	// Policy is the broker's live policy, whose tags say which keys the judge may decide at all,
 	// for how long, and on what guidance (policy.Set.JudgeSeconds, policy.Secret.Guidance). A run
-	// reads it once, before the model (beforeTheModel), so the judge-tag and lifetime checks and
-	// the data the model is shown are of one snapshot.
+	// reads it once, before the model (beforeTheModel), for its judge-tag and lifetime checks; the
+	// data the model is shown of each key, its seconds and guidance, is read off the set the run's
+	// scope read captured (Requests.RecordScope), the one its verdict's digest binds.
 	Policy *policy.Current
 	// Dispatch is the read of what a request's reason points at, and Model the one model the
 	// run asks.
@@ -471,10 +472,10 @@ func (r *Runner) beforeTheModel(ctx context.Context, p requests.PendingRequest) 
 		return ok || r.opts.SkipChecks
 	}
 
-	// The judge's own two checks and the data are read off one snapshot of the policy, so the
-	// seconds a check held the request to and the guidance the model is shown are the same tags.
-	// The model is shown the keys the judge decides and nothing of a key the session gets at
-	// once beside them, which no guidance is about.
+	// The judge's own two checks are read off one snapshot of the policy. The data the model is
+	// shown of each key comes from the set the run's scope read captures (consider), and holds
+	// the keys the judge decides and nothing of a key the session gets at once beside them, which
+	// no guidance is about.
 	set := r.opts.Policy.Get()
 	data := Data{Reason: p.Reason}
 
@@ -706,8 +707,9 @@ type verdictRow struct {
 	// did; both are already clamped and filtered.
 	raw string
 	err error
-	// notPending is what stillPending answered: why a run whose checks all passed asked
-	// the model nothing. Empty for every other run.
+	// notPending is why a run whose checks let it ask the model, or refuse the request for good,
+	// did neither: what stillPending answered, or that the request's scope could not be read
+	// (Requests.RecordScope). Empty for every other run.
 	notPending string
 	// notApplied is why a grant verdict's approval wrote nothing at all, and is what the
 	// row's applied is read off: a row this package writes on its own says applied false

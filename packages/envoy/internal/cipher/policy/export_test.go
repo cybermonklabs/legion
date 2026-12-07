@@ -13,6 +13,13 @@ func SetNow(c *Current, now func() time.Time) {
 	c.now = now
 }
 
+// LoaderOn is loader weighing each secret's wait for its value at now (pendingAt), as the loader
+// of a Current weighs it at the Current's clock, for a test that loads outside a Current.
+func LoaderOn(loader Loader, now func() time.Time) Loader {
+	loader.now = now
+	return loader
+}
+
 // ForgetLegacyTypeTagLines forgets every secret id this process has written LegacyTypeTagMessage
 // for, so a test that counts those lines counts its own whatever ran before it in the process.
 func ForgetLegacyTypeTagLines() { legacyTypesLogged.Clear() }

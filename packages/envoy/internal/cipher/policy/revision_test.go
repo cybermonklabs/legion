@@ -1676,9 +1676,20 @@ func TestTheRevisionHoldsEveryStoreFieldThePolicyReads(t *testing.T) {
 			if row == "id" {
 				source.Described[policytest.ID("KEY")] = secretstore.Listing{}
 			}
-			set, err := l.Load(t.Context())
+			// The load weighs a secret's wait for its value at the rig's clock, as the Current's
+			// first load did, so pending_clock's move of that clock is a change it sees.
+			set, err := policy.LoaderOn(l, r.clock.Now).Load(t.Context())
 			if err != nil {
 				t.Fatal(err)
+			}
+			if row == "pending_clock" {
+				id := policytest.ID("KEY")
+				_, waited := c.Get().Pending[id]
+				_, waits := set.Pending[id]
+				refusal, refused := set.Refused[id]
+				if !waited || waits || !refused || refusal.Reason != policy.ReasonNoCurrentValue {
+					t.Fatalf("the clock's move past the pending window did not move KEY from waiting for its value to refused: waiting before %t, after %t; refused after %t %+v", waited, waits, refused, refusal)
+				}
 			}
 			changed, err := policy.RevisionDigestForTest(l, set)
 			if err != nil {
@@ -1687,6 +1698,111 @@ func TestTheRevisionHoldsEveryStoreFieldThePolicyReads(t *testing.T) {
 			wantChange := row != "value_version" && row != "value_bytes" && row != "value_read_failure" && row != "pending_clock"
 			if (changed != digest) != wantChange {
 				t.Fatalf("%s: identity changed=%t want=%t", row, changed != digest, wantChange)
+			}
+		})
+	}
+}
+
+// TestAStrayCasedSourceKeepsTheSecretItsNameFoldsOnto: the store holds FOO's secret, foo, and a
+// stray Foo, whose name under the prefix SlugToName reads as FOO and which is the slug of no name
+// (NameOfSlug), so the policy refuses it name-malformed and serves FOO from foo. A bound load that
+// describes the stray again, since its tags changed after the committed head (retagged) or it is
+// gone from the store (deleted), still serves FOO, and the revision it commits holds FOO: what it
+// describes of the stray touches no secret of the name the stray folds onto.
+func TestAStrayCasedSourceKeepsTheSecretItsNameFoldsOnto(t *testing.T) {
+	t.Parallel()
+	for _, row := range []string{"retagged", "deleted"} {
+		t.Run(row, func(t *testing.T) {
+			t.Parallel()
+			r := newRevisionRig(t)
+			r.secrets.Put(policytest.Secret("FOO", "ada@example.com", policy.TierAgent, "value"))
+			stray := policytest.Secret("FOO", "ada@example.com", policy.TierAgent, "stray")
+			stray.Name = policytest.Prefix + "Foo"
+			r.secrets.Put(stray)
+			c := r.current()
+			if _, served := c.Get().Secrets["FOO"]; !served || c.Get().Refused[stray.Name].Reason != policy.ReasonNameMalformed {
+				t.Fatalf("the first load serves FOO %t and refuses the stray %s for %q; want FOO served and the stray %s", served, stray.Name, c.Get().Refused[stray.Name].Reason, policy.ReasonNameMalformed)
+			}
+			switch row {
+			case "retagged":
+				stray.Tags["unrelated"] = "changed"
+				r.secrets.Put(stray)
+			case "deleted":
+				r.secrets.Delete(stray.Name)
+			}
+			mustRefresh(t, c)
+			if _, served := c.Get().Secrets["FOO"]; !served {
+				t.Fatalf("after the load that described the stray %s again, FOO is not served; refused: %+v", stray.Name, c.Get().Refused)
+			}
+			var snapshot struct {
+				Secrets map[string]json.RawMessage `json:"secrets"`
+			}
+			if err := json.Unmarshal(r.head().Snapshot, &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if _, held := snapshot.Secrets["FOO"]; !held {
+				t.Fatalf("the revision the load committed holds no FOO: %v", slices.Sorted(maps.Keys(snapshot.Secrets)))
+			}
+		})
+	}
+}
+
+// countingRevisions is a policy.Revisions that counts its commits.
+type countingRevisions struct {
+	policy.Revisions
+	commits atomic.Int64
+}
+
+func (r *countingRevisions) CommitPolicyRevision(ctx context.Context, candidate policyrev.Candidate) (policyrev.Head, error) {
+	r.commits.Add(1)
+	return r.Revisions.CommitPolicyRevision(ctx, candidate)
+}
+
+// TestABoundRereadCommitsAndPublishesOnlyWhatMoved: pod P, at the head, rereads KEY. Where KEY
+// and the head are as P published them (unchanged), the reread commits nothing and publishes
+// nothing. Where a peer's full load validated the same revision again since (validated_elsewhere),
+// it commits nothing and publishes that head's new validation pair. Where KEY changed (changed),
+// it commits once and publishes the revision it committed.
+func TestABoundRereadCommitsAndPublishesOnlyWhatMoved(t *testing.T) {
+	t.Parallel()
+	for _, row := range []string{"unchanged", "validated_elsewhere", "changed"} {
+		t.Run(row, func(t *testing.T) {
+			t.Parallel()
+			r := newRevisionRig(t)
+			revisions := &countingRevisions{Revisions: r.st}
+			loader := r.loader
+			loader.Revisions = revisions
+			p, err := r.start(loader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			published := p.Get()
+			switch row {
+			case "validated_elsewhere":
+				r.clock.Advance(time.Minute)
+				r.current()
+			case "changed":
+				r.retag("KEY", policy.TagTier, policy.TierHuman)
+			}
+			head := r.head()
+			commits := revisions.commits.Load()
+			mustReread(t, p, "KEY")
+			commits = revisions.commits.Load() - commits
+			got := p.Get()
+			switch row {
+			case "unchanged":
+				if commits != 0 || got != published {
+					t.Fatalf("a reread that changed nothing at the head committed %d times and published a new set %t; want no commit and no publish", commits, got != published)
+				}
+			case "validated_elsewhere":
+				if commits != 0 || got == published || got.Head.Revision != head.Revision || !got.Head.ValidatedAt.Equal(head.ValidatedAt) || got.Head.ValidatedAt.Equal(published.Head.ValidatedAt) {
+					t.Fatalf("a reread after a peer validated revision %d again at %s committed %d times and publishes revision %d validated at %s (new set %t); want no commit and that validation published", head.Revision, head.ValidatedAt, commits, got.Head.Revision, got.Head.ValidatedAt, got != published)
+				}
+			case "changed":
+				after := r.head()
+				if commits != 1 || got.Head.Revision != after.Revision || after.Revision == published.Head.Revision || got.Secrets["KEY"].Tier != policy.TierHuman {
+					t.Fatalf("a reread of a changed KEY committed %d times and publishes revision %d with KEY's tier %q, the head at %d after %d; want one commit, published", commits, got.Head.Revision, got.Secrets["KEY"].Tier, after.Revision, published.Head.Revision)
+				}
 			}
 		})
 	}

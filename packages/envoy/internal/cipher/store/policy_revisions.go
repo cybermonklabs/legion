@@ -33,28 +33,35 @@ func (s *Store) PolicyIdentity(ctx context.Context) (policyrev.Head, error) {
 // ReadPolicyHead reads the head and its stored identity in one statement. A database whose first
 // complete load has not committed answers Revision zero, not an invented identity.
 func ReadPolicyHead(ctx context.Context, q PolicyQueryer) (policyrev.Head, error) {
-	return readPolicyHead(ctx, q, true, "")
+	return readPolicyHead(ctx, q, true)
 }
 
 // ReadPolicyIdentity is ReadPolicyHead without the stored snapshot: the identity and the
 // validation pair alone, for a reader that compares the head rather than rebuilds it (the
 // broker_policy_age_seconds scrape).
 func ReadPolicyIdentity(ctx context.Context, q PolicyQueryer) (policyrev.Head, error) {
-	return readPolicyHead(ctx, q, false, "")
+	return readPolicyHead(ctx, q, false)
 }
 
-// SharePolicyHead is ReadPolicyIdentity taking the head row for share, the first read of every
-// fenced decision and release transaction (requests' fence). The share lock lets fenced
-// operations run beside each other and makes CommitPolicyRevision, which locks the row for
-// update, wait until each of them has committed or rolled back; it holds until q's transaction
-// ends.
+// SharePolicyHead takes the head row for share in q's transaction and then reads its identity
+// (ReadPolicyIdentity): the head read of every fenced transaction (requests' fence). The share
+// lock lets fenced operations run beside each other and makes CommitPolicyRevision, which locks
+// the row for update, wait until each of them has committed or rolled back; it holds until q's
+// transaction ends. The lock is a statement of its own, as CommitPolicyRevision's is: under READ
+// COMMITTED a statement that waited on the lock reads the locked row again once the commit it
+// waited for lands, and nothing else it read, so a lock taken in the statement that also joins the
+// revision row would answer the new revision beside the old revision's row, which the join drops,
+// and so with no identity.
 func SharePolicyHead(ctx context.Context, q PolicyQueryer) (policyrev.Head, error) {
-	return readPolicyHead(ctx, q, false, " for share of h")
+	if err := q.QueryRow(ctx, `select 1 from policy_head where singleton for share`).Scan(new(int)); err != nil {
+		return policyrev.Head{}, err
+	}
+	return ReadPolicyIdentity(ctx, q)
 }
 
-// readPolicyHead is the one statement the three head reads make: the identity, the validation
-// pair and, with snapshot, the stored snapshot, followed by lock (empty for none).
-func readPolicyHead(ctx context.Context, q PolicyQueryer, snapshot bool, lock string) (policyrev.Head, error) {
+// readPolicyHead is the one statement the head reads make: the identity, the validation pair and,
+// with snapshot, the stored snapshot.
+func readPolicyHead(ctx context.Context, q PolicyQueryer, snapshot bool) (policyrev.Head, error) {
 	var h policyrev.Head
 	var revision, validated *int64
 	var at *time.Time
@@ -67,7 +74,7 @@ func readPolicyHead(ctx context.Context, q PolicyQueryer, snapshot bool, lock st
 	err := q.QueryRow(ctx, `select h.revision, coalesce(r.snapshot_digest,''), coalesce(r.profile_generation,0),
 		coalesce(r.profile_file_digest,''), coalesce(r.configuration_digest,''), coalesce(r.descriptor_version,0),
 		h.validated_revision, h.validated_at`+columns+`
-		from policy_head h left join policy_revisions r on r.revision=h.revision where h.singleton`+lock).Scan(dest...)
+		from policy_head h left join policy_revisions r on r.revision=h.revision where h.singleton`).Scan(dest...)
 	if err != nil {
 		return policyrev.Head{}, err
 	}
@@ -98,7 +105,7 @@ func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Ca
 		if err := tx.QueryRow(ctx, `select revision from policy_head where singleton for update`).Scan(&locked); err != nil {
 			return err
 		}
-		head, err := ReadPolicyHead(ctx, tx)
+		head, err := ReadPolicyIdentity(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -119,7 +126,7 @@ func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Ca
 			return policyrev.ErrHeadMoved
 		}
 		if candidate.SnapshotDigest != head.SnapshotDigest || head.Revision == 0 {
-			previous := head
+			previous := head.Revision
 			if err := tx.QueryRow(ctx, `insert into policy_revisions
 				(snapshot_digest,profile_generation,profile_file_digest,configuration_digest,descriptor_version,snapshot)
 				values ($1,$2,$3,$4,$5,$6) returning revision`, candidate.SnapshotDigest, candidate.ProfileGeneration,
@@ -128,8 +135,12 @@ func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Ca
 			}
 			head.SnapshotDigest, head.ProfileGeneration, head.ProfileFileDigest = candidate.SnapshotDigest, candidate.ProfileGeneration, candidate.ProfileFileDigest
 			head.ConfigurationDigest, head.DescriptorVersion, head.Snapshot = candidate.ConfigurationDigest, candidate.DescriptorVersion, candidate.Snapshot
-			if previous.Revision != 0 {
-				if err := writePolicyChanges(ctx, tx, previous.Snapshot, head); err != nil {
+			if previous != 0 {
+				var snapshot json.RawMessage
+				if err := tx.QueryRow(ctx, `select snapshot from policy_revisions where revision=$1`, previous).Scan(&snapshot); err != nil {
+					return err
+				}
+				if err := writePolicyChanges(ctx, tx, snapshot, head); err != nil {
 					return err
 				}
 			}

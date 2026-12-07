@@ -163,8 +163,8 @@ func runPolicyHead(ctx context.Context, args []string, stdout, stderr io.Writer)
 }
 
 // readCommittedHead opens the database cfg names as the broker does (openStore) and reads the
-// head and its revision in one read-only transaction (store.ReadPolicyHead), which can neither
-// write nor refresh the validation pair: a head with no revision answers Revision zero.
+// head's identity and its revision in one read-only transaction (store.ReadPolicyIdentity), which
+// can neither write nor refresh the validation pair: a head with no revision answers Revision zero.
 func readCommittedHead(ctx context.Context, cfg config.Config) (policyrev.Head, error) {
 	st, err := openStore(ctx, cfg)
 	if err != nil {
@@ -174,7 +174,7 @@ func readCommittedHead(ctx context.Context, cfg config.Config) (policyrev.Head, 
 	var head policyrev.Head
 	err = pgx.BeginTxFunc(ctx, st.Pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
-		head, err = store.ReadPolicyHead(ctx, tx)
+		head, err = store.ReadPolicyIdentity(ctx, tx)
 		return err
 	})
 	if err != nil {

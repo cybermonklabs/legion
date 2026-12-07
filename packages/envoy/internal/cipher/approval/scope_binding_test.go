@@ -211,7 +211,7 @@ func TestADecisionOfAScopeThatChangedAfterThePageIsRefused(t *testing.T) {
 				if res.Status != http.StatusSeeOther || strings.Contains(to, "SCOPE_CHANGED") || !strings.Contains(pageText(t, b.Get(t, to).Body), "already decided") {
 					t.Fatalf("second decider = %d %q", res.Status, to)
 				}
-			case "other", "", "reopen", "replica":
+			case "other", "", "reopen":
 				if res.Status != http.StatusSeeOther || strings.Contains(to, "refused=") || r.terminalEvents(t, p.recordID) != 1 {
 					t.Fatalf("valid decision = %d %q, events %d", res.Status, to, r.terminalEvents(t, p.recordID))
 				}

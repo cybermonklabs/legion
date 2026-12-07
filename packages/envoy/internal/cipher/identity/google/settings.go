@@ -95,14 +95,16 @@ var instancePatternChars = regexp.MustCompile(`^[a-z0-9*?\[\]^-]+$`)
 // refused. Keyed by account. Needs BROKER_GOOGLE_OIDC_AUDIENCE. Unset, it is empty, so no
 // account is pinned.
 
-// LoadConfig reads this provider's own variables from getenv, in the order config.Load read them:
+// LoadConfig reads this provider's own variables from getenv, in this order:
 // BROKER_GOOGLE_OIDC_ISSUER and BROKER_GOOGLE_OIDC_AUDIENCE, then, each refused without that
 // audience, BROKER_SIGNIN_DEVICE_AUDIENCE, BROKER_VM_SERVICES, BROKER_VM_PROJECTS,
 // BROKER_VM_INSTANCES, BROKER_VM_EXCHANGE_ACCOUNTS and BROKER_VM_EXCHANGE_JOB_ACCOUNTS, and last
-// BROKER_NATS_GOOGLE_AUDIENCE. Every refusal is the one config.Load answered, word for word.
-// BROKER_SIGNIN_DOMAIN is the broker's own setting, which config fills in (Config.SignInDomain).
-// It parses BROKER_VM_SERVICES itself (ParseServiceBindings); LoadConfigWithServiceBindings takes
-// that parse from the caller instead.
+// BROKER_NATS_GOOGLE_AUDIENCE. BROKER_SIGNIN_DOMAIN is the broker's own setting, which config
+// fills in (Config.SignInDomain). It parses BROKER_VM_SERVICES itself (ParseServiceBindings).
+// config.Load parses BROKER_VM_SERVICES first, in its shared policy parse
+// (config.LoadPolicyInputs, through boot.LoadServiceBindings), so it refuses a malformed one
+// before any other setting here, and then loads the rest in this order through
+// LoadConfigWithServiceBindings, which takes that parse from the caller instead.
 func LoadConfig(getenv func(string) string) (Config, error) {
 	return loadConfig(getenv, func() (ServiceBindings, error) { return ParseServiceBindings(getenv) })
 }

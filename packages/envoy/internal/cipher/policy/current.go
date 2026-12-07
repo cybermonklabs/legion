@@ -272,16 +272,25 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 		if err != nil {
 			return nil, false, err
 		}
+		// A source whose name under the prefix is the slug of no name (NameOfSlug, such as a
+		// stray Foo beside foo) is described under no name: merge records its refusal and
+		// touches no secret, where the name its slug folds onto would take that name's served
+		// secret out of the set.
+		describe := func(id string) {
+			name, ok := NameOfSlug(strings.TrimPrefix(id, c.loader.Prefix))
+			if !ok {
+				name = ""
+			}
+			describes[id] = name
+		}
 		for id, observation := range set.observed {
 			if !sameSource(observation, previous[id]) {
-				name, _ := NameOfSlug(strings.TrimPrefix(id, c.loader.Prefix))
-				describes[id] = name
+				describe(id)
 			}
 		}
 		for id := range previous {
 			if _, exists := set.observed[id]; !exists {
-				name, _ := NameOfSlug(strings.TrimPrefix(id, c.loader.Prefix))
-				describes[id] = name
+				describe(id)
 			}
 		}
 	}
@@ -633,7 +642,9 @@ func (c *Current) movedByReread(name string, before *Set) []string {
 // reread is RefreshOne up to its value read, under the writer lock: the reread, its merge into
 // base and the publish of a change, answering the reread's Lookup and the value read it calls for
 // (listOne), if any. A reread whose candidate differs from the head takes its catch-up load only
-// while budget is unspent, and spends it; once it is spent it answers ErrPolicyStale.
+// while budget is unspent, and spends it; once it is spent it answers ErrPolicyStale. A bound
+// reread that changed nothing and reads the head at the revision this process published commits
+// nothing, and it publishes only where that head's validation pair moved.
 func (c *Current) reread(ctx context.Context, name string, budget *atomic.Bool) (Lookup, []valueRead, error) {
 	if err := c.lock(ctx); err != nil {
 		return Lookup{}, nil, err
@@ -656,8 +667,9 @@ func (c *Current) reread(ctx context.Context, name string, budget *atomic.Bool) 
 		merge(set, name, id, lk)
 		set = c.rebuild(set)
 	}
+	moved := false
 	if c.loader.Revisions != nil {
-		head, err := c.loader.Revisions.PolicyHead(ctx)
+		head, err := c.loader.Revisions.PolicyIdentity(ctx)
 		if err != nil {
 			return Lookup{}, nil, err
 		}
@@ -665,55 +677,60 @@ func (c *Current) reread(ctx context.Context, name string, budget *atomic.Bool) 
 			c.recent = recent
 			return Lookup{}, nil, ErrPolicyStale
 		}
-		candidate, err := revisionCandidate(c.loader, set, c.descriptor, c.configurationDigest)
-		if err != nil {
-			return Lookup{}, nil, err
-		}
-		candidate.Base = c.base.Head.Revision
-		if head.Revision == c.base.Head.Revision {
-			head, err = c.loader.Revisions.CommitPolicyRevision(ctx, candidate)
-		}
-		if errors.Is(err, policyrev.ErrConfiguration) || errors.Is(err, policyrev.ErrIncomplete) {
-			c.recent = recent
-			return Lookup{}, nil, ErrPolicyStale
-		}
-		if errors.Is(err, policyrev.ErrHeadMoved) {
-			head, err = c.loader.Revisions.PolicyHead(ctx)
-		}
-		if err != nil {
-			return Lookup{}, nil, err
-		}
-		if !c.sameConfiguration(head) {
-			c.recent = recent
-			return Lookup{}, nil, ErrPolicyStale
-		}
-		if candidate.SnapshotDigest != head.SnapshotDigest {
-			if !budget.CompareAndSwap(false, true) {
+		// A reread that changed nothing, at the revision this process published, has that
+		// revision's snapshot for its candidate, whose commit would write nothing: it adopts the
+		// head it read without one.
+		if changed || head.Revision != c.base.Head.Revision {
+			candidate, err := revisionCandidate(c.loader, set, c.descriptor, c.configurationDigest)
+			if err != nil {
+				return Lookup{}, nil, err
+			}
+			candidate.Base = c.base.Head.Revision
+			if head.Revision == c.base.Head.Revision {
+				head, err = c.loader.Revisions.CommitPolicyRevision(ctx, candidate)
+			}
+			if errors.Is(err, policyrev.ErrConfiguration) || errors.Is(err, policyrev.ErrIncomplete) {
 				c.recent = recent
 				return Lookup{}, nil, ErrPolicyStale
 			}
-			beforeRecent := c.recent
-			c.recent = recent
-			reads, _, err := c.reloadUnlocked(ctx)
 			if errors.Is(err, policyrev.ErrHeadMoved) {
-				err = ErrPolicyStale
-			}
-			if err != nil && !errors.Is(err, ErrPolicyStale) {
-				c.recent = beforeRecent
+				head, err = c.loader.Revisions.PolicyIdentity(ctx)
 			}
 			if err != nil {
 				return Lookup{}, nil, err
 			}
-			if secret, served := c.base.Secrets[name]; served {
-				lk = Lookup{Secret: secret, Served: true, version: c.base.versions[name], observed: c.base.observed[id]}
-			} else if refusal, refused := c.base.Refused[id]; refused {
-				lk = Lookup{Reason: refusal.Reason, Owner: refusal.Owner, detail: refusal.Detail}
-			} else if waiting, pending := c.base.Pending[id]; pending {
-				lk = Lookup{Reason: ReasonPendingValue, Owner: waiting.Owner, created: waiting.Created}
-			} else {
-				lk = Lookup{Reason: ReasonAbsent}
+			if !c.sameConfiguration(head) {
+				c.recent = recent
+				return Lookup{}, nil, ErrPolicyStale
 			}
-			return lk, reads, nil
+			if candidate.SnapshotDigest != head.SnapshotDigest {
+				if !budget.CompareAndSwap(false, true) {
+					c.recent = recent
+					return Lookup{}, nil, ErrPolicyStale
+				}
+				beforeRecent := c.recent
+				c.recent = recent
+				reads, _, err := c.reloadUnlocked(ctx)
+				if errors.Is(err, policyrev.ErrHeadMoved) {
+					err = ErrPolicyStale
+				}
+				if err != nil && !errors.Is(err, ErrPolicyStale) {
+					c.recent = beforeRecent
+				}
+				if err != nil {
+					return Lookup{}, nil, err
+				}
+				if secret, served := c.base.Secrets[name]; served {
+					lk = Lookup{Secret: secret, Served: true, version: c.base.versions[name], observed: c.base.observed[id]}
+				} else if refusal, refused := c.base.Refused[id]; refused {
+					lk = Lookup{Reason: refusal.Reason, Owner: refusal.Owner, detail: refusal.Detail}
+				} else if waiting, pending := c.base.Pending[id]; pending {
+					lk = Lookup{Reason: ReasonPendingValue, Owner: waiting.Owner, created: waiting.Created}
+				} else {
+					lk = Lookup{Reason: ReasonAbsent}
+				}
+				return lk, reads, nil
+			}
 		}
 		// The published set never moves to an older revision: a head older than the one this
 		// process published is adopted by nobody (older), and the reread merges nothing.
@@ -722,14 +739,17 @@ func (c *Current) reread(ctx context.Context, name string, budget *atomic.Bool) 
 			return Lookup{}, nil, fmt.Errorf("%w: the committed head, revision %d, is older than revision %d, which this process has published", ErrPolicyStale, head.Revision, c.base.Head.Revision)
 		}
 		// Always copy the shell: an unchanged candidate can still adopt a different head or
-		// observation, and no field of a set already visible to readers is mutated.
+		// observation, and no field of a set already visible to readers is mutated. A head of
+		// another revision or validation pair than the published one is published even where the
+		// reread changed nothing.
+		moved = head.Revision != c.base.Head.Revision || head.ValidatedRevision != c.base.Head.ValidatedRevision || !head.ValidatedAt.Equal(c.base.Head.ValidatedAt)
 		adopted := *set
 		set = &adopted
 		set.Head = head
 	}
 	c.base, c.recent = set, recent
 	read, unread := c.listOne(name)
-	if changed || c.loader.Revisions != nil {
+	if changed || moved {
 		c.publish(c.withhold(), false)
 	}
 	if !unread {

@@ -454,16 +454,21 @@ func TestAStaleReplicaCannotEndANewPolicyGrant(t *testing.T) {
 		retag(t, m, retagged(t, fixtureStore(m), "AUTO_TOKEN", policy.TagRequesters, "bob@example.com"))
 		holder, _ := heldHead(t, m)
 		answered := onItsOwn(func() (Release, error) { return m.Values(t.Context(), grantID, enr, ReleaseCall{}) })
-		waiting := testwait.Until(t, "the release to wait on the head", func() (bool, bool) {
+		// The wait ends at whichever comes first, the release queued behind the head or its
+		// answer, so a release that never takes the head lock fails here rather than wait.
+		var early *callAnswer[Release]
+		testwait.Until(t, "the release to wait on the head the test holds, or to answer", func() ([]int32, bool) {
 			select {
 			case got := <-answered:
-				t.Fatalf("the release answered %+v, %v before it waited on the head the test holds", got.value, got.err)
+				early = &got
+				return nil, true
 			default:
 			}
-			return true, len(storetest.LockWaitersBehind(t, m.Store.Pool, holder.Conn().PgConn().PID())) > 0
+			waiters := storetest.LockWaitersBehind(t, m.Store.Pool, holder.Conn().PgConn().PID())
+			return waiters, len(waiters) > 0
 		})
-		if !waiting {
-			t.Fatal("the release never waited on the head")
+		if early != nil {
+			t.Fatalf("the release answered %+v, %v before it waited on the head the test holds", early.value, early.err)
 		}
 		requireGrantLive(t, m, grantID)
 		if err := holder.Rollback(t.Context()); err != nil {

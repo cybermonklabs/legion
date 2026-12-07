@@ -63,14 +63,14 @@
 // Each decision and release commits only under the latest committed policy revision. Every
 // person's, judge's and automatic decision, every reuse of a live grant and every release (Values,
 // ValuesNarrowed, AirlockValues) captures one policy set at its start and decides under it alone,
-// and each of its transactions that decides or writes first reads the policy head for share and
+// and each of its transactions that decides or writes reads the policy head for share and
 // compares the head's revision, profile generation, profile-file digest and configuration digest
-// with that set's (fence), holding the lock until its writes commit, so no revision commits under
-// them. A policy-driven grant end commits its grant.revoked row only in such a transaction
-// (endGrant takes it), and a stale-policy refusal commits neither the end nor its row. A release
-// commits its fenced preflight before it reads or mints a value, reads and mints with no
-// transaction open, and fences again in the transaction that writes its grant.used row. The
-// approval chain and the reads of Dispatch run on their own connections before a fenced
+// with that set's (fence) before it decides, holding the lock until its writes commit, so no
+// revision commits under them. A policy-driven grant end commits its grant.revoked row only in
+// such a transaction (endGrant takes it), and a stale-policy refusal commits neither the end nor
+// its row. A release commits its fenced preflight before it reads or mints a value, reads and
+// mints with no transaction open, and fences again in the transaction that writes its grant.used
+// row. The approval chain and the reads of Dispatch run on their own connections before a fenced
 // transaction, deciding nothing until its head compare passes. A process behind the head rolls
 // back, loads the policy once outside any transaction (policy.Current.CatchUp) and runs the
 // operation again under the set that publishes; one still behind, or whose profile generation,
@@ -2945,10 +2945,10 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	if who.scopeDigest != digest {
 		return Decision{}, false, ErrScopeChanged
 	}
-	// The request's names, read once rather than three times: the default lifetime below,
-	// currentPolicyAdmits and decidedUnder all want them, and the requests row is locked
-	// `for update` from the read above until this transaction ends, so three reads of them
-	// could only ever answer the same rows.
+	// An approval's names, which a restricted member's denial, currentPolicyAdmits, the target
+	// check and decidedUnder all read from this one read. The requests row is locked `for update`
+	// from the read above until this transaction ends, so they are the rows the judge's check
+	// above read too. A denial reads none of them.
 	var requested []requestedSecret
 	if approve {
 		if requested, err = requestedSecrets(ctx, tx, requestID); err != nil {
@@ -3315,7 +3315,7 @@ func verifyRecordBody(recordID, body string) (record.Body, error) {
 // is returned as-is rather than folded into ErrGrantChainInvalid; only record.ErrChainBroken —
 // every reason the chain itself does not verify — is wrapped. It is verifyChain without the
 // record's id; the releases (checkRelease, for Values and AirlockValues) and reuseLiveGrant call
-// verifyChainForRelease, which logs a chain that fails (GrantChainInvalidMessage).
+// verifyChain, and chainVerdict logs a chain that fails (GrantChainInvalidMessage).
 func (m *Machine) VerifyChain(ctx context.Context, grantID string) error {
 	_, err := m.verifyChain(ctx, grantID)
 	return err

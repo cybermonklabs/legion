@@ -40,12 +40,13 @@ const PolicyAgeLimit = 600 * time.Second
 // it into policy.ErrPolicyStale where the operation is still behind.
 var errPolicyBehind = errors.New("the committed policy head is ahead of the set this operation captured")
 
-// fence reads the policy head for share in tx (store.SharePolicyHead), the first read of every
-// fenced transaction, and holds the operation to set, the one set it captured at its start: the
-// head's revision, profile generation, profile-file digest and configuration digest must be the
-// set's (Set.Head). The share lock holds until tx ends, so no revision commits under the
-// operation's writes, and a commit waits for them. aged is an approval or a release, which also
-// needs the head's shared full-validation observation (PolicyAgeLimit).
+// fence reads the policy head for share in tx (store.SharePolicyHead): the first read of Create's
+// transaction and of each one beginFenced begins, and in a decision's transaction the read between
+// its state read and its scope compare. It holds the operation to set, the one set it captured at
+// its start: the head's revision, profile generation, profile-file digest and configuration digest
+// must be the set's (Set.Head). The share lock holds until tx ends, so no revision commits under
+// the operation's writes, and a commit waits for them. aged is an approval or a release, which
+// also needs the head's shared full-validation observation (PolicyAgeLimit).
 //
 // It answers nil when the operation may go on, errPolicyBehind when one catch-up load can bring
 // this process to the head (a newer revision of this process's own generation, file and

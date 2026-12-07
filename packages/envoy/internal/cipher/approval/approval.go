@@ -384,8 +384,9 @@ const (
 )
 
 // writeMessage writes m as the page's answer with status, noting code on the answer's record
-// (answer.Recorder.NoteCode): the code of a status from 400 to 499, and empty for any other,
-// which is counted under HTTP_<status> whatever is noted. A refusal's page prints the answer's
+// (answer.Recorder.NoteCode). The record counts a status from 400 to 499 under the code noted, and
+// one of any other status under HTTP_<status> whatever is noted, as writePolicyStale's 503 notes
+// POLICY_STALE and is counted HTTP_503. A refusal's page prints the answer's
 // id, so a person refused on it has the id the broker's own record of that refusal names; a 429
 // (WriteRateLimited) writes no such record (answer.Refused), so its page prints none.
 func writeMessage(w http.ResponseWriter, status int, code string, m message) {

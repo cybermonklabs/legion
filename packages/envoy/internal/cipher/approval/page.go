@@ -598,10 +598,12 @@ func (p *Page) outcomes(ctx context.Context, decided, refused, login string, now
 // decision of it was refused (refusalSentences), empty when it was not.
 //
 // "already decided: " opens the line whenever somebody other than the reader decided the record,
-// the model judge and the current policy included: the reader clicked Approve and got the
-// broker's refusal, and what they must read first is that the record was already decided and by
-// whom. A record nobody decided — one that expired, or that its requesting session withdrew —
-// has no decider to compare, and its own line says what became of it.
+// the model judge and the current policy included, and whenever the broker refused this page's
+// decision of it as already decided (refusedTerminal), a decision of the reader's own included:
+// the reader clicked Approve and got the broker's refusal, and what they must read first is that
+// the record was already decided and by whom. A record nobody decided — one that expired, or that
+// its requesting session withdrew — has no decider to compare, and its own line says what became
+// of it.
 func outcome(d requests.RecordDetail, login string, now time.Time, refusal string, groups record.Groups) string {
 	what := strings.Join(d.Identifiers, ", ") + ": "
 	switch {
@@ -922,8 +924,9 @@ const (
 )
 
 // codePolicyStale is what decide answers for a record the broker process could not decide under
-// the committed policy revision (policy.ErrPolicyStale), and the code of the form's 503 answer
-// (writePolicyStale): no per-record refusal, since it stops the whole form.
+// the committed policy revision (policy.ErrPolicyStale), and the code the form's 503 answer notes
+// (writePolicyStale), which the answer's record counts as HTTP_503 (writeMessage): no per-record
+// refusal, since it stops the whole form.
 const codePolicyStale = "POLICY_STALE"
 
 // decide decides one record under sess and answers what became of it, for the log, the code of

@@ -137,6 +137,9 @@ func (a askedLifetime) String() string {
 	return fmt.Sprintf("%d by default", *a.seconds)
 }
 
+// runReuseLookup answers query's rows for one ask: each row's request, grant and sorted names. A
+// column past those three, reuseLookupQuery's names' target and GitHub-field columns, which main's
+// statement does not read, is scanned and not compared.
 func runReuseLookup(t *testing.T, ctx context.Context, pool *pgxpool.Pool, query, enrollmentID string, ask askedLifetime) []reuseCandidateRow {
 	t.Helper()
 	rows, err := pool.Query(ctx, query, enrollmentID, ask.seconds, ask.named)
@@ -147,7 +150,11 @@ func runReuseLookup(t *testing.T, ctx context.Context, pool *pgxpool.Pool, query
 	var out []reuseCandidateRow
 	for rows.Next() {
 		var row reuseCandidateRow
-		if err := rows.Scan(&row.requestID, &row.grantID, &row.names); err != nil {
+		dest := []any{&row.requestID, &row.grantID, &row.names}
+		for range len(rows.FieldDescriptions()) - len(dest) {
+			dest = append(dest, new(any))
+		}
+		if err := rows.Scan(dest...); err != nil {
 			t.Fatalf("scan reuse lookup row: %v", err)
 		}
 		sort.Strings(row.names)

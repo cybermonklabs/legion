@@ -116,7 +116,7 @@ const PendingLeftOutMessage = "broker: a pending request's record does not verif
 const RequestEndedBrokerMovedMessage = "broker: a pending request's record is signed for another broker address; it is ended, and its session's new request replaces it"
 
 // GrantChainInvalidMessage is logged, at WARN, each time a release finds that a grant's whole
-// approval chain no longer verifies (ErrGrantChainInvalid, verifyChainForRelease), in one of three
+// approval chain no longer verifies (ErrGrantChainInvalid, chainVerdict), in one of three
 // places, which at= names: values, the session's own release (Values), which the session is
 // answered GRANT_CHAIN_INVALID for; airlock, the airlock proxy's read of the values it swaps in
 // (AirlockValues), which the proxy answers the same; and reuse, Create's check of a live grant it
@@ -237,8 +237,8 @@ type grantRelease struct {
 // "airlock" from AirlockValues. The line's enrollment is the grant's own, read here, which is the
 // owner the caller proved wherever it proved one.
 //
-// The checks run in two steps (preflight). The reads that today's release made on the pool and of
-// Dispatch, outside any transaction, come first: the grant's rows, the chain (verifyChain), what
+// The checks run in two steps (preflight). The reads on the pool and of Dispatch, outside any
+// transaction, come first: the grant's rows, the chain (verifyChain), what
 // Dispatch says of the session's person and the grant's projects, and the session's own rows
 // (releaseFacts). They decide nothing. checkRelease then decides on them inside the release's
 // fenced transaction, after its head compare (fence): the grant's eligibility read again there,
@@ -338,9 +338,8 @@ func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Se
 	return checked, nil
 }
 
-// releaseReads is what a release reads before its fenced transaction (releaseFacts), where its
-// release read it before there was one: on the pool and of Dispatch. It decides nothing on its
-// own; checkRelease decides on it under the fence.
+// releaseReads is what a release reads before its fenced transaction (releaseFacts), on the pool
+// and of Dispatch. It decides nothing on its own; checkRelease decides on it under the fence.
 type releaseReads struct {
 	// grantRelease is the grant as the reads found it: its enrollment, request, reason, expiry,
 	// names, Dispatch's facts and the enrollment they were read for. checkRelease answers it
@@ -363,8 +362,8 @@ type releaseReads struct {
 	requester policy.Requester
 }
 
-// releaseFacts is a release's reads before its fenced transaction, in the order the release made
-// them before the fence existed, under set, the set the release captured: the grant's row and its
+// releaseFacts is a release's reads before its fenced transaction, in this order, under set, the
+// set the release captured: the grant's row and its
 // names on the pool, answering ErrGrantNotLive for a grant no row has or that is not live and
 // ErrNotYours for another session's; the chain (verifyChain), whose refusal ends the reads; whether
 // Dispatch calls the session's person a restricted member (restrictedOperator), which ends them
@@ -1697,19 +1696,32 @@ type querier interface {
 }
 
 // liveMatch is one row matchingRequests answers: a request whose names are exactly the ones asked
-// for, and the live grant the row named beside it.
+// for, the live grant the row named beside it, and the names' target and GitHub-field columns
+// (granted: requestedSecret's target, gitHubAppField and gitHubAppReadOnly alone, of each name the
+// policy did not deny), which sameTarget and sameGitHubAppField read.
 type liveMatch struct {
 	requestID, grantID string
+	granted            []requestedSecret
 }
 
-// matchingRequests runs query (whose rows are a request id, that request's own live grant's id
-// and that request's secret names, with $1 bound to enrollmentID, $2 to lifetime, the asked
-// lifetime, and $3 to named, whether the signed request names that lifetime) and answers every
-// request whose names are exactly sorted, each with the grant its row named, in the query's own
-// order, or none. Names are compared as sets of whole strings, never as one joined string, so a
-// name containing a separator cannot pass for two names. The grant's id is read beside the
-// request's rather than looked up again because reuseLiveGrant ends exactly the grant this row
-// matched when the policy no longer allows it.
+// matchedName is one name's target and GitHub-field columns as reuseLookupQuery's scopes
+// aggregate writes them.
+type matchedName struct {
+	Account           string   `json:"account"`
+	Repositories      []string `json:"repositories"`
+	GitHubAppField    bool     `json:"github_app_field"`
+	GitHubAppReadOnly *bool    `json:"github_app_read_only"`
+}
+
+// matchingRequests runs query (whose rows are a request id, that request's own live grant's id,
+// that request's secret names and the target and GitHub-field columns of each of them the policy
+// did not deny, with $1 bound to enrollmentID, $2 to lifetime, the asked lifetime, and $3 to
+// named, whether the signed request names that lifetime) and answers every request whose names
+// are exactly sorted, each with the grant its row named, in the query's own order, or none. Names
+// are compared as sets of whole strings, never as one joined string, so a name containing a
+// separator cannot pass for two names. The grant's id is read beside the request's rather than
+// looked up again because reuseLiveGrant ends exactly the grant this row matched when the policy
+// no longer allows it.
 // It reads every row and closes them before it returns, so no connection is held open while the
 // caller checks each match, which reads and writes on connections of its own.
 // Which column $1 is compared against is the query's own; reuseLookupQuery names both the grants
@@ -1724,13 +1736,20 @@ func matchingRequests(ctx context.Context, q querier, query, enrollmentID string
 	for rows.Next() {
 		var match liveMatch
 		var names []string
-		if err := rows.Scan(&match.requestID, &match.grantID, &names); err != nil {
+		var scopes []matchedName
+		if err := rows.Scan(&match.requestID, &match.grantID, &names, &scopes); err != nil {
 			return nil, err
 		}
 		sort.Strings(names)
-		if slices.Equal(names, sorted) {
-			matches = append(matches, match)
+		if !slices.Equal(names, sorted) {
+			continue
 		}
+		match.granted = make([]requestedSecret, len(scopes))
+		for i, s := range scopes {
+			match.granted[i] = requestedSecret{target: record.Target{Account: s.Account, Repositories: s.Repositories},
+				gitHubAppField: s.GitHubAppField, gitHubAppReadOnly: s.GitHubAppReadOnly}
+		}
+		matches = append(matches, match)
 	}
 	return matches, rows.Err()
 }
@@ -1738,26 +1757,27 @@ func matchingRequests(ctx context.Context, q querier, query, enrollmentID string
 // reuseLookupQuery is the statement reuseLiveGrant hands matchingRequests: the live grants (not
 // revoked, not expired) of enrollment $1, newest first, each with its request, where that request
 // is $1's too and is granted, and the grant answers the asked lifetime $2, and with that request's
-// secret names. A grant answers $2 when its request asked for that very lifetime, as a reuse
-// always answered, however little of it is left. When the signed request names no lifetime ($3
-// false, so $2 is Create's default), a grant that covers $2 answers it too: one with no expiry,
-// lasting until its session ends, or, where $2 is a lifetime, one that lasts at least that long
-// from now. So an ask for no lifetime (until the session ends) is covered only by a grant with no
-// expiry or by one whose request asked for no lifetime either. An ask whose signed request names
-// a lifetime (agent-secrets --ttl) is answered by the equal lifetime alone: the answer is the
-// grant's own request, whose lifetime the deployed client compares with its --ttl, and it ends a
-// grant whose lifetime differs, or refuses a reused one (cmd/cipher's grantedLifetime), so a grant
-// that covered such an ask would be ended or refused rather than used. It reads the live grants
-// alone (grantUnexpiredIndexed), then each grant's request by requests' primary key, and that
-// request's names by request_secrets'. A request with no request_secrets row answers no row
-// (n.names is not null), as a join of request_secrets would. It is built once, rather than on each
-// call, since grantUnexpiredIndexed is spliced into it.
+// secret names and the target and GitHub-field columns of each name the policy did not deny, as
+// requestedSecrets reads them. A grant answers $2 when its request asked for that very lifetime,
+// as a reuse always answered, however little of it is left. When the signed request names no
+// lifetime ($3 false, so $2 is Create's default), a grant that covers $2 answers it too: one with
+// no expiry, lasting until its session ends, or, where $2 is a lifetime, one that lasts at least
+// that long from now. So an ask for no lifetime (until the session ends) is covered only by a
+// grant with no expiry or by one whose request asked for no lifetime either. An ask whose signed
+// request names a lifetime (agent-secrets --ttl) is answered by the equal lifetime alone: the
+// answer is the grant's own request, whose lifetime the deployed client compares with its --ttl,
+// and it ends a grant whose lifetime differs, or refuses a reused one (cmd/cipher's
+// grantedLifetime), so a grant that covered such an ask would be ended or refused rather than
+// used. It reads the live grants alone (grantUnexpiredIndexed), then each grant's request by
+// requests' primary key, and that request's names by request_secrets'. A request with no
+// request_secrets row answers no row (n.names is not null), as a join of request_secrets would.
+// It is built once, rather than on each call, since grantUnexpiredIndexed is spliced into it.
 //
 // The lateral over requests ends in `offset 0`, which keeps the planner from pulling it up into a
 // plain join of the statement. Pulled up, the generic plan a prepared statement settles on reads
 // every request of the enrollment through requests_enrollment and hashes them against the
 // grants, which is the read of every request this statement exists to avoid.
-var reuseLookupQuery = `select r.id, g.id::text, n.names from grants g
+var reuseLookupQuery = `select r.id, g.id::text, n.names, n.scopes from grants g
 	cross join lateral (
 		select r.id from requests r
 		where r.id=g.request_id and r.enrollment_id=$1 and r.state='granted' and (
@@ -1765,7 +1785,10 @@ var reuseLookupQuery = `select r.id, g.id::text, n.names from grants g
 		)
 		offset 0
 	) r
-	cross join lateral (select array_agg(s.name) names from request_secrets s where s.request_id=r.id) n
+	cross join lateral (select array_agg(s.name) names,
+			jsonb_agg(jsonb_build_object('account', coalesce(s.target_account, ''), 'repositories', s.target_repositories,
+				'github_app_field', s.github_app_field, 'github_app_read_only', s.github_app_read_only)) filter (where s.decision <> 'deny') scopes
+		from request_secrets s where s.request_id=r.id) n
 	where g.enrollment_id=$1 and g.revoked_at is null and ` + grantUnexpiredIndexed("g") + ` and n.names is not null
 	order by g.created_at desc`
 
@@ -1788,8 +1811,8 @@ var reuseLookupQuery = `select r.id, g.id::text, n.names from grants g
 // BROKER_POD_OPERATORS maps the pod's account to), or the current policy still allows it to the
 // session (stillAllowed, the check Values makes, which holds a judged grant to the judge its
 // name's tags still give it, over the grant's own lifetime, and refuses one whose secret the
-// policy now tags as an administrator's), and its whole approval chain still
-// verifies (verifyChainForRelease, the same check Values makes, read first). A caller that already
+// policy now tags as an administrator's), and its whole approval chain still verifies
+// (verifyChain and chainVerdict, the check Values makes, the chain read first). A caller that already
 // holds a live grant for these exact names never re-asks a human who already approved it, a policy
 // tightened since then is never bypassed by reuse, and neither is a chain that no longer verifies.
 // Every exact match is a candidate, newest grant first, and each gets those checks in turn. A
@@ -1846,9 +1869,12 @@ var reuseLookupQuery = `select r.id, g.id::text, n.names from grants g
 // (checkRelease, ErrNotYours).
 //
 // Reuse runs under set, the set Create captured, in two steps, as a release does (checkRelease).
-// The chain of each candidate is checked first, on the pool, where the chain check always ran
-// (verifyChain), and decides nothing on its own; Dispatch's answers (enr.Restricted, facts) came
-// before it, in Create. Then one fenced transaction (beginFenced) reads the head for share and
+// The chain of each candidate of the asked target and GitHub field (sameTarget and
+// sameGitHubAppField, on the lookup's columns) is checked first, on the pool, where the chain
+// check always ran (verifyChain), and decides nothing on its own; a candidate of another target or
+// field is passed over in the transaction before its chain's verdict (reuseUnder), so its chain is
+// never checked. Dispatch's answers (enr.Restricted, facts) came before it, in Create. Then one
+// fenced transaction (beginFenced) reads the head for share and
 // compares it with set before anything else, and holds that lock through the lookup, the
 // candidates' rows, the chain's verdict on each (chainVerdict) and every re-check, so every grant
 // end, a judge tag's included, commits under it, and a reuse answers only under the committed
@@ -1868,6 +1894,9 @@ func (m *Machine) reuseLiveGrant(ctx context.Context, enr enrollmentRow, sorted 
 	chains := make(map[string]chainRead, len(read))
 	if !enr.Restricted {
 		for _, match := range read {
+			if !sameTarget(match.granted, target) || !sameGitHubAppField(match.granted, narrowing) {
+				continue
+			}
 			var c chainRead
 			c.recordID, c.err = m.verifyChain(ctx, match.grantID)
 			chains[match.grantID] = c
@@ -2633,7 +2662,7 @@ func (m *Machine) requestedIdentifiers(canonical string, createdAt time.Time) (i
 // object it embeds for this broker: its audience, an address of this broker for its kind
 // (record.VerifyStoredRequestObject: BROKER_PUBLIC_URL, or the edge's for a machine login alone),
 // its signature and its time against createdAt, when the record was written.
-// requestedIdentifiers, ReadRecord and RecordProfiles read through it.
+// requestedIdentifiers, ReadRecord and RecordScope read through it.
 func (m *Machine) verifiedRequest(canonical string, createdAt time.Time) (record.Body, record.RequestObject, error) {
 	body, err := record.ParseBody(canonical)
 	if err != nil {
@@ -2888,39 +2917,32 @@ func (m *Machine) readRecord(ctx context.Context, recordID string, shown func(ro
 	return detail, nil
 }
 
-// RecordProfiles reads a record's scope without asking Dispatch, capturing one set
-// for its effective lifetime, every requested name's scope and its ScopeDigest.
-// It returns that set too, so the judge builds its model input from the same read.
-func (m *Machine) RecordProfiles(ctx context.Context, recordID string) (*policy.Set, RecordDetail, error) {
+// RecordScope reads a record's scope without asking Dispatch, capturing one set for its
+// effective lifetime and every requested name's scope, and answers that set and the record's
+// ScopeDigest ("" for a record of another kind than an agent secret's): the digest the judge must
+// read before its model call and give back with either an approval or a denial, and the set it
+// builds its model input from, so both come from the same read.
+func (m *Machine) RecordScope(ctx context.Context, recordID string) (*policy.Set, string, error) {
 	var canonical, kind string
 	var createdAt time.Time
 	if err := m.Store.Pool.QueryRow(ctx, `select body, kind, created_at from credential_requests where id=$1`, recordID).
 		Scan(&canonical, &kind, &createdAt); err != nil {
-		return nil, RecordDetail{}, err
+		return nil, "", err
 	}
 	body, obj, err := m.verifiedRequest(canonical, createdAt)
 	if err != nil {
-		return nil, RecordDetail{}, err
+		return nil, "", err
 	}
 	set := m.Policy.Get()
-	detail := RecordDetail{RecordID: recordID, Kind: kind, LifetimeSeconds: body.LifetimeSeconds,
-		Identifiers: make([]string, len(obj.Details))}
+	if kind != record.KindAgentSecret {
+		return set, "", nil
+	}
+	detail := RecordDetail{RecordID: recordID, Identifiers: make([]string, len(obj.Details))}
 	for i, d := range obj.Details {
 		detail.Identifiers[i] = d.Identifier
 	}
-	if kind == record.KindAgentSecret {
-		detail.Profiles = recordProfiles(set, obj.Details)
-		detail.LifetimeSeconds = defaultLifetime(set, detail.Identifiers, body.LifetimeSeconds)
-		detail.ScopeDigest = ScopeDigest(set, detail)
-	}
-	return set, detail, nil
-}
-
-// RecordScope returns the policy set and digest the judge must read before its
-// model call and give back with either an approval or a denial.
-func (m *Machine) RecordScope(ctx context.Context, recordID string) (*policy.Set, string, error) {
-	set, detail, err := m.RecordProfiles(ctx, recordID)
-	return set, detail.ScopeDigest, err
+	detail.LifetimeSeconds = defaultLifetime(set, detail.Identifiers, body.LifetimeSeconds)
+	return set, ScopeDigest(set, detail), nil
 }
 
 // recordProfiles captures each requested profile, kind-bound name and Google

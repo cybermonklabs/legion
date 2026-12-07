@@ -323,9 +323,11 @@ func TestEachWaitIsPutInItsClass(t *testing.T) {
 		classes tallies
 		// unverified is the scope-unverified part of classes where it is neither all of them
 		// (legacy) nor none (newFormat).
-		unverified   tallies
-		newFormat    bool
-		total        Tally
+		unverified tallies
+		newFormat  bool
+		total      Tally
+		// names is the report's waits and person decisions by name, for a row whose waits are not
+		// all of key's: a row that names none has every wait under key, so key holds its total.
 		names        map[string]Tally
 		unclassified []UnclassifiedWait
 	}{
@@ -356,6 +358,7 @@ func TestEachWaitIsPutInItsClass(t *testing.T) {
 				s.newWait(w, enrollment, after(6*time.Minute), 900, none(after(6*time.Minute)), "DEMO_API_KEY")
 			},
 			newFormat: true, classes: tallies{FirstAsk: {1, 0}, AfterExpiry: {1, 0}}, total: Tally{2, 0},
+			names: map[string]Tally{"DEMO_API_KEY": {2, 0}},
 		},
 		{
 			// Derived timing: the captured creation shape, its expiry event left out, and the
@@ -366,6 +369,7 @@ func TestEachWaitIsPutInItsClass(t *testing.T) {
 				s.newWait(w, enrollment, after(11*time.Minute), 900, none(after(11*time.Minute)), "DEMO_API_KEY")
 			},
 			newFormat: true, classes: tallies{FirstAsk: {1, 0}, AfterExpiry: {1, 0}}, total: Tally{2, 0},
+			names: map[string]Tally{"DEMO_API_KEY": {2, 0}},
 		},
 		{
 			name: "a_legacy_undecided_request_with_neither_is_unclassified_by_id",
@@ -523,6 +527,7 @@ func TestEachWaitIsPutInItsClass(t *testing.T) {
 				s.newWait(w, enrollment, after(20*time.Minute), 900, scope{target: "acme/widgets", narrowing: reordered, deadline: after(32 * time.Hour)}, "APP_KEY")
 			},
 			newFormat: true, classes: tallies{FirstAsk: {2, 1}, AfterExpiry: {1, 0}}, total: Tally{3, 1},
+			names: map[string]Tally{"APP_KEY": {3, 1}},
 		},
 		{
 			name: "a_narrowing_that_differs_is_another_key",
@@ -532,6 +537,7 @@ func TestEachWaitIsPutInItsClass(t *testing.T) {
 				s.newWait(w, enrollment, after(5*time.Minute), 900, scope{target: "acme", narrowing: map[string]any{"owner": "acme", "repositories": nil, "read_only": true}, deadline: after(12 * time.Hour)}, "APP_KEY")
 			},
 			newFormat: true, classes: tallies{FirstAsk: {2, 1}}, total: Tally{2, 1},
+			names: map[string]Tally{"APP_KEY": {2, 1}},
 		},
 		{
 			name: "an_explicit_empty_target_and_null_narrowing_is_not_legacy",
@@ -539,6 +545,7 @@ func TestEachWaitIsPutInItsClass(t *testing.T) {
 				s.newWait(w, enrollment, t0, 900, none(t0), "DEMO_API_KEY")
 			},
 			newFormat: true, classes: tallies{FirstAsk: {1, 0}}, total: Tally{1, 0},
+			names: map[string]Tally{"DEMO_API_KEY": {1, 0}},
 		},
 		{
 			name: "a_line_lacking_one_scope_member_is_legacy",
@@ -548,6 +555,7 @@ func TestEachWaitIsPutInItsClass(t *testing.T) {
 				s.newWait(w, enrollment, after(5*time.Minute), 900, scope{target: absent{}, narrowing: nil, deadline: after(12 * time.Hour)}, "DEMO_API_KEY")
 			},
 			classes: tallies{FirstAsk: {1, 1}, BesideCovering: {1, 0}}, total: Tally{2, 1},
+			names: map[string]Tally{"DEMO_API_KEY": {2, 1}},
 		},
 		{
 			name: "a_legacy_request_and_a_complete_one_are_never_one_key",
@@ -558,6 +566,7 @@ func TestEachWaitIsPutInItsClass(t *testing.T) {
 			},
 			classes: tallies{FirstAsk: {2, 1}}, total: Tally{2, 1},
 			unverified: tallies{FirstAsk: {1, 1}},
+			names:      map[string]Tally{"DEMO_API_KEY": {2, 1}},
 		},
 		{
 			name: "unordered_input",
@@ -667,10 +676,7 @@ func TestEachWaitIsPutInItsClass(t *testing.T) {
 				want.WithoutScope += tally.Waits
 			}
 			if want.Names == nil {
-				// A row of one name: every wait of it is under that name.
-				for name := range got.Names {
-					want.Names = map[string]Tally{name: row.total}
-				}
+				want.Names = map[string]Tally{key: row.total}
 			}
 			for _, class := range Classes {
 				if got.Classes[class] != want.Classes[class] {

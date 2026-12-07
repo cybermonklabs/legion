@@ -120,7 +120,9 @@ func sourcesIn(head policyrev.Head) (map[string]*sourceMetadata, error) {
 	if head.Revision == 0 {
 		return nil, nil
 	}
-	var snapshot revisionSnapshot
+	var snapshot struct {
+		Sources map[string]*sourceMetadata `json:"sources"`
+	}
 	if err := json.Unmarshal(head.Snapshot, &snapshot); err != nil {
 		return nil, err
 	}

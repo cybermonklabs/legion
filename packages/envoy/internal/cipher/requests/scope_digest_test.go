@@ -13,37 +13,57 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
+// TestTheScopeDigestCoversIdLifetimeAndEachNamesFingerprint: each row changes one input of the
+// digest and holds every other. Most rows compare two names, A and B, served behind no kind with
+// the fingerprints the row sets by hand (Secret.ProfileDigest), shown as one record with a
+// lifetime. kind and scopes_tag_of_an_unproxied_secret need the policy to compute what they
+// change, so each loads it twice: kind binds TOKEN to a kind whose hosts change and whose
+// fingerprint does not, and scopes_tag_of_an_unproxied_secret changes the scopes tag of
+// GOOGLE_TOKEN, a Google service account behind no kind, which reaches the digest through the
+// fingerprint the policy computes from that tag alone.
 func TestTheScopeDigestCoversIdLifetimeAndEachNamesFingerprint(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"profile", "kind", "scopes_tag_of_an_unproxied_secret", "lifetime", "record_id", "served", "name_order", "unrelated_profile"} {
 		t.Run(name, func(t *testing.T) {
-			set := &policy.Set{Secrets: map[string]policy.Secret{"A": {Name: "A", Tier: policy.TierHuman, ProfileDigest: "first"}, "B": {Name: "B", Tier: policy.TierHuman, ProfileDigest: "second"}}}
+			before := &policy.Set{Secrets: map[string]policy.Secret{"A": {Name: "A", Tier: policy.TierHuman, ProfileDigest: "first"}, "B": {Name: "B", Tier: policy.TierHuman, ProfileDigest: "second"}}}
+			after := &policy.Set{Secrets: maps.Clone(before.Secrets)}
 			shown := RecordDetail{RecordID: "record-one", Identifiers: []string{"B", "A"}, LifetimeSeconds: new(600)}
-			first := ScopeDigest(set, shown)
-			changed := *set
-			changed.Secrets = maps.Clone(set.Secrets)
+			later := shown
 			wantChange := true
 			switch name {
-			case "profile", "kind", "scopes_tag_of_an_unproxied_secret":
-				secret := changed.Secrets["A"]
-				secret.ProfileDigest = "changed-" + name
-				changed.Secrets["A"] = secret
+			case "profile":
+				secret := after.Secrets["A"]
+				secret.ProfileDigest = "changed"
+				after.Secrets["A"] = secret
+			case "kind":
+				base := proxyrules.Kind{Name: "example", Hosts: []string{"api.example.com"}, Ways: []string{"swap"}}
+				wider := base
+				wider.Hosts = []string{"api.example.com", "files.example.com"}
+				other := proxyrules.Kind{Name: "other", Hosts: []string{"other.example.com"}, Ways: []string{"swap"}}
+				before, after = scopeKindSet(t, base, other), scopeKindSet(t, wider, other)
+				if was, is := before.Secrets["TOKEN"].ProfileDigest, after.Secrets["TOKEN"].ProfileDigest; was != is {
+					t.Fatalf("the kind's new host changed TOKEN's fingerprint from %q to %q; the row changes the kind alone", was, is)
+				}
+				shown.Identifiers, later.Identifiers = []string{"TOKEN"}, []string{"TOKEN"}
+			case "scopes_tag_of_an_unproxied_secret":
+				before, after = googleScopesSet(t, "cloud-platform.read-only"), googleScopesSet(t, "cloud-platform")
+				shown.Identifiers, later.Identifiers = []string{"GOOGLE_TOKEN"}, []string{"GOOGLE_TOKEN"}
 			case "lifetime":
-				shown.LifetimeSeconds = new(900)
+				later.LifetimeSeconds = new(900)
 			case "record_id":
-				shown.RecordID = "record-two"
+				later.RecordID = "record-two"
 			case "served":
-				delete(changed.Secrets, "A")
+				delete(after.Secrets, "A")
 			case "name_order":
-				shown.Identifiers = []string{"A", "B"}
+				later.Identifiers = []string{"A", "B"}
 				wantChange = false
 			case "unrelated_profile":
-				changed.Secrets["C"] = policy.Secret{ProfileDigest: "unrelated"}
+				after.Secrets["C"] = policy.Secret{ProfileDigest: "unrelated"}
 				wantChange = false
 			}
-			after := ScopeDigest(&changed, shown)
-			if (first != after) != wantChange {
-				t.Fatalf("scope digest before=%s after=%s; change=%v, want %v", first, after, first != after, wantChange)
+			first, changed := ScopeDigest(before, shown), ScopeDigest(after, later)
+			if (first != changed) != wantChange {
+				t.Fatalf("scope digest before=%s after=%s; change=%v, want %v", first, changed, first != changed, wantChange)
 			}
 			if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(first) {
 				t.Fatalf("digest %q is not 64 lowercase hex", first)
@@ -77,6 +97,22 @@ func scopeKindSet(t *testing.T, k proxyrules.Kind, other proxyrules.Kind) *polic
 	set := policytest.ProfiledCurrent(t, memory.New(secret), policytest.KindsFileOf(string(raw))).Get()
 	if _, ok := set.Secrets["TOKEN"]; !ok {
 		t.Fatalf("fixture TOKEN is not served: %+v", set.Refused)
+	}
+	return set
+}
+
+// googleScopesSet is the policy of one secret, GOOGLE_TOKEN: a Google service account behind no
+// kind, tagged with scopes (policy.TagScopes), as the policy serves it.
+func googleScopesSet(t *testing.T, scopes string) *policy.Set {
+	t.Helper()
+	secret := policytest.TypeSecret("GOOGLE_TOKEN", "ada@example.com", policy.TierHuman, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
+	secret.Tags[policy.TagScopes] = scopes
+	set := policytest.Current(t, memory.New(secret)).Get()
+	if _, ok := set.Secrets["GOOGLE_TOKEN"]; !ok {
+		t.Fatalf("fixture GOOGLE_TOKEN is not served: %+v", set.Refused)
+	}
+	if kind := boundKind(set.ProxyRules(), "GOOGLE_TOKEN"); kind != nil {
+		t.Fatalf("fixture GOOGLE_TOKEN is bound to kind %s; the row's secret is behind none", kind.Name)
 	}
 	return set
 }
