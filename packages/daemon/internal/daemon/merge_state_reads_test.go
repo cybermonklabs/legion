@@ -556,13 +556,17 @@ func TestAMergeStateRequestArrivingWhileTheLadderReadsIsNotLost(t *testing.T) {
 		got, _ := capturePhase(t, pool)
 		return got == phase.Accepting
 	})
+	// The ladder takes its mark off after the read whose answer moved the issue (mergeStateEnds),
+	// so the counts wait for its end: a mark that stays fails this wait, and GitHub's reads are
+	// counted once no climb is left to read it again.
+	testwait.Eventually(t, "the ladder to take its mark off once the climbs are over", func() bool {
+		running, _ := ladders(w)
+		return running == 0
+	})
 	if got := reads.Load(); got != 2 {
 		t.Fatalf("GitHub was read %d times, want two: the first answer ended one climb, and the request that arrived during it asked for another", got)
 	}
-	w.mergeStateMu.Lock()
-	running := len(w.mergeStateRunning)
-	w.mergeStateMu.Unlock()
-	if running != 0 {
+	if running, _ := ladders(w); running != 0 {
 		t.Fatalf("%d ladders are still marked as running, want none once the climbs are over", running)
 	}
 }
