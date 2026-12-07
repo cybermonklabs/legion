@@ -53,18 +53,18 @@ func TestCodeRangesAreOrderedAndDisjoint(t *testing.T) {
 		t.Fatalf("codeRanges(%q) = %#v, want five", body, ranges)
 	}
 	for index, candidate := range ranges {
-		if candidate.start >= candidate.end {
+		if candidate.Start >= candidate.End {
 			t.Errorf("range %d is empty: %#v", index, candidate)
 		}
-		if index > 0 && ranges[index-1].end > candidate.start {
+		if index > 0 && ranges[index-1].End > candidate.Start {
 			t.Errorf("range %d starts inside range %d: %#v", index, index-1, ranges)
 		}
 	}
 	// The fenced block's own backticks open no span: the block took them.
-	if got := body[ranges[2].start:ranges[2].end]; got != "```\nfenced `x`\n```\n" {
+	if got := body[ranges[2].Start:ranges[2].End]; got != "```\nfenced `x`\n```\n" {
 		t.Errorf("the fenced range is %q", got)
 	}
-	if got := body[ranges[3].start:ranges[3].end]; !strings.HasPrefix(got, "    indented") {
+	if got := body[ranges[3].Start:ranges[3].End]; !strings.HasPrefix(got, "    indented") {
 		t.Errorf("the indented range is %q", got)
 	}
 }
@@ -80,10 +80,10 @@ func TestCodeRangesTellABlockFromASpan(t *testing.T) {
 		t.Fatalf("CodeRanges(%q) = %#v, want the five codeRanges reads", body, exported)
 	}
 	for index, candidate := range ranges {
-		block := slices.ContainsFunc(blocks, func(block codeRange) bool {
-			return block.start == candidate.start && block.end == candidate.end
+		block := slices.ContainsFunc(blocks, func(block CodeRange) bool {
+			return block.Start == candidate.Start && block.End == candidate.End
 		})
-		if want := (CodeRange{Start: candidate.start, End: candidate.end, Block: block}); exported[index] != want {
+		if want := (CodeRange{Start: candidate.Start, End: candidate.End, Block: block}); exported[index] != want {
 			t.Errorf("CodeRanges(%q)[%d] = %#v, want %#v", body, index, exported[index], want)
 		}
 	}
@@ -128,7 +128,7 @@ func TestCodeRangesMatchTheSharedCodeTable(t *testing.T) {
 func codeTexts(body string) []string {
 	var texts []string
 	for _, code := range codeRanges(body) {
-		texts = append(texts, body[code.start:code.end])
+		texts = append(texts, body[code.Start:code.End])
 	}
 	return texts
 }

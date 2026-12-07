@@ -50,11 +50,11 @@ type Prefix struct {
 // characters, `-` and a number from 1 up, ending as keyEnds says. A `#id` is `#` and the longest
 // run of the block-id characters [A-Za-z0-9_-], read as questionRef reads it. There is no
 // markdown parse here, so a candidate in code is read, as a reference in code is, and is marked
-// as written there (Located.InCode) by the one reading of the body's code contexts extractSpans
+// as written there (Located.InCode) by the one reading of the body's code contexts ExtractSpans
 // makes.
 func Mentions(body string, origins Origins, r Resolver) ([]Located, error) {
-	spans := referencePattern.FindAllStringIndex(body, -1)
-	located, code := extractSpans(body, origins, spans, true)
+	spans := ReferenceSpans(body)
+	located, code := ExtractSpans(body, origins, spans, true)
 	if r == nil {
 		return located, nil
 	}
@@ -88,7 +88,7 @@ func Mentions(body string, origins Origins, r Resolver) ([]Located, error) {
 				resolved = append(resolved, Located{
 					Ref:    Ref{Kind: "issue", IssueKey: item.key, ID: item.key},
 					Offset: item.offset,
-					InCode: inCode(code, item.offset),
+					InCode: InCode(code, item.offset),
 				})
 			}
 			continue
@@ -97,7 +97,7 @@ func Mentions(body string, origins Origins, r Resolver) ([]Located, error) {
 			resolved = append(resolved, Located{
 				Ref:    ref,
 				Offset: item.offset,
-				InCode: inCode(code, item.offset),
+				InCode: InCode(code, item.offset),
 			})
 		}
 	}
@@ -176,7 +176,7 @@ func bareCandidates(body string, spans [][]int) (candidates []bareMention, keys 
 // block carries an id a prefix can name, so no other reference is asked about; an exact id is
 // never asked about either (IsIDPrefix), since it needs no resolving. A short id the resolver
 // leaves out - it names nothing, or two items or more - stays exactly as the text writes it, as
-// does one whose whole id would carry the reference past the bounds the index keys (inBound).
+// does one whose whole id would carry the reference past the bounds the index keys (InBound).
 func resolvePrefixes(located []Located, r Resolver) error {
 	var prefixes []Prefix
 	// The reference each prefix was read from, in step with prefixes: whether it is the item's
@@ -209,7 +209,7 @@ func resolvePrefixes(located []Located, r Resolver) error {
 		} else {
 			ref.ID = whole
 		}
-		if inBound(ref) {
+		if InBound(ref) {
 			located[at[index]].Ref = ref
 		}
 	}
@@ -317,7 +317,7 @@ func questionPrefix(questions map[string]Ref, value string) (Ref, bool) {
 
 func keyAt(body string, start int) (end int, ok bool) {
 	end = start + 1
-	for end < len(body) && (body[end] >= 'A' && body[end] <= 'Z' || isDigitByte(body[end])) {
+	for end < len(body) && (body[end] >= 'A' && body[end] <= 'Z' || IsDigitByte(body[end])) {
 		end++
 	}
 	if end-start < 2 || end-start > 10 || end+1 >= len(body) || body[end] != '-' ||
@@ -325,7 +325,7 @@ func keyAt(body string, start int) (end int, ok bool) {
 		return 0, false
 	}
 	end += 2
-	for end < len(body) && isDigitByte(body[end]) {
+	for end < len(body) && IsDigitByte(body[end]) {
 		end++
 	}
 	return end, keyEnds(body, end)
@@ -400,10 +400,6 @@ func isLetterOrDigit(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
-func isDigitByte(c byte) bool {
-	return c >= '0' && c <= '9'
-}
-
 func IsBlockIDByte(c byte) bool {
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || isDigitByte(c) || c == '_' || c == '-'
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || IsDigitByte(c) || c == '_' || c == '-'
 }

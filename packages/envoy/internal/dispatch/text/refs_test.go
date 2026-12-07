@@ -150,7 +150,7 @@ func TestReferenceAtIsWhatExtractReadsInTheSharedTextTable(t *testing.T) {
 }
 
 // A `dispatch://` address's span runs from its first byte to the end of the reference as
-// spanReference leaves it, whether or not it names anything - a link's address to the link's own
+// SpanReference leaves it, whether or not it names anything - a link's address to the link's own
 // `)`, so an email typed straight after the link is outside it; a `dispatch://` inside a URL is
 // part of that URL's span, never an address of its own, and a text holding no address has no span.
 func TestDispatchSpansAreTheTrimmedAddresses(t *testing.T) {

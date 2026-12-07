@@ -5,20 +5,6 @@ import (
 	"testing"
 )
 
-func TestStorableReplacement(t *testing.T) {
-	for input, want := range map[string]string{
-		"clean":       "clean",
-		"a\x00b":      "a\uFFFDb",
-		"a\xffb\x00c": "a\uFFFDb\uFFFDc",
-	} {
-		if got := StorableReplacement(input); got != want {
-			t.Errorf("StorableReplacement(%q) = %q, want %q", input, got, want)
-		} else if !Storable(got) {
-			t.Errorf("StorableReplacement(%q) = %q, which is not storable", input, got)
-		}
-	}
-}
-
 // NulInJSON finds the first string holding U+0000 wherever it stands in a JSON value: a member at
 // the top, a member of a nested object, an element of an array, an element of an array inside an
 // array, a member of an array's object, and a member's name, which it names with the six
