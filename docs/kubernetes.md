@@ -12891,7 +12891,7 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
   and one whose agent registers and never says it is ready is retired at its registration plus the base deadline alone (6 min from the registration, again from a daemon restart that finds it registered), then resumed as the same session one generation later and counted as a launch failure.
   A tmux pane carries no bound to begin with, since it starts the agent at once with no init phase.
   The state and issue record expose an armed timer as `registrationDeadline` on the claim view.
-  Beside it, `launchFailures` counts failed launches in the current episode, and `launchFailureLimit` gives the limit.
+  Beside it, `launchFailures` counts failed launches since the agent was last ready or the claim was last retried, and `launchFailureLimit` gives the count at which the claim fails.
   All three fields are absent when no registration timer is armed, including while a launch waits in the pacing or for its pod's start.
   The deadline comes from the live machine only when its incarnation matches the stored claim.
   Callers at an earlier daemon contract receive none of these fields.
