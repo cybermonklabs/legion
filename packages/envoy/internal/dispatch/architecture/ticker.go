@@ -11,9 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
-// SyncInterval is the longest the server waits between two passes that re-import every enabled
-// architecture source: each wait is more than 0.9 of it and at most it (duty.RunJittered). While
-// delivery settings are saved, a push of a source's branch imports that source at once
+// SyncInterval is the default longest wait between two passes that re-import every enabled
+// architecture source: each wait is more than 0.9 of it and at most it (duty.RunJittered). Run
+// uses it with a zero interval. A nonzero interval, which only a test sets (the server's
+// DISPATCH_TEST_LEASE_INTERVAL), replaces the initial jitter window, the waits between passes and
+// the interval from which duty.LeasePeriod is computed. While delivery settings are saved, a push
+// of a source's branch imports that source at once
 // (Importer.Pushed, through the delivery intake, which runs only then), and the Refresh button and
 // the `dispatch architecture-sync` command are the impatient paths; this pass is the repair where
 // a push event never arrives (GitHub did not deliver it, or no process took it), and it keeps a

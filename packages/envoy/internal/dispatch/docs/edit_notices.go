@@ -129,9 +129,11 @@ type editNoticeSchedule struct {
 	minGap time.Duration
 }
 
-// editNoticeSweepSchedule is the server's pace: five seconds between sweeps, the period of the
-// timer this loop replaced, so under load it sweeps no more often than that timer did, and a
-// notice goes at most five seconds after its quiet window ends.
+// editNoticeSweepSchedule is the default pace with a zero interval: five seconds between
+// sweeps, the period of the timer this loop replaced, so under load it sweeps no more often than
+// that timer did, and a notice goes at most five seconds after its quiet window ends. A nonzero
+// interval, which only a test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces that
+// gap and the retry wait (RunEditNotices).
 var editNoticeSweepSchedule = editNoticeSchedule{minGap: 5 * time.Second}
 
 // dueEditNotices lists the documents whose quiet window has ended, oldest first. It is read with no

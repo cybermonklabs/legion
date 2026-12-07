@@ -37,11 +37,12 @@ const (
 	relatedCommonFloor = 10
 )
 
-// SearchTermStatsInterval is how often RunSearchTermStatsRefresh brings every project's term
-// statistics up to date: it applies the items 20261101182522's triggers queued since the last
-// pass, and counts every item of a project again only where no pass of this build has counted
-// it. A lexeme written since the last pass is probed live (relatedProbeLimit), so a stale table
-// costs probes, not results.
+// SearchTermStatsInterval is the default interval at which RunSearchTermStatsRefresh brings every
+// project's term statistics up to date: it applies the items 20261101182522's triggers queued
+// since the last pass, and counts every item of a project again only where no pass of this build
+// has counted it. A lexeme written since the last pass is probed live (relatedProbeLimit), so a
+// stale table costs probes, not results. The server uses this when boot.LeaseInterval is zero;
+// a nonzero value, which only a test sets (DISPATCH_TEST_LEASE_INTERVAL), replaces that interval.
 const SearchTermStatsInterval = 10 * time.Minute
 
 // searchTermStatsLease names the lease one refresh pass runs under, as the suggestion-outcome

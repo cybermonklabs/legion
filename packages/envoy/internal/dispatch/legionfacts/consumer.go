@@ -34,8 +34,8 @@ const Lease = "legion-facts"
 // row is therefore never behind the clock, and only an input can leave it behind.
 const Freshness = time.Minute
 
-// PassRetry is how long a process that found the lease held waits, plus up to a tenth again,
-// before it tries once more (duty.WokenLoop.Retry), since the other process's pass may have read
+// PassRetry is the default wait after finding the lease held, plus up to a tenth again, before
+// trying once more (duty.WokenLoop.Retry), since the other process's pass may have read
 // before the change that woke this one, and how far on a pass that failed, whose cursors stand
 // where they were, asks for the next (runPass). It is also the longest a pass that ended holding
 // an input back (pass) waits for the next: an event above its safe horizon
@@ -46,6 +46,11 @@ const Freshness = time.Minute
 // pass it asks for reads what the last one could not, and one that finds nothing new computes
 // nothing and writes no facts row; it stamps its cursors alone (advanceCursors), which is what
 // CursorAge reads. Every other pass answers the zero time, and the loop waits for a wake.
+//
+// These waits use PassRetry with a zero Deps.LeaseRetry. A nonzero value, which only a test sets
+// (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces the lease retry, the failed-pass retry
+// and the held-input backoff's maximum; its first wait is the smaller of horizonRetry and that
+// value. The freshness calculation below uses the zero-override defaults.
 //
 // Nothing holds one pass back from the next (the loop's MinGap is zero): at most one pass runs
 // and at most one is owed, so a change that commits while a pass runs earns the one pass after it,
@@ -94,8 +99,9 @@ const Freshness = time.Minute
 // therefore written by nothing.
 const PassRetry = 10 * time.Second
 
-// horizonRetry is how far on a pass whose safe horizon held an event back asks for the next, the
-// first time in a row: each such pass after it doubles the wait, up to PassRetry.
+// horizonRetry is the default first wait after a pass whose safe horizon held an event back:
+// each such pass after it doubles the wait, up to PassRetry. With a nonzero Deps.LeaseRetry the
+// first wait is the smaller of horizonRetry and that value, and the maximum is that value.
 const horizonRetry = 250 * time.Millisecond
 
 // feedPage is the most rows one transaction reads of each feed. A pass whose page was full reads
@@ -148,7 +154,9 @@ type Deps struct {
 	Build string
 	// Leases is the pool a pass takes its lease connection from (duty.Exclusive).
 	Leases duty.Leases
-	// LeaseRetry is the retry interval for the lease. Zero uses PassRetry.
+	// LeaseRetry, when nonzero, replaces PassRetry for lease retries, failed-pass retries and
+	// the held-input backoff's maximum; its first wait is min(horizonRetry, LeaseRetry). Zero
+	// keeps the defaults. Only a test sets it (the server's DISPATCH_TEST_LEASE_INTERVAL).
 	LeaseRetry time.Duration
 	// Events is signalled when an event commits, whichever process wrote it: in the server the
 	// pglisten.Hub wake on api.EventsChannel.
@@ -199,13 +207,16 @@ type process struct {
 	started time.Time
 }
 
-// Run keeps every project's stored Legion facts within a minute of their inputs. It stops when
-// ctx is done.
+// Run keeps every project's stored Legion facts within a minute of their inputs with a zero
+// Deps.LeaseRetry. It stops when ctx is done.
 //
 // It is a woken loop (duty.RunWoken) under one lease (Lease): one pass at start, a pass on each
 // of the four wakes, which starts as soon as the pass running when it came ends (PassRetry), a
-// pass PassRetry after one that failed, a pass soon after one whose safe horizon held an event
-// back, and no timer that rewrites a row. A pass recomputes an issue and upserts its row when
+// pass after one that failed, a pass soon after one whose safe horizon held an event back, and
+// no timer that rewrites a row. A zero Deps.LeaseRetry uses PassRetry for lease and failure
+// retries and the held-input backoff's maximum. A nonzero value, which only a test sets (the
+// server's DISPATCH_TEST_LEASE_INTERVAL), replaces those waits and caps the backoff's first wait
+// at that value (horizonRetry). A pass recomputes an issue and upserts its row when
 // that issue's inputs move, and at no other time. An open issue's hours grow with the clock while
 // no input moves, and that is no input: the row holds the issue's facts closed at the newest
 // input they read and how fast each grows after it (metrics.ProjectFactsClosed), so a
@@ -253,8 +264,9 @@ type process struct {
 // computes its filed issue or its filer's issue (filingsToCompute), so its class, its filer's
 // phase and its root move with the inputs the rows move with.
 //
-// A pass that fails logs and leaves its cursors where they were, and asks for a pass PassRetry
-// later, which reads the same rows again unless a wake's pass has read them first (runPass).
+// A pass that fails logs and leaves its cursors where they were, and asks for a pass
+// Deps.LeaseRetry later (PassRetry when zero), which reads the same rows again unless a wake's
+// pass has read them first (runPass).
 // Every pass is safe to run twice: a row whose values did not move is not rewritten (upsert), and
 // a cursor moves only in the transaction that wrote the rows it covers (passPage).
 func Run(ctx context.Context, deps Deps) {

@@ -135,8 +135,11 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 		})
 		// A listener with ENVOY_CI_VERIFY on publishes a head's settlement only after this loop has
 		// read the head from GitHub after it asked, and every listener asks it to read a head it
-		// holds on a run whose end may be lost (cistore's read requests). It lists both kinds of
-		// request every VerifyInterval with no lease, and answers any it finds under a lease of its
+		// holds on a run whose end may be lost (cistore's read requests). With boot.LeaseInterval
+		// zero, it lists verify requests every cireconcile.VerifyInterval and read requests at
+		// most once each cireconcile.ReadRequestInterval, with no lease. A nonzero value, which
+		// only a test sets (DISPATCH_TEST_LEASE_INTERVAL), replaces those intervals, each
+		// verify retry wait and this loop's MinGap. It answers any requests under a lease of its
 		// own (VerifyLeases), so a pass with nothing to answer takes no lease connection and logs
 		// nothing, and a reconcile pass that runs for minutes holds none back.
 		reconciler.VerifyLeases = leases.jobs[jobCIVerify]

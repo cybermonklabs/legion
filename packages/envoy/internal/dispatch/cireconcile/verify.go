@@ -21,19 +21,21 @@ import (
 )
 
 const (
-	// VerifyInterval is how often the verify loop lists the CI store's verify requests: a head a
-	// listener holds with ENVOY_CI_VERIFY on waits about this long, and the head's GitHub read,
-	// before its settlement is published.
+	// VerifyInterval is the default interval at which the verify loop lists the CI store's
+	// verify requests: a head a listener holds with ENVOY_CI_VERIFY on waits about this long,
+	// and the head's GitHub read, before its settlement is published. A zero VerifyEvery uses
+	// this default; a nonzero value replaces it (Reconciler.VerifyEvery).
 	VerifyInterval = 5 * time.Second
 
-	// ReadRequestInterval is how often at most the verify loop lists the listener's read requests
-	// (cistore.Writer.ReadRequests). A listing makes a watch of the read keys of its own, and the
+	// ReadRequestInterval is the default minimum gap between listings of the listener's read
+	// requests (cistore.Writer.ReadRequests), used when VerifyEvery is zero; a nonzero value
+	// replaces it. A listing makes a watch of the read keys of its own, and the
 	// server serves a new watch by walking the CI stream from its oldest read message, which an
 	// answered request leaves as a delete marker for the bucket's seven days; the verify requests
 	// are listed from one watch kept for the process's life (cistore.VerifyWatch) for that reason.
-	// A read request is written only after ten minutes with no event and holds no settlement, so a
-	// listing a minute costs one walk a minute in each process, and a head waits at most a minute
-	// more for its read.
+	// A read request is written only after ten minutes with no event and holds no settlement, so
+	// with a zero VerifyEvery a listing a minute costs one walk a minute in each process, and a
+	// head waits at most a minute more for its read.
 	ReadRequestInterval = time.Minute
 
 	// VerifyLease names the lease a verify pass answers its requests under, apart from Lease, so a
@@ -43,15 +45,18 @@ const (
 	// no request takes no lease at all (Verify).
 	VerifyLease = "ci-verify"
 
-	// verifyRetry is how long the verify loop leaves a head after the first failed answer of an
-	// episode before it reads the head again: a repository whose token or read fails fails again
-	// at once, and every five seconds would spend the App's budget on it. A minute rides out a
-	// GitHub error or a NATS reconnect at the cost of one more read.
+	// verifyRetry is the default wait after the first failed answer of an episode before the
+	// verify loop reads the head again: a repository whose token or read fails fails again at
+	// once, and every five seconds would spend the App's budget on it. A minute rides out a
+	// GitHub error or a NATS reconnect at the cost of one more read. A zero VerifyEvery uses
+	// this wait; a nonzero value replaces it, including the wait after a held answer.
 	verifyRetry = time.Minute
 
-	// verifyRetryMax is the longest the verify loop leaves a head it fails to read: the wait after
-	// each failed answer of one episode doubles from verifyRetry up to it (verifyRetryAfter), and a
-	// request of the episode written again does not cut it short, so a GitHub or NATS outage costs
+	// verifyRetryMax is the default longest wait before the verify loop retries a failed read.
+	// With a zero VerifyEvery each failed answer of one episode doubles the wait from
+	// verifyRetry up to it (verifyRetryAfter); a nonzero value replaces every wait with that
+	// fixed duration. A request of the episode written again does not cut the wait short. With
+	// the defaults, a GitHub or NATS outage costs
 	// a waiting head reads at 1, 3, 7 and 15 minutes after the first and every 8 minutes from then,
 	// and the head is read at most 8 minutes after the outage ends, or at once in the listener's
 	// next episode. The loop never gives an episode up for such a failure: the listener holds its
@@ -117,12 +122,15 @@ func (r *Reconciler) every(def time.Duration) time.Duration { return cmp.Or(r.Ve
 // record as it was, and the listener asks again later.
 //
 // A limit in force on the App's budget ends the pass with the requests it has not reached left in
-// place; a limit on one installation's budget costs that installation's heads alone. A head the
-// loop cannot answer is read again after verifyRetryAfter, a wait that doubles at each failed
-// answer up to verifyRetryMax; a new settlement episode of the head is read at once. The loop gives
-// a request up only for a failure no later read mends (permanentVerifyFailure), at once: it logs one
-// ERROR naming the head and why, deletes the request at the revision it read, and deletes every
-// later request of that episode, or every later read request of the head within verifyForget, unread.
+// place; a limit on one installation's budget costs that installation's heads alone. With a
+// zero VerifyEvery, a head the loop cannot answer is read again after verifyRetryAfter, a wait
+// that doubles at each failed answer up to verifyRetryMax. A nonzero VerifyEvery, which only a
+// test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces each wait with that fixed
+// duration; it also replaces VerifyInterval, ReadRequestInterval and the verifyRetry wait after
+// a held answer. A new settlement episode of the head is read at once. The loop gives a request
+// up only for a failure no later read mends (permanentVerifyFailure), at once: it logs one ERROR
+// naming the head and why, deletes the request at the revision it read, and deletes every later
+// request of that episode, or every later read request of the head within verifyForget, unread.
 //
 // Verify touches nothing a reconcile pass takes up: it reads GitHub with the Reconciler's
 // collaborators alone, so it runs beside a pass. Only its own record of failed requests is kept
@@ -141,7 +149,7 @@ func (r *Reconciler) Verify(ctx context.Context) time.Time {
 		r.Logger.Warn("ci verify did not list the verify requests", "error", err)
 		return next
 	}
-	// The read requests, at most once each ReadRequestInterval (readsListedAt).
+	// The read requests, at most once each readInterval (readsListedAt).
 	var reads []contracts.CIReadRequest
 	if now := r.clock(); r.readsListedAt.IsZero() || now.Sub(r.readsListedAt) >= readInterval {
 		r.readsListedAt = now
@@ -310,7 +318,8 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		// Actions workflow between one job's end and its dependants' runs, which GitHub creates a
 		// moment later. The runs read are written, and no answer is, so the head is not announced
 		// on runs GitHub is about to add to. This is no failure of the read; the head is read
-		// again after verifyRetry, or at once when its request is written again.
+		// again after verifyRetry (VerifyEvery when nonzero), or at once when its request is
+		// written again.
 		failed.episode, failed.revision, failed.at = request.Episode, request.Revision, now
 		failed.failures = 0
 		failed.retryAt = now.Add(r.every(verifyRetry))
@@ -444,8 +453,9 @@ func (r *Reconciler) doneReading(ctx context.Context, writer Writer, request con
 	}
 }
 
-// verifyRetryAfter is how long the verify loop leaves a head after the failures-th failed answer in
-// a row of one episode: verifyRetry, doubled at each failure after the first, up to verifyRetryMax.
+// verifyRetryAfter is the default wait after the failures-th failed answer in a row of one
+// episode: verifyRetry, doubled at each failure after the first, up to verifyRetryMax. The verify
+// loop uses it when VerifyEvery is zero; a nonzero value replaces each wait with that duration.
 func verifyRetryAfter(failures int) time.Duration {
 	retry := verifyRetry
 	for i := 1; i < failures && retry < verifyRetryMax; i++ {

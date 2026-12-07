@@ -69,7 +69,9 @@ var (
 	// counts a row of an earlier build until it is pruned (store.OwnerLockLegacyWindow, the same
 	// ten minutes).
 	PruneAge = 10 * time.Minute
-	// PruneInterval is the prune loop's period, and the period of its lease (duty.Exclusive).
+	// PruneInterval is the prune loop's default ticker and lease period (duty.Exclusive).
+	// RunPrune uses it with a zero interval. A nonzero interval, which only a test sets (the
+	// server's DISPATCH_TEST_LEASE_INTERVAL), replaces both periods, including the first wait.
 	PruneInterval = time.Minute
 )
 
@@ -91,7 +93,7 @@ const heartbeatTimeout = 2 * time.Second
 const registryLock int64 = 0x4450524F43524547
 
 // pruneLease is the duty.Exclusive lease the prune loop runs under, so one process prunes per
-// PruneInterval however many serve the database.
+// interval however many serve the database (RunPrune).
 const pruneLease = "server-processes"
 
 // ErrKeySetMismatch is Register refusing to start a process beside a live process whose signing

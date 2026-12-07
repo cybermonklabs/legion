@@ -10,8 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// SettlementResumeInterval is how often the server arms the settlements documents still owe that no
-// settlement committed.
+// SettlementResumeInterval is the default interval at which the server arms the settlements
+// documents still owe that no settlement committed. RunSettlementResumption uses it with a zero
+// interval. A nonzero interval, which only a test sets (the server's
+// DISPATCH_TEST_LEASE_INTERVAL), replaces the ticker and lease period, not settlementResumeAge.
 const SettlementResumeInterval = time.Minute
 
 // settlementResumeAge is how long a document's pending-settlement row stands before the resumption
@@ -27,8 +29,9 @@ const settlementResumeAge = time.Minute
 // together; the rest wait for the passes after it. Each armed document loads its room and renders
 // it, and cold room loads share the rooms pool's four connections (store/pool.go), which take them
 // in turn. The last reading of the backlog was 21 documents, so one pass clears the known backlog,
-// and a larger one drains at 50 a SettlementResumeInterval rather than all at once. That is
-// reasoning, not a measurement: nobody has timed 50 settlements on the serving process.
+// and a larger one drains at 50 a pass rather than all at once, by default a
+// SettlementResumeInterval apart. That is reasoning, not a measurement: nobody has timed 50
+// settlements on the serving process.
 const settlementResumeBatch = 50
 
 // settlementResumptionLease names the lease each resumption pass runs under (duty.Exclusive). A

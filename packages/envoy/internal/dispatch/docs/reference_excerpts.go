@@ -695,9 +695,11 @@ type excerptSchedule struct {
 	retryBase time.Duration
 }
 
-// referenceExcerptSchedule is the server's pace: two seconds between passes, the step the timer
-// this loop replaced took while a batch was full, so under load the loop runs no more often than
-// that timer did; one minute before a failed document's first retry.
+// referenceExcerptSchedule is the default pace with a zero interval: two seconds between
+// passes, the step the timer this loop replaced took while a batch was full, so under load the
+// loop runs no more often than that timer did; one minute before a failed document's first
+// retry. A nonzero interval, which only a test sets (the server's DISPATCH_TEST_LEASE_INTERVAL),
+// replaces both waits (RunReferenceExcerptReconciliation).
 var referenceExcerptSchedule = excerptSchedule{minGap: 2 * time.Second, retryBase: time.Minute}
 
 // ReferenceExcerptLease names the lease one reconciliation pass runs under. The excerpts it

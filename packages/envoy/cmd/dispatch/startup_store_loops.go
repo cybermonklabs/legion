@@ -74,8 +74,10 @@ func (startup *startupState) startStoreLoops() {
 	//
 	// Here, among the loops, and not beside the document_search fill in openDatabase, because a
 	// worker holds the lease for the pass: one process of a roll fills and the other skips,
-	// since two of them would each pay the same hours for one result. The process that skipped
-	// tries again every five minutes until the labelling is over, so a holder killed mid-pass
+	// since two of them would each pay the same hours for one result. With boot.LeaseInterval
+	// zero, the process that skipped tries again at the default five-minute retry, jittered,
+	// until the labelling is over. A nonzero value, which only a test sets
+	// (DISPATCH_TEST_LEASE_INTERVAL), replaces that wait before jitter. A holder killed mid-pass
 	// costs the fill that wait rather than lasting until something next boots (runLeasedFill in
 	// api/leased_fill.go, the loop this fill and the search items fill below both make their
 	// passes through, says why the retry is written there and not taken from duty's loops). It and
@@ -96,10 +98,12 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobSearchItemsWorker, func() { api.RunSearchItemsWorker(ctx, database) })
 	// The fill writes the row of every item stored before the triggers, once, in the background
 	// like the embeddings fill above and for the same reasons: the boot does not wait for a pass
-	// over every item, and one process of a roll makes it under the lease search-items-fill while
-	// the other tries again every five minutes until the fill's record reads done. A database
-	// with no searchable item at 20261201082431 has that record done already, so there the fill
-	// costs one take of the lease and one read of the record.
+	// over every item, and one process of a roll makes it under the lease search-items-fill. With
+	// boot.LeaseInterval zero, the other uses the default five-minute retry, jittered, until the
+	// fill's record reads done. A nonzero value, which only a test sets
+	// (DISPATCH_TEST_LEASE_INTERVAL), replaces that wait before jitter. A database with no
+	// searchable item at 20261201082431 has that record done already, so there the fill costs one
+	// take of the lease and one read of the record.
 	runner.startJob(jobSearchItemsFill, func() {
 		api.RunSearchItemsFill(ctx, database, leases.jobs[jobSearchItemsFill], boot.LeaseInterval)
 	})
@@ -152,8 +156,9 @@ func (startup *startupState) startStoreLoops() {
 	// message in flight on it is out, on which the provider reconnects and is admitted again
 	// (docs.Service.authorize).
 	runner.startJob(jobSchemaAdmission, func() { documentService.RunSchemaAdmission(ctx) })
-	// The related-item check's keyword statistics (each project's df and N), rebuilt at
-	// boot and every ten minutes.
+	// The related-item check's keyword statistics (each project's df and N), rebuilt at boot and,
+	// with boot.LeaseInterval zero, every api.SearchTermStatsInterval (ten minutes). A nonzero
+	// value, which only a test sets (DISPATCH_TEST_LEASE_INTERVAL), replaces that interval.
 	runner.startJob(jobTermStatisticsRefresh, func() {
 		api.RunSearchTermStatsRefresh(ctx, database.Pool, cmp.Or(boot.LeaseInterval, api.SearchTermStatsInterval), leases.jobs[jobTermStatisticsRefresh])
 	})
@@ -170,8 +175,9 @@ func (startup *startupState) startStoreLoops() {
 		documentService.RunReferenceExcerptReconciliation(ctx, leases.jobs[jobReferenceExcerptReconciliation], excerptsWake, boot.LeaseInterval)
 	})
 	// Documents the compaction queues let go - every room a restart, a Shutdown or a Quiesce
-	// dropped from one - fold within an hour of coming due, whether or not NATS is configured
-	// (INFRA-593).
+	// dropped from one - fold on RunCompactionSweep's default hourly ticker with
+	// boot.LeaseInterval zero, whether or not NATS is configured (INFRA-593). A nonzero value,
+	// which only a test sets (DISPATCH_TEST_LEASE_INTERVAL), replaces the ticker and lease period.
 	runner.startJob(jobCompactionSweep, func() {
 		documentService.RunCompactionSweep(ctx, leases.jobs[jobCompactionSweep], boot.LeaseInterval)
 	})

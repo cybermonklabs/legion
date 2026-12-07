@@ -24,14 +24,16 @@ import (
 // blockIndexWindowBatch how many owners with blocks and no embedding window it gives windows
 // to and blockIndexRetireBatch the most window owners one kind's pass of the whole-text
 // retirement reads, and the most rows the retirement deletes in one tick across the kinds;
-// blockIndexStep is the wait before the next tick while any batch was full,
-// BlockIndexReconcileInterval the wait
-// once none is. The owed reads go through partial indexes (document_block_versions_owed,
-// document_block_versions_store_owed, block_grammar_owed_enqueued, comment_block_state_owed,
-// message_block_state_owed, ask_block_state_owed), and the window arm's reads through the
-// markers' own (document_block_versions_windows_owed, comment_block_state_windows_owed,
-// message_block_state_windows_owed, ask_block_state_windows_owed), so a tick that finds
-// nothing owed reads nothing else.
+// blockIndexStep is the default wait before the next tick while any batch was full,
+// BlockIndexReconcileInterval the default wait once none is. RunBlockIndexReconciliation and
+// RunRefsFormsReconciliation use these with a zero interval. A nonzero interval, which only a
+// test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces both waits, including the wait
+// after an attempt that did not run. The owed reads go through partial indexes
+// (document_block_versions_owed, document_block_versions_store_owed, block_grammar_owed_enqueued,
+// comment_block_state_owed, message_block_state_owed, ask_block_state_owed), and the window arm's
+// reads through the markers' own (document_block_versions_windows_owed,
+// comment_block_state_windows_owed, message_block_state_windows_owed,
+// ask_block_state_windows_owed), so a tick that finds nothing owed reads nothing else.
 const (
 	blockIndexDocumentBatch     = 20
 	blockIndexItemBatch         = 200
@@ -139,8 +141,8 @@ type BlockIndexTick struct {
 	// rows deleted rather than a full batch because that
 	// arm reads window owners and retires only the few that still hold a whole-text row: a
 	// pass that read its whole slice and deleted twenty rows is not full by any count of its
-	// own, and the walk would then advance one slice every BlockIndexReconcileInterval instead
-	// of every blockIndexStep.
+	// own, and with a zero interval the walk would then advance one slice every
+	// BlockIndexReconcileInterval instead of every blockIndexStep.
 	Full bool
 }
 
@@ -840,8 +842,9 @@ func (owner wholeTextOwner) ownersRead(after string, limit int, keys *[]string) 
 // Every kind's cursor goes there before the first pass, so a kind the budget leaves nothing for,
 // and a kind after one whose pass returned an error, keep the cursor they had. That matters
 // because this walk reads every window owner of a kind, not only the owners that owe a delete:
-// a cursor dropped back to the empty string costs the kind a whole lap over its owners, one
-// slice every BlockIndexReconcileInterval for as long as the slices retire nothing.
+// a cursor dropped back to the empty string costs the kind a whole lap over its owners. With a
+// zero interval and no full batch, RunBlockIndexReconciliation waits BlockIndexReconcileInterval
+// between slices; a nonzero interval replaces that wait.
 func (s *Service) retireWholeText(ctx context.Context, cursors map[string]string, tick *BlockIndexTick) error {
 	next := make(map[string]string, len(wholeTextOwners))
 	for _, owner := range wholeTextOwners {

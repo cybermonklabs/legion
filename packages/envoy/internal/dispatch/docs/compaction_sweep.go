@@ -1,9 +1,9 @@
 package docs
 
-// The compaction sweep: the hourly pass over every document with rows to fold, as
-// doc_compaction_owed names them, which compacts what the compaction queue never saw or let go -
-// the rooms a restart, a Shutdown or a Quiesce dropped from it, and the documents another process
-// wrote and never loaded here.
+// The compaction sweep: the pass over every document with rows to fold, hourly by default
+// (compactionSweepPeriod), as doc_compaction_owed names them. It compacts what the compaction
+// queue never saw or let go - the rooms a restart, a Shutdown or a Quiesce dropped from it, and
+// the documents another process wrote and never loaded here.
 
 import (
 	"cmp"

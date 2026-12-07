@@ -52,11 +52,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// fillLease names the lease one pass runs under, and fillPeriod the period one pass serves
-// (duty.Exclusive): a pass reads every stored text that has no tree at this build's display
-// parser version, so two envoy-dispatch processes filling, or one filling again after a restart,
-// inside one aligned hour would be that whole reading twice. The period is also what paces the
-// retention, which runs on every tick whether or not the fill has anything left to do.
+// fillLease names the lease one pass runs under, and fillPeriod the default period one pass
+// serves (duty.Exclusive): a pass reads every stored text that has no tree at this build's
+// display parser version, so two envoy-dispatch processes filling, or one filling again after a
+// restart, inside one aligned hour would be that whole reading twice. Run uses fillPeriod with
+// a zero interval. A nonzero interval, which only a test sets (the server's
+// DISPATCH_TEST_LEASE_INTERVAL), replaces both the ticker and lease period, including the pace
+// of retention, which runs on every tick whether or not the fill has anything left to do.
 const (
 	fillLease  = "text-tree-fill"
 	fillPeriod = time.Hour

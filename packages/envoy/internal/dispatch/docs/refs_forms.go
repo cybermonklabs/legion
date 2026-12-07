@@ -190,8 +190,10 @@ func (s *Service) formsDrainPass(ctx context.Context, drain *formsDrain) bool {
 // queue in the same transaction, and with it the source's row of each other queue it is in. A
 // document is indexed here, at its latest version, by the block index's own writer
 // (drainFormsDocument), at most blockIndexDocumentBatch of them a pass, the bound the block index
-// reads documents under; the pass ends at the first document past that bound, and the next pass,
-// which comes after blockIndexStep, starts there.
+// reads documents under; the pass ends at the first document past that bound, and the next pass
+// starts there. With a zero interval, RunRefsFormsReconciliation waits blockIndexStep after a
+// full batch; a nonzero interval, which only a test sets (the server's
+// DISPATCH_TEST_LEASE_INTERVAL), replaces that wait.
 //
 // The rows are listed by keyset, as the block index lists its documents, so a row this drain
 // leaves owed never holds back the rows past it: a document whose live text is ahead, one holding

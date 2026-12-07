@@ -27,8 +27,11 @@ func reserveLeases(boot bootConfig) (runner jobRunner, leaseCallers *store.Lease
 	// so it needs a pool separate from the shared one. Boot reserves these connections before it
 	// opens any pools.
 	//
-	// A database nobody writes costs the woken loops nothing after their first pass. The other
-	// loops take timers, for work no change in Dispatch's database announces:
+	// A database nobody writes costs the woken loops nothing after their first pass. The
+	// intervals described here are the defaults with boot.LeaseInterval zero. A nonzero value,
+	// which only a test sets (DISPATCH_TEST_LEASE_INTERVAL), replaces the waits named by the Run
+	// functions it is passed to. The other loops take timers, for work no change in Dispatch's
+	// database announces:
 	//   - woken loops, which run a pass at start and then only when a Postgres notification on the
 	//     shared listener (configureWakes) says their work may have changed, or when a due time
 	//     their last pass asked for comes round: the embedding queue (embedqueue.WakeChannel), the
@@ -46,7 +49,7 @@ func reserveLeases(boot bootConfig) (runner jobRunner, leaseCallers *store.Lease
 	//     pages runs in a transaction holding the suggestion_outcome_cursor row for update, which
 	//     serialises two processes woken by one commit, the first pass on a database included
 	//     (api/suggestion_outcomes.go). The maintenance and delivery resume loops keep their
-	//     own timers below, because no wake announces their work.
+	//     own timers in startLateBackgroundLoops, because no wake announces their work.
 	//   - boot passes, which run once at start: the embedding coverage pass (embedqueue.Run starts
 	//     it, and repeats its identity steps and its record of issues' inputs every 10 minutes for
 	//     as long as the process runs), the task progress reconciliation (retrying, briefly,
