@@ -369,21 +369,27 @@ func TestALegacyCatchUpDoesNotInventTurnMetadata(t *testing.T) {
 	}
 }
 
-// The previous release re-held a catch-up its pacing let out at its join by encoding the notice
-// with json.Marshal, which leaves its count of zero turns out (record.Notice.PacedTurns), and the
-// copy's paced_at is the real let-out moment, here a minute after its paced_from. Its line says it
-// waited nothing and names zero turns, as that release's line did: an absent count and a zero count
-// are one record.
+// A catch-up the previous release's pacing let out at its join and then re-held is stored with
+// neither paced_turns nor paced_let: its JSON leaves the count of zero turns out
+// (record.Notice.PacedTurns), and its paced_at, the real let-out moment, stands a minute after its
+// paced_from. Decoded as the outbox decodes its row, its line says it waited nothing and names
+// zero turns, as that release's line did: an absent count and a zero count are one record.
 //
-// The negative control is the nil count read as a wait, as the pointer count before this read it
-// (catchUpWaited answering PacedAt less PacedFrom for a count the notice does not record): the line
-// then says waited=true and names that minute as waitedFor.
+// The negative control is catchUpWaited answering PacedAt minus PacedFrom for a count the payload
+// omits: the line then says waited=true and names that minute as waitedFor.
 func TestALegacyCatchUpThatRecordsNoTurnCountWaitedNothing(t *testing.T) {
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	logs := &syncBuffer{}
 	runner := &outbox{project: "legion", supervisor: sup, log: slog.New(slog.NewJSONHandler(logs, nil)), now: func() time.Time { return wakeOrigin }}
-	runner.wakeRan(record.OutboxRow{Issue: "LEGION-1"}, record.Notice{PacedAt: wakeOrigin, PacedFrom: wakeOrigin.Add(-time.Minute)})
+	const stored = `{"kind":"catch-up","role":"architect","catch_up":{"generation":1,"launch":2,"gates":[],"issues":[]},` +
+		`"paced_at":"2026-11-05T09:00:00Z","paced_from":"2026-11-05T08:59:00Z"}`
+	row := record.OutboxRow{Kind: record.OutboxKindNotice, Issue: "LEGION-1", Payload: json.RawMessage(stored)}
+	decoded, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.wakeRan(row, decoded.(record.Notice))
 	lines := wakeLines(t, logs.String())
 	if len(lines) != 1 {
 		t.Fatalf("legacy wake lines = %v, want one", lines)
@@ -476,9 +482,8 @@ func TestRestoredOldHeldCatchUpKeepsActualReleaseTimeWithoutPacedLet(t *testing.
 // nothing, not the time since the pre-upgrade hold its paced_from records. The row is one the
 // previous daemon held before the upgrade and this daemon released at once.
 //
-// The negative control is a wait read from a copy that records no count, as the nil count of a
-// pointer read it (catchUpWaited answering PacedAt less PacedFrom where the notice records no
-// count): the copy's line then reports the ten minutes since that hold as its wait.
+// The negative control is catchUpWaited answering PacedAt minus PacedFrom whatever the count: the
+// copy then reports the ten-minute pre-upgrade hold as its wait.
 func TestAZeroTurnReleaseThatLostItsPacedLetWaitsNothingThroughAReHeldCopy(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -348,7 +348,7 @@ func (p *Pacer) turn() {
 
 // share is the queue the share rule gives the coming turn to, given how many places First and
 // Second hold and how many First let-outs ran in a row before it, and false when both are empty.
-// It is the one statement of the rule: head lets out by it and ahead plays it forward.
+// It is the one statement of the rule: head lets out by it and walk plays it forward.
 func share(first, second, run int) (Queue, bool) {
 	switch {
 	case first > 0 && (second == 0 || run < firstRun):
@@ -454,7 +454,7 @@ func (pl *Place) Leave() {
 // leave removes pl if it still waits, counts its departure and reports whether it waited. The
 // caller holds mu.
 func (p *Pacer) leave(pl *Place) bool {
-	if !slices.Contains(p.queues[pl.class][pl.queue], pl) {
+	if pl.state != stateWaiting {
 		return false
 	}
 	p.countLeave(pl)

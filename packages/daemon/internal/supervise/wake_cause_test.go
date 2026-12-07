@@ -440,8 +440,8 @@ func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
 //   - A stored lateness and a publish gap that make exactly one interval together are the clock's
 //     own grain, and the line names no turnLate.
 //
-// The negative control is the line built over the zero Let, as it was before: the first line then
-// names no turnLate.
+// The negative control is LegacyWakeRanFields calling appendTurnLate over the zero Let: the first
+// line then has no turnLate.
 func TestALegacyCatchUpLineNamesTheLatenessItsTurnStored(t *testing.T) {
 	letOutAt := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
 	for _, row := range []struct {
@@ -456,7 +456,7 @@ func TestALegacyCatchUpLineNamesTheLatenessItsTurnStored(t *testing.T) {
 			records := &logRecords{}
 			log := slog.New(logRecorder{Handler: slog.NewTextHandler(io.Discard, nil), records: records})
 			wait := WakeWait{RanAt: letOutAt.Add(row.ran)}
-			log.Info(WakeRanMessage, LegacyWakeRanFields(0, wakeRate, 1, wait, letOutAt, row.stored, 0)...)
+			log.Info(WakeRanMessage, LegacyWakeRanFields(0, wakeRate, 1, wait, wakepace.Let{At: letOutAt, Late: row.stored, Turns: 0})...)
 			lines := records.of(WakeRanMessage)
 			if len(lines) != 1 {
 				t.Fatalf("the legacy catch-up wrote wake ran lines %+v, want 1", lines)

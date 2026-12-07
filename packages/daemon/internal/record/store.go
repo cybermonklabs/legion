@@ -5937,15 +5937,14 @@ type CatchUpLetOut struct {
 // ReleaseHeldCatchUp makes the held catch-up row id due at out.Let.At, the moment the wake pacing
 // let its place out, and records that let-out on the notice for the line its wake writes: PacedAt
 // becomes out.Let.At, PacedTurns its turns, and PacedLet the turn itself. PacedAt is the real
-// let-out moment for a row let out at its join too: such a row waited no turn (turns 0, which this
-// writes as 0 and a re-held copy's JSON leaves out: both read as no turn), and its line reads a
-// wait only from a count above zero (the daemon's catchUpWaited), so the time from the engine's
-// write to the join, which is the fact's commit, is neither a wait nor, from the let-out to the
-// publish, a turn's lateness. The account of a wait — the due time, the passes, the leaves and the
-// turn's lateness — is written only where it holds something, so a row let out at its join carries
-// none of those keys (Notice.PacedDue). It answers whether the row was held. A row a newer
-// catch-up dropped, or one let out already, is left as it is, so a let-out made twice, or made
-// after the drop, cannot replace the original turn.
+// let-out moment for a row let out at its join too: such a row waited no turn (turns 0), and its
+// line reads a wait only from a count above zero (the daemon's catchUpWaited), so the time from the
+// engine's write to the join, which is the fact's commit, is neither a wait nor, from the let-out
+// to the publish, a turn's lateness. The account of a wait — the due time, the passes, the leaves
+// and the turn's lateness — is written only where it holds something, so a row let out at its
+// join carries none of those keys (Notice.PacedDue). It answers whether the row was held. A row a
+// newer catch-up dropped, or one let out already, is left as it is, so a let-out made twice, or
+// made after the drop, cannot replace the original turn.
 func ReleaseHeldCatchUp(ctx context.Context, tx pgx.Tx, id int64, out CatchUpLetOut) (bool, error) {
 	metadata, err := json.Marshal(out.Let)
 	if err != nil {

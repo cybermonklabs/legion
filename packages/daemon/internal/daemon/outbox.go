@@ -2350,12 +2350,10 @@ func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload recor
 // out — the first wake of a wave, let out at the instant it joined, after the commit of the fact
 // that wrote it, or an old hold released at once after a restart — waited no turn, and its wait is
 // zero, decided by the turn count the release recorded (record.Notice.PacedTurns:
-// catchUpWaited). A re-held copy's JSON leaves a zero count out, this release's as the previous
-// one's does, and an absent count reads as zero turns, as it did in the previous release. Its
-// PacedAt is still the real let-out moment (record.ReleaseHeldCatchUp), so the turn's lateness the
-// line reads from the let-out to this publish counts none of the commit either. Reading the wait
-// from the runner's clock instead would call every such row held, by however long the lane took
-// to pick it up.
+// catchUpWaited). Its PacedAt is still the real let-out moment (record.ReleaseHeldCatchUp), so the
+// turn's lateness the line reads from the let-out to this publish counts none of the commit either.
+// Reading the wait from the runner's clock instead would call every such row held, by however long
+// the lane took to pick it up.
 //
 // Whether the pacing held the wake is the row's record too, never the pace the daemon runs at now.
 // Every let-out the pacer made records the moment its place joined (wakepace.Let.JoinedAt); a hold
@@ -2382,7 +2380,8 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 	wait := supervise.WakeWait{DueAtJoin: notice.PacedDue, PassedBy: notice.PacedPassedBy, LeftAhead: notice.PacedLeftAhead, RanAt: r.now()}
 	var fields []any
 	if turn := notice.PacedLet; turn == nil {
-		fields = supervise.LegacyWakeRanFields(waited, pace.Rate, pace.Burst, wait, notice.PacedAt, notice.PacedLate, notice.PacedTurns)
+		fields = supervise.LegacyWakeRanFields(waited, pace.Rate, pace.Burst, wait,
+			wakepace.Let{At: notice.PacedAt, Late: notice.PacedLate, Turns: notice.PacedTurns})
 	} else {
 		paced, let := !turn.JoinedAt.IsZero(), wakepace.Let{}
 		if paced {

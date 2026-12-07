@@ -905,19 +905,19 @@ func WakeRanFields(kind WakeKind, paced bool, waitedFor time.Duration, let wakep
 }
 
 // LegacyWakeRanFields is the fields of the line of a catch-up whose turn the previous release's
-// pacing made, which stored no Let of that turn (record.Notice.PacedLet): WakeRanFields for a paced
-// catch-up that names no let-out of the pacer's, then letOutAt, the let-out moment that release
-// stored, turnsWaited, the turn count it stored (zero where it stored none, as that release read
-// it), turnLate under the rule every wake's line names it by (appendTurnLate), from the turn's
-// lateness that release stored (late, record.Notice.PacedLate) and the time from letOutAt to the
-// moment the work started, and legacyPacing. The line names no class, queue, priority
-// observation, pre-turn counts or join, which that release did not store, rather than read them
-// from the issue as it stands now. A catch-up carries no Envoy message, so it never came late for
-// one.
-func LegacyWakeRanFields(waitedFor time.Duration, rate, burst int, wait WakeWait, letOutAt time.Time, late time.Duration, turns int) []any {
+// pacing made, which stored no Let of that turn (record.Notice.PacedLet). stored is what that
+// release did store of the turn, which is only its At, Late and Turns (record.Notice.PacedAt,
+// PacedLate and PacedTurns): the fields are WakeRanFields for a paced catch-up that names no
+// let-out of the pacer's, then letOutAt, stored's At, turnsWaited, stored's Turns (zero where that
+// release stored none, as it read it), turnLate under the rule every wake's line names it by
+// (appendTurnLate), from stored's Late and the time from its At to the moment the work started,
+// and legacyPacing. The line names no class, queue, priority observation, pre-turn counts or join,
+// which that release did not store, rather than read them from the issue as it stands now. A
+// catch-up carries no Envoy message, so it never came late for one.
+func LegacyWakeRanFields(waitedFor time.Duration, rate, burst int, wait WakeWait, stored wakepace.Let) []any {
 	fields := WakeRanFields(WakeCatchUp, true, waitedFor, wakepace.Let{}, false, rate, burst, wait)
-	fields = append(fields, "letOutAt", letOutAt, "turnsWaited", turns)
-	fields = appendTurnLate(fields, wait, wakepace.Let{At: letOutAt, Late: late}, rate)
+	fields = append(fields, "letOutAt", stored.At, "turnsWaited", stored.Turns)
+	fields = appendTurnLate(fields, wait, stored, rate)
 	return append(fields, "legacyPacing", true)
 }
 
