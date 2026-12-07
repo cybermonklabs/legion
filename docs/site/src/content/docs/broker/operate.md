@@ -3352,10 +3352,12 @@ row for the project, `409 EPOCH_NOT_RAISED`: no row reads as epoch 0. Each refus
 project, the epoch sent and the fence's, and changes nothing. A raise moves the row `FOR UPDATE`,
 so it waits for every write that read the row first, and a write that reads it later reads the
 raised epoch: no write of a lower epoch commits after a raise has committed. A credential request
-also reads the row once with no lock, before it records its request object's `jti`, hands back or
-ends a grant, or asks GitHub anything, so a stale or unraised epoch does none of these; it is a
-refusal before any decision, which the `broker: answer refused` line and `broker_answers_total`
-record as they record a malformed request. A request made with an epoch stores its project and
+also reads the row once with no lock, before it hands back or ends a grant, or asks
+GitHub anything, so a stale or unraised epoch does none of these; it is a refusal before
+any decision, which the `broker: answer refused` line and `broker_answers_total` record as
+they record a malformed request. It records its request object's `jti` only in a
+transaction that holds the row `FOR SHARE`, so a request refused for its epoch can be sent
+again at the current epoch. A request made with an epoch stores its project and
 epoch on its row, so its grant carries them, and a live grant is handed back, or a pending request
 joined, only for a request of the same project and epoch. A write with no header, and a write
 whose login proved no ServiceAccount, a person's or a machine's among them, are served as before.
