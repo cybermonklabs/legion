@@ -1154,7 +1154,7 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 // pull request by its approving reviews alone, never by a run of the approval check, it also
 // reads each pull request whose head's checks (pull_request_window_checks, from the listener's CI
 // record) name a run of the approval check's name that the window's last read of the
-// check at that head does not hold, or holds still running where the checks say it completed; each
+// check at that head does not hold, or holds with another conclusion than the checks give it; each
 // whose approval check is unread (mergewindow.UnreadApprovalCheck); and each whose last read found
 // a run at another head than the head row's, or of another name. The CI record keys runs by name
 // and names no App, so GitHub's answer decides (windowApprovalCheckOf). The loader takes each of
@@ -1207,7 +1207,7 @@ const windowRetainedCheckArms = `
 					where c.repo = f.repo and c.number = f.number and c.head_sha = h.head_sha and run->>'name' = $4
 						and not coalesce(f.approval_check_head = h.head_sha and f.approval_check_name = $4
 							and f.approval_check_run_id = (run->>'id')::bigint
-							and (f.approval_check_conclusion is not null or run->>'conclusion' is null), false)))`
+							and f.approval_check_conclusion is not distinct from run->>'conclusion', false)))`
 
 // readDirect reads numbers directly, 20 to a query as aliased pullRequest fields of the
 // reconcile's selection (WindowReconcile.selection) beside the repository's nameWithOwner, and

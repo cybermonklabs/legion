@@ -13,8 +13,8 @@ body: |-
   the check the stored read does not hold asks for one direct read of the pull request, once per
   run id, and each complete pass also reads each pull request whose head's checks name such a run.
   While the head's checks name a run of the check that no read has answered, newer than the stored
-  run or the stored run completed, the window takes the check as unread rather than the stored
-  read, and a refresh whose read of the pull request fails leaves it unread until the next
+  run or the stored run with another conclusion than the read holds, the window takes the check as
+  unread rather than the stored read, and a refresh whose read of the pull request fails leaves it unread until the next
   complete pass. With neither setting set, the window asks GitHub nothing more than before.
 time: 2026-12-07T01:59:13Z
 custom:

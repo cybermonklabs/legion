@@ -807,10 +807,11 @@ func windowApprovalCheck(p WindowPullRequest, check mergewindow.ApprovalCheck) (
 // windowApprovalCheckOvertaken is whether the checks of f's head, head, name a run of the check
 // named name that no read has answered, run being the newest run the read stored at head found
 // (nil for none): one whose id is greater than run's and than every id a read has answered
-// (WindowFacts.approvalCheckAnswered), or run's own, completed in the checks where the read holds
-// it still running. The listener's CI record keys runs by name and names no App, so a run of that
-// name by another App is unanswered too until one read answers its id: that read returns the
-// trusted App's newest run alone, and raises the ids answered past the other App's
+// (WindowFacts.approvalCheckAnswered), or run's own with another conclusion in the checks than the
+// read holds: one that completed after the read, or whose App changed its conclusion, as GitHub
+// lets the App that made a run do. The listener's CI record keys runs by name and names no App, so
+// a run of that name by another App is unanswered too until one read answers its id: that read
+// returns the trusted App's newest run alone, and raises the ids answered past the other App's
 // (WindowReconcile.writePull).
 func windowApprovalCheckOvertaken(f *WindowFacts, head, name string, run *mergewindow.ApprovalCheckRun) bool {
 	if f.ChecksHead != head {
@@ -823,7 +824,7 @@ func windowApprovalCheckOvertaken(f *WindowFacts, head, name string, run *mergew
 	return slices.ContainsFunc(f.checkRuns, func(c cistore.CheckRunRef) bool {
 		id := int64(c.ID)
 		return c.Name == name && (id > read && id > f.approvalCheckAnswered ||
-			run != nil && id == run.ID && run.Conclusion == "" && c.Conclusion != "")
+			run != nil && id == run.ID && c.Conclusion != run.Conclusion)
 	})
 }
 
