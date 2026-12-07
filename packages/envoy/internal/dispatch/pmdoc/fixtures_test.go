@@ -158,7 +158,7 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"math-base-text", "math-canonical", "math-containers", "math-dollar-tries", "math-dollars", "math-empty", "math-fences", "math-forms", "math-lookahead", "math-marks", "math-parity", "math-reference-lines", "math-release", "mention", "nested-code",
 		"nested-empty-items", "nested-marks", "nul-characters", "nul-in-a-directive-attribute",
 		"nul-in-a-fence-info-string", "nul-in-a-link-destination", "nul-in-an-image",
-		"ordered-list-prefixes",
+		"ordered-list-prefixes", "ordered-sublists-starting-at-1-under-words",
 		"outer-fence-closing-unclosed-inner-blocks", "overlapping-marks", "paragraphs", "quote-with-lazy-lines",
 		"quoted-callouts-holding-an-unclosed-fence", "quoted-definition-fences-over-two-blank-lines",
 		"quoted-definition-first-items", "quoted-definition-items", "quoted-definitions-ending-in-lists",
