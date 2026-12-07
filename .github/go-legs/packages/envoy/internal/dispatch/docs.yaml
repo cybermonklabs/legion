@@ -104,6 +104,7 @@
   - TestAReopenedDocumentsNextVersionCreditsOnlyItsOwnAuthor  # 0.6 s
   - TestARepeatedBlockIDWritesPointersOnlyFromItsNode  # 1.2 s
   - TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog
+  - TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheExcerptDriftInOnePass
   - TestARetirementLeavesTheMarkOfASettlementRoomStillLoading  # 0.5 s
   - TestARetractedAsksBlockThatReturnsWhileClosedIsRestoredAtTheReopen  # 1.1 s
   - TestAReviewOfAVersionWithNoTextIsRecordedWithANullHash  # 0.8 s
