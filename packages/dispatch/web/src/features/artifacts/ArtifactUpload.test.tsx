@@ -27,6 +27,23 @@ test("choosing a file stages it behind a summary field instead of uploading imme
   }
 });
 
+test("Tab reaches the visible Upload button, and the next Tab skips the hidden file input", async () => {
+  const user = userEvent.setup();
+  const view = renderHarness();
+  const after = render(<button type="button">After upload</button>);
+  try {
+    // The hidden input is drawn between the two buttons, so the second Tab would land on it.
+    expect(screen.getByLabelText("Upload artifact")).toBeInTheDocument();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Upload" })).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "After upload" })).toHaveFocus();
+  } finally {
+    after.unmount();
+    view.unmount();
+  }
+});
+
 test("confirming the staged file uploads it with the typed summary", async () => {
   const user = userEvent.setup();
   const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue({

@@ -53,7 +53,8 @@ import { type RefObject, useLayoutEffect } from "react";
  *     (`AgentsPage`), wherever it is on screen, stuck or resting at the end of the list: the
  *     wrapper that holds it with the sends, and the composer's own section, which is what sticks
  *     on a narrow or short screen, where the wrapper has no box. Elsewhere the wrapper's band
- *     holds the section's.
+ *     holds the section's. Both publish `--broadcast-foot-top` through `topProperty`, so native
+ *     document focus scrolling clears whichever one has the higher visible edge.
  *   - The agent live view's composer (`AgentThread`), in the flow of a page that fills the
  *     screen; the rows laid out under it, the row of pickers and the switch lines, in the one box
  *     that holds both (`AgentConversationPage`); and the live thread's own `Jump to latest`, just
@@ -1022,6 +1023,12 @@ function publish(): void {
  * it resizes nothing a `ResizeObserver` watches either: each write that changes the property
  * fires `FOOT_TOP_EVENT` on the document element, on which the table's box fits itself to the
  * room.
+ * The Agents wrapper and section also share a topProperty (`--broadcast-foot-top`). CSS reads
+ * that full band as document scroll padding only while the Agents list holds focus, so native
+ * textarea focus clears it too. The broadcast's own controls keep the normal baseline.
+ * `--selection-bar-top` supplies the issues bar's document focus clearance. Neither is extra
+ * end room after the list's own padding: scroll padding moves no content and changes no range
+ * or anchoring.
  */
 export function useFootInset(
   ref: RefObject<HTMLElement | null>,

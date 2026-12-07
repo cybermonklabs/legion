@@ -60,6 +60,7 @@ import {
 } from "./api";
 import { evaluateWithBoxClip } from "./box-clip";
 import { expectTimeout } from "./expect-timeout";
+import { COVER_RECHECK_MS, readFocusCover } from "./focus-obscured";
 import {
   discardPending,
   dismissBanner,
@@ -96,6 +97,7 @@ import {
 } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
 import { reviewWrites } from "./review-state-open";
+import { settledValue } from "./settled";
 import { type Browser, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -537,9 +539,11 @@ test("the floats leave the foot of the Board clear in every combination at seven
 
 // The Agents page: fourteen live sessions, which run its list past a short window, one ended
 // with an unread reply under them, and three of them selected for broadcast, which brings the
-// broadcast composer to the foot, as the Agents rows of `e2e/issues-table.e2e.ts` seed it.
+// broadcast composer to the foot, as the Agents rows of `e2e/issues-table.e2e.ts` seed it. A
+// second unread reply, on Agent 01, holds the nested reply that the last step opens.
 // SLOW(>=2s): four combinations of the floats at seven sizes, each a settled reading at the end
-// of every scroller.
+// of every scroller, then the broadcast band dragged to its largest, a nested reply opened and
+// filled, and a native Tab into it read for covers through the per-frame recheck.
 test("the floats leave the foot of the Agents page clear in every combination at seven sizes @foot", async ({
   browser,
 }) => {
@@ -548,6 +552,7 @@ test("the floats leave the foot of the Agents page clear in every combination at
     (_, index) => `Agent ${String(index + 1).padStart(2, "0")}`
   );
   const endedSession = "01a04731-0c07-7000-8000-000000000400";
+  const replySession = "01a04731-0c07-7000-8000-000000000401";
   // The Agents setup and the issues setup touch nothing in common, so each chain goes out beside
   // the other, and each keeps its own order.
   const [, refused] = await Promise.all([
@@ -562,6 +567,7 @@ test("the floats leave the foot of the Agents page clear in every combination at
         listedSession(endedSession, "Ended"),
       ]);
       await seedUnreadReply(endedSession);
+      await seedUnreadReply(replySession, "Ready for a nested reply.");
       await setSessionLive(endedSession, false);
     })(),
     seedRefusedMove(),
@@ -584,6 +590,77 @@ test("the floats leave the foot of the Agents page clear in every combination at
           broadcast.getByRole("list", { name: "Selected agents" }).getByRole("listitem")
         ).toHaveCount(3);
       },
+    });
+    await test.step("native Tab exposes an internally scrolling reply beneath the maximum broadcast band", async () => {
+      const size = { width: 1280, height: 720 };
+      await page.setViewportSize(size);
+      const message = broadcast.getByRole("textbox", { name: "Broadcast message" });
+      await message.fill(
+        Array.from({ length: 120 }, (_, index) => `Broadcast line ${index}`).join("\n")
+      );
+      await message.scrollIntoViewIfNeeded();
+      const handle = await settledValue("the broadcast textarea's resize handle", () =>
+        message.boundingBox()
+      );
+      if (handle === null) throw new Error("The broadcast textarea has no resize handle");
+      await page.mouse.move(handle.x + handle.width - 3, handle.y + handle.height - 3);
+      await page.mouse.down();
+      await page.mouse.move(handle.x + handle.width - 3, handle.y + handle.height + size.height, {
+        steps: 12,
+      });
+      await page.mouse.up();
+
+      const row = page.locator(`[data-agent-row="${replySession}"]`);
+      await row.locator("[data-agent-toggle]").click();
+      await row.getByRole("button", { name: "Reply", exact: true }).first().click();
+      const composer = row.locator("[data-agent-composer]");
+      const reply = composer.getByRole("textbox");
+      await reply.fill(
+        Array.from({ length: 80 }, (_, index) => `Nested reply line ${index}`).join("\n")
+      );
+      await page.keyboard.press("Shift+Tab");
+      await expect(reply).not.toBeFocused();
+      expect(await composer.evaluate((node) => node.contains(document.activeElement))).toBe(true);
+
+      const geometry = await settledValue("the maximum band and internally scrolling reply", () =>
+        reply.evaluate((node: HTMLTextAreaElement) => {
+          const band = document.querySelector<HTMLElement>('section[aria-label="Broadcast"]');
+          if (band === null) throw new Error("The broadcast band is not mounted");
+          const foot = band.getBoundingClientRect();
+          const field = node.getBoundingClientRect();
+          return {
+            bandHeight: foot.height,
+            clientHeight: node.clientHeight,
+            fieldHeight: field.height,
+            scrollHeight: node.scrollHeight,
+            scrollTop: node.scrollTop,
+            // Start inside the real band, with room to scroll clear in either direction.
+            startY: scrollY + field.top - (foot.top + (foot.height - field.height) / 2),
+            maxY: document.documentElement.scrollHeight - innerHeight,
+          };
+        })
+      );
+      expect(
+        Math.abs(geometry.bandHeight - size.height / 2),
+        "maximum broadcast height"
+      ).toBeLessThanOrEqual(1);
+      expect(geometry.scrollHeight).toBeGreaterThan(geometry.clientHeight);
+      expect(geometry.scrollTop).toBeGreaterThan(0);
+      expect(geometry.bandHeight).toBeGreaterThan(geometry.fieldHeight);
+      expect(geometry.startY).toBeGreaterThan(0);
+      expect(geometry.maxY - geometry.startY).toBeGreaterThan(geometry.bandHeight);
+      await page.evaluate((top) => scrollTo(0, top), geometry.startY);
+      await page.keyboard.press("Tab");
+      await expect(reply).toBeFocused();
+      const focus = await settledValue("native nested reply focus", () =>
+        evaluateWithBoxClip(page, readFocusCover, { recheckMs: COVER_RECHECK_MS })
+      );
+      console.log(
+        `NATIVE-NESTED agents ${size.width}x${size.height} ${JSON.stringify({ ...geometry, reading: focus.reading })}`
+      );
+      expect(focus.reading.active).toBe(true);
+      expect(focus.reading.unseen).toBe(false);
+      expect(focus.reading.covered).toBe(false);
     });
   } finally {
     await context.close();
@@ -905,11 +982,7 @@ async function expectStickyClear(page: Page, cell: string): Promise<void> {
 /** Reads the code block of `CODE_SPEC` on `page` through the probe (`readSidewaysBox`). Where
  *  `toBanner`, scrolls the document first so the block's middle stands at the banner's. */
 function readSideways(page: Page, toBanner: boolean): Promise<SidewaysReading> {
-  return evaluateWithBoxClip(page, readSidewaysBox, {
-    after: AFTER_CODE,
-    code: CODE_LINES[0],
-    toBanner,
-  });
+  return page.evaluate(readSidewaysBox, { after: AFTER_CODE, code: CODE_LINES[0], toBanner });
 }
 
 // Two steps, each read as a settled state.
@@ -959,8 +1032,7 @@ test("a float over a sticky column leaves body without end room and the Navigati
             await readSideways(page, true);
             // At rest: the foot's layers, the document's height, the scroll and every mark hold
             // one state for half a second, and the block is read after that.
-            rest = (await evaluateWithBoxClip(page, sampleFootRest, { ms: 500, names: FOOT_NAMES }))
-              .length;
+            rest = (await page.evaluate(sampleFootRest, { ms: 500, names: FOOT_NAMES })).length;
             shown = await readSideways(page, false);
             return { ...shown, rest };
           },

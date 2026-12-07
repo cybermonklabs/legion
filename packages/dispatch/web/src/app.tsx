@@ -1023,7 +1023,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     parseProjectPath(location.pathname)?.project ??
     (workspace.shown ? AGENT_WORKSPACE_PATH : location.pathname);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-run only to move focus to main on a real page change
+  // Re-runs only to move focus to main on a real page change, so `pageIdentity` is its one
+  // dependency.
   useEffect(() => {
     if (isFirstRender.current) {
       isFirstRender.current = false;

@@ -1,13 +1,15 @@
 /** The one box-clip walk shared by every browser read that cuts an element's box to what the
  *  browser draws: the foot probe (`e2e/foot-probe.ts`), the ask-header reader
- *  (`e2e/ask-header-reader.ts`), and the focus-obscured reader (`e2e/focus-obscured.ts`).
+ *  (`e2e/ask-header-reader.ts`), the focus-obscured reader (`e2e/focus-obscured.ts`), and the
+ *  scan's read of a page's own fixed parts (`hasOwnFixedParts`, `e2e/accessibility.e2e.ts`).
  *
  *  A function sent to the page through `page.evaluate` or `locator.evaluate` cannot import from a
  *  module, so `boxClip` is self-contained and installs the walk once on `window.__dispatchBoxClip`.
- *  `ensureBoxClip(page)` runs it, and `evaluateWithBoxClip(target, read, arg)` installs it on the
- *  target's page before evaluating `read`. Each read that uses the walk throws
- *  `BOX_CLIP_MISSING_MESSAGE` when `window.__dispatchBoxClip` is absent, so a caller that bypasses
- *  `evaluateWithBoxClip` fails by name instead of reading without the walk. */
+ *  `ensureBoxClip(page)` runs it, and `evaluateWithBoxClip(target, read, arg)` evaluates `read`
+ *  on the target's page and installs the walk there only when `read` refuses to run without it.
+ *  Each read that uses the walk throws `BOX_CLIP_MISSING_MESSAGE` as its first statement when
+ *  `window.__dispatchBoxClip` is absent, before it reads or changes anything, so a caller that
+ *  bypasses `evaluateWithBoxClip` fails by name instead of reading without the walk. */
 import type { Locator, Page } from "@playwright/test";
 
 /** A box of the page, as `getBoundingClientRect` answers it, cut to its four edges. */
@@ -83,9 +85,9 @@ export function boxClip(): void {
     right: Math.min(a.right, b.right),
   });
 
-  // Whether `style` creates a containing block for `position: fixed` descendants: a transform of
-  // any kind, `perspective`, a filter or backdrop filter, layout or paint containment by `contain`
-  // or a size `container-type`, or a `will-change` of one of those.
+  // A transform, perspective, filter, explicit layout/paint containment or will-change can
+  // establish a fixed containing block. Size queries alone establish neither that block nor
+  // a stacking context: https://github.com/w3c/csswg-drafts/issues/10544.
   const holdsFixed = (style: CSSStyleDeclaration): boolean =>
     [
       style.transform,
@@ -97,7 +99,6 @@ export function boxClip(): void {
       style.backdropFilter,
     ].some((value) => value !== "none") ||
     /layout|paint|strict|content/.test(style.contain) ||
-    /size/.test(style.containerType) ||
     /transform|translate|rotate|scale|perspective|filter/.test(style.willChange);
 
   // The inset a `clip-path` cuts what a box draws to, as `[top, right, bottom, left]` in px of
@@ -260,8 +261,12 @@ function isLocator(target: Page | Locator): target is Locator {
 }
 
 /**
- * Installs the shared clip walk on `target`'s page (a `Page` or a `Locator`) and evaluates `read`
- * there. Every read that calls `window.__dispatchBoxClip` is evaluated through this wrapper.
+ * Evaluates `read` on `target`'s page (a `Page` or a `Locator`) with the shared clip walk. The
+ * read runs first, and only where it refuses with `BOX_CLIP_MISSING_MESSAGE` - a page that has
+ * not had the walk installed, or a document a navigation replaced - is the walk installed and the
+ * read run once more; any other error is thrown as it is. So each read is one round trip on a
+ * page that holds the walk. Every read that calls `window.__dispatchBoxClip` is evaluated through
+ * this wrapper.
  */
 export async function evaluateWithBoxClip<Result>(
   target: Page,
@@ -286,17 +291,19 @@ export async function evaluateWithBoxClip<Result>(
   read: (...args: never[]) => Result | Promise<Result>,
   arg?: unknown
 ): Promise<Result> {
-  if (isLocator(target)) {
-    await ensureBoxClip(target.page());
-    return arg === undefined
-      ? target.evaluate(read as (element: SVGElement | HTMLElement) => Result | Promise<Result>)
-      : target.evaluate(
-          read as (element: SVGElement | HTMLElement, arg: unknown) => Result | Promise<Result>,
-          arg
-        );
+  // Playwright serializes an absent argument and an `undefined` one alike, so one call serves
+  // both arities, as `locator.evaluate` or `page.evaluate`.
+  const runRead = (): Promise<Result> =>
+    isLocator(target)
+      ? target.evaluate(read as (element: SVGElement | HTMLElement, arg: unknown) => Result, arg)
+      : target.evaluate(read as (arg: unknown) => Result | Promise<Result>, arg);
+  try {
+    return await runRead();
+  } catch (error) {
+    if (!(error instanceof Error && error.message.includes(BOX_CLIP_MISSING_MESSAGE))) {
+      throw error;
+    }
   }
-  await ensureBoxClip(target);
-  return arg === undefined
-    ? target.evaluate(read as () => Result | Promise<Result>)
-    : target.evaluate(read as (arg: unknown) => Result | Promise<Result>, arg);
+  await ensureBoxClip(isLocator(target) ? target.page() : target);
+  return runRead();
 }

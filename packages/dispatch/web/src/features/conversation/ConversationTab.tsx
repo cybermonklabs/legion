@@ -26,6 +26,7 @@ import {
   textMutedOnCanvas,
   textPrimaryOnSurface,
   textPrimaryOnSurfaceMuted,
+  textSecondaryOnSurfaceMuted,
 } from "../../theme/classes";
 import {
   borderDefault,
@@ -490,7 +491,7 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
     <dl className={`mt-2 flex flex-col gap-2 text-sm ${textPrimaryOnSurface}`} id={id}>
       {fields.map(({ field, label, path, shape, text }) => (
         <div data-handoff-field={field} key={`${field}/${label}`}>
-          <dt className={`font-medium ${textMutedOnSurface}`}>{label}</dt>
+          <dt className={`font-medium ${textSecondaryOnSurfaceMuted}`}>{label}</dt>
           <dd className="min-w-0">
             {shape === "prose" ? (
               <MarkdownBody

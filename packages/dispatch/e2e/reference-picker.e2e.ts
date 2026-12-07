@@ -50,7 +50,7 @@ import {
   seedReferenceWorld,
 } from "./reference-surfaces";
 import { searchPath } from "./search";
-import { settledState } from "./settled";
+import { settledState, settledValue } from "./settled";
 import { expect, type Locator, test } from "./test";
 import { asUser, signIn } from "./users";
 import { NO_MATCH } from "./writing-boxes";
@@ -952,7 +952,7 @@ for (const trigger of ["@", "#", "[["] as const) {
     if (picked === undefined || intended === undefined) {
       throw new Error("The picker lists fewer than two seeded references");
     }
-    const bound = await rows.count();
+    const bound = await settledValue("the editor picker's row count", () => rows.count());
     for (let moves = 0; moves < bound; moves++) {
       const selected = await settledState("the editor picker's selected row", [
         ["target", intended.and(highlightedRow(list))],

@@ -8,6 +8,8 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 `e2e/stub/README.md` has the stubbed layer.
 `docs/testing.md` at the repository root has the rules a unit test follows, and its sections "A Dispatch browser row" and "What a spec costs the browser lane".
 
+Each reviewed entry of `e2e/review-routes.ts` names its review states or explains why it has none.
+
 ## Code (paths under `web/src/`)
 
 - API types come from `@legion/contracts`.

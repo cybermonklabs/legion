@@ -845,8 +845,8 @@ export function ArtifactUploadStatus({ upload }: { upload: ArtifactUpload }): Re
 }
 
 /** The two ways to hand `upload` a file: a drop anywhere over `children`, and the one hidden
- * `Upload artifact` file input that the host's picker button opens through `openPicker`. While the
- * upload is refused the input is disabled, so no key opens a chooser whose file would be ignored. */
+ * `Upload artifact` file input that the host's visible picker button opens through `openPicker`.
+ * Only that button is a Tab stop. A refused upload disables the input as well. */
 export function ArtifactDropZone({
   children,
   upload,
@@ -872,6 +872,7 @@ export function ArtifactDropZone({
         disabled={upload.refusal !== null}
         onChange={upload.selectFile}
         ref={upload.fileInputRef}
+        tabIndex={-1}
         type="file"
       />
     </div>

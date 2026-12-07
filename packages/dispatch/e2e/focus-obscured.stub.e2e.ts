@@ -1,7 +1,7 @@
 /** The focus-obscured instrument's own controls: `readFocusCover` and `walkFocus`
  *  (`e2e/focus-obscured.ts`) read small pages this file writes into the browser with
  *  `page.setContent`, and the row runs on every pull request with the stubbed layer
- *  (`e2e/stub/README.md`, "The stubbed layer"). Every case of W5's table is drawn once as a
+ *  (`e2e/stub/README.md`, "The stubbed layer"). Every case of the instrument is drawn once as a
  *  `test.step` inside one of three group steps (the cover read: what covers and the visible box;
  *  the walk; the timing) of one `@pr` test, and asserted with `expect.soft`, so a failing case
  *  names itself while the remaining cases still run. The instrument is one test and not three
@@ -44,10 +44,10 @@ async function readFocused(page: Page, selector: string): Promise<FocusCoverRead
   return sample.reading;
 }
 
-// SLOW(>=2s): draws and reads the 29 pages of the cover and visible-box cases, one each; walks 401
-// buttons to test FOCUS_BOUND = 400 alongside nine witness/sentinel/modal cases; and tests the
-// 500 ms per-frame recheck across one persistent cover and eight persistent covers plus one
-// transient card.
+// SLOW(>=2s): draws and reads a page for each cover and visible-box case; walks 401 buttons to
+// test FOCUS_BOUND = 400 alongside the witness, sentinel and modal cases; and tests the 500 ms
+// per-frame recheck across one persistent cover, several persistent covers in one walk and
+// transient cards.
 test("focus-obscured instrument: the cover read, the walk and the timing @pr", async ({ page }) => {
   await test.step("the cover read (what covers: paint order, opacity, transparency, pointer-events, top layer, own content; the visible box: viewport, clips, sr-only, clip-path)", async () => {
     await test.step("An opaque fixed bar with pointer-events: none whose box holds the focused button's whole box", async () => {
@@ -378,6 +378,56 @@ test("focus-obscured instrument: the cover read, the walk and the timing @pr", a
         .toContain("Hidden");
     });
 
+    await test.step("inline-size does not constrain a viewport-fixed overlay in a narrow scroller", async () => {
+      await drawPage(
+        page,
+        `
+        <div style="container-type: inline-size; overflow: auto; width: 100px; height: 80px">
+          <div style="position: fixed; left: 200px; top: 100px; width: 240px; height: 100px">
+            <button id="target" style="width: 120px; height: 40px">Overlay action</button>
+          </div>
+        </div>`
+      );
+      const reading = await readFocused(page, "#target");
+      expect.soft(reading.unseen).toBe(false);
+      expect.soft(reading.covered).toBe(false);
+      expect.soft(reading.visibleBox).toEqual({ top: 100, bottom: 140, left: 200, right: 320 });
+    });
+
+    await test.step("explicit contain:layout does constrain a fixed overlay in a narrow scroller", async () => {
+      await drawPage(
+        page,
+        `
+        <div style="container-type: inline-size; contain: layout; overflow: auto; width: 100px; height: 80px">
+          <div style="position: fixed; left: 200px; top: 100px; width: 240px; height: 100px">
+            <button id="target" style="width: 120px; height: 40px">Contained action</button>
+          </div>
+        </div>`
+      );
+      await page
+        .locator("#target")
+        .evaluate((node) => (node as HTMLElement).focus({ preventScroll: true }));
+      const sample = await evaluateWithBoxClip(page, readFocusCover);
+      expect.soft(sample.reading.unseen).toBe(true);
+    });
+
+    await test.step("an internal z40 fixed child under inline-size paints above an external z20 fixed sibling", async () => {
+      await drawPage(
+        page,
+        `
+        <div style="container-type: inline-size; width: 100px">
+          <button id="target" style="position: fixed; z-index: 40; left: 200px; top: 100px; width: 120px; height: 40px">Front action</button>
+        </div>
+        <div style="position: fixed; z-index: 20; left: 190px; top: 90px; width: 140px; height: 60px; background: white"></div>`
+      );
+      const reading = await readFocused(page, "#target");
+      expect.soft(reading.unseen).toBe(false);
+      expect.soft(reading.covered).toBe(false);
+      expect
+        .soft(await page.evaluate(() => document.elementFromPoint(250, 120)?.id))
+        .toBe("target");
+    });
+
     await test.step("A 44 by 44 px link inside the viewport with clip-path: inset(50%)", async () => {
       await drawPage(
         page,
@@ -532,6 +582,91 @@ test("focus-obscured instrument: the cover read, the walk and the timing @pr", a
       const result = await walkFocus(page, { witness: page.locator("#dlg") });
       expect.soft(result.stop).toBe("came back");
       expect.soft(result.elements.map((el) => el.name)).toEqual(["Dialog first", "Dialog second"]);
+    });
+
+    await test.step("a single-button modal wraps to Close after one Tab", async () => {
+      await drawPage(
+        page,
+        `<div role="dialog" aria-modal="true" id="single">
+        <button id="close">Close</button>
+        <button disabled>Unavailable</button><button hidden>Hidden</button>
+        <button tabindex="-1">Pointer only</button>
+      </div>`
+      );
+      await page.locator("#single").evaluate((node) => {
+        node.addEventListener("keydown", (event) => {
+          if ((event as KeyboardEvent).key === "Tab") event.preventDefault();
+        });
+        node.querySelector<HTMLElement>("#close")?.focus();
+      });
+      const result = await walkFocus(page);
+      expect.soft(result.stop).toBe("came back");
+      expect.soft(result.presses).toBe(1);
+      expect.soft(result.elements.map((element) => element.name)).toEqual(["Close"]);
+      expect.soft(result.covered).toEqual([]);
+      expect.soft(result.unseen).toEqual([]);
+    });
+
+    await test.step("a single-button modal whose Tab covers Close still reports its cover", async () => {
+      await drawPage(
+        page,
+        `<div role="dialog" aria-modal="true" id="single">
+        <button id="close" style="position: fixed; left: 100px; top: 100px; width: 120px; height: 40px">Close</button>
+      </div>`
+      );
+      await page.locator("#single").evaluate((node) => {
+        node.addEventListener("keydown", (event) => {
+          if ((event as KeyboardEvent).key !== "Tab") return;
+          event.preventDefault();
+          const cover = document.createElement("div");
+          cover.style.cssText = "position: fixed; inset: 0; background: white; z-index: 10";
+          node.append(cover);
+        });
+        node.querySelector<HTMLElement>("#close")?.focus();
+      });
+      const result = await walkFocus(page);
+      expect.soft(result.stop).toBe("came back");
+      expect.soft(result.presses).toBe(1);
+      expect.soft(result.covered.map((entry) => entry.element.name)).toEqual(["Close"]);
+    });
+
+    await test.step("a single-button modal whose Tab clips Close still reports it unseen", async () => {
+      await drawPage(
+        page,
+        `<div role="dialog" aria-modal="true" id="single"><button id="close">Close</button></div>`
+      );
+      await page.locator("#single").evaluate((node) => {
+        node.addEventListener("keydown", (event) => {
+          if ((event as KeyboardEvent).key !== "Tab") return;
+          event.preventDefault();
+          node.querySelector<HTMLElement>("#close")?.style.setProperty("clip-path", "inset(50%)");
+        });
+        node.querySelector<HTMLElement>("#close")?.focus();
+      });
+      const result = await walkFocus(page);
+      expect.soft(result.stop).toBe("came back");
+      expect.soft(result.presses).toBe(1);
+      expect.soft(result.unseen.map((entry) => entry.element.name)).toEqual(["Close"]);
+    });
+
+    await test.step("same-element Tab outside a modal and in a modal with another control is not a wrap", async () => {
+      for (const modal of [false, true]) {
+        await drawPage(
+          page,
+          `<div id="trap" ${modal ? 'role="dialog" aria-modal="true"' : ""}>
+          <button id="stuck">Stuck</button><button>Other control</button>
+        </div>`
+        );
+        await page.locator("#trap").evaluate((node) => {
+          node.addEventListener("keydown", (event) => {
+            if ((event as KeyboardEvent).key === "Tab") event.preventDefault();
+          });
+          node.querySelector<HTMLElement>("#stuck")?.focus();
+        });
+        const result = await walkFocus(page, { witness: page.locator("#trap"), bound: 2 });
+        expect.soft(result.stop).toBe("bound");
+        expect.soft(result.presses).toBe(2);
+      }
     });
 
     await test.step("A modal dialog (role=dialog aria-modal=true, useDialog-like Tab trap) whose focus is on a control outside a sub-element witness, over a page with a button covered by a fixed opaque bar", async () => {

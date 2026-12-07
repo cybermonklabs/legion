@@ -485,6 +485,9 @@ test("componentsControlName names the components picker as it is drawn", async (
     await save(mains);
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(mains.textContent).toBe("Saving…"));
+    // Its name begins with the pending words it draws, as inside, their ellipsis dropped.
+    const pendingWords = withoutEllipsis((mains.textContent ?? "").trim());
+    expect(mains.getAttribute("aria-label")?.startsWith(pendingWords)).toBe(true);
   } finally {
     for (const answer of answers) answer.resolve({} as Issue);
     await act(settle);

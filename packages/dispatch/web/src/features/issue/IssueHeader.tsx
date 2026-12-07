@@ -507,7 +507,7 @@ export function IssueHeader({
           <button
             aria-controls={referencesPanelId}
             aria-expanded={referencesOpen}
-            aria-label={`Referenced by (${issue.referenced_by_count})`}
+            aria-label={`Referenced by ${issue.referenced_by_count}`}
             className={`inline-flex min-h-11 items-center rounded-full px-3 py-2 text-sm font-medium outline-none focus-visible:ring-2 md:min-h-8 md:py-1 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
             onClick={() => setReferencesOpen((open) => !open)}
             type="button"
@@ -604,7 +604,7 @@ export function IssueHeader({
           <span>This issue is closed.</span>
           <button
             aria-haspopup="dialog"
-            aria-label="Reopen issue"
+            aria-label={pendingStatus === "backlog" ? "Reopen issue — Reopening…" : "Reopen issue"}
             className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
             // Held, not disabled, while a write of the header's fields or the rule's question is
             // out (`statusBusy`): the pressed Reopen keeps the keyboard focus, and a second press

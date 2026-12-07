@@ -1,17 +1,16 @@
 /** The probe of the foot of the screen (dispatch://INFRA-4731). It reads what the check
  *  `c-foot-clear` says, clause by clause. Each read of the page is self-contained, with no
  *  closure over this module, so Playwright can send it to the page as it stands, and the names by
- *  which the hook marks the page arrive as its argument (`FOOT_NAMES`). Every read goes to the
- *  page through `evaluateWithBoxClip` (`e2e/box-clip.ts`), which installs the one clip walk the
- *  reads that clip a box call (`window.__dispatchBoxClip`) before it evaluates the read: `await
- *  evaluateWithBoxClip(page, readFootEnds, FOOT_NAMES)`, `await evaluateWithBoxClip(page,
- *  readFootElements)`, `await evaluateWithBoxClip(page, readKeptRoom, FOOT_NAMES)`, `await
- *  evaluateWithBoxClip(page, readRoomAtStart, FOOT_NAMES)`, `await evaluateWithBoxClip(page,
- *  readSidewaysBox, { after, code, toBanner })` and `await evaluateWithBoxClip(page,
- *  sampleFootRest, { ms: 2000, names: FOOT_NAMES })`. Each reads the page. Only
- *  four write anything: `readFootEnds` and `readSidewaysBox` set scroll positions,
- *  `readRoomAtStart` scrolls every element back to its start, and `watchRoomHeld` keeps a record
- *  of its own in the page (`window.__footRoomHeld`).
+ *  which the hook marks the page arrive as its argument (`FOOT_NAMES`). The two reads that clip a
+ *  box with the shared walk (`window.__dispatchBoxClip`) go through `evaluateWithBoxClip`
+ *  (`e2e/box-clip.ts`): `await evaluateWithBoxClip(page, readFootEnds, FOOT_NAMES)` and `await
+ *  evaluateWithBoxClip(page, readFootElements)`. The others use no walk and go through
+ *  `page.evaluate`: `await page.evaluate(readKeptRoom, FOOT_NAMES)`, `await
+ *  page.evaluate(readRoomAtStart, FOOT_NAMES)`, `await page.evaluate(readSidewaysBox, { after,
+ *  code, toBanner })` and `await page.evaluate(sampleFootRest, { ms: 2000, names: FOOT_NAMES })`.
+ *  Each reads the page. Only four write anything: `readFootEnds` and `readSidewaysBox` set scroll
+ *  positions, `readRoomAtStart` scrolls every element back to its start, and `watchRoomHeld`
+ *  keeps a record of its own in the page (`window.__footRoomHeld`).
  *
  *  The floats are Pending changes and the update banner, read by their accessible names, so a
  *  float with no box is left out. A "problem" is something a reader of the screen would see.
@@ -998,7 +997,7 @@ export async function expectNoEndRoom(page: Page, cell: string): Promise<void> {
     await expect
       .poll(
         async () => {
-          const reading = await evaluateWithBoxClip(page, readKeptRoom, FOOT_NAMES);
+          const reading = await page.evaluate(readKeptRoom, FOOT_NAMES);
           kept = reading.kept;
           problems = reading.problems;
           return problems;
@@ -1011,7 +1010,7 @@ export async function expectNoEndRoom(page: Page, cell: string): Promise<void> {
     await expect
       .poll(
         async () => {
-          problems = await evaluateWithBoxClip(page, readRoomAtStart, FOOT_NAMES);
+          problems = await page.evaluate(readRoomAtStart, FOOT_NAMES);
           return problems;
         },
         {

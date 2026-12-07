@@ -238,11 +238,16 @@ for (const item of scannedRouteStates) {
     // The seed's waits give up at the bound this row's own assertions use, inside the row's clock.
     const seed = await seedReviewRoutes({ boundMs: expectTimeout });
     await withAlice(browser, async (page) => {
+      // Light is emulated before the page opens, so the open's own settle and witness hold the
+      // light scan; each later scheme is switched to and held again before its scan.
+      await page.emulateMedia({ colorScheme: "light" });
       await openRouteState(page, item, seed);
       const axeFailures: string[] = [];
       for (const colorScheme of SCHEMES) {
-        await page.emulateMedia({ colorScheme });
-        await holdRouteState(page, item, seed, { reopen: colorScheme === "dark" });
+        if (colorScheme !== "light") {
+          await page.emulateMedia({ colorScheme });
+          await holdRouteState(page, item);
+        }
         const results = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
         await testInfo.attach(`axe ${key} ${colorScheme}.json.gz`, {
           body: gzipSync(JSON.stringify(results, null, 2)),

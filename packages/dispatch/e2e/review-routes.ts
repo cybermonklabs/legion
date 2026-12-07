@@ -158,9 +158,6 @@ export interface ReviewState {
    *  select's list), so its witness is the focused element while the popup shows and
    *  `openRouteState` checks that the focus is inside the witness. */
   readonly focusInWitness?: true;
-  /** Opened again before the dark scan, where the measured state closes when the scheme changes
-   *  (the native select may). `open` must then be safe to run from the open state. */
-  readonly reopenPerScheme?: true;
   /** The popup components this state opens, by their path under `web/src` (for example
    *  `features/ask-body/DeclineControl.tsx`), read by `review-state-components.test.ts`. */
   readonly opens: readonly string[];
@@ -280,6 +277,17 @@ async function pressTrigger(trigger: Locator): Promise<void> {
     "dialog"
   );
   await trigger.click();
+}
+
+/** A state's `open` and `trigger` as one fact, for a state whose whole open is one press of its
+ *  dialog trigger: `open` presses `trigger` through `pressTrigger`. */
+function pressing(trigger: (page: Page) => Locator): Pick<ReviewState, "open" | "trigger"> {
+  return {
+    open: async (page) => {
+      await pressTrigger(trigger(page));
+    },
+    trigger,
+  };
 }
 
 /** The top of `locator`'s box in the viewport, as `getBoundingClientRect()` reads it. */
@@ -602,12 +610,9 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
     // The row's one Filter (`PanelTrigger`), whose panel holds the five fields.
     covers: ['#main-content [data-control="control-row"] button[data-control="panel-trigger"]'],
     name: "filter-open",
-    open: async (page) => {
-      await pressTrigger(inboxFilterButton(page));
-    },
+    ...pressing(inboxFilterButton),
     opened: (page) => page.getByRole("dialog", { exact: true, name: "Filter" }),
     opens: ["components/PanelTrigger.tsx"],
-    trigger: inboxFilterButton,
   },
   {
     // Every field of the open Filter panel (Type, Urgency, Priority, Project, Assignee) is the
@@ -643,12 +648,9 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
     // 640 px of the row's width.
     covers: ['#main-content [data-control="control-row"] button[data-control="more-menu"]'],
     name: "more-open",
-    open: async (page) => {
-      await pressTrigger(inboxMoreButton(page));
-    },
+    ...pressing(inboxMoreButton),
     opened: moreMenu,
     opens: ["components/PanelTrigger.tsx", "components/MoreMenu.tsx"],
-    trigger: inboxMoreButton,
   },
   {
     // The row's main action, New message (`Inbox.tsx`, `BarAction`), the one action of the row
@@ -658,12 +660,9 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
       '#main-content [data-control="control-row"] button[data-control="bar-action"][aria-haspopup="dialog"]',
     ],
     name: "compose-open",
-    open: async (page) => {
-      await pressTrigger(inboxNewMessageButton(page));
-    },
+    ...pressing(inboxNewMessageButton),
     opened: composeDialog,
     opens: ["features/inbox/ComposeDialog.tsx"],
-    trigger: inboxNewMessageButton,
   },
 
   // --- The reading column's head (`ReadingPaneHead.tsx`) ---
@@ -732,13 +731,10 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
     ],
     name: "decline-open",
     // On the card the column shows at settle; the dialog is left open with nothing submitted.
-    open: async (page) => {
-      await pressTrigger(paneDeclineButton(page));
-    },
+    ...pressing(paneDeclineButton),
     opened: (page) =>
       inboxPane(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
     opens: ["features/ask-body/DeclineControl.tsx"],
-    trigger: paneDeclineButton,
   },
   {
     // Every session follower's "Unfollow" in a Recipients list of the reading column, which
@@ -844,12 +840,9 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
       '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
     ],
     name: "search-open",
-    open: async (page) => {
-      await pressTrigger(railSearchButton(page));
-    },
+    ...pressing(railSearchButton),
     opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
     opens: ["features/search/SearchPalette.tsx"],
-    trigger: railSearchButton,
   },
   {
     covers: {
@@ -1039,12 +1032,9 @@ const issueSpecStates: readonly [ReviewState, ...ReviewState[]] = [
     // The Spec toolbar's "Name version" trigger (`SpecToolbar.tsx`, visible text "Name").
     covers: ['button[aria-haspopup="dialog"][aria-label="Name version"]'],
     name: "name-version-open",
-    open: async (page) => {
-      await pressTrigger(specNameVersionButton(page));
-    },
+    ...pressing(specNameVersionButton),
     opened: (page) => page.getByRole("dialog", { exact: true, name: "Name this version" }),
     opens: ["features/doc/NameVersionDialog.tsx"],
-    trigger: specNameVersionButton,
   },
   {
     covers: {
@@ -1118,13 +1108,10 @@ const issueSpecStates: readonly [ReviewState, ...ReviewState[]] = [
     ],
     coversOn: OTHER_DOCUMENT_TABS,
     name: "doc-decline-open",
-    open: async (page) => {
-      await pressTrigger(declineButton(docAskCard(page)));
-    },
+    ...pressing((page) => declineButton(docAskCard(page))),
     opened: (page) =>
       docAskCard(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
     opens: ["features/ask-body/DeclineControl.tsx"],
-    trigger: (page) => declineButton(docAskCard(page)),
   },
   {
     // Every open ask block card's "Hand this question to" inside the document editor
@@ -1390,6 +1377,26 @@ const OTHER_ISSUES_TABLES: readonly string[] = [
 /** The table pages that draw the same `Pager` component as `project-issues` (W2, table 1). */
 const OTHER_PAGED_TABLES: readonly string[] = [...OTHER_ISSUES_TABLES, "priorities"];
 
+/** The answer field of an open ask card inside the Inbox drawer (`AskBody.tsx`,
+ *  `MentionField.tsx`). */
+const DRAWER_ANSWER_FIELD =
+  '[data-testid="inbox-drawer"] textarea[aria-label="Your answer"][data-picker-field~="references"]';
+
+/** The decline dialog's note field inside the Inbox drawer (`DeclineControl.tsx`,
+ *  `MentionField.tsx`). */
+const DRAWER_DECLINE_NOTE_FIELD =
+  '[data-testid="inbox-drawer"] [role="dialog"][aria-label="Decline to answer"] textarea[data-picker-field~="references"]';
+
+/** The Reply field of a thread card inside the Inbox drawer (`ThreadRowCard.tsx`,
+ *  `MentionComposer.tsx`). */
+const DRAWER_THREAD_REPLY_FIELD =
+  '[data-testid="inbox-drawer"] [data-inbox-thread-card] textarea[data-picker-field~="references"]';
+
+/** The Create issue dialog's "Spec (optional)" field (`CreateIssueDialog.tsx`,
+ *  `MentionField.tsx`). */
+const CREATE_ISSUE_SPEC_FIELD =
+  '[role="dialog"][aria-label="Create issue"] textarea[data-picker-field~="references"]';
+
 /** The `project-issues` states: host of the shell's shared parts (`coversOn: "every-route"`),
  *  host of the issues table's Filters, View and Pager, this page's own palette, shortcut list,
  *  columns, grouping, selection, epic flows, board states and reference pickers (W2). */
@@ -1400,12 +1407,9 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     covers: ['[data-testid="app-shell"] aside button[aria-keyshortcuts="C"]'],
     coversOn: "every-route",
     name: "create-issue-open",
-    open: async (page) => {
-      await pressTrigger(railNewIssueButton(page));
-    },
+    ...pressing(railNewIssueButton),
     opened: (page) => page.getByRole("dialog", { exact: true, name: "Create issue" }),
     opens: ["features/issue/CreateIssueDialog.tsx"],
-    trigger: railNewIssueButton,
   },
   {
     // The rail's Peek button on every page that draws it (`Sidebar.tsx`; `inbox` draws none).
@@ -1548,10 +1552,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     name: "drawer-recipients-open",
     open: async (page) => {
       const drawer = await openInboxDrawer(page);
-      await drawer
-        .locator('section[aria-label="Recipients"] > button[aria-expanded]')
-        .first()
-        .click();
+      await recipientsToggle(drawer).first().click();
     },
     opened: (page) =>
       inboxDrawer(page)
@@ -1585,15 +1586,12 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     name: "drawer-decline-open",
     open: async (page) => {
       const drawer = await openInboxDrawer(page);
-      await pressTrigger(
-        drawer.getByRole("button", { exact: true, name: "Decline to answer" }).first()
-      );
+      await pressTrigger(declineButton(drawer));
     },
     opened: (page) =>
       inboxDrawer(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
     opens: ["features/ask-body/DeclineControl.tsx"],
-    trigger: (page) =>
-      inboxDrawer(page).getByRole("button", { exact: true, name: "Decline to answer" }).first(),
+    trigger: (page) => declineButton(inboxDrawer(page)),
   },
   {
     // Every card's Priority and Snooze in the Inbox drawer (`Inbox.tsx`'s card actions,
@@ -1638,7 +1636,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
       const drawer = await openInboxDrawer(page);
       const card = drawer.locator("[data-inbox-row]").filter({ hasText: ROTATION_QUESTION });
       await expect(card).toBeVisible();
-      await card.locator('section[aria-label="Recipients"] > button[aria-expanded]').click();
+      await recipientsToggle(card).click();
       await pressTrigger(
         card
           .getByRole("list", { exact: true, name: "Followers" })
@@ -1740,9 +1738,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     // Every open ask card's "Your answer" field inside the Inbox drawer (`AskBody.tsx`,
     // `MentionField.tsx`).
-    covers: [
-      '[data-testid="inbox-drawer"] textarea[aria-label="Your answer"][data-picker-field~="references"]',
-    ],
+    covers: [DRAWER_ANSWER_FIELD],
     coversOn: "every-route",
     focusInWitness: true,
     name: "drawer-answer-ref-picker-open",
@@ -1754,42 +1750,30 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
           .first()
       );
     },
-    opened: (page) =>
-      page.locator(
-        'html:has([role="grid"][aria-label="References"]) [data-testid="inbox-drawer"] textarea[aria-label="Your answer"][data-picker-field~="references"]:focus'
-      ),
+    opened: (page) => focusedWhileReferencesShow(page, DRAWER_ANSWER_FIELD),
     opens: ["features/refs/RefPickerList.tsx"],
   },
   {
     // The decline dialog's "Note (optional)" field inside the Inbox drawer (`DeclineControl.tsx`,
     // `MentionField.tsx`).
-    covers: [
-      '[data-testid="inbox-drawer"] [role="dialog"][aria-label="Decline to answer"] textarea[data-picker-field~="references"]',
-    ],
+    covers: [DRAWER_DECLINE_NOTE_FIELD],
     coversOn: "every-route",
     focusInWitness: true,
     name: "drawer-decline-ref-picker-open",
     open: async (page) => {
       const drawer = await openInboxDrawer(page);
-      await pressTrigger(
-        drawer.getByRole("button", { exact: true, name: "Decline to answer" }).first()
-      );
+      await pressTrigger(declineButton(drawer));
       const dialog = drawer.getByRole("dialog", { exact: true, name: "Decline to answer" });
       await expect(dialog).toBeVisible();
       await openRefPickerByTyping(dialog.locator('textarea[data-picker-field~="references"]'));
     },
-    opened: (page) =>
-      page.locator(
-        'html:has([role="grid"][aria-label="References"]) [data-testid="inbox-drawer"] [role="dialog"][aria-label="Decline to answer"] textarea[data-picker-field~="references"]:focus'
-      ),
+    opened: (page) => focusedWhileReferencesShow(page, DRAWER_DECLINE_NOTE_FIELD),
     opens: ["features/refs/RefPickerList.tsx"],
   },
   {
     // The Reply field on every thread card inside the Inbox drawer (`ThreadRowCard.tsx`,
     // `ThreadBody.tsx`, `MentionComposer.tsx`).
-    covers: [
-      '[data-testid="inbox-drawer"] [data-inbox-thread-card] textarea[data-picker-field~="references"]',
-    ],
+    covers: [DRAWER_THREAD_REPLY_FIELD],
     coversOn: "every-route",
     focusInWitness: true,
     name: "drawer-thread-reply-ref-picker-open",
@@ -1799,18 +1783,13 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
         drawer.locator('[data-inbox-thread-card] textarea[data-picker-field~="references"]').first()
       );
     },
-    opened: (page) =>
-      page.locator(
-        'html:has([role="grid"][aria-label="References"]) [data-testid="inbox-drawer"] [data-inbox-thread-card] textarea[data-picker-field~="references"]:focus'
-      ),
+    opened: (page) => focusedWhileReferencesShow(page, DRAWER_THREAD_REPLY_FIELD),
     opens: ["features/refs/RefPickerList.tsx"],
   },
   {
     // The Create issue dialog's "Spec (optional)" field (`CreateIssueDialog.tsx`,
     // `MentionField.tsx`).
-    covers: [
-      '[role="dialog"][aria-label="Create issue"] textarea[data-picker-field~="references"]',
-    ],
+    covers: [CREATE_ISSUE_SPEC_FIELD],
     coversOn: "every-route",
     focusInWitness: true,
     name: "create-issue-ref-picker-open",
@@ -1820,10 +1799,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
       await expect(dialog).toBeVisible();
       await openRefPickerByTyping(dialog.locator('textarea[data-picker-field~="references"]'));
     },
-    opened: (page) =>
-      page.locator(
-        'html:has([role="grid"][aria-label="References"]) [role="dialog"][aria-label="Create issue"] textarea[data-picker-field~="references"]:focus'
-      ),
+    opened: (page) => focusedWhileReferencesShow(page, CREATE_ISSUE_SPEC_FIELD),
     opens: ["features/refs/RefPickerList.tsx"],
   },
 
@@ -1837,12 +1813,9 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
       '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
     ],
     name: "search-open",
-    open: async (page) => {
-      await pressTrigger(railSearchButton(page));
-    },
+    ...pressing(railSearchButton),
     opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
     opens: ["features/search/SearchPalette.tsx"],
-    trigger: railSearchButton,
   },
   {
     covers: {
@@ -1864,24 +1837,18 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     ],
     coversOn: OTHER_ISSUES_TABLES,
     name: "filters-open",
-    open: async (page) => {
-      await pressTrigger(projectFiltersButton(page));
-    },
+    ...pressing(projectFiltersButton),
     opened: (page) => page.getByRole("dialog", { exact: true, name: "Filters" }),
     opens: ["components/PanelTrigger.tsx"],
-    trigger: projectFiltersButton,
   },
   {
     // The issues table's "View" trigger (`DisplayMenu.tsx`, `PanelTrigger`).
     covers: ['[data-table-frame] button[data-control="display-menu"]'],
     coversOn: OTHER_ISSUES_TABLES,
     name: "view-open",
-    open: async (page) => {
-      await pressTrigger(issuesViewButton(page));
-    },
+    ...pressing(issuesViewButton),
     opened: (page) => page.getByRole("dialog", { exact: true, name: "View" }),
     opens: ["components/PanelTrigger.tsx"],
-    trigger: issuesViewButton,
   },
   {
     // The pager's "N per page" single-choice `MultiSelect` (`Pager.tsx`).
@@ -1898,60 +1865,10 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     opens: ["components/MultiSelect.tsx"],
   },
 
-  // --- `project-issues`'s own columns (W2, table 2) ---
-  {
-    // The table's "Columns" trigger (`ColumnsMenu.tsx`, `PanelTrigger`).
-    covers: ['#project-issues-panel button[data-control="columns-menu"]'],
-    name: "columns-open",
-    open: async (page) => {
-      await pressTrigger(page.locator('#project-issues-panel button[data-control="columns-menu"]'));
-    },
-    opened: (page) => page.getByRole("dialog", { exact: true, name: "Columns" }),
-    opens: ["components/PanelTrigger.tsx"],
-    trigger: (page) => page.locator('#project-issues-panel button[data-control="columns-menu"]'),
-  },
-  {
-    // Every text-column filter funnel in `project-issues` (Key, Title) is the same `PanelTrigger`
-    // (`ColumnFilter.tsx`).
-    covers: ['#project-issues-panel button[data-control="column-filter"][aria-haspopup="dialog"]'],
-    name: "column-filter-dialog-open",
-    open: async (page) => {
-      await pressTrigger(
-        page
-          .locator(
-            '#project-issues-panel button[data-control="column-filter"][aria-haspopup="dialog"]'
-          )
-          .first()
-      );
-    },
-    opened: (page) => page.getByRole("dialog", { name: /^Filter / }),
-    opens: ["components/PanelTrigger.tsx"],
-    trigger: (page) =>
-      page
-        .locator(
-          '#project-issues-panel button[data-control="column-filter"][aria-haspopup="dialog"]'
-        )
-        .first(),
-  },
-  {
-    // Every multi-select column filter funnel in `project-issues` (Priority, Queue, Status, Epic,
-    // Assignee, Created by, Labels, Claimed by, Open asks, Created) is the same `MultiSelect`
-    // (`ColumnFilter.tsx`).
-    covers: ['#project-issues-panel button[data-control="column-filter"][aria-haspopup="listbox"]'],
-    name: "column-filter-listbox-open",
-    open: async (page) => {
-      await openMultiSelect(
-        page,
-        page
-          .locator(
-            '#project-issues-panel button[data-control="column-filter"][aria-haspopup="listbox"]'
-          )
-          .first()
-      );
-    },
-    opened: (page) => openedMultiSelectPanel(page, "project-issues/column-filter-listbox-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  // --- `project-issues`'s own columns: the Columns dialog, the text column filters (Key,
+  // Title) and the multi-select column filters (Priority, Queue, Status, Epic, Assignee, Created
+  // by, Labels, Claimed by, Open asks, Created) ---
+  ...tableColumnStates("project-issues", "#project-issues-panel"),
 
   // --- `project-issues`'s own grouping, selection, epic and board states ---
   {
@@ -1995,6 +1912,8 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     // The selection bar's "Move to epic" single-choice `MultiSelect` (`issues-table-page.tsx`).
     covers: ['[data-control="selection-bar"] button[aria-haspopup="listbox"]'],
+    // The other table hosts mount the same IssueTableSelection (`IssuesTable.tsx`).
+    coversOn: OTHER_ISSUES_TABLES,
     name: "epic-picker-open",
     open: async (page, { seed }) => {
       const bar = await selectTwoIssues(page, seed.issue);
@@ -2019,6 +1938,8 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
       'section[aria-label="Interrupted table action"] button[aria-haspopup="dialog"]',
       '#project-issues-panel [role="alert"] button[aria-haspopup="dialog"]',
     ],
+    // The other table hosts mount the same IssueTableSelection and ConfirmDialog.
+    coversOn: OTHER_ISSUES_TABLES,
     name: "move-to-epic-open",
     open: async (page, { seed }) => {
       const bar = await selectTwoIssues(page, seed.issue);
@@ -2461,12 +2382,9 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
     name: "parent-status-open",
     // The dry run refuses the move, since the seeded issue has open children, so the question
     // opens before any write; it is left unanswered.
-    open: async (page) => {
-      await pressTrigger(closeIssueButton(page));
-    },
+    ...pressing(closeIssueButton),
     opened: (page) => page.getByRole("dialog", { name: /^Move [A-Z]+-\d+ to Done\?$/ }),
     opens: ["features/issue/parent-status/ParentStatusDialog.tsx"],
-    trigger: closeIssueButton,
   },
 
   // --- The issue margin (`coversOn` every other `issue-*` entry) ---
@@ -2536,13 +2454,10 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
     coversOn: OTHER_ISSUE_PAGES,
     name: "margin-decline-open",
     // The dialog is drawn in place, inside the sticky margin, and nothing is submitted.
-    open: async (page) => {
-      await pressTrigger(declineButton(marginAskCard(page)));
-    },
+    ...pressing((page) => declineButton(marginAskCard(page))),
     opened: (page) =>
       issueMargin(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
     opens: ["features/ask-body/DeclineControl.tsx"],
-    trigger: (page) => declineButton(marginAskCard(page)),
   },
   {
     covers: [
@@ -2612,12 +2527,9 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
     ],
     coversOn: OTHER_ISSUE_PAGES,
     name: "search-open",
-    open: async (page) => {
-      await pressTrigger(railSearchButton(page));
-    },
+    ...pressing(railSearchButton),
     opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
     opens: ["features/search/SearchPalette.tsx"],
-    trigger: railSearchButton,
   },
   {
     covers: {
@@ -2697,13 +2609,10 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
       `${CONVERSATION_TURNS} > li[data-turn^="ask:"] article[data-ask-card] button[aria-haspopup="dialog"]:not(section[aria-label="Recipients"] *)`,
     ],
     name: "turn-decline-open",
-    open: async (page) => {
-      await pressTrigger(declineButton(turnAskCard(page)));
-    },
+    ...pressing((page) => declineButton(turnAskCard(page))),
     opened: (page) =>
       turnAskCard(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
     opens: ["features/ask-body/DeclineControl.tsx"],
-    trigger: (page) => declineButton(turnAskCard(page)),
   },
   {
     // The Conversation list's ask card's "Hand this question to" (`AskHandOn.tsx`).
@@ -2821,13 +2730,10 @@ const issueDashboardStates: readonly [ReviewState, ...ReviewState[]] = [
     covers: [`${WAITING_QUESTION} button[aria-haspopup="dialog"]`],
     name: "waiting-decline-open",
     // The dialog is drawn in place in the item, and nothing is submitted.
-    open: async (page) => {
-      await pressTrigger(waitingDeclineButton(page));
-    },
+    ...pressing(waitingDeclineButton),
     opened: (page) =>
       waitingList(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
     opens: ["features/ask-body/DeclineControl.tsx"],
-    trigger: waitingDeclineButton,
   },
   {
     // The waiting question's "Hand this question to" (`AskHandOn.tsx`).
@@ -2943,23 +2849,17 @@ const issueArtifactsStates: readonly [ReviewState, ...ReviewState[]] = [
       '#issue-artifacts-panel [data-control="control-row"] button[data-control="more-menu"]',
     ],
     name: "more-open",
-    open: async (page) => {
-      await pressTrigger(artifactsMoreButton(page));
-    },
+    ...pressing(artifactsMoreButton),
     opened: moreMenu,
     opens: ["components/PanelTrigger.tsx", "components/MoreMenu.tsx"],
-    trigger: artifactsMoreButton,
   },
   {
     // Every document row's approval chip (`ArtifactsTab.tsx`, `ApprovalChip.tsx`).
     covers: ['#issue-artifacts-panel li[data-testid^="artifact-"] button[aria-haspopup="dialog"]'],
     name: "reviews-open",
-    open: async (page) => {
-      await pressTrigger(artifactsPlanChip(page));
-    },
+    ...pressing(artifactsPlanChip),
     opened: (page) => page.getByRole("dialog", { exact: true, name: "Reviews" }),
     opens: ["features/doc/ApprovalChip.tsx"],
-    trigger: artifactsPlanChip,
   },
 ];
 
@@ -2986,12 +2886,9 @@ const issuePlanStates: readonly [ReviewState, ...ReviewState[]] = [
     // The tab's approval chip (`PlanTab.tsx`, `ApprovalChip.tsx`).
     covers: ['[data-testid="plan-approval"] button[aria-haspopup="dialog"]'],
     name: "reviews-open",
-    open: async (page) => {
-      await pressTrigger(planChip(page));
-    },
+    ...pressing(planChip),
     opened: (page) => page.getByRole("dialog", { exact: true, name: "Reviews" }),
     opens: ["features/doc/ApprovalChip.tsx"],
-    trigger: planChip,
   },
   {
     // Every plan task's Referenced by (`PlanTab.tsx`, `BlockReferences`). Not `coversOn`
@@ -3052,12 +2949,9 @@ const issueArtifactStates: readonly [ReviewState, ...ReviewState[]] = [
     // The header's "Name version" trigger (`ArtifactHeader.tsx`, `NameVersionDialog.tsx`).
     covers: ['[data-testid="artifact-header"] button[aria-haspopup="dialog"]'],
     name: "name-version-open",
-    open: async (page) => {
-      await pressTrigger(artifactNameVersionButton(page));
-    },
+    ...pressing(artifactNameVersionButton),
     opened: (page) => page.getByRole("dialog", { exact: true, name: "Name this version" }),
     opens: ["features/doc/NameVersionDialog.tsx"],
-    trigger: artifactNameVersionButton,
   },
   {
     covers: {
@@ -3224,8 +3118,8 @@ const GENERIC_SHORTCUT_PAGES: readonly string[] = [
 ];
 
 /** The three per-table column states (Columns dialog, text column filter dialog, multi-select
- *  column filter listbox) scoped to `scope`, shared by `priority`, `priorities`,
- *  `priorities-in-flight` and `priorities-backlog` (W2, table 2). */
+ *  column filter listbox) scoped to `scope`, shared by `project-issues`, `priority`,
+ *  `priorities`, `priorities-in-flight` and `priorities-backlog` (W2, table 2). */
 function tableColumnStates(
   entryName: string,
   scope: string
@@ -3238,24 +3132,18 @@ function tableColumnStates(
       // The table's "Columns" trigger (`ColumnsMenu.tsx`, `PanelTrigger`).
       covers: [columnsTrigger],
       name: "columns-open",
-      open: async (page) => {
-        await pressTrigger(page.locator(columnsTrigger));
-      },
+      ...pressing((page) => page.locator(columnsTrigger)),
       opened: (page) => page.getByRole("dialog", { exact: true, name: "Columns" }),
       opens: ["components/PanelTrigger.tsx"],
-      trigger: (page) => page.locator(columnsTrigger),
     },
     {
       // Every text-column filter funnel in this table is the same `PanelTrigger`
       // (`ColumnFilter.tsx`).
       covers: [dialogFilterTrigger],
       name: "column-filter-dialog-open",
-      open: async (page) => {
-        await pressTrigger(page.locator(dialogFilterTrigger).first());
-      },
+      ...pressing((page) => page.locator(dialogFilterTrigger).first()),
       opened: (page) => page.getByRole("dialog", { name: /^Filter / }),
       opens: ["components/PanelTrigger.tsx"],
-      trigger: (page) => page.locator(dialogFilterTrigger).first(),
     },
     {
       // Every multi-select column filter funnel in this table is the same `MultiSelect`
@@ -3615,12 +3503,9 @@ const agentsStates: readonly [ReviewState, ...ReviewState[]] = [
       '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
     ],
     name: "search-open",
-    open: async (page) => {
-      await pressTrigger(railSearchButton(page));
-    },
+    ...pressing(railSearchButton),
     opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
     opens: ["features/search/SearchPalette.tsx"],
-    trigger: railSearchButton,
   },
   {
     covers: {
@@ -3657,12 +3542,9 @@ const priorityStates: readonly [ReviewState, ...ReviewState[]] = [
     ],
     coversOn: GENERIC_PALETTE_PAGES,
     name: "search-open",
-    open: async (page) => {
-      await pressTrigger(railSearchButton(page));
-    },
+    ...pressing(railSearchButton),
     opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
     opens: ["features/search/SearchPalette.tsx"],
-    trigger: railSearchButton,
   },
   {
     covers: {
@@ -3737,12 +3619,9 @@ const prioritiesStates: readonly [ReviewState, ...ReviewState[]] = [
     // The priorities table's "View" trigger (`priority-table-controls.tsx`, `DisplayMenu.tsx`).
     covers: ['#priorities-order-panel button[data-control="display-menu"]'],
     name: "view-open",
-    open: async (page) => {
-      await pressTrigger(prioritiesViewButton(page));
-    },
+    ...pressing(prioritiesViewButton),
     opened: (page) => page.getByRole("dialog", { exact: true, name: "View" }),
     opens: ["components/PanelTrigger.tsx"],
-    trigger: prioritiesViewButton,
   },
   ...tableColumnStates("priorities", "#priorities-order-panel"),
   {
@@ -3811,9 +3690,9 @@ const prioritiesBacklogStates: readonly [ReviewState, ...ReviewState[]] = tableC
 const settingsStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     // Every listbox picker on Settings ("Default assignee", "Default assignee of KEY", "Source
-    // project", "Legion project", which read "alice" and "Choose a project" at main) is the same
-    // `MultiSelect` component (`ProjectsSection.tsx`, `ArchitectureSourcesSection.tsx`,
-    // `LegionDaemonsSection.tsx`).
+    // project", "Legion project", which read "alice" and "Choose a project" in the opener read of
+    // 2026-12-04) is the same `MultiSelect` component (`ProjectsSection.tsx`,
+    // `ArchitectureSourcesSection.tsx`, `LegionDaemonsSection.tsx`).
     covers: ['#main-content button[aria-haspopup="listbox"]'],
     name: "assignee-picker-open",
     open: async (page) => {
@@ -3872,12 +3751,9 @@ const deliveryStates: readonly [ReviewState, ...ReviewState[]] = [
     // The control row's "Filter · N" trigger (`DeliveryPage.tsx`, `PanelTrigger`).
     covers: ['#main-content [data-control="control-row"] button[data-control="panel-trigger"]'],
     name: "filter-open",
-    open: async (page) => {
-      await pressTrigger(deliveryFilterButton(page));
-    },
+    ...pressing(deliveryFilterButton),
     opened: (page) => page.getByRole("dialog", { exact: true, name: "Filter" }),
     opens: ["components/PanelTrigger.tsx"],
-    trigger: deliveryFilterButton,
   },
   {
     // Every non-Repository facet inside the Filter panel is the same `Facet` (`MultiSelect`)
@@ -4050,32 +3926,26 @@ const AGENT_REFERENCES_FIELD = `${FRONT_LIVE_VIEW} textarea[data-agent-message][
 const AGENT_SLASH_COMMANDS_FIELD = `${FRONT_LIVE_VIEW} textarea[data-agent-message][data-picker-field~="slash-commands"]`;
 
 /** The `agent-live` states: the live view's own openers, each drawn by the replay
- *  `ReviewWrites.prepareAgentLive` publishes (W2, W4), and its palette and shortcut list, which
- *  hold the agent workspace's keys that the open view enables. */
+ *  `ReviewWrites.prepareAgentLive` publishes, and its palette and shortcut list, which hold the
+ *  agent workspace's keys that the open view enables. */
 const agentLiveStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     // The live view's one question mark under the message box (`MessageBoxHelp.tsx`).
     covers: [`${FRONT_LIVE_VIEW} button[data-testid="agent-help"]`],
     name: "help-open",
-    open: async (page) => {
-      await pressTrigger(agentHelpButton(page));
-    },
+    ...pressing(agentHelpButton),
     opened: (page) =>
       frontLiveView(page).getByRole("dialog", { exact: true, name: "What the message box does" }),
     opens: ["features/agent-view/MessageBoxHelp.tsx"],
-    trigger: agentHelpButton,
   },
   {
     // The live view's one context ring, beside the question mark (`ContextRing.tsx`).
     covers: [`${FRONT_LIVE_VIEW} button[data-testid="agent-context-ring"]`],
     name: "context-open",
-    open: async (page) => {
-      await pressTrigger(contextRingButton(page));
-    },
+    ...pressing(contextRingButton),
     opened: (page) =>
       frontLiveView(page).getByRole("dialog", { exact: true, name: "Context window" }),
     opens: ["components/ContextRing.tsx"],
-    trigger: contextRingButton,
   },
   {
     // Every tool call's fold (`AgentThread.tsx`'s `ToolCall`): one component, drawn for each call
@@ -4131,12 +4001,9 @@ const agentLiveStates: readonly [ReviewState, ...ReviewState[]] = [
     // The palette differs from the generic one `priority/search-open` hosts by the workspace's
     // actions the open view enables, "Close active pane" and "Focus left pane"
     // (`MountedLiveViews.tsx`).
-    open: async (page) => {
-      await pressTrigger(railSearchButton(page));
-    },
+    ...pressing(railSearchButton),
     opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
     opens: ["features/search/SearchPalette.tsx"],
-    trigger: railSearchButton,
   },
   {
     covers: {
@@ -4268,12 +4135,9 @@ const projectArchitectureStates: readonly [ReviewState, ...ReviewState[]] = [
       '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
     ],
     name: "search-open",
-    open: async (page) => {
-      await pressTrigger(railSearchButton(page));
-    },
+    ...pressing(railSearchButton),
     opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
     opens: ["features/search/SearchPalette.tsx"],
-    trigger: railSearchButton,
   },
   {
     covers: {
@@ -4419,12 +4283,9 @@ const projectDocumentsStates: readonly [ReviewState, ...ReviewState[]] = [
       '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
     ],
     name: "search-open",
-    open: async (page) => {
-      await pressTrigger(railSearchButton(page));
-    },
+    ...pressing(railSearchButton),
     opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
     opens: ["features/search/SearchPalette.tsx"],
-    trigger: railSearchButton,
   },
   {
     covers: {
@@ -4486,12 +4347,9 @@ const projectDocumentStates: readonly [ReviewState, ...ReviewState[]] = [
     // approval, so the header draws no approval chip (`ArtifactHeader.tsx`).
     covers: ['[data-testid="artifact-header"] button[aria-haspopup="dialog"]'],
     name: "name-version-open",
-    open: async (page) => {
-      await pressTrigger(artifactNameVersionButton(page));
-    },
+    ...pressing(artifactNameVersionButton),
     opened: (page) => page.getByRole("dialog", { exact: true, name: "Name this version" }),
     opens: ["features/doc/NameVersionDialog.tsx"],
-    trigger: artifactNameVersionButton,
   },
   {
     covers: {
@@ -4517,9 +4375,7 @@ const projectDocumentStates: readonly [ReviewState, ...ReviewState[]] = [
     name: "document-unsubscribe-open",
     // The watcher `prepare` writes hears the runbook, so the page lists it. The dialog is left
     // open with nothing confirmed.
-    open: async (page) => {
-      await pressTrigger(documentUnsubscribeButton(page));
-    },
+    ...pressing(documentUnsubscribeButton),
     opened: (page) =>
       page
         .locator("#main-content")
@@ -4527,7 +4383,6 @@ const projectDocumentStates: readonly [ReviewState, ...ReviewState[]] = [
         .getByRole("dialog", { exact: true, name: "Unsubscribe" }),
     opens: ["features/issue/UnsubscribeDialog.tsx"],
     prepare: (writes, seed) => writes.documentWatcher(seed),
-    trigger: documentUnsubscribeButton,
   },
 
   // --- The margin's ask card (`AskCard.tsx`, `AskBody.tsx`, `AskRecipients.tsx`) ---
@@ -4585,13 +4440,10 @@ const projectDocumentStates: readonly [ReviewState, ...ReviewState[]] = [
     ],
     name: "decline-open",
     // The dialog is drawn in place, inside the sticky margin, and nothing is submitted.
-    open: async (page) => {
-      await pressTrigger(declineButton(marginAskCard(page)));
-    },
+    ...pressing((page) => declineButton(marginAskCard(page))),
     opened: (page) =>
       issueMargin(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
     opens: ["features/ask-body/DeclineControl.tsx"],
-    trigger: (page) => declineButton(marginAskCard(page)),
   },
   {
     // The margin ask card's "Hand this question to" (`AskHandOn.tsx`): the document margin,
@@ -4615,12 +4467,9 @@ const projectDocumentStates: readonly [ReviewState, ...ReviewState[]] = [
       '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
     ],
     name: "search-open",
-    open: async (page) => {
-      await pressTrigger(railSearchButton(page));
-    },
+    ...pressing(railSearchButton),
     opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
     opens: ["features/search/SearchPalette.tsx"],
-    trigger: railSearchButton,
   },
   {
     covers: {
@@ -4711,10 +4560,10 @@ const ISSUE_PARTS =
 const NO_OPENER_OF_ITS_OWN =
   "No opener of its own at 1280 px in the review corpus (the opener read of 2026-12-04).";
 
-/** What the opener read of the pages main did not scan found on `issue-steps` and
- *  `issue-collaborators` (W2): openers of the issue header and the margin only. */
+/** What the opener read of 2026-12-04 found on `issue-steps` and `issue-collaborators` (W2), on
+ *  the layout stress seed: openers of the issue header and the margin only. */
 const ISSUE_TAB_HEADER_ONLY =
-  "No opener of its own at 1280 px: at main, on the layout stress seed, it drew only the issue " +
+  "No opener of its own at 1280 px: on the layout stress seed, it drew only the issue " +
   'header\'s and the margin\'s ("Details", "Edit labels", "+3, show all 13 labels", "Reaches 6"; ' +
   "the opener read of 2026-12-04).";
 
@@ -4909,7 +4758,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
             connected,
             page
               .locator("[data-margin-item] [data-decision-statements]")
-              .getByText("One command, a seeded corpus, a signed-in browser."),
+              .getByText(SHAPED_BLOCK_WORDS),
           ]
         : [connected];
     },
@@ -5054,9 +4903,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // mask, because the words are the spec block `e2e/review-seed.ts` names.
     ready: (page) => [
       page.getByRole("region", { name: "Waiting for your review" }),
-      page
-        .locator("[data-decision-statements]")
-        .getByRole("link", { name: "One command, a seeded corpus, a signed-in browser." }),
+      page.locator("[data-decision-statements]").getByRole("link", { name: SHAPED_BLOCK_WORDS }),
     ],
     states: issueDecisionsStates,
   },
@@ -5463,8 +5310,8 @@ export function routeStateCovers(route: ReviewedRoute): readonly string[] {
   );
 }
 
-/** The popup components under `web/src` that no state opens, each with why: test 7 of W1
- *  (`e2e/__tests__/review-state-components.test.ts`) holds every file that draws a popup to a
+/** The popup components under `web/src` that no state opens, each with why:
+ *  `e2e/__tests__/review-state-components.test.ts` holds every file that draws a popup to a
  *  state's `opens` or to this list. */
 export const notReviewedPopups: Readonly<Record<string, string>> = {
   "app.tsx":
@@ -5481,14 +5328,14 @@ export const notReviewedPopups: Readonly<Record<string, string>> = {
   "features/conversation/ConversationTab.tsx":
     "Its dialog is the phone's thread view (`phoneThread`), drawn only below 1280 px.",
   "features/issue-page/IssueAddMenu.tsx":
-    "It belongs to the opt-in new issue page (INFRA-1196), a non-goal of the parent, which no " +
-    "route of the review table draws.",
+    "It belongs to the opt-in new issue page (INFRA-1196), which no route of the review table " +
+    "draws.",
   "features/issue-page/contents-frame.tsx":
-    "It belongs to the opt-in new issue page (INFRA-1196), a non-goal of the parent, which no " +
-    "route of the review table draws.",
+    "It belongs to the opt-in new issue page (INFRA-1196), which no route of the review table " +
+    "draws.",
   "features/issue-page/threads/NewThread.tsx":
-    "It belongs to the opt-in new issue page (INFRA-1196), a non-goal of the parent, which no " +
-    "route of the review table draws.",
+    "It belongs to the opt-in new issue page (INFRA-1196), which no route of the review table " +
+    "draws.",
   "features/margin/Margin.tsx":
     "Its `aria-modal` holds only on the phone's Details sheet, drawn only below 1280 px.",
   "features/margin/MarginSheet.tsx":
@@ -5509,8 +5356,8 @@ const SEARCH_OPEN_STATES: readonly [string, ...string[]] = [
   "project-architecture/search-open",
 ];
 
-/** Every `shortcuts-open`: the shortcut list as each page that draws it its own way draws it.
- *  `agents` names one where its list differs from the generic one (W2). */
+/** Every `shortcuts-open`: the generic shortcut list (`answers`'s) and the list of each page that
+ *  draws its own, each named where that page's list differs from the generic one (W2). */
 const SHORTCUTS_OPEN_STATES: readonly [string, ...string[]] = [
   "answers/shortcuts-open",
   "inbox/shortcuts-open",
@@ -5534,9 +5381,9 @@ const SAME_CONFIRM_AS_MOVE =
 
 /** Every trigger of each dialog that a state opens, one entry each (W2, "Dialog triggers"),
  *  traced from the code at main `6fe28d84` on 2026-12-04. A dialog of `notReviewedPopups` has
- *  none. A `button` or `submit` carries `aria-haspopup="dialog"`, which test 7 of W1 reads on its
- *  JSX element and the opener rows read on the page; every other kind is no button and says why
- *  it carries none. */
+ *  none. A `button` or `submit` carries `aria-haspopup="dialog"`, which
+ *  `e2e/__tests__/review-state-components.test.ts` reads on its JSX element and the opener rows
+ *  read on the page; every other kind is no button and says why it carries none. */
 export const dialogTriggers: readonly DialogTrigger[] = [
   {
     dialog: "components/PanelTrigger.tsx",
@@ -5905,7 +5752,7 @@ export const dialogTriggers: readonly DialogTrigger[] = [
       "No: drawn only on a closed issue, and no scanned issue page is closed; the same dialog " +
       'in the same mount as "Close issue".',
     states: ["issue-conversation/parent-status-open"],
-    text: 'aria-label="Reopen issue"',
+    text: 'aria-label={pendingStatus === "backlog" ? "Reopen issue — Reopening…" : "Reopen issue"}',
   },
   {
     dialog: "features/issue/parent-status/ParentStatusDialog.tsx",

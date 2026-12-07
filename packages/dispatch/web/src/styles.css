@@ -703,9 +703,25 @@ html:has([data-issue-page]) {
   }
 }
 
+/* End padding supplies scroll range, not focus clearance. The fixed Selected issues bar
+   needs its whole observed band reserved for native document focus scrolling. */
+html {
+  scroll-padding-bottom: var(--selection-bar-top, 0px);
+}
+
+/* Native textarea focus can scroll its caret without using the control's scroll margin.
+   Reserve the observed Agents band on the document only while its list holds focus.
+   The broadcast composer's own controls are outside that list and keep the normal baseline. */
+html:has([data-agents-list]:focus-within) {
+  scroll-padding-bottom: max(var(--broadcast-foot-top, 0px), var(--selection-bar-top, 0px));
+}
+
 @media (width < 80rem) {
   html {
-    scroll-padding-bottom: 5rem;
+    scroll-padding-bottom: max(5rem, var(--selection-bar-top, 0px));
+  }
+  html:has([data-agents-list]:focus-within) {
+    scroll-padding-bottom: max(5rem, var(--broadcast-foot-top, 0px), var(--selection-bar-top, 0px));
   }
   /* The padding keeps what a scroll brings into view clear of the review sheet at the foot of
      the screen. The new issue page has no such sheet: its panel is Details, which opens over the

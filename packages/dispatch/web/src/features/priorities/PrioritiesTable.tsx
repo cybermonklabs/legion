@@ -335,9 +335,13 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
                 expanded={row.getIsExpanded()}
                 heading={
                   <>
-                    {heading}
+                    {heading}{" "}
                     {continued ? (
-                      <span className={`font-normal ${textMutedOnSurfaceMuted}`}>(continued)</span>
+                      <>
+                        <span className={`font-normal ${textMutedOnSurfaceMuted}`}>
+                          (continued)
+                        </span>{" "}
+                      </>
                     ) : null}
                     <span className={`font-normal ${textMutedOnSurfaceMuted}`}>{count}</span>
                   </>

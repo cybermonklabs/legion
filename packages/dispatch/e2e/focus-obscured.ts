@@ -15,10 +15,12 @@
  *  the page through `evaluateWithBoxClip` (`e2e/box-clip.ts`). */
 import { expect, type Locator, type Page } from "@playwright/test";
 
+import { SETTLED } from "./accessibility-gate";
 import { type Edges, evaluateWithBoxClip } from "./box-clip";
+import { settledValue } from "./settled";
 
 /** Maximum Tab presses `walkFocus` takes before stopping and failing the row.
- *  The most presses a settled page took at main was 164 (`project-issues`, measured 2026-12-04),
+ *  The most presses a settled page took was 164 (`project-issues`, measured 2026-12-04),
  *  and a state adds only what it reveals, so 400 is more than twice the most measured, and a walk
  *  that reaches it fails. */
 export const FOCUS_BOUND = 400;
@@ -70,7 +72,9 @@ export interface ReadFocusCoverOptions {
   readonly recheckMs?: number;
 }
 
-/** Return shape of `readFocusCover` when `settleFrames` or `recheckMs` is given. */
+/** What `readFocusCover` returns in every mode: the reading, whether it settled, and whether it
+ *  stayed covered. With no option it is one reading, settled, that stayed covered where it is
+ *  covered; `settleFrames` and `recheckMs` say how each mode reads the other two. */
 export interface FocusCoverSample {
   readonly reading: FocusCoverReading;
   readonly settled: boolean;
@@ -435,8 +439,8 @@ export async function readFocusCover(options?: ReadFocusCoverOptions): Promise<F
       return false;
     };
 
-    // Returns the chain of stacking-context nodes from root down to the element's own
-    // stacking-context entry (each item carries its element and its effective numeric z-index).
+    // The element and each ancestor that establishes a stacking context, from the root down to
+    // the element itself.
     const stackingChain = (el: Element): Element[] => {
       const chain: Element[] = [];
       for (let at: Element | null = el; at !== null; at = at.parentElement) {
@@ -453,21 +457,26 @@ export async function readFocusCover(options?: ReadFocusCoverOptions): Promise<F
       return (rel & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
     };
 
-    // Whether `part` paints above `target` strictly by CSS paint order (never hit-testing).
-    const paintsAbove = (part: Element, target: Element): boolean => {
+    // The focused element's top-layer root and stacking chain, read once for every candidate:
+    // a reading changes nothing in the page.
+    const activeTop = topLayerRootOf(active);
+    const activeChain = stackingChain(active);
+
+    // Whether `part` paints above the focused element strictly by CSS paint order (never
+    // hit-testing).
+    const paintsAbove = (part: Element): boolean => {
       const partTop = topLayerRootOf(part);
-      const targetTop = topLayerRootOf(target);
-      if (partTop !== targetTop) {
-        if (targetTop !== null && partTop === null) return false;
-        if (partTop !== null && targetTop === null) return true;
-        if (partTop !== null && targetTop !== null) {
+      if (partTop !== activeTop) {
+        if (activeTop !== null && partTop === null) return false;
+        if (partTop !== null && activeTop === null) return true;
+        if (partTop !== null && activeTop !== null) {
           // Both in distinct top-layer elements: later one in DOM/open order paints above.
-          return isAfterInDocument(partTop, targetTop);
+          return isAfterInDocument(partTop, activeTop);
         }
       }
 
       const chainA = stackingChain(part);
-      const chainB = stackingChain(target);
+      const chainB = activeChain;
       const len = Math.min(chainA.length, chainB.length);
       let diverge = 0;
       while (diverge < len && chainA[diverge] === chainB[diverge]) {
@@ -476,11 +485,11 @@ export async function readFocusCover(options?: ReadFocusCoverOptions): Promise<F
 
       // One element is an ancestor of the other in the stacking chain.
       if (diverge === len) {
-        // Since we already excluded `part.contains(target)`, if one is ancestor of the other,
-        // `target` is an ancestor of `part` (`chainB` is shorter, `target` is `chainB[len - 1]`).
-        // A descendant `part` inside `target` paints above `target`'s background/border unless
-        // `part` has a negative z-index within `target`'s stacking context (which paints behind
-        // `target`'s content, or behind `target` itself if `target` doesn't form a stacking context).
+        // Since we already excluded `part.contains(active)`, if one is ancestor of the other,
+        // the focused element is an ancestor of `part` (`chainB` is shorter, the focused element
+        // is `chainB[len - 1]`). A descendant `part` inside it paints above its background and
+        // border unless `part` has a negative z-index within its stacking context (which paints
+        // behind its content, or behind it itself if it doesn't form a stacking context).
         const childInTarget = chainA[diverge];
         if (childInTarget !== undefined) {
           const z = numericZIndex(childInTarget, styleOf(childInTarget));
@@ -598,7 +607,7 @@ export async function readFocusCover(options?: ReadFocusCoverOptions): Promise<F
       if (pos !== "fixed" && pos !== "sticky") continue;
       if (style.visibility === "hidden" || style.visibility === "collapse") continue;
       if (hasZeroOpacityOrDisplayNone(candidate)) continue;
-      if (!paintsAbove(candidate, active)) continue;
+      if (!paintsAbove(candidate)) continue;
 
       const boxes = drawnBoxesOf(candidate).filter((box) => overlaps(box, visibleBox));
       if (boxes.length === 0) continue;
@@ -772,6 +781,46 @@ function focusStartsInWitnessOrModal(witnessEl: Element | null): boolean {
   }
 }
 
+/** A same-element Tab is a wrap only inside a modal with no other sequential focus stop.
+ *  Read native tabIndex and rendered/inert/disabled state, not a count of button-like tags.
+ *  Clipped or covered controls remain Tab stops and must still be read by the cover reader.
+ *  Unknown shadow focus scopes conservatively keep the ordinary same-element rule. */
+function focusIsOnlyModalTabStop(): boolean {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement)) return false;
+  if (active.tabIndex < 0 && !active.isContentEditable) return false;
+  let modal = active.closest('[aria-modal="true"]');
+  try {
+    modal = active.closest('dialog:modal, [aria-modal="true"]');
+  } catch {
+    // Engines without :modal still expose the app's aria-modal dialogs.
+  }
+  if (modal === null || !modal.checkVisibility({ visibilityProperty: true })) return false;
+  const walker = document.createTreeWalker(modal, NodeFilter.SHOW_ELEMENT);
+  for (let node: Node | null = walker.currentNode; node !== null; node = walker.nextNode()) {
+    if (!(node instanceof HTMLElement || node instanceof SVGElement) || node === active) continue;
+    if (node.closest("[inert]") !== null || node.matches(":disabled")) continue;
+    if (!node.checkVisibility({ visibilityProperty: true, contentVisibilityAuto: true })) continue;
+    if (node.shadowRoot !== null) return false;
+    if (node.hasAttribute("tabindex") && node.tabIndex < 0) continue;
+    if (node.tabIndex >= 0 || (node instanceof HTMLElement && node.isContentEditable)) return false;
+    // Chromium can add a native stop for a scroll region or a media control without reflecting
+    // that stop in tabIndex. Do not mistake either for non-interactive dialog content.
+    const style = getComputedStyle(node);
+    if (
+      (!node.contains(active) &&
+        /auto|scroll/.test(style.overflowY) &&
+        node.scrollHeight > node.clientHeight) ||
+      (!node.contains(active) &&
+        /auto|scroll/.test(style.overflowX) &&
+        node.scrollWidth > node.clientWidth) ||
+      (node instanceof HTMLMediaElement && node.controls)
+    )
+      return false;
+  }
+  return true;
+}
+
 /**
  * Walks keyboard focus through `page` with Tab up to `bound` presses (`FOCUS_BOUND` by default).
  *
@@ -786,8 +835,9 @@ function focusStartsInWitnessOrModal(witnessEl: Element | null): boolean {
  * - Rechecks every covered reading on every animation frame for `COVER_RECHECK_MS` (500 ms),
  *   counting only covers that persist throughout, and prints a `FOCUS-COVERED` line for each.
  * - Stops when focus leaves the page (`body` or none), returns to an already-seen element by
- *   identity (staying on the same element, such as a date input's segments, is not a return),
- *   when `witness` closes, or at `bound`.
+ *   identity, when `witness` closes, or at `bound`. Staying on the same element, such as a date
+ *   input's segments, is not a return unless it is the open modal's only Tab stop. That return
+ *   still reads the element's visible box and covers after the press.
  */
 export async function walkFocus(
   page: Page,
@@ -796,7 +846,7 @@ export async function walkFocus(
   const bound = options.bound ?? FOCUS_BOUND;
   const witness = options.witness;
   const route = options.route ?? "page";
-  const state = options.state ?? "settled";
+  const state = options.state ?? SETTLED;
 
   const seenIds = new Set<number>();
   const elements: FocusElementDescription[] = [];
@@ -805,51 +855,51 @@ export async function walkFocus(
 
   let presses = 0;
   let lastId: number | null = null;
-  let startFromCurrentFocus = false;
 
   // R3 start rule: keep the current focus when it lies inside the state's witness (moving focus
   // out of a menu or picker closes it) or inside an open modal dialog (`aria-modal="true"`, or a
   // `<dialog>` matching `:modal`, since a keyboard user in a modal cannot reach the page behind
-  // it); otherwise reset to the top of `body` through the sentinel. Read inside `expect.poll`
-  // rather than branching on a single-instant probe.
-  await expect
-    .poll(
-      async () => {
-        if (witness !== undefined) {
-          const visible = await witness.isVisible();
-          if (!visible) return true;
-          startFromCurrentFocus = await witness.evaluate(focusStartsInWitnessOrModal);
-          return true;
-        }
-        startFromCurrentFocus = await page.evaluate(focusStartsInWitnessOrModal, null);
-        return true;
-      },
-      {
-        message:
-          "reading whether initial focus lies inside the state's witness or an open modal dialog",
-      }
-    )
-    .toBe(true);
+  // it); otherwise reset to the top of `body` through the sentinel. The choice is read until two
+  // reads a poll apart agree, so a dialog that moves focus in a later commit is read where focus
+  // came to rest. A witness that has closed starts from the sentinel, and the reading after it
+  // stops the walk as "state closed".
+  const start = await settledValue(
+    "whether initial focus lies inside the state's witness or an open modal dialog",
+    async () => {
+      if (witness === undefined) return page.evaluate(focusStartsInWitnessOrModal, null);
+      // Read again by settledValue until two reads a poll apart agree, so no single instant's
+      // answer decides whether the witness is still there to start from.
+      if (!(await witness.isVisible())) return "witness closed";
+      return witness.evaluate(focusStartsInWitnessOrModal);
+    }
+  );
+  const startFromCurrentFocus = start === true;
 
   const recordReading = async (reading: FocusCoverReading): Promise<FocusStopReason | null> => {
     if (!reading.active || reading.id === null || reading.description === null) {
       return "left the page";
     }
-    if (reading.id === lastId) {
-      // Focus stayed on the same element (for example, moving between segments of a date input):
-      // neither a new element nor a return.
+    const sameElement = reading.id === lastId;
+    // One read of the modal's Tab stops, taken after this press's reading held across two
+    // frames, decides whether the press wrapped: the stops are the modal's DOM as it stands
+    // after the press, which the settled reading of the same element already waited for.
+    const singleModalReturn = sameElement && (await page.evaluate(focusIsOnlyModalTabStop));
+    if (sameElement && !singleModalReturn) {
+      // A date input's segments, or a broken trap with other controls, is not a return.
       return null;
     }
-    if (seenIds.has(reading.id)) {
-      return "came back";
+    if (!sameElement && seenIds.has(reading.id)) return "came back";
+    if (!sameElement) {
+      seenIds.add(reading.id);
+      lastId = reading.id;
+      elements.push(reading.description);
     }
-    seenIds.add(reading.id);
-    lastId = reading.id;
-    elements.push(reading.description);
 
     if (reading.unseen) {
-      unseen.push({ id: reading.id, element: reading.description });
-      return null;
+      if (!unseen.some((entry) => entry.id === reading.id)) {
+        unseen.push({ id: reading.id, element: reading.description });
+      }
+      return singleModalReturn ? "came back" : null;
     }
 
     if (reading.covered) {
@@ -870,19 +920,21 @@ export async function walkFocus(
           visibleBox: recheck.reading.visibleBox,
           parts: recheck.reading.parts,
         };
-        covered.push(entry);
-        console.log(
-          focusCoveredLine({
-            route,
-            state,
-            element: entry.element,
-            parts: entry.parts,
-          })
-        );
+        if (!covered.some((previous) => previous.id === entry.id)) {
+          covered.push(entry);
+          console.log(
+            focusCoveredLine({
+              route,
+              state,
+              element: entry.element,
+              parts: entry.parts,
+            })
+          );
+        }
       }
     }
 
-    return null;
+    return singleModalReturn ? "came back" : null;
   };
 
   if (startFromCurrentFocus) {

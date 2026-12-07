@@ -167,15 +167,61 @@ docker rmi "ghcr.io/cybermonklabs/legion/envoy:${acceptance_image_tag}"
 
 ## Accessibility and visual review
 
-`e2e/review-routes.ts` is the list of routes two layers read: the axe scan of
-`e2e/accessibility.e2e.ts` and the visual review
-of `e2e/visual.e2e.ts`, whose baselines are committed as
-`e2e/__screenshots__/<project>/<route>-<scheme>.png`. An axe finding is fixed in `web/src`.
-A baseline comes only from the pinned container, through
-`e2e/visual-run.sh --update-snapshots`; the script's header says how to take one from CI on a
-machine with no container.
+`e2e/review-routes.ts` supplies the routes for the axe scan, the focus walk and the visual review.
+Each reviewed entry declares its review states, or gives a reason in `states: { none: "…" }`.
+Each state names its opening actions, its open-state locator and the openers it covers.
+A state that presses no opener the scan reads (a key, typed text, a server write) gives `covers: { none: "…" }` instead, saying how it opens.
+Shared states run once on a representative page, with `coversOn` naming the other pages they cover.
+Each page's scan rejects a visible opener that no state covers, and a visible `data-picker-field` field once for each picker token its value lists (`references`, `slash-commands` and any other) that no state covers.
 
-A third layer holds every page to the layout rule of `web/src/AGENTS.md` ("Layout"), and
+`e2e/accessibility.e2e.ts` scans each settled page and each review state in light and dark.
+It uses the tags `wcag2a`, `wcag2aa`, `wcag21a`, `wcag21aa` and `wcag22aa`.
+Every violation impact fails the row, including a node without an impact.
+Each scheme prints an `A11Y` count line and attaches the complete axe result as gzip JSON.
+Fix findings in `web/src`.
+The only exception mechanism is `e2e/accessibility-exclusions.ts`, whose header gives the approval and stale-entry rules.
+
+`e2e/focus-not-obscured.e2e.ts` walks the same route states with Tab.
+It rejects wholly covered focus, focus without a visible box, zero focused elements and an unfinished walk at its press bound.
+Each row prints a `FOCUS` line and attaches its element readings.
+`e2e/focus-obscured.stub.e2e.ts` checks the instrument with controlled covers, clipping and focus transitions.
+
+The scan and focus rows run in the full browser lane, not the pull-request selection.
+For a changed file, run the scan with `bun run e2e -- e2e/accessibility.e2e.ts --project=chromium`, the focus walk with `bun run e2e -- e2e/focus-not-obscured.e2e.ts --project=chromium`, and the instrument with `bun run e2e -- e2e/focus-obscured.stub.e2e.ts --project=stub`.
+The `lane:dispatch_browser` label requests the full lane on the next push.
+`CONTRIBUTING.md` and `.github/ci-notes/ci.md` give the label rules.
+Run the whole browser suite in CI.
+
+To read the evidence of a selection, save its rows and its run as JSON files of their own, so no build output joins them.
+After `bun run build:contracts && bun run build:web`, from this package, for the scan and then the same for `e2e/focus-not-obscured.e2e.ts` into `focus-list.json` and `focus-report.json`:
+
+```bash
+PLAYWRIGHT_JSON_OUTPUT_NAME=scan-list.json bunx playwright test --config e2e/playwright.config.ts \
+  --project=chromium --list --reporter=json e2e/accessibility.e2e.ts
+PLAYWRIGHT_JSON_OUTPUT_NAME=scan-report.json bunx playwright test --config e2e/playwright.config.ts \
+  --project=chromium --reporter=line,json e2e/accessibility.e2e.ts
+```
+
+Then read the evidence from this package:
+
+```bash
+bun e2e/tools/accessibility-evidence.ts \
+  --list scan-list.json --report scan-report.json \
+  --focus-list focus-list.json --focus-report focus-report.json
+bun e2e/tools/accessibility-evidence.ts --base --report base-report.json
+```
+
+The reader checks row and scheme identities, tags and counts, and reports row-seconds including retries.
+It reads complete gzip or plain JSON axe attachments.
+Missing or inconsistent evidence exits nonzero, and a zero-row reading reports `UNKNOWN`.
+Base mode accepts the older settled-page report format.
+Read the Playwright row verdicts with these counts.
+
+`e2e/visual.e2e.ts` keeps settled-page baselines in `e2e/__screenshots__/<project>/<route>-<scheme>.png`.
+A baseline comes only from the pinned container, through `e2e/visual-run.sh --update-snapshots`.
+The script's header gives the CI route for a machine without a container.
+
+The layout layer holds every page to the layout rule of `web/src/AGENTS.md` ("Layout"), and
 `bun run e2e:layout` runs all of it. It reads the routes of `e2e/layout-routes.ts` - every
 reviewed route, the excluded ones whose reason argues only against a shot or a scan, two pages a
 reader's choice in this browser draws another way (the new issue page, the project's board), and

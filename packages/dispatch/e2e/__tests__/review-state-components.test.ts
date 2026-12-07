@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -48,6 +48,17 @@ const DIALOG_MARKS: readonly string[] = [
   'document.createElement("dialog")',
 ];
 
+/** Words a file's text holds wherever `popupMarks` can find a mark in it: the attribute names
+ *  `role` and `aria-modal`, the tag and the created element `dialog`, and the composer's popover
+ *  and the picker grid by their tags. A file that holds none draws no popup, so it is not parsed. */
+const POPUP_WORDS: readonly string[] = [
+  "role",
+  "aria-modal",
+  "dialog",
+  TRIGGER_POPOVER,
+  PICKER_GRID,
+];
+
 /** The fewest words a reason takes: one shorter says too little for a reviewer to judge. */
 const REASON_WORDS = 5;
 
@@ -61,12 +72,20 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
-/** The syntax tree of `file`, a path under `web/src`; undefined where there is no such file. */
-function parse(file: string): ts.SourceFile | undefined {
-  const path = join(WEB_SRC, file);
-  if (!existsSync(path)) return undefined;
+/** The text of `file`, a path under `web/src`; undefined where there is no such file. */
+function sourceText(file: string): string | undefined {
+  try {
+    return readFileSync(join(WEB_SRC, file), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+/** The syntax tree of `text`, the source of `file`, a path under `web/src`. */
+function parse(file: string, text: string): ts.SourceFile {
   const kind = file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
-  return ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true, kind);
+  return ts.createSourceFile(join(WEB_SRC, file), text, ts.ScriptTarget.Latest, true, kind);
 }
 
 /** The trees of the files the triggers name, each parsed once however many triggers it draws.
@@ -74,7 +93,10 @@ function parse(file: string): ts.SourceFile | undefined {
 const triggerTrees = new Map<string, ts.SourceFile | undefined>();
 
 function syntaxOf(file: string): ts.SourceFile | undefined {
-  if (!triggerTrees.has(file)) triggerTrees.set(file, parse(file));
+  if (!triggerTrees.has(file)) {
+    const text = sourceText(file);
+    triggerTrees.set(file, text === undefined ? undefined : parse(file, text));
+  }
   return triggerTrees.get(file);
 }
 
@@ -128,8 +150,9 @@ function popupMarks(file: string, source: ts.SourceFile): ReadonlySet<string> {
 /** Every file under `web/src` that draws a popup, with what it draws. */
 const popups: ReadonlyMap<string, ReadonlySet<string>> = new Map(
   sourceFiles(WEB_SRC).flatMap((file) => {
-    const source = parse(file);
-    const marks = source === undefined ? new Set<string>() : popupMarks(file, source);
+    const text = sourceText(file);
+    if (text === undefined || !POPUP_WORDS.some((word) => text.includes(word))) return [];
+    const marks = popupMarks(file, parse(file, text));
     return marks.size === 0 ? [] : [[file, marks] as const];
   })
 );

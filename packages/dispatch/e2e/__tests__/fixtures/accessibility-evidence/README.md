@@ -1,10 +1,10 @@
 # Accessibility evidence, captured from real runs
 
-Each file here is the output of a real run, cut with the command beside it.
-They are for the tests of the scan's gate (`e2e/__tests__/accessibility-gate.test.ts`, INFRA-7681's plan W3) and of the evidence reader (`e2e/__tests__/accessibility-evidence.test.ts`, W8), which read these files and never a result written by hand (W0).
+Each file here is the output of a real run, cut by the procedure its section gives.
+They are for the tests of the scan's gate (`e2e/__tests__/accessibility-gate.test.ts`) and of the evidence reader (`e2e/__tests__/accessibility-evidence.test.ts`), which read these files and never a result written by hand.
 
 Captures 1 and 2 were captured for INFRA-7681 on 2026-12-04, at main `6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1`.
-Below, `D` is a scratch directory made with `mktemp -d "$TMPDIR/infra7681-w0-d.XXXXXX"`, and `M` is a copy of that main made with `mktemp -d "$TMPDIR/infra7681-w0-main.XXXXXX"`.
+In their sections, `D` is a scratch directory made with `mktemp -d "$TMPDIR/infra7681-w0-d.XXXXXX"`, and `M` is a copy of that main made with `mktemp -d "$TMPDIR/infra7681-w0-main.XXXXXX"`.
 Each cut ran in this directory.
 In the shell that ran them, `jq` was a built-in jaq 3.1.1; `/usr/bin/jq` (jq-1.7) gives the same bytes for the cut of capture 1, and every check below ran with `/usr/bin/jq`.
 
@@ -131,11 +131,11 @@ The `stats` are the whole lane's, as the cut keeps them; the `suites` hold the s
 
 ## Capture 3: `head-list.json` and `head-report.json`
 
-Captured on 2026-12-06 from source commit `6c63cd5a52f92d8f15d14b8ae17f20b3d3d372ab`, with only the scan's lossless gzip attachment transport changed.
+Captured on 2026-12-06 from source commit `6c63cd5a52f92d8f15d14b8ae17f20b3d3d372ab`, with only the scan's lossless gzip attachment transport changed: the transport patch of "Rebuilding captures 3–5", after which `e2e/accessibility.e2e.ts` had SHA-256 `7202f210fb8346b40cbd05cb47d900ce2d84d0f23445397c621587b197527b52`.
 No application source or gate was changed.
-The scratch directory `D` was `/legion/scratch/tmp/infra7681-w8.knDziV`, created with `mktemp -d /legion/scratch/tmp/infra7681-w8.XXXXXX`.
+Captures 3–5 have a scratch directory `D` of their own, not that of captures 1 and 2: `/legion/scratch/tmp/infra7681-w8.knDziV`, created with `mktemp -d /legion/scratch/tmp/infra7681-w8.XXXXXX`.
 Commands below ran from the source tree's `packages/dispatch`, unless a copy is named.
-All durations in these new captures are gVisor pod figures, not CI performance estimates.
+All durations in these captures are gVisor pod figures, not CI performance estimates.
 
 The prerequisite build was `bun run build:contracts && bun run build:web`, with combined output in `$D/build.log`; it exited 0.
 The list and browser commands were:
@@ -183,33 +183,20 @@ jq -r '.. | objects | select(has("tests") and has("file")) |
 
 The runtime attachment is `application/gzip`, named `axe <route-state> <scheme>.json.gz`.
 It compresses the complete `JSON.stringify(results, null, 2)` result directly; no axe field is removed.
-Before cutting the fixture, `bun "$D/capture-tools.ts" head` extracted the actual `axe answers light.json.gz` attachment to `$D/full-axe.json.gz` and gunzipped it to `$D/full-axe.json`.
+Before cutting the fixture, the historical cut (`bun "$D/capture-tools.ts" head`, "Cutting captures 3–5") extracted the actual `axe answers light.json.gz` attachment to `$D/full-axe.json.gz` and gunzipped it to `$D/full-axe.json`.
 The stored `$D/roundtrip.json` reads `original=177044`, `compressed=12253`, `equal=true`, `originalSerializationEqual=true`.
 The equality checks compare the raw bytes with `gunzipSync(gzipSync(raw))`, and with `Buffer.from(JSON.stringify(JSON.parse(raw.toString()), null, 2))`.
 The full result has 26 passes and 38 inapplicable rules, and holds all ten fields: `testEngine`, `testRunner`, `testEnvironment`, `timestamp`, `url`, `toolOptions`, `inapplicable`, `passes`, `incomplete`, `violations`.
 
-The capture trimmer follows capture 2's procedure, keeping `testEngine`, `toolOptions`, and `violations`, and setting `incomplete`, `passes`, and `inapplicable` to empty arrays.
-For gzip attachments it decodes base64, gunzips, cuts only that committed copy, gzips the cut, and encodes base64 again.
-It keeps both scan and focus suites, report stats, attempt durations, stdout, failures, and attachments.
-List files retain their real suites and `config.version`.
 Runtime reports and the original complete axe bytes remain uncut in `D`.
 Captures 1 and 2 were not replaced or modified.
 
-### Reuse lookup
-
-CodeGraph `explore` for the nearest Playwright JSON reader and CLI tests returned stale source for `e2e/tools/shard-weights.ts`.
-Its `status` reported an interrupted, older index with pending changes, so the actual source was read without indexing or changing the graph.
-The reader reuses `rowTimes` from `e2e/tools/shard-weights.ts`, whose existing caller is `readReport`.
-`rowTimes` sums every non-skipped attempt, including retries; `e2e/__tests__/shard-weights.test.ts` holds that behavior.
-Nearest source patterns were `e2e/tools/check-slow-rows.ts`, its test, and the CLI subprocess in `e2e/__tests__/compare-recordings-refusal.test.ts`.
-CLI tests use that directory's `runBounded`/`rowLimit` and `@legion/test-fixtures/temporary-directories`.
-
 ## Capture 4: `retry-list.json` and `retry-report.json`
 
-The throwaway tree `M` was `$D/copy`, archived from the same source commit, with the changed scanner copied in.
+The throwaway tree `M` was `$D/copy`, archived from the same source commit, with the changed scanner copied in ("The throwaway copy of captures 4 and 5").
 Its dependency links point at the installed workspace dependencies; its contracts dist and initial web dist were copied from the prerequisite build.
 The retry used that identical web dist, with index SHA-256 `8f605447a48ab5226ba09fe2b76d5e22980992165340da34677a35c3192cafcb`.
-Only the copy's scan planted this first statement in the test callback:
+Only the copy's scan planted this first statement in the test callback (the retry patch of "Rebuilding captures 3–5"):
 
 ```ts
 if (route.name === "answers" && state === undefined && test.info().retry === 0) {
@@ -236,7 +223,7 @@ The listing printed `Total: 1 test in 1 file`.
 The browser exited 0 with `1 flaky`.
 The stored `$D/retry-summary.json` records attempt 0 `failed`, 240 ms, and attempt 1 `passed`, 9193 ms.
 Its light and dark A11Y lines both count zero at every impact.
-The cut ran as `bun "$D/capture-tools.ts" retry`.
+The historical cut ran as `bun "$D/capture-tools.ts" retry`.
 This read of the committed cut exited 0 and printed `2`:
 
 ```bash
@@ -246,7 +233,7 @@ jq '[.. | objects | select(has("results")) | .results | length] | max' \
 
 ## Capture 5: `cover-list.json` and `cover-report.json`
 
-Only the throwaway copy's `web/src/features/inbox/Inbox.tsx` plants the fault.
+Only the throwaway copy's `web/src/features/inbox/Inbox.tsx` plants the fault (the cover patch of "Rebuilding captures 3–5", which holds the focus row's assertion as well).
 Immediately after `searchRef` is created, a `useEffect` appends `#planted-focus-cover` to `document.body`.
 It sets `position: fixed`, `z-index: 60`, `background: rgb(0, 0, 0)`, and `pointer-events: none`.
 Each animation frame sets its `left`, `top`, `width`, and `height` to the search input's current `getBoundingClientRect()` values.
@@ -289,7 +276,7 @@ FOCUS-COVERED route=inbox state=settled element=<input> "Search asks" (input[ari
 FOCUS route=inbox state=settled presses=64 focused=63 stop=left the page covered=1 unseen=0
 ```
 
-`bun "$D/capture-tools.ts" cover` checked failed status, the overlap assertion, a nonzero covered count, and equality with the actual FOCUS-COVERED count before keeping the fixture.
+The historical cut, `bun "$D/capture-tools.ts" cover`, checked failed status, the overlap assertion, a nonzero covered count, and equality with the actual FOCUS-COVERED count before keeping the fixture.
 This read exited 0 and printed `1`:
 
 ```bash
@@ -298,36 +285,349 @@ jq '[.. | objects | select(has("stdout")) | .stdout[]? | .text? // empty |
   e2e/__tests__/fixtures/accessibility-evidence/cover-report.json
 ```
 
+## The throwaway copy of captures 4 and 5
 
-## Fixture cut for captures 3–5
+From the source tree's repository root, the copy was created with:
 
-The actual cut command for each report is `bun "$D/capture-tools.ts" head`, `retry`, or `cover`.
-The script walks the captured report recursively and uses this attachment cut:
-
-```ts
-const bytes = Buffer.from(attachment.body, "base64");
-const axe = JSON.parse(
-  (attachment.contentType === "application/gzip" ? gunzipSync(bytes) : bytes).toString()
-);
-const cut = Buffer.from(
-  JSON.stringify({
-    testEngine: axe.testEngine,
-    toolOptions: axe.toolOptions,
-    violations: axe.violations,
-    incomplete: [],
-    passes: [],
-    inapplicable: [],
-  })
-);
-attachment.body = (
-  attachment.contentType === "application/gzip" ? gzipSync(cut) : cut
-).toString("base64");
+```bash
+mkdir "$D/copy"
+git archive 6c63cd5a52f92d8f15d14b8ae17f20b3d3d372ab | tar -x -C "$D/copy"
+cp packages/dispatch/e2e/accessibility.e2e.ts "$D/copy/packages/dispatch/e2e/accessibility.e2e.ts"
+ln -s /legion/workspaces/cybermonklabs/legion/infra-7681/node_modules "$D/copy/node_modules"
+cp -a packages/dispatch/node_modules "$D/copy/packages/dispatch/node_modules"
+cp -a packages/dispatch/e2e/node_modules "$D/copy/packages/dispatch/e2e/node_modules"
+cp -a packages/proof-editor/node_modules "$D/copy/packages/proof-editor/node_modules"
+cp -a packages/contracts/node_modules "$D/copy/packages/contracts/node_modules"
+cp -a packages/contracts/dist "$D/copy/packages/contracts/dist"
+cp -a packages/dispatch/web/dist "$D/copy/packages/dispatch/web/dist"
 ```
 
-The containing report is cut to `{ config: { version }, stats, suites }`, with suites filtered to `accessibility.e2e.ts` and `focus-not-obscured.e2e.ts`.
-`JSON.stringify(value, null, 2) + "\n"` writes each report and each list's `{ config: { version }, suites }`.
+The copied web source received the cover effect before the retry ran, but that source was not built until after the retry finished.
+Thus the retry served the unchanged prerequisite build; only the subsequent cover run served the planted web fault.
+The full throwaway source edits remain at `$D/copy/packages/dispatch/e2e/accessibility.e2e.ts`, `$D/copy/packages/dispatch/e2e/focus-not-obscured.e2e.ts`, and `$D/copy/packages/dispatch/web/src/features/inbox/Inbox.tsx`.
+Against the source commit they differ by exactly the three patches of "Rebuilding captures 3–5".
+
+## Cutting captures 3–5
+
+The historical cut was `bun "$D/capture-tools.ts" head`, `retry` or `cover`: a script kept in `D` alone, never in this repository, which read `$D/<mode>-report.json` and `$D/<mode>-list.json` and wrote the cut pair into this directory.
+`cut-captures.ts` below is its portable equivalent: the same checks of each capture and the same cut, with the raw directory and the output directory as its arguments.
+Run over the six raw reports and lists stored in `D`, it writes six files byte-for-byte equal to the six committed here.
+
+```bash
+cat > "$D/cut-captures.ts" <<'TS'
+// Cuts a raw capture of the accessibility evidence into its two committed fixture files.
+// Usage: bun cut-captures.ts <head|retry|cover> <raw-dir> <fixture-dir>
+// Reads <raw-dir>/<mode>-report.json and <raw-dir>/<mode>-list.json, refuses a capture that does
+// not hold what its section records, and writes <fixture-dir>/<mode>-list.json and
+// <fixture-dir>/<mode>-report.json.
+import { readFileSync, writeFileSync } from "node:fs";
+import { gunzipSync, gzipSync } from "node:zlib";
+
+interface Attachment {
+  name: string;
+  contentType: string;
+  body?: string;
+}
+interface Attempt {
+  status: string;
+  stdout?: { text?: string }[];
+  attachments?: Attachment[];
+}
+interface Spec {
+  file: string;
+  tests?: { results: Attempt[] }[];
+}
+interface Suite {
+  file?: string;
+  specs?: Spec[];
+  suites?: Suite[];
+}
+
+const [mode, raw, out] = process.argv.slice(2);
+if (!["head", "retry", "cover"].includes(mode ?? "") || !raw || !out) {
+  throw new Error("usage: bun cut-captures.ts <head|retry|cover> <raw-dir> <fixture-dir>");
+}
+const report = JSON.parse(readFileSync(`${raw}/${mode}-report.json`, "utf8"));
+const list = JSON.parse(readFileSync(`${raw}/${mode}-list.json`, "utf8"));
+const specs = (node: Suite): Spec[] => [
+  ...(node.specs ?? []),
+  ...(node.suites ?? []).flatMap(specs),
+];
+const rows = specs(report).flatMap((spec) => (spec.tests ?? []).map((test) => test.results));
+const lines = rows
+  .flat()
+  .flatMap((attempt) => attempt.stdout ?? [])
+  .flatMap((chunk) => (chunk.text ?? "").split("\n"));
+
+if (mode === "head") {
+  if (rows.length !== 4 || specs(list).length !== 4) throw new Error("expected four rows");
+  // The runtime attachment is the complete axe result: gunzip gives back the serializer's bytes.
+  const attachment = rows
+    .flat()
+    .flatMap((attempt) => attempt.attachments ?? [])
+    .find((candidate) => candidate.name.startsWith("axe "));
+  if (attachment?.body === undefined) throw new Error("missing full axe attachment");
+  const compressed = Buffer.from(attachment.body, "base64");
+  const original = gunzipSync(compressed);
+  const parsed = JSON.parse(original.toString());
+  const roundtrip = {
+    name: attachment.name,
+    original: original.length,
+    compressed: compressed.length,
+    equal: original.equals(gunzipSync(gzipSync(original))),
+    originalSerializationEqual: original.equals(Buffer.from(JSON.stringify(parsed, null, 2))),
+    fields: Object.keys(parsed),
+    passes: parsed.passes.length,
+    inapplicable: parsed.inapplicable.length,
+  };
+  if (!roundtrip.equal || !roundtrip.originalSerializationEqual) {
+    throw new Error("lossy axe transport");
+  }
+  console.log(JSON.stringify(roundtrip));
+}
+if (mode === "retry") {
+  const statuses = rows.map((results) => results.map((attempt) => attempt.status).join(","));
+  if (statuses.join(";") !== "failed,passed") throw new Error("retry capture must fail then pass");
+}
+if (mode === "cover") {
+  const covers = lines.filter((line) => line.startsWith("FOCUS-COVERED route=inbox "));
+  const focus = lines.find((line) => line.startsWith("FOCUS route=inbox "));
+  const covered = Number(focus?.match(/ covered=(\d+)/)?.[1]);
+  if (
+    rows.length !== 1 ||
+    rows[0]?.at(-1)?.status !== "failed" ||
+    !(covered >= 1) ||
+    covers.length !== covered ||
+    !lines.some((line) => line.startsWith("PLANTED-OVERLAP "))
+  ) {
+    throw new Error(`invalid cover capture: covered=${covered}, lines=${covers.length}`);
+  }
+}
+
+// The axe-name/body filter: only an `axe …` attachment that carries its body inline is cut. A
+// `trace` or `error-context` attachment names a file (`path`) and has no body, and is kept as is.
+const trim = (node: unknown): void => {
+  if (node === null || typeof node !== "object") return;
+  const attachment = node as Partial<Attachment>;
+  if (
+    typeof attachment.name === "string" &&
+    attachment.name.startsWith("axe ") &&
+    typeof attachment.body === "string" &&
+    typeof attachment.contentType === "string"
+  ) {
+    const gzip = attachment.contentType === "application/gzip";
+    const bytes = Buffer.from(attachment.body, "base64");
+    const axe = JSON.parse((gzip ? gunzipSync(bytes) : bytes).toString());
+    const cut = Buffer.from(
+      JSON.stringify({
+        testEngine: axe.testEngine,
+        toolOptions: axe.toolOptions,
+        violations: axe.violations,
+        incomplete: [],
+        passes: [],
+        inapplicable: [],
+      })
+    );
+    attachment.body = (gzip ? gzipSync(cut) : cut).toString("base64");
+  }
+  for (const value of Object.values(node)) trim(value);
+};
+
+const cut = {
+  config: { version: report.config.version },
+  stats: report.stats,
+  suites: report.suites.filter((suite: Suite) =>
+    ["accessibility.e2e.ts", "focus-not-obscured.e2e.ts"].includes(suite.file ?? "")
+  ),
+};
+trim(cut);
+const selection = { config: { version: list.config.version }, suites: list.suites };
+writeFileSync(`${out}/${mode}-list.json`, `${JSON.stringify(selection, null, 2)}\n`);
+writeFileSync(`${out}/${mode}-report.json`, `${JSON.stringify(cut, null, 2)}\n`);
+TS
+```
+
+From `packages/dispatch`, with the raw files in `D`, this writes the six fixture files; `head` also prints the transport round trip it checked, as `$D/roundtrip.json` holds it:
+
+```bash
+for mode in head retry cover; do
+  bun "$D/cut-captures.ts" "$mode" "$D" e2e/__tests__/fixtures/accessibility-evidence || exit 1
+done
+```
+
+The cut follows capture 2's: of each `axe …` attachment that carries its body inline, it keeps `testEngine`, `toolOptions` and `violations`, and sets `incomplete`, `passes` and `inapplicable` to empty arrays.
+A gzip attachment is decoded from base64, gunzipped, cut, gzipped again and encoded in base64 again.
+The containing report is cut to `{ config: { version }, stats, suites }`, with suites filtered to `accessibility.e2e.ts` and `focus-not-obscured.e2e.ts`; it keeps report stats, attempt durations, stdout, failures and the other attachments.
+`JSON.stringify(value, null, 2) + "\n"` writes each report and each list's `{ config: { version }, suites }`, so a list keeps its real suites and `config.version`.
 The original report's failures and their paths are evidence and are not rewritten.
 All new captures were taken before the reader implementation was written.
+
+## Rebuilding captures 3–5
+
+A rebuild is a new run: its durations, scratch paths and, where the application has changed, its findings are its own, and only the raw files stored in `D` reproduce the committed bytes.
+It needs a clone that holds the source commit, `patch`, and the tools `e2e/README.md` names for a browser run.
+Set `DISPATCH_E2E_PG_BIN` to a PostgreSQL installation's `bin` directory, and `PLAYWRIGHT_BROWSERS_PATH` where Playwright's browsers are not in its default place.
+From the clone's root, the copy and its three patches:
+
+```bash
+D=$(mktemp -d "${TMPDIR:-/tmp}/accessibility-captures.XXXXXX")
+M="$D/copy"
+mkdir "$M"
+git archive 6c63cd5a52f92d8f15d14b8ae17f20b3d3d372ab | tar -x -C "$M"
+cat > "$D/transport.patch" <<'PATCH'
+--- a/packages/dispatch/e2e/accessibility.e2e.ts
++++ b/packages/dispatch/e2e/accessibility.e2e.ts
+@@ -15,6 +15,8 @@
+  *  @stack real three of its scanned routes wait on the live document's connected status, which the
+  *  Yjs socket alone gives, and its review states open live writes and server-computed state
+  *  through `openRouteState` */
++import { gzipSync } from "node:zlib";
++
+ import AxeBuilder from "@axe-core/playwright";
+ 
+ import { accessibilityExclusions } from "./accessibility-exclusions";
+@@ -242,9 +244,9 @@
+         await page.emulateMedia({ colorScheme });
+         await holdRouteState(page, item, seed, { reopen: colorScheme === "dark" });
+         const results = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
+-        await testInfo.attach(`axe ${key} ${colorScheme}.json`, {
+-          body: JSON.stringify(results, null, 2),
+-          contentType: "application/json",
++        await testInfo.attach(`axe ${key} ${colorScheme}.json.gz`, {
++          body: gzipSync(JSON.stringify(results, null, 2)),
++          contentType: "application/gzip",
+         });
+ 
+         const judged = judgeAxe(results, key, accessibilityExclusions);
+PATCH
+cat > "$D/retry.patch" <<'PATCH'
+--- a/packages/dispatch/e2e/accessibility.e2e.ts
++++ b/packages/dispatch/e2e/accessibility.e2e.ts
+@@ -235,6 +235,9 @@
+   // SLOW(>=2s): a database reset, the review corpus, a sign-in, opening the route state and two
+   // axe scans of a drawn page.
+   test(title, async ({ browser }, testInfo) => {
++    if (route.name === "answers" && state === undefined && test.info().retry === 0) {
++      throw new Error("planted retry");
++    }
+     // The seed's waits give up at the bound this row's own assertions use, inside the row's clock.
+     const seed = await seedReviewRoutes({ boundMs: expectTimeout });
+     await withAlice(browser, async (page) => {
+PATCH
+cat > "$D/cover.patch" <<'PATCH'
+--- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
++++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+@@ -1289,6 +1289,35 @@
+   };
+   /** The search box, so `f` can land the reader's focus in it from anywhere on the page. */
+   const searchRef = useRef<HTMLInputElement>(null);
++  useEffect(() => {
++    const bar = document.createElement("div");
++    bar.id = "planted-focus-cover";
++    Object.assign(bar.style, {
++      position: "fixed",
++      zIndex: "60",
++      background: "rgb(0, 0, 0)",
++      pointerEvents: "none",
++    });
++    document.body.append(bar);
++    let frame = 0;
++    const place = () => {
++      const box = searchRef.current?.getBoundingClientRect();
++      if (box) {
++        Object.assign(bar.style, {
++          left: `${box.left}px`,
++          top: `${box.top}px`,
++          width: `${box.width}px`,
++          height: `${box.height}px`,
++        });
++      }
++      frame = requestAnimationFrame(place);
++    };
++    frame = requestAnimationFrame(place);
++    return () => {
++      cancelAnimationFrame(frame);
++      bar.remove();
++    };
++  }, []);
+   // What the box narrows by: the address's text, cut as the box itself cuts what it writes, and
+   // split into words once per render rather than once per row. An address that arrived with a
+   // longer `?q=` is left as it is: the list is filtered by the cut text, while the box shows
+--- a/packages/dispatch/e2e/focus-not-obscured.e2e.ts
++++ b/packages/dispatch/e2e/focus-not-obscured.e2e.ts
+@@ -42,6 +42,24 @@
+     const seed = await seedReviewRoutes({ boundMs: expectTimeout });
+     await withAlice(browser, async (page) => {
+       await openRouteState(page, item, seed);
++      const overlap = await page.getByRole("searchbox", { name: "Search asks", exact: true }).evaluate((search) => {
++        const bar = document.getElementById("planted-focus-cover");
++        if (!bar) throw new Error("missing planted cover");
++        const box = search.getBoundingClientRect();
++        const cover = bar.getBoundingClientRect();
++        const style = getComputedStyle(bar);
++        return {
++          exact: box.width > 0 && box.height > 0 && ["left", "top", "width", "height"].every(
++            (key) => Math.abs(box[key as "left" | "top" | "width" | "height"] - cover[key as "left" | "top" | "width" | "height"]) < 0.01
++          ),
++          fixed: style.position === "fixed",
++          opaque: style.backgroundColor === "rgb(0, 0, 0)",
++          pointerNone: style.pointerEvents === "none",
++          zIndex: style.zIndex,
++        };
++      });
++      expect(overlap).toEqual({ exact: true, fixed: true, opaque: true, pointerNone: true, zIndex: "60" });
++      console.log(`PLANTED-OVERLAP ${JSON.stringify(overlap)}`);
+       const witness = state?.opened(page);
+       const result = await walkFocus(page, {
+         bound: FOCUS_BOUND,
+PATCH
+patch -p1 -d "$M" < "$D/transport.patch"
+cd "$M" && bun install --frozen-lockfile
+cd "$M/packages/dispatch" && bun run build:contracts && bun run build:web
+```
+
+Capture 3, on that build, from `$M/packages/dispatch`; the run exits 1 for its failed shortcuts-open scan:
+
+```bash
+PLAYWRIGHT_JSON_OUTPUT_NAME="$D/head-list.json" bunx playwright test --config e2e/playwright.config.ts \
+  --project=chromium --workers=1 --retries=0 --list --reporter=json \
+  --grep ' answers (has|hides|in state shortcuts-open) ' e2e/accessibility.e2e.ts e2e/focus-not-obscured.e2e.ts
+PLAYWRIGHT_JSON_OUTPUT_NAME="$D/head-report.json" bunx playwright test --config e2e/playwright.config.ts \
+  --project=chromium --workers=1 --retries=0 --grep ' answers (has|hides|in state shortcuts-open) ' \
+  --reporter=line,json --output="$D/head-output" e2e/accessibility.e2e.ts e2e/focus-not-obscured.e2e.ts
+```
+
+Capture 4, the retry plant on the same build; the run exits 0 with one flaky row:
+
+```bash
+patch -p1 -d "$M" < "$D/retry.patch"
+PLAYWRIGHT_JSON_OUTPUT_NAME="$D/retry-list.json" bunx playwright test --config e2e/playwright.config.ts \
+  --project=chromium --workers=1 --retries=1 --list --reporter=json --grep ' answers has ' \
+  e2e/accessibility.e2e.ts
+PLAYWRIGHT_JSON_OUTPUT_NAME="$D/retry-report.json" bunx playwright test --config e2e/playwright.config.ts \
+  --project=chromium --workers=1 --retries=1 --grep ' answers has ' --reporter=line,json \
+  --output="$D/retry-output" e2e/accessibility.e2e.ts
+```
+
+Capture 5, the cover plant and its focus-row assertion, served by a new web build; the run exits 1 for its covered search box:
+
+```bash
+patch -p1 -d "$M" < "$D/cover.patch"
+bun run build:web
+PLAYWRIGHT_JSON_OUTPUT_NAME="$D/cover-list.json" bunx playwright test --config e2e/playwright.config.ts \
+  --project=chromium --workers=1 --retries=0 --list --reporter=json --grep ' inbox hides ' \
+  e2e/focus-not-obscured.e2e.ts
+PLAYWRIGHT_JSON_OUTPUT_NAME="$D/cover-report.json" bunx playwright test --config e2e/playwright.config.ts \
+  --project=chromium --workers=1 --retries=0 --grep ' inbox hides ' --reporter=line,json \
+  --output="$D/cover-output" e2e/focus-not-obscured.e2e.ts
+```
+
+Then, with `cut-captures.ts` written into `$D` as "Cutting captures 3–5" gives it, the cuts of the new run, which refuse a capture that does not hold what its section records:
+
+```bash
+mkdir "$D/cut"
+for mode in head retry cover; do bun "$D/cut-captures.ts" "$mode" "$D" "$D/cut" || exit 1; done
+```
 
 ## Reading the evidence
 
@@ -354,31 +654,5 @@ Malformed JSON, base64, or gzip cannot become an empty successful scan.
 The permanent tests use the real retry and cover captures, vary the captured identities and payloads in memory, and exercise the CLI through bounded subprocesses.
 No test reads source wording or depends on incidental output formatting.
 
-Finding: capture 3 found `color-contrast (serious)` on three nodes of the shortcuts dialog in each scheme.
+Capture 3 found `color-contrast (serious)` on three nodes of the shortcuts dialog in each scheme.
 The gate reported all six; these pre-fix application violations were left unchanged.
-Finding: the old fixture README said captures 3–5 would be taken after the reader existed, contrary to W0's capture-before-reader order.
-That sentence was removed; all three captures above preceded the reader code.
-
-### Creating the throwaway source copy
-
-From the source tree's repository root, the copy was created with:
-
-```bash
-mkdir "$D/copy"
-git archive 6c63cd5a52f92d8f15d14b8ae17f20b3d3d372ab | tar -x -C "$D/copy"
-cp packages/dispatch/e2e/accessibility.e2e.ts "$D/copy/packages/dispatch/e2e/accessibility.e2e.ts"
-ln -s /legion/workspaces/cybermonklabs/legion/infra-7681/node_modules "$D/copy/node_modules"
-cp -a packages/dispatch/node_modules "$D/copy/packages/dispatch/node_modules"
-cp -a packages/dispatch/e2e/node_modules "$D/copy/packages/dispatch/e2e/node_modules"
-cp -a packages/proof-editor/node_modules "$D/copy/packages/proof-editor/node_modules"
-cp -a packages/contracts/node_modules "$D/copy/packages/contracts/node_modules"
-cp -a packages/contracts/dist "$D/copy/packages/contracts/dist"
-cp -a packages/dispatch/web/dist "$D/copy/packages/dispatch/web/dist"
-```
-
-The copied web source received the cover effect before the retry ran, but that source was not built until after the retry finished.
-Thus the retry served the unchanged prerequisite build; only the subsequent cover run served the planted web fault.
-The full throwaway source edits remain at `$D/copy/packages/dispatch/e2e/accessibility.e2e.ts`, `$D/copy/packages/dispatch/e2e/focus-not-obscured.e2e.ts`, and `$D/copy/packages/dispatch/web/src/features/inbox/Inbox.tsx`.
-CodeGraph's later `affected` lookup returned only the changed paths, including the CLI as a test; it supplied no reliable additional test inventory.
-The final checks therefore use the approved three named test files, not that stale classification.
-

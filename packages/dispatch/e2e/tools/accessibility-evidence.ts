@@ -299,8 +299,8 @@ function focusOf(rows: Row[], errors: string[]): FocusReading[] {
   return readings;
 }
 
-/** The focus file also has a consumer of its own: validate a captured focus run and its list
- * without inventing a scan report for that selection. The combined reader adds scan set equality. */
+/** Validates a captured focus-only run and its list, a selection with no scan report of its own,
+ * without inventing one. The combined reader adds scan set equality. */
 export function readFocusEvidence(report: unknown, list: unknown) {
   const errors: string[] = [];
   const captured = reportOf(report, "focus report");
@@ -329,8 +329,8 @@ export function readEvidence(input: EvidenceInput): AccessibilityEvidence {
   const scans: ScanReading[] = [];
   let unknown = rows.length === 0;
   if (unknown) errors.push("UNKNOWN no accessibility rows");
-  if (!input.base) {
-    const list = reportOf(input.list, "list");
+  const list = input.base ? undefined : reportOf(input.list, "list");
+  if (list !== undefined) {
     const listed = rowsOf(list, SCAN, errors, "list");
     if (listed.length === 0) {
       unknown = true;
@@ -445,12 +445,13 @@ export function readEvidence(input: EvidenceInput): AccessibilityEvidence {
   }
   let focus: FocusReading[] = [];
   let focusReport: Report | undefined;
-  if (!input.base) {
+  if (list !== undefined) {
     const separate = input.focusReport !== undefined || input.focusList !== undefined;
     focusReport = separate ? reportOf(input.focusReport, "focus report") : report;
     const focusRows = rowsOf(focusReport, FOCUS, errors, "focus report");
-    const focusList = separate ? input.focusList : input.list;
-    const listed = rowsOf(reportOf(focusList, "focus list"), FOCUS, errors, "focus list");
+    // A combined capture's list is the one validated above for the scan.
+    const focusList = separate ? reportOf(input.focusList, "focus list") : list;
+    const listed = rowsOf(focusList, FOCUS, errors, "focus list");
     if (separate || focusRows.length > 0 || listed.length > 0) {
       if (focusRows.length === 0 || listed.length === 0) {
         unknown = true;

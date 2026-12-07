@@ -13,8 +13,9 @@ import {
 } from "../tools/accessibility-evidence";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
-// W0's real captures are the inputs. Mutations below plant faults in those captures, not reports
-// or browser outcomes made by hand. The fixture README records each browser and cut command.
+// The real captures of the fixture README are the inputs. Mutations below plant faults in those
+// captures, not reports or browser outcomes made by hand. The fixture README records each
+// browser command and how each capture was cut.
 type Report = Pick<JSONReport, "suites">;
 type Attachment = JSONReportTestResult["attachments"][number];
 interface Axe {
@@ -284,7 +285,6 @@ test("capture 4 includes both actual retry durations but only the final attempt'
   expect(measured.errors).toEqual([]);
   expect(measured.scans).toHaveLength(2);
   expect(measured.rowSeconds["accessibility.e2e.ts"]).toBe((240 + 9193) / 1000);
-  expect(measured.rowSeconds["accessibility.e2e.ts"]).toBeGreaterThan(9193 / 1000);
 });
 
 test("a retry with earlier complete evidence is not double-counted or borrowed by its final attempt", () => {

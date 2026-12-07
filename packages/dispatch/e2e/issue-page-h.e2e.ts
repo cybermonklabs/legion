@@ -116,7 +116,8 @@ const ONE_DEVELOPMENT_ROWS = [
 /** The due date the row of every property gives ONE. */
 const ONE_DUE_DATE = "2026-12-03";
 
-/** The tags `e2e/accessibility.e2e.ts` holds the dashboard to. */
+/** The WCAG 2.0 and 2.1 level A and AA tags this opt-in scan holds the dashboard to;
+ *  `e2e/accessibility.e2e.ts` adds `wcag22aa` to these four. */
 const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
 
 /** The page's words the labels control and the Repository and Due date rows' text controls are

@@ -340,26 +340,17 @@ export async function openRouteState(
   await waitForRouteSettled(page, route, listedRequests(page));
   if (state === undefined) return;
   await state.open(page, { seed, writes: reviewWrites });
-  await holdRouteState(page, item, seed, { reopen: false });
+  await holdRouteState(page, item);
 }
 
-/** Holds `item` open before a scan in another scheme: a settled page settled again, and a state
- *  opened again first where it carries `reopenPerScheme` and `reopen` is asked, then its witness
- *  visible and, where the state carries `focusInWitness`, the focus inside that witness, which
- *  fails the row before any scan, naming the state. */
-export async function holdRouteState(
-  page: Page,
-  item: ScannedRouteState,
-  seed: ReviewSeed,
-  { reopen }: { readonly reopen: boolean }
-): Promise<void> {
+/** Holds `item` open before a scan in another scheme: a settled page settled again, and a
+ *  state's witness visible and, where the state carries `focusInWitness`, the focus inside that
+ *  witness, which fails the row before any scan, naming the state. */
+export async function holdRouteState(page: Page, item: ScannedRouteState): Promise<void> {
   const { route, state } = item;
   if (state === undefined) {
     await waitForRouteSettled(page, route, listedRequests(page));
     return;
-  }
-  if (reopen && state.reopenPerScheme === true) {
-    await state.open(page, { seed, writes: reviewWrites });
   }
   const witness = state.opened(page);
   await expect(witness, `${item.key}: the state is open`).toBeVisible();

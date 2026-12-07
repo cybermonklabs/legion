@@ -225,23 +225,6 @@ describe("the review layers' route list", () => {
     expect(phoneOnly.map((route) => route.name)).toEqual([]);
   });
 
-  // An entry of e2e/accessibility-exclusions.ts whose `route` names no scanned entry is inert:
-  // the scan matches a finding on `rule route selector`, so nothing can ever match it, and the
-  // stale check in e2e/accessibility.e2e.ts judges only the routes a worker really scanned, so
-  // nothing reports it either. A typo or a renamed route would therefore accept a violation for
-  // ever, in silence.
-  test("names a scanned route in every accessibility exclusion", () => {
-    const scannedNames = new Set(scannedRoutes.map((route) => route.name));
-    const orphans = accessibilityExclusions
-      .filter((exclusion) => !scannedNames.has(exclusion.route))
-      .map(
-        (exclusion) =>
-          `${exclusion.rule} at ${exclusion.selector} names route ${exclusion.route}, which is ` +
-          "no scanned entry of e2e/review-routes.ts"
-      );
-    expect(orphans).toEqual([]);
-  });
-
   // An issue tab no entry opens is a page of the router's `/issues/:key/*` that the coverage row
   // above counts as covered by the other tabs, and that neither layer ever opens.
   test("every issue tab has its entry", () => {
@@ -419,7 +402,11 @@ describe("the accessibility exclusions", () => {
   // R1: an entry is written only once the architect agrees, which its reason links; its owner is
   // a Dispatch issue; and it stands only where the fix would change what another row of the suite
   // claims, which `conflictsWith` names down to the assertion inside that row's callback, so an
-  // entry cannot name one test and take the assertion of another.
+  // entry cannot name one test and take the assertion of another. An entry whose route is no
+  // scanned entry, or whose state its route lacks, would be inert: the scan matches a finding on
+  // its rule, route, state and selector, so nothing could match it, and the stale check of
+  // e2e/accessibility.e2e.ts judges only route states a worker really scanned, so nothing would
+  // report it either, and a typo would accept a violation for ever, in silence.
   test("each exclusion entry names a route state and an agreeing comment", () => {
     const scannedNames = new Set(scannedRoutes.map((route) => route.name));
     const routeStateKeys = new Set(scannedRouteStates.map((item) => item.key));
