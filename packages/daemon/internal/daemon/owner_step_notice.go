@@ -27,8 +27,8 @@ func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.No
 		if err != nil || stored == nil || stored.Hold != nil {
 			return err
 		}
-		start, err := r.records.StepStarts(ctx, tx, issue, step.StepPlace())
-		runs = err == nil && start.Run == record.RunOpen && start.Starts == step.Starts
+		latest, ran, err := r.records.LatestRun(ctx, tx, issue, step.StepPlace())
+		runs = err == nil && ran && latest.Mark == record.RunOpen && latest.Ref.Starts() == step.Starts
 		return err
 	})
 	if err != nil {

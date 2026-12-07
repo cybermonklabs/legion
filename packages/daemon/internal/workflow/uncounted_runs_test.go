@@ -269,8 +269,8 @@ func openUncountedRuns(t *testing.T, pool *pgxpool.Pool, engine *Engine) int {
 	return opened
 }
 
-// stepStartRow is what step_starts holds of one place: the count, the agent and the moment of its
-// latest start, its run, and the id and the generation of the record that start kept.
+// stepStartRow is what step_starts holds of the latest run of one place: its count, the claim and
+// the moment of its start, its mark, and the id and the generation of the record that start kept.
 type stepStartRow struct {
 	starts     int64
 	agent      string
@@ -280,13 +280,13 @@ type stepStartRow struct {
 	generation uint64
 }
 
-// readStepStartRow is the row of place on issue.
+// readStepStartRow is the latest run of place on issue.
 func readStepStartRow(t *testing.T, pool *pgxpool.Pool, issue string, place record.StepPlace) stepStartRow {
 	t.Helper()
 	var row stepStartRow
 	var at *time.Time
-	if err := pool.QueryRow(t.Context(), `select starts, agent, started_at, run, coalesce(record->>'id', ''), coalesce((record->>'generation')::bigint, 0)
-		from step_starts where issue = $1 and task = $2 and kind = $3 and place = $4`, issue, place.Task, place.Kind, place.Place).
+	if err := pool.QueryRow(t.Context(), `select starts, claim, started_at, run, coalesce(record->>'id', ''), coalesce((record->>'generation')::bigint, 0)
+		from step_starts where issue = $1 and task = $2 and kind = $3 and place = $4 order by starts desc limit 1`, issue, place.Task, place.Kind, place.Place).
 		Scan(&row.starts, &row.agent, &at, &row.run, &row.id, &row.generation); err != nil {
 		t.Fatalf("read the row of %s %+v: %v", issue, place, err)
 	}

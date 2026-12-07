@@ -69,11 +69,12 @@ func describeWrites(writes []walkedWrite) string {
 	return text
 }
 
-// stepStartCounts is the count of starts step_starts holds for each place of key, as
-// `task/kind/place=starts`, in the order of the place.
+// stepStartCounts is the count of starts of the latest run step_starts holds for each place of key,
+// as `task/kind/place=starts`, in the order of the place.
 func stepStartCounts(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select task, kind, place, starts from step_starts where issue = $1 order by task, kind, place`, key)
+	rows, err := pool.Query(t.Context(), `select distinct on (task, kind, place) task, kind, place, starts from step_starts where issue = $1
+		order by task, kind, place, starts desc`, key)
 	if err != nil {
 		t.Fatalf("read the starts of %s: %v", key, err)
 	}
@@ -96,11 +97,12 @@ func stepStartCounts(t *testing.T, pool *pgxpool.Pool, key string) []string {
 
 // The step records of an issue whose owner gave a plan are the plan's: each names the
 // plan's task, the step's place in it, from 1, and the role and the type the plan's rows record
-// for it, and the retro and the merge are that task's too, at place 0. A start and the end of its
-// run have one id, computed from the count of starts of that place (step_starts), which each start
-// raises. A step the plan does not hold has no record. A task its owner stops ends the record of
-// its running step stopped. An issue with no plan rows records today's steps under the task
-// default, at their places in today's line, with the ids they always had.
+// for it, and the retro is that task's too, at place 0. A start and the end of its run have one
+// id, computed from the count of starts of that place (step_starts), which each start raises. A
+// merge GitHub made before any merger started writes no run, so it has no record. A step the plan
+// does not hold has no record. A task its owner stops ends the record of its running step
+// stopped. An issue with no plan rows records today's steps under the task default, at their
+// places in today's line, with the ids they always had.
 func TestTheRecordsOfAnOwnersPlanAreItsTaskAndSteps(t *testing.T) {
 	t.Parallel()
 	implementer := func(attempt int64) walkedWrite {
@@ -114,7 +116,7 @@ func TestTheRecordsOfAnOwnersPlanAreItsTaskAndSteps(t *testing.T) {
 		return start
 	}
 
-	t.Run("the plan implementer reviewer with one rejected review, to its merge", func(t *testing.T) {
+	t.Run("the plan implementer reviewer with one rejected review, to a merge GitHub made", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
@@ -130,18 +132,18 @@ func TestTheRecordsOfAnOwnersPlanAreItsTaskAndSteps(t *testing.T) {
 			Branch: "legion/LEGION-208", HeadSHA: "head", MergeSHA: "merge", Failing: []string{}})
 		move(t, pool, engine, root.Key, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
 
+		// The pull request merged before the retro ended, so no merger started and the merge has
+		// no run: no record and no count of its place.
 		retro := walkedWrite{start: true, task: "a", kind: record.PlaceRetro, role: "implementer", attempt: 1}
-		merge := walkedWrite{start: true, task: "a", kind: record.PlaceMerge, role: "merger", attempt: 1}
 		assertStepWrites(t, pool, root.Key, root.Generation, []walkedWrite{
 			implementer(1), ended(implementer(1), "passed", 0),
 			reviewer(1), ended(reviewer(1), "failed", 1),
 			implementer(2), ended(implementer(2), "passed", 0),
 			reviewer(2), ended(reviewer(2), "passed", 0),
 			retro, ended(retro, "passed", 0),
-			merge, ended(merge, "passed", 0),
 		})
-		if got, want := stepStartCounts(t, pool, root.Key), []string{"a/merge/0=1", "a/retro/0=1", "a/step/1=2", "a/step/2=2"}; !slices.Equal(got, want) {
-			t.Fatalf("the starts of %s = %v, want %v: each place of task a counted, and no place of the task default", root.Key, got, want)
+		if got, want := stepStartCounts(t, pool, root.Key), []string{"a/retro/0=1", "a/step/1=2", "a/step/2=2"}; !slices.Equal(got, want) {
+			t.Fatalf("the starts of %s = %v, want %v: each place of task a that ran counted, and no place of the task default", root.Key, got, want)
 		}
 		if got := issueAt(t, pool, root.Key); got != phase.Verifying {
 			t.Fatalf("%s stands at %s, want verifying after its merge: its close waits for its checks", root.Key, got)

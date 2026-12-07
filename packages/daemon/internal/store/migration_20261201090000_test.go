@@ -348,10 +348,11 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 			return err
 		}
 		retroStarted := given.Add(time.Hour)
-		if _, err := records.RaiseStepStarts(ctx, tx, "LEGION-214", record.TaskPlace{Kind: record.PlaceRetro}.StepPlace("a"), func(starts int64) record.StepRecord {
-			return record.StepRecord{ID: "the-retro-of-legion-214", Task: "a", Kind: "retro", Role: "implementer", Agent: string(agent("LEGION-214")),
-				Generation: 1, StartedAt: &retroStarted}
-		}); err != nil {
+		if _, err := records.StartRun(ctx, tx, "LEGION-214", record.TaskPlace{Kind: record.PlaceRetro}.StepPlace("a"), record.RunStart{
+			Claim: agent("LEGION-214"), Generation: 1, StartedAt: retroStarted, Record: func(record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: "the-retro-of-legion-214", Task: "a", Kind: "retro", Role: "implementer", Agent: string(agent("LEGION-214")),
+					Generation: 1, StartedAt: &retroStarted}
+			}}); err != nil {
 			return err
 		}
 		for _, queued := range []struct {

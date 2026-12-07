@@ -1,0 +1,283 @@
+-- 20261207052831_step_runs.up.sql — one row of step_starts for each run of a step.
+--
+-- step_starts held one row for each place of a task where a step runs (issue, task, kind, place),
+-- which each start wrote again: the count of starts, the agent, the moment, the mark and the kept
+-- record of the place's latest run. It now holds one row for each run, keyed (issue, generation,
+-- task, kind, place, starts). starts keeps its name and its meaning: the place's count of starts
+-- at the start that began the run, which only rises, across a re-admission too
+-- (record.Store.ClearGeneration keeps every row), so it names one run of its place already. Every
+-- step record's id (workflow.StepID, a uuid of the issue, the generation, the place and starts)
+-- and every queued owner-step notice (record.NoticeStep: the place and starts) names the same run
+-- after this file as before it. A start inserts the run at the place's next count, the highest
+-- starts of the place plus one, with every column in one insert (record.Store.StartRun), under the
+-- lock every fact applies under, and the key refuses a second insert of one count where two starts
+-- of one place race. One open run for each place: the unique index step_starts_open_run holds
+-- it, so the end of a run (record.Store.EndRun) and every read of the open run of a place
+-- (record.Store.OpenRuns) find one. An uncounted row is over: the daemon's boot marks it ended and
+-- inserts the open run that stands for it at the next count (record.Store.OpenUncountedStep), in
+-- one transaction.
+--
+-- The row holds the run's issue, its generation, the document and the version of the plan in force
+-- at its generation (plan_artifact and plan_version, issue_plans at the run's generation, '' and 0
+-- for the project's default steps), the task, the step (kind and place), the claim that runs it,
+-- its branch and its pull request. It holds no tree. agent already held a claim token, so it is
+-- renamed claim, and the check step_starts_claim_check refuses an empty one: every start writes
+-- its full claim in the statement that inserts the run. A merge that GitHub made before any merger
+-- started writes no run (workflow's startNamedStep), since no agent ran it; the pull request's
+-- merged state records it. The branch is the task's (plan_tasks.branch), else the issue's
+-- (claim.IssueBranch), and the run names its pull request by (issue, branch), the key
+-- pull_requests has (20261202072700_pull_requests_by_task): pr_repo and pr_number are null until
+-- that pull request is read, and a start, and each write of that pull request
+-- (record.Store.PutPullRequest), write them on the open runs of (issue, branch) at the issue's
+-- generation.
+--
+-- Each run stores the entry its start raised (workflow's enter): entry, the number, which stays
+-- one count for each issue and role; entry_task, the text sent (record.PhaseRow.EntryTask);
+-- given_task, the task composed (record.PhaseRow.Given); entry_from, the phase the start moved the
+-- issue from; and entry_moved_back, whether that move was a move back. A start that raised no
+-- entry (the owner's acceptance, the boot's open of an uncounted run, a promotion's start of a step
+-- whose worker it does not start, a retro opened after a close) stores 0 and empty texts. phases
+-- keeps its own entry columns, which every reader of an entry still reads.
+--
+-- The fill. Every row the table holds is the latest run of its place, since the release before
+-- kept no other; the earlier runs are in Dispatch's step records alone. Each row keeps its count,
+-- its mark, its moment, its kept record and its told marks. Its generation is the one its kept
+-- record names, else its issue's. Its claim is the agent it holds, and where that is '' (a merge
+-- GitHub had made, which the release before started with no agent, and the run its boot opened for
+-- such a merge), the claim of the role that works the step, built as claim.NewToken builds it, from
+-- issues.project as claim.ProjectToken spells it and the issue key in lower case: the merger's for
+-- a merge, the implementer's for a retro, the issue's own architect's for the owner's acceptance
+-- (record.OwnerClaim, the plan step of the key owner), else the role of the plan step at the place,
+-- and on the task default with no plan step, the role of that place on today's line. A row whose
+-- claim none of these gives, one of no issue or of no step, stops the migration at the column's
+-- not-null rule, which names the row, rather than take a claim it cannot tell. A run
+-- of the issue's current generation takes the entry of the phases row of its step (the role that
+-- works it, at its task and place), and every other run 0. Its plan is the version in force at its
+-- generation, its branch the task's or the issue's, and a run of the issue's current generation
+-- names the pull request of its branch where one is stored.
+--
+-- A run with no plan rows gets a plan of one task. Each issue with a step_starts row of its current
+-- generation, or a phases row its current generation handed work (phases.entry_given_generation),
+-- and no plan rows at that generation gets version 0 of the source default, with no document and
+-- no giver, and one task, default, whose block names no step, with the steps such a run walks:
+-- today's line, phase.Order, which is the built-in default_steps (planner, implementer, tester,
+-- reviewer, acceptance of the key owner), each named for its role and the acceptance named for
+-- nobody, as record.NameAgents names them. A project's own default_steps is not read: a migration
+-- reads no configuration, and the issue walks today's line already. The task stands where the issue
+-- stands (record.PlacedAt, and PlaceOn on today's line, as record.RunningOf reads a run with no plan
+-- rows): at the step of that phase, its retro or its merge; at the step whose start its wait on its
+-- children holds; at its merge, done, in verifying; done, or left where its status is not done, in
+-- done; and waiting at no act otherwise. Its state follows the issue's hold: held, with the hold's
+-- reason where the task takes it (escalated, children), for an issue held, and stopped for one held
+-- for a stopped task. Its branch is the issue's, which plan_branches records as given to the one
+-- task of a plan of one. Its counts of returns are the implementer's phases row's, where a run with
+-- no plan rows kept them (record.ImplementerCounts). Its run walks today's line, so the line its row
+-- of run_retros records is set to the retro before the merge (retro_beside_merge false), the line a
+-- run with no plan rows walks. Each phases row of no step of such an issue is stamped with the task
+-- default and the place of its role on that line: the planner 1, the tester 3, the reviewer 4, the
+-- merger 0, and the implementer 2, or 0, its retro, where the issue stands in its retro or past it
+-- (merging, verifying, done after a merge), since its one row is then the retro's
+-- (record.RoleRowAt). The architect's row runs no step and keeps none.
+--
+-- The release before names each column of step_starts it reads and writes and writes one row for
+-- each place with an upsert on (issue, task, kind, place), so a daemon of it fails each start on
+-- this table until the way back runs: every daemon of the database moves past this migration
+-- together, in either direction. It reads plan rows as this file writes them: the default plans
+-- are the rows its own first step writes for the default steps (version 0, source default, the
+-- task default with steps_by_default), so they stay after the way back, and so do the stamped
+-- phases rows, which the release before reads as rows of their step.
+--
+-- There is no down file. This directory keeps none, so the way back is the transaction that ends
+-- this header, its last paragraph (migrations.WayBack), run with every project's daemon on the
+-- database stopped, before the release before starts, through psql '<postgres_dsn>' -X -v
+-- ON_ERROR_STOP=1. It folds step_starts back to one row for each place, keeping the latest run of
+-- each (the highest starts), drops the index of the open runs, renames claim back to agent and its
+-- index back to step_starts_running_agent, writes the key (issue, task, kind, place) again, drops
+-- every column this file adds, writes claim_agent_from_steps back as
+-- 20261203110224_claim_session_agent wrote it, and deletes this migration's version row, so the
+-- roll forward runs this file again. 20261117064152_step_starts_roll_forward, which a later
+-- rollback's way back re-arms, then reads the table it was written for. What the fold costs is the
+-- earlier runs of each place, which the release before keeps no row of: Dispatch keeps their step
+-- records, and the roll forward writes one row for each place again. Each statement runs again
+-- with no error, so a second rollback before any roll forward leaves the store as the first left
+-- it: the rename runs only while the column is claim, and every other statement names what it
+-- drops with if exists, or writes what stands already.
+--
+-- begin;
+-- delete from step_starts s using step_starts later
+--   where later.issue = s.issue and later.task = s.task and later.kind = s.kind and later.place = s.place and later.starts > s.starts;
+-- drop index if exists step_starts_open_run;
+-- alter table step_starts drop constraint if exists step_starts_pkey, drop constraint if exists step_starts_claim_check;
+-- do $$ begin
+--   if exists (select 1 from information_schema.columns where table_schema = current_schema() and table_name = 'step_starts'
+--       and column_name = 'claim') then
+--     alter table step_starts rename column claim to agent;
+--   end if;
+-- end $$;
+-- alter index if exists step_starts_running_claim rename to step_starts_running_agent;
+-- alter table step_starts add primary key (issue, task, kind, place);
+-- alter table step_starts drop column if exists generation, drop column if exists entry, drop column if exists entry_task,
+--   drop column if exists given_task, drop column if exists entry_from, drop column if exists entry_moved_back,
+--   drop column if exists plan_artifact, drop column if exists plan_version, drop column if exists branch,
+--   drop column if exists pr_repo, drop column if exists pr_number;
+-- create or replace function claim_agent_from_steps(claim_issue text, claim_token text) returns text language sql stable as $$
+--   select case when p.agent_key <> '' then 'key:' || p.agent_key else 'step:' || p.position || ':' || p.task end
+--   from plan_steps p
+--   left join (select task, place, (record->>'generation')::bigint as generation
+--       from step_starts
+--       where issue = claim_issue and agent = claim_token and kind = 'step' and record ? 'generation'
+--       order by started_at desc nulls last limit 1) s
+--     on p.generation = s.generation and p.task = s.task and p.position = s.place
+--   where p.issue = claim_issue and p.agent_key <> 'owner' and p.agent <> ''
+--     and p.agent = substring(claim_token from '^legion-[^-]+-[^-]+-[^-]+-(.+)$')
+--   order by s.place is not null desc, p.generation desc, p.task desc, p.position desc
+--   limit 1
+-- $$;
+-- delete from schema_version where version = 20261207052831;
+-- commit;
+create temporary table step_runs_unplanned on commit drop as
+with unplanned as (
+  select i.key as issue, i.generation, i.phase, i.status, coalesce(i.hold_reason, '') as hold_reason,
+    -- Where the task stands (record.PlacedAt), or the start a wait on children holds.
+    case when i.phase = 'held' and i.held_from is not null then i.held_from
+      when i.phase = 'awaiting_children' then coalesce(i.children_wait_start, '')
+      else i.phase end as at,
+    -- Where the issue stands (record.StandsAt).
+    case when i.phase = 'held' and i.hold_reason = 'children' then 'retro'
+      when i.phase = 'held' and i.held_from is not null then i.held_from
+      else i.phase end as stands
+  from issues i
+  where not exists (select 1 from issue_plans plan where plan.issue = i.key and plan.generation = i.generation)
+    and (exists (select 1 from step_starts s where s.issue = i.key
+          and coalesce((s.record->>'generation')::bigint, i.generation) = i.generation)
+      or exists (select 1 from phases p where p.issue = i.key and p.entry_given_entry > 0
+          and p.entry_given_generation = i.generation))
+), placed as (
+  select u.*,
+    case when u.at in ('planning', 'implementing', 'testing', 'reviewing', 'accepting') then 'step'
+      when u.at = 'retro' then 'retro'
+      when u.at in ('merging', 'verifying') or u.at = 'done' and u.status = 'done' then 'merge'
+      else '' end as running_kind,
+    coalesce(array_position(array['planning', 'implementing', 'testing', 'reviewing', 'accepting'], u.at), 0) as position
+  from unplanned u
+)
+select p.*,
+  case when p.phase = 'held' and p.hold_reason = 'task-stopped' then 'stopped'
+    when p.phase = 'held' then 'held'
+    when p.phase = 'verifying' or p.phase = 'done' and p.status = 'done' then 'done'
+    when p.phase = 'done' then 'left'
+    when p.running_kind = '' then 'waiting'
+    else 'running' end as state,
+  case when p.phase = 'held' and p.hold_reason in ('escalated', 'children') then p.hold_reason else '' end as task_hold_reason,
+  p.stands in ('retro', 'merging', 'verifying') or p.phase = 'done' and p.status = 'done' as past_retro
+from placed p;
+
+insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+select issue, generation, 0, 'default', '', '', now() from step_runs_unplanned;
+
+insert into plan_tasks (issue, generation, task, plan_version, block_text, steps_by_default, state, hold_reason, running_kind,
+  position, branch, pass, rounds, conflict_rounds, backward_moves, cap_told)
+select u.issue, u.generation, 'default', 0, 'The project''s default steps.', true, u.state, u.task_hold_reason, u.running_kind,
+  u.position, 'legion/' || u.issue, coalesce(c.pass, 0), coalesce(c.rounds, 0), coalesce(c.conflict_rounds, 0),
+  coalesce(c.backward_moves, '{}'::jsonb), coalesce(c.cap_told, 0)
+from step_runs_unplanned u
+left join lateral (select p.pass, p.rounds, p.conflict_rounds, p.backward_moves, p.cap_told from phases p
+    where p.issue = u.issue and p.role = 'implementer'
+    order by p.entry desc, p.step_task desc, p.step_place desc limit 1) c on true;
+
+insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+select u.issue, u.generation, 'default', step.position, step.role, step.type, step.agent_key, step.agent
+from step_runs_unplanned u
+cross join (values (1, 'planner', 'planning', '', 'planner'), (2, 'implementer', 'implementation', '', 'implementer'),
+  (3, 'tester', 'testing', '', 'tester'), (4, 'reviewer', 'review', '', 'reviewer'),
+  (5, 'acceptance', 'review', 'owner', '')) step (position, role, type, agent_key, agent);
+
+insert into plan_branches (issue, generation, branch, one_task)
+select issue, generation, 'legion/' || issue, true from step_runs_unplanned
+on conflict do nothing;
+
+update run_retros r set retro_beside_merge = false
+from step_runs_unplanned u
+where r.issue = u.issue and r.generation = u.generation and r.retro_beside_merge;
+
+update phases p set step_task = 'default', step_place = case p.role when 'planner' then 1 when 'tester' then 3
+    when 'reviewer' then 4 when 'merger' then 0 else case when u.past_retro then 0 else 2 end end
+from step_runs_unplanned u
+where p.issue = u.issue and p.step_task = '' and p.role in ('planner', 'implementer', 'tester', 'reviewer', 'merger');
+
+alter table step_starts rename column agent to claim;
+alter index step_starts_running_agent rename to step_starts_running_claim;
+alter table step_starts
+  add column generation bigint,
+  add column entry bigint not null default 0,
+  add column entry_task text not null default '',
+  add column given_task text not null default '',
+  add column entry_from text not null default '',
+  add column entry_moved_back boolean not null default false,
+  add column plan_artifact text not null default '',
+  add column plan_version integer not null default 0,
+  add column branch text not null default '',
+  add column pr_repo text,
+  add column pr_number integer;
+
+with kept as (
+  select s.issue, s.task, s.kind, s.place, coalesce((s.record->>'generation')::bigint, i.generation, 0) as generation,
+    i.generation as current, i.project
+  from step_starts s left join issues i on i.key = s.issue
+), worked as (
+  select k.*,
+    -- The role that works the step: the merger's merge, the implementer's retro, the issue's own
+    -- architect's acceptance of the key owner, else the plan step's role, and today's line's on
+    -- the task default with no plan step.
+    case k.kind when 'merge' then 'merger' when 'retro' then 'implementer' else coalesce(
+        (select case when step.agent_key = 'owner' then 'architect' else step.role end from plan_steps step
+          where step.issue = k.issue and step.generation = k.generation and step.task = k.task and step.position = k.place),
+        case when k.task = 'default' then (array['planner', 'implementer', 'tester', 'reviewer', 'architect'])[k.place] end)
+      end as role,
+    coalesce(nullif((select task.branch from plan_tasks task
+        where task.issue = k.issue and task.generation = k.generation and task.task = k.task), ''), 'legion/' || k.issue) as branch
+  from kept k
+)
+update step_starts s set generation = w.generation,
+  claim = case when s.claim <> '' then s.claim else 'legion-' || regexp_replace(lower(w.project), '[^a-z0-9]', '', 'g') || '-'
+    || lower(split_part(s.issue, '-', 1)) || '-' || split_part(s.issue, '-', 2) || '-' || w.role end,
+  entry = coalesce(entered.entry, 0), entry_task = coalesce(entered.entry_task, ''),
+  given_task = coalesce(entered.entry_given_task, ''), entry_from = coalesce(entered.entry_from, ''),
+  entry_moved_back = coalesce(entered.entry_moved_back, false),
+  plan_artifact = coalesce(given.artifact_id, ''), plan_version = coalesce(given.version, 0),
+  branch = w.branch, pr_repo = opened.repo, pr_number = opened.number
+from worked w
+left join lateral (select p.entry, p.entry_task, p.entry_given_task, p.entry_from, p.entry_moved_back from phases p
+    where w.generation = w.current and p.issue = w.issue and p.role = w.role and p.step_task = w.task and p.step_place = w.place) entered
+  on true
+left join lateral (select plan.artifact_id, plan.version from issue_plans plan
+    where plan.issue = w.issue and plan.generation = w.generation order by plan.version desc limit 1) given on true
+left join lateral (select pr.repo, pr.number from pull_requests pr
+    where w.generation = w.current and pr.issue = w.issue and pr.branch = w.branch) opened on true
+where s.issue = w.issue and s.task = w.task and s.kind = w.kind and s.place = w.place;
+
+alter table step_starts
+  alter column generation set not null,
+  alter column entry drop default,
+  alter column branch drop default,
+  add constraint step_starts_claim_check check (claim <> ''),
+  add constraint step_starts_generation_check check (generation >= 0),
+  add constraint step_starts_pull_request_check check ((pr_repo is null) = (pr_number is null)),
+  drop constraint step_starts_pkey,
+  add primary key (issue, generation, task, kind, place, starts);
+
+create unique index step_starts_open_run on step_starts (issue, task, kind, place) where run = 'open';
+
+create or replace function claim_agent_from_steps(claim_issue text, claim_token text) returns text language sql stable as $$
+  select case when p.agent_key <> '' then 'key:' || p.agent_key else 'step:' || p.position || ':' || p.task end
+  from plan_steps p
+  left join (select task, place, generation
+      from step_starts
+      where issue = claim_issue and claim = claim_token and kind = 'step'
+      order by started_at desc nulls last, starts desc limit 1) s
+    on p.generation = s.generation and p.task = s.task and p.position = s.place
+  where p.issue = claim_issue and p.agent_key <> 'owner' and p.agent <> ''
+    and p.agent = substring(claim_token from '^legion-[^-]+-[^-]+-[^-]+-(.+)$')
+  order by s.place is not null desc, p.generation desc, p.task desc, p.position desc
+  limit 1
+$$;

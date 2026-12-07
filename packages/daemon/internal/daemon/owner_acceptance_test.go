@@ -157,13 +157,13 @@ func putOwnerClaim(t *testing.T, st *store.Store, token claim.Token, tree, issue
 	}
 }
 
-// seedAcceptanceRun writes run starts of key's acceptance, step 5 of task, begun at started under
-// agent, as the place's latest run, in state run.
+// seedAcceptanceRun writes run starts of key's acceptance, step 5 of task at generation 1, begun at
+// started under agent, in state run: a run of its own, which a later count of the place follows.
 func seedAcceptanceRun(t *testing.T, pool *store.Pool, key, task string, starts int64, agent claim.Token, run record.StepRun, started time.Time) {
 	t.Helper()
-	if _, err := pool.Exec(context.Background(), `insert into step_starts (issue, task, kind, place, starts, agent, run, started_at, record)
-		values ($1, $2, 'step', 5, $3, $4, $5, $6, jsonb_build_object('generation', 1))
-		on conflict (issue, task, kind, place) do update set starts = excluded.starts, run = excluded.run`,
+	if _, err := pool.Exec(context.Background(), `insert into step_starts (issue, generation, task, kind, place, starts, claim, run, started_at,
+		record, entry, branch)
+		values ($1, 1, $2, 'step', 5, $3, $4, $5, $6, jsonb_build_object('generation', 1), 0, 'legion/' || $1)`,
 		key, task, starts, string(agent), string(run), started); err != nil {
 		t.Fatalf("seed run %d of %s's acceptance: %v", starts, key, err)
 	}
@@ -274,29 +274,38 @@ func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 	background.ActivityBackground = true
 	claims := []supervise.Claim{idle("LEGION-1", claim.RoleArchitect), idle("LEGION-2", claim.RoleArchitect), background, idle("LEGION-5", claim.RoleTester)}
 	acceptance := record.StepPlace{Task: "default", Kind: "step", Place: 5}
-	runs := map[string]record.IssueStepRun{
-		"LEGION-1": {Issue: "LEGION-1", Place: acceptance, StepStart: record.StepStart{Starts: 1, StartedAt: start, Run: record.RunOpen}},
-		"LEGION-4": {Issue: "LEGION-4", Place: acceptance, StepStart: record.StepStart{Starts: 1, StartedAt: start, Run: record.RunOpen}},
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	// begin starts a run of key's acceptance at start under its own architect, as the store keeps
+	// it, and answers it as the store reads it.
+	begin := func(key string) record.Run {
+		t.Helper()
+		var run record.Run
+		if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			run, err = records.StartRun(ctx, tx, key, acceptance, record.RunStart{Claim: mustClaimToken(t, key, claim.RoleArchitect),
+				Generation: 1, StartedAt: start, Record: func(record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: "default", Step: 5, Kind: "step", Generation: 1}
+				}})
+			return err
+		}); err != nil {
+			t.Fatalf("start the run of %s's acceptance: %v", key, err)
+		}
+		return run
 	}
+	runs := map[string]record.Run{"LEGION-1": begin("LEGION-1"), "LEGION-4": begin("LEGION-4")}
 	clock := &heldClock{at: start.Add(ownerBound / 2)}
 	var minted []sweptFact
 	// The supervisor's store answers the tester's read of the issues waiting on another issue
-	// (issuesReleasedForWait), none here.
+	// (issuesReleasedForWait), none here. The open runs are the store's own read
+	// (workflowRuntime.openRuns).
 	s := &supervision{cfg: config.Config{WorkerSilence: ownerBound, WorkerBackground: 4 * time.Hour}, log: quietLogger(),
-		plan: plan{clock: clock}, supervisor: &supervisor{store: outboxTreeStore(t, isolatedOutboxPool(t))},
+		plan: plan{clock: clock}, supervisor: &supervisor{store: outboxTreeStore(t, pool)},
 		applySweepFacts: func(_ context.Context, facts []sweptFact) error {
 			minted = append(minted, facts...)
 			return nil
 		},
-		openRuns: func(_ context.Context, issues []string) (map[string]record.IssueStepRun, error) {
-			open := map[string]record.IssueStepRun{}
-			for _, issue := range issues {
-				if run, ok := runs[issue]; ok {
-					open[issue] = run
-				}
-			}
-			return open, nil
-		},
+		openRuns: (&workflowRuntime{pool: pool, records: records}).openRuns,
 	}
 	ownerFacts := func() []sweptFact {
 		var owners []sweptFact
@@ -329,9 +338,15 @@ func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 		t.Fatalf("the sweep minted %+v, want the tester's silence beside the owner's", minted)
 	}
 
-	later := runs["LEGION-1"]
-	later.Starts = 2
-	runs["LEGION-1"] = later
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, _, err := records.EndRun(ctx, tx, runs["LEGION-1"].Ref)
+		return err
+	}); err != nil {
+		t.Fatalf("end LEGION-1's first run of its acceptance: %v", err)
+	}
+	if later := begin("LEGION-1"); later.Ref.Starts() != 2 {
+		t.Fatalf("the later run of LEGION-1's acceptance = %+v, want its second", later.Ref)
+	}
 	minted = nil
 	s.tellSilentPhaseWorkers(context.Background(), claims)
 	if owners := ownerFacts(); len(owners) != 1 || owners[0].ID == want.ID {
@@ -523,14 +538,18 @@ func ownerToldMarkOf(launch uint64, session string) record.OwnerTold {
 // ownerToldMigration is the migration that adds the three told columns of step_starts.
 const ownerToldMigration = 20261128211638
 
+// stepRunsMigration is the migration that makes step_starts one row for each run of a step, which
+// stands above the told migration, so the release before the told migration holds none of it.
+const stepRunsMigration = 20261207052831
+
 // A database the release before wrote, filled by plain SQL in the columns of that release, holds
-// LEGION-208 at accepting on the default steps and LEGION-210 at retro, each with its open run.
-// It boots on this release (Store.Migrate applies the told migration), and each issue goes on:
-// the silent pass queues LEGION-208's owner-step; the test then marks it told on the new columns,
-// as the outbox does at a publish (record.Store.MarkOwnerStepTold), and the root architect's
-// sign_off takes LEGION-208 to its retro; LEGION-210's implementer moves it back to implementing,
-// a new start that resets the told columns.
-//
+// LEGION-208 at accepting on the default steps and LEGION-210 at retro, each with its open run that
+// an earlier release started with no agent. It boots on this release (Store.Migrate applies the
+// told migration, and the step runs' migration, 20261207052831, which names each run's claim), and
+// each issue goes on: the silent pass queues LEGION-208's owner-step; the test then marks it told
+// on the new columns, as the outbox does at a publish (record.Store.MarkOwnerStepTold), and the root
+// architect's sign_off takes LEGION-208 to its retro; LEGION-210's implementer moves it back to
+// implementing, a new start that resets the told columns.
 // The control: the same database booted with no told migration fails the mark, whose columns it
 // lacks.
 func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
@@ -546,7 +565,7 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
-		return migration.Version == ownerToldMigration
+		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration
 	}))
 	pool := st.Pool()
 	records := record.NewStore()

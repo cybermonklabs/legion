@@ -1,0 +1,252 @@
+package store
+
+import (
+	"context"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// stepRunsVersion is the version of the migration this file tests, so the test can migrate
+// through everything before it whatever lands beside it.
+const stepRunsVersion = 20261207052831
+
+// stepRunsRelease names the release whose way back the migration's header carries, as a failure
+// to read that block names it.
+const stepRunsRelease = "the release that stores one row for each run of a step"
+
+// stepRunsKey is the columns of the primary key of step_starts, in order.
+const stepRunsKey = `select string_agg(a.attname, ',' order by k.n) from pg_index i
+	cross join lateral unnest(i.indkey) with ordinality k(attnum, n)
+	join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum
+	where i.indrelid = 'step_starts'::regclass and i.indisprimary`
+
+// stepRunsRows is every run of step_starts with each column the migration fills, in the key's
+// order.
+const stepRunsRows = `select concat_ws(' ', issue, task, kind, place, starts, generation, claim, run, entry, quote_literal(entry_task),
+	quote_literal(given_task), quote_literal(entry_from), entry_moved_back, quote_literal(plan_artifact), plan_version, branch,
+	coalesce(pr_repo, '-'), coalesce(pr_number::text, '-'))
+	from step_starts order by issue, task, kind, place, starts`
+
+// stepRunsBefore is the store of the release before 20261207052831 holding running issues, each
+// row as that release writes it: LEGION-201, with plan rows, in implementing, its planner's run
+// ended and its implementer's open, with their phases rows of their steps and the pull request of
+// the issue's branch; LEGION-202, in merging, its retro ended and a merge GitHub had made, which
+// the release before started with no agent; LEGION-203, at its owner's acceptance, which an
+// earlier release started with no agent; LEGION-204, whose tester's run a rollback's roll forward
+// left uncounted; LEGION-205, with no plan rows, in reviewing, its implementer's run ended and its
+// reviewer's open, with a phases row of no step for each role, the counts of returns on the
+// implementer's, and a row of run_retros of the line of the retro beside the merge; LEGION-206, with
+// no plan rows, in its retro; and LEGION-207, with no plan rows, admitted again at generation 2,
+// whose rows of an earlier generation hand it no work at this one.
+var stepRunsBefore = []string{
+	`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+		('LEGION-201', 'LEGION-201', 'LEGION', 'implementing', 'implementing', 1, 'in_progress', 'A', 1),
+		('LEGION-202', 'LEGION-202', 'LEGION', 'merging', 'merging', 1, 'in_progress', 'B', 1),
+		('LEGION-203', 'LEGION-203', 'LEGION', 'accepting', 'accepting', 1, 'in_progress', 'C', 1),
+		('LEGION-204', 'LEGION-204', 'LEGION', 'testing', 'testing', 1, 'in_progress', 'D', 1),
+		('LEGION-205', 'LEGION-205', 'LEGION', 'reviewing', 'reviewing', 1, 'in_progress', 'E', 1),
+		('LEGION-206', 'LEGION-206', 'LEGION', 'retro', 'retro', 1, 'in_progress', 'F', 1),
+		('LEGION-207', 'LEGION-207', 'LEGION', 'admitted', 'admitted', 2, 'todo', 'G', 1)`,
+	`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		select key, 1, 2, 'owner', 'doc-' || key, 'legion-legion-legion-1-architect', now() from issues where key in ('LEGION-201', 'LEGION-202', 'LEGION-203', 'LEGION-204')`,
+	`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position) values
+		('LEGION-201', 1, 'a', 2, 'a', 'running', 'step', 2), ('LEGION-202', 1, 'a', 2, 'a', 'running', 'merge', 0),
+		('LEGION-203', 1, 'a', 2, 'a', 'running', 'step', 5), ('LEGION-204', 1, 'a', 2, 'a', 'running', 'step', 3)`,
+	`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+		select t.issue, 1, 'a', s.position, s.role, s.type, s.agent_key, s.agent from plan_tasks t
+		cross join (values (1, 'planner', 'planning', '', 'planner'), (2, 'implementer', 'implementation', '', 'implementer'),
+			(3, 'tester', 'testing', '', 'tester'), (4, 'reviewer', 'review', '', 'reviewer'), (5, 'acceptance', 'review', 'owner', '')) s (position, role, type, agent_key, agent)`,
+	`insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record)
+		select issue, task, kind, place, starts, agent, '2026-12-01T01:00:00Z', run,
+			jsonb_build_object('id', md5(issue || kind || place)::uuid, 'task', task, 'kind', kind, 'step', place, 'agent', agent, 'generation', 1)
+		from (values ('LEGION-201', 'a', 'step', 1, 2, 'legion-legion-legion-201-planner', 'ended'),
+			('LEGION-201', 'a', 'step', 2, 1, 'legion-legion-legion-201-implementer', 'open'),
+			('LEGION-202', 'a', 'retro', 0, 1, 'legion-legion-legion-202-implementer', 'ended'),
+			('LEGION-202', 'a', 'merge', 0, 1, '', 'open'),
+			('LEGION-203', 'a', 'step', 5, 1, '', 'open'),
+			('LEGION-204', 'a', 'step', 3, 2, 'legion-legion-legion-204-tester', 'uncounted'),
+			('LEGION-205', 'default', 'step', 2, 1, 'legion-legion-legion-205-implementer', 'ended'),
+			('LEGION-205', 'default', 'step', 4, 1, 'legion-legion-legion-205-reviewer', 'open'),
+			('LEGION-206', 'default', 'retro', 0, 1, 'legion-legion-legion-206-implementer', 'open')) s (issue, task, kind, place, starts, agent, run)`,
+	`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, pass, conflict_rounds, backward_moves, cap_told, entry, entry_task,
+		entry_given_task, entry_given_entry, entry_given_generation, entry_from, entry_moved_back, step_task, step_place) values
+		('LEGION-201', 'planner', '', '', 0, '', 0, 0, '{}', 0, 2, 'plan it', '', 0, 0, null, false, 'a', 1),
+		('LEGION-201', 'implementer', '', '', 0, '', 0, 0, '{}', 0, 3, 'implement it', 'the implementer''s task', 3, 1, 'planning', false, 'a', 2),
+		('LEGION-205', 'implementer', '', '', 1, '', 2, 1, '{"reviewing-implementing": 1}', 1, 2, 'implement', '', 2, 1, null, false, '', 0),
+		('LEGION-205', 'reviewer', '', '', 0, '', 0, 0, '{}', 0, 3, 'review it', 'the reviewer''s task', 3, 1, 'implementing', true, '', 0),
+		('LEGION-205', 'architect', '', '', 0, '', 0, 0, '{}', 0, 1, '', '', 0, 0, null, false, '', 0),
+		('LEGION-206', 'implementer', '', '', 0, '', 1, 0, '{}', 0, 4, 'retro it', 'the retro''s task', 4, 1, 'reviewing', false, '', 0),
+		('LEGION-207', 'implementer', '', '', 0, '', 3, 0, '{}', 0, 5, '', '', 0, 0, null, false, '', 0)`,
+	`insert into run_retros (issue, generation, tree, started_at, retro_beside_merge) values
+		('LEGION-205', 1, 'LEGION-205', '2026-12-01T00:00:00Z', true)`,
+	`insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, cancelled, fix_attempts, blocked_attempts,
+		check_runs, generation, snapshot, head_counted, planned_red, review_seen, state, checked_head, required_workflows,
+		required_workflows_head, mergeability, merge_state, base)
+		values ('LEGION-201', 'sjawhar/legion', 41, 'legion/LEGION-201', 'h4', now(), '[]', '[]', 0, 0, '[]',
+		1, '', '', false, 0, 'open', '', '[]', '', 'MERGEABLE', 'clean', 'main')`,
+}
+
+// 20261207052831 makes step_starts one row for each run of a step, on a store of running issues as
+// the release before left them. Each row is a run of its own, keyed by the issue, its generation,
+// the task, the step and its count of starts, and keeps its count, its mark and its moment. Every
+// claim is a full token: a row the release before started with no agent takes the claim of the
+// role that works its step, the merger's for a merge GitHub had made and the issue's own
+// architect's for the owner's acceptance. A run of the issue's current generation takes the entry
+// of the phases row of its step, the plan in force at its generation, its task's branch or the
+// issue's, and the pull request of that branch. An issue whose generation has runs and no plan rows
+// gets a plan of one task, default, of today's steps, standing where the issue stands, with the
+// counts of returns its implementer's row kept, the line of the retro before the merge, and its
+// phases rows of no step stamped with that task's steps; an issue whose generation handed no work
+// gets none. claim_agent_from_steps reads the claim and the generation of a run.
+//
+// The way back, the last paragraph of the migration's header (migrations.WayBack), folds the table
+// back to one row for each place, the latest run of each, writes the key (issue, task, kind, place)
+// again, names the claim agent again and drops every column the migration added, so the release
+// before's own reads and writes of step_starts run as it wrote them; the plans of one task stay. The
+// roll forward then runs the migration again.
+func TestEachRunOfAStepIsARowAndTheWayBackFoldsAPlacesRuns(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := emptyStore(t)
+	migrateThrough(t, store, stepRunsVersion-1)
+	execAll(t, store, stepRunsBefore...)
+	if applied, err := store.Migrate(ctx); err != nil || applied != 1 {
+		t.Fatalf("migrate through the step runs = %d migrations, %v; want this one", applied, err)
+	}
+
+	if got, want := rowsAsText(t, store, stepRunsKey), []string{"issue,generation,task,kind,place,starts"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the key of step_starts after the migration = %v, want %v", got, want)
+	}
+	const pr = "sjawhar/legion 41"
+	runs := []string{
+		"LEGION-201 a step 1 2 1 legion-legion-legion-201-planner ended 2 'plan it' '' '' f 'doc-LEGION-201' 2 legion/LEGION-201 " + pr,
+		"LEGION-201 a step 2 1 1 legion-legion-legion-201-implementer open 3 'implement it' 'the implementer''s task' 'planning' f 'doc-LEGION-201' 2 legion/LEGION-201 " + pr,
+		"LEGION-202 a merge 0 1 1 legion-legion-legion-202-merger open 0 '' '' '' f 'doc-LEGION-202' 2 legion/LEGION-202 - -",
+		"LEGION-202 a retro 0 1 1 legion-legion-legion-202-implementer ended 0 '' '' '' f 'doc-LEGION-202' 2 legion/LEGION-202 - -",
+		"LEGION-203 a step 5 1 1 legion-legion-legion-203-architect open 0 '' '' '' f 'doc-LEGION-203' 2 legion/LEGION-203 - -",
+		"LEGION-204 a step 3 2 1 legion-legion-legion-204-tester uncounted 0 '' '' '' f 'doc-LEGION-204' 2 legion/LEGION-204 - -",
+		"LEGION-205 default step 2 1 1 legion-legion-legion-205-implementer ended 2 'implement' '' '' f '' 0 legion/LEGION-205 - -",
+		"LEGION-205 default step 4 1 1 legion-legion-legion-205-reviewer open 3 'review it' 'the reviewer''s task' 'implementing' t '' 0 legion/LEGION-205 - -",
+		"LEGION-206 default retro 0 1 1 legion-legion-legion-206-implementer open 4 'retro it' 'the retro''s task' 'reviewing' f '' 0 legion/LEGION-206 - -",
+	}
+	if got := rowsAsText(t, store, stepRunsRows); !reflect.DeepEqual(got, runs) {
+		t.Fatalf("the runs after the migration =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(runs, "\n"))
+	}
+	const plans = `select concat_ws(' ', t.issue, t.generation, v.version, v.source, quote_literal(v.artifact_id), t.task, t.state,
+		quote_literal(t.running_kind), t.position, quote_literal(t.hold_reason), t.steps_by_default, t.branch, t.pass, t.rounds,
+		t.conflict_rounds, t.backward_moves::text, t.cap_told)
+		from plan_tasks t join issue_plans v on v.issue = t.issue and v.generation = t.generation and v.version = t.plan_version
+		where t.task = 'default' order by t.issue`
+	tasks := []string{
+		`LEGION-205 1 0 default '' default running 'step' 4 '' t legion/LEGION-205 2 1 1 {"reviewing-implementing": 1} 1`,
+		`LEGION-206 1 0 default '' default running 'retro' 0 '' t legion/LEGION-206 1 0 0 {} 0`,
+	}
+	if got := rowsAsText(t, store, plans); !reflect.DeepEqual(got, tasks) {
+		t.Fatalf("the plans of one task the migration wrote =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tasks, "\n"))
+	}
+	steps := []string{"1 planner planning '' 'planner'", "2 implementer implementation '' 'implementer'", "3 tester testing '' 'tester'",
+		"4 reviewer review '' 'reviewer'", "5 acceptance review 'owner' ''"}
+	for _, issue := range []string{"LEGION-205", "LEGION-206"} {
+		if got := rowsAsText(t, store, `select concat_ws(' ', position, role, type, quote_literal(agent_key), quote_literal(agent)) from plan_steps
+			where issue = $1 and generation = 1 and task = 'default' order by position`, issue); !reflect.DeepEqual(got, steps) {
+			t.Fatalf("the steps of %s's task default = %q, want today's line, %q", issue, got, steps)
+		}
+	}
+	if got := rowsAsText(t, store, `select issue || ' ' || generation || ' ' || branch || ' ' || one_task from plan_branches order by issue`); !reflect.DeepEqual(got,
+		[]string{"LEGION-205 1 legion/LEGION-205 true", "LEGION-206 1 legion/LEGION-206 true"}) {
+		t.Fatalf("the branches given after the migration = %q, want the issue's branch of each plan of one task it wrote", got)
+	}
+	if got := rowsAsText(t, store, `select (count(*) filter (where issue = 'LEGION-207'))::text || ' ' || count(*) from issue_plans`); !reflect.DeepEqual(got, []string{"0 6"}) {
+		t.Fatalf("the plans after the migration (LEGION-207's, all) = %q, want none of LEGION-207, whose generation has no runs, and six", got)
+	}
+	if got := rowsAsText(t, store, `select retro_beside_merge::text from run_retros where issue = 'LEGION-205'`); !reflect.DeepEqual(got, []string{"false"}) {
+		t.Fatalf("LEGION-205's line after the migration = %q, want the retro before the merge, the line it walked with no plan rows", got)
+	}
+	const phases = `select concat_ws(' ', issue, role, quote_literal(step_task), step_place) from phases
+		where issue in ('LEGION-205', 'LEGION-206', 'LEGION-207') order by issue, role`
+	stamped := []string{"LEGION-205 architect '' 0", "LEGION-205 implementer 'default' 2", "LEGION-205 reviewer 'default' 4",
+		"LEGION-206 implementer 'default' 0", "LEGION-207 implementer '' 0"}
+	if got := rowsAsText(t, store, phases); !reflect.DeepEqual(got, stamped) {
+		t.Fatalf("the phases rows after the migration = %q, want each worker's row of no step on its step of the task default: %q", got, stamped)
+	}
+	if got := rowsAsText(t, store, `select coalesce(claim_agent_from_steps('LEGION-201', 'legion-legion-legion-201-implementer'), '-')`); !reflect.DeepEqual(got,
+		[]string{"step:2:a"}) {
+		t.Fatalf("claim_agent_from_steps of LEGION-201's implementer = %q, want the agent of the place its latest run named", got)
+	}
+
+	// A later run of LEGION-201's planner, which the way back folds into its place's one row.
+	execAll(t, store, `insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch)
+		values ('LEGION-201', 1, 'a', 'step', 1, 3, 'legion-legion-legion-201-planner', '2026-12-02T01:00:00Z', 'ended',
+		'{"id": "planner run 3", "generation": 1}', 4, 'legion/LEGION-201')`)
+	// Run twice, as a second rollback before any roll forward runs it, it leaves the store as the
+	// first run left it.
+	execAll(t, store, wayBackOf(t, stepRunsVersion, stepRunsRelease))
+	execAll(t, store, wayBackOf(t, stepRunsVersion, stepRunsRelease))
+	if got, want := rowsAsText(t, store, stepRunsKey), []string{"issue,task,kind,place"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the key of step_starts after the way back = %v, want %v", got, want)
+	}
+	columns := `select string_agg(column_name, ',' order by column_name) from information_schema.columns
+		where table_schema = current_schema() and table_name = 'step_starts'`
+	if got, want := rowsAsText(t, store, columns), []string{"agent,issue,kind,owner_notice_ended_at,owner_told_launch,owner_told_session,place,record," +
+		"run,start_totals,started_at,starts,task"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the columns of step_starts after the way back = %v, want the release before's %v", got, want)
+	}
+	folded := []string{
+		"LEGION-201 a step 1 3 legion-legion-legion-201-planner ended", "LEGION-201 a step 2 1 legion-legion-legion-201-implementer open",
+		"LEGION-202 a merge 0 1 legion-legion-legion-202-merger open", "LEGION-202 a retro 0 1 legion-legion-legion-202-implementer ended",
+		"LEGION-203 a step 5 1 legion-legion-legion-203-architect open", "LEGION-204 a step 3 2 legion-legion-legion-204-tester uncounted",
+		"LEGION-205 default step 2 1 legion-legion-legion-205-implementer ended", "LEGION-205 default step 4 1 legion-legion-legion-205-reviewer open",
+		"LEGION-206 default retro 0 1 legion-legion-legion-206-implementer open",
+	}
+	if got := rowsAsText(t, store, `select concat_ws(' ', issue, task, kind, place, starts, agent, run) from step_starts
+		order by issue, task, kind, place`); !reflect.DeepEqual(got, folded) {
+		t.Fatalf("step_starts after the way back =\n%s\nwant the latest run of each place:\n%s", strings.Join(got, "\n"), strings.Join(folded, "\n"))
+	}
+	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = 20261207052831`); !reflect.DeepEqual(got, []string{"0"}) {
+		t.Fatalf("the version rows of the migration after the way back = %v, want none", got)
+	}
+	if got := rowsAsText(t, store, `select count(*)::text from plan_tasks where task = 'default'`); !reflect.DeepEqual(got, []string{"2"}) {
+		t.Fatalf("the plans of one task after the way back = %v, want the two the migration wrote, which the release before reads", got)
+	}
+
+	// The release before's own statements over step_starts (record's step_starts.go, fact_writes.go
+	// and step_agent.go, and claim_agent_from_steps): a start of a place, its kept write, its read,
+	// the read of every run, the read of an agent's runs, and the agent of a claim.
+	var starts int64
+	if err := store.Pool().QueryRow(ctx, `insert into step_starts (issue, task, kind, place, starts, agent, run) values ($1, $2, $3, $4, 1, '', 'open')
+		on conflict (issue, task, kind, place) do update set starts = step_starts.starts + 1, run = 'open', start_totals = null,
+		owner_told_launch = 0, owner_told_session = '', owner_notice_ended_at = null
+		returning starts`, "LEGION-201", "a", "step", 1).Scan(&starts); err != nil || starts != 4 {
+		t.Fatalf("the release before's count of a start of LEGION-201's planner = %d, %v; want 4", starts, err)
+	}
+	execAll(t, store, `update step_starts set agent = 'legion-legion-legion-201-planner', started_at = now(), record = '{"generation": 1}'
+		where issue = 'LEGION-201' and task = 'a' and kind = 'step' and place = 1`)
+	if got := rowsAsText(t, store, `select concat_ws(' ', starts, agent, run, start_totals is null) from step_starts
+		where issue = 'LEGION-201' and task = 'a' and kind = 'step' and place = 1`); !reflect.DeepEqual(got, []string{"4 legion-legion-legion-201-planner open t"}) {
+		t.Fatalf("the release before's read of the place = %q, want the fourth start, open", got)
+	}
+	if got := rowsAsText(t, store, `select concat_ws(' ', issue, task, kind, place, starts, agent, run, coalesce((record->>'generation')::bigint, 0),
+		owner_notice_ended_at is null) from step_starts where issue = any($1) order by issue, kind, place`, []string{"LEGION-205"}); !reflect.DeepEqual(got,
+		[]string{"LEGION-205 default step 2 1 legion-legion-legion-205-implementer ended 1 t", "LEGION-205 default step 4 1 legion-legion-legion-205-reviewer open 1 t"}) {
+		t.Fatalf("the release before's read of LEGION-205's runs = %q", got)
+	}
+	if got := rowsAsText(t, store, `select exists(select 1 from step_starts where agent = $1 and run <> 'ended')::text`,
+		"legion-legion-legion-202-merger"); !reflect.DeepEqual(got, []string{"true"}) {
+		t.Fatalf("the release before's read of whether the merger runs a step = %q, want true", got)
+	}
+	if got := rowsAsText(t, store, `select coalesce(claim_agent_from_steps($1, $2), '')`, "LEGION-201", "legion-legion-legion-201-implementer"); !reflect.DeepEqual(got,
+		[]string{"step:2:a"}) {
+		t.Fatalf("the release before's claim_agent_from_steps of LEGION-201's implementer = %q, want step:2:a", got)
+	}
+
+	if applied, err := store.Migrate(ctx); err != nil || applied != 1 {
+		t.Fatalf("the roll forward = %d migrations, %v; want this one again", applied, err)
+	}
+	if got, want := rowsAsText(t, store, stepRunsKey), []string{"issue,generation,task,kind,place,starts"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the key of step_starts after the roll forward = %v, want %v", got, want)
+	}
+	if got := rowsAsText(t, store, `select count(*)::text from step_starts where claim = '' or generation is null`); !reflect.DeepEqual(got, []string{"0"}) {
+		t.Fatalf("the runs of no claim or no generation after the roll forward = %v, want none", got)
+	}
+}

@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
@@ -21,112 +23,301 @@ type StepPlace struct {
 	Place int
 }
 
-// StepRun is where the latest run of one place of an issue stands in the store.
+// TaskID is the id of a task of an issue's plan as the store holds it: the task a run of a step is
+// of (StepRef.Task). Its one field is this package's, so only a read of the store here builds one,
+// and no caller names a task by hand: the zero TaskID is no task.
+type TaskID struct{ id string }
+
+// String is the task's id, as the plan names it.
+func (t TaskID) String() string { return t.id }
+
+// StepRef is one run of a step of an issue, as the store keys its row (store migration
+// 20261207052831_step_runs): the issue, the generation the run is of, the task, the kind of step
+// and its place (StepPlace), and starts, the place's count of starts at the start that began the
+// run, which only rises, so it names one run of its place. Its fields are this package's: only a
+// read of the store and the start that inserts the run (Postgres.StartRun) build one. The zero
+// StepRef is no run.
+type StepRef struct {
+	issue      string
+	generation uint64
+	task       TaskID
+	kind       string
+	place      int
+	starts     int64
+}
+
+// Issue is the key of the issue the run is of.
+func (r StepRef) Issue() string { return r.issue }
+
+// Generation is the generation of the issue the run is of.
+func (r StepRef) Generation() uint64 { return r.generation }
+
+// Task is the task the run is of.
+func (r StepRef) Task() TaskID { return r.task }
+
+// Kind is the kind of the run's step: step, retro or merge.
+func (r StepRef) Kind() string { return r.kind }
+
+// Position is the place of the run's step in its task: from 1 for a step, 0 for a retro or a merge.
+func (r StepRef) Position() int { return r.place }
+
+// Starts is the count of starts of the run's place that began the run.
+func (r StepRef) Starts() int64 { return r.starts }
+
+// Place is the place of the run's step in its task.
+func (r StepRef) Place() StepPlace { return StepPlace{Task: r.task.id, Kind: r.kind, Place: r.place} }
+
+// Notice is the run as an owner-step notice names it (Notice.OwnerStep).
+func (r StepRef) Notice() NoticeStep {
+	return NoticeStep{Task: r.task.id, Kind: r.kind, Place: r.place, Starts: r.starts}
+}
+
+// StepRun is where one run of a place of an issue stands in the store.
 type StepRun string
 
 const (
-	// RunOpen is a latest start whose run has no end yet: the next end of the step running there
-	// is that run's end.
+	// RunOpen is a run with no end yet: the next end of the step running there is that run's end.
+	// A place holds one open run at most (step_starts_open_run).
 	RunOpen StepRun = "open"
-	// RunEnded is a latest start whose run has its end: a later end of that run writes nothing.
+	// RunEnded is a run that has its end: a later end of that run writes nothing.
 	RunEnded StepRun = "ended"
-	// RunUncounted is a place whose counted run is over and whose run now, where it holds one,
-	// started under an earlier release, which counts no start. Only the roll forward of a rollback
-	// writes it (store migration 20261117064152_step_starts_roll_forward), for each place of an
-	// issue that release moved, and the daemon's boot opens the run it stands for at the next count
-	// (OpenUncountedStep), so its end ends an open run like any other.
+	// RunUncounted is a run that is over, of a place whose run now, where it holds one, started
+	// under an earlier release, which counts no start. Only the roll forward of a rollback writes it
+	// (store migration 20261117064152_step_starts_roll_forward), for the latest run of each place of
+	// an issue that release moved, and the daemon's boot marks it ended and opens the run it stands
+	// for at the next count (OpenUncountedStep), so that run's end ends an open run like any other.
 	RunUncounted StepRun = "uncounted"
 )
 
-// StepStart is the count of starts of one place of an issue, the agent and the moment its latest
-// start wrote, and where that start's run stands: what the end of the step running there computes
-// the record's id from and writes again (workflow's endStep), so the start and the end agree
-// whichever reaches Dispatch first. The zero StepStart is a place no start of this release has
-// raised: a step that was running when the release deployed. StartedAt is zero where the moment
-// is unknown: an end of such a step whose role's entry recorded none. StartTotals is what the
-// latest start read of its agent (KeepStartTotals), nil where it kept nothing.
-type StepStart struct {
-	Starts      int64
-	Agent       string
-	StartedAt   time.Time
-	Run         StepRun
-	StartTotals *StartTotals
+// RunEntry is the phase entry a run's start raised (workflow's enter), as the run's row keeps it:
+// the number, which stays one count for each issue and role (PhaseRow.Entry); the text sent
+// (PhaseRow.EntryTask); the task composed (PhaseRow.Given); the phase the start moved the issue
+// from (PhaseRow.EntryFrom); and whether that move was a move back (PhaseRow.EntryMovedBack). The
+// zero RunEntry is a start that raised no entry: the owner's acceptance, the boot's open of an
+// uncounted run, a promotion's start of a step whose worker it does not start, a retro opened
+// after a close.
+type RunEntry struct {
+	Entry     int64
+	Task      string
+	Given     string
+	From      phase.Phase
+	MovedBack bool
 }
 
-// RaiseStepStarts counts one more start of place on issue, marks its run open whatever the run
-// before it stood at, and answers that start's write: run, given the count with that start in it,
-// is the write of the start's record (workflow's startStep). The row keeps the agent and the
-// moment that write names, which the run's end writes again, and the write itself — the identity
-// of the record, its id among them, and the moment; a start writes nothing else (workflow's
-// startStep) — which the roll forward of a rollback ends the record under where an earlier
-// release ended the run (store migration 20261117064152_step_starts_roll_forward). It clears the
-// start totals the run before kept (KeepStartTotals): the new run's end counts from its own start.
-// The new run starts with no owner-step of it told to any claim (MarkOwnerStepTold) and no
-// owner-step of it ended (MarkOwnerStepEnded). It is called in the transaction that writes the
-// start's record.
-func (s *Postgres) RaiseStepStarts(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, run func(starts int64) StepRecord) (StepRecord, error) {
+// RunPullRequest is the pull request a run names: the one of its branch (Run.Branch), by its
+// repository and its number.
+type RunPullRequest struct {
+	Repo   string
+	Number int
+}
+
+// Run is one run of a step of an issue as its row holds it: its StepRef; the claim that runs it,
+// never empty; the entry its start raised; the document and the version of the plan in force at
+// its generation ("" and 0 for the project's default steps); its branch, the task's or the
+// issue's (PlanTask.BranchOf); the pull request of that branch, nil until a write of that pull
+// request names it (Postgres.PutPullRequest); the moment its start wrote, zero where it is unknown
+// (an uncounted run whose role's entry recorded none); where it stands (Mark); the record its start
+// wrote (Kept), which the end of a run no step of its walk holds writes again (workflow's
+// endOffWalk); what its start read of its agent (StartTotals, KeepStartTotals), nil where it kept
+// nothing; whom its owner-step reached (OwnerTold, MarkOwnerStepTold); and the moment its last
+// owner-step ended, told or not (NoticeEndedAt, MarkOwnerStepEnded), zero where none has: the
+// owner's silence runs from the latest of its last step, the run's start and that moment
+// (workflow.OwnerSilentSince).
+type Run struct {
+	Ref           StepRef
+	Claim         claim.Token
+	Entry         RunEntry
+	PlanArtifact  string
+	PlanVersion   int
+	Branch        string
+	PullRequest   *RunPullRequest
+	StartedAt     time.Time
+	Mark          StepRun
+	Kept          StepRecord
+	StartTotals   *StartTotals
+	OwnerTold     OwnerTold
+	NoticeEndedAt time.Time
+}
+
+// RunStart is what a start writes on the run it inserts beside its place and its count (StartRun,
+// OpenUncountedStep): the claim that runs it, which no start leaves empty; the generation of the
+// issue it starts in; the moment it started, zero where it is unknown; the entry it raised; and
+// Record, the write of the run's start record, which Record builds from the run's StepRef, the
+// count of starts among it, so the record's id names that run (workflow's StepID).
+type RunStart struct {
+	Claim      claim.Token
+	Generation uint64
+	StartedAt  time.Time
+	Entry      RunEntry
+	Record     func(StepRef) StepRecord
+}
+
+// runColumns is every column of step_starts in the order scanRun reads them.
+const runColumns = `issue, generation, task, kind, place, starts, claim, entry, entry_task, given_task, entry_from,
+	entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number, started_at, run, record, start_totals,
+	owner_told_launch, owner_told_session, owner_notice_ended_at`
+
+// runKey is the condition that names one run's row by its key, on the parameters $1 to $6 (keyArgs).
+const runKey = `issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`
+
+// keyArgs is ref's key, the parameters runKey names.
+func (r StepRef) keyArgs() []any {
+	return []any{r.issue, int64(r.generation), r.task.id, r.kind, r.place, r.starts}
+}
+
+// describe names r in an error.
+func (r StepRef) describe() string {
+	return fmt.Sprintf("run %d of %s %s/%s/%d at generation %d", r.starts, r.issue, r.task.id, r.kind, r.place, r.generation)
+}
+
+// StartRun inserts the run a start of place on issue begins, at the place's next count of starts
+// (the highest the place holds, plus one, across every generation), open, with every column in one
+// insert: the claim, the generation, the moment and the entry start names, the record start builds
+// for that run (RunStart.Record), the version of the plan in force at that generation, the task's
+// branch or the issue's, and the pull request stored on that branch. It answers the run. A start
+// that names no claim is refused before anything is written: every run names the claim that runs
+// it. The lock every fact applies under holds two starts of one place apart, and the key, and the
+// one open run of a place (step_starts_open_run), refuse a second insert where two race: a start
+// first ends each run of its issue that is over, the open run of its own place among them
+// (workflow's settleStart).
+func (s *Postgres) StartRun(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, start RunStart) (Run, error) {
+	describe := fmt.Sprintf("start a run of %s %s/%s/%d", issue, place.Task, place.Kind, place.Place)
+	if start.Claim == "" {
+		return Run{}, fmt.Errorf("%s: the start names no claim, and every run names the claim that runs it", describe)
+	}
 	var starts int64
-	if err := tx.QueryRow(ctx, `insert into step_starts (issue, task, kind, place, starts, agent, run) values ($1, $2, $3, $4, 1, '', 'open')
-		on conflict (issue, task, kind, place) do update set starts = step_starts.starts + 1, run = 'open', start_totals = null,
-		owner_told_launch = 0, owner_told_session = '', owner_notice_ended_at = null
-		returning starts`, issue, place.Task, place.Kind, place.Place).Scan(&starts); err != nil {
-		return StepRecord{}, fmt.Errorf("count a start of %s %s/%s/%d: %w", issue, place.Task, place.Kind, place.Place, err)
+	if err := tx.QueryRow(ctx, `select coalesce(max(starts), 0) + 1 from step_starts where issue = $1 and task = $2 and kind = $3 and place = $4`,
+		issue, place.Task, place.Kind, place.Place).Scan(&starts); err != nil {
+		return Run{}, fmt.Errorf("%s: %w", describe, err)
 	}
-	write := run(starts)
-	if err := keepStart(ctx, tx, issue, place, write); err != nil {
-		return StepRecord{}, err
-	}
-	return write, nil
+	return insertRun(ctx, tx, describe, issue, place, starts, start)
 }
 
-// keepStart keeps write, the record of the latest start of place on issue, on the place's row: the
-// agent and the moment it names, which the run's end writes again, and the write itself, which the
-// roll forward of a rollback ends the record under where an earlier release ended the run.
-func keepStart(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, write StepRecord) error {
-	identity, err := json.Marshal(write)
+// insertRun inserts the open run of place on issue at the count starts with what start names
+// (StartRun, OpenUncountedStep), in one statement, and answers it.
+func insertRun(ctx context.Context, tx pgx.Tx, describe, issue string, place StepPlace, starts int64, start RunStart) (Run, error) {
+	ref := StepRef{issue: issue, generation: start.Generation, task: TaskID{place.Task}, kind: place.Kind, place: place.Place, starts: starts}
+	kept, err := json.Marshal(start.Record(ref))
 	if err != nil {
-		return fmt.Errorf("keep the start of %s %s/%s/%d: %w", issue, place.Task, place.Kind, place.Place, err)
+		return Run{}, fmt.Errorf("%s: %w", describe, err)
 	}
-	if _, err := tx.Exec(ctx, `update step_starts set agent = $5, started_at = $6, record = $7
-		where issue = $1 and task = $2 and kind = $3 and place = $4`,
-		issue, place.Task, place.Kind, place.Place, write.Agent, write.StartedAt, identity); err != nil {
-		return fmt.Errorf("keep the start of %s %s/%s/%d: %w", issue, place.Task, place.Kind, place.Place, err)
+	var at *time.Time
+	if !start.StartedAt.IsZero() {
+		at = new(start.StartedAt.UTC())
 	}
-	return nil
+	run, err := scanRun(tx.QueryRow(ctx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run,
+		record, entry, entry_task, given_task, entry_from, entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number)
+		select $1::text, $2::bigint, $3::text, $4::text, $5::integer, $6::bigint, $7::text, $8::timestamptz, 'open', $9::jsonb,
+			$10::bigint, $11::text, $12::text, $13::text, $14::boolean,
+			coalesce(given.artifact_id, ''), coalesce(given.version, 0), on_branch.branch, opened.repo, opened.number
+		from (select coalesce(nullif((select task.branch from plan_tasks task
+				where task.issue = $1 and task.generation = $2 and task.task = $3), ''), $15) as branch) on_branch
+		left join lateral (select plan.artifact_id, plan.version from issue_plans plan
+			where plan.issue = $1 and plan.generation = $2 order by plan.version desc limit 1) given on true
+		left join pull_requests opened on opened.issue = $1 and opened.branch = on_branch.branch
+		returning `+runColumns,
+		issue, int64(start.Generation), place.Task, place.Kind, place.Place, starts, string(start.Claim), at, kept,
+		start.Entry.Entry, storetext.Text(start.Entry.Task), storetext.Text(start.Entry.Given), string(start.Entry.From), start.Entry.MovedBack,
+		claim.IssueBranch(issue)))
+	if err != nil {
+		return Run{}, fmt.Errorf("%s: %w", describe, err)
+	}
+	return run, nil
 }
 
-// KeepStartTotals keeps start, what the latest start of place on issue read of its agent, on the
-// place's row, which the run's end reads (StepStarts, EndStepStart). The next start of the place
-// clears it (RaiseStepStarts). It is called in the start's transaction, after RaiseStepStarts, so
-// a place with no row is refused.
-func (s *Postgres) KeepStartTotals(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, start StartTotals) error {
-	encoded, err := json.Marshal(start)
+// KeepStartTotals keeps totals, what the start of the run ref names read of its agent, on that
+// run's row, which the run's end reads (EndRun). It is called in the start's transaction, after
+// StartRun, so a run the store does not hold is refused.
+func (s *Postgres) KeepStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, totals StartTotals) error {
+	encoded, err := json.Marshal(totals)
 	if err != nil {
-		return fmt.Errorf("keep the start totals of %s %s/%s/%d: %w", issue, place.Task, place.Kind, place.Place, err)
+		return fmt.Errorf("keep the start totals of %s: %w", ref.describe(), err)
 	}
-	tag, err := tx.Exec(ctx, `update step_starts set start_totals = $5 where issue = $1 and task = $2 and kind = $3 and place = $4`,
-		issue, place.Task, place.Kind, place.Place, encoded)
+	tag, err := tx.Exec(ctx, `update step_starts set start_totals = $7 where `+runKey, append(ref.keyArgs(), encoded)...)
 	if err != nil {
-		return fmt.Errorf("keep the start totals of %s %s/%s/%d: %w", issue, place.Task, place.Kind, place.Place, err)
+		return fmt.Errorf("keep the start totals of %s: %w", ref.describe(), err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("keep the start totals of %s %s/%s/%d: no start of that place is counted", issue, place.Task, place.Kind, place.Place)
+		return fmt.Errorf("keep the start totals of %s: the store holds no such run", ref.describe())
 	}
 	return nil
 }
 
-// StepStarts is the count of starts of place on issue, with the agent, the moment, the run and the
-// start totals of the latest, unchanged: the zero StepStart where the place has no row.
-func (s *Postgres) StepStarts(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (StepStart, error) {
-	start, err := scanStepStart(tx.QueryRow(ctx, `select starts, agent, started_at, run, start_totals from step_starts
-		where issue = $1 and task = $2 and kind = $3 and place = $4`, issue, place.Task, place.Kind, place.Place))
+// LatestRun is the latest run of place on issue, the one of the highest count of starts, whatever
+// its generation and its mark, and true; the zero Run and false where the place has none.
+func (s *Postgres) LatestRun(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (Run, bool, error) {
+	run, err := scanRun(tx.QueryRow(ctx, `select `+runColumns+` from step_starts
+		where issue = $1 and task = $2 and kind = $3 and place = $4 order by starts desc limit 1`, issue, place.Task, place.Kind, place.Place))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return StepStart{}, nil
+		return Run{}, false, nil
 	}
 	if err != nil {
-		return StepStart{}, fmt.Errorf("read the starts of %s %s/%s/%d: %w", issue, place.Task, place.Kind, place.Place, err)
+		return Run{}, false, fmt.Errorf("read the latest run of %s %s/%s/%d: %w", issue, place.Task, place.Kind, place.Place, err)
 	}
-	return start, nil
+	return run, true, nil
+}
+
+// OpenRuns is every open run of each of issues, by issue, kind, place and task, in one read: what
+// the end of a step's run reads of the issues one fact touched (workflow's settleRuns), and every
+// other reader of the runs that have no end yet. No issues read nothing.
+func (s *Postgres) OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	return queryRuns(ctx, tx, fmt.Sprintf("read the open runs of %v", issues), `select `+runColumns+` from step_starts
+		where issue = any($1) and run = 'open' order by issue, kind, place, task, starts`, issues)
+}
+
+// Runs is the latest run of each place of each of issues, whatever its mark, by issue, task, kind
+// and place, in one read: where the latest run of a place stands (workflow's OpenUncountedRuns),
+// and when each place's latest run started (workflow's baselineTold). No issues read nothing.
+func (s *Postgres) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	return queryRuns(ctx, tx, fmt.Sprintf("read the latest runs of %v", issues), `select distinct on (issue, task, kind, place) `+runColumns+`
+		from step_starts where issue = any($1) order by issue, task, kind, place, starts desc`, issues)
+}
+
+// OpenRunOfRole is the open run of issue that role works, and true; the zero Run and false where
+// none is open. The role that works a run is the merger for a merge, the implementer for a retro,
+// the issue's own architect for a step of the key owner (OwnerClaim), and the role of the plan step
+// at the run's place otherwise. A request that names a claim by its issue and its role (an
+// operator's spawn, the controller's agent door) names one run only where the role works one open
+// run: where it works two, of two tasks, the read is refused, naming both, so the caller names the
+// run another way.
+func (s *Postgres) OpenRunOfRole(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (Run, bool, error) {
+	runs, err := queryRuns(ctx, tx, fmt.Sprintf("read the open run of %s's %s", issue, role), `select `+runColumns+` from (
+		select s.*, case s.kind when 'merge' then 'merger' when 'retro' then 'implementer'
+			else case when step.agent_key = 'owner' then 'architect' else step.role end end as worker
+		from step_starts s left join plan_steps step on step.issue = s.issue and step.generation = s.generation
+			and step.task = s.task and step.position = s.place and s.kind = 'step'
+		where s.issue = $1 and s.run = 'open') running
+		where running.worker = $2 order by task, kind, place, starts limit 2`, issue, string(role))
+	switch {
+	case err != nil:
+		return Run{}, false, err
+	case len(runs) == 0:
+		return Run{}, false, nil
+	case len(runs) > 1:
+		return Run{}, false, fmt.Errorf("read the open run of %s's %s: the %s works two open runs, %s and %s; name the run by its task",
+			issue, role, role, runs[0].Ref.describe(), runs[1].Ref.describe())
+	}
+	return runs[0], true, nil
+}
+
+// queryRuns is every run query answers on args, each read by scanRun; describe names the read in
+// an error.
+func queryRuns(ctx context.Context, tx pgx.Tx, describe, query string, args ...any) ([]Run, error) {
+	rows, err := tx.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	runs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Run, error) { return scanRun(row) })
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	return runs, nil
 }
 
 // OwnerTold is whom the owner-step of a step's run reached (MarkOwnerStepTold): the session the
@@ -142,10 +333,9 @@ type OwnerTold struct {
 // MarkOwnerStepTold records that the owner-step of the run step names reached told, for the
 // publish the listener took (the daemon's ownerStepTold, which says what told names). It writes no
 // end of that notice: the finish of its row writes that (MarkOwnerStepEnded). It writes only while
-// that run is the place's open run, so a notice of a run that ended, or of a run a later start
-// replaced, marks nothing. A published row is deleted, so this is the one record that a session
-// holds the notice, which the owner's catch-up at a launch reads (workflow's claimReady,
-// OwnerStepTold).
+// that run is open, so a notice of a run that ended marks nothing. A published row is deleted, so
+// this is the one record that a session holds the notice, which the owner's catch-up at a launch
+// reads (workflow's claimReady, Run.OwnerTold).
 func (s *Postgres) MarkOwnerStepTold(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep, told OwnerTold) error {
 	if _, err := tx.Exec(ctx, `update step_starts set owner_told_launch = $6, owner_told_session = $7
 		where issue = $1 and task = $2 and kind = $3 and place = $4 and starts = $5 and run = 'open'`,
@@ -158,11 +348,10 @@ func (s *Postgres) MarkOwnerStepTold(ctx context.Context, tx pgx.Tx, issue strin
 // MarkOwnerStepEnded records at as the moment the owner-step of the run step names ended: the
 // outbox finished its row, told or not, and writes this in the transaction of that finish, where
 // the finish's delete removed the row under the outbox's lease (the daemon's finishOwnerStep). It is
-// bound to that run as MarkOwnerStepTold is: it writes only while the run is the place's open run
-// at the count of starts step names, so the late end of a notice of an earlier run leaves the
-// moment of the run open now as it is. The owner's silence runs from the latest of its last step,
-// the run's start and this moment (IssueStepRun.NoticeEndedAt), so a notice that reached no turn
-// opens a silence of its own.
+// bound to that run as MarkOwnerStepTold is: it writes only while that run is open, so the late end
+// of a notice of an earlier run leaves the moment of the run open now as it is. The owner's
+// silence runs from the latest of its last step, the run's start and this moment
+// (Run.NoticeEndedAt), so a notice that reached no turn opens a silence of its own.
 func (s *Postgres) MarkOwnerStepEnded(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep, at time.Time) error {
 	if _, err := tx.Exec(ctx, `update step_starts set owner_notice_ended_at = $6
 		where issue = $1 and task = $2 and kind = $3 and place = $4 and starts = $5 and run = 'open'`,
@@ -184,25 +373,8 @@ func (s *Postgres) ForgetOwnerStepTold(ctx context.Context, tx pgx.Tx, issue str
 	return nil
 }
 
-// OwnerStepTold is whom the owner-step of the latest run of place on issue last reached
-// (MarkOwnerStepTold): the zero OwnerTold where it reached nobody, or the place has no row.
-func (s *Postgres) OwnerStepTold(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (OwnerTold, error) {
-	var launch int64
-	var told OwnerTold
-	err := tx.QueryRow(ctx, `select owner_told_launch, owner_told_session from step_starts
-		where issue = $1 and task = $2 and kind = $3 and place = $4`, issue, place.Task, place.Kind, place.Place).Scan(&launch, &told.Session)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return OwnerTold{}, nil
-	}
-	if err != nil {
-		return OwnerTold{}, fmt.Errorf("read whom the owner-step of %s %s/%s/%d reached: %w", issue, place.Task, place.Kind, place.Place, err)
-	}
-	told.Launch = uint64(launch)
-	return told, nil
-}
-
 // StepEntry is one run of a step of an issue: the place it runs at and the count of starts of that
-// place that began it (StepStart.Starts). The zero StepEntry is no run the record counts.
+// place that began it (StepRef.Starts). The zero StepEntry is no run the record counts.
 type StepEntry struct {
 	Place  StepPlace
 	Starts int64
@@ -211,14 +383,14 @@ type StepEntry struct {
 // OpenStep is the run of a step of issue that has no end yet whose start wrote the latest moment,
 // a run whose start wrote none coming after every one that wrote one. A start of the step the
 // issue stands in is such a start: it first ends each run of the issue that is over (workflow's
-// startStep), then writes the moment now. An issue can have several runs open at once, since the
-// fact's settle ends each run when its own end rule holds (workflow's settleRuns): a run whose
-// place no step of its walk holds stays open beside the issue's current run until a settle of the
-// issue ends it (workflow's endOffWalk). A run the daemon's boot opened for a step that started
-// under an earlier release (OpenUncountedStep) is open as any other, and is answered with the
-// count its row holds: 0 where the place had no row. It is the zero StepEntry where no run is
-// open. An architect's request about the step an issue stands in names the run its route read
-// here, and the fact refuses it where another run stands under the fact lock (sign_off,
+// startStep), then writes the moment now. An issue can have several runs open at once, of several
+// places, since the fact's settle ends each run when its own end rule holds (workflow's
+// settleRuns): a run whose place no step of its walk holds stays open beside the issue's current
+// run until a settle of the issue ends it (workflow's endOffWalk). A run the daemon's boot opened
+// for a step that started under an earlier release (OpenUncountedStep) is open as any other, and is
+// answered with the count it was opened at: 0 where the place had no run. It is the zero StepEntry
+// where no run is open. An architect's request about the step an issue stands in names the run its
+// route read here, and the fact refuses it where another run stands under the fact lock (sign_off,
 // request_backward_move).
 func (s *Postgres) OpenStep(ctx context.Context, tx pgx.Tx, issue string) (StepEntry, error) {
 	var entry StepEntry
@@ -233,76 +405,102 @@ func (s *Postgres) OpenStep(ctx context.Context, tx pgx.Tx, issue string) (StepE
 	return entry, nil
 }
 
-// EndStepStart is the end of the step running at place on issue, in the transaction that writes
-// that run's end. An open run it marks ended, and answers that start, marked, and true. It marks
-// nothing otherwise, and answers false: the run's end was written already, since the settle of an
-// earlier fact ended it. The update locks the row, so two transactions that end one run at one time
-// end it once: the second finds no open run once the first commits.
-func (s *Postgres) EndStepStart(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (StepStart, bool, error) {
-	start, err := scanStepStart(tx.QueryRow(ctx, `update step_starts set run = 'ended'
-		where issue = $1 and task = $2 and kind = $3 and place = $4 and run = 'open'
-		returning starts, agent, started_at, run, start_totals`, issue, place.Task, place.Kind, place.Place))
+// EndRun is the end of the run ref names, in the transaction that writes that run's end. An open
+// run it marks ended, and answers that run, marked, and true. It marks nothing otherwise, and
+// answers false: the run's end was written already, since the settle of an earlier fact ended it.
+// The update locks the row, so two transactions that end one run at one time end it once: the
+// second finds no open run once the first commits.
+func (s *Postgres) EndRun(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, bool, error) {
+	run, err := scanRun(tx.QueryRow(ctx, `update step_starts set run = 'ended' where `+runKey+` and run = 'open'
+		returning `+runColumns, ref.keyArgs()...))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return StepStart{}, false, nil
+		return Run{}, false, nil
 	}
 	if err != nil {
-		return StepStart{}, false, fmt.Errorf("end the latest start of %s %s/%s/%d: %w", issue, place.Task, place.Kind, place.Place, err)
+		return Run{}, false, fmt.Errorf("end %s: %w", ref.describe(), err)
 	}
-	return start, true, nil
+	return run, true, nil
 }
 
 // OpenUncountedStep opens, at the daemon's boot, the run at place on issue that no start of this
-// release counted, as a start opens a run: marked open at the count 0 for a place with no row, a
-// step that started under the release before this one deployed, and at the count after the one its
-// row holds for a row that reads RunUncounted, a step an earlier release started after a rollback,
-// so the record of the run that row counted keeps its own id — with the write run gives at that count
-// kept as a start keeps its own (keepStart): its agent, its moment and its identity. No start read
-// the run's agent, so it keeps no start totals, and clears those of the run before. No owner-step
-// of the run has reached anybody (OwnerStepTold). The run's end
-// is then the end of an open run (EndStepStart), under the id of that count, and the next start of
-// the place counts one more. It queues nothing. It answers false, and writes nothing, where the
-// place's row is open or ended: a start of this release counted that run, or a boot before this
-// one opened it.
-func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, run func(starts int64) StepRecord) (bool, error) {
-	var starts int64
-	err := tx.QueryRow(ctx, `update step_starts set starts = starts + 1, run = 'open', start_totals = null, owner_told_launch = 0, owner_told_session = '',
-		owner_notice_ended_at = null
-		where issue = $1 and task = $2 and kind = $3 and place = $4 and run = 'uncounted'
-		returning starts`, issue, place.Task, place.Kind, place.Place).Scan(&starts)
-	if errors.Is(err, pgx.ErrNoRows) {
-		tag, err := tx.Exec(ctx, `insert into step_starts (issue, task, kind, place, starts, agent, run) values ($1, $2, $3, $4, 0, '', 'open')
-			on conflict (issue, task, kind, place) do nothing`, issue, place.Task, place.Kind, place.Place)
-		if err != nil {
-			return false, fmt.Errorf("open the uncounted step of %s %s/%s/%d: %w", issue, place.Task, place.Kind, place.Place, err)
-		}
-		if tag.RowsAffected() == 0 {
-			return false, nil
-		}
-	} else if err != nil {
-		return false, fmt.Errorf("open the uncounted step of %s %s/%s/%d: %w", issue, place.Task, place.Kind, place.Place, err)
+// release counted, as a start opens a run (insertRun), with what start names: at the count 0 for a
+// place with no run, a step that started under the release before this one deployed, and at the
+// count after the latest run's where that run reads RunUncounted, a step an earlier release started
+// after a rollback, which it marks ended first, so the record of the run that row counted keeps its
+// own id. No start read the run's agent, so the run keeps no start totals, and no owner-step of it
+// has reached anybody. The run's end is then the end of an open run (EndRun), under the id of that
+// count, and the next start of the place counts one more. It queues nothing. It answers false, and
+// writes nothing, where the place's latest run is open or ended: a start of this release counted
+// that run, or a boot before this one opened it. A start that names no claim is refused, as
+// StartRun refuses it.
+func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, start RunStart) (bool, error) {
+	describe := fmt.Sprintf("open the uncounted step of %s %s/%s/%d", issue, place.Task, place.Kind, place.Place)
+	if start.Claim == "" {
+		return false, fmt.Errorf("%s: the start names no claim, and every run names the claim that runs it", describe)
 	}
-	if err := keepStart(ctx, tx, issue, place, run(starts)); err != nil {
+	var latest StepRef
+	var mark StepRun
+	var generation int64
+	err := tx.QueryRow(ctx, `select issue, generation, task, kind, place, starts, run from step_starts
+		where issue = $1 and task = $2 and kind = $3 and place = $4 order by starts desc limit 1 for update`,
+		issue, place.Task, place.Kind, place.Place).Scan(&latest.issue, &generation, &latest.task.id, &latest.kind, &latest.place, &latest.starts, &mark)
+	starts := int64(0)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+	case err != nil:
+		return false, fmt.Errorf("%s: %w", describe, err)
+	case mark != RunUncounted:
+		return false, nil
+	default:
+		latest.generation = uint64(generation)
+		if _, err := tx.Exec(ctx, `update step_starts set run = 'ended' where `+runKey, latest.keyArgs()...); err != nil {
+			return false, fmt.Errorf("%s: end %s: %w", describe, latest.describe(), err)
+		}
+		starts = latest.starts + 1
+	}
+	if _, err := insertRun(ctx, tx, describe, issue, place, starts, start); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
-// scanStepStart reads one step_starts row's starts, agent, started_at, run and start_totals.
-func scanStepStart(row pgx.Row) (StepStart, error) {
-	var start StepStart
-	var at *time.Time
-	var totals []byte
-	if err := row.Scan(&start.Starts, &start.Agent, &at, &start.Run, &totals); err != nil {
-		return StepStart{}, err
+// scanRun reads one row of runColumns.
+func scanRun(row pgx.Row) (Run, error) {
+	var run Run
+	var generation, launch int64
+	var task string
+	var entryFrom string
+	var repo *string
+	var number *int
+	var at, ended *time.Time
+	var kept, totals []byte
+	if err := row.Scan(&run.Ref.issue, &generation, &task, &run.Ref.kind, &run.Ref.place, &run.Ref.starts, &run.Claim,
+		&run.Entry.Entry, &run.Entry.Task, &run.Entry.Given, &entryFrom, &run.Entry.MovedBack, &run.PlanArtifact, &run.PlanVersion,
+		&run.Branch, &repo, &number, &at, &run.Mark, &kept, &totals, &launch, &run.OwnerTold.Session, &ended); err != nil {
+		return Run{}, err
+	}
+	run.Ref.generation, run.Ref.task = uint64(generation), TaskID{task}
+	run.Entry.From = phase.Phase(entryFrom)
+	run.OwnerTold.Launch = uint64(launch)
+	if repo != nil && number != nil {
+		run.PullRequest = &RunPullRequest{Repo: *repo, Number: *number}
 	}
 	if at != nil {
-		start.StartedAt = at.UTC()
+		run.StartedAt = at.UTC()
 	}
-	if totals != nil {
-		start.StartTotals = new(StartTotals)
-		if err := json.Unmarshal(totals, start.StartTotals); err != nil {
-			return StepStart{}, fmt.Errorf("read the start totals: %w", err)
+	if ended != nil {
+		run.NoticeEndedAt = ended.UTC()
+	}
+	if kept != nil {
+		if err := json.Unmarshal(kept, &run.Kept); err != nil {
+			return Run{}, fmt.Errorf("read the kept start of %s: %w", run.Ref.describe(), err)
 		}
 	}
-	return start, nil
+	if totals != nil {
+		run.StartTotals = new(StartTotals)
+		if err := json.Unmarshal(totals, run.StartTotals); err != nil {
+			return Run{}, fmt.Errorf("read the start totals of %s: %w", run.Ref.describe(), err)
+		}
+	}
+	return run, nil
 }

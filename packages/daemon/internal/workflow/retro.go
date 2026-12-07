@@ -176,11 +176,11 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	}
 	w := rs.walk
 	if step, ok := retroStep(w, issue); ok {
-		latest, err := e.store.StepStarts(ctx, tx, issue.Key, step.place)
+		latest, ran, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)
 		if err != nil {
 			return retroClosePlan{}, err
 		}
-		if !latest.StartedAt.IsZero() {
+		if ran && !latest.StartedAt.IsZero() {
 			plan.retroStart = latest.StartedAt
 		}
 	}
@@ -236,7 +236,7 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		if !ok {
 			return fmt.Errorf("open the retro of %s run %d: the walk of its run holds no retro", issue.Key, plan.run)
 		}
-		if err := e.startStep(ctx, tx, stood, step, plan.agent); err != nil {
+		if err := e.startStep(ctx, tx, stood, step, plan.agent, record.RunEntry{}); err != nil {
 			return err
 		}
 		// The step's start marked the run's retro started at the moment the step row holds

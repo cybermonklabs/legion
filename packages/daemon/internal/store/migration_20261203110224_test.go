@@ -71,6 +71,10 @@ func TestTheClaimRecordsTheAgentOfItsSessionAndTheWayBackForgetsIt(t *testing.T)
 		}
 	}
 
+	// A rollback past this migration runs the way back of each migration above it first, newest
+	// first: the step runs' (20261207052831) gives claim_agent_from_steps and step_starts back the
+	// shape this migration's own way back and its roll forward read.
+	exec(wayBackOf(t, stepRunsVersion, stepRunsRelease))
 	exec(wayBackOf(t, claimSessionAgentVersion, claimSessionAgentRelease))
 
 	columns := rowsAsText(t, store, `select column_name::text from information_schema.columns where table_name = 'claims' and column_name = 'session_agent'`)

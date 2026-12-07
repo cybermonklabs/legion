@@ -26,11 +26,12 @@ func dropPlanRows(t *testing.T, pool *pgxpool.Pool, key string) {
 	}
 }
 
-// stepRunsOf is each row of starts of key, `<task> <kind> <place> <starts> <run>`, in the store's order.
+// stepRunsOf is each run of key in step_starts, `<task> <kind> <place> <starts> <run>`, by its place
+// and its count.
 func stepRunsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select task || ' ' || kind || ' ' || place || ' ' || starts || ' ' || run
-		from step_starts where issue = $1 order by task, kind, place`, key)
+		from step_starts where issue = $1 order by task, kind, place, starts`, key)
 	if err != nil {
 		t.Fatalf("read the runs of %s: %v", key, err)
 	}

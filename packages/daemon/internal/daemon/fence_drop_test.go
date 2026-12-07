@@ -71,10 +71,11 @@ func TestADroppedHandOverFenceEndsTheMergeItHeldOpen(t *testing.T) {
 				if err := records.PutHandover(ctx, tx, record.Handover{Issue: "LEGION-209", Tree: "LEGION-208", Generation: 1}); err != nil {
 					return err
 				}
-				_, err := records.RaiseStepStarts(ctx, tx, "LEGION-209", merge, func(starts int64) record.StepRecord {
-					return record.StepRecord{ID: workflow.StepID("LEGION-209", 1, merge, starts), Task: "default", Kind: "merge", Role: "merger",
-						Agent: string(merger), Generation: 1}
-				})
+				_, err := records.StartRun(ctx, tx, "LEGION-209", merge, record.RunStart{Claim: merger, Generation: 1,
+					Record: func(ref record.StepRef) record.StepRecord {
+						return record.StepRecord{ID: workflow.StepID("LEGION-209", 1, merge, ref.Starts()), Task: "default", Kind: "merge", Role: "merger",
+							Agent: string(merger), Generation: 1}
+					}})
 				return err
 			}); err != nil {
 				t.Fatalf("seed the merging member, its closed pull request, its fence and its open merge: %v", err)

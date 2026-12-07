@@ -680,7 +680,7 @@ type Notice struct {
 
 // NoticeStep is one run of a step of an issue as an owner-step notice names it: the place of the
 // step in its task (StepPlace) and the count of starts of that place that began the run
-// (StepStart.Starts).
+// (StepRef.Starts, StepRef.Notice).
 type NoticeStep struct {
 	Task   string `json:"task"`
 	Kind   string `json:"kind"`

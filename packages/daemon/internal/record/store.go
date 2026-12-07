@@ -1908,6 +1908,9 @@ func (s *Postgres) PullRequestsOf(ctx context.Context, tx pgx.Tx, issues []strin
 // as a clear saves it (clearPullRequests), so the merge outlives the row. A row whose merge went
 // into another issue's branch (PullRequest.MergedIntoIssueBase) is no merge of the issue, so its
 // merge is not saved. The row of every other branch of the issue is neither read nor written.
+// The same statement names the pull request, by its repository and its number, on each open run
+// of the issue's generation on pr.Branch (Run.PullRequest), so a run names the pull request of its
+// branch from the first write of it.
 func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error {
 	if pr.readBy != "" {
 		return fmt.Errorf("put pull request for %s: the record was read by %s, which loads none of what the pull request remembers of its settled heads; "+
@@ -1993,7 +1996,7 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	if !pr.MergedAt.IsZero() {
 		mergedAt = &pr.MergedAt
 	}
-	_, err = tx.Exec(ctx, `insert into pull_requests (issue, repo, number, branch, base, base_moved, head_sha, head_updated_at,
+	_, err = tx.Exec(ctx, `with put as (insert into pull_requests (issue, repo, number, branch, base, base_moved, head_sha, head_updated_at,
 		failing, cancelled, check_runs, generation, snapshot, statuses, pushes, head_moves,
 		head_run, review_seen, review_seen_at, state, checked_head, mergeability, merge_state, reviews_requested, head_checks,
 		null_mergeable_reads, null_mergeable_since, evidence_read_at, state_read_at, conflicting_head, merge_sha, conflict_read,
@@ -2018,7 +2021,12 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		stacked_check_base = case when pull_requests.number = excluded.number and excluded.state = 'merged'
 			then pull_requests.stacked_check_base else '' end,
 		stacked_check_after = case when pull_requests.number = excluded.number and excluded.state = 'merged'
-			then pull_requests.stacked_check_after end`,
+			then pull_requests.stacked_check_after end
+		returning issue, repo, number, branch)
+		update step_starts s set pr_repo = put.repo, pr_number = put.number
+		from put join issues i on i.key = put.issue
+		where s.issue = put.issue and s.branch = put.branch and s.run = 'open' and s.generation = i.generation
+			and (s.pr_repo, s.pr_number) is distinct from (put.repo, put.number)`,
 		pr.Issue, pr.Repo, pr.Number, pr.Branch, pr.Base, pr.BaseMoved, pr.HeadSHA, pr.HeadUpdatedAt,
 		failing, cancelled, checkRuns,
 		pr.Generation, pr.Snapshot, statuses, pushes, moves, run,

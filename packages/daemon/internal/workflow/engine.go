@@ -3856,11 +3856,11 @@ type moveStart struct {
 //   - The clear of the handoff move.role reported for its previous phase (clearHandoff), so that
 //     role's recorded handoff is always its current phase's.
 //   - The start of the step of the phase entered. A pull request GitHub already merged when the
-//     issue reaches merging (record.MergedInMerging) leaves no merger to start: the merge step is
-//     one of two a move starts that no phase worker's start begins, so it starts here under the
-//     agent its step names (startStandingStep), and its close ends it. Every other move starts
-//     what a move into its phase starts (start): the phase's worker, and for accepting, whose role
-//     is the architect, a child's failed architect started again and the accepting step.
+//     issue reaches merging (record.MergedInMerging) leaves no merger to start: nobody runs that
+//     merge, so no run of its step starts (startNamedStep, through startStandingStep), and its
+//     close ends the issue's work. Every other move starts what a move into its phase starts
+//     (start): the phase's worker, and for accepting, whose role is the architect, a child's failed
+//     architect started again and the accepting step.
 //   - On the line of the retro beside the merge, a move into merging gives the implementer the
 //     retro of the run as a task of no phase beside the merger it started, or beside a merge GitHub
 //     already made, before the move takes that merge, so the retro goes on while the issue waits in

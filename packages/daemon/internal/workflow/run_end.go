@@ -390,7 +390,7 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 			}
 		}
 	}
-	stored, err := e.store.StepRuns(ctx, tx, order)
+	stored, err := e.store.OpenRuns(ctx, tx, order)
 	if err != nil {
 		return err
 	}
@@ -402,22 +402,20 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 	}
 	plans := map[runOf]*record.StoredPlan{}
 	for _, row := range stored {
-		if row.Run != record.RunOpen {
-			continue
-		}
-		run := runAt{issue: row.Issue, generation: row.Generation, place: row.Place}
-		now, err := read(row.Issue)
+		place := row.Ref.Place()
+		run := runAt{issue: row.Ref.Issue(), generation: row.Ref.Generation(), place: place}
+		now, err := read(run.issue)
 		if err != nil {
 			return err
 		}
-		ranPlan, ok := plans[runOf{row.Issue, row.Generation}]
+		ranPlan, ok := plans[runOf{run.issue, run.generation}]
 		if !ok {
-			if ranPlan, err = e.store.Plan(ctx, tx, row.Issue, row.Generation); err != nil {
+			if ranPlan, err = e.store.Plan(ctx, tx, run.issue, run.generation); err != nil {
 				return err
 			}
-			plans[runOf{row.Issue, row.Generation}] = ranPlan
+			plans[runOf{run.issue, run.generation}] = ranPlan
 		}
-		restarted := starting != nil && starting.issue == row.Issue && starting.place == row.Place
+		restarted := starting != nil && starting.issue == run.issue && starting.place == place
 		ended, err := e.runOver(ctx, tx, runs, run, now, ranPlan, restarted, read)
 		if err != nil {
 			return err
@@ -425,20 +423,20 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 		if !ended {
 			continue
 		}
-		stood := record.Issue{Key: row.Issue}
+		stood := record.Issue{Key: run.issue}
 		if now != nil {
 			stood = *now
 		}
 		// The run's own walk, at its generation, names the phase its place is the step of, so the
 		// end is written for the step of that run's plan, whichever run the issue stands in now:
 		// the walk of the run's task, read on its scope (scopeOrNoPlan).
-		stood.Generation = row.Generation
-		ran, onPlan := scopeOrNoPlan(stood, ranPlan, row.Place.Task)
+		stood.Generation = run.generation
+		ran, onPlan := scopeOrNoPlan(stood, ranPlan, place.Task)
 		stood, w := ran.issue, ran.walk
 		stood.Hold = nil
 		var onWalk bool
 		if onPlan {
-			stood.Phase, onWalk = phaseAt(w, row.Place)
+			stood.Phase, onWalk = phaseAt(w, place)
 		}
 		if !onWalk {
 			if err := e.endOffWalk(ctx, tx, row, runs.endOf(run)); err != nil {
@@ -446,8 +444,8 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 			}
 			continue
 		}
-		site := placeNamed(record.TaskPlace{Kind: row.Place.Kind, Position: row.Place.Place}, stood.Phase)
-		if err := e.endStep(ctx, tx, stood, w, site, runs.endOf(run)); err != nil {
+		site := placeNamed(record.TaskPlace{Kind: place.Kind, Position: place.Place}, stood.Phase)
+		if err := e.endStep(ctx, tx, row, stood, w, site, runs.endOf(run)); err != nil {
 			return err
 		}
 	}
@@ -463,21 +461,22 @@ const offWalkEndedLine = "workflow: a run on no step of the walk of its run is e
 // generation holds: the plan rows that named its step are gone, as the way back of a rollback
 // drops them while a task's step runs, so no standing names its step, and endStep, which writes
 // the end of the step a standing names, would write nothing and leave the run open for good. Its
-// end is the record its start kept (record.IssueStepRun.Kept), written by endRun, the writer of
+// end is the record its start kept (record.Run.Kept), written by endRun, the writer of
 // endStep's ends too, so the two writes of the run agree. The log says why it ended. A row with no
 // kept start's record breaks the store invariant: every writer of a row keeps the write in its
 // transaction, so ending it without a record would mark it ended while Dispatch never learned it
 // started.
-func (e *Engine) endOffWalk(ctx context.Context, tx pgx.Tx, row record.IssueStepRun, end StepEnd) error {
+func (e *Engine) endOffWalk(ctx context.Context, tx pgx.Tx, row record.Run, end StepEnd) error {
+	place := row.Ref.Place()
 	if row.Kept.ID == "" {
-		return fmt.Errorf("end the off-walk run of %s %s/%s/%d: its open start row holds no kept record", row.Issue, row.Place.Task, row.Place.Kind, row.Place.Place)
+		return fmt.Errorf("end the off-walk run of %s %s/%s/%d: its open start row holds no kept record", row.Ref.Issue(), place.Task, place.Kind, place.Place)
 	}
-	ended, err := e.endRun(ctx, tx, row.Issue, row.Place, end, func(record.StepStart) record.StepRecord { return row.Kept })
+	ended, err := e.endRun(ctx, tx, row, end, func(record.Run) record.StepRecord { return row.Kept })
 	if err != nil || !ended {
 		return err
 	}
-	e.logOnCommit(ctx, offWalkEndedLine, "issue", row.Issue, "generation", row.Generation,
-		"task", row.Place.Task, "kind", row.Place.Kind, "place", row.Place.Place, "result", end.Result,
+	e.logOnCommit(ctx, offWalkEndedLine, "issue", row.Ref.Issue(), "generation", row.Ref.Generation(),
+		"task", place.Task, "kind", place.Kind, "place", place.Place, "result", end.Result,
 		"reason", "no step of the walk of its run holds its place: the plan rows that named its step are gone")
 	return nil
 }

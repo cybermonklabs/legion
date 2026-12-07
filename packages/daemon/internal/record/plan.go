@@ -25,10 +25,11 @@ import (
 // its generation, and no row names an issues row, because an owner can give a plan before the
 // daemon records its issue: such a plan is written at generation 0. An issue that ran before plans
 // has no rows, and goes on as it did then. The count of starts of a step is not the plan's: it lives
-// in step_starts alone, at the place TaskPlace.StepPlace names. Beside them, plan_branches holds
-// each branch name a generation of the issue gave to one of its tasks (store migration
-// 20261202072600_task_copies): AssignTaskBranch (plan_tasks.go) writes it at each name it gives and
-// decides by it, a carried CarryPlan copies it, and neither DeleteTasks nor DeletePlan deletes it.
+// in step_starts alone, one row for each run, at the place TaskPlace.StepPlace names. Beside them,
+// plan_branches holds each branch name a generation of the issue gave to one of its tasks (store
+// migration 20261202072600_task_copies): AssignTaskBranch (plan_tasks.go) writes it at each name it
+// gives and decides by it, a carried CarryPlan copies it, and neither DeleteTasks nor DeletePlan
+// deletes it.
 // A task's hold is a column of its row (store migration 20261204000100_task_held), and so are the
 // wait of the step at its place and the reason a start of that step that waits for its agent kept
 // (store migration 20261204000200_step_wait), and what else that start kept for after the wait
@@ -167,7 +168,7 @@ type TaskPlace struct {
 }
 
 // StepPlace is the place task stands at as the count of starts keys it: the start of the step
-// running there raises that count (RaiseStepStarts), and its record's id names it.
+// running there inserts a run at the next count (StartRun), and its record's id names it.
 func (p TaskPlace) StepPlace(task string) StepPlace {
 	return StepPlace{Task: task, Kind: p.Kind, Place: p.Position}
 }
@@ -992,8 +993,9 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 // carried, the plan starts from its start: each task waits at no act with no hold, no held start,
 // no step wait and no kept start, every count 0 and no branch, and to has given no name yet, so the
 // first of its tasks to start takes the issue's branch. Neither copies a count of starts, which
-// step_starts keeps by place alone. Where from has no plan rows it writes nothing, so an issue that
-// ran before plans goes on as it did; a generation to that holds a plan already is refused.
+// step_starts keeps for each run of a place. Where from has no plan rows it writes nothing, so an
+// issue that ran before plans goes on as it did; a generation to that holds a plan already is
+// refused.
 func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error {
 	describe := fmt.Sprintf("carry the plan of %s from generation %d to %d", issue, from, to)
 	if from == to {

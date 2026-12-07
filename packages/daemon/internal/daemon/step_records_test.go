@@ -314,12 +314,15 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 		t.Fatalf("at the rollback %s holds %d plan tasks (%v), want its one task default: a way back that drops nothing proves nothing", r.key, tasks, err)
 	}
 	// The ways back run newest first, as the guide gives them (docs/kubernetes.md), but for one this
-	// test does not run: the cap prompt's, which runs after the starting time's. So here the claim
-	// launch failure times' runs first of all, which takes the key readmission off each queued
-	// supervise row and drops its two claims columns, its three issues columns, its two plan_tasks
-	// columns and its version row, then the release of the cyber_policy holds', which deletes only
-	// its version row, then the starting time's, which drops claims.starting_since, which nothing
-	// below reads, then the stacked merge snapshots', which deletes only its version row, then the
+	// test does not run: the cap prompt's, which runs after the starting time's. So here the step
+	// runs' runs first of all, which folds step_starts back to one row for each place, the latest run
+	// of each, as the earlier release reads it; the rows it leaves are what every way back after it
+	// must leave as they stand. Then the claim launch failure times' runs, which takes the key
+	// readmission off each queued supervise row and drops its two claims columns, its three issues
+	// columns, its two plan_tasks columns and its version row, then the release of the cyber_policy
+	// holds', which deletes only its version row, then the starting time's, which drops
+	// claims.starting_since, which nothing below reads, then the stacked merge snapshots', which
+	// deletes only its version row, then the
 	// tree run's, which writes step_run_witness back as the step records' release wrote it, so the
 	// witness the step records' way back keeps below is that release's; then the delivery branch's,
 	// which takes branch off each queued start and drops a column of pending_task_deliveries, then
@@ -334,6 +337,11 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	// (step_run_witness), so the step key's way back, which keeps one, runs next, before the step
 	// records': this issue has one row of each role, but the database is the whole run's, whose other
 	// issues can hold a role at two steps.
+	r.rollBackStepRuns()
+	if folded := r.storeRows(stepRecordsStartRows); len(folded) == 0 || len(folded) >= len(starts) {
+		t.Fatalf("the step runs' way back left step_starts %q of %q, want one row for each place, fewer than the runs", folded, starts)
+	}
+	starts = r.storeRows(stepRecordsStartRows)
 	r.rollBackClaimLaunchFailureTimes()
 	r.rollBackReleaseCyberPolicyHolds()
 	r.rollBackClaimStartingSince()
@@ -433,7 +441,7 @@ const (
 	// stepRecordsOutboxRows is every row of the daemon's outbox, whole, in its order.
 	stepRecordsOutboxRows = `select row_to_json(o)::text from outbox o order by id`
 	// stepRecordsStartRows is every row of step_starts, whole, in its key's order.
-	stepRecordsStartRows = `select row_to_json(s)::text from step_starts s order by issue, task, kind, place`
+	stepRecordsStartRows = `select row_to_json(s)::text from step_starts s order by issue, task, kind, place, starts`
 )
 
 // storeRows is each row query answers on the daemon's store, as text.
@@ -490,10 +498,24 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 	r.exec(block)
 }
 
+// rollBackStepRuns runs the way back of the release that stores one row for each run of a step, in
+// the header of the migration whose name ends _step_runs.up.sql, as an operator runs it with the
+// daemon stopped, first of every way back of the rollback, since that migration stands above every
+// other (docs/rollbacks/20261207052831_step_runs.md): it folds step_starts back to one row for each
+// place, the latest run of each, names its claim agent again, writes the key (issue, task, kind,
+// place) again, drops the columns that migration added, writes claim_agent_from_steps back as
+// 20261203110224_claim_session_agent wrote it and deletes its version row, so the step records' way
+// back and the earlier release read the table they were written for.
+func (r *stepRecordsRig) rollBackStepRuns() {
+	r.t.Helper()
+	r.exec(r.wayBackEnding("_step_runs.up.sql"))
+}
+
 // rollBackClaimLaunchFailureTimes runs the way back of the claim launch failure times, in the header
 // of the migration whose name ends _claim_launch_failure_times.up.sql, as an operator runs it with
-// the daemon stopped, first of every way back of the rollback, since that migration stands above
-// every other (docs/kubernetes.md, docs/rollbacks/20261205212853_claim_launch_failure_times.md): it
+// the daemon stopped, first of every way back of the rollback but the step runs' (rollBackStepRuns),
+// since that migration stands above every other but that one (docs/kubernetes.md,
+// docs/rollbacks/20261205212853_claim_launch_failure_times.md): it
 // takes the key readmission off each queued supervise row and the keys paced_due, paced_passed_by,
 // paced_left_ahead and paced_late off each queued notice, drops claims.launch_failure_times,
 // claims.readmissions, issues.readmitted_generation, issues.readmitted_seq,

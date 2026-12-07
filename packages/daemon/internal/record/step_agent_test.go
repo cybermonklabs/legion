@@ -8,13 +8,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The record names an agent the agent of a run on an issue while the latest start of a place of
-// the issue wrote that agent and the run there is not ended: open, or uncounted after the roll
-// forward of a rollback. An ended run, another agent's run, another issue's run and an issue no
-// start counted name it nowhere. RunsAStep asks the same over every issue.
+// The record names a claim the claim of a run on an issue while a start of a place of the issue
+// wrote that claim and the run is not ended: open, or uncounted after the roll forward of a
+// rollback. An ended run, another claim's run, another issue's run and an issue no start counted
+// name it nowhere. RunsAStep asks the same over every issue.
 func TestTheRecordNamesTheAgentOfARunThatIsNotEnded(t *testing.T) {
 	st := migratedStore(t)
-	store := NewStore()
 	const tester, architect = "legion-legion-legion-1-tester", "legion-legion-legion-2-architect"
 	testing3, accepting5 := StepPlace{Task: "default", Kind: "step", Place: 3}, StepPlace{Task: "default", Kind: "step", Place: 5}
 	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
@@ -34,8 +33,8 @@ func TestTheRecordNamesTheAgentOfARunThatIsNotEnded(t *testing.T) {
 		on(tester, "LEGION-1", false)
 		anywhere(tester, false)
 
-		raise(t, tx, "LEGION-1", testing3, tester, at)
-		raise(t, tx, "LEGION-3", accepting5, architect, at)
+		run := start(t, tx, "LEGION-1", testing3, tester, at)
+		start(t, tx, "LEGION-3", accepting5, architect, at)
 		on(tester, "LEGION-1", true)
 		anywhere(tester, true)
 		on(tester, "LEGION-3", false)
@@ -43,9 +42,7 @@ func TestTheRecordNamesTheAgentOfARunThatIsNotEnded(t *testing.T) {
 		on(architect, "LEGION-3", true)
 		anywhere(architect, true)
 
-		if _, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", testing3); err != nil || !ended {
-			t.Fatalf("EndStepStart of the tester's run = %t, %v; want it ended now", ended, err)
-		}
+		end(t, tx, run.Ref)
 		on(tester, "LEGION-1", false)
 		anywhere(tester, false)
 
@@ -58,7 +55,7 @@ func TestTheRecordNamesTheAgentOfARunThatIsNotEnded(t *testing.T) {
 }
 
 // RunsAStep asks over every issue, on every completion of an implementer and every adoption, of a
-// table whose rows are never deleted, so the read is served by an index of the agents of the runs
+// table whose rows are never deleted, so the read is served by an index of the claims of the runs
 // that are not ended rather than by a scan of every row ever written. The plan is read with
 // sequential scans priced out, so the test asks whether an index can serve the read at all, which
 // the planner of a small table would not otherwise show.
@@ -68,7 +65,7 @@ func TestRunsAStepIsServedByAnIndexOfTheRunsNotEnded(t *testing.T) {
 		if _, err := tx.Exec(t.Context(), `set local enable_seqscan = off`); err != nil {
 			t.Fatalf("price out sequential scans: %v", err)
 		}
-		rows, err := tx.Query(t.Context(), `explain select exists(select 1 from step_starts where agent = $1 and run <> $2)`,
+		rows, err := tx.Query(t.Context(), `explain select exists(select 1 from step_starts where claim = $1 and run <> $2)`,
 			"legion-legion-legion-1-tester", RunEnded)
 		if err != nil {
 			t.Fatalf("explain RunsAStep's read: %v", err)
@@ -77,8 +74,8 @@ func TestRunsAStepIsServedByAnIndexOfTheRunsNotEnded(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the plan: %v", err)
 		}
-		if text := strings.Join(plan, "\n"); !strings.Contains(text, "step_starts_running_agent") {
-			t.Fatalf("RunsAStep's read is planned as\n%s\nwant it served by the index step_starts_running_agent", text)
+		if text := strings.Join(plan, "\n"); !strings.Contains(text, "step_starts_running_claim") {
+			t.Fatalf("RunsAStep's read is planned as\n%s\nwant it served by the index step_starts_running_claim", text)
 		}
 	})
 }

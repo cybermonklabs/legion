@@ -212,22 +212,31 @@ func databaseNow(t *testing.T, pool *pgxpool.Pool) time.Time {
 	return now
 }
 
+// stepRunsMigration is the version of the migration that keeps one row of step_starts for each run
+// of a step (20261207052831_step_runs.up.sql), which stands above the step records' roll forward.
+const stepRunsMigration = 20261207052831
+
 // rollBackStepRecords runs the way back the roll forward's migration carries in its header
 // (migrations.WayBack), as an operator runs it with the daemon stopped (docs/kubernetes.md,
 // "Rolling back the release that records each step", carries the same block; internal/textcheck
-// holds the two to one text).
+// holds the two to one text). The way back of the step runs runs first, as a rollback runs the
+// ways back newest first (docs/rollbacks/20261207052831_step_runs.md): it folds step_starts back
+// to one row for each place, the latest run of each, in the shape the roll forward reads, and
+// deletes its version row.
 func rollBackStepRecords(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	block, err := migrations.WayBack(migrations.StepRecordsRollForward)
-	if err != nil {
-		t.Fatalf("read the way back of the roll forward: %v", err)
+	for _, version := range []int{stepRunsMigration, migrations.StepRecordsRollForward} {
+		block, err := migrations.WayBack(version)
+		if err != nil {
+			t.Fatalf("read the way back of migration %d: %v", version, err)
+		}
+		execSQL(t, pool, block)
 	}
-	execSQL(t, pool, block)
 }
 
 // rollForwardStepRecords is the newer image's boot over the store the earlier release left: its
-// Migrate, which applies the roll forward the way back re-armed, and that one migration alone, and
-// the boot that follows it (rebooted).
+// Migrate, which applies the two migrations the ways back re-armed, the roll forward and the step
+// runs, in that order, and those alone, and the boot that follows it (rebooted).
 func rollForwardStepRecords(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	st, err := store.Open(t.Context(), pool.Config().ConnString())
@@ -235,8 +244,8 @@ func rollForwardStepRecords(t *testing.T, pool *pgxpool.Pool) {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	if applied, err := st.Migrate(t.Context()); err != nil || applied != 1 {
-		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the one the way back re-armed", applied, err)
+	if applied, err := st.Migrate(t.Context()); err != nil || applied != 2 {
+		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the two the ways back re-armed", applied, err)
 	}
 	rebooted(t, pool)
 }

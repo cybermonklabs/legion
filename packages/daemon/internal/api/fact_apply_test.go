@@ -76,15 +76,16 @@ func (r *awaitRig) made() []streamWait {
 }
 
 // runs records agent's start of the step at place on issue as the daemon's start writes it
-// (workflow's startStep: one more start counted, with the agent and the moment), so the record
-// names agent the agent of that step's open run.
+// (workflow's startStep: a run inserted at the place's next count, with the claim and the moment),
+// so the record names agent the claim of that step's open run.
 func (r *awaitRig) runs(t *testing.T, issue string, place record.StepPlace, agent claim.Token) {
 	t.Helper()
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	if err := store.Transact(context.Background(), r.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().RaiseStepStarts(context.Background(), tx, issue, place, func(starts int64) record.StepRecord {
-			return record.StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(agent), StartedAt: &at}
-		})
+		_, err := record.NewStore().StartRun(context.Background(), tx, issue, place, record.RunStart{Claim: agent, Generation: 1, StartedAt: at,
+			Record: func(record.StepRef) record.StepRecord {
+				return record.StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(agent), StartedAt: &at}
+			}})
 		return err
 	}); err != nil {
 		t.Fatalf("start the step of %s at %+v under %s: %v", issue, place, agent, err)

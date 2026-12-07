@@ -4070,36 +4070,40 @@ type Store interface {
 	// BranchRefusals is the refusal of each issue of project at the generation it stands in now,
 	// by issue key: what the state names (api.Issue.BranchRefused).
 	BranchRefusals(ctx context.Context, tx pgx.Tx, project string) ([]BranchRefusal, error)
-	// RaiseStepStarts counts one more start of place on issue, marks its run open, and answers
-	// the write of that start's record, which run builds from the count with that start in it:
-	// the start of a step's record raises it in its own transaction (workflow's startStep), and
-	// the row keeps the agent, the moment and the identity that write carries. ClearGeneration
-	// and ClearTreeGeneration leave the count: the generation is part of the record's id already,
-	// and the count only rises.
-	RaiseStepStarts(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, run func(starts int64) StepRecord) (StepRecord, error)
-	// StepStarts is the count of starts of place on issue with the agent, the moment, the run and
-	// the start totals of the latest, unchanged: the zero StepStart where the place has no row.
-	StepStarts(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (StepStart, error)
+	// StartRun inserts the run a start of place on issue begins, open, at the place's next count of
+	// starts, with the claim, the generation, the moment, the entry and the record start names,
+	// in the start's own transaction (workflow's startStep), and answers it; a start that names no
+	// claim is refused. ClearGeneration and ClearTreeGeneration leave every run: the generation is
+	// part of the record's id already, and the count only rises.
+	StartRun(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, start RunStart) (Run, error)
+	// LatestRun is the latest run of place on issue, whatever its mark, and true; false where the
+	// place has none (Postgres.LatestRun).
+	LatestRun(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (Run, bool, error)
 	// OpenStep is the open run of a step of issue whose start wrote the latest moment, of the
 	// several an issue can have open (Postgres.OpenStep), and the zero StepEntry where none is open.
 	OpenStep(ctx context.Context, tx pgx.Tx, issue string) (StepEntry, error)
-	// EndStepStart marks the open run of place on issue ended and answers its start and true, in
-	// the transaction that writes the run's end (workflow's endRun); false where that run has its
-	// end already, so one run gets one end.
-	EndStepStart(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (StepStart, bool, error)
-	// OpenUncountedStep marks open, at the daemon's boot, the row of a run at place that no start
-	// of this release counted — at the count 0 for a place with no row, the next count for one
-	// that reads RunUncounted — keeping the write run builds from that count as a start keeps its
-	// own, and answers true; it queues nothing (workflow's OpenUncountedRuns). False, and nothing
-	// written, where the place's row is open or ended.
-	OpenUncountedStep(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, run func(starts int64) StepRecord) (bool, error)
-	// StepRuns is every row of starts of each of issues, by issue and place, in one read: what the
-	// end of a step's run reads of the issues one fact touched (workflow's settleRuns).
-	StepRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]IssueStepRun, error)
+	// EndRun marks the run ref names ended and answers it and true, in the transaction that writes
+	// the run's end (workflow's endRun); false where that run has its end already, so one run gets
+	// one end.
+	EndRun(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, bool, error)
+	// OpenUncountedStep opens, at the daemon's boot, the run at place that no start of this release
+	// counted, with what start names — at the count 0 for a place with no run, the next count after
+	// a latest run that reads RunUncounted, which it marks ended — and answers true; it queues
+	// nothing (workflow's OpenUncountedRuns). False, and nothing written, where the place's latest
+	// run is open or ended.
+	OpenUncountedStep(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, start RunStart) (bool, error)
+	// OpenRuns is every open run of each of issues, in one read: what the end of a step's run reads
+	// of the issues one fact touched (workflow's settleRuns).
+	OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)
+	// Runs is the latest run of each place of each of issues, whatever its mark, in one read
+	// (Postgres.Runs).
+	Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)
+	// OpenRunOfRole is the open run of issue that role works, and true; false where none is open;
+	// refused, naming both, where role works two (Postgres.OpenRunOfRole).
+	OpenRunOfRole(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (Run, bool, error)
 	// MarkOwnerStepTold records whom the owner-step of the run step names reached, told: the
 	// daemon's outbox writes it as the listener takes the notice (Postgres.MarkOwnerStepTold). A
-	// new run of the place has reached nobody, and no notice of it has ended (RaiseStepStarts,
-	// OpenUncountedStep reset both).
+	// new run has reached nobody, and no notice of it has ended.
 	MarkOwnerStepTold(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep, told OwnerTold) error
 	// MarkOwnerStepEnded records at as the end of the owner-step of the run step names where the
 	// outbox finished its row, told or not (Postgres.MarkOwnerStepEnded).
@@ -4107,15 +4111,12 @@ type Store interface {
 	// ForgetOwnerStepTold clears whom the owner-step of the run step names reached, and keeps the
 	// moment its notice ended (Postgres.ForgetOwnerStepTold).
 	ForgetOwnerStepTold(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) error
-	// OwnerStepTold is whom the owner-step of the latest run of place on issue last reached, the
-	// zero OwnerTold for nobody (Postgres.OwnerStepTold).
-	OwnerStepTold(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (OwnerTold, error)
 	// OwnerStepPending says whether issue's outbox still holds an unpublished owner-step of the
 	// run step names (Postgres.OwnerStepPending).
 	OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error)
-	// KeepStartTotals keeps what the latest start of place on issue read of its agent, on the
-	// place's row, which the run's end reads with the start. The next start of the place clears it.
-	KeepStartTotals(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, start StartTotals) error
+	// KeepStartTotals keeps what the start of the run ref names read of its agent, on that run's
+	// row, which the run's end reads with the run (Postgres.KeepStartTotals).
+	KeepStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, totals StartTotals) error
 	// AgentLaunches is the claim agent's generation now, whether its row records a process, and
 	// each of its launch rows from the generation since on (Postgres.AgentLaunches).
 	AgentLaunches(ctx context.Context, tx pgx.Tx, agent claim.Token, since uint64) (AgentLaunches, error)

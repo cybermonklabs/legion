@@ -1603,9 +1603,11 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	}
 	// Every entry a phase worker is handed is the start of a run of its step: a transition's start
 	// and the promotion's start of a mid-phase member (StartPromotedWorker). The architect's own
-	// entry, which answered above, is no step of the issue's task.
+	// entry, which answered above, is no step of the issue's task. The run keeps the entry this
+	// start raised beside the row's own (record.RunEntry).
 	if step, ok := standingStep(w, issue); ok {
-		if err := e.startStep(ctx, tx, issue, step, token); err != nil {
+		entry := record.RunEntry{Entry: row.Entry, Task: row.EntryTask, Given: row.Given.Task, From: from, MovedBack: movedBack}
+		if err := e.startStep(ctx, tx, issue, step, token, entry); err != nil {
 			return 0, "", err
 		}
 	}

@@ -2813,19 +2813,17 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 // openRuns is, for each of issues that holds one, the run of a step that started and has not
 // ended whose start wrote the latest moment, read in one read-only transaction: what the silence
 // sweep keys an idle owner's fact on (supervision.openRuns, ownersSilent).
-func (w *workflowRuntime) openRuns(ctx context.Context, issues []string) (map[string]record.IssueStepRun, error) {
-	open := make(map[string]record.IssueStepRun, len(issues))
+func (w *workflowRuntime) openRuns(ctx context.Context, issues []string) (map[string]record.Run, error) {
+	open := make(map[string]record.Run, len(issues))
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		runs, err := w.records.StepRuns(ctx, tx, issues)
+		runs, err := w.records.OpenRuns(ctx, tx, issues)
 		if err != nil {
 			return err
 		}
 		for _, run := range runs {
-			if run.Run != record.RunOpen {
-				continue
-			}
-			if kept, ok := open[run.Issue]; !ok || run.StartedAt.After(kept.StartedAt) {
-				open[run.Issue] = run
+			issue := run.Ref.Issue()
+			if kept, ok := open[issue]; !ok || run.StartedAt.After(kept.StartedAt) {
+				open[issue] = run
 			}
 		}
 		return nil

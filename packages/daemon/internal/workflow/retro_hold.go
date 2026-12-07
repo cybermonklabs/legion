@@ -74,8 +74,9 @@ func retroHeldNotice(parent string, held acceptanceHold, movedBack bool, from ph
 // where entry is "") tells the first that holds it then where no notice of the run has named that
 // hold: so the owner hears of each hold as it comes first in R8's order, naming each issue that
 // holds the parent then, and never again for a settle or a pass that finds the same hold. The run
-// is the count of starts of the place the hold stands in place of on the parent's task
-// (record.StepStarts) in its generation, which the release raises: its retro's, or its merge's on
+// is the count of starts of the latest run of the place the hold stands in place of on the
+// parent's task (record.Store.LatestRun, 0 where the place has none) in its generation, which the
+// release raises: its retro's, or its merge's on
 // the line of the retro beside the merge, whose retro starts once in a run and whose merger starts
 // at each release. So a parent held again after a later pass of its last step is told again. The
 // marks are written in the notice's own transaction.
@@ -91,11 +92,11 @@ func retroHeldNotice(parent string, held acceptanceHold, movedBack bool, from ph
 // tells them nothing again, and tells only a hold of the other two that comes to hold the parent.
 func (e *Engine) tellRetroHeld(ctx context.Context, tx pgx.Tx, parent record.Issue, w Walk, held acceptanceHold, entry TriggerKind) error {
 	place, _ := w.PlaceOf(w.afterSteps())
-	starts, err := e.store.StepStarts(ctx, tx, parent.Key, place.StepPlace(w.Task))
+	latest, _, err := e.store.LatestRun(ctx, tx, parent.Key, place.StepPlace(w.Task))
 	if err != nil {
 		return err
 	}
-	run := fmt.Sprintf("%s:%d:%s:%d", parent.Key, parent.Generation, w.Task, starts.Starts)
+	run := fmt.Sprintf("%s:%d:%s:%d", parent.Key, parent.Generation, w.Task, latest.Ref.Starts())
 	movedBack := entry == TriggerBackward
 	if entry != "" {
 		if _, err := e.store.MarkProcessed(ctx, tx, "retro-held-entered", run); err != nil {

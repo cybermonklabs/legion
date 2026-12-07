@@ -248,9 +248,12 @@ func TestTheEndOfARunReadsNoOtherIssuesRuns(t *testing.T) {
 				if err := records.PutIssue(ctx, tx, other); err != nil {
 					t.Fatalf("seed %s: %v", key, err)
 				}
-				if _, err := records.RaiseStepStarts(ctx, tx, key, stepPlaces[phase.Testing], func(starts int64) record.StepRecord {
-					return record.StepRecord{ID: fmt.Sprintf("%s-%d", key, starts), Task: "default", Step: 3, Kind: "step", Role: "tester", Type: "testing", Generation: 1}
-				}); err != nil {
+				tester := claim.Token(fmt.Sprintf("legion-legion-legion-%d-tester", 6000+i))
+				if _, err := records.StartRun(ctx, tx, key, stepPlaces[phase.Testing], record.RunStart{Claim: tester, Generation: 1,
+					Record: func(ref record.StepRef) record.StepRecord {
+						return record.StepRecord{ID: fmt.Sprintf("%s-%d", key, ref.Starts()), Task: "default", Step: 3, Kind: "step", Role: "tester",
+							Type: "testing", Agent: string(tester), Generation: 1}
+					}}); err != nil {
 					t.Fatalf("open the run of %s: %v", key, err)
 				}
 			}

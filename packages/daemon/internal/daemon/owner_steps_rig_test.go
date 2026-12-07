@@ -317,12 +317,12 @@ func (r *ownerStepsRig) launchesOfRole(role claim.Role) []string {
 	return methods
 }
 
-// stepStarts is each row of step_starts of the walk's issue, `<task> <kind> <place> starts <n>
-// run <run>`, in key order.
+// stepStarts is each run of step_starts of the walk's issue, `<task> <kind> <place> starts <n>
+// run <run>`, in key order: by its place and its count.
 func (r *ownerStepsRig) stepStarts() []string {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select task, kind, place, starts, run from step_starts where issue = $1
-		order by task, kind, place`, r.key)
+		order by task, kind, place, starts`, r.key)
 	if err != nil {
 		r.t.Fatalf("read the step starts of %s: %v", r.key, err)
 	}

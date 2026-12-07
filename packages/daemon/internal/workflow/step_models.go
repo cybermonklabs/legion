@@ -153,13 +153,13 @@ func usedRead(reads FactReads, key record.LaunchKey, launch *record.Launch) *rec
 	return &read
 }
 
-// keepStartTotals keeps what the start of the step at place on issue read of its agent. start is
-// the record the start wrote: its id, its agent, and the moment it started. It reads the agent's
+// keepStartTotals keeps what the start of the run ref names read of its agent. start is the
+// record the start wrote: its id, its agent, and the moment it started. It reads the agent's
 // generation and liveness now, and its launch row of that generation alone
 // (record.Store.AgentLaunchNow), the one row the start reads. A live launch's read is the one
 // usedRead gives, which is kept and logged. A start with no agent, or an engine that reads no
 // totals, keeps nothing.
-func (e *Engine) keepStartTotals(ctx context.Context, tx pgx.Tx, issue string, place record.StepPlace, start *record.StepRecord) error {
+func (e *Engine) keepStartTotals(ctx context.Context, tx pgx.Tx, ref record.StepRef, start *record.StepRecord) error {
 	agent := claim.Token(start.Agent)
 	if agent == "" || e.cfg.ReadTotals == nil {
 		return nil
@@ -173,7 +173,7 @@ func (e *Engine) keepStartTotals(ctx context.Context, tx pgx.Tx, issue string, p
 	if launches.Live {
 		used = usedRead(factReads(ctx), key, launches.At(key.Generation))
 	}
-	if err := e.store.KeepStartTotals(ctx, tx, issue, place, launches.StartTotals(used)); err != nil {
+	if err := e.store.KeepStartTotals(ctx, tx, ref, launches.StartTotals(used)); err != nil {
 		return err
 	}
 	if used == nil {
@@ -182,7 +182,7 @@ func (e *Engine) keepStartTotals(ctx context.Context, tx pgx.Tx, issue string, p
 	if err := e.store.KeepRead(ctx, tx, key, *used); err != nil {
 		return err
 	}
-	e.logUsedRead(ctx, stepRead{step: start.ID, issue: issue, place: place, startedAt: *start.StartedAt, side: "start", key: key, read: *used})
+	e.logUsedRead(ctx, stepRead{step: start.ID, issue: ref.Issue(), place: ref.Place(), startedAt: *start.StartedAt, side: "start", key: key, read: *used})
 	return nil
 }
 
@@ -327,23 +327,23 @@ func countStep(spans []launchSpan) (string, *[]record.ModelCalls) {
 	return setModel, &answers
 }
 
-// writeCounts gives write, the end of a step's run whose start is start, its set model and its
+// writeCounts gives write, the end of run, a step's run as its end marked it, its set model and its
 // answers. It keeps and logs each read the end used. It writes neither where the run's start kept
-// no totals, its agent is none, or the engine reads no totals.
-func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, issue string, place record.StepPlace, start record.StepStart, write *record.StepRecord) error {
-	agent := claim.Token(start.Agent)
-	if agent == "" || e.cfg.ReadTotals == nil || start.StartTotals == nil {
+// no totals, its claim is none, or the engine reads no totals.
+func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, run record.Run, write *record.StepRecord) error {
+	agent := run.Claim
+	if agent == "" || e.cfg.ReadTotals == nil || run.StartTotals == nil {
 		return nil
 	}
-	now, err := e.store.AgentLaunches(ctx, tx, agent, start.StartTotals.Generation)
+	now, err := e.store.AgentLaunches(ctx, tx, agent, run.StartTotals.Generation)
 	if err != nil {
 		return err
 	}
-	starting, err := e.startingLaunch(ctx, tx, agent, *start.StartTotals, now)
+	starting, err := e.startingLaunch(ctx, tx, agent, *run.StartTotals, now)
 	if err != nil {
 		return err
 	}
-	spans, used := stepSpans(agent, *start.StartTotals, now, starting, factReads(ctx))
+	spans, used := stepSpans(agent, *run.StartTotals, now, starting, factReads(ctx))
 	setModel, answers := countStep(spans)
 	if setModel != "" {
 		write.SetModel = &setModel
@@ -356,7 +356,7 @@ func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, issue string, place
 				return err
 			}
 		}
-		e.logUsedRead(ctx, stepRead{step: write.ID, issue: issue, place: place, startedAt: start.StartedAt, side: "end",
+		e.logUsedRead(ctx, stepRead{step: write.ID, issue: run.Ref.Issue(), place: run.Ref.Place(), startedAt: run.StartedAt, side: "end",
 			key: read.key, read: read.read, final: read.final, endedBy: ended})
 	}
 	return nil

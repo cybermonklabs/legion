@@ -375,8 +375,8 @@ func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 
 // rateRetro writes the rating the retro of s's task gave the plan onto that retro's record, in
 // the transaction of the completion that ended the retro: a step record row whose id is the id of
-// the retro's latest run (StepID, from the count of its starts, which the retro's end left as it
-// was), at the retro's place of the task's walk (stepAt: its task's retro for a run with plan rows,
+// the retro's latest run (StepID, from the count of starts that began it, record.Store.LatestRun),
+// at the retro's place of the task's walk (stepAt: its task's retro for a run with plan rows,
 // the task default's for one with none), carrying every identity field the run's start and end
 // carry, the agent its start named among them, so the write makes the record where neither has
 // landed yet, and the rating and its reason. It carries no moment and no result, which are the
@@ -389,7 +389,7 @@ func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating r
 	if !recorded {
 		return nil
 	}
-	start, err := e.store.StepStarts(ctx, tx, issue.Key, step.place)
+	latest, _, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)
 	if err != nil {
 		return err
 	}
@@ -397,7 +397,7 @@ func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating r
 	if err != nil {
 		return err
 	}
-	write := stepWrite(issue, drawn, step.place, step.role, step.typ, start.Agent, start.Starts)
+	write := stepWrite(issue, drawn, step.place, step.role, step.typ, string(latest.Claim), latest.Ref.Starts())
 	write.PlanRating = &rating
 	return e.enqueue(ctx, tx, issue.Key, write)
 }

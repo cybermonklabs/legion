@@ -31,11 +31,11 @@ func approveReview(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	approvesReviewOf(t, pool, engine, "LEGION-208")
 }
 
-// retroStarts is the count of starts step_starts holds for the retro of key, and how many rows
-// hold one: the retro's place is one row, whatever task the count is kept under.
+// retroStarts is the count of starts of the latest run step_starts holds for the retro of key,
+// and how many runs of the retro it holds, whatever task they are kept under: one row for each run.
 func retroStarts(t *testing.T, pool *pgxpool.Pool, key string) (starts int64, rows int) {
 	t.Helper()
-	if err := pool.QueryRow(t.Context(), `select coalesce(sum(starts), 0), count(*) from step_starts where issue = $1 and kind = 'retro'`, key).Scan(&starts, &rows); err != nil {
+	if err := pool.QueryRow(t.Context(), `select coalesce(max(starts), 0), count(*) from step_starts where issue = $1 and kind = 'retro'`, key).Scan(&starts, &rows); err != nil {
 		t.Fatalf("read the retro's starts of %s: %v", key, err)
 	}
 	return starts, rows

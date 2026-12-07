@@ -716,17 +716,17 @@ func TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTh
 	t.Parallel()
 	r := newUpgradeRig(t, supervise.StateIdle, true)
 	r.boot(r.at, 1)
-	start, err := func() (record.StepStart, error) {
-		var start record.StepStart
+	latest, err := func() (record.Run, error) {
+		var latest record.Run
 		err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			start, err = r.records.StepStarts(ctx, tx, upgradeChild, record.StepPlace{Task: "default", Kind: "step", Place: 5})
+			latest, _, err = r.records.LatestRun(ctx, tx, upgradeChild, record.StepPlace{Task: "default", Kind: "step", Place: 5})
 			return err
 		})
-		return start, err
+		return latest, err
 	}()
-	if err != nil || start.Starts != 2 || start.Run != record.RunOpen || start.Agent != string(r.own) {
-		t.Fatalf("after the boot the acceptance's row is %+v (%v), want run 2 open under %s", start, err, r.own)
+	if err != nil || latest.Ref.Starts() != 2 || latest.Mark != record.RunOpen || latest.Claim != r.own {
+		t.Fatalf("after the boot the acceptance's latest run is %+v (%v), want run 2 open under %s", latest, err, r.own)
 	}
 	engine := ownerEngine(t, r.st, r.records, r.at)
 	if told := r.ownerSteps(); len(told) != 1 || told[0].OwnerStep == nil || told[0].OwnerStep.Starts != 2 ||

@@ -357,10 +357,15 @@ func TestTwoEndsOfOneRunQueueOneRow(t *testing.T) {
 			return err
 		}
 		w := s.walk
-		if err := engine.endStep(ctx, tx, issue, w, standingIn(record.StandsAt(issue)), stepStopped); err != nil {
+		// The run is the latest of testing's place, the one the settle finds open there.
+		run, _, err := engine.store.LatestRun(ctx, tx, issue.Key, placeOf("step", 3))
+		if err != nil {
 			return err
 		}
-		return engine.endStep(ctx, tx, issue, w, standingIn(record.StandsAt(issue)), stepStopped)
+		if err := engine.endStep(ctx, tx, run, issue, w, standingIn(record.StandsAt(issue)), stepStopped); err != nil {
+			return err
+		}
+		return engine.endStep(ctx, tx, run, issue, w, standingIn(record.StandsAt(issue)), stepStopped)
 	}
 	for _, key := range []string{"LEGION-208", "LEGION-209"} {
 		onStored(t, pool, engine, key, endTwice)
@@ -740,15 +745,16 @@ func TestAnIssueRunningAtTheUpgradeEndsWithOneRecord(t *testing.T) {
 	}
 }
 
-// A merge that ran under the release before ends with the agent and the moment its start would
-// have named, and its merger's entry names them only when this visit to merging raised it. A merge
-// GitHub had made when the retro's completion brought the issue to merging started no merger, so
-// the entry its merger still holds is an earlier visit's, raised before that completion: that
-// merge ends with no agent and no start. One whose merger this visit started ends under that
-// merger, at its entry, which the move into merging raised (enter) after that completion, or at
-// its very moment where the clock gave the two one reading. The release before left each root
-// waiting in merging on a child, and the boot's sweep takes the merge (sweepMerged): the root
-// waits in verifying, and the move ends the merge.
+// A merge that ran under the release before ends with the claim and the moment its start would
+// have named, and its merger's entry names the moment only when this visit to merging raised it. A
+// merge GitHub had made when the retro's completion brought the issue to merging started no merger,
+// so the entry its merger still holds is an earlier visit's, raised before that completion: that
+// merge ends under the merger's own claim, the role that works a merge, since every run names a
+// claim, and with no start. One whose merger this visit started ends under that merger, at its
+// entry, which the move into merging raised (enter) after that completion, or at its very moment
+// where the clock gave the two one reading. The release before left each root waiting in merging
+// on a child, and the boot's sweep takes the merge (sweepMerged): the root waits in verifying, and
+// the move ends the merge.
 func TestAnUpgradedMergeNamesOnlyAMergerOfItsOwnVisit(t *testing.T) {
 	t.Parallel()
 	retroCompleted := stepClock.Add(-2 * time.Hour)
@@ -783,8 +789,8 @@ func TestAnUpgradedMergeNamesOnlyAMergerOfItsOwnVisit(t *testing.T) {
 			if tc.merger && (end.Agent != treeRoleToken(t, "LEGION-208", claim.RoleMerger) || end.StartedAt == nil || !end.StartedAt.Equal(tc.entry)) {
 				t.Fatalf("the merge's end = %+v, want the merger of this visit, started at its entry %s", end, tc.entry)
 			}
-			if !tc.merger && (end.Agent != "" || end.StartedAt != nil) {
-				t.Fatalf("the merge's end = %+v, want no agent and no start: the merger's entry %s is an earlier visit's", end, tc.entry)
+			if !tc.merger && (end.Agent != treeRoleToken(t, "LEGION-208", claim.RoleMerger) || end.StartedAt != nil) {
+				t.Fatalf("the merge's end = %+v, want the merger's claim and no start: the merger's entry %s is an earlier visit's", end, tc.entry)
 			}
 		})
 	}
@@ -807,7 +813,7 @@ func TestAnIssueAtAdmittedRunsNoStep(t *testing.T) {
 			return err
 		}
 		w := s.walk
-		if err := engine.endStep(ctx, tx, root, w, standingIn(record.StandsAt(root)), stepStopped); err != nil {
+		if err := engine.endStep(ctx, tx, record.Run{}, root, w, standingIn(record.StandsAt(root)), stepStopped); err != nil {
 			return err
 		}
 		return engine.StartStepRecord(ctx, tx, root)

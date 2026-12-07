@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The daemon's store keeps one row of `step_starts` for each run of a step, keyed by the issue, its
+  generation, the task, the step and the count of starts that began the run, where it kept one row
+  for each place with the count of its latest start. Each run names the full claim that runs it,
+  never an empty one, the phase entry its start raised, the version of the plan in force, its
+  branch, and the pull request of that branch once a write of it lands. A merge that GitHub made
+  before any merger started starts no run. The migration `20261207052831_step_runs` keeps every
+  step record's id and every queued owner-step notice naming the same run, names the claim of the
+  role that works the step on each run an earlier release started with none, and gives each issue
+  whose current generation has runs and no plan rows a plan of one task, `default`, of today's
+  steps. Every daemon of one database moves past it together: its way back, in
+  `docs/rollbacks/20261207052831_step_runs.md`, folds the table back to one row for each place.
+time: 2026-12-07T09:00:00Z
+custom:
+  Issue: step-runs

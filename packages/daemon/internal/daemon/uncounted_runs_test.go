@@ -114,7 +114,7 @@ func TestABootThatRunsAgainCountsNothingAgain(t *testing.T) {
 	var agent string
 	var run record.StepRun
 	var at *time.Time
-	if err := r.st.Pool().QueryRow(context.Background(), `select starts, agent, run, started_at from step_starts where issue = $1 and kind = 'step' and place = 1`, r.key).
+	if err := r.st.Pool().QueryRow(context.Background(), `select starts, claim, run, started_at from step_starts where issue = $1 and kind = 'step' and place = 1`, r.key).
 		Scan(&starts, &agent, &run, &at); err != nil {
 		t.Fatalf("read the row of planning after the boot: %v (rows %q)", err, opened)
 	}
@@ -157,11 +157,12 @@ func (r *stepRecordsRig) plannerTheReleaseBeforeStarted() *stepClaimant {
 	return planner
 }
 
-// issueStartRows is every row of step_starts of the walk's issue, whole, in its key's order: the
+// issueStartRows is every run of step_starts of the walk's issue, whole, in its key's order: the
 // rows of another test's issue can stand in the same store.
 func (r *stepRecordsRig) issueStartRows() []string {
 	r.t.Helper()
-	rows, err := r.st.Pool().Query(context.Background(), `select row_to_json(s)::text from step_starts s where issue = $1 order by task, kind, place`, r.key)
+	rows, err := r.st.Pool().Query(context.Background(), `select row_to_json(s)::text from step_starts s where issue = $1
+		order by generation, task, kind, place, starts`, r.key)
 	if err != nil {
 		r.t.Fatalf("read the rows of step_starts of %s: %v", r.key, err)
 	}
