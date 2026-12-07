@@ -53,9 +53,11 @@ import type {
   DispatchEvent,
   Issue,
   IssueDetails,
+  MyReplyRow,
   OpenAskRow,
 } from "../../api/types";
 import { pressMadeIn } from "../../components/focus-place";
+import { credentialPendingQuery } from "../credentials/pending";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
@@ -75,6 +77,7 @@ import {
   mockAskReads,
   mockInboxReads,
   oneReadAnswer,
+  type OneReadHeld,
   oneReadReply,
   refetchInboxReads,
   withWaitingOnPerson,
@@ -6525,6 +6528,197 @@ test("a one read that answers no entries at all (`entries: null`) still lets the
     narrow();
     getAsk.mockRestore();
     listOpenAsks.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+// The Dismissed view's thread read is the one read's `dismissed` state, a read of its own beside
+// the `inbox` state every view waits on for its asks before it draws a list. The thread read
+// starts only once the sign-in read has answered, so it can land after the `inbox` state. A view
+// that can hold a thread row cannot say nothing is dismissed until its thread read has answered:
+// the next commit would take that back. Here the `inbox` state lands last, once the thread read
+// is out and the credential read has answered, so the first list the view draws over it is one
+// that could say so. The Dismissed view lists no ask, so it lists none of the one it holds. (In
+// the Inbox view the reader's asks and thread rows come in that one `inbox` read together.)
+function holdDismissedView(): {
+  landAsks: (asks: readonly OpenAskRow[], queryClient: QueryClient) => Promise<void>;
+  landThreads: (threads: readonly MyReplyRow[]) => Promise<void>;
+} {
+  const asksOut = Promise.withResolvers<void>();
+  const threadsOut = Promise.withResolvers<void>();
+  let held: OneReadHeld = {};
+  mocks.getMeInbox.mockImplementation(async (query) => {
+    if (query.state === "inbox") await asksOut.promise;
+    if (query.state === "dismissed") await threadsOut.promise;
+    return oneReadReply(query, held);
+  });
+  return {
+    landAsks: async (asks, queryClient) => {
+      await waitFor(() => {
+        expect(mocks.getMeInbox).toHaveBeenCalledWith(
+          expect.objectContaining({ state: "dismissed" })
+        );
+        expect(queryClient.getQueryState(credentialPendingQuery().queryKey)?.status).toBe(
+          "success"
+        );
+      });
+      await act(async () => {
+        held = { ...held, asks };
+        asksOut.resolve();
+        await asksOut.promise;
+      });
+      await screen.findByRole("region", { name: "Inbox list" });
+    },
+    landThreads: async (threads) => {
+      await act(async () => {
+        held = { ...held, dismissed: threads };
+        threadsOut.resolve();
+        await threadsOut.promise;
+      });
+    },
+  };
+}
+
+test("a Dismissed view of thread rows says nothing is dismissed only once its thread read has answered", async () => {
+  const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
+  const reads = holdDismissedView();
+  const { queryClient, unmount } = renderInbox("/?show=dismissed&type=reply");
+
+  try {
+    await reads.landAsks(rows, queryClient);
+    expect(screen.queryByRole("region", { name: "Inbox empty state" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Nothing dismissed")).not.toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "Loading your inbox" })).toBeTruthy();
+
+    await reads.landThreads([replyRow("c1")]);
+    await waitFor(() => expect(rowIds()).toEqual(["reply:c1"]));
+    expect(screen.queryByRole("region", { name: "Inbox empty state" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Nothing dismissed")).not.toBeInTheDocument();
+  } finally {
+    unmount();
+  }
+});
+
+test("a Dismissed view of thread rows whose thread read answers none says nothing is dismissed", async () => {
+  const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
+  const reads = holdDismissedView();
+  const { queryClient, unmount } = renderInbox("/?show=dismissed&type=reply");
+
+  try {
+    await reads.landAsks(rows, queryClient);
+    expect(screen.queryByText("Nothing dismissed")).not.toBeInTheDocument();
+
+    await reads.landThreads([]);
+    const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
+    expect(within(emptyState).getByText("Nothing dismissed")).toBeTruthy();
+    expect(screen.queryByRole("status", { name: "Loading your inbox" })).not.toBeInTheDocument();
+    expect(rowIds()).toEqual([]);
+  } finally {
+    unmount();
+  }
+});
+
+test.each([
+  // The Type filter names only ask types, and a thread row's type is its kind.
+  ["Type filter names only ask types", "/?show=dismissed&type=question"],
+  // A thread row is the reader's alone, so a view of bob's rows lists none.
+  ["assignee filter names somebody else", "/?show=dismissed&assignee=bob"],
+  // A thread row has no urgency.
+  ["Urgency filter leaves out none", "/?show=dismissed&urgency=high"],
+  // An Agent row carries no priority and no project.
+  ["Priority filter leaves out none over Agent rows", "/?show=dismissed&type=agent&priority=P0"],
+  ["Project filter leaves out none over Agent rows", "/?show=dismissed&type=agent&project=CORE"],
+] as const)(
+  "a Dismissed view whose %s says nothing is dismissed without waiting for the thread read",
+  async (_case, path) => {
+    const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?", { priority: 0 })];
+    // A view of bob's rows reads everyone's open asks beside the one read.
+    const listOpenAsks = answerOpenAsks(rows);
+    const reads = holdDismissedView();
+    const { queryClient, unmount } = renderInbox(path);
+
+    try {
+      // The thread read is out, and stays out to the end of the row.
+      await reads.landAsks(rows, queryClient);
+      const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
+      expect(within(emptyState).getByText("Nothing dismissed")).toBeTruthy();
+      expect(screen.queryByRole("status", { name: "Loading your inbox" })).not.toBeInTheDocument();
+      expect(rowIds()).toEqual([]);
+    } finally {
+      unmount();
+      listOpenAsks.mockRestore();
+    }
+  }
+);
+
+test("a Dismissed view whose Priority filter admits none over Agent rows says nothing is dismissed only once its thread read has answered", async () => {
+  // An Agent row carries no priority, which the filter reads as none, so that view can list one,
+  // and only the thread read says whether it does.
+  const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
+  const reads = holdDismissedView();
+  const { queryClient, unmount } = renderInbox("/?show=dismissed&type=agent&priority=none");
+
+  try {
+    await reads.landAsks(rows, queryClient);
+    expect(screen.queryByRole("region", { name: "Inbox empty state" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Nothing dismissed")).not.toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "Loading your inbox" })).toBeTruthy();
+
+    await reads.landThreads([]);
+    const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
+    expect(within(emptyState).getByText("Nothing dismissed")).toBeTruthy();
+    expect(screen.queryByRole("status", { name: "Loading your inbox" })).not.toBeInTheDocument();
+  } finally {
+    unmount();
+  }
+});
+
+test("a view whose Type filter names only ask types selects its first row beside the list once the one read lands", async () => {
+  const narrow = widenToReadingPane();
+  // A question, which a view of questions lists, and a thread row, which it does not: the column
+  // has every row it will once the one read has landed.
+  const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const oneRead = holdOneRead();
+  const { unmount } = renderInbox("/?type=question");
+
+  try {
+    await oneRead.land({ asks: rows, threads: [replyRow("c1")] });
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
+    expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-a")).toBeTruthy();
+  } finally {
+    unmount();
+    narrow();
+    oneRead.restore();
+    getAsk.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+test("a view whose Priority filter leaves out none over Agent rows and questions selects the row its address names once the one read lands", async () => {
+  const narrow = widenToReadingPane();
+  // Two P0 questions, which a view of P0 questions and Agent rows lists; an Agent row carries no
+  // priority, so that view lists no thread row whatever the one read answers, and the column has
+  // every row it will once that read has landed.
+  const rows = [
+    inboxIssue("ask-a", "CORE-1", "Which approach?", { priority: 0 }),
+    inboxIssue("ask-b", "CORE-2", "Which rollout?", { priority: 0 }),
+  ];
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const oneRead = holdOneRead();
+  const { unmount } = renderInbox("/?type=agent,question&priority=P0&item=ask-b");
+
+  try {
+    await oneRead.land({ asks: rows, threads: [replyRow("c1")] });
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
+  } finally {
+    unmount();
+    narrow();
+    oneRead.restore();
+    getAsk.mockRestore();
     getIssue.mockRestore();
   }
 });

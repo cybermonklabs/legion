@@ -121,14 +121,15 @@ export interface PaneSelectionOptions {
    *  the column's width - where a hand-off's target is looked up, so the drawer's list never
    *  reaches into the page under it. */
   region: RefObject<HTMLElement | null>;
-  /** Whether the list holds every row it will draw from this read: the one read has landed and
-   *  the motion hold has handed its thread rows on, or the list reads none (`useInboxThreadRows`'s
-   *  `ready`). The asks (`Inbox`'s `adoptedInbox`) and the thread rows (the hold
-   *  `useInboxThreadRows` keeps) each go through a motion hold over the list, so both wait for a
-   *  pointer moving over the list to settle, and until the thread rows are handed on the selection
-   *  is not settled at all: a `?item=` naming a thread row would read as a row this list does not
-   *  hold, which closes the reading view below the column's width and has the column pick its top
-   *  row beside the list. */
+  /** Whether the list holds every row it will draw from this read: the asks' reads have landed,
+   *  and either the list can hold no thread row at all (`canListThreadRows`) or the thread side is
+   *  ready too (`useInboxThreadRows`'s `ready`: the one read has landed and the motion hold has
+   *  handed its thread rows on, or the list reads none). The asks (`Inbox`'s `adoptedInbox`) and
+   *  the thread rows (the hold `useInboxThreadRows` keeps) each go through a motion hold over the
+   *  list, so both wait for a pointer moving over the list to settle, and until the thread rows
+   *  are handed on the selection is not settled at all: a `?item=` naming a thread row would read
+   *  as a row this list does not hold, which closes the reading view below the column's width and
+   *  has the column pick its top row beside the list. */
   rowsReady: boolean;
   /** Whether Dispatch refused this ask's snooze in the bar's newest pick (`useInboxSelection`'s
    *  `snoozeRefused`). */
@@ -162,8 +163,9 @@ export interface PaneSelection {
   /** The selected row's own element, or null while the list holds none. */
   selectedRow: () => HTMLElement | null;
   /** Selects the row `delta` from the selected one, in the order the reader sees: what `j`, `k`
-   *  and the arrows do while the reading column or view is on, in place of roving the focus. */
-  step: (delta: 1 | -1) => void;
+   *  and the arrows do while the reading column or view is on, in place of roving the focus.
+   *  Calls `beforeOpen` before changing the selection. */
+  step: (delta: 1 | -1, beforeOpen?: (id: string) => void) => void;
   /**
    * Every row the list holds this commit, a folded band's included, and, from the rows the
    * reader can see, the row the column shows. Called once per commit, after `presented`
@@ -362,9 +364,11 @@ export function usePaneSelection({
     return next === undefined ? undefined : rowId(next.row);
   };
 
-  const step = (delta: 1 | -1): void => {
+  const step = (delta: 1 | -1, beforeOpen?: (id: string) => void): void => {
     const next = neighbour(delta);
-    if (next !== undefined) select(next);
+    if (next === undefined) return;
+    beforeOpen?.(next);
+    select(next);
   };
 
   /** A listed row's own element, or null where the list does not draw it. */

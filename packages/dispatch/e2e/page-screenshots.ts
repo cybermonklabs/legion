@@ -24,6 +24,7 @@ import { parseArgs } from "node:util";
 
 import { type Browser, expect as baseExpect, chromium, type Page } from "@playwright/test";
 
+import { shellQuote } from "../scripts/shell-quote";
 import { setLiveSessions } from "./agents";
 import { baseUrl, createAsk, createIssue, createProject, patchIssue } from "./api";
 import { expectTimeout } from "./expect-timeout";
@@ -36,7 +37,6 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { shellQuote } from "./local-instance-support";
 import { resetDatabase } from "./seed";
 import { asUser } from "./users";
 
