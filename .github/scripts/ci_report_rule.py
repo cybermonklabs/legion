@@ -1,8 +1,6 @@
 """Rule 26 of check-ci-filters.sh: a job of any workflow that runs the results action runs go test
 only as one of the lines of REPORT_FORMS. ci_filter_coverage.main() runs it over the workflows of
 the directory, as ci_workflow_rules.directory_workflows read them once for every rule that walks it.
-Its reading of one job's lines, report_lines, is rule 27 (j)'s too, which holds each job of
-ci-results.yaml that uploads its report to the same lines.
 """
 
 import re
@@ -20,24 +18,18 @@ def runs_results_action(steps) -> bool:
     return any(str(s.get("uses", "")).split("@")[0].rstrip("/") == RESULTS_ACTION for s in steps)
 
 
-# The lines a job that runs RESULTS_ACTION, or a job of ci-results.yaml that uploads its report
-# (rule 27 (j)), may run go test with, each a whole line of a run: script, word for word. go test
-# -json runs the test binary with -test.v=test2json, whose frame lines carry a mark. A -v or
-# -test.v of any other value replaces it, so a test could print a line that reads as its own pass.
+# The lines a job that runs RESULTS_ACTION may run go test with, each a whole line of a run:
+# script, word for word. go test -json runs the test binary with -test.v=test2json, whose frame
+# lines carry a mark. A -v or -test.v of any other value replaces it, so a test could print a line
+# that reads as its own pass.
 # No line here passes one, and each value bash fills in stands in double quotes after the flag
-# that takes it (-C "$dir", -run "^($names)\$"), so it is never a flag. The second line runs the
-# models command (tools/models/cmd/models), which writes the report's go test -json events itself:
-# a package models:<id> with a test per property, whose frame lines it marks, and the events of the
-# go test it runs for a model's Go comparison, which it starts with -json and no -v. Its `--` ends
-# its flags, so a model id a spec file names, each word of "${models[@]}", is never a flag. A job
-# that needs another command adds its line here, with a row of its own in check-ci-filters.test.sh.
+# that takes it (-C "$dir", -run "^($names)\$"), so it is never a flag. A job that needs another
+# command adds its line here, with a row of its own in check-ci-filters.test.sh.
 REPORT_FORMS = (
     'go -C "$dir" test -json -count=1 -run "^($names)\\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" '
     '| jq -rj \'select(.Action=="output") | .Output\' || status=1',
-    '"$RUNNER_TEMP/models" run --depth "$MODELS_DEPTH" --enforce-limit --report "$RUNNER_TEMP/spec-report/report.jsonl" '
-    '--summary "$GITHUB_STEP_SUMMARY" -- "${models[@]}" || status=$?',
 )
-# REPORT_FORMS as the refusals of rules 26 and 27 show it: each line in backticks, joined by "; ".
+# REPORT_FORMS as the refusals of rule 26 show it: each line in backticks, joined by "; ".
 REPORT_FORMS_SHOWN = "; ".join(f"`{form}`" for form in REPORT_FORMS)
 # A line that holds the word go and, after it, the word test is a go test this rule holds to
 # REPORT_FORMS. The rule reads each line as text, not as bash: it keeps the reporting command on the

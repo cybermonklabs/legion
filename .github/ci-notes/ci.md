@@ -1760,9 +1760,7 @@ It selects only `formal_models` among filtered jobs.
 The router's always-run jobs and final checks still run.
 On main, this limited run reports `ci-ok (dispatch)` and does not change other `ci-ok` checks.
 
-ci-results.yaml's scheduled run, at 03:23 UTC on main, runs at deep the models a program check
-names ([its job formal-models](#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input));
-any other model runs at deep only on such a dispatch.
+A model runs at deep only on such a dispatch.
 Each deep router dispatch has its own workflow-level group. At deep depth each leg has a
 concurrency group keyed by ref and the matrix entry's `id` (the model, or `<model>/<leg>` for a
 leg of a depth's `legs`), with `cancel-in-progress: false`. A newer run can replace a pending run
@@ -4496,7 +4494,7 @@ The `ci` depth fuzzes for two minutes because that time counts against the model
 limit, which the required CI leg enforces with `--enforce-limit`. The deep run fuzzes for 1,800 seconds.
 The leg restores the Go fuzz corpus at both depths and saves it only at deep depth on main.
 Nothing prunes older corpora:
-[the two fuzz corpus families](ci-caches.md#the-two-fuzz-corpus-families) says how GitHub evicts them.
+[the fuzz corpus family](ci-caches.md#the-fuzz-corpus-family) says how GitHub evicts them.
 
 ## Why the container smoke test is a job of its own
 
@@ -5133,66 +5131,3 @@ could replace those files (no such line in job 138205905583, run 45323050174). g
 fills in a job of its own, envoy-test, which restores first and then builds the listener and
 natsd as the envoy job does and the test binaries, so its entry still holds go-envoy's objects,
 built on its own entry, and the chmod step is gone. A run-time check would pass both jobs.
-
-## Why the CI results workflows are a pair, and why their jobs hold no private input
-
-.github/workflows/ci-results.yaml runs the program checks of .dispatch/spec that name one of its
-jobs, and each job uploads its report as one artifact of the run, named
-spec-report--<job id>--${{ github.run_attempt }} and kept 7 days. GitHub lists a run's artifacts
-for the run, not for an attempt, so naming the artifact for the attempt keeps a rerun that uploads
-nothing from leaving an earlier attempt's report to be read for it. Dispatch reads the run and the
-attempt's artifact by that name with its own GitHub App and writes each result itself: when the
-run completes, and, for a run the event missed, in its reconcile pass within those 7 days. It
-takes a run only of main's copy of the workflow: a push run of
-.github/workflows/ci-results-push.yaml whose referenced workflows name ci-results.yaml at
-refs/heads/main, or a scheduled run of ci-results.yaml on refs/heads/main. A branch's own copy is
-a file anyone who can push the branch can edit, so a run of it gives no result. That is why a push
-has a caller of its own: its one job calls
-cybermonklabs/legion/.github/workflows/ci-results.yaml@main, so the steps that run the tests and
-upload the report are main's, run on the pushed commit. A local path would run the branch's own
-copy, and a call pinned to a commit SHA would name that SHA and not main. A pusher can still edit
-the caller on the branch, so Dispatch reads the caller at the run's commit and takes the run only
-where its one job has the permission contents: read, the call and at most `with: {depth: ci |
-deep}`, with no secrets:, name:, if: or other key. Rule 27 (p) of
-.github/scripts/check-ci-filters.sh holds main's own caller to that shape with no with:, so main's
-caller runs at the depth ci, and a branch's caller can ask for the depth deep. ci-results.yaml
-has no push trigger of its own, since a push run of it would run the branch's copy, and its
-schedule runs main's newest commit once a day.
-
-ci-results.yaml's job formal-models runs the checks of model properties: the model each program
-check that names it gives as the first word of its selector, run with the models command
-(tools/models/cmd/models) and --enforce-limit at the run's depth, ci on a push and deep on the
-daily schedule, so the schedule runs it at deep. It runs on ubuntu-24.04-arm, the runner
-ci-caches.yaml fills the elan home for and the runner
-[ci.yaml's formal-models job](#what-formal-models-runs) (ci-job-formal-models.yaml) runs the same
-checks on, where each model's limit was measured. Its select step asks the models command for
-the legs of those models before step checks, since rule 27 (j) puts no step between checks,
-tests and upload, and the job installs what a leg needs from that answer: the elan home for a
-Lean model, restored and then installed by .github/actions/install-elan, and Java, which the
-models command installs with Apalache when MODELS_JAVA is 1. It refuses a model that needs
-Postgres or Bun, naming it: the job holds no Postgres service, and .github/actions/setup-bun
-saves Bun to the Actions cache on a run of main, while rule 27 (c) admits one save in the file,
-the fuzz corpus. It refuses too a check that names it with a runner other than models, naming the
-check and its runner, since such a check gives it no model to run. The job restores the newest
-Go fuzz corpus of the family models-fuzz-corpus- at both depths, where a model fuzzes, and saves
-it once, at the depth deep, after the report is uploaded: the schedule's save is main's, and a
-branch's deep call saves to that branch's cache scope, which no run of main reads. No job deletes
-an entry: each goes after 7 days unread, by GitHub's eviction. Each attempt of a deep run saves
-at most one entry: the deep probe's run saved one entry of 53,399 bytes.
-Its timeout is one number per depth, twice the time the job took on a probe run of the workflow's
-own copy, rounded up to the next 10 minutes and at most 360 minutes, GitHub's cap: 70 minutes
-at deep (32 min 21 s) and 10 at ci (4 min 5 s), the
-runs named in the comment above it. The last line of its step summary names the minutes and
-seconds the job had run, its timeout and the depth, so each run shows how near its limit it came.
-
-No job of the pair holds a private input.
-The first form of the workflow wrote each result from the job, through the secrets broker: it read the private values that path needs (the tailnet identities, the broker's and Dispatch's addresses, the project) from one repository secret, masked each part of each value in the log before any step read one, joined the tailnet, and traded the job's GitHub ID token at the broker for a grant to write results.
-Its reasons held for that form: a push run runs the pushed branch's workflow files and code, and the log of a run of this public repository is public, so every value had to be masked, and rule 27 held each place a value could reach.
-With Dispatch reading the run, the private input stays on Dispatch's side, where no branch's code reaches, and the jobs need no secret, no ID token, no tailnet and no broker, so those reasons no longer apply.
-The mask and the steps that joined the tailnet and wrote the results are gone.
-Rule 27 (q) refuses in either file a read of the secrets context, a grant of id-token: write, and a step of the Tailscale action or of the results action.
-
-What stays the same: a branch's test code still runs in the job that writes the report, and can
-still print a false verdict, as it could when the job wrote its results through the broker. The
-commit, the job and the check of each result are read from GitHub's record of the run and from
-the files at its commit, never from the job.
