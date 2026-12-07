@@ -26,6 +26,19 @@ package api
 // record who asked before the write, and a `502` with Dispatch's own code where Dispatch answers
 // the write under its key with `KEY_IN_FLIGHT`, `KEY_REUSED` or `KEY_COMMITTED`; a `KEY_COMMITTED`
 // shows only that an earlier request under the key committed, not whether its status was written.
+// Every answer that leaves the write unsettled, so that its row stands, is answered as a write
+// that may have landed: a 5xx, a 408 or a 429, an answer lost or naming no key back,
+// `KEY_IN_FLIGHT`, `KEY_REUSED`, a fresh refusal of a write sent again under its key, and
+// `KEY_COMMITTED`. Its answer carries Dispatch's code, or `DISPATCH_FAILED` where it names none,
+// `409` for an `ISSUE_CHANGED` and `502` otherwise; its text says the write may have landed, claims
+// neither that Dispatch refused it nor that nothing was written, and tells the caller to read the
+// issue again before deciding again, since the same call at the same reading sends the same write
+// again under its key; and its log line is the one of a write whose outcome the daemon cannot
+// tell. `set_status`'s read before its write that fails is answered `502` naming that read, with
+// its code or `DISPATCH_FAILED`. An acceptance's write back that Dispatch leaves unsettled is named
+// in `sign_off`'s and `close_root`'s answer as one that may have landed, and the act's set-back
+// stands; a fence of another status write that holds an acceptance's reading, and a read after
+// such a reading, that fail are answered `502 DISPATCH_FAILED` naming that fence or that read.
 // The record of a route's own write now also reads the issue's Dispatch event log, so `set_status`
 // and `rerun_child` answer a failed preparation of that record `502 DISPATCH_FAILED` where they
 // answered `502 REPOSITORY_READ_FAILED`, and `release_children` logs that code. No request or

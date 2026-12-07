@@ -50,15 +50,15 @@ func (s setBackUnqueued) EnqueueID(context.Context, pgx.Tx, record.OutboxRow) (i
 // that failed, a move of the issue the daemon has not taken, a move since the act's read, a change
 // under each write, each read or write of Dispatch that failed or that Dispatch left unsettled,
 // Dispatch's refusal under its own code or none, a child that holds the act, a set-back that could
-// not be queued, and a fact that could not be applied, its write back made or failed. A sign-off
-// its plan moves to a later step writes nothing ahead and is applied as any fact (applyFact), whose
-// answers are the fact routes' own and no row of this test. A read after Dispatch refused the write
-// ISSUE_CHANGED that fails is answered as that read's failure, DISPATCH_FAILED, whatever code the
-// read carries: Dispatch refused no write for it. Dispatch shows LEGION-208 in needs_review at
-// sequence 7 to each act, and the record has taken that event (newAcceptanceHarness), until a
-// row's arrange changes it. A fact whose apply fails is none the fake keeps (factRecorder.err), so
-// every row holds that no fact was applied. A refusal that loses its cause still has its step
-// checked, so a row reports each one it lost.
+// not be queued, and a fact that could not be applied, its write back made or left unsettled. A
+// sign-off its plan moves to a later step writes nothing ahead and is applied as any fact
+// (applyFact), whose answers are the fact routes' own and no row of this test. A read after
+// Dispatch refused the write ISSUE_CHANGED that fails is answered as that read's failure,
+// DISPATCH_FAILED, whatever code the read carries: Dispatch refused no write for it. Dispatch shows
+// LEGION-208 in needs_review at sequence 7 to each act, and the record has taken that event
+// (newAcceptanceHarness), until a row's arrange changes it. A fact whose apply fails is none the
+// fake keeps (factRecorder.err), so every row holds that no fact was applied. A refusal that loses
+// its cause still has its step checked, so a row reports each one it lost.
 func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 	refusedConnection := errors.New("dial tcp 127.0.0.1:8080: connect: connection refused")
 	unavailable := &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is starting"}
@@ -220,11 +220,12 @@ func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 			status: http.StatusInternalServerError, code: "FACT_APPLY_FAILED",
 			cause: "the daemon could not record the {act} of LEGION-208, and the daemon's log names the cause; the retry is safe",
 			step:  "retry {act}"},
-		{name: "the fact's apply fails, and so does its write back", applyErr: errors.New("the apply of the fact failed"), arrange: func(statuses *statusRecorder) {
+		{name: "the fact's apply fails, and its write back meets a refused connection", applyErr: errors.New("the apply of the fact failed"), arrange: func(statuses *statusRecorder) {
 			statuses.writeBackErr = refusedConnection
 		}, status: http.StatusInternalServerError, code: "FACT_APPLY_FAILED",
 			cause: "the daemon could not record the {act} of LEGION-208, and the daemon's log names the cause. " +
-				"Dispatch shows LEGION-208 {writes}, which the daemon does not record, since writing needs_review back failed: " + refusedConnection.Error(),
+				"Dispatch may still show LEGION-208 {writes}, which the daemon does not record: Dispatch did not settle the write of needs_review back (" +
+				refusedConnection.Error() + "), so it may have landed; the set-back stands, and the outbox writes needs_review back where Dispatch still shows {writes}",
 			step: "retry {act}"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

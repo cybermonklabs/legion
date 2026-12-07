@@ -21,12 +21,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The two lines a status write of set_status, release_children or rerun_child leaves in the
-// daemon's log (api's setDispatchStatus): one for a write Dispatch took, one for a write it refused
-// or that failed before it answered.
+// The three lines a status write of set_status, release_children or rerun_child leaves in the
+// daemon's log (api's setDispatchStatus): one for a write Dispatch took, one for a write that
+// never lands, because Dispatch's refusal settled it or the route sent none, and one for a write
+// whose answer settled nothing, which may have landed.
 const (
 	statusWriteLandedLine    = "api: a route wrote an issue status in Dispatch for its caller"
 	statusWriteNotLandedLine = "api: a route did not write an issue status in Dispatch for its caller"
+	statusWriteUnsettledLine = "api: a route cannot tell whether an issue status it asked Dispatch to write for its caller was written"
 )
 
 // The proof that the daemon itself, and not only its handlers under a unit test, writes an
@@ -67,13 +69,16 @@ const (
 //     in its next run;
 //  9. rerun_child over a person's icebox after the rerun read the child is refused 409
 //     ISSUE_CHANGED, and Dispatch keeps the icebox;
-//  10. rerun_child whose write meets a stopped Dispatch, and set_status while it is stopped, are
-//     each answered 502 DISPATCH_FAILED naming the failure at the stopped Dispatch's address: the
-//     refused connection for set_status, and for the rerun either that or the connection its own
-//     read left pooled, closed under it; neither write is in Dispatch once it is started again;
+//  10. rerun_child whose write meets a stopped Dispatch is answered 502 DISPATCH_FAILED as a write
+//     that may have landed, naming the failure at the stopped Dispatch's address: the refused
+//     connection, or the connection its own read left pooled, closed under it. set_status while
+//     Dispatch is stopped is answered 502 DISPATCH_FAILED naming its read before the write and
+//     the refused connection, and sends no write. Dispatch, started again, holds no write of
+//     either issue;
 //  11. the daemon's log holds one line per write that landed (rows 4, 7's first child and 8) naming
-//     its caller, and one line per write refused or failed (rows 5, 7's second child, 9 and 10)
-//     naming its caller and its code or error, and none for a call refused before its write.
+//     its caller, one line per write that never lands (rows 5, 7's second child, 9 and 10's
+//     set_status) and one per write whose answer settled nothing (10's rerun), each naming its
+//     caller and its code or error, and none for a call refused before its write.
 func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	// The NATS server is taken first: testnats.URL empties it of every stream, and Dispatch
@@ -388,7 +393,8 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	t.Logf("row 9: rerun_child of %s read at sequence %d, over a person's icebox at %d, answered %d %s", iceboxed, iceboxedAt, iced.LastSeq, got.status, bytes.TrimSpace(got.body))
 
 	// 10. A rerun held between its reading and its write, while the test stops the Dispatch process;
-	// then set_status while it is stopped. Each write fails before Dispatch answers.
+	// then set_status while it is stopped. The rerun's write gets no answer, which settles nothing;
+	// set_status's read before its write fails, so it sends no write.
 	address := strings.TrimPrefix(baseURL, "http://")
 	reached, release = hold.arm(t, statusWriteKey("rerun_child", unreached))
 	answer = sendHeld(t, d, "/legion/v1/children/rerun", api.ChildRequest{GrantID: architectGrant(), Issue: unreached})
@@ -403,12 +409,13 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	// that pooled connection before the client's read loop has seen Dispatch close it, Go's transport
 	// does not send a PATCH whose bytes it wrote again, and the write fails on the closed connection
 	// (EOF, connection reset by peer, server closed idle connection) rather than at a dial that is
-	// refused. Either way the write failed before Dispatch answered, at the stopped Dispatch's address.
+	// refused. Either way the write got no answer, at the stopped Dispatch's address, and the daemon
+	// answers it as a write that may have landed.
 	wantStoppedDispatch(t, "rerun_child of "+unreached+" with Dispatch stopped", got.refused(t, "rerun_child of "+unreached+" with Dispatch stopped",
-		http.StatusBadGateway, "DISPATCH_FAILED"), unreached, "todo", address)
+		http.StatusBadGateway, "DISPATCH_FAILED"), unreached, "todo", unreachedAt, address)
 	t.Logf("row 10: rerun_child of %s with Dispatch stopped answered %d %s", unreached, got.status, bytes.TrimSpace(got.body))
-	// By now the closed connection is gone from the client's pool, so this write dials afresh and the
-	// dial is refused.
+	// By now the closed connection is gone from the client's pool, so set_status's read of the issue
+	// before its write dials afresh and the dial is refused.
 	status, body = setStatus(controllerGrant(), waiting, "backlog", downAt)
 	wantRefusedConnection(t, "set_status of "+waiting+" with Dispatch stopped", refusedAs(t, "set_status of "+waiting+" with Dispatch stopped",
 		status, body, http.StatusBadGateway, "DISPATCH_FAILED"), waiting, "backlog")
@@ -422,58 +429,61 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	}
 	t.Logf("row 10: Dispatch, started again at %s, answers and shows %s done at %d and %s icebox at %d, neither write in it", baseURL, unreached, unreachedAt, waiting, downAt)
 
-	// 11. One line per status write, with its caller, and its code or error where it did not land.
+	// 11. One line per status write, with its caller, and its code or error where it did not land or
+	// its answer settled nothing.
 	landed := statusWriteLines(t, logs.String(), statusWriteLandedLine)
 	notLanded := statusWriteLines(t, logs.String(), statusWriteNotLandedLine)
+	unsettled := statusWriteLines(t, logs.String(), statusWriteUnsettledLine)
 	t.Logf("row 11: the daemon's lines %q:\n%s", statusWriteLandedLine, describeStatusWriteLines(landed))
 	t.Logf("row 11: the daemon's lines %q:\n%s", statusWriteNotLandedLine, describeStatusWriteLines(notLanded))
+	t.Logf("row 11: the daemon's lines %q:\n%s", statusWriteUnsettledLine, describeStatusWriteLines(unsettled))
 	for _, want := range []statusWriteLine{
 		{"set_status", waiting, "todo", controllerCaller, landedAt},
 		{"release_children", first, "todo", architectCaller, firstAt},
 		{"rerun_child", commented, "todo", architectCaller, commentedAt},
 	} {
-		if lines := landed[want]; len(lines) != 1 || len(notLanded[want]) != 0 {
-			t.Errorf("the log holds %d lines %q and %d lines %q naming %+v, want one of the first and none of the second",
-				len(lines), statusWriteLandedLine, len(notLanded[want]), statusWriteNotLandedLine, want)
+		if lines := landed[want]; len(lines) != 1 || len(notLanded[want]) != 0 || len(unsettled[want]) != 0 {
+			t.Errorf("the log holds %d lines %q, %d lines %q and %d lines %q naming %+v, want one of the first and none of the others",
+				len(lines), statusWriteLandedLine, len(notLanded[want]), statusWriteNotLandedLine, len(unsettled[want]), statusWriteUnsettledLine, want)
 		}
 	}
 	for _, want := range []struct {
 		line        statusWriteLine
 		code, cause string
-		// stopped holds the error to failing at the stopped Dispatch's address with one of
-		// stoppedDispatchCauses, in place of cause: the rerun of row 10 can meet the connection
-		// its own read left pooled (row 10 says why).
-		stopped bool
 	}{
 		{line: statusWriteLine{"set_status", waiting, "backlog", "operator", staleAt}, code: "ISSUE_CHANGED"},
 		{line: statusWriteLine{"release_children", second, "todo", architectCaller, secondAt}, code: "ISSUE_CHANGED"},
 		{line: statusWriteLine{"rerun_child", iceboxed, "todo", architectCaller, iceboxedAt}, code: "ISSUE_CHANGED"},
-		{line: statusWriteLine{"rerun_child", unreached, "todo", architectCaller, unreachedAt}, code: "DISPATCH_FAILED", stopped: true},
 		{line: statusWriteLine{"set_status", waiting, "backlog", controllerCaller, downAt}, code: "DISPATCH_FAILED", cause: "connection refused"},
 	} {
 		lines := notLanded[want.line]
-		if len(lines) != 1 || len(landed[want.line]) != 0 {
-			t.Errorf("the log holds %d lines %q and %d lines %q naming %+v, want one of the first and none of the second",
-				len(lines), statusWriteNotLandedLine, len(landed[want.line]), statusWriteLandedLine, want.line)
+		if len(lines) != 1 || len(landed[want.line]) != 0 || len(unsettled[want.line]) != 0 {
+			t.Errorf("the log holds %d lines %q, %d lines %q and %d lines %q naming %+v, want one of the first and none of the others",
+				len(lines), statusWriteNotLandedLine, len(landed[want.line]), statusWriteLandedLine, len(unsettled[want.line]), statusWriteUnsettledLine, want.line)
 			continue
 		}
 		code, logged := lines[0]["code"], fmt.Sprint(lines[0]["error"])
-		if want.stopped {
-			if code != want.code || !failedAtStoppedDispatch(logged, address) {
-				t.Errorf("the line of the write %+v that did not land names code %v and error %q, want %s and an error naming %s and one of %q",
-					want.line, code, logged, want.code, address, stoppedDispatchCauses)
-			}
-			continue
-		}
 		if code != want.code || logged == "" || !strings.Contains(logged, want.cause) {
 			t.Errorf("the line of the write %+v that did not land names code %v and error %q, want %s and an error holding %q",
 				want.line, code, logged, want.code, want.cause)
 		}
 	}
+	// The rerun of row 10 got no answer: its line is the one of a write whose outcome the daemon
+	// cannot tell, and its error names a failure at the stopped Dispatch's address with one of
+	// stoppedDispatchCauses, since it can meet the connection its own read left pooled (row 10 says
+	// why).
+	stopped := statusWriteLine{"rerun_child", unreached, "todo", architectCaller, unreachedAt}
+	if lines := unsettled[stopped]; len(lines) != 1 || len(landed[stopped]) != 0 || len(notLanded[stopped]) != 0 {
+		t.Errorf("the log holds %d lines %q, %d lines %q and %d lines %q naming %+v, want one of the first and none of the others",
+			len(lines), statusWriteUnsettledLine, len(landed[stopped]), statusWriteLandedLine, len(notLanded[stopped]), statusWriteNotLandedLine, stopped)
+	} else if code, logged := lines[0]["code"], fmt.Sprint(lines[0]["error"]); code != "DISPATCH_FAILED" || !failedAtStoppedDispatch(logged, address) {
+		t.Errorf("the line of the write %+v whose answer settled nothing names code %v and error %q, want DISPATCH_FAILED and an error naming %s and one of %q",
+			stopped, code, logged, address, stoppedDispatchCauses)
+	}
 	// Rows 1, 2, 3 and 6 were refused before any write, so no line names their issues, and the
 	// controller's issue has the lines of rows 4, 5 and 10 alone.
 	named := map[string]int{}
-	for _, lines := range []map[statusWriteLine][]map[string]any{landed, notLanded} {
+	for _, lines := range []map[statusWriteLine][]map[string]any{landed, notLanded, unsettled} {
 		for line, each := range lines {
 			named[line.issue] += len(each)
 		}
@@ -496,11 +506,11 @@ func refusedAs(t *testing.T, what string, status int, body []byte, wantStatus in
 	return failure.Error
 }
 
-// wantRefusedConnection holds text, a 502 DISPATCH_FAILED's, to naming the status write of issue to
-// status and the refused connection it met.
+// wantRefusedConnection holds text, a 502 DISPATCH_FAILED's, to naming the read of issue before its
+// status write to status, which sent no write, and the refused connection that read met.
 func wantRefusedConnection(t *testing.T, what, text, issue, status string) {
 	t.Helper()
-	if prefix := fmt.Sprintf("Dispatch status write of %s to %s failed: ", issue, status); !strings.HasPrefix(text, prefix) ||
+	if prefix := fmt.Sprintf("the Dispatch read of %s before its status write to %s failed, so nothing was written: ", issue, status); !strings.HasPrefix(text, prefix) ||
 		!strings.Contains(text, "connection refused") {
 		t.Fatalf("%s answered %q, want %q followed by the dial's error (connection refused)", what, text, prefix)
 	}
@@ -517,13 +527,13 @@ func failedAtStoppedDispatch(cause, address string) bool {
 }
 
 // wantStoppedDispatch holds text, a 502 DISPATCH_FAILED's, to naming the status write of issue to
-// status and a failure at address, the stopped Dispatch's host and port, that is one of
-// stoppedDispatchCauses.
-func wantStoppedDispatch(t *testing.T, what, text, issue, status, address string) {
+// status at sequence as one that may have landed, and a failure at address, the stopped Dispatch's
+// host and port, that is one of stoppedDispatchCauses.
+func wantStoppedDispatch(t *testing.T, what, text, issue, status string, sequence int64, address string) {
 	t.Helper()
-	if prefix := fmt.Sprintf("Dispatch status write of %s to %s failed: ", issue, status); !strings.HasPrefix(text, prefix) ||
-		!failedAtStoppedDispatch(strings.TrimPrefix(text, prefix), address) {
-		t.Fatalf("%s answered %q, want %q followed by an error naming %s and one of %q", what, text, prefix, address, stoppedDispatchCauses)
+	if prefix := fmt.Sprintf("Dispatch's answer to the status write of %s to %s at sequence %d leaves it unsettled (", issue, status, sequence); !strings.HasPrefix(text, prefix) ||
+		!failedAtStoppedDispatch(strings.TrimPrefix(text, prefix), address) || !strings.Contains(text, "so the write may have landed") {
+		t.Fatalf("%s answered %q, want %q followed by an error naming %s and one of %q, and that the write may have landed", what, text, prefix, address, stoppedDispatchCauses)
 	}
 }
 
