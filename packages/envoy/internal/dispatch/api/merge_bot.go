@@ -1,10 +1,12 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 // The merge bot's reads of one repository's day: GET
@@ -129,4 +131,50 @@ func (s *server) mergeBotNotBuilt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeError(w, r, apicode.NotBuilt, "not built yet")
+}
+
+// mergeBotDayRefusals are the refusals of both reads' query (parseMergeBotDay) and of a Dispatch
+// that holds no merge bot records.
+var mergeBotDayRefusals = []apicode.Refusal{
+	undeclaredKeyRefusal, repositoryPathInvalidRefusal,
+	{Condition: apicode.MergeBotDayInvalid, Code: apicode.InvalidQuery},
+	{Condition: apicode.MergeBotUnconfigured, Code: apicode.FeatureOff},
+}
+
+// parseMergeBotDay reads both reads' query: repo, an owner/name GitHub allows, and day, a UTC date
+// YYYY-MM-DD, as the start of that day. A repo GitHub allows no such name for is 400
+// INVALID_REPOSITORY and a day that is no date 400 INVALID_QUERY, written to w, and ok is false.
+func parseMergeBotDay(w http.ResponseWriter, r *http.Request) (repo string, day time.Time, ok bool) {
+	query := v2Query[mergeBotDayQuery](r)
+	owner, name, err := parseSourceRepo(query.Repo)
+	if err != nil {
+		writeError(w, r, apicode.InvalidRepository, fmt.Sprintf(`repo must name a repository "owner/name" (got %q)`, query.Repo))
+		return "", time.Time{}, false
+	}
+	day, err = time.Parse(time.DateOnly, query.Day)
+	if err != nil {
+		writeError(w, r, apicode.InvalidQuery, fmt.Sprintf("day must be a UTC date, YYYY-MM-DD (got %q)", query.Day))
+		return "", time.Time{}, false
+	}
+	return owner + "/" + name, day, true
+}
+
+// mergeBotGroupV2Of is one group as both reads answer it.
+func mergeBotGroupV2Of(group mergebot.Group) mergeBotGroupV2 {
+	members := make([]mergeBotMemberV2, 0, len(group.Members))
+	for _, member := range group.Members {
+		rank := member.Rank
+		members = append(members, mergeBotMemberV2{Number: member.Number, Head: member.Head, Rank: mergeBotRankV2{
+			Known: rank.Known, Unread: rank.Unread, HasIssue: rank.HasIssue, IssueKey: rank.IssueKey,
+			Project: rank.Project, ResolvedPriority: rank.Priority, BoardRank: rank.BoardRank,
+		}})
+	}
+	leftOut := make([]mergeBotLeftOutV2, 0, len(group.LeftOut))
+	for _, left := range group.LeftOut {
+		leftOut = append(leftOut, mergeBotLeftOutV2{Number: left.Number, Reason: left.Reason})
+	}
+	return mergeBotGroupV2{
+		ID: group.ID.String(), PassAt: group.PassAt.UTC(), BaseSHA: group.BaseSHA, Members: members, Size: group.Size,
+		FailureRate: group.FailureRate, Sample: group.Sample, LeftOut: leftOut, Mode: group.Mode,
+	}
 }
