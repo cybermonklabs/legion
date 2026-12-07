@@ -2462,6 +2462,20 @@ const OWN_SEND_ENDS = [
 /** Both sizes of the list as X is sent (`OwnSendSize`). */
 const OWN_SEND_SIZES = ["one row", "two rows"] as const satisfies readonly OwnSendSize[];
 
+/** How a table of own Sends has the list take in each read: as it settles (`at once`); by a commit
+ *  after it settled, the pointer travelling over the list meanwhile, the motion hold keeping the
+ *  old rows until the pointer leaves (`later`, `travelOverList`); or by a commit a task after the
+ *  reader lets go of a press they made during that travel and held until the read settled, the
+ *  hold keeping the old rows through the press (`after a press`, `pressOverList`). */
+type OwnSendTiming = "at once" | "later" | "after a press";
+
+/** Every timing of the list's reads (`OwnSendTiming`). */
+const OWN_SEND_TIMINGS = [
+  "at once",
+  "later",
+  "after a press",
+] as const satisfies readonly OwnSendTiming[];
+
 /** An order's case for a table of own Sends: the Send, the list's size as X is sent, how its reads
  *  are adopted, the order's title, the order, and what the rules say each step leaves
  *  (`ownSendListing`); none for an order the rules exclude, nor for an order that picks Y where X
@@ -2469,7 +2483,7 @@ const OWN_SEND_SIZES = ["one row", "two rows"] as const satisfies readonly OwnSe
 function ownSendCase(
   send: "Answer" | "Reply",
   size: OwnSendSize,
-  timing: "at once" | "later",
+  timing: OwnSendTiming,
   order: readonly OwnSendStep[]
 ) {
   const after = ownSendListing(order, size);
@@ -2481,12 +2495,14 @@ function ownSendCase(
 /** Every order of the reader's steps beside the column, each way back to X, with a pick of Y and
  *  without one, with what the rules say each step leaves (`ownSendListing`), for an own Answer and
  *  for an own Reply on an ask's thread, with each end of `OWN_SEND_ENDS`, X the only row or beside
- *  Y (`OWN_SEND_SIZES`): an order that picks Y runs only beside Y. Each order runs twice: with
- *  each read adopted as it settles (`at once`), and with each adopted by a commit after it settled
- *  (`later`), the motion hold keeping the old rows meanwhile. */
+ *  Y (`OWN_SEND_SIZES`): an order that picks Y runs only beside Y. Each order runs with each timing
+ *  of `OWN_SEND_TIMINGS`: each read adopted as it settles (`at once`); adopted by a commit after it
+ *  settled (`later`), the motion hold keeping the old rows meanwhile; and adopted a task after the
+ *  reader lets go of a press they made on the list during that travel (`after a press`), the hold
+ *  keeping the old rows through the press. */
 const ownSendOrders = (["Answer", "Reply"] as const).flatMap((send) =>
   OWN_SEND_SIZES.flatMap((size) =>
-    (["at once", "later"] as const).flatMap((timing) =>
+    OWN_SEND_TIMINGS.flatMap((timing) =>
       OWN_SEND_ENDS.flatMap((ends) =>
         (["pick X", "Escape"] as const).flatMap((back) =>
           [
@@ -2503,12 +2519,12 @@ const ownSendOrders = (["Answer", "Reply"] as const).flatMap((send) =>
  *  what the rules say each step leaves (`ownSendListing`), for an own Answer and for an own Reply
  *  on an ask's thread, with each end of `OWN_SEND_ENDS`, X the only row or beside Y
  *  (`OWN_SEND_SIZES`): the reader stays in the view, or presses Back to the Inbox list before
- *  every read that leaves X out. A read adopted later (`ownSendOrders`) needs the pointer on the
- *  list, which the view hides, so only the orders with Back run twice, the pointer travelling over
- *  the list once the reader is back on it. */
+ *  every read that leaves X out. A read adopted later or after a press (`ownSendOrders`) needs the
+ *  pointer on the list, which the view hides, so only the orders with Back run with those
+ *  timings, the pointer travelling over the list, and pressing it, once the reader is back on it. */
 const viewOwnSendOrders = (["Answer", "Reply"] as const).flatMap((send) =>
   OWN_SEND_SIZES.flatMap((size) =>
-    (["at once", "later"] as const).flatMap((timing) =>
+    OWN_SEND_TIMINGS.flatMap((timing) =>
       OWN_SEND_ENDS.flatMap((ends) => [
         ...(timing === "at once" ? permutations<OwnSendStep>(ends) : []),
         ...[...permutations<OwnSendStep>(["Back", ...ends])].filter(
@@ -2555,6 +2571,40 @@ async function travelOverList(): Promise<() => Promise<void>> {
   };
 }
 
+/** The pointer pressed on the list during its travel (`travelOverList`), held down until the
+ *  returned call lets it go. A press made while the pointer travels keeps the motion hold through
+ *  the click (`useMotionHold`): the hold keeps the rows it drew while the press is held, however
+ *  long, and takes in the read it kept a task after the window's `pointerup`. The returned call
+ *  lets go there, waits for that task and for the reads to settle (`queryClient`), and then leaves
+ *  the list. The press goes down on the rows' own root, the element the hold hears it on, and on
+ *  no row: it presses no row and no control in one, so it selects nothing and opens nothing, and
+ *  as only a `pointerdown` it moves no focus. Like any press of the reader's off the control of a
+ *  press still armed, it ends that press (`focus-place.ts`), so a case whose own Send's press must
+ *  stay live presses that Send instead (`target`), a control inside the rows' root. */
+async function pressOverList(
+  queryClient: QueryClient,
+  target?: Element
+): Promise<() => Promise<void>> {
+  const leave = await travelOverList();
+  const root = screen.getByTestId("inbox-list").firstElementChild;
+  if (root === null) throw new Error("the list has no rows' root");
+  const pressed = target ?? root;
+  if (!root.contains(pressed)) throw new Error("the press is not over the list's rows");
+  act(() => {
+    pressed.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  });
+  return async () => {
+    await act(async () => {
+      window.dispatchEvent(new PointerEvent("pointerup"));
+      // The hold's own `setTimeout(…, 0)`, queued at that release, runs before this task does.
+      await afterTask();
+    });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await afterFrameAndTasks();
+    await leave();
+  };
+}
+
 /** Whether the loss at step `at` of `order` is the reader's (`focusEmptyList`): the own Send's
  *  record stays armed from the press until the first read after its write is adopted, so the loss
  *  at every step is the reader's but at a live read once the write has answered with the server
@@ -2565,21 +2615,21 @@ function readerLoss(order: readonly OwnSendStep[], at: number): boolean {
 }
 
 /** Runs `order` after an own `send` from X's reading column or view (`heldOwnSend` in `layout`,
- *  with the list of `size`), with each read adopted at once or later, and holds the page after
- *  every step to the rules: the list holds X exactly where `expected` says (`ownSendListing`);
- *  the focus is somewhere other than the body. Where X is the only row, the list holds no row once
- *  X has left, and the step that takes X's column or view away too leaves no row and no column or
- *  view stop: from then on the focus is on the list's own stop where that loss was the reader's
- *  (`readerLoss`), else on the body, and that step moves no focus and scrolls nothing. Where the
- *  rules allow either (`"either"`), the page takes one of two outcomes, and any other fails: X
- *  stays listed with the focus on its row, or X leaves at that step with no column or view stop
- *  left, a loss none of the reader's, so the focus is on the body, and nothing moved it or
- *  scrolled. */
+ *  with the list of `size`), with each read adopted at once, later or after a press
+ *  (`OwnSendTiming`), and holds the page after every step to the rules: the list holds X exactly
+ *  where `expected` says (`ownSendListing`); the focus is somewhere other than the body. Where X is
+ *  the only row, the list holds no row once X has left, and the step that takes X's column or view
+ *  away too leaves no row and no column or view stop: from then on the focus is on the list's own
+ *  stop where that loss was the reader's (`readerLoss`), else on the body, and that step moves no
+ *  focus and scrolls nothing. Where the rules allow either (`"either"`), the page takes one of two
+ *  outcomes, and any other fails: X stays listed with the focus on its row, or X leaves at that
+ *  step with no column or view stop left, a loss none of the reader's, so the focus is on the
+ *  body, and nothing moved it or scrolled. */
 async function ownSendThrough(
   layout: "column" | "view",
   size: OwnSendSize,
   send: "Answer" | "Reply",
-  timing: "at once" | "later",
+  timing: OwnSendTiming,
   order: readonly OwnSendStep[],
   expected: readonly OwnSendAfter[]
 ): Promise<void> {
@@ -2655,12 +2705,17 @@ async function ownSendThrough(
           threadRows = [];
         }
         // A read adopted later: the pointer travels over the list from before the read answers
-        // until it has settled, and then leaves the list. A list that draws no row, once X the
-        // only row has left, holds nothing back, so its read is adopted at once. `answer` holds
-        // its read-back, which answers at `read-back dropping X`.
+        // until it has settled, and then leaves the list. A read adopted after a press: the
+        // pointer presses the list during that travel and holds the press until the read has
+        // settled, then lets go, and the list takes the read in a task after that release, before
+        // the pointer leaves. A list that draws no row, once X the only row has left, holds
+        // nothing back, so its read is adopted at once. `answer` holds its read-back, which
+        // answers at `read-back dropping X`.
         const settle =
-          timing === "later" && step !== "answer" && listShown && rowIds().length > 0
-            ? await travelOverList()
+          timing !== "at once" && step !== "answer" && listShown && rowIds().length > 0
+            ? timing === "later"
+              ? await travelOverList()
+              : await pressOverList(queryClient)
             : null;
         try {
           if (step === "read-back dropping X") {
@@ -2736,10 +2791,10 @@ async function ownSendThrough(
 
 // After an own Answer, or an own Reply on an ask's thread, sent from the column with its write
 // held, each order of the reader's steps (`OwnSendStep`), with X the only row or beside Y, with
-// each read adopted at once or later, leaves the focus where the rules say after every step, and
-// the list holds X exactly where the rules say (`ownSendListing`): off the body, but with X the
-// only row, once X and its column have gone, on the list's own stop where the reader caused that
-// loss, else on the body (`readerLoss`).
+// each read adopted at once, later or after a press (`OwnSendTiming`), leaves the focus where the
+// rules say after every step, and the list holds X exactly where the rules say
+// (`ownSendListing`): off the body, but with X the only row, once X and its column have gone, on
+// the list's own stop where the reader caused that loss, else on the body (`readerLoss`).
 test.each(ownSendOrders)(
   "an own %s from the reading column with %s listed, its reads adopted %s, places the focus and lists its row by the rules through %s",
   async (send, size, timing, _title, order, expected) => {
@@ -2915,6 +2970,189 @@ test("a thread's own Send from the reading column hands the focus of its row to 
     getInbox.mockRestore();
   }
 });
+
+// A thread's own composer Send from the column under main's press hold: the pointer travels over
+// the list and presses it before the write's answer comes, and holds the press while that answer
+// and its read-back settle, Dispatch's read-back leaving the thread out. Through the press the
+// list keeps drawing the thread's row (`useMotionHold`), with the column on it and the focus in
+// its form. Once the reader lets go, the list takes that read in: the row leaves, and the focus
+// the form held goes where `landAfterOwnSend` puts a form with no row around it beside the list,
+// to the column's own stop as the column shows the next row, never to the body.
+test("a thread's own Send from the reading column whose read-back the list takes in after a press hands the form's focus to the column's stop", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const next = inboxIssue("ask-b", "CORE-2", "Which format?");
+  const root: Comment = {
+    ...postedComment("CORE-1", "", "The retry budget is too small."),
+    ask_id: null,
+    author: { id: "bob", kind: "user" },
+    id: "comment-1",
+    turn: null,
+  };
+  let threadRows = [
+    replyRow("comment-1", {
+      issue: { key: "CORE-1", title: "Fix the thing" },
+      subject: "The retry budget",
+      unread: false,
+      unread_count: 0,
+    }),
+  ];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([next]);
+  const getAsk = mockAskReads([next]);
+  const getIssue = mockIssueReads();
+  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () =>
+    threadsAnswer(threadRows)
+  );
+  const listComments = spyOn(api, "listComments").mockResolvedValue([root]);
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const sent = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment").mockReturnValue(sent.promise);
+  const { queryClient, unmount } = renderInbox();
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["reply:comment-1", "ask-b"]));
+    await user.click(shortRow("reply:comment-1"));
+    await waitFor(() => expect(selectedIds()).toEqual(["reply:comment-1"]));
+    const pane = within(screen.getByTestId("inbox-pane"));
+    await user.click(await pane.findByRole("textbox", { name: "Reply" }));
+    await user.paste("Agreed, raising it.");
+    await user.click(pane.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId("inbox-pane").contains(document.activeElement)).toBe(true);
+
+    const letGo = await pressOverList(queryClient);
+    threadRows = [];
+    const reads = listMyReplies.mock.calls.length;
+    await act(async () => {
+      sent.resolve({
+        ...root,
+        author: { id: "alice", kind: "user" },
+        body: "Agreed, raising it.",
+        id: "comment-2",
+        reply_to: "comment-1",
+      });
+      await sent.promise;
+    });
+    await waitFor(() => expect(listMyReplies.mock.calls.length).toBeGreaterThan(reads));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await afterFrameAndTasks();
+    expect(rowIds()).toEqual(["reply:comment-1", "ask-b"]);
+    expect(selectedIds()).toEqual(["reply:comment-1"]);
+    expect(screen.getByTestId("inbox-pane").contains(document.activeElement)).toBe(true);
+
+    await letGo();
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    await afterFrameAndTasks();
+    expect(rowIds()).toEqual(["ask-b"]);
+    expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
+    expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
+    expect(focusLost()).toBe(false);
+  } finally {
+    unmount();
+    narrow();
+    createComment.mockRestore();
+    listAgents.mockRestore();
+    listComments.mockRestore();
+    listMyReplies.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+// A thread card's own composer Send in the drawer (`pane={false}`), which draws the thread's box
+// in its row: Dispatch's read-back after the write's answer leaves the thread out, and the list
+// takes that read in at once, later or after a press (`OwnSendTiming`), the reader pressing their
+// box's own Send again during the pointer's travel. Until the list takes the read in, it keeps
+// drawing the row, with the focus on the box's Send. Then the row leaves with its box, and the
+// focus the box held goes where the row stood (`landAfterOwnSend`): to the first control of the
+// row now in its place, never to the body. The box's press is still live as the row leaves
+// (`useInboxComposerHold`), so that loss is the press's doing.
+test.each([...OWN_SEND_TIMINGS])(
+  "a thread card's own Send in the drawer, its read-back adopted %s, hands its box's focus to the first control of the row now in its place",
+  async (timing) => {
+    const user = userEvent.setup();
+    const next = inboxIssue("ask-b", "CORE-2", "Which format?");
+    const root: Comment = {
+      ...postedComment("CORE-1", "", "The retry budget is too small."),
+      ask_id: null,
+      author: { id: "bob", kind: "user" },
+      id: "comment-1",
+      turn: null,
+    };
+    let threadRows = [
+      replyRow("comment-1", {
+        issue: { key: "CORE-1", title: "Fix the thing" },
+        subject: "The retry budget",
+        unread: false,
+        unread_count: 0,
+      }),
+    ];
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([next]);
+    const getAsk = mockAskReads([next]);
+    const getIssue = mockIssueReads();
+    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () =>
+      threadsAnswer(threadRows)
+    );
+    const listComments = spyOn(api, "listComments").mockResolvedValue([root]);
+    const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+    const sent = Promise.withResolvers<Comment>();
+    const createComment = spyOn(api, "createComment").mockReturnValue(sent.promise);
+    const { queryClient, unmount } = renderInbox("/?group=none", { pane: false });
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["reply:comment-1", "ask-b"]));
+      const row = shortRow("reply:comment-1");
+      await user.click(await within(row).findByRole("textbox", { name: "Reply" }));
+      await user.paste("Agreed, raising it.");
+      const send = within(row).getByRole("button", { name: "Send" });
+      act(() => send.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+
+      const letGo =
+        timing === "at once"
+          ? null
+          : timing === "later"
+            ? await travelOverList()
+            : await pressOverList(queryClient, send);
+      threadRows = [];
+      const reads = listMyReplies.mock.calls.length;
+      await act(async () => {
+        sent.resolve({
+          ...root,
+          author: { id: "alice", kind: "user" },
+          body: "Agreed, raising it.",
+          id: "comment-2",
+          reply_to: "comment-1",
+        });
+        await sent.promise;
+      });
+      await waitFor(() => expect(listMyReplies.mock.calls.length).toBeGreaterThan(reads));
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      await afterFrameAndTasks();
+      if (letGo !== null) {
+        expect(rowIds()).toEqual(["reply:comment-1", "ask-b"]);
+        expect(within(row).getByRole("button", { name: "Send" })).toHaveFocus();
+        await letGo();
+        await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+        await afterFrameAndTasks();
+      }
+      expect(rowIds()).toEqual(["ask-b"]);
+      expect(
+        within(shortRow("ask-b")).getByRole("checkbox", { name: "Select CORE-2: Which format?" })
+      ).toHaveFocus();
+      expect(focusLost()).toBe(false);
+    } finally {
+      unmount();
+      createComment.mockRestore();
+      listAgents.mockRestore();
+      listComments.mockRestore();
+      listMyReplies.mockRestore();
+      getIssue.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
 
 /** What the priority list named `Priority of <issueKey>` inside `scope`, a CSS selector, draws
  *  (`drawnPick`), or `(none)` while none is drawn there. Its trigger is named by the list's name
