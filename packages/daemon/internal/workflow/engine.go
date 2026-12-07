@@ -3725,7 +3725,13 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// and the move on's head the tester's handoff commit, which the reviewer's task names.
 	switch trigger {
 	case TriggerTesterFailed:
-		e.logTestingMove(ctx, issue.Key, string(row.To), why.Testing.Head, why.Testing)
+		// A move back with no testing move (an empty moveWhy) logs no head rather than reading a
+		// field of a nil why.Testing, as logTestingMove reads none of a nil m.
+		head := ""
+		if why.Testing != nil {
+			head = why.Testing.Head
+		}
+		e.logTestingMove(ctx, issue.Key, string(row.To), head, why.Testing)
 	case TriggerTesterPassed:
 		e.logTestingMove(ctx, issue.Key, string(row.To), handoff.HandoffCommit, nil)
 	}
