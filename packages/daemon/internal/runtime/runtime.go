@@ -695,10 +695,11 @@ type IssueVolumeReader interface {
 // the close of a left pod with a live claim make it before they take the pod, and take it only
 // when the read finds no work: nothing keeps a copy of work a taken pod's workspace held. The role
 // named must be one whose process runs in the issue's pod:
-// its shim reads the workspace with the jj it already works with. The reviewer's shim works in a
-// clone of its own, which holds none of that workspace's work, so a read through the reviewer is
-// made by the launcher of the pod its process runs in (PodWorkspaceReader's read). The read keeps
-// nothing of the work; the one thing it writes is jj's snapshot of the working copy
+// its shim reads the workspace with the jj it already works with. The reviewer's shim runs no jj in
+// the issue workspace, since jj there reads the workspace's own configuration and runs what it
+// names, so a read through the reviewer is made by the launcher of the pod its process runs in
+// (PodWorkspaceReader's read). The read keeps nothing of the work; the one thing it writes is jj's
+// snapshot of the working copy
 // (Conn.WorkspaceWork). mergedHeads are the final heads of the issue's merged pull requests that
 // the issue's record names (internal/store's MergedHeads), which the read leaves out with their
 // ancestors (shimwire.WorkspaceWork.MergedHeads): a squash merge leaves such a head on no branch of

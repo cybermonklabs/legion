@@ -88,10 +88,11 @@ func TestAPodRejectsOverridesOfItsReviewEvidenceInputs(t *testing.T) {
 // A pod's reviewer is told the issue's workspace as every role is, the pull request's head and
 // base the daemon recorded (workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, from the spec's
 // ReviewHead and ReviewBase), and its own git configuration: none global or system, and, after
-// the pairs every role's git reads, the fsmonitor off and the hooks at /dev/null, which git takes
-// since it reads them last. Its role-init, not the runtime, tells it workspace.ReviewGitExecEnv,
-// and nothing tells it LEGION_DEFAULT_BRANCH. A reviewer given no head is told neither commit. A
-// tester given a head and a base is told none of the reviewer's variables.
+// the pairs every role's git reads, the fsmonitor off, the hooks at /dev/null and no automatic
+// maintenance (workspace.ReviewGitConfig), which git takes since it reads them last. Its role-init,
+// not the runtime, tells it workspace.ReviewGitExecEnv, and nothing tells it LEGION_DEFAULT_BRANCH.
+// A reviewer given no head is told neither commit. A tester given a head and a base is told none
+// of the reviewer's variables.
 func TestAPodReviewerIsToldTheIssueWorkspaceItsRecordedCommitsAndItsGit(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())

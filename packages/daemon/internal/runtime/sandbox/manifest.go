@@ -703,7 +703,7 @@ func SessionFromVolume(file, root string) (string, error) {
 // Pi would silently take the path itself as the prompt's text, which is why the launcher writes
 // every Files entry before it starts the child (launcherCommand). For a plain
 // launch the two roots are the image's own (envoyPlugin, legionPlugin); for an installing launch
-// (l.spec.Plugins set, LEGION-164) they are the pair launcherCommand's install wrapper lands under
+// (l.spec.Plugins set) they are the pair launcherCommand's install wrapper lands under
 // this generation's own directory (pluginRoots), installed before Oh My Pi starts rather than the
 // image's. Extension discovery stays on. Roles that start in the issue workspace use its project
 // configuration. The reviewer starts outside it and keeps that directory on resume. The operator

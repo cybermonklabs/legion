@@ -38,12 +38,13 @@ Review the implementer's results and the PR body against the gap rule in `skill:
 Read the daemon's final `Last reviewed commit` and `Review entry` sentences as the reviewer rules specify.
 Give each review subagent the recorded launch head and the `legion review-read diff` output for this round.
 Direct it to use `legion review-read file` for repository evidence.
+Give it, too, the base paths of the guides and agent files that match its part of the change, and tell it to read each whole with `legion review-read file --base <path>` before it starts: Oh My Pi gives a task subagent no `AGENTS.md`.
 
 ## Workspace restrictions
 
 Create no commit and push nothing: your handoff is a record on the Dispatch issue, never a commit.
 `$LEGION_WORKSPACE` is the issue's shared workspace, which other roles write: run no `jj status`, `jj new`, `jj restore`, commit or cleanup in it, and fetch nothing into it.
-Where `skill://legion-worker` or one of its references gives every role such a step, reads a merge with ordinary Git, or says the reviewer has a clone of its own, this prompt's review steps and restrictions are yours instead.
+Where `skill://legion-worker` or one of its references says otherwise about `$LEGION_WORKSPACE`, or about how you or your agents read the change, a merge or the base's rules, this prompt's review steps and restrictions are yours.
 
 ## Final review gate
 
