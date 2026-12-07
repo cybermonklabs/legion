@@ -600,6 +600,17 @@ type scratchDispatch struct {
 	github string
 }
 
+// newScratchDispatch is a scratch Dispatch of binary on database, not started yet: it runs in
+// root's packages/envoy, serves root's web dist, and has scratchAgentToken as its agent token and
+// home as its HOME.
+func newScratchDispatch(t *testing.T, root, binary, database, home string) *scratchDispatch {
+	return &scratchDispatch{
+		t: t, binary: binary, dir: filepath.Join(root, "packages", "envoy"),
+		webDist: filepath.Join(root, "packages", "dispatch", "web", "dist"), database: database,
+		token: scratchAgentToken, home: home,
+	}
+}
+
 // startScratchDispatchOn gives the server a scratch database of its own on the test DSN's
 // Postgres, as a URL with no pgxpool key (a child process reads it), and starts its Dispatch
 // binary. A server of this process's build (options.binary empty) gets a file copy of the database
@@ -622,12 +633,8 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	} else {
 		database = testdb.PlainDatabase(t, "dispatch_scratch_test")
 	}
-	d := &scratchDispatch{
-		t: t, binary: binary, dir: filepath.Join(root, "packages", "envoy"),
-		webDist: filepath.Join(root, "packages", "dispatch", "web", "dist"), database: database,
-		natsURL: options.natsURL, token: scratchAgentToken, home: filepath.Join(t.TempDir(), "home"),
-		log: options.log, env: options.env, github: options.github,
-	}
+	d := newScratchDispatch(t, root, binary, database, filepath.Join(t.TempDir(), "home"))
+	d.natsURL, d.log, d.env, d.github = options.natsURL, options.log, options.env, options.github
 	if d.github != "" {
 		d.env = append([]string{
 			"DISPATCH_GITHUB_API_BASE=" + d.github,

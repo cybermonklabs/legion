@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -16,35 +15,33 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// scratchDispatchTemplates holds, for each Dispatch binary of this process's build that a scratch
-// Dispatch runs (testbuild.EnvoyBinary's path), the database one boot of that binary migrated,
-// which every scratch Dispatch of the binary takes a file copy of (scratchDispatchClone). A boot
-// on an empty database runs every one of Dispatch's migrations before it serves, 13 to 18 s in a
-// Legion pod; a boot on a copy of a database Dispatch booted on once serves in under a second.
-// The key is the binary, so a process that ran two builds makes one template for each.
-// scratchDispatchTemplatesMain drops every template once the package's tests have run.
-var scratchDispatchTemplates struct {
-	mu       sync.Mutex
-	byBinary map[string]*scratchDispatchTemplate
-}
+// scratchTemplate is the database one boot of this process's Dispatch binary
+// (testbuild.EnvoyBinary's ./cmd/dispatch, built once per process) migrated, which every scratch
+// Dispatch of that binary takes a file copy of (scratchDispatchClone). A boot on an empty database
+// runs every one of Dispatch's migrations before it serves, 13 to 18 s in a Legion pod; a boot on
+// a copy of a database Dispatch booted on once serves in under a second. The process builds that
+// binary once, so it makes one template, which scratchDispatchTemplateMain drops once the
+// package's tests have run.
+var scratchTemplate scratchDispatchTemplate
 
-// scratchDispatchTemplate is one binary's template, made by the first test that asks for it
-// while every other test that asks waits on that build (once).
+// scratchDispatchTemplate is the template, made by the first test that asks for it while every
+// other test that asks waits on that build (once).
 type scratchDispatchTemplate struct {
 	once sync.Once
 	// server is LEGION_TEST_PG_DSN as the test that made the template read it, and name the
-	// database, set as soon as it exists, so scratchDispatchTemplatesMain also drops a template
-	// whose build failed after its creation.
+	// database, set as soon as it exists, so scratchDispatchTemplateMain also drops the template
+	// when its build failed after its creation.
 	server, name string
-	// err is why no test may clone the template. The build sets it before it starts and clears it
-	// when it ends, so a build that a t.Fatal of its test ended halfway (a start that failed) leaves
-	// every later caller an error rather than a template with no name, or with no boot in it.
+	// err is why no test may clone the template. scratchDispatchTemplateOf's once sets it to an
+	// error naming the test that builds it before the build starts, then replaces it with build's
+	// answer, so a build that a t.Fatal of its test ended halfway (a start that failed) leaves
+	// every later caller that error rather than a template with no name, or with no boot in it.
 	err error
 }
 
 // scratchDispatchClone builds this process's Dispatch binary (testbuild.EnvoyBinary) and answers
 // it with the URL of a new database for it on LEGION_TEST_PG_DSN's server: a file copy of the
-// binary's template (scratchDispatchTemplateOf), with JIT off, as a URL with no pgxpool key (a
+// process's one template (scratchDispatchTemplateOf), with JIT off, as a URL with no pgxpool key (a
 // child process reads it). The database is dropped at the test's end as testdb.PlainDatabase
 // drops its own. root is the checkout the scratch Dispatch runs in (scratchDispatchOptions.root),
 // which the template's boot, when this call makes it, runs in too.
@@ -91,29 +88,19 @@ func scratchDispatchClone(t *testing.T, root string) (binary, database string) {
 	return binary, database
 }
 
-// scratchDispatchTemplateOf is the name of binary's template on server, made by the first caller
-// (scratchDispatchTemplate.build). A build that failed fails that caller and every later one with
-// its error; no caller falls back to an empty database.
+// scratchDispatchTemplateOf is the name of the template on server, which the first caller makes
+// by booting binary on it (scratchDispatchTemplate.build). A build that failed fails that caller
+// and every later one with its error; no caller falls back to an empty database.
 func scratchDispatchTemplateOf(t *testing.T, server, binary, root string) string {
 	t.Helper()
-	scratchDispatchTemplates.mu.Lock()
-	if scratchDispatchTemplates.byBinary == nil {
-		scratchDispatchTemplates.byBinary = map[string]*scratchDispatchTemplate{}
-	}
-	template := scratchDispatchTemplates.byBinary[binary]
-	if template == nil {
-		template = &scratchDispatchTemplate{}
-		scratchDispatchTemplates.byBinary[binary] = template
-	}
-	scratchDispatchTemplates.mu.Unlock()
-	template.once.Do(func() {
-		template.err = fmt.Errorf("the scratch Dispatch template of %s was not made: %s failed while it made it, and that test's output says why", binary, t.Name())
-		template.err = template.build(t, server, binary, root)
+	scratchTemplate.once.Do(func() {
+		scratchTemplate.err = fmt.Errorf("the scratch Dispatch template of %s was not made: %s failed while it made it, and that test's output says why", binary, t.Name())
+		scratchTemplate.err = scratchTemplate.build(t, server, binary, root)
 	})
-	if template.err != nil {
-		t.Fatal(template.err)
+	if scratchTemplate.err != nil {
+		t.Fatal(scratchTemplate.err)
 	}
-	return template.name
+	return scratchTemplate.name
 }
 
 // build creates the template on server (create database … strategy file_copy, then JIT off, as
@@ -150,11 +137,7 @@ func (s *scratchDispatchTemplate) build(t *testing.T, server, binary, root strin
 	if _, err := conn.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
 		return fmt.Errorf("turn JIT off on the scratch Dispatch template %s: %w", name, err)
 	}
-	boot := &scratchDispatch{
-		t: t, binary: binary, dir: filepath.Join(root, "packages", "envoy"),
-		webDist: filepath.Join(root, "packages", "dispatch", "web", "dist"), database: database,
-		token: scratchAgentToken, home: t.TempDir(),
-	}
+	boot := newScratchDispatch(t, root, binary, database, t.TempDir())
 	// The cleanup stops a server whose start failed the test before it was ready.
 	t.Cleanup(func() { boot.stop() })
 	boot.start()
@@ -177,24 +160,20 @@ func (s *scratchDispatchTemplate) build(t *testing.T, server, binary, root strin
 	return nil
 }
 
-// scratchDispatchTemplatesMain runs the package's tests, then drops every scratch Dispatch
-// template a test made, answering run's code: 1 instead of 0 when a drop failed, which it prints,
+// scratchDispatchTemplateMain runs the package's tests, then drops the scratch Dispatch template
+// when a test made it, answering run's code: 1 instead of 0 when the drop failed, which it prints,
 // so a template left behind is a red run. Each clone is its test's, dropped in that test's
-// cleanup, so none holds a template by then. It composes with the package's other wrappers as
+// cleanup, so none holds the template by then. It composes with the package's other wrappers as
 // testbuild.Main does.
-func scratchDispatchTemplatesMain(run func() int) int {
+func scratchDispatchTemplateMain(run func() int) int {
 	code := run()
-	scratchDispatchTemplates.mu.Lock()
-	defer scratchDispatchTemplates.mu.Unlock()
-	for _, template := range scratchDispatchTemplates.byBinary {
-		if template.name == "" {
-			continue
-		}
-		if err := template.drop(); err != nil {
-			fmt.Fprintf(os.Stderr, "scratch Dispatch: drop the template %s: %v\n", template.name, err)
-			if code == 0 {
-				code = 1
-			}
+	if scratchTemplate.name == "" {
+		return code
+	}
+	if err := scratchTemplate.drop(); err != nil {
+		fmt.Fprintf(os.Stderr, "scratch Dispatch: drop the template %s: %v\n", scratchTemplate.name, err)
+		if code == 0 {
+			code = 1
 		}
 	}
 	return code
