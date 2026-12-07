@@ -1232,7 +1232,8 @@ that key, deployment `dispatch/main.go`, and the listener runs no other image), 
 `listenerImage` when the deployment declares the VM hub, `gcp:NatsHub`, whose listener is that
 pin's only reader. It judges the Dispatch server's own `envoyImage` too, under the key
 `dispatch-server` and never in the listener's place: the server connects to the hub itself
-(`cmd/dispatch` `main.go`, its intakes and its agent conversation relay), and
+(`cmd/dispatch`: its intakes in `startup_delivery.go` and its agent conversation relay in
+`startup_message_bus.go`), and
 `legacy-subjects-gate.sh`'s fact (a3) maps each user of the hub that may publish a notification
 subject to one of these keys. The VM hub's removal deletes its pin with it, so the gate decides the
 hub from the deployment's program, never from the pin: it fetches the deployment repository as one archive at

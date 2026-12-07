@@ -1492,7 +1492,7 @@ with the clause naming each sign-in input still unset.
 Without the tailnet group the outside origin's host is not `publicOrigin`'s, as beside the front door it is not the front door's.
 An `envoyImage` whose `envoy-dispatch` predates the two
 settings ignores both, as it ignores every variable its settings table
-(`packages/envoy/cmd/dispatch/settings.go`) does not list.
+(`packages/envoy/cmd/dispatch/settings_<feature>.go`) does not list.
 
 `signInPasskey`, unset by default, renders `DISPATCH_SIGNIN_PASSKEY=1` on the app's container,
 right after `DISPATCH_OUTSIDE_ORIGIN`, which turns on Dispatch's passkey sign-in at `outsideOrigin`
@@ -1790,9 +1790,9 @@ rendered and `/api/v1` has no end. Arming the end needs an `envoy-infra` release
 input and no Dispatch release, but it takes effect only on an `envoyImage` whose `envoy-dispatch`
 reads the setting, the first `legion-envoy` release that carries pull request #4274 or a later
 one, the release that first serves `/api/v2`: an older one ignores it, as it ignores every
-variable its settings table (`packages/envoy/cmd/dispatch/settings.go`) does not list. Whatever
-this input says, a `/api/v1` route's answer of such a release, and an unknown `/api/v1` path's,
-carries a `Deprecation` header and a
+variable its settings table (`packages/envoy/cmd/dispatch/settings_<feature>.go`) does not list.
+Whatever this input says, a `/api/v1` route's answer of such a release, and an unknown
+`/api/v1` path's, carries a `Deprecation` header and a
 `Link` header: a route's own answer names the `/api/v2` route that answers for it, or
 `GET /api/v2`, and an unknown path's answer, the cookie-origin guard's refusal and, once the end
 has passed, the `410` name
@@ -1822,8 +1822,8 @@ rule refuses that `backlog` while an issue under the root is in work. Set it wit
 of the earlier setting serving beside the new one ([The pods](#the-pods)). Unset, nothing is
 rendered, so a deployment that leaves it unset renders the pod it always had. An `envoyImage`
 whose `envoy-dispatch` predates the setting ignores it, as it ignores every variable its
-settings table (`packages/envoy/cmd/dispatch/settings.go`) does not list. Setting or unsetting
-it replaces the app's pods as any change to its pod template does.
+settings table (`packages/envoy/cmd/dispatch/settings_<feature>.go`) does not list. Setting or
+unsetting it replaces the app's pods as any change to its pod template does.
 
 `legionStatusScope`, `false` by default, turns on Dispatch's refusal of three writes of a Legion
 issue: `true` renders `DISPATCH_LEGION_STATUS_SCOPE=on` on the `envoy-dispatch` container alone,
@@ -1834,14 +1834,15 @@ them to a credential that holds neither the `person` scope nor `legion-status`, 
 status write of the architect of an issue above, of the issue's own project. A Legion issue
 carries the `legion` label, in any letter case, or is under an issue of its own project that
 carries it. The setting's row in
-`packages/envoy/cmd/dispatch/settings.go`, which `envoy-dispatch settings` prints, is the one
+`packages/envoy/cmd/dispatch/settings_legion.go`, which `envoy-dispatch settings` prints, is the one
 place of the procedure: which releases to deploy first, and the four conditions on each project's
 Legion daemon and controller under which an operator sets the input. The refusal needs no
 one-time step and no crossing: a pod with the setting off beside one with it on takes those writes
 until the roll ends. Unset, nothing is rendered, so a deployment that leaves it unset renders the
 pod it always had. An `envoyImage` whose `envoy-dispatch` predates the setting ignores it, as it
-ignores every variable its settings table (`packages/envoy/cmd/dispatch/settings.go`) does not
-list. Setting or unsetting it replaces the app's pods as any change to its pod template does.
+ignores every variable its settings table (`packages/envoy/cmd/dispatch/settings_<feature>.go`)
+does not list. Setting or unsetting it replaces the app's pods as any change to its pod
+template does.
 
 `priorityClassName`, `appPdbMinAvailable`, `frontDoorPdbMinAvailable` and
 `listenerPdbMinAvailable` protect the pods from being displaced; with none set the component
@@ -4562,7 +4563,7 @@ Three clients ping the server every 1 s: the Legion daemon, on every connection 
 (`packages/daemon/internal/natsauth/natsauth.go`, `detectSilentCuts`), and Dispatch's server and the
 session listener's stream connection, through `bus.WithSilentCutDetection`
 (`packages/envoy/internal/bus/nats.go`), which Dispatch sets in `serverBus`
-(`packages/envoy/cmd/dispatch/main.go`) and the listener in `listenerStreamOptions`
+(`packages/envoy/cmd/dispatch/startup_message_bus.go`) and the listener in `listenerStreamOptions`
 (`packages/envoy/cmd/listener/main.go`). The TypeScript plugins ping every 10 s
 (`packages/envoy-client/src/nats-connection.ts`, `NATS_PING_INTERVAL_MS`). Each client PING sets
 the server's `lastIn`, so while these connections are up the server skips the 20 s PING. The 1 s
