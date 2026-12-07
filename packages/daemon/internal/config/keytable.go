@@ -9,6 +9,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -170,7 +171,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "admission_cap", Default: "`4`, or `LEGION_ADMISSION_CAP` in the daemon's environment", RequiredBy: "no",
-			Description: "How many issues, roots and children alike, hold a slot at once; an issue takes a slot when the daemon starts it and holds it while it stands in a phase that keeps one (accepting, retro and merging keep none), and the rest wait in line.",
+			Description: "How many issues, roots and children alike, can hold a slot before a new issue waits in line; an issue takes a slot when the daemon starts it and holds it while it stands in a phase that keeps one. In accepting, retro and merging, it keeps a slot only while it has a live binding to the effective review approval of its head.",
 			Read:        reads(readInt, func(f *fileConfig, v *int) { f.AdmissionCap = v }),
 		},
 		{
@@ -182,6 +183,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Name: "controller", Default: "`operator`", RequiredBy: "no",
 			Description: "Who runs the project's controller: `operator`, a person with `legion controller start`, or `daemon`, a pod the daemon launches and keeps running (a pane of its own window under `runtime: tmux`), which needs `dispatch_url`.",
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.Controller = v }),
+		},
+		{
+			Name: "controller_p0", Default: "`false`: Dispatch refuses the controller a write that makes work P0, as it refuses every other role", RequiredBy: "no",
+			Description: "Whether the project's controller may make work of its own project P0 in Dispatch with its own credential, with no person's token: the daemon publishes the registered controller's session to Dispatch, which then takes a P0 write from a broker credential that proves that session; off, each publication clears the session. It takes effect only under `dispatch_token_broker: true`, and the loader warns where it is on without it.",
+			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.ControllerP0 = v }),
 		},
 		{
 			Name: "instructions", Default: "nothing is appended to an agent's system prompt", RequiredBy: "no",
@@ -244,8 +250,8 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.EnvoyURL = v }),
 		},
 		{
-			Name: "envoy_token_file", Default: "none: the pods receive no Envoy bearer", RequiredBy: "when runtime is kubernetes: every pod receives the Envoy bearer",
-			Description: "The file holding the Envoy listener's API token; the daemon hands each pod its own copy.",
+			Name: "envoy_token_file", Default: "none: the pods receive no Envoy bearer, and the daemon presents the listener its own broker token under `runtime.kubernetes.agent_secrets.exchange_audience` and no credential elsewhere", RequiredBy: "when runtime is kubernetes and `runtime.kubernetes.agent_secrets.exchange_audience` is unset: every pod receives the Envoy bearer",
+			Description: "The file holding the Envoy listener's API token; the daemon presents it to the listener and hands each pod its own copy. Under `runtime: kubernetes` with `runtime.kubernetes.agent_secrets.exchange_audience` set it may be left out: each pod's sessions then trade their own broker tokens, and the daemon trades its own pod identity at the secrets broker (`AGENT_SECRETS_MACHINE_IDENTITY`, `AGENT_SECRETS_MACHINE_TOKEN_FILE`, `AGENT_SECRETS_URL`) for a token of its session `legion-daemon:<project>`, which it presents as `Authorization: DPoP` beside a proof of each request's URL, so `envoy_url` must be the listener's own `ENVOY_PUBLIC_URL`.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.EnvoyTokenFile = v }),
 		},
 		{
@@ -340,6 +346,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readRoleConfigFiles, func(f *fileConfig, v map[claim.Role][]string) { f.RoleConfigFiles = v }),
 		},
 		{
+			Name: rolePromptFilesKey, Default: "each step role uses Legion's job text", RequiredBy: "no",
+			Description: "Replace the job text of a built-in step role with a nonblank file. Each key is one of " + codeWords(rolePromptFileRoles) + ". Each value is one path, relative to `legion.yaml` if not absolute. The role keeps Legion's headless mechanics and worker protocol.",
+			Read:        reads(readRolePromptFiles, func(f *fileConfig, v map[claim.Role]string) { f.RolePromptFiles = v }),
+		},
+		{
 			Name: "capabilities", Default: "every capability the deployment leaves open is reported open", RequiredBy: "no",
 			Description: "The worker capabilities this deployment decides rather than closes: under `decided`, each capability the report would leave open mapped to the reason the boot, `legion state` and the controller's tick then show in the gap's place.",
 			Read:        reads(readCapabilities, func(f *fileConfig, v *Capabilities) { f.Capabilities = v }),
@@ -371,7 +382,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "production_check_hours", Default: "`336`, fourteen days", RequiredBy: "no",
-			Description: "How many hours a closed issue's production check runs before its last look; decimals allowed.",
+			Description: "How many hours a merged issue's production check runs from its opening before its last look; decimals allowed.",
 			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.ProductionCheckBound = v }),
 		},
 		{
@@ -396,13 +407,18 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "review_round_cap", Default: "`3`", RequiredBy: "no",
-			Description: "How many counted review rounds an issue's task takes (`recordRound` in `internal/workflow/review.go` counts them, less the conflict rounds) before the daemon posts a message on the issue and sends the architect a `pr-blocked` notice, once for each value the cap holds. The cap moves nothing: the work goes on, and the architect decides what to do.",
+			Description: "How many counted review rounds an issue's task takes (`recordRound` in `internal/workflow/review.go` counts them, less the conflict rounds) before the daemon posts a message on the issue, sends the architect a `pr-blocked` notice and prompts each agent of the task's implementation, testing and review steps, on its role topic, to agree on one list of the open findings, once for each value the cap holds; the prompt is kept for its agent as a hook's words are, waking a role whose pod was released. The cap moves nothing: the work goes on, and the architect decides what to do.",
 			Read:        reads(roundCap, func(f *fileConfig, v *int) { f.ReviewRoundCap = v }),
 		},
 		{
 			Name: "github_graphql_share", Default: "`0.5`: each query is followed by a pause as long as it took", RequiredBy: "no",
 			Description: "The share of the time this daemon's merge-state queries of one GitHub App installation may keep GitHub's GraphQL API at work: after each query the next waits (1 - share) / share of the time it took, at most 15 minutes. GitHub allows an installation 60 seconds of query processing time in 60 seconds, and every daemon that reads with the same installation spends that one allowance, so a deployment sets it near 1 divided by the number of daemons sharing the installation; a value below `0.01` (one daemon in a hundred) or above 1 is refused, and so is a value that is not a finite number.",
 			Read:        reads(readShare, func(f *fileConfig, v *float64) { f.GitHubGraphQLShare = v }),
+		},
+		{
+			Name: "github_session_rest_budget", RequiredBy: "no",
+			Description: "How many REST requests to api.github.com each agent session may spend in one UTC hour, excluding 304 answers and GET /rate_limit; GraphQL requests do not count. A positive integer, told to every daemon-launched role, including the controller, as LEGION_GH_SESSION_REST_BUDGET; an operator-run controller uses the built-in default.",
+			Positive:    &positiveKey{Value: ghconfig.DefaultSessionRESTBudget, Count: func(c *Config) *int { return &c.GitHubSessionRESTBudget }},
 		},
 		{
 			Name: "controller_wake_interval_seconds", RequiredBy: "no",
@@ -541,7 +557,7 @@ func codeWords[W ~string](words []W) string {
 var nestedKeys = []memberGroup{
 	{Path: "gates", Members: []member{
 		{Name: "design", Default: "`[spec]`, the root issue's primary document, which the word `root-issues` also means", RequiredBy: "no",
-			Description: "The design gate's steps, in the order a person approves them: `decisions` (the root issue's decisions document), `criteria` (its Verification document) and `spec` (its primary document); the empty list skips the approval, which the word `off` also means, and any other word, or a step named twice, is refused."},
+			Description: "The design gate's steps, in the order a person approves them: `criteria` (the root issue's Verification document) and `spec` (its primary document); the empty list skips the approval, which the word `off` also means, and any other word, or a step named twice, is refused. `decisions` is refused by name: the step is gone, and decisions are nodes of the spec, which `spec` gates."},
 	}},
 	{Path: repositoryRenamesKey + "[]", Members: []member{
 		{Name: "from", Default: "none: a pair that names no `from` is refused", RequiredBy: "yes",
@@ -611,7 +627,7 @@ var nestedKeys = []memberGroup{
 		{Name: "commit_issue_trailer_repos", Default: "a pane stamps no commit with its issue key", RequiredBy: "no",
 			Description: "The repositories whose commits carry their issue key, as the `Dispatch: <KEY>` trailer the pane's jj appends, so a squash landing the branch carries the key; the load checks each name's shape and refuses two names of one repository, and a pane working any other repository stamps nothing."},
 		{Name: "default_steps", Default: "`[" + strings.Join(defaultStepWords, ", ") + "]`, today's line up to the owner's acceptance", RequiredBy: "no",
-			Description: "The steps a task runs when its plan block names neither steps nor a sub-owner, and the steps of the one task of an issue whose owner gives no plan or whose experiment's group takes none, each entry one step: a role, or a role and the key of its agent, as `acceptance:owner`; Legion's retro and merge follow them, and the loader refuses an empty list and each list this release would refuse as a task's steps, with the reason. Name it only once every daemon that reads the file runs this release: an earlier daemon refuses the whole file (`Unknown key \"projects.<KEY>.default_steps\"`)."},
+			Description: "The steps a task runs when its plan block names neither steps nor a sub-owner, and the steps of the one task of an issue whose owner gives no plan or whose experiment's group takes none, each entry one step: a role, or a role and the key of its agent, as `acceptance:owner`; Legion's merge, with its retro beside it, follows them, and the loader refuses an empty list and each list this release would refuse as a task's steps, with the reason. Name it only once every daemon that reads the file runs this release: an earlier daemon refuses the whole file (`Unknown key \"projects.<KEY>.default_steps\"`)."},
 		{Name: "deploys", Default: "", RequiredBy: "no",
 			Description: "Removed: the daemon no longer wakes a production check from a deploy run, so the workflows this key names configure nothing; a project that still sets it is warned about once at boot and the key is read for nothing."},
 		{Name: "experiments", Default: "every tree and issue of the project runs on the deployment's own settings", RequiredBy: "no",

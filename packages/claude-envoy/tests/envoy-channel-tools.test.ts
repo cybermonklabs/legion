@@ -26,7 +26,6 @@ isolatePaneEnvironment()
 
 const makeDirectory = temporaryDirectories("claude-envoy-slack")
 
-/** The session the tools act for, following `followed`; `stopping` once its shutdown began. */
 function sessionWith(followed: string[], stopping = false): ChannelSession {
   return {
     delivery: {
@@ -112,7 +111,6 @@ test("sends Envoy messages through the shared transport", async () => {
   })
 })
 
-/** Every value a JSON Schema node lists: an enum, a const, or the members of a union. */
 function listedValues(node: unknown): unknown[] {
   if (typeof node !== "object" || node === null) return []
   if ("enum" in node && Array.isArray(node.enum)) return [...node.enum]
@@ -167,7 +165,6 @@ test("envoy_send's schema offers exactly the expects_reply values the call takes
     clientInstanceID: INSTANCE,
   }
 
-  // One call with each listed value. A refusal throws here and fails the test.
   for (const value of offered) {
     await executeEnvoyTool(runtime, "envoy_send", {
       session_id: "ses_receiver",
@@ -292,7 +289,6 @@ test("a kept publish says until when it is kept", async () => {
   const keptUntil = Date.UTC(2026, 10, 15, 10, 30)
   const until = "2026-11-15T10:30:00.000Z"
   const lastSeen = Date.UTC(2026, 10, 15, 9, 20)
-  // What the listener answers for each role, read from the topic a publish names.
   const answers: Record<string, Record<string, unknown>> = {
     "notifications.role.legion-architect": { kept_reason: "unclaimed", kept_until: keptUntil },
     "notifications.role.reviewer": {
@@ -348,8 +344,6 @@ test("a kept publish says until when it is kept", async () => {
   })
   expect(published[0]).toMatchObject({ source_session: "ses_claude" })
 
-  // A holder that is unresponsive: named with its state, with the warning that such a holder is
-  // not dead and that the sender starts no replacement for it.
   const unresponsive = await publish("notifications.role.reviewer")
   expect(unresponsive).toEqual({
     message: `published evt-kept. Envoy kept it for the role until ${until}: its holder ses_reviewer is unresponsive, so no live session holds the role now. The next session to hold the role before then gets it. If none does, Envoy drops it and sends you a message that names it, unless it drops it more than an hour late. ${UNRESPONSIVE_RULE}`,
@@ -550,8 +544,6 @@ test("a send that is not confirmed names its key, and a resend under that key se
 })
 
 test("replies in a Slack thread with slack_post, with the token the broker grants", async () => {
-  // The broker's client on PATH, standing in for the exec form once LEGION_SLACK_BOT_TOKEN is
-  // granted, and a fake Slack Web API at SLACK_POST_API_URL.
   const restore = captureEnvironment(["PATH", "SLACK_POST_API_URL"])
   let slack: Server<undefined> | undefined
   try {
@@ -733,7 +725,6 @@ function envelope(topic: string): Record<string, unknown> {
   }
 }
 
-/** A runtime whose listener answers every send and publish with `answer`. */
 function runtimeAnswering(answer: Record<string, unknown>): ChannelToolRuntime {
   return {
     identity,
@@ -801,7 +792,6 @@ for (const published of [
       message: "broadcast",
     })
 
-    // Strict, so a count the listener did not send is no key of the result at all.
     expect(result).toStrictEqual({
       message: published.text,
       event_id: "evt-text",

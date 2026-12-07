@@ -94,10 +94,10 @@ type DeliveryWake struct {
 
 // TakeDeliveryWake takes the wake of the outbox's delivery wake (internal/daemon's
 // wakeForDelivery) in a transaction of its own: the wake for a notice, a phase-ended message, a
-// hook prompt, a merge-queue removal or a merge forward's message that found the role it is for
-// released. While a release mark of issue stands, it writes nothing and answers
-// InRelease. While the role has no open resume and a start that brings it back at generation is
-// queued, it writes nothing and answers StartQueued. Otherwise it takes the wake as
+// hook prompt, the review round cap's prompt, a merge-queue removal or a merge forward's message
+// that found the claim it is for released. While a release mark of issue stands, it writes nothing
+// and answers InRelease. While the role has no open resume and a start that brings it back at
+// generation is queued, it writes nothing and answers StartQueued. Otherwise it takes the wake as
 // PodRecords.TakePodWake does, held by the pause PodRecords.PauseOfWake reads, and answers whether
 // this call took it.
 //
@@ -170,7 +170,8 @@ type DeliveryWake struct {
 // debug and adds no warning of its own.
 //
 // token is the claim the wake brings back, and the role it names is the role woken: a token that
-// names no role is an error. generation is the issue's generation, which a start that brings the
+// names no role is an error. generation is the generation a start of that role serves on the issue
+// (record.Issue.GenerationOf: the tree's run for a root's architect), which a start that brings the
 // role back names. mark is the pause that held the outbox row the wake is taken for
 // (record.OutboxRow.HeldByPause, which the resume writes on every row its pause holds), 0 for a
 // row no pause held. PodRecords.PauseOfWake reads which pause holds the wake from the token and

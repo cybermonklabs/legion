@@ -710,8 +710,8 @@ type LauncherStart struct {
 	Files         map[string]string `json:"files,omitempty"`
 	ResumeFile    string            `json:"resumeFile,omitempty"`
 	ResumeSession string            `json:"resumeSession,omitempty"`
-	// AgentExecutable is the agent's executable as /proc/<pid>/exe reads it once any start
-	// wrapper has exec'd it: an absolute path, such as the image's /opt/omp/bin/omp. Argv cannot
+	// AgentExecutable is the absolute path of the agent's command, such as the image's
+	// /opt/omp/bin/omp. The launcher resolves it to the executable the process runs. Argv cannot
 	// say it, because a deployment's setup wraps the agent in `/bin/sh -c <script> legion-start`.
 	// The daemon fills it for an Oh My Pi launch, and a launcher with a session writer token
 	// knows the agent's process by it (internal/launcher's sessionPeer). It is empty for a
@@ -936,7 +936,7 @@ type PromptResult struct {
 // read, and internal/stream carries Retryable, HTTPStatus, Provider, Model and Code onto its own
 // PromptResult event. The daemon distinguishes failures by Code, not Message:
 // CodeSessionBusy is the agent's busy answer, and supervise's providerErrored decides on
-// HTTPStatus and Code: a `cyber_policy` failure holds the issue whatever its status, and a
+// HTTPStatus and Code: a `cyber_policy` failure clears whatever its status, and a
 // `cost_cap` one is named as the cause. Every member is modelled, read or not, so the frame
 // survives this package whole, the way every other frame does. A decode that kept only what
 // today's reader wants would quietly drop the class, the provider, the model and the status
@@ -998,12 +998,10 @@ type Shutdown struct{}
 
 // AdoptWorkingCopy asks the shim to run the working-copy adoption under the given jj identity, in
 // the working copy of the task whose branch Branch is. The daemon names the identity, the branch
-// and the budget, never a command or a path. Branch "" is the issue's own working copy, the shim's
-// own workspace, and is left off the wire, so a shim built before the key reads such a frame as it
-// always has. This release's shim adopts the issue's own working copy alone, for "" or the issue's
-// own branch: it refuses a frame that names a task's branch, answering ok false, and makes no
-// working copy of a task, whose branch is adopted from a later release on (internal/shim's
-// adoptsBranch). This release's daemon sends no branch.
+// and the budget, never a command or a path: the shim derives the working copy's directory from
+// its own workspace and the branch. Branch "" is the issue's own working copy, the shim's own
+// workspace, and is left off the wire, so a shim built before the key reads such a frame as it
+// always has.
 type AdoptWorkingCopy struct {
 	ID        string `json:"id"`
 	JJUser    string `json:"jjUser"`
@@ -1021,12 +1019,13 @@ type AdoptWorkingCopyResult struct {
 
 // WorkspaceWork asks the shim whether the workspace it runs in holds work that no branch or tag
 // on origin holds: a read, which moves no bytes of the work and writes only jj's snapshot of the
-// working copy. The daemon names the issue whose workspace it asks about and the budget, never a
-// command or a path: the shim reads the one workspace its environment names, which is that
-// issue's, with the jj it already works with. The daemon sends the same frame to an issue pod's
-// launcher whose hello said readsWorkspace (LauncherHello.ReadsWorkspace), where no role process
-// runs to read through, and that launcher answers WorkspaceWorkResult on its own connection with
-// the same count (internal/launcher's readWorkspace, workspace.ReadWork).
+// working copy. The daemon names the issue whose workspace it asks about, the budget and the final
+// heads of the issue's merged pull requests, never a command or a path: the shim reads the one
+// workspace its environment names, which is that issue's, with the jj it already works with. The
+// daemon sends the same frame to an issue pod's launcher whose hello said readsWorkspace
+// (LauncherHello.ReadsWorkspace), where no role process runs to read through, and that launcher
+// answers WorkspaceWorkResult on its own connection with the same count (internal/launcher's
+// readWorkspace, workspace.ReadWork).
 type WorkspaceWork struct {
 	ID        string `json:"id"`
 	Issue     string `json:"issue"`
@@ -1035,7 +1034,21 @@ type WorkspaceWork struct {
 	// which says what it counts) in place of the ordinary one. Only a pod's launcher makes this
 	// read, and its result affirms it (WorkspaceWorkResult.AllHeads).
 	AllHeads bool `json:"allHeads,omitempty"`
+	// MergedHeads are the final heads of the issue's merged pull requests, which the read, the
+	// ordinary one and the all-head one alike, leaves out with their ancestors (workspace.ReadWork,
+	// workspace.ReadAllWork): a squash merge leaves a pull request's final head on no branch of
+	// origin once GitHub deletes the branch, while the pod's clone keeps it visible, and a working
+	// copy left on it would otherwise read as work origin does not hold and keep the pod for ever.
+	// Each is a commit id, at most MaxWorkspaceWorkMergedHeads of them. A frame with none leaves
+	// the field off the wire, and a shim or launcher built before the field ignores it, as JSON
+	// decoding ignores a member it does not know.
+	MergedHeads []string `json:"mergedHeads,omitempty"`
 }
+
+// MaxWorkspaceWorkMergedHeads is the most merged heads one WorkspaceWork carries. A hundred merged
+// pull requests are more than one issue's tree merges, and a hundred ids, about 4 KiB, keep the
+// request one line far inside MaxFrameBytes and the launcher's read's command line short.
+const MaxWorkspaceWorkMergedHeads = 100
 
 // MaxWorkspaceWorkCommits is the most work commits one WorkspaceWorkResult lists. Twenty ids are
 // enough for a person to find the work, and they keep the answer one short line whatever the
@@ -1069,7 +1082,8 @@ type WorkspaceWorkResult struct {
 // The daemon names the two branches, the merged head and the budget, never a command or a path: the
 // shim works in the one workspace its environment names, with the jj and the git credential its
 // role already works with. It refuses, before any command runs, a Bookmark that is not the issue's
-// own branch, as it refuses such a branch of an adoption (internal/shim's adoptsBranch).
+// own branch (internal/shim's startsAtBranch): a task's branch has a working copy of its own, which
+// the adoption makes, and a branch of another issue is no branch of this shim's.
 type StartAtBranch struct {
 	ID         string `json:"id"`
 	Bookmark   string `json:"bookmark"`
@@ -1401,7 +1415,7 @@ func (f Hello) Validate() error {
 // Validate refuses an adoption request the shim would refuse. The daemon is its only sender, so
 // a malformed one is a bug to name rather than a condition to paper over
 // (worker-shim.ts:171-180). A branch is "" or one claim.BranchTask reads as an issue's or a task's,
-// since the shim decides from it which working copy the adoption is of.
+// since the shim derives a directory from it.
 func (f AdoptWorkingCopy) Validate() error {
 	switch {
 	case f.ID == "":
@@ -1437,7 +1451,10 @@ func (f Handoff) Validate() error {
 // than acted on.
 var issueKeyShape = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
 
-// Validate refuses a workspace read the shim would refuse. The daemon is its only sender.
+// Validate refuses a workspace read the shim would refuse. The daemon is its only sender. A merged
+// head is put into the read's jj revset and git command line (workspace.ReadWork,
+// workspace.ReadAllWork), so a frame carries only commit ids there (commitIDShape), and at most
+// MaxWorkspaceWorkMergedHeads of them.
 func (f WorkspaceWork) Validate() error {
 	switch {
 	case f.ID == "":
@@ -1446,6 +1463,13 @@ func (f WorkspaceWork) Validate() error {
 		return fmt.Errorf("%w: workspace-work issue %q is not an issue key", ErrMalformedFrame, f.Issue)
 	case f.TimeoutMs <= 0:
 		return fmt.Errorf("%w: workspace-work timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
+	case len(f.MergedHeads) > MaxWorkspaceWorkMergedHeads:
+		return fmt.Errorf("%w: workspace-work carries %d merged heads, limit %d", ErrMalformedFrame, len(f.MergedHeads), MaxWorkspaceWorkMergedHeads)
+	}
+	for i, head := range f.MergedHeads {
+		if !commitIDShape.MatchString(head) {
+			return fmt.Errorf("%w: workspace-work mergedHeads %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(head))
+		}
 	}
 	return nil
 }

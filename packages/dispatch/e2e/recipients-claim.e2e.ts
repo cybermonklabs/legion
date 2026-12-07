@@ -1,3 +1,4 @@
+/** @stack real claims and routes the server computes, with live card updates */
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 
 import { setLiveSessions } from "./agents";

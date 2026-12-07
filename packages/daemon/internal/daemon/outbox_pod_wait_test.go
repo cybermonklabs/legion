@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -24,15 +25,39 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
+// podFacts is what the fake runtime's issue pod was built without: lacks names each lacked role
+// or slot with the uid of the pod (runtime.IssuePodRoles), lacksTaskBranch names the uid of the
+// pod that lacks task-branch adoption (runtime.IssuePodTaskBranches), made is the contract the
+// issue's live pod records its maker at, with that pod's uid, read against this daemon's contracts
+// as the Sandbox runtime reads it (runtime.IssuePodMergedHeads, sandboxContracts,
+// sandbox.Contracts.BelowMergedHeads), and slotsDrift, where a test sets it, is the pod's drift
+// from the slots the issue's plan names (runtime.PlanSlotsDrift); nil answers nothing, which every
+// sweep test that sets no slots reads. The zero value is a pod built with every role, with
+// task-branch adoption and by this daemon: a made that names no pod lacks nothing.
+type podFacts struct {
+	lacks           map[claim.Role]string
+	lacksTaskBranch string
+	made            sandbox.PodContract
+	slotsDrift      func(issue, podUID string) (runtime.DriftReasons, error)
+}
+
+// over is the runtime rt answering f (podRolesRuntime), and rt itself where f names no lacked role,
+// no pod that lacks task-branch adoption, no pod a contract records and no plan-slot drift.
+// newPodUpdateRigWith and the rig's restart both read it, so the two build the sweep's runtime the
+// one way.
+func (f podFacts) over(rt *fake.Runtime) runtime.Runtime {
+	if f.lacks == nil && f.lacksTaskBranch == "" && f.made.Pod == "" && f.slotsDrift == nil {
+		return rt
+	}
+	return podRolesRuntime{Runtime: rt, podFacts: f}
+}
+
 // podRolesRuntime is the fake runtime with an issue pod built before some roles of the
-// deployment: lacks names each such role with the uid of the pod (runtime.IssuePodRoles). It also
-// answers runtime.PlanSlotsDrift: slotsDrift, where a test sets it, is the pod's drift from the
-// slots the issue's plan names; nil answers nothing, which every sweep test that sets no slots
-// reads.
+// deployment, before a slot of its plan, before task-branch adoption or below the
+// workspace-merged-heads entry, as its podFacts say.
 type podRolesRuntime struct {
 	*fake.Runtime
-	lacks      map[claim.Role]string
-	slotsDrift func(issue, podUID string) (runtime.DriftReasons, error)
+	podFacts
 }
 
 func (r podRolesRuntime) PodSlotsDrift(_ context.Context, issue, podUID string) (runtime.DriftReasons, error) {
@@ -57,6 +82,20 @@ func (r podRolesRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (
 	return pod, lack
 }
 
+func (r podRolesRuntime) PodLacksTaskBranch(_ string) (string, bool) {
+	if r.lacksTaskBranch == "" {
+		return "", false
+	}
+	return r.lacksTaskBranch, true
+}
+
+func (r podRolesRuntime) PodLacksMergedHeads(string) (string, bool) {
+	if r.made.Pod == "" || !sandboxContracts().BelowMergedHeads(r.made) {
+		return "", false
+	}
+	return r.made.Pod, true
+}
+
 // podWaitRunner is the outbox over a real PostgreSQL with the issue LEGION-208 stored, the
 // supervisor reading the claims of that store and its runtime answering that its pod lacks the
 // roles of lacks.
@@ -67,7 +106,7 @@ func podWaitRunner(t *testing.T, lacks map[claim.Role]string) (*outbox, *supervi
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
 	putOutboxIssue(t, pool, records, issue)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.Runtime = podRolesRuntime{Runtime: rt, lacks: lacks}
+	sup.deps.Runtime = podRolesRuntime{Runtime: rt, podFacts: podFacts{lacks: lacks}}
 	st := outboxTreeStore(t, pool, issue.Key)
 	sup.store = st
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),

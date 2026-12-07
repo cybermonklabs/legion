@@ -54,9 +54,12 @@ def main():
     write_json(out, "projects.json", [{"key": p["key"], "name": p["name"]} for p in projects])
     say(f"{len(projects)} projects")
 
+    # Each project's issues in one unpaged request: without limit or offset the route answers every
+    # matching issue as one array from one query, where offset pages over a list that sorts by
+    # status and rank would skip or repeat an issue that a write moves across a page boundary.
     issues = []
     for project in projects:
-        rows = dispatch.paged(f"/api/v1/issues?project={project['key']}", "issues")
+        rows = dispatch.get(f"/api/v1/issues?project={project['key']}")
         if arguments.issue_limit:
             rows = sorted(rows, key=lambda row: row["key"])[: arguments.issue_limit]
         issues.extend(rows)
@@ -114,8 +117,6 @@ def main():
             path = f"/api/v1/projects/{artifact['project']}/artifacts/{artifact['slug']}/text"
         return dispatch.get(path)
 
-    # Only the ids of the documents of no issue outlive this pass: their comments and asks are read
-    # from the document's own routes below.
     standalone_ids, unread = [], 0
     with JsonlWriter(out, "documents.jsonl") as documents:
         for artifact, text in chunked(text_of, artifacts, workers, chunk, "document text"):
@@ -144,7 +145,6 @@ def main():
         except DispatchRefused as refused:
             return refused
 
-    # Every issue's rows in issue order, then the rows of each document of no issue in document order.
     unread_items = 0
     with (JsonlWriter(out, "comments.jsonl") as comments, JsonlWriter(out, "asks.jsonl") as asks,
           JsonlWriter(out, "messages.jsonl") as messages):

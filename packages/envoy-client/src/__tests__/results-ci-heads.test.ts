@@ -102,8 +102,7 @@ test("a pass at one head prints its own case, and the head with no pass is named
       `- gone (before_merge): pass at ${older} by ci (CI run ${run}, success), that commit is the head of pull request #7. The unit tests pass.`,
       `  A pass stands: no, as this head has no pass: absent at ${newer} (${repo}#8).`,
       `  Pull request line: ${line}`,
-      "  Reading: conclusion: success",
-      `https://github.com/${repo}/actions/runs/1/job/9`,
+      `  Reading: conclusion: success\\nhttps://github.com/${repo}/actions/runs/1/job/9`,
     ].join("\n")
   );
 });
@@ -182,8 +181,7 @@ test("a pass and a fail at one head make one reason, named by that reason", () =
       `- gone (before_merge): pass at ${older} by ci (CI run ${run}, success), that commit is the head of pull request #7. The unit tests pass.`,
       `  A pass stands: not known, as this head is not known: pass_and_fail at ${older} (${repo}#7).`,
       `  Pull request line: - Check gone (before_merge): pass at ${older}, from CI run ${run}.`,
-      "  Reading: conclusion: success",
-      `https://github.com/${repo}/actions/runs/1/job/9`,
+      `  Reading: conclusion: success\\nhttps://github.com/${repo}/actions/runs/1/job/9`,
     ].join("\n")
   );
 });

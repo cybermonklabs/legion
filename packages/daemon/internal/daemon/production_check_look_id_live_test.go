@@ -310,14 +310,14 @@ func (r *lookIDLive) note(format string, args ...any) {
 // body of a route a role reads (read), with the moment it was read.
 type lookIDSeen struct {
 	mu    sync.Mutex
-	ids   []lookIDOf
+	ids   []seenLookID
 	texts []string
 	reads []lookIDRead
 }
 
-// lookIDOf is one look id the run saw, and where: the step, the part and the look whose task gave
-// it.
-type lookIDOf struct {
+// seenLookID is one look id the run saw, and where: the step, the part and the look whose task
+// gave it.
+type seenLookID struct {
 	id, where string
 }
 
@@ -340,11 +340,11 @@ func (s *lookIDSeen) task(where, text string, base bool) string {
 	if found == nil {
 		return ""
 	}
-	if !slices.ContainsFunc(s.ids, func(seen lookIDOf) bool { return seen.id == found[1] }) {
+	if !slices.ContainsFunc(s.ids, func(seen seenLookID) bool { return seen.id == found[1] }) {
 		if number := lookIDNumber.FindStringSubmatch(text); number != nil {
 			where += ", look " + number[1]
 		}
-		s.ids = append(s.ids, lookIDOf{id: found[1], where: where})
+		s.ids = append(s.ids, seenLookID{id: found[1], where: where})
 	}
 	return found[1]
 }
