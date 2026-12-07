@@ -426,8 +426,8 @@ func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, repos ...stri
 // (githubapp.GraphQLInstallationScope), so a limit met on one repository's installation says
 // nothing of another installation's, and the reads of a repository whose installation the limit
 // does cover are held by githubapp's shared ledger before any is sent. Only the pass's deadline
-// ends the pass. Its error names each repository whose read failed. Every call it makes to
-// GitHub is counted under the window's caller (mergewindow.GitHubCaller).
+// or a cancellation ends the pass. Its error names each repository whose read failed. Every call
+// it makes to GitHub is counted under the window's caller (mergewindow.GitHubCaller).
 func (r *WindowReconcile) Pass(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
@@ -1010,8 +1010,8 @@ func (r *WindowReconcile) markReviewsUnread(ctx context.Context, repo windowRepo
 // no checks are read after it. The head row is written or repaired after it (headRow) only while
 // the read's context is live, the failure is no rate limit and the write of the facts did not
 // fail: headRow writes a missing row only from a GitHub read of the pull request, so once the
-// read's context ended or GitHub's rate limit stopped the pass, the head row waits for the next
-// pass. It answers whether it wrote the pull request from this read, also when a later step
+// read's context ended or a rate limit ended the repository's read, the head row waits for the
+// next pass. It answers whether it wrote the pull request from this read, also when a later step
 // fails. A pull request that is no longer open loses its reviews, so it leaves the retained set,
 // and an open head row it still has is repaired (headRow). An open one gets a head row where none
 // is open, and has one that holds another head, head branch or base than this read answered
