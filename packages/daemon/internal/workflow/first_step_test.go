@@ -276,7 +276,8 @@ func TestAnIssueOfThisReleaseJudgesALaterPlanAsALaterVersion(t *testing.T) {
 		engine := returnEngine()
 		// An issue that left the workflow before Legion took plans stands at done (OwnState
 		// IssueDone) with no plan rows; its generation is still refused StartedBeforePlans.
-		root := seedAt(t, pool, stepRoot(t, pool, phase.Done), phase.Done)
+		root := stepRoot(t, pool, phase.Done)
+		seedAt(t, pool, root, phase.Done)
 		before := planStandingOf(t, pool, engine, root.Key, root.Generation)
 		id := planID(root.Key, root.Generation, 1)
 		assertPlanRefusal(t, pool, engine, root.Key, root.Generation, id,

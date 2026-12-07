@@ -152,7 +152,8 @@ func TestARedeliveredPlanGiveWritesNothingASecondTime(t *testing.T) {
 	}{
 		{"refused for good: an issue recorded past admitted with no plan rows",
 			func(t *testing.T, pool *pgxpool.Pool, engine *Engine) (string, intake.PlanGiven) {
-				root := seedAt(t, pool, stepRoot(t, pool, phase.Done), phase.Done)
+				root := stepRoot(t, pool, phase.Done)
+				seedAt(t, pool, root, phase.Done)
 				return planID(root.Key, root.Generation, 1), ownersPlan(t, root.Key, root.Generation, 1, widget(t))
 			},
 			[]delivery{{false, intake.PlanRefused([]plan.Refusal{intake.StartedBeforePlans("LEGION-208")})},
@@ -166,7 +167,8 @@ func TestARedeliveredPlanGiveWritesNothingASecondTime(t *testing.T) {
 			[]delivery{{false, planNotTakenOfB("LEGION-208")}, {false, planNotTakenOfB("LEGION-208")}}},
 		{"a plan given in a lingering tree",
 			func(t *testing.T, pool *pgxpool.Pool, engine *Engine) (string, intake.PlanGiven) {
-				root := seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
+				root := stepRoot(t, pool, phase.Implementing)
+				seedAt(t, pool, root, phase.Implementing)
 				member := stepChild(t, pool, "LEGION-209", phase.Admitted, nil)
 				leaveAs(t, pool, engine, root.Key, "done")
 				return planID(member.Key, member.Generation, 1), ownersPlan(t, member.Key, member.Generation, 1, widget(t))
