@@ -107,7 +107,7 @@ func TestGetDeliveryTimelineComputesDeployedStatusAndFacets(t *testing.T) {
 	}
 	if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", 100, []delivery.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 100, Name: "widgets-release / widgets-release", StartedAt: &deployedAt, CompletedAt: &deployedAt, Conclusion: &jobSuccess},
-	}, true); err != nil {
+	}, delivery.ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("seed run job: %v", err)
 	}
 	// The run's deploy holds #1's merge and not #2's, as the attribution step stores it.
@@ -225,7 +225,7 @@ func TestDeliveryProductionRuleSelectsLaterAppliedListedJob(t *testing.T) {
 	if err := delivery.UpsertRun(ctx, pool, run); err != nil {
 		t.Fatalf("seed run: %v", err)
 	}
-	if err := delivery.UpsertRunJobs(ctx, pool, run.Repo, run.RunID, jobs, true); err != nil {
+	if err := delivery.UpsertRunJobs(ctx, pool, run.Repo, run.RunID, jobs, delivery.ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("seed run jobs: %v", err)
 	}
 	pr := delivery.DeliveryPullRequest{Repo: run.Repo, Number: 704, Title: "feat: applied", URL: "https://github.com/acme/widgets/pull/704", Author: "octocat", CreatedAt: &merged, MergedAt: &merged}
@@ -312,7 +312,7 @@ func TestGetDeliveryTimelineAnswersThePullRequestsStillWaitingAtFrom(t *testing.
 		}
 		if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", run.id, []delivery.DeliveryRunJob{
 			{Repo: "acme/widgets", RunID: run.id, Name: "release / release", StartedAt: run.head, CompletedAt: run.done, Conclusion: &jobSuccess},
-		}, true); err != nil {
+		}, delivery.ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("seed run %d's job: %v", run.id, err)
 		}
 	}
@@ -399,7 +399,7 @@ func TestGetDeliveryTimelineCreditsAMergeQueueMergeToTheDeployCreatedAfterIt(t *
 		}
 		if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", run.id, []delivery.DeliveryRunJob{
 			{Repo: "acme/widgets", RunID: run.id, Name: "release / release", StartedAt: &run.started, CompletedAt: &run.done, Conclusion: &jobSuccess},
-		}, true); err != nil {
+		}, delivery.ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("seed run %d's job: %v", run.id, err)
 		}
 	}
@@ -691,7 +691,7 @@ func TestGetDeliveryRunListsEveryJob(t *testing.T) {
 	for i := range jobs {
 		jobs[i].Repo, jobs[i].RunID = "acme/widgets", 7
 	}
-	if err := delivery.UpsertRunJobs(ctx, database.Pool, "acme/widgets", 7, jobs, true); err != nil {
+	if err := delivery.UpsertRunJobs(ctx, database.Pool, "acme/widgets", 7, jobs, delivery.ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("seed jobs: %v", err)
 	}
 
@@ -777,7 +777,7 @@ func TestDeliveryReadsWarnOnceForAMainRunWithNoProductionJob(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed run %d: %v", run.id, err)
 		}
-		if err := delivery.UpsertRunJobs(ctx, database.Pool, "acme/widgets", run.id, delivery.RunJobs("acme/widgets", run.id, run.jobs, delivery.Production{}), true); err != nil {
+		if err := delivery.UpsertRunJobs(ctx, database.Pool, "acme/widgets", run.id, delivery.RunJobs("acme/widgets", run.id, run.jobs, delivery.Production{}), delivery.ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("seed run %d's jobs: %v", run.id, err)
 		}
 	}
@@ -854,7 +854,7 @@ func TestAConfigurationWarningIsLoggedOnceAcrossServers(t *testing.T) {
 			t.Fatalf("seed run %d: %v", id, err)
 		}
 		job.Repo, job.RunID = "acme/widgets", id
-		if err := delivery.UpsertRunJobs(ctx, database.Pool, "acme/widgets", id, []delivery.DeliveryRunJob{job}, true); err != nil {
+		if err := delivery.UpsertRunJobs(ctx, database.Pool, "acme/widgets", id, []delivery.DeliveryRunJob{job}, delivery.ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("seed run %d's job: %v", id, err)
 		}
 	}

@@ -491,7 +491,7 @@ func TestBackfillRunsListsJobsOnlyForRunsWithoutStoredJobs(t *testing.T) {
 		}
 		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, []DeliveryRunJob{{
 			Repo: "acme/widgets", RunID: id, Name: "build", CompletedAt: &completed, Conclusion: new(DeliveryJobConclusionSuccess),
-		}}, true); err != nil {
+		}}, ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("seed run %d's jobs: %v", id, err)
 		}
 	}
@@ -537,7 +537,7 @@ func TestBackfillRunsLeavesTheRegularStepAlone(t *testing.T) {
 			t.Fatalf("seed run %d: %v", id, err)
 		}
 		// The jobs read while the run ran: one job, not yet finished.
-		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, []DeliveryRunJob{{Repo: "acme/widgets", RunID: id, Name: "build", StartedAt: &now}}, false); err != nil {
+		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, []DeliveryRunJob{{Repo: "acme/widgets", RunID: id, Name: "build", StartedAt: &now}}, ListedWhileRunning()); err != nil {
 			t.Fatalf("seed run %d's jobs: %v", id, err)
 		}
 	}

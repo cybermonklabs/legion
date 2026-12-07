@@ -57,7 +57,7 @@ func TestARunsJobsComeBackInOneOrder(t *testing.T) {
 			jobs[i] = listed[name]
 			jobs[i].Repo, jobs[i].RunID = "acme/widgets", runID
 		}
-		if err := UpsertRunJobs(ctx, pool, "acme/widgets", runID, jobs, true); err != nil {
+		if err := UpsertRunJobs(ctx, pool, "acme/widgets", runID, jobs, ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("write run %d's jobs %v: %v", runID, names, err)
 		}
 	}

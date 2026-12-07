@@ -370,7 +370,7 @@ func TestAStaleJobsReadStaysForTheBackfill(t *testing.T) {
 	if err := <-completed; err != nil {
 		t.Fatalf("store the run completion: %v", err)
 	}
-	skip, err := ListRunIDsSkippingJobs(ctx, pool, "acme/widgets", []int64{500})
+	skip, err := ListRunIDsSkippingJobs(ctx, pool, "acme/widgets", []FetchedRun{{RunID: 500, CompletedAt: &ended}})
 	if err != nil {
 		t.Fatalf("ListRunIDsSkippingJobs after stale read: %v", err)
 	}
@@ -383,7 +383,7 @@ func TestAStaleJobsReadStaysForTheBackfill(t *testing.T) {
 	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 500, []DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 500, Name: "build", StartedAt: &started, CompletedAt: &finished, Conclusion: &jobSuccess},
 		{Repo: "acme/widgets", RunID: 500, Name: "widgets-release / widgets-release", StartedAt: &started, CompletedAt: &finished, Conclusion: &jobSuccess},
-	}, true); err != nil {
+	}, ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("store the completion listing: %v", err)
 	}
 	stored, err := ListRunJobs(ctx, pool, "acme/widgets", 500)
@@ -435,7 +435,7 @@ func TestAReadThatLandsAfterTheRunEndedUndoesNothing(t *testing.T) {
 	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 500, []DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 500, Name: "build", StartedAt: &started, CompletedAt: &finished, Conclusion: &jobSuccess},
 		{Repo: "acme/widgets", RunID: 500, Name: "widgets-release / widgets-release", StartedAt: &started, CompletedAt: &finished, Conclusion: &jobSuccess},
-	}, true); err != nil {
+	}, ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("store the ended run's jobs: %v", err)
 	}
 	close(release)
@@ -492,7 +492,9 @@ func TestAJobsReadThatFailsIsLoggedAndTheRunIsReadAtItsEnd(t *testing.T) {
 	if stored, err := ListRunJobs(ctx, pool, "acme/widgets", 500); err != nil || len(stored) != 0 {
 		t.Fatalf("jobs after a failed read = %+v, %v, want none", stored, err)
 	}
-	skip, err := ListRunIDsSkippingJobs(ctx, pool, "acme/widgets", []int64{500})
+	// The run as a pass lists it once it has ended.
+	ended := time.Date(2026, 9, 3, 12, 15, 0, 0, time.UTC)
+	skip, err := ListRunIDsSkippingJobs(ctx, pool, "acme/widgets", []FetchedRun{{RunID: 500, CompletedAt: &ended}})
 	if err != nil || skip[500] {
 		t.Fatalf("the backfill skips run 500 after a failed read (%v), want it listed", err)
 	}

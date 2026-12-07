@@ -129,7 +129,7 @@ func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 			completed := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 			if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, []DeliveryRunJob{{
 				Repo: "acme/widgets", RunID: 700, Name: settings.Production().JobNames[0], CompletedAt: &completed, Conclusion: new(DeliveryJobConclusionSuccess),
-			}}, true); err != nil {
+			}}, ListedAfterEnd(run.RunAttempt)); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := RecordProductionDeploys(ctx, pool, settings); err != nil {

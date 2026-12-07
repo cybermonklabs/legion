@@ -251,9 +251,11 @@ func (j *JobIntake) fire(key runKey, run *pendingRun) {
 	j.read(ctx, key, run.production)
 }
 
-// read lists the run's jobs from GitHub and stores that listing. It marks the run's jobs complete
-// only when the same listing shows every job finished, so a listing taken before the run ended
-// never marks the run complete because another consumer recorded its end meanwhile.
+// read lists the run's jobs from GitHub and stores that listing as one made while the run ran
+// (ListedWhileRunning), so it never marks the run's jobs complete: a job event does not show the
+// run ended, and GitHub creates a job's dependants a moment after that job ends, so a listing made
+// in that gap shows every listed job finished while the run still has jobs to create. The run's
+// end (Intake) and the reconcile read its final jobs.
 func (j *JobIntake) read(ctx context.Context, key runKey, production Production) {
 	owner, repo, err := refs.SplitGitHubRepo(key.repo)
 	if err != nil {
@@ -266,7 +268,7 @@ func (j *JobIntake) read(ctx context.Context, key runKey, production Production)
 		return
 	}
 	jobs := RunJobs(key.repo, key.runID, fetched, production)
-	if err := UpsertRunJobs(ctx, j.pool, key.repo, key.runID, jobs, JobsComplete(jobs)); err != nil {
+	if err := UpsertRunJobs(ctx, j.pool, key.repo, key.runID, jobs, ListedWhileRunning()); err != nil {
 		j.tuning.log.Error("dispatch delivery: store the jobs of a running deploy run", "repo", key.repo, "run_id", key.runID, "error", err)
 	}
 }

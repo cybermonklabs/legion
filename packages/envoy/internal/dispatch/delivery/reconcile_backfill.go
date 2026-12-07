@@ -38,11 +38,11 @@ const createdAtBackfillStep = "backfill/created_at/" + string(DeliveryRunKindDep
 // backfillWindowsPerPass a pass; a window's runs are all stored before
 // through moves to its end, so a window a rate limit stops is listed again in full on the next
 // pass. It lists jobs only for a concluded run whose stored jobs may still be missing some (none
-// stored, or only those read while it ran) and that carries no jobs-unfetchable mark, the rule of
-// ListRunIDsSkippingJobs that the regular step reads too: the backfill exists for the columns,
-// which the listing alone carries, not for jobs a pass already stored. Its jobs reads are not
-// counted in the pass's jobs line (jobReads). Once through reaches began_at the step is finished
-// and lists nothing again.
+// stored, only a listing made while it ran, or another attempt's than the one listed) and that
+// carries no jobs-unfetchable mark, the rule of ListRunIDsSkippingJobs that the regular step reads
+// too: the backfill exists for the columns, which the listing alone carries, not for jobs a pass
+// already stored. Its jobs reads are not counted in the pass's jobs line (jobReads). Once through
+// reaches began_at the step is finished and lists nothing again.
 //
 // Every failure is logged and the pass resumes next time, never returned: runOnce's health state
 // (last_reconcile_at, last_error) describes the regular steps, which a backfill rate limit must
@@ -107,7 +107,7 @@ func (r *Reconcile) backfillWindow(ctx context.Context, owner, repo, repoFull, w
 	if err := ListWorkflowRuns(ctx, r.github, owner, repo, workflowPath, since, last, githubResultCap, nil, collect); err != nil {
 		return fmt.Errorf("list %s workflow runs: %w", kind, err)
 	}
-	skipJobs, err := ListRunIDsSkippingJobs(ctx, r.pool, repoFull, completedRunIDs(runs))
+	skipJobs, err := ListRunIDsSkippingJobs(ctx, r.pool, repoFull, runs)
 	if err != nil {
 		return fmt.Errorf("list %s runs whose jobs the backfill skips: %w", kind, err)
 	}

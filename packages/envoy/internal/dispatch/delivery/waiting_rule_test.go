@@ -288,7 +288,7 @@ func seedWaitingHistory(t *testing.T, ctx context.Context, pool *store.Pool, run
 				Conclusion: new(run.result), ApplyStep: applyStep, ApplyStepConclusion: applyStepConclusion,
 			})
 		}
-		if err := UpsertRunJobs(ctx, pool, waitingRepo, run.id, rows, true); err != nil {
+		if err := UpsertRunJobs(ctx, pool, waitingRepo, run.id, rows, ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("seed run %d's jobs: %v", run.id, err)
 		}
 	}

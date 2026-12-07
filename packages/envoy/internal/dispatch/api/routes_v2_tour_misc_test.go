@@ -338,7 +338,7 @@ func (tour *routeTour) deployRun(t *testing.T) string {
 	if err := delivery.UpsertRunJobs(ctx, tour.database.Pool, "acme/widgets", tourDeployRun, []delivery.DeliveryRunJob{{
 		Repo: "acme/widgets", RunID: tourDeployRun, Name: "release", StartedAt: new(start),
 		CompletedAt: new(start.Add(time.Minute)), Conclusion: new(delivery.DeliveryJobConclusionSuccess),
-	}}, true); err != nil {
+	}}, delivery.ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("record the run's job: %v", err)
 	}
 	return "7"

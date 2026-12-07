@@ -188,7 +188,7 @@ func TestAReconcileReupsertOfTheSameFactsLogsNothing(t *testing.T) {
 	}
 	jobSuccess := DeliveryJobConclusionSuccess
 	jobs := []DeliveryRunJob{{Repo: "acme/widgets", RunID: 500, Name: "widgets-release / widgets-release", StartedAt: &merged, CompletedAt: &completed, Conclusion: &jobSuccess}}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 500, jobs, true); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 500, jobs, ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("seed the jobs: %v", err)
 	}
 	after := latestChange(t, ctx, pool)
@@ -209,7 +209,7 @@ func TestAReconcileReupsertOfTheSameFactsLogsNothing(t *testing.T) {
 	if err := UpsertRun(ctx, pool, run); err != nil {
 		t.Fatalf("re-upsert the run: %v", err)
 	}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 500, jobs, true); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 500, jobs, ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("re-upsert the jobs: %v", err)
 	}
 	if changes := changesAfter(t, ctx, pool, after); len(changes) != 0 {
@@ -231,7 +231,7 @@ func TestARunChangeLogsItsKindAndItsLaterTime(t *testing.T) {
 	if err := UpsertRun(ctx, pool, changeTestRun(601, DeliveryRunKindPRChecks, started, started.Add(-time.Minute))); err != nil {
 		t.Fatalf("UpsertRun pr_checks: %v", err)
 	}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 600, []DeliveryRunJob{{Repo: "acme/widgets", RunID: 600, Name: "build", StartedAt: &started}}, false); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 600, []DeliveryRunJob{{Repo: "acme/widgets", RunID: 600, Name: "build", StartedAt: &started}}, ListedWhileRunning()); err != nil {
 		t.Fatalf("UpsertRunJobs: %v", err)
 	}
 	changes := changesAfter(t, ctx, pool, before)
@@ -507,14 +507,14 @@ func TestRunJobAndGroupAndSettingsChangesAreLogged(t *testing.T) {
 	if err := UpsertRun(ctx, pool, changeTestRun(700, DeliveryRunKindPRChecks, started, started)); err != nil {
 		t.Fatalf("UpsertRun: %v", err)
 	}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, []DeliveryRunJob{{Repo: "acme/widgets", RunID: 700, Name: "lint", StartedAt: &started}}, false); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, []DeliveryRunJob{{Repo: "acme/widgets", RunID: 700, Name: "lint", StartedAt: &started}}, ListedWhileRunning()); err != nil {
 		t.Fatalf("UpsertRunJobs: %v", err)
 	}
 
 	before := latestChange(t, ctx, pool)
 	finished := started.Add(time.Minute)
 	failure := DeliveryJobConclusionFailure
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, []DeliveryRunJob{{Repo: "acme/widgets", RunID: 700, Name: "lint", StartedAt: &started, CompletedAt: &finished, Conclusion: &failure}}, false); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, []DeliveryRunJob{{Repo: "acme/widgets", RunID: 700, Name: "lint", StartedAt: &started, CompletedAt: &finished, Conclusion: &failure}}, ListedWhileRunning()); err != nil {
 		t.Fatalf("UpsertRunJobs finished: %v", err)
 	}
 	changes := changesAfter(t, ctx, pool, before)

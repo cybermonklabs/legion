@@ -90,7 +90,7 @@ func TestTheTimelineAnswersWhatEveryJobOfItsRunsAnswers(t *testing.T) {
 		for i := range run.jobs {
 			run.jobs[i].Repo, run.jobs[i].RunID = repo, run.id
 		}
-		if err := delivery.UpsertRunJobs(ctx, pool, repo, run.id, run.jobs, true); err != nil {
+		if err := delivery.UpsertRunJobs(ctx, pool, repo, run.id, run.jobs, delivery.ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("add run %d's jobs: %v", run.id, err)
 		}
 	}

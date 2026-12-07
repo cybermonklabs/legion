@@ -102,7 +102,7 @@ func seedNarrowingFixture(t *testing.T, database *store.Store) delivery.Delivery
 		for i := range jobs {
 			jobs[i].Repo, jobs[i].RunID = "acme/widgets", run.id
 		}
-		if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", run.id, jobs, true); err != nil {
+		if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", run.id, jobs, delivery.ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("seed run %d's jobs: %v", run.id, err)
 		}
 	}

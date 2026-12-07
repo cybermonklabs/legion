@@ -42,7 +42,7 @@ func TestADeployHistoryReadAFewRunsAtATimeAnswersWhatOneReadAnswers(t *testing.T
 				}
 				jobs = append(jobs, DeliveryRunJob{Repo: repo, RunID: id, Name: name, StartedAt: &at, CompletedAt: &done, Conclusion: &success})
 			}
-			if err := UpsertRunJobs(ctx, pool, repo, id, jobs, true); err != nil {
+			if err := UpsertRunJobs(ctx, pool, repo, id, jobs, ListedAfterEnd(nil)); err != nil {
 				t.Fatalf("UpsertRunJobs %d: %v", id, err)
 			}
 		}

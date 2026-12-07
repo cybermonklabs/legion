@@ -867,18 +867,6 @@ func runsStep(kind DeliveryRunKind) string {
 	return "runs/" + string(kind)
 }
 
-// completedRunIDs is the ids of runs that have concluded: the only runs whose jobs a pass lists,
-// so the only ones its skip-set queries need to ask about.
-func completedRunIDs(runs []FetchedRun) []int64 {
-	ids := make([]int64, 0, len(runs))
-	for _, run := range runs {
-		if run.CompletedAt != nil {
-			ids = append(ids, run.RunID)
-		}
-	}
-	return ids
-}
-
 // jobReads counts, across the workflow steps of one pass, the completed runs whose jobs the pass
 // read from GitHub (read: each call of ListWorkflowRunJobs, a failed one too) and the completed
 // runs it read no jobs of because ListRunIDsSkippingJobs named them (skipped). runOnce logs both
@@ -900,15 +888,16 @@ type jobReads struct {
 // runs listing above it already succeeded) must not let this pass report itself healthy.
 //
 // Reads which of a window's completed runs it reads no jobs of in one bulk query per window
-// (ListRunIDsSkippingJobs, the rule the runs backfills read too): a run whose jobs a write stored
-// after the run ended (jobs_complete, with a stored job row), and a run whose jobs an earlier
-// pass's permanent 404 marked unfetchable. A run whose stored jobs were all read while it ran may
-// be missing some, so its jobs are read again, as are those of a run with none stored. Without
-// the stored jobs' part every pass read again the jobs of every completed run in the hour its
-// overlap looks back over (reconcileOverlap), a jobs request a run each, though the stored jobs
-// already held them. One query a window, rather than a point query per completed run on every
-// pass, is the shape this package already uses one function away (ListPartialPullRequests feeding
-// reconcilePartialPullRequests). reads counts each completed run as read or skipped (jobReads).
+// (ListRunIDsSkippingJobs, the rule the runs backfills read too), before it stores the window's
+// runs: a run whose stored row is of the listed attempt and holds jobs that a listing made after
+// that attempt ended stored (jobs_complete, with a stored job row), and a run whose jobs an
+// earlier pass's permanent 404 marked unfetchable. Every other completed run's jobs are read: a
+// run with none stored; a run whose stored jobs a listing made while it ran stored, which may lack
+// jobs GitHub created after it; and a run the listing names of another attempt than the stored
+// row's, as a re-run is, read in this pass since the run may leave the window after it. One query
+// a window, rather than a point query per completed run on every pass, is the shape this package
+// already uses one function away (ListPartialPullRequests feeding reconcilePartialPullRequests).
+// reads counts each completed run as read or skipped (jobReads).
 func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull, workflowPath string, kind DeliveryRunKind, production Production, until time.Time, reads *jobReads) error {
 	step, scope := runsStep(kind), runsProgressScope(repoFull, workflowPath)
 	since, err := r.stepSince(ctx, step, scope, until)
@@ -921,7 +910,7 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 	blocked := false
 
 	visit := func(windowUntil time.Time, runs []FetchedRun) error {
-		skipJobs, err := ListRunIDsSkippingJobs(ctx, r.pool, repoFull, completedRunIDs(runs))
+		skipJobs, err := ListRunIDsSkippingJobs(ctx, r.pool, repoFull, runs)
 		if err != nil {
 			blocked = true
 			return fmt.Errorf("list %s runs whose jobs the pass skips: %w", kind, err)
@@ -979,10 +968,13 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 // re-verifies the whole run against GitHub rather than trusting the envelope -- and, once it has
 // concluded, its jobs, unless skipJobs names the run. skipJobs is its caller's bulk
 // ListRunIDsSkippingJobs read (reconcileWorkflow's, or backfillWindow's): it names a run whose
-// jobs a write stored after the run ended, and a run whose jobs an earlier pass's permanent 404
-// marked unfetchable, the same treatment completePartialPullRequest gives an already-unfetchable
-// pull request. A run whose stored jobs were read while it ran is not named, so its jobs are read
-// again. A non-nil reads counts the concluded run as read or skipped (jobReads).
+// stored row is of the listed attempt and holds jobs that a listing made after that attempt ended
+// stored, and a run whose jobs an earlier pass's permanent 404 marked unfetchable, the same
+// treatment completePartialPullRequest gives an already-unfetchable pull request. A run whose
+// stored jobs a listing made while it ran stored, or whose stored jobs are an earlier attempt's,
+// is not named, so its jobs are read again. The listing is stored as one made after the listed
+// attempt ended (ListedAfterEnd), since the run listing showed it ended before the jobs were
+// listed. A non-nil reads counts the concluded run as read or skipped (jobReads).
 func (r *Reconcile) reconcileRun(ctx context.Context, owner, repo, repoFull string, kind DeliveryRunKind, production Production, run FetchedRun, skipJobs map[int64]bool, reads *jobReads) error {
 	if err := UpsertRun(ctx, r.pool, StoredRun(repoFull, kind, run)); err != nil {
 		return fmt.Errorf("upsert run: %w", err)
@@ -1010,7 +1002,7 @@ func (r *Reconcile) reconcileRun(ctx context.Context, owner, repo, repoFull stri
 		return fmt.Errorf("list jobs: %w", err)
 	}
 	jobs := RunJobs(repoFull, run.RunID, fetchedJobs, production)
-	return UpsertRunJobs(ctx, r.pool, repoFull, run.RunID, jobs, JobsComplete(jobs))
+	return UpsertRunJobs(ctx, r.pool, repoFull, run.RunID, jobs, ListedAfterEnd(run.RunAttempt))
 }
 
 // mapRunConclusionPtr is mapRunConclusion of FetchedRun.Conclusion's pointer, nil while a run is

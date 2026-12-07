@@ -483,7 +483,7 @@ func (p *farmPlan) writeRun(r *farmReport, writers map[string]*farmWriter, index
 		return
 	}
 	writers["run"].writes.Add(1)
-	if err := delivery.UpsertRunJobs(ctx, writers["run-jobs"].pool, repo, runID, jobs, true); err != nil {
+	if err := delivery.UpsertRunJobs(ctx, writers["run-jobs"].pool, repo, runID, jobs, delivery.ListedAfterEnd(nil)); err != nil {
 		writers["run-jobs"].failures.Add(1)
 		r.fail("the jobs of run %d: %v", runID, err)
 		return
