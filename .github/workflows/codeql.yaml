@@ -4,8 +4,7 @@ name: CodeQL
 # Pull requests and merge groups run no analysis. Findings arrive after merge.
 # why: .github/ci-notes/codeql.md#why-only-main-is-scanned
 #
-# The job analyzes Go, JavaScript/TypeScript, Python and GitHub Actions.
-# Shell and SQL have no analyzer here. Each language keeps its own upload category.
+# Shell and SQL have no analyzer here.
 on:
   push:
     branches: [main]
@@ -13,8 +12,7 @@ on:
     # Weekly, off the hour: a cron on the hour queues behind everyone else's.
     - cron: '17 4 * * 2'
 
-# A push and a scheduled scan share main's group. The running analysis finishes.
-# One run waits, and a newer run replaces that waiting run.
+# Let analyses finish so main's alerts end at its newest commit.
 concurrency:
   group: codeql-${{ github.ref }}
   cancel-in-progress: false
@@ -167,7 +165,6 @@ jobs:
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         # It writes one SARIF file a language to its default output, ../results, and sends none.
-        # Main pushes and scheduled scans analyze the complete tree.
         with:
           upload: never
       # One upload a language, each with the category and the matrix value its own job sent

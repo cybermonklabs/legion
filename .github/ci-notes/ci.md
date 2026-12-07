@@ -16,15 +16,6 @@ In the text moved here, "this file" and "this workflow" refer to `.github/workfl
 where every one of these comments first stood, the filters' comments among them, and a section
 that names a pattern of `.github/ci-filters.yaml` names what the filter selected then.
 
-## CodeQL runs only on main
-
-On 2026-12-06, the repository owner chose to keep CodeQL on main and stop pull-request analyses.
-The workflow runs from pushes to main and its weekly schedule, with findings arriving after merge.
-Pull-request CodeQL jobs no longer occupy the GitHub-hosted runners needed by the other checks.
-The owner removed the `code_scanning` rule from the `main` ruleset at 20:46:13Z that day.
-The required checks remain `ci-ok` and `pr-title`.
-`.github/ci-notes/codeql.md` describes the triggers and the retained Go module cache.
-
 ## The changes job computes its filters when it runs
 
 No file of the repository holds a filter. The changes job checks out the tree the run tests (a
