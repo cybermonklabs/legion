@@ -1,6 +1,7 @@
 import {
   ComposerPrimitive,
   MessagePrimitive,
+  type MessageState,
   type ReasoningMessagePartComponent,
   type TextMessagePartComponent,
   ThreadPrimitive,
@@ -19,6 +20,7 @@ import {
   createContext,
   type ReactNode,
   type RefObject,
+  useCallback,
   useContext,
   useEffect,
   useId,
@@ -88,6 +90,7 @@ import { readNativeQuestion } from "./native-question";
 import { type ReferenceKeys, ReferenceTriggers, useReferenceGridOpen } from "./ReferenceTriggers";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { useLiveFollow } from "./use-live-follow";
+import type { EarlierTurns, GapControl } from "./useAgentStream";
 import { useFrameCoalesced } from "./useFrameCoalesced";
 
 /** assistant-ui merges popover ARIA after caller props. After that merge, filter only the
@@ -695,6 +698,88 @@ function SlashCommands({
   );
 }
 
+function HistoryPageButton({
+  disabled,
+  label,
+  load,
+}: {
+  disabled: boolean;
+  label: string;
+  load?: (() => Promise<void>) | undefined;
+}): ReactNode {
+  return (
+    <button
+      className={`mt-1 min-h-11 rounded-md border px-3 text-sm ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText} disabled:opacity-50`}
+      disabled={disabled}
+      onClick={load === undefined ? undefined : () => void load()}
+      type="button"
+    >
+      {label}
+    </button>
+  );
+}
+
+function EarlierTurnsControl({
+  control,
+  keepPlace,
+}: {
+  control: Extract<EarlierTurns, { kind: "page" | "waiting" }>;
+  keepPlace: () => void;
+}): ReactNode {
+  return (
+    <div className="pb-2">
+      <p className={`text-sm ${textMutedOnCanvas}`}>
+        {control.kind === "waiting"
+          ? "Waiting to check for earlier turns."
+          : "Earlier turns are available."}
+      </p>
+      <HistoryPageButton
+        disabled={control.disabled}
+        label="Load earlier turns"
+        load={control.kind === "page" ? () => control.load(keepPlace) : undefined}
+      />
+      {control.kind === "page" && control.error ? (
+        <p className={`mt-1 text-sm ${dangerText}`} role="status">
+          Could not load earlier turns. Try again.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function MissingTurnsControl({ control }: { control: GapControl }): ReactNode {
+  const error = control.kind === "gap" && control.error;
+  return (
+    <div className="pb-2" data-testid="agent-history-gap">
+      <div className={`text-sm ${error ? dangerText : textMutedOnCanvas}`} role="status">
+        <p>{error ? "Could not load missing turns." : "Some turns may be missing."}</p>
+        {control.kind === "unavailable" ? <p>This session cannot send earlier turns.</p> : null}
+      </div>
+      {control.kind !== "unavailable" ? (
+        <HistoryPageButton
+          disabled={control.kind !== "gap" || control.disabled}
+          label={error ? "Retry missing turns" : "Load missing turns"}
+          load={control.kind === "gap" ? control.load : undefined}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+/** What the rows of the history above and among the turns show, as far as it sets their
+ *  height: the top row's kind and error line, and each missing-turns line's. The follow hook
+ *  holds the reader's turn in place when it changes (`useLiveFollow`'s `historyRows`). */
+function historyRowsKey(
+  top: EarlierTurns | undefined,
+  gaps: ReadonlyMap<string, GapControl> | undefined
+): string {
+  const rows = [top === undefined ? "" : `${top.kind} ${top.kind === "page" && top.error}`];
+  for (const [id, gap] of gaps ?? []) {
+    rows.push(`${id} ${gap.kind} ${gap.kind === "gap" && gap.error}`);
+  }
+  return rows.join("\n");
+}
+
 export interface StopPresentation {
   readonly control: { readonly busy: boolean; readonly press: () => void } | undefined;
   /** A previous press's outcome can still be visible when the next turn offers Stop. */
@@ -714,10 +799,14 @@ export interface StopPresentation {
 export function AgentThread({
   commands,
   contentIds,
+  earlierIds,
+  earlierTurns,
   empty,
   firstScreenReady,
   front,
+  gapControls,
   held,
+  historyPages,
   initialPlace,
   modes,
   notice,
@@ -740,6 +829,8 @@ export function AgentThread({
   /** Every turn of the transcript, in the order it is rendered, by the key each one carries in
    *  `data-message-id`: what the follow hook counts as new and finds the reader's place in. */
   contentIds: readonly string[];
+  earlierIds?: ReadonlySet<string> | undefined;
+  earlierTurns?: EarlierTurns | undefined;
   empty: string;
   /** The empty transcript is real content only after the relay answers. */
   firstScreenReady?: boolean;
@@ -747,9 +838,11 @@ export function AgentThread({
    *  the one in front is laid out over the page rather than in it, so its own geometry is the
    *  shell's doing and never the reader moving (`useLiveFollow`). */
   front: boolean;
+  gapControls?: ReadonlyMap<string, GapControl> | undefined;
   /** Whether a model or thinking switch is pending on this session: Send is held (`busy` in
    *  `RefusableButton`), still reading "Send", until it ends, and `placeholder` is what says why. */
   held: boolean;
+  historyPages?: number | undefined;
   /** Where this session's reader was when its view last reported, which the view's entry in
    *  `live-views.ts` holds while the view sleeps, or `null` for one that was following. */
   initialPlace: LivePlace | null;
@@ -787,7 +880,10 @@ export function AgentThread({
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
   const follow = useLiveFollow({
     contentIds,
+    earlierIds,
     front,
+    historyPages,
+    historyRows: historyRowsKey(earlierTurns, gapControls),
     initialPlace,
     onPlace,
     ownSendCount,
@@ -795,6 +891,20 @@ export function AgentThread({
     storedPending,
     viewport,
   });
+  const renderMessage = useCallback(
+    ({ message }: { message: MessageState }) => {
+      if (message.role !== "user" && message.role !== "assistant") return null;
+      const gap = gapControls?.get(turnKey(message.metadata.custom, message.id));
+      const Turn = message.role === "user" ? UserMessage : AssistantMessage;
+      return (
+        <>
+          {gap === undefined ? null : <MissingTurnsControl control={gap} />}
+          <Turn />
+        </>
+      );
+    },
+    [gapControls]
+  );
   // What `ThreadPrimitive.Empty` below reads, so the line above the transcript and the empty slot
   // turn on the same commit.
   const threadEmpty = useAuiState((state) => state.thread.isEmpty);
@@ -923,6 +1033,16 @@ export function AgentThread({
                 scrollbar to the viewport. Do not apply a scale transform to the viewport
                 or its ancestors. */}
             <div className="flow-root">
+              {earlierTurns?.kind === "page" || earlierTurns?.kind === "waiting" ? (
+                <EarlierTurnsControl
+                  control={earlierTurns}
+                  keepPlace={follow.keepPlaceForPrepend}
+                />
+              ) : earlierTurns?.kind === "unavailable" ? (
+                <p className={`pb-2 text-sm ${textMutedOnCanvas}`} role="status">
+                  This session cannot send earlier turns.
+                </p>
+              ) : null}
               <ThreadPrimitive.Empty>
                 {/* Why there is nothing here is the page's to say: a session that cannot stream
                     never fills this space, and "the next turn appears here" would be a
@@ -942,7 +1062,7 @@ export function AgentThread({
                 <SendAgainContext.Provider
                   value={sendAgain === undefined ? null : { ...sendAgain, held }}
                 >
-                  <ThreadPrimitive.Messages components={{ AssistantMessage, UserMessage }} />
+                  <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
                 </SendAgainContext.Provider>
               </SendControls.Provider>
             </div>
