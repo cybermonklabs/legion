@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"reflect"
 	"slices"
 	"strings"
@@ -490,4 +491,106 @@ func TestAVersionThatNeedsTheMergingTaskAtItsRetroIsRefused(t *testing.T) {
 	if _, ok := tasksOf(t, pool, engine, root.Key)["d"]; ok {
 		t.Fatal("refused plan added task d")
 	}
+}
+
+// keyedTesterStep seeds LEGION-208 standing in testing at generation 1, whose plan holds tasks a,
+// `implementer reviewer:k`, which needs b and so is the task that merges, and b, `implementer
+// tester:k`, the agent of key k named k (seedKeyed): a waits, and b runs at its tester's step, step
+// 2, as k, the name the plan stores for it, since claims go by task in a plan of several tasks
+// (record.ClaimsByTask), and its row names k's claim, as its entry wrote it (enter). It answers the
+// engine the test drives, the root and k's claim.
+func keyedTesterStep(t *testing.T, pool *pgxpool.Pool) (*Engine, record.Issue, claim.Token) {
+	t.Helper()
+	root := stepRoot(t, pool, phase.Testing)
+	seedKeyed(t, pool, root.Key, root.Generation,
+		keyedTask{id: "a", steps: []string{"implementer", "reviewer:k"}, needs: []string{"b"}, state: record.TaskWaiting},
+		keyedTask{id: "b", steps: []string{"implementer", "tester:k"}, state: record.TaskRunning, place: stepPlace(2)})
+	k := agentClaim(t, root.Key, "k")
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleTester, Claim: k, StepTask: "b", StepPlace: 2, Entry: 1})
+	return returnEngine(), root, k
+}
+
+// assertStepAndClaimAgree fails unless the reader from b's tester step of key to its claim
+// (scopeWorkerOf, record.StepWorkerAt) and the reader from that claim to its step
+// (record.Issue.StepOfClaimAgent) name each other: the step's claim is k, and the running step of
+// that claim's agent is b's step 2.
+func assertStepAndClaimAgree(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, k claim.Token, when string) {
+	t.Helper()
+	var worker claim.Token
+	var step record.RunningStep
+	var found bool
+	onTask(t, pool, engine, key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) (err error) {
+		if worker, err = engine.scopeWorkerOf(ctx, tx, s, claim.RoleTester, nil); err != nil {
+			return err
+		}
+		step, found = s.issue.StepOfClaimAgent(tokenAgent(worker))
+		return nil
+	})
+	if worker != k || !found || step.Task != "b" || step.Place != stepPlace(2) {
+		t.Fatalf("%s b's tester step reads the claim %s, whose running step is %+v (found %t), want k's claim %s, whose running step is b's step 2",
+			when, worker, step, found, k)
+	}
+}
+
+// A version that would run the step a running task stands at as another agent is refused while
+// that step runs (startedTasksMoved, spec R9): of keyedTesterStep's tasks, b runs at its tester's
+// step as k, and a waits. Version 2 removes a, so b would be the plan's one task, whose tester's
+// step runs as the tester (record.PlanStep.RunsAsAgent), k being no name of the tester's role. It
+// is refused with the one reason of b, which names both agents, and writes nothing, and the reader
+// from b's step to its claim and the reader from that claim to its step still name each other
+// (assertStepAndClaimAgree). Once the owner stops b (stop_task), the same version is taken, since a
+// stopped task runs no step, and the plan holds b alone, stopped. A version that keeps several
+// tasks, adding c, which needs a, is taken while b runs, and the two readers still agree.
+//
+// The fault it catches is a version taken that moves a running step to another claim, so that the
+// reader from the claim and the reader from the step disagree (its control: startedTasksMoved with
+// no comparison of the agent a step runs as, under which version 2 is taken, b's row still names
+// k's claim and b's running step runs as the tester, and the assertion that the two readers agree
+// fails after version 2).
+func TestAVersionThatRunsARunningStepAsAnotherAgentIsRefused(t *testing.T) {
+	t.Parallel()
+	t.Run("version 2 removes a while b runs, and is taken once b is stopped", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine, root, k := keyedTesterStep(t, pool)
+		assertStepAndClaimAgree(t, pool, engine, root.Key, k, "before version 2,")
+		before := planStandingOf(t, pool, engine, root.Key, root.Generation)
+		apply := applyFacts(t, pool, engine)
+		bAlone := laterVersion(t, root.Key, root.Generation, 2, keyed(t, "b", "", []string{"implementer", "tester:k"}))
+
+		result := apply("version-2", bAlone)
+
+		assertStepAndClaimAgree(t, pool, engine, root.Key, k, "after version 2,")
+		want := intake.PlanRefused([]plan.Refusal{{Task: "b", Reason: "task b runs its step 2 as the agent k, and this version would run it as the agent tester: " +
+			"stop it with stop_task before you change which agent runs it."}})
+		if !reflect.DeepEqual(result.Refusal, want) {
+			t.Fatalf("version 2, which leaves b the plan's one task, = %+v, want refused with the one reason of b, %+v", result.Refusal, want)
+		}
+		if after := planStandingOf(t, pool, engine, root.Key, root.Generation); !reflect.DeepEqual(after.plan, before.plan) ||
+			!slices.Equal(after.versions, before.versions) || after.outbox != before.outbox {
+			t.Fatalf("the refused version left the plan %+v (versions %v, %d outbox rows), want it as it stood: %+v (versions %v, %d outbox rows)",
+				after.plan, after.versions, after.outbox, before.plan, before.versions, before.outbox)
+		}
+
+		mustTake(t, "the owner's stop of b", apply("stop-b", ownersStop(t, root, "b")))
+		mustTake(t, "version 2 once b is stopped", apply("version-2-after-the-stop", bAlone))
+		tasks := tasksOf(t, pool, engine, root.Key)
+		if b, ok := tasks["b"]; len(tasks) != 1 || !ok || b.State != record.TaskStopped {
+			t.Fatalf("the plan of %s after version 2 holds %+v, want b alone, stopped", root.Key, tasks)
+		}
+	})
+	t.Run("a version that keeps several tasks is taken while b runs", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine, root, k := keyedTesterStep(t, pool)
+
+		mustTake(t, "the version that adds c", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
+			keyed(t, "a", "", []string{"implementer", "reviewer:k"}, "b"), keyed(t, "b", "", []string{"implementer", "tester:k"}),
+			keyed(t, "c", "", []string{"implementer"}, "a"))))
+
+		tasks := tasksOf(t, pool, engine, root.Key)
+		assertTask(t, tasks, "b", record.TaskRunning, stepPlace(2))
+		assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
+		assertStepAndClaimAgree(t, pool, engine, root.Key, k, "after the version that adds c,")
+	})
 }

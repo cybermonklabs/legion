@@ -150,10 +150,11 @@ func (g givenVersion) writesAnew(task string) bool {
 // version adds waits, and each task it changes or removes must wait or be stopped, but for a
 // running task whose text alone it changes, which it takes (plan.RunningChange): every other change
 // of a running task, a held one among them, is refused, one reason for each, and so is a version
-// that moves the merge away from a running task (mergeMovedFromRunning) and any change of a task
-// that is done or left the workflow. A refusal of one task refuses the version whole, so a version
-// that changes the text of one running task and the steps of another writes nothing. A plan given
-// in a lingering tree is refused too, the version in force among them.
+// that moves the merge away from a running task (mergeMovedFromRunning), one that moves a running
+// task's base or runs the step it stands at as another agent (startedTasksMoved), and any change of
+// a task that is done or left the workflow. A refusal of one task refuses the version whole, so a
+// version that changes the text of one running task and the steps of another writes nothing. A plan
+// given in a lingering tree is refused too, the version in force among them.
 //
 // Each step of a task the version writes anew (writesAnew) is named from every row of the issue as
 // it stands now and from the lasting record of the names its keys held (record.NameAgents,
@@ -322,7 +323,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	}
 	running = append(running, mergeMovedFromRunning(given.stored, fact.Plan, running)...)
 	if given.issue != nil {
-		moved, err := e.startedBasesMoved(*given.issue, fact, *given, running)
+		moved, err := e.startedTasksMoved(*given.issue, fact, *given, running)
 		if err != nil {
 			return nil, err
 		}
@@ -367,9 +368,27 @@ func mergeMovedFromRunning(stored *record.StoredPlan, next plan.Plan, refused []
 	return []plan.Refusal{intake.MergeMovedFromRunningTask(merging, needers)}
 }
 
-// startedBasesMoved compares the version's pull request bases without writing it.
-// The version keeps branch assignments for tasks the generation already knows.
-func (e *Engine) startedBasesMoved(issue record.Issue, fact intake.PlanGiven, given givenVersion, refused []plan.Refusal) ([]plan.Refusal, error) {
+// startedTasksMoved is the refusal of the version for each task of the plan in force that runs or
+// is held, read as a running task as compareVersion reads it, and that no reason in refused names
+// already, so no task is named twice: a task whose pull request base the version would move
+// (record.StoredPlan.BaseOf), and else a task whose step at its place the version would run as
+// another agent. It compares the version as givenRows would write it, without writing it, and keeps
+// the branch of each task the generation already knows.
+//
+// The agent a step runs as is the name RunsAsAgent gives the plan step at the task's place
+// (record.StepOfPlace) under the plan's count of tasks (record.ClaimsByTask), the name PlaceClaim
+// builds the step's claim from, none where no plan step works the place. Such a task keeps its steps
+// and their names, since a version may change only its text (plan.RunningChange), so the count is
+// what moves it: in a plan of several tasks a step runs as the name the plan stores for it, and in
+// a plan of one task as that name only where it is a name of the step's role (claim.AgentOfRole),
+// so a version that takes the plan from several tasks to one, or from one to several, moves a keyed
+// step whose name is another role's between that name and its role's own. The step's entry recorded
+// the claim of the plan in force on its row (enter), which the reader from the step to its claim
+// reads (record.StepWorkerAt), while the reader from a claim to its step reads the running steps by
+// the version (record.Issue.StepOfClaimAgent): taken, the version would part the two (spec R9). The
+// owner stops the task first (stop_task), and then the version is taken, as it is once the step
+// has ended.
+func (e *Engine) startedTasksMoved(issue record.Issue, fact intake.PlanGiven, given givenVersion, refused []plan.Refusal) ([]plan.Refusal, error) {
 	var started []record.PlanTask
 	for _, task := range given.stored.Tasks {
 		if (task.State.RunningOrHeld() || task.State == record.TaskPassed) && !slices.ContainsFunc(refused, func(r plan.Refusal) bool { return r.Task == task.Task }) {
@@ -389,6 +408,7 @@ func (e *Engine) startedBasesMoved(issue record.Issue, fact intake.PlanGiven, gi
 	for _, step := range steps {
 		next.Steps[step.Task] = append(next.Steps[step.Task], step)
 	}
+	byTask, nextByTask := record.ClaimsByTask(given.stored), record.ClaimsByTask(&next)
 	var reasons []plan.Refusal
 	for _, task := range started {
 		before, err := given.stored.BaseOf(issue, task.Task)
@@ -403,9 +423,28 @@ func (e *Engine) startedBasesMoved(issue record.Issue, fact intake.PlanGiven, gi
 			reasons = append(reasons, plan.Refusal{Task: task.Task, Reason: fmt.Sprintf(
 				"task %s has started on the base %s, and this version would base it on %s: stop it with stop_task before you change its base.",
 				task.Task, before, after)})
+			continue
+		}
+		from, to := runsAs(given.stored.Steps[task.Task], task.Place, byTask), runsAs(next.Steps[task.Task], task.Place, nextByTask)
+		if from != to {
+			reasons = append(reasons, plan.Refusal{Task: task.Task, Reason: fmt.Sprintf(
+				"task %s runs its %s as the agent %s, and this version would run it as the agent %s: stop it with stop_task before you change which agent runs it.",
+				task.Task, placeWords(task.Place), from, to)})
 		}
 	}
 	return reasons, nil
+}
+
+// runsAs is the agent whose claim runs place of a task whose steps are steps, in a plan whose count
+// of tasks byTask reads (record.ClaimsByTask): the name RunsAsAgent gives the plan step that works
+// place (record.StepOfPlace), the name record.PlaceClaim builds the claim from, and none where no
+// plan step works it, a place PlaceClaim gives the role's own claim.
+func runsAs(steps []record.PlanStep, place record.TaskPlace, byTask bool) claim.Agent {
+	step, planned := record.StepOfPlace(steps, place)
+	if !planned {
+		return ""
+	}
+	return step.RunsAsAgent(byTask)
 }
 
 // refusalUnless is refusal where err is nil, and nil where a read failed, which answers the error
