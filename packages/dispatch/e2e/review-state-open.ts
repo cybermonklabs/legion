@@ -316,10 +316,9 @@ export const reviewWrites: ReviewWrites = {
  *  inside the ease; with this sheet the first frame after a switch already holds the settled
  *  colours. It is the same answer the visual layer gets from `toHaveScreenshot`'s own
  *  `animations: "disabled"` (`e2e/visual.e2e.ts`). Waiting for `document.getAnimations()` to
- *  empty was the other way, and is not this one: it pays the full ease on every scheme of every
- *  route, and it never empties on a page holding an `animate-pulse` skeleton, which runs
- *  forever. `e2e/theme.e2e.ts` polls the one colour it asserts, which a scan of every colour on
- *  the page cannot do. */
+ *  empty is not used: it pays the full ease on every scheme of every route, and it never empties
+ *  on a page holding an `animate-pulse` skeleton, which runs forever. `e2e/theme.e2e.ts` polls
+ *  the one colour it asserts, which a scan of every colour on the page cannot do. */
 const TRANSITIONS_OFF = "*, *::before, *::after { transition: none !important; }";
 
 /** Loads `item`'s page on `page` against `seed`'s corpus and opens its state: the entry's

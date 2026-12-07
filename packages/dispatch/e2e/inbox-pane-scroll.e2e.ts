@@ -589,8 +589,7 @@ test("a thread whose replies are served after the placement opens at its anchore
 // marked against both arrive as markdown alone. The pane parses them, as every view of a stored
 // text does, so the reader still sees what changed and still has a change to step to - where a
 // baseline read for its reading alone left the approval with no marks at all.
-// No `@pr` tag: the pull-request lane's 350 rows are full, and the architect moved this row to the
-// full lane rather than raise the pull-request lane's row budget
+// No `@pr` tag: the pull-request lane is at its row budget
 // (`e2e/__tests__/pull-request-lane.test.ts`).
 // The fallback this row reads is the client's own, the answers' readings taken out, and
 // `ReadingPane.test.tsx` marks a baseline with no reading, so the full lane at the merge queue and

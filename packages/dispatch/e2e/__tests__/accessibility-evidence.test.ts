@@ -108,9 +108,8 @@ test("capture 2 in head mode fails specifically on missing wcag22aa, not its old
   expect(measured.routeStateCount).toBe(30);
   expect(measured.status).toBe("INVALID");
   expect(measured.errors).toHaveLength(60);
-  expect(measured.errors.every((error) => error.includes("R1_AXE_TAGS missing [wcag22aa]"))).toBe(
-    true
-  );
+  const missing = "REQUIRED_AXE_TAGS missing [wcag22aa]";
+  expect(measured.errors.every((error) => error.includes(missing))).toBe(true);
 });
 
 test("capture 3 matches all four listed rows, gzip payloads, node counts and focus states", () => {
@@ -188,7 +187,7 @@ test.each(["missing", "duplicate", "swapped"] as const)(
 );
 
 test.each(["fourth tag", "extra tag", "duplicate tag", "runOnly type", "rules override"])(
-  "the independent R1 contract refuses %s",
+  "head mode's axe contract refuses %s",
   (fault) => {
     const report = captured("head-report.json");
     varyAxe(axeAttachment(specs(report)[0]), (axe) => {
@@ -210,7 +209,7 @@ test.each(["fourth tag", "extra tag", "duplicate tag", "runOnly type", "rules ov
           ? "runOnly.type"
           : fault === "rules override"
             ? "rules override"
-            : "R1_AXE_TAGS"
+            : "REQUIRED_AXE_TAGS"
       );
   }
 );

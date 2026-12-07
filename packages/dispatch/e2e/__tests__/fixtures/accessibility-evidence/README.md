@@ -645,7 +645,7 @@ For separately captured focus rows, add `--focus-list <list.json> --focus-report
 The CLI prints JSON with the mode, route-state set and count, exclusion count, printed and recomputed impact totals, per-scheme scan evidence, focus measurements, file row-seconds, and inconsistencies.
 It validates the final attempt's evidence against its own row identity and the list; all non-skipped attempts still contribute to time.
 Base mode reads the original titles and A11Y lines and imposes no head tag, list, or focus contract.
-Head mode requires exactly R1's five tags, tag selection, no rules override, matching node counts, and scan/focus state equality when focus inputs are present.
+Head mode requires exactly the five tags of `REQUIRED_AXE_TAGS` (WCAG 2.0, 2.1 and 2.2, levels A and AA), tag selection, no rules override, matching node counts, and scan/focus state equality when focus inputs are present.
 Empty rows or lines produce `UNKNOWN` and exit 1; an empty exclusion array produces the known count 0.
 A nonempty inconsistent reading is `INVALID` and exits 1.
 Malformed JSON, base64, or gzip cannot become an empty successful scan.

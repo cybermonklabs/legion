@@ -27,7 +27,7 @@ export const BOX_CLIP_MISSING_MESSAGE =
 
 /** A per-reading clip walk with fresh per-element caches, so repeated reads in one pass do not
  *  recompute containing blocks while a later frame or scroll starts clean. */
-export interface BoxClipWalk {
+interface BoxClipWalk {
   /** Whether `element`, or an ancestor between it and `stop`, is fixed or sticky on the block
    *  axis (`top` or `bottom` not `auto`), so a block scroll of `stop` does not move it. */
   heldInPlace(element: Element | null, stop: Element): boolean;
@@ -40,7 +40,7 @@ export interface BoxClipWalk {
 }
 
 /** The page-side clip-walk API installed at `window.__dispatchBoxClip` by `boxClip`. */
-export interface BoxClipApi {
+interface BoxClipApi {
   /** Unbounded edges, used as the identity of `cut`. */
   readonly open: Edges;
   /** The intersection of two edge boxes. */

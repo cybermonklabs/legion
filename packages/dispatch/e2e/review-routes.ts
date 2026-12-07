@@ -17,16 +17,9 @@
  *  what answers its page: `listedRequests`, Playwright's own list, for a real server, and
  *  `trackDocumentRequests`, which opens a CDP session on the test's own page, for routes. The
  *  visual review runs in a container that carries no `psql` binary, and a bun unit test imports
- *  this module, so it imports only modules that reach no `./psql`, `./seed` or `./delivery-seed`:
- *  `@playwright/test` - its types and `expect`, which `waitForRouteSettled` and the states assert
- *  with - `node:crypto`'s hash of the architecture model, `./two-builds-routes`'s route paths
- *  (a type, from a module whose one import, `web/src/route-data.ts`, imports nothing),
- *  `./board-drag`'s mouse drag, `./delivery-chart`'s timeline chart helpers, `./live-views`'s
- *  locator of the live view in front, `./filters`' locators of a control bar's controls, which
- *  read `web/src/components/control-names.ts`, `./settled`'s `settledState`, and the Inbox's
- *  locators of `./inbox-pane`, which reads `./settled` and `./reading-pane`. A state's writes to
- *  the server go through `ReviewWrites`, which `e2e/review-state-open.ts` implements, so no
- *  module that writes is imported here. */
+ *  this module, so it imports only modules that reach no `./psql`, `./seed` or `./delivery-seed`.
+ *  A state's writes to the server go through `ReviewWrites`, which `e2e/review-state-open.ts`
+ *  implements, so no module that writes is imported here. */
 import { createHash } from "node:crypto";
 
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
@@ -170,8 +163,7 @@ export interface ReviewState {
   readonly trigger?: (page: Page) => Locator;
 }
 
-/** One trigger of a dialog that a state opens (W2, "Dialog triggers"), read by
- *  `review-state-components.test.ts`. */
+/** One trigger of a dialog that a state opens, read by `review-state-components.test.ts`. */
 export interface DialogTrigger {
   /** The dialog component, by its path under `web/src`, as a state's `opens` names it. */
   readonly dialog: string;
@@ -221,11 +213,10 @@ export type ReviewRoute =
       readonly layers: readonly ReviewLayer[];
       /** Whether the settled page draws a fixed or sticky part of its own: one inside the
        *  route's content (`#main-content`) or its margin column (`#review-margin`), with a box
-       *  that is not empty, measured on 2026-12-04 (each `issue-*` page's sticky margin,
-       *  `issue-conversation`'s sticky composer, `project-document`'s margin and the pinned cells
-       *  of the five table pages). The scan's settled row reads it off the page and fails where
-       *  it differs, and a shared state is named on an entry that has one wherever an entry it
-       *  covers has one. */
+       *  that is not empty (each `issue-*` page's sticky margin, `issue-conversation`'s sticky
+       *  composer, `project-document`'s margin and the pinned cells of the five table pages).
+       *  The scan's settled row reads it off the page and fails where it differs, and a shared
+       *  state is named on an entry that has one wherever an entry it covers has one. */
       readonly ownFixedParts: boolean;
       /** Data this entry alone needs, written through the server's interfaces after the corpus
        *  is seeded and before the page loads, in each of its rows. */
@@ -288,8 +279,8 @@ function documentDrawn(page: Page): readonly Locator[] {
 
 /** Presses `trigger`, a button that opens a dialog, once it is drawn and carries
  *  `aria-haspopup="dialog"`. The mark is read before the press, so a trigger that lost it fails
- *  its state before anything opens (W2, "Dialog triggers"): the opener rows read the mark to know
- *  the button opens a dialog. Every state that names a `trigger` presses it through this. */
+ *  its state before anything opens: the opener rows read the mark to know the button opens a
+ *  dialog. Every state that names a `trigger` presses it through this. */
 async function pressTrigger(trigger: Locator): Promise<void> {
   await expect(trigger, "a button that opens a dialog says so").toHaveAttribute(
     "aria-haspopup",
@@ -553,9 +544,9 @@ function shortcutsOpenState(
   };
 }
 
-/** The Inbox page's states: the four R2 names, then the control row's, the reading column's ask
- *  card's and its fields' (W2), and the palette and shortcut list as the Inbox draws them (W2,
- *  table 2). */
+/** The Inbox page's states: a live row landing above the reader's, a folded band, the reading
+ *  column open and an answer box with text, then the control row's, the reading column's ask
+ *  card's and its fields', and the palette and shortcut list as the Inbox draws them. */
 const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     covers: {
@@ -825,7 +816,7 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
     trigger: paneUnsubscribeButton,
   },
 
-  // --- The reading column's reference pickers (W2, "The reference picker") ---
+  // --- The reading column's reference pickers ---
   referencePickerState({
     // Every ask card's answer field in the reading column (`AskBody.tsx`, `MentionField.tsx`).
     field: PANE_ANSWER_FIELD,
@@ -869,7 +860,7 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
     },
   }),
 
-  // --- The palette and the shortcut list as the Inbox draws them (W2, table 2) ---
+  // --- The palette and the shortcut list as the Inbox draws them ---
   searchOpenState(),
   shortcutsOpenState(),
 ];
@@ -913,7 +904,7 @@ function docAskCard(page: Page): Locator {
 }
 
 /** The other issue document tabs whose shortcut list and embedded document ask block are the same
- *  as `issue-spec`'s (W2, table 1 and "Dialog triggers"). */
+ *  as `issue-spec`'s. */
 const OTHER_DOCUMENT_TABS: readonly string[] = [
   "issue-artifact",
   "issue-plan",
@@ -921,7 +912,7 @@ const OTHER_DOCUMENT_TABS: readonly string[] = [
 ];
 
 /** The other issue document tabs whose document editor reference picker `issue-spec`'s
- *  `editor-ref-picker-open` covers (`issue-artifact` names its own `editor-ref-picker-open`, W2). */
+ *  `editor-ref-picker-open` covers (`issue-artifact` names its own `editor-ref-picker-open`). */
 const SPEC_EDITOR_TABS: readonly string[] = ["issue-plan", "issue-verification"];
 
 /** The document editor's contenteditable field (`ProofDocument.tsx`, `DocumentRefPicker.tsx`). */
@@ -945,9 +936,10 @@ const DOC_DECLINE_NOTE_FIELD = `article[aria-label="Document"] [data-dispatch-as
  *  card in the margin names once the reference graph has answered. */
 const SHAPED_BLOCK_WORDS = "One command, a seeded corpus, a signed-in browser.";
 
-/** The Spec tab's states: the three R2 names, then its header reviews, toolbar Name version,
- *  picture lightbox, margin decision card, document-tabs shortcut list, ask block card, and each
- *  reference picker it hosts (W2). */
+/** The Spec tab's states: its version list, its header's Request changes and reviews, its
+ *  margin's askers and the margin shown again, its toolbar Name version, picture lightbox, margin
+ *  decision card, document-tabs shortcut list, ask block card, and each reference picker it
+ *  hosts. */
 const issueSpecStates: readonly [ReviewState, ...ReviewState[]] = [
   multiSelectState({
     // The Spec toolbar's one version list in the tab row (`SpecToolbar.tsx`, `MultiSelect`).
@@ -1084,7 +1076,7 @@ const issueSpecStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     // Every open ask block card's "Reaches N" toggle inside the document editor
     // (`AskBlockCard.tsx`, `AskRecipients.tsx`), the ask card's disclosure in a container of its
-    // own beside the margin's and the Conversation list's (W2).
+    // own beside the margin's and the Conversation list's.
     covers: [
       'article[aria-label="Document"] [data-dispatch-ask-block] section[aria-label="Recipients"] > button[aria-expanded]',
     ],
@@ -1362,14 +1354,14 @@ async function openRefPickerByTyping(field: Locator): Promise<void> {
 }
 
 /** The other three issues-table pages whose Filters and View dialogs are the same as
- *  `project-issues`'s (W2, table 1). */
+ *  `project-issues`'s. */
 const OTHER_ISSUES_TABLES: readonly string[] = [
   "priorities-in-flight",
   "priorities-backlog",
   "priority",
 ];
 
-/** The table pages that draw the same `Pager` component as `project-issues` (W2, table 1). */
+/** The table pages that draw the same `Pager` component as `project-issues`. */
 const OTHER_PAGED_TABLES: readonly string[] = [...OTHER_ISSUES_TABLES, "priorities"];
 
 /** The answer field of an open ask card inside the Inbox drawer (`AskBody.tsx`,
@@ -1431,7 +1423,7 @@ function seededIssueCard(page: Page, seed: ReviewSeed): Locator {
 /** The `project-issues` states: host of the shell's shared parts (`coversOn: "every-route"`),
  *  host of the issues table's Filters, View and Pager, this page's own palette, shortcut list,
  *  columns, rows' and cards' Priority, grouping, selection, epic flows, board states and
- *  reference pickers (W2). */
+ *  reference pickers. */
 const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
   // --- Shell (`coversOn: "every-route"`) ---
   {
@@ -1819,11 +1811,11 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     },
   }),
 
-  // --- Palette and shortcut list as `project-issues` draws them (W2, table 2) ---
+  // --- Palette and shortcut list as `project-issues` draws them ---
   searchOpenState(),
   shortcutsOpenState(),
 
-  // --- Shared issues table controls (W2, table 1) ---
+  // --- Shared issues table controls ---
   {
     // The issues table's "Filters · N" trigger (`issues-table-page.tsx`, `PanelTrigger`).
     covers: [
@@ -2099,8 +2091,8 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
 ];
 
 /** Every `issue-*` entry but `issue-conversation`: the pages that draw the issue header, the
- *  issue margin and the issue palette as `issue-conversation` draws them (W2, table 1), so the
- *  states of those parts name each in their `coversOn`. */
+ *  issue margin and the issue palette as `issue-conversation` draws them, so the states of those
+ *  parts name each in their `coversOn`. */
 const OTHER_ISSUE_PAGES: readonly string[] = [
   "issue-dashboard",
   "issue-spec",
@@ -2115,8 +2107,8 @@ const OTHER_ISSUE_PAGES: readonly string[] = [
   "issue-artifact",
 ];
 
-/** The issue tabs whose shortcut list is `issue-conversation`'s (W2, table 1); the document tabs'
- *  list is `issue-spec`'s. */
+/** The issue tabs whose shortcut list is `issue-conversation`'s; the document tabs' list is
+ *  `issue-spec`'s. */
 const ISSUE_SHORTCUT_PAGES: readonly string[] = [
   "issue-activity",
   "issue-artifacts",
@@ -2216,8 +2208,8 @@ function marginUnfollowButton(page: Page): Locator {
     .first();
 }
 
-/** The focused element `field` names, matched only while the reference picker shows, which the
- *  witness rule makes the witness of a reference picker state (W2). */
+/** The focused element `field` names, matched only while the reference picker shows: the
+ *  witness of a reference picker state. */
 function focusedWhileReferencesShow(page: Page, field: string): Locator {
   return page.locator(`html:has([role="grid"][aria-label="References"]) ${field}:focus`);
 }
@@ -2267,7 +2259,7 @@ const TURN_DECLINE_NOTE_FIELD = `${CONVERSATION_TURNS} > li[data-turn^="ask:"] [
 
 /** The `issue-conversation` states: host of the issue header and the issue margin as every issue
  *  tab draws them, of the palette as the issue tabs draw it and of the shortcut list of the
- *  tabs that are no document, then its own Conversation list's and composer's (W2). */
+ *  tabs that are no document, then its own Conversation list's and composer's. */
 const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
   // --- The issue header (`coversOn` every other `issue-*` entry) ---
   {
@@ -2563,7 +2555,7 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
   },
   {
     // The Conversation list's ask card's "Reaches N" (`AskRecipients.tsx`): the ask card's
-    // disclosure in a container of its own beside the margin's (W2).
+    // disclosure in a container of its own beside the margin's.
     covers: [
       `${CONVERSATION_TURNS} > li[data-turn^="ask:"] section[aria-label="Recipients"] > button[aria-expanded]`,
     ],
@@ -2664,7 +2656,7 @@ const WAITING_ANSWER_FIELD = `${WAITING_QUESTION} textarea[aria-label="Your answ
 /** The note field of the decline dialog the waiting question draws in place. */
 const WAITING_DECLINE_NOTE_FIELD = `${WAITING_QUESTION} [role="dialog"][aria-label="Decline to answer"] textarea${REFERENCES_FIELD}`;
 
-/** The Dashboard's states: its tiles and its waiting list's openers (W2). */
+/** The Dashboard's states: its tiles and its waiting list's openers. */
 const issueDashboardStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     // Every tile of Progress is the one `Tile` toggle (`ProgressTiles.tsx`).
@@ -2735,7 +2727,7 @@ function decisionChangeButton(page: Page): Locator {
 /** The Change form's field (`DecisionCard.tsx`'s `ChangeForm`, `MentionField.tsx`). */
 const DECISION_CHANGE_FIELD = `#issue-decisions-panel li[data-decision] form[aria-label^="Change "] textarea${REFERENCES_FIELD}`;
 
-/** The Decisions tab's states: its review section's Change and the field of its form (W2). */
+/** The Decisions tab's states: its review section's Change and the field of its form. */
 const issueDecisionsStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     // Every decision card's "Change" in the tab (`DecisionCard.tsx`'s `DecisionActs`).
@@ -2773,7 +2765,7 @@ function artifactsMoreButton(page: Page): Locator {
   return control(controlRow(page.locator("#issue-artifacts-panel")), CONTROL.moreMenu);
 }
 
-/** The Artifacts tab's states: its New document, its row's More and its approval chips (W2). */
+/** The Artifacts tab's states: its New document, its row's More and its approval chips. */
 const issueArtifactsStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     covers: {
@@ -2792,8 +2784,7 @@ const issueArtifactsStates: readonly [ReviewState, ...ReviewState[]] = [
   },
   {
     // The tab's control row's More (`MoreMenu.tsx`), which holds New document and Upload below
-    // 640 px of the row's width, as the row beside the issue margin is at 1280 px (the opener read
-    // of 2026-12-06).
+    // 640 px of the row's width, as the row beside the issue margin is at 1280 px.
     covers: [
       '#issue-artifacts-panel [data-control="control-row"] button[data-control="more-menu"]',
     ],
@@ -2829,7 +2820,7 @@ async function openBlockReferences(page: Page, blockTestId: string): Promise<voi
     .click();
 }
 
-/** The Plan tab's states: its approval chip, and a plan task's Referenced by (W2). */
+/** The Plan tab's states: its approval chip, and a plan task's Referenced by. */
 const issuePlanStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     // The tab's approval chip (`PlanTab.tsx`, `ApprovalChip.tsx`).
@@ -2842,8 +2833,8 @@ const issuePlanStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     // Every plan task's Referenced by (`PlanTab.tsx`, `BlockReferences`). Not `coversOn`
     // `issue-verification`: opened there, the first check's panel drew "Nothing references this
-    // yet." where the first task's drew its list of references (`ariaSnapshot()` of each,
-    // 2026-12-04), so that tab names the state of its own (W2, table 1).
+    // yet." where the first task's drew its list of references (`ariaSnapshot()` of each), so
+    // that tab names the state of its own.
     covers: ['[data-testid="plan-task"] button[aria-controls][aria-expanded]'],
     name: "document-referenced-by-open",
     open: async (page) => {
@@ -2877,7 +2868,7 @@ function artifactNameVersionButton(page: Page): Locator {
 
 /** The `issue-artifact` states: its document header (Remove, no project link) and `ArtifactDetails`
  *  (Versions, Compare versions, Referenced by), the global reference hover card host
- *  (`reference-card-open`), and its document editor's reference picker (W2). */
+ *  (`reference-card-open`), and its document editor's reference picker. */
 const issueArtifactStates: readonly [ReviewState, ...ReviewState[]] = [
   multiSelectState({
     // The header's one version list, "Version Current" (`ArtifactHeader.tsx`, `MultiSelect`).
@@ -3019,7 +3010,7 @@ const issueArtifactStates: readonly [ReviewState, ...ReviewState[]] = [
   }),
 ];
 
-/** Every page whose palette is the generic palette `priority/search-open` hosts (W2, table 1).
+/** Every page whose palette is the generic palette `priority/search-open` hosts.
  *  `agent-workspace`, with no agent open, enables none of the workspace's actions
  *  (`MountedLiveViews.tsx`, `OpenAgentsColumn.tsx`), so its palette offers the generic rows;
  *  `agent-live`, whose open view enables some, names its own. */
@@ -3042,9 +3033,9 @@ const GENERIC_PALETTE_PAGES: readonly string[] = [
   "settings",
 ];
 
-/** Every page whose shortcut list is the generic list `answers/shortcuts-open` hosts (W2,
- *  table 1). `agent-live` and `agent-workspace` list the workspace's keys in a section of their
- *  own (`workspaceShortcuts`), so each names its own. */
+/** Every page whose shortcut list is the generic list `answers/shortcuts-open` hosts.
+ *  `agent-live` and `agent-workspace` list the workspace's keys in a section of their own
+ *  (`workspaceShortcuts`), so each names its own. */
 const GENERIC_SHORTCUT_PAGES: readonly string[] = [
   "agent-artifact",
   "broadcast",
@@ -3061,7 +3052,7 @@ const GENERIC_SHORTCUT_PAGES: readonly string[] = [
 
 /** The three per-table column states (Columns dialog, text column filter dialog, multi-select
  *  column filter listbox) scoped to `scope`, shared by `project-issues`, `priority`,
- *  `priorities`, `priorities-in-flight` and `priorities-backlog` (W2, table 2). */
+ *  `priorities`, `priorities-in-flight` and `priorities-backlog`. */
 function tableColumnStates(scope: string): readonly [ReviewState, ReviewState, ReviewState] {
   const columnsTrigger = `${scope} button[data-control="columns-menu"]`;
   const dialogFilterTrigger = `${scope} button[data-control="column-filter"][aria-haspopup="dialog"]`;
@@ -3128,7 +3119,7 @@ function answersChangeUnfollowButton(page: Page): Locator {
 
 /** The Answers page's states: host of the generic shortcut list (`coversOn` every page that draws
  *  it), plus its Change answer form, that card's own disclosures/Unfollow and its reference
- *  picker (W2). */
+ *  picker. */
 const answersStates: readonly [ReviewState, ...ReviewState[]] = [
   shortcutsOpenState({ coversOn: GENERIC_SHORTCUT_PAGES }),
   {
@@ -3280,7 +3271,7 @@ async function selectAllAgents(page: Page): Promise<Locator> {
 
 /** The Agents page's states: its Filter panel, its group folds, an agent's card with its Issue
  *  list and its composer's picker, the broadcast composer with its Delivery mode and its picker,
- *  and the palette and shortcut list as this page draws them (W2). */
+ *  and the palette and shortcut list as this page draws them. */
 const agentsStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     // The filter bar's one "Filter · N" (`AgentFilterBar`, `PanelTrigger`).
@@ -3362,8 +3353,7 @@ const agentsStates: readonly [ReviewState, ...ReviewState[]] = [
     },
     name: "all-agents-selected",
     // The checkbox keeps the focus in the selection header, and the region that shows the state
-    // open is drawn apart, under the list, so the walk starts from the start of the page (W2,
-    // "The witness rule").
+    // open is drawn apart, under the list, so the walk starts from the start of the page.
     open: async (page) => {
       await selectAllAgents(page);
     },
@@ -3380,7 +3370,7 @@ const agentsStates: readonly [ReviewState, ...ReviewState[]] = [
     },
   }),
 
-  // --- The reference pickers (W2, "The reference picker") ---
+  // --- The reference pickers ---
   referencePickerState({
     // Every open card's composer field (`AgentMessageComposer.tsx`, `MentionComposer.tsx`).
     field: CARD_COMPOSER_FIELD,
@@ -3402,7 +3392,7 @@ const agentsStates: readonly [ReviewState, ...ReviewState[]] = [
     },
   }),
 
-  // --- The palette and the shortcut list as this page draws them (W2, table 2) ---
+  // --- The palette and the shortcut list as this page draws them ---
   // The rail's Search button is pressed since `/` here focuses the page's own search field.
   searchOpenState(),
   shortcutsOpenState({
@@ -3422,7 +3412,7 @@ const PRIORITY_DESCRIPTION_FIELD = `section[aria-label="Description"] ${REFERENC
 
 /** The `priority` states: host of the generic palette and of the table pages' shortcut list, its
  *  work table's own columns, its description disclosure and its description editor's reference
- *  picker (W2). */
+ *  picker. */
 const priorityStates: readonly [ReviewState, ...ReviewState[]] = [
   searchOpenState({ coversOn: GENERIC_PALETTE_PAGES }),
   shortcutsOpenState({ coversOn: ["priorities-in-flight", "priorities-backlog"] }),
@@ -3466,7 +3456,7 @@ function prioritiesViewButton(page: Page): Locator {
 const PRIORITIES_ROW_DESCRIPTION_FIELD = `#priorities-order-panel tr[data-priority-row] ${REFERENCES_FIELD}`;
 
 /** The `priorities` states: its own shortcut list, its View and Columns dialogs, its column
- *  filters, an opened priority row and the New priority form (W2). */
+ *  filters, an opened priority row and the New priority form. */
 const prioritiesStates: readonly [ReviewState, ...ReviewState[]] = [
   shortcutsOpenState(),
   {
@@ -3525,21 +3515,21 @@ const prioritiesStates: readonly [ReviewState, ...ReviewState[]] = [
   },
 ];
 
-/** The `priorities-in-flight` states: its table's own columns (W2). */
+/** The `priorities-in-flight` states: its table's own columns. */
 const prioritiesInFlightStates: readonly [ReviewState, ...ReviewState[]] =
   tableColumnStates("#priorities-none-panel");
 
-/** The `priorities-backlog` states: its table's own columns (W2). */
+/** The `priorities-backlog` states: its table's own columns. */
 const prioritiesBacklogStates: readonly [ReviewState, ...ReviewState[]] = tableColumnStates(
   "#priorities-backlog-panel"
 );
 
-/** The Settings page's state: its shared `MultiSelect` pickers (W2). */
+/** The Settings page's state: its shared `MultiSelect` pickers. */
 const settingsStates: readonly [ReviewState, ...ReviewState[]] = [
   multiSelectState({
     // Every listbox picker on Settings ("Default assignee", "Default assignee of KEY", "Source
-    // project", "Legion project", which read "alice" and "Choose a project" in the opener read of
-    // 2026-12-04) is the same `MultiSelect` component (`ProjectsSection.tsx`,
+    // project", "Legion project", which read "alice" and "Choose a project" on the review
+    // corpus) is the same `MultiSelect` component (`ProjectsSection.tsx`,
     // `ArchitectureSourcesSection.tsx`, `LegionDaemonsSection.tsx`).
     covers: ['#main-content button[aria-haspopup="listbox"]'],
     name: "assignee-picker-open",
@@ -3592,7 +3582,7 @@ function deliveryDeployDetailsButton(page: Page): Locator {
 
 /** The Delivery page's states: Filter, its facets and Repository picker, Session groups editor,
  *  Window and Color merges by pickers, Definitions disclosure, and PR, deploy and failure
- *  drill-down dialogs (W2). */
+ *  drill-down dialogs. */
 const deliveryStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     // The control row's "Filter · N" trigger (`DeliveryPage.tsx`, `PanelTrigger`).
@@ -3853,8 +3843,8 @@ const agentWorkspaceStates: readonly [ReviewState, ...ReviewState[]] = [
 ];
 
 /** The `agent-artifact` states: its document header, which no other page draws the same (an
- *  agent link, and no Correct title, Remove or Name version), and its Versions section (W2,
- *  table 2). Its picture has no click handler (`ArtifactBlobView`), so it opens nothing and the
+ *  agent link, and no Correct title, Remove or Name version), and its Versions section. Its
+ *  picture has no click handler (`ArtifactBlobView`), so it opens nothing and the
  *  settled row scans it; its palette and shortcut list are the generic ones. */
 const agentArtifactStates: readonly [ReviewState, ...ReviewState[]] = [
   multiSelectState({
@@ -3935,8 +3925,8 @@ async function openUnassigned(page: Page): Promise<Locator> {
 const ARCHITECTURE_REASON_FIELD = `[data-testid="unassigned-list"] textarea${REFERENCES_FIELD}`;
 
 /** The `project-architecture` states: its palette and shortcut list, which no other page draws
- *  the same (W2, table 2), and the openers of the component details and the Unassigned list,
- *  which the page draws only once a state opens them (W2). */
+ *  the same, and the openers of the component details and the Unassigned list, which the page
+ *  draws only once a state opens them. */
 const projectArchitectureStates: readonly [ReviewState, ...ReviewState[]] = [
   searchOpenState(),
   shortcutsOpenState(),
@@ -4037,10 +4027,10 @@ const projectArchitectureStates: readonly [ReviewState, ...ReviewState[]] = [
 ];
 
 /** The `project-documents` states: its New document, and the palette and shortcut list as this
- *  page draws them (W2, table 2). It has no `reviews-open`, since its list draws no approval
- *  chip: it lists the project's own documents (`DocumentList.tsx`, `listProjectArtifacts` with
- *  `unlinked`), and the corpus's one, the runbook, carries no approval (the opener read of its
- *  settled row, 2026-12-04, found no dialog trigger in the list). */
+ *  page draws them. It has no `reviews-open`, since its list draws no approval chip: it lists
+ *  the project's own documents (`DocumentList.tsx`, `listProjectArtifacts` with `unlinked`), and
+ *  the corpus's one, the runbook, carries no approval (the opener read of its settled row found
+ *  no dialog trigger in the list). */
 const projectDocumentsStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     covers: {
@@ -4084,7 +4074,7 @@ const DOCUMENT_COMPOSER_FIELD = `#review-margin [data-margin-composer] form[aria
 /** The `project-document` states: its document header (a "Project CORE" link, no Remove, no
  *  `ArtifactDetails`), its Subscribed agents, its margin's ask card, a margin of another page than
  *  the issue's, the palette and shortcut list as this page draws them, and the reference picker
- *  of its editor, of its ask card's two fields and of the margin's composer (W2). Its
+ *  of its editor, of its ask card's two fields and of the margin's composer. Its
  *  `ReferencedBy` is a section open at settle (`DocumentPage.tsx`), which the settled row scans,
  *  and draws no opener there. */
 const projectDocumentStates: readonly [ReviewState, ...ReviewState[]] = [
@@ -4215,11 +4205,11 @@ const projectDocumentStates: readonly [ReviewState, ...ReviewState[]] = [
     },
   }),
 
-  // --- The palette and the shortcut list as this page draws them (W2, table 2) ---
+  // --- The palette and the shortcut list as this page draws them ---
   searchOpenState(),
   shortcutsOpenState(),
 
-  // --- The reference pickers (W2, "The reference picker") ---
+  // --- The reference pickers ---
   referencePickerState({
     // The page's document editor (`ProofDocument.tsx`, `DocumentRefPicker.tsx`).
     field: DOCUMENT_EDITOR_FIELD,
@@ -4269,8 +4259,7 @@ const projectDocumentStates: readonly [ReviewState, ...ReviewState[]] = [
 ];
 
 /** Which entries' states stand for the shared parts a page with no opener of its own draws: the
- *  shell, the generic palette and the generic shortcut list (W2, "Where each shared part's
- *  states are named"). */
+ *  shell, the generic palette and the generic shortcut list. */
 const GENERIC_PARTS =
   'The shell it draws is `project-issues`\'s states (`coversOn: "every-route"`), its palette ' +
   "`priority`'s `search-open` and its shortcut list `answers`'s `shortcuts-open`.";
@@ -4280,16 +4269,14 @@ const ISSUE_PARTS =
   "The issue header, the issue margin and the issue palette it draws are `issue-conversation`'s " +
   "states, which name every `issue-*` entry in their `coversOn`";
 
-/** What the opener read of 2026-12-04 found on a page with no opener of its own. */
-const NO_OPENER_OF_ITS_OWN =
-  "No opener of its own at 1280 px in the review corpus (the opener read of 2026-12-04).";
+/** What the opener read found on a page with no opener of its own. */
+const NO_OPENER_OF_ITS_OWN = "No opener of its own at 1280 px in the review corpus.";
 
-/** What the opener read of 2026-12-04 found on `issue-steps` and `issue-collaborators` (W2), on
- *  the layout stress seed: openers of the issue header and the margin only. */
+/** What the opener read found on `issue-steps` and `issue-collaborators`, on the layout stress
+ *  seed: openers of the issue header and the margin only. */
 const ISSUE_TAB_HEADER_ONLY =
   "No opener of its own at 1280 px: on the layout stress seed, it drew only the issue " +
-  'header\'s and the margin\'s ("Details", "Edit labels", "+3, show all 13 labels", "Reaches 6"; ' +
-  "the opener read of 2026-12-04).";
+  'header\'s and the margin\'s ("Details", "Edit labels", "+3, show all 13 labels", "Reaches 6").';
 
 export const reviewRoutes: readonly ReviewRoute[] = [
   {
@@ -4597,7 +4584,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // Its one opener of its own. The issue header, the issue margin and the issue palette it
     // draws are `issue-conversation`'s states, which name it in their `coversOn`; its shortcut
     // list is `issue-spec`'s `shortcuts-open`, and its editor's reference picker `issue-spec`'s
-    // `editor-ref-picker-open` (W2).
+    // `editor-ref-picker-open`.
     states: issueVerificationStates,
   },
   {
@@ -5031,9 +5018,8 @@ export const notReviewedPopups: Readonly<Record<string, string>> = {
     "page, and the scan's `chromium` project is 1280 px wide.",
   "components/ControlRow.tsx":
     'Its dialog opens from the "+N" chip, drawn only where a control row\'s chips overflow the ' +
-    "row, which no scanned page draws at 1280 px in the review corpus (the opener read of " +
-    '2026-12-04); the chip carries `aria-haspopup="dialog"`, so the opener rows fail on the ' +
-    "page that first draws it.",
+    "row, which no scanned page draws at 1280 px in the review corpus; the chip carries " +
+    '`aria-haspopup="dialog"`, so the opener rows fail on the page that first draws it.',
   "features/agent-view/OpenAgentsColumn.tsx":
     "Its dialog is the compact Open agents sheet, drawn only below 1280 px " +
     "(`COMPACT_VIEWPORT_QUERY`), and the scan's `chromium` project is 1280 px wide.",
@@ -5051,8 +5037,8 @@ export const notReviewedPopups: Readonly<Record<string, string>> = {
     "Its dialogs are the compact sheet and the phone's thread view, drawn only below 1280 px.",
 };
 
-/** Every `search-open`: the palette as each page that draws it its own way draws it (W2, "Where
- *  each shared part's states are named"). Each presses the rail's Search. */
+/** Every `search-open`: the palette as each page that draws it its own way draws it. Each presses
+ *  the rail's Search. */
 const SEARCH_OPEN_STATES: readonly [string, ...string[]] = [
   "inbox/search-open",
   "agents/search-open",
@@ -5066,7 +5052,7 @@ const SEARCH_OPEN_STATES: readonly [string, ...string[]] = [
 ];
 
 /** Every `shortcuts-open`: the generic shortcut list (`answers`'s) and the list of each page that
- *  draws its own, each named where that page's list differs from the generic one (W2). */
+ *  draws its own, each named where that page's list differs from the generic one. */
 const SHORTCUTS_OPEN_STATES: readonly [string, ...string[]] = [
   "answers/shortcuts-open",
   "inbox/shortcuts-open",
@@ -5088,9 +5074,8 @@ const SAME_CONFIRM_AS_MOVE =
   'No: the same dialog in the same mount (`IssuesTable.tsx`) as "Move"; ' +
   "`project-issues/move-to-epic-open`'s `covers` names it as an opener of the same component.";
 
-/** Every trigger of each dialog that a state opens, one entry each (W2, "Dialog triggers"),
- *  traced from the code at main `6fe28d84` on 2026-12-04. A dialog of `notReviewedPopups` has
- *  none. A `button` or `submit` carries `aria-haspopup="dialog"`, which
+/** Every trigger of each dialog that a state opens, one entry each. A dialog of
+ *  `notReviewedPopups` has none. A `button` or `submit` carries `aria-haspopup="dialog"`, which
  *  `e2e/__tests__/review-state-components.test.ts` reads on its JSX element and the opener rows
  *  read on the page; every other kind is no button and says why it carries none. */
 export const dialogTriggers: readonly DialogTrigger[] = [
@@ -5699,7 +5684,7 @@ export const REVIEW_ARCHITECTURE_MODEL: Readonly<Record<string, string>> = {
 /** The commit the fake GitHub answers for that model (`commitFor` in `e2e/fake-github.ts`): the
  *  SHA-1 of its files, which the page's source line names by its first 8 characters once the
  *  import is read back. */
-export const REVIEW_ARCHITECTURE_COMMIT = createHash("sha1")
+const REVIEW_ARCHITECTURE_COMMIT = createHash("sha1")
   .update(JSON.stringify(REVIEW_ARCHITECTURE_MODEL))
   .digest("hex");
 

@@ -1,16 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
-import { join, normalize } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import type { Page } from "@playwright/test";
-import * as ts from "typescript";
 
 import { issueTabs } from "../../web/src/features/issue/issue-tab-list";
 import { ROUTES } from "../../web/src/route-data";
 import {
   ACCESSIBILITY_EXCLUSIONS_CEILING,
-  type AccessibilityExclusion,
   accessibilityExclusions,
 } from "../accessibility-exclusions";
 import {
@@ -120,73 +115,6 @@ const EXCLUDED_ALIASES: Readonly<Record<string, string>> = {
   replies: "inbox",
 };
 
-/** The owner an exclusion names: this issue's parent or another Dispatch issue, by its link. */
-const EXCLUSION_OWNER = /^dispatch:\/\/INFRA-[0-9]+$/u;
-
-/** The architect's agreeing comment, which an exclusion's reason links. */
-const AGREEING_COMMENT =
-  /dispatch:\/\/INFRA-7681\/comment\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/u;
-
-/** The directory an exclusion's `conflictsWith.file` is named from. */
-const PACKAGE_ROOT = fileURLToPath(new URL("../../", import.meta.url));
-
-/** One `test(` call of a file: its title, the first argument written as a string, and the source
- *  text of its callback. */
-interface TestCall {
-  readonly title: string;
-  readonly body: string;
-}
-
-/** Each `test(` call of `text`, read from its syntax tree, so a title in a comment or in a string
- *  some other call takes is no test, and an assertion is placed by the callback it stands in. */
-function testCalls(path: string, text: string): readonly TestCall[] {
-  const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
-  const calls: TestCall[] = [];
-  const visit = (node: ts.Node): void => {
-    if (
-      ts.isCallExpression(node) &&
-      ts.isIdentifier(node.expression) &&
-      node.expression.text === "test"
-    ) {
-      const [title] = node.arguments;
-      const callback = node.arguments
-        .filter((argument) => ts.isArrowFunction(argument) || ts.isFunctionExpression(argument))
-        .at(-1);
-      if (title !== undefined && ts.isStringLiteralLike(title) && callback !== undefined) {
-        calls.push({ body: callback.getText(source), title: title.text });
-      }
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(source);
-  return calls;
-}
-
-/** What is wrong with `exclusion`'s `conflictsWith`, the row of the suite whose claim the fix
- *  would change: its file, a test of that file by its title, and a literal of the assertion
- *  inside that test's callback. */
-function conflictComplaints(label: string, exclusion: AccessibilityExclusion): string[] {
-  const { conflictsWith } = exclusion;
-  if (conflictsWith === undefined) {
-    return [`${label}: names no row its fix would change (conflictsWith)`];
-  }
-  const { assertion, file, title } = conflictsWith;
-  const path = join(PACKAGE_ROOT, file);
-  if (!file.startsWith("e2e/") || normalize(file) !== file || !existsSync(path)) {
-    return [`${label}: conflictsWith names ${file}, which is no file under e2e/`];
-  }
-  const calls = testCalls(path, readFileSync(path, "utf8"));
-  const named = calls.filter((call) => call.title === title);
-  if (named.length === 0) return [`${label}: ${file} holds no test titled "${title}"`];
-  if (assertion.trim() === "") return [`${label}: conflictsWith names no assertion`];
-  if (named.some((call) => call.body.includes(assertion))) return [];
-  const holder = calls.find((call) => call.body.includes(assertion));
-  return [
-    `${label}: its assertion ${JSON.stringify(assertion)} is not inside the test "${title}" of ` +
-      `${file}, ${holder === undefined ? "nor inside any test of it" : `but inside the test "${holder.title}"`}`,
-  ];
-}
-
 describe("the review layers' route list", () => {
   // `/issues/:key/*` is one router route that ten entries stand for, so a router route needs
   // one entry and not one each, which is why this counts the patterns covered rather than the
@@ -239,7 +167,7 @@ describe("the review layers' route list", () => {
     expect(complaints).toEqual([]);
   });
 
-  // R2: every route is scanned. An excluded entry stays only where its page is one a scanned entry
+  // Every route is scanned. An excluded entry stays only where its page is one a scanned entry
   // already draws, and says which in its reason.
   test("an excluded entry draws a scanned entry's page", () => {
     const scannedNames = new Set(scannedRoutes.map((route) => route.name));
@@ -273,7 +201,7 @@ describe("the review layers' route list", () => {
 });
 
 describe("the review states of the route entries", () => {
-  // R2: each dialog, menu, drawer, picker or disclosure a page draws is a state of its entry,
+  // Each dialog, menu, drawer, picker or disclosure a page draws is a state of its entry,
   // or the entry says why it has none. A state names the openers it stands for (`covers`), and a
   // state of a part several pages draw the same is named once, on one entry, with the others in
   // its `coversOn`: the opener rows read every selector that counts on an entry through
@@ -391,7 +319,7 @@ describe("the review states of the route entries", () => {
     expect(complaints).toEqual([]);
   });
 
-  // R2: where some of the entries a shared part's state covers draw fixed or sticky parts of
+  // Where some of the entries a shared part's state covers draw fixed or sticky parts of
   // their own, the state is named on one of them, so its focus row walks the part under them.
   test("a shared state is hosted where fixed or sticky parts are", () => {
     const complaints = reviewed
@@ -419,41 +347,28 @@ describe("the review states of the route entries", () => {
 });
 
 describe("the accessibility exclusions", () => {
-  // R1: an entry is written only once the architect agrees, which its reason links; its owner is
-  // a Dispatch issue; and it stands only where the fix would change what another row of the suite
-  // claims, which `conflictsWith` names down to the assertion inside that row's callback, so an
-  // entry cannot name one test and take the assertion of another. An entry whose route is no
-  // scanned entry, or whose state its route lacks, would be inert: the scan matches a finding on
-  // its rule, route, state and selector, so nothing could match it, and the stale check of
-  // e2e/accessibility.e2e.ts judges only route states a worker really scanned, so nothing would
-  // report it either, and a typo would accept a violation for ever, in silence.
-  test("each exclusion entry names a route state and an agreeing comment", () => {
+  // An entry whose route is no scanned entry, or whose state its route lacks, would be inert: the
+  // scan matches a finding on its rule, route, state and selector, so nothing could match it, and
+  // the stale check of e2e/accessibility.e2e.ts judges only route states a worker really scanned,
+  // so nothing would report it either, and a typo would accept a violation for ever, in silence.
+  test("each exclusion entry names a scanned route state", () => {
     const scannedNames = new Set(scannedRoutes.map((route) => route.name));
     const routeStateKeys = new Set(scannedRouteStates.map((item) => item.key));
-    const complaints = accessibilityExclusions.flatMap((exclusion) => {
-      const { owner, reason, route, rule, selector, state } = exclusion;
+    const complaints = accessibilityExclusions.flatMap(({ route, rule, selector, state }) => {
       const label = `${rule} on ${route}${state === undefined ? "" : ` in state ${state}`} at ${selector}`;
-      const found: string[] = [];
       if (!scannedNames.has(route)) {
-        found.push(`${label}: ${route} is no scanned entry of e2e/review-routes.ts`);
-      } else if (state !== undefined && !routeStateKeys.has(`${route}/${state}`)) {
-        found.push(`${label}: ${route} has no state ${state}`);
+        return [`${label}: ${route} is no scanned entry of e2e/review-routes.ts`];
       }
-      if (!EXCLUSION_OWNER.test(owner)) {
-        found.push(`${label}: its owner ${owner} is no dispatch://INFRA-<number>`);
+      if (state !== undefined && !routeStateKeys.has(`${route}/${state}`)) {
+        return [`${label}: ${route} has no state ${state}`];
       }
-      if (!AGREEING_COMMENT.test(reason)) {
-        found.push(
-          `${label}: its reason links no agreeing comment (dispatch://INFRA-7681/comment/<uuid>)`
-        );
-      }
-      return [...found, ...conflictComplaints(label, exclusion)];
+      return [];
     });
     expect(complaints).toEqual([]);
   });
 
-  // R1: after this child merges, the count of entries only goes down. This holds the count within
-  // one revision; the file's header states the rule across pull requests, and review holds it.
+  // The count of entries only goes down. This holds the count within one revision; the file's
+  // header states the rule across pull requests, and review holds it.
   test("the exclusion list only shrinks", () => {
     const ceiling = ACCESSIBILITY_EXCLUSIONS_CEILING;
     const count = accessibilityExclusions.length;

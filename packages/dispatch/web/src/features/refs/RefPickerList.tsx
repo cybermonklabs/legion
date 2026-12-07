@@ -56,26 +56,18 @@ export function RefPickerParties({
   if (picker.parties === "listed") return null;
   if (picker.parties === "refilling") {
     return (
-      <PickerGridNote>
-        <p
-          className={`px-3 py-2 text-sm ${textMutedOnSurface}`}
-          data-testid="agent-list-refilling"
-          role="status"
-        >
-          {words.parties.refilling}
-        </p>
+      <PickerGridNote role="status" testId="agent-list-refilling" tone={textMutedOnSurface}>
+        {words.parties.refilling}
       </PickerGridNote>
     );
   }
   const danger = picker.parties === "unreachable";
   return (
-    <PickerGridNote>
-      <p
-        className={`px-3 py-2 text-sm ${danger ? dangerText : textMutedOnSurface}`}
-        data-testid={danger ? "agent-list-unreachable" : "agent-list-loading"}
-      >
-        {words.parties[picker.parties]}
-      </p>
+    <PickerGridNote
+      testId={danger ? "agent-list-unreachable" : "agent-list-loading"}
+      tone={danger ? dangerText : textMutedOnSurface}
+    >
+      {words.parties[picker.parties]}
     </PickerGridNote>
   );
 }
@@ -107,47 +99,27 @@ export function RefPickerNotes({
   return (
     <PickerGridRows>
       {picker.instruction === undefined ? null : (
-        <PickerGridNote>
-          <p
-            className={`px-3 py-2 text-xs ${textMutedOnSurface}`}
-            data-testid="ref-picker-instruction"
-          >
-            {picker.instruction}
-          </p>
+        <PickerGridNote small testId="ref-picker-instruction" tone={textMutedOnSurface}>
+          {picker.instruction}
         </PickerGridNote>
       )}
       {picker.partsNote === undefined ? null : (
-        <PickerGridNote>
-          <p
-            className={`px-3 py-2 text-sm ${textMutedOnSurface}`}
-            data-testid="ref-picker-no-parts"
-          >
-            {picker.partsNote}
-          </p>
+        <PickerGridNote testId="ref-picker-no-parts" tone={textMutedOnSurface}>
+          {picker.partsNote}
         </PickerGridNote>
       )}
       <RefPickerParties picker={picker} words={words} />
       {picker.searchFailure === undefined ? null : (
-        <PickerGridNote>
-          <p className={`px-3 py-2 text-sm ${dangerText}`} role="status">
-            {picker.searchFailure}
-          </p>
+        <PickerGridNote role="status" tone={dangerText}>
+          {picker.searchFailure}
         </PickerGridNote>
       )}
       {state === undefined ? null : (
-        <PickerGridNote>
-          {state === "unreachable" ? (
-            <p className={`px-3 py-2 text-sm ${dangerText}`} data-testid="ref-picker-unreachable">
-              {words.states.unreachable}
-            </p>
-          ) : (
-            <p
-              className={`px-3 py-2 text-sm ${textMutedOnSurface}`}
-              data-testid={`ref-picker-${state}`}
-            >
-              {words.states[state]}
-            </p>
-          )}
+        <PickerGridNote
+          testId={`ref-picker-${state}`}
+          tone={state === "unreachable" ? dangerText : textMutedOnSurface}
+        >
+          {words.states[state]}
         </PickerGridNote>
       )}
     </PickerGridRows>

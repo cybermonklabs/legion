@@ -12,8 +12,10 @@ import { accessibilityExclusions } from "../accessibility-exclusions";
 import { type Impact, SETTLED } from "../accessibility-gate";
 import { rowTimes } from "./shard-weights";
 
-// R1's independent contract, deliberately not imported from the producer.
-const R1_AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
+// The tags a head capture's scan names, exactly: WCAG 2.0, 2.1 and 2.2, levels A and AA. A copy,
+// not an import of the scan's own `AXE_TAGS`, so a scan whose tags drift fails this reader rather
+// than moving it along.
+const REQUIRED_AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 const IMPACTS: readonly Impact[] = ["critical", "serious", "moderate", "minor"];
 const SCAN = "accessibility.e2e.ts";
 const FOCUS = "focus-not-obscured.e2e.ts";
@@ -406,11 +408,11 @@ export function readEvidence(input: EvidenceInput): AccessibilityEvidence {
             text(tag, `${label} tag`)
           );
           reading.tags = tags;
-          const missing = R1_AXE_TAGS.filter((tag) => !tags.includes(tag));
-          const extra = tags.filter((tag) => !R1_AXE_TAGS.includes(tag));
+          const missing = REQUIRED_AXE_TAGS.filter((tag) => !tags.includes(tag));
+          const extra = tags.filter((tag) => !REQUIRED_AXE_TAGS.includes(tag));
           if (missing.length || extra.length || new Set(tags).size !== tags.length) {
             errors.push(
-              `${label}: R1_AXE_TAGS missing [${missing.join(", ")}], unexpected [${extra.join(", ")}], tags=${JSON.stringify(tags)}`
+              `${label}: REQUIRED_AXE_TAGS missing [${missing.join(", ")}], unexpected [${extra.join(", ")}], tags=${JSON.stringify(tags)}`
             );
           }
           if (runOnly.type !== "tag") errors.push(`${label}: runOnly.type must be tag`);

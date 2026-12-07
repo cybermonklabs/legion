@@ -14,7 +14,7 @@ import {
 } from "../review-routes";
 
 /**
- * R2: each dialog, menu, drawer, picker or disclosure a page draws is a review state of its
+ * Each dialog, menu, drawer, picker or disclosure a page draws is a review state of its
  * entry. The opener rows of the scan read the openers a page draws, but a popup whose opener
  * carries no mark, or which no seeded page draws, is one they never see. So this reads the class
  * from the source instead: every file under `web/src` that draws a popup, each of which a state

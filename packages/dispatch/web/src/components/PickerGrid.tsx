@@ -71,16 +71,38 @@ export function PickerGridRow({
 
 /**
  * A line of the grid that offers no choice: a notice, an instruction, or the words of a list
- * that is loading, empty or unreachable. It is a row of one gridcell with no `aria-selected`, so
- * it is not selectable. Its content keeps its own roles, such as `status` for a live notice.
+ * that is loading, empty or unreachable, drawn as one paragraph in its `tone`. It is a row of one
+ * gridcell with no `aria-selected`, so it is not selectable. The paragraph carries `role`, such as
+ * `status` for a live notice.
  */
-export function PickerGridNote({ children }: { children: ReactNode }): ReactNode {
+export function PickerGridNote({
+  children,
+  role,
+  small = false,
+  testId,
+  tone,
+}: {
+  children: ReactNode;
+  /** The paragraph's role: `status` for a notice read out as it arrives. */
+  role?: "status";
+  /** An instruction's smaller type (`text-xs`) rather than a notice's (`text-sm`). */
+  small?: boolean;
+  testId?: string;
+  /** The paragraph's text colour class. */
+  tone: string;
+}): ReactNode {
   return (
     // biome-ignore lint/a11y/useSemanticElements: This nonselectable message is a row of the div-based picker grid, not a row of a native table.
     <div role="row" tabIndex={-1}>
       {/* biome-ignore lint/a11y/useSemanticElements: The notice keeps its live status and content inside this composite row. A native td cannot be used outside a tr. */}
       <div role="gridcell" tabIndex={-1}>
-        {children}
+        <p
+          className={`px-3 py-2 ${small ? "text-xs" : "text-sm"} ${tone}`}
+          data-testid={testId}
+          role={role}
+        >
+          {children}
+        </p>
       </div>
     </div>
   );

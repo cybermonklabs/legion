@@ -22,9 +22,8 @@ import { type ElementDescription, withElementDescriber } from "./element-descrip
 import { settledValue } from "./settled";
 
 /** Maximum Tab presses `walkFocus` takes before stopping and failing the row.
- *  The most presses a settled page took was 164 (`project-issues`, measured 2026-12-04),
- *  and a state adds only what it reveals, so 400 is more than twice the most measured, and a walk
- *  that reaches it fails. */
+ *  The most presses a settled page took was 164 (`project-issues`), and a state adds only what it
+ *  reveals, so 400 is more than twice the most measured, and a walk that reaches it fails. */
 export const FOCUS_BOUND = 400;
 
 /** How long a covered reading must stay covered on every animation frame before counting as a
@@ -35,11 +34,11 @@ export const FOCUS_BOUND = 400;
 export const COVER_RECHECK_MS = 500;
 
 /** What stopped a `walkFocus` run. */
-export type FocusStopReason = "left the page" | "came back" | "state closed" | "bound";
+type FocusStopReason = "left the page" | "came back" | "state closed" | "bound";
 
 /** A fixed or sticky element whose drawn boxes paint above the focused element and intersect its
  *  visible box. */
-export interface CoveringPart {
+interface CoveringPart {
   readonly description: ElementDescription;
   readonly position: "fixed" | "sticky";
   readonly boxes: readonly Edges[];
@@ -57,7 +56,7 @@ export interface FocusCoverReading {
 }
 
 /** Options passed to `readFocusCover` when settling across frames or rechecking a cover. */
-export interface ReadFocusCoverOptions {
+interface ReadFocusCoverOptions {
   /** When set, takes two readings at least this many animation frames apart and reports whether
    *  their verdicts and geometry agreed (`settled`). */
   readonly settleFrames?: number;
@@ -69,14 +68,14 @@ export interface ReadFocusCoverOptions {
 /** What `readFocusCover` returns in every mode: the reading, whether it settled, and whether it
  *  stayed covered. With no option it is one reading, settled, that stayed covered where it is
  *  covered; `settleFrames` and `recheckMs` say how each mode reads the other two. */
-export interface FocusCoverSample {
+interface FocusCoverSample {
   readonly reading: FocusCoverReading;
   readonly settled: boolean;
   readonly stayedCovered: boolean;
 }
 
 /** A persistently covered focused element recorded by `walkFocus`. */
-export interface CoveredFocusEntry {
+interface CoveredFocusEntry {
   readonly id: number;
   readonly element: ElementDescription;
   readonly visibleBox: Edges;
@@ -84,13 +83,13 @@ export interface CoveredFocusEntry {
 }
 
 /** A focused element whose visible box had zero area. */
-export interface UnseenFocusEntry {
+interface UnseenFocusEntry {
   readonly id: number;
   readonly element: ElementDescription;
 }
 
 /** Options for `walkFocus`. */
-export interface WalkFocusOptions {
+interface WalkFocusOptions {
   readonly bound?: number;
   readonly witness?: Locator;
   readonly route?: string;
@@ -98,7 +97,7 @@ export interface WalkFocusOptions {
 }
 
 /** Outcome of `walkFocus`. */
-export interface WalkFocusResult {
+interface WalkFocusResult {
   readonly presses: number;
   readonly focused: number;
   readonly stop: FocusStopReason;
@@ -131,7 +130,7 @@ export function formatFocusElement(description: ElementDescription): string {
 }
 
 /** Formats the `FOCUS-COVERED` log line printed whenever a persistent cover is found. */
-export function focusCoveredLine({
+function focusCoveredLine({
   route,
   state,
   element,

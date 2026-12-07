@@ -16,7 +16,7 @@ const IMPACTS: readonly Impact[] = ["critical", "serious", "moderate", "minor"];
 export const SETTLED = "settled";
 
 /** The part of one node of an axe violation the gate reads. */
-export interface AxeNode {
+interface AxeNode {
   readonly impact?: string | null;
   /** One selector per frame, outermost first; a shadow root's path is a list of its own. */
   readonly target: readonly (string | readonly string[])[];
@@ -36,7 +36,7 @@ export interface AxeResult {
 }
 
 /** What the gate makes of one scan. */
-export interface AxeJudgement {
+interface AxeJudgement {
   /** The violation nodes by impact, counted by node and not by rule, an accepted node among
    *  them: a rule that fires in twelve places is twelve things to fix. A node to which axe gives
    *  no impact is in none of the four. */
@@ -52,7 +52,7 @@ export interface AxeJudgement {
 
 /** The route state an exclusion covers, as `scannedRouteStates` keys it: `<entry>` for the
  *  settled page, `<entry>/<state>` for a state. */
-export function exclusionRouteState(exclusion: AccessibilityExclusion): string {
+function exclusionRouteState(exclusion: AccessibilityExclusion): string {
   return exclusion.state === undefined ? exclusion.route : `${exclusion.route}/${exclusion.state}`;
 }
 

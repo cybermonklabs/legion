@@ -6,7 +6,7 @@ import type { Page } from "@playwright/test";
 
 /** One plotted point of the delivery timeline: its series' name and, where a point is named
  *  directly, its x column and timestamp. */
-export interface ChartShape {
+interface ChartShape {
   readonly series: string;
   readonly x?: number;
   readonly at?: string;

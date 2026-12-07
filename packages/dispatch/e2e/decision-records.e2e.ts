@@ -222,8 +222,7 @@ test("a decision written as a list keeps its link and its key, and anchors its C
 // markdown itself, as the margin card does, so each block is drawn once, with its own text and
 // nothing else. The reading this row refuses is the one two rounds of an earlier change got
 // wrong: a body handed a text that is not its own draws that whole text in every slot.
-// No `@pr` tag: the pull-request lane's 350 rows are full, and the architect moved this row to the
-// full lane rather than raise the pull-request lane's row budget
+// No `@pr` tag: the pull-request lane is at its row budget
 // (`e2e/__tests__/pull-request-lane.test.ts`).
 // The fallback this row reads is the client's own - the server's display trees taken out - and
 // `DecisionsPanel`'s unit rows draw an answer with no reading block by block, so the full lane at

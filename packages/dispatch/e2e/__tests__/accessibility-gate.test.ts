@@ -60,7 +60,6 @@ function varied(nodeImpact: string | undefined, ruleImpact: string | undefined):
 /** An exclusion of the captured rule's first node, on `route` and `state`. */
 function entryFor(route: string, state?: string): AccessibilityExclusion {
   return {
-    conflictsWith: { assertion: "toBeVisible()", file: "e2e/artifacts.e2e.ts", title: "a row" },
     owner: "dispatch://INFRA-7102",
     reason: "Planted by the gate's own test.",
     route,

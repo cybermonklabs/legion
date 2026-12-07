@@ -312,8 +312,7 @@ test("a withdrawn question the reader was answering keeps its text in the column
 });
 
 // An ask answered and refused: the server's No keeps the question in the column with a Retry,
-// rather than losing the answer. No `@pr` tag: the pull-request lane's 350 rows are full, and the
-// architect moved this row to the full lane rather than raise the pull-request lane's row budget
+// rather than losing the answer. No `@pr` tag: the pull-request lane is at its row budget
 // (`e2e/__tests__/pull-request-lane.test.ts`). This row's refusal is a `page.route` answer of 400,
 // not the server's own, and the Inbox's unit rows hold the refusal and its Retry, so the full lane
 // at the merge queue and the nightly runs it.

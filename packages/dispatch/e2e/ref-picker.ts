@@ -29,7 +29,7 @@ export function pickerChoices(list: Locator): Locator {
 }
 
 /** The row of `list` the reader can take that `name` names, as `getByRole` reads a name. */
-export function pickerChoice(
+function pickerChoice(
   list: Locator,
   name: string | RegExp,
   { exact }: { exact?: boolean } = {}

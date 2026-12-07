@@ -47,7 +47,7 @@ declare global {
 }
 
 /** Installs `window.__dispatchDescribeElement` on `page` where it is not already set. */
-export async function ensureElementDescriber(page: Page): Promise<void> {
+async function ensureElementDescriber(page: Page): Promise<void> {
   await page.evaluate(() => {
     if (window.__dispatchDescribeElement !== undefined) return;
 
