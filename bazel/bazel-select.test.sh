@@ -1107,17 +1107,20 @@ check "  the three legs run each test of the unit's patterns once" \
 check "  and the step says why" \
   "$(contains "$no_artifact_out" "::warning::bazel-test: ci.yaml's first job (changes) ended failure, so daemon-go/legs runs whole")"
 # changes succeeded and this leg's download failed: the other legs run their files, so a share of
-# the unit whole here could leave a reached target unrun; the leg fails, whether or not changes
-# was handed in, and runs nothing.
-for changes in "$SUCCEEDED" ""; do
-  handed="succeeded"
-  [ -n "$changes" ] || handed="not handed in"
-  run_action_step "$run" "$changes" 1 false failure
-  check "the download failed, changes $handed: exit 1, and no bazel test runs" \
-    "$(is "$action_status/$(cat "$run/ran.log")" 1/)"
-  check "  naming the download" \
-    "$(contains "$action_out" "::error::bazel-test: the download of the artifact bazel-reached ended failure")"
-done
+# the unit whole here could leave a reached target unrun; the leg fails and runs nothing.
+run_action_step "$run" "$SUCCEEDED" 1 false failure
+check "the download failed, changes succeeded: exit 1, and no bazel test runs" \
+  "$(is "$action_status/$(cat "$run/ran.log")" 1/)"
+check "  naming the download" \
+  "$(contains "$action_out" "::error::bazel-test: the download of the artifact bazel-reached ended failure")"
+# No changes was handed in, as in a run with no first job (dispatch-browser-nightly.yaml's call of
+# dispatch-browser.yaml): every leg's download fails alike, so each runs its share of the unit
+# whole, and together the legs run the whole unit.
+run_action_step "$run" "" 1 false failure
+check "the download failed, no changes handed in: exits 0, on its share of the unit whole" \
+  "$(is "$action_status/$ran" "0/$(whole_share 1)")"
+check "  and says why" \
+  "$(contains "$action_out" "::warning::bazel-test: no changes was handed in and the artifact bazel-reached did not download, so daemon-go/legs runs whole")"
 run_action_step "$run" "$SUCCEEDED" 1 true failure
 check "list-only, the download failed, changes succeeded: exit 1, and no labels" "$(is "$action_status/$labels" 1/)"
 # The download succeeded and holds no file for this leg, as for a leg of a fixed matrix wider than

@@ -92,15 +92,17 @@ and runs `.github/actions/bazel-test` (`bazel test --config=ci <flags>` or `buil
 `whole` files through `bazel/bazel-select.sh leg`), uploading `bazel-bep-<job>-<unit>-<leg>` with
 the Build Event Protocol file and, for each target, its log (`test.log`), its JUnit report
 (`test.xml`) and its undeclared test outputs.
-When `changes` did not succeed (no artifact at all when it failed before its upload step), or
-`bazel-reached` holds no file for the leg (a fixed legs matrix wider than the legs the answer gave
-the unit), `.github/actions/bazel-test` runs the unit whole:
+When `changes` did not succeed (no artifact at all when it failed before its upload step), when no
+`changes` was handed in and `bazel-reached` did not download (a run with no first job, such as
+dispatch-browser-nightly.yaml's call of dispatch-browser.yaml, where every leg falls back alike),
+or `bazel-reached` holds no file for the leg (a fixed legs matrix wider than the legs the answer
+gave the unit), `.github/actions/bazel-test` runs the unit whole:
 it writes the unit's patterns, as `bazel/bazel-select.sh units` reads them from the workflows,
 into a `whole` file and takes the leg's share of them over the unit's `[<legs>]`, as for a unit
-the answer runs whole. A leg whose download of `bazel-reached` failed while `changes` succeeded,
-or with no `changes` handed in, fails with an `::error` instead: the other legs run their own
-files, so its share of the unit whole could leave out a target its file named, and the run would
-read green. Failing keeps the leg's time bound, which running the whole unit on one leg would not.
+the answer runs whole. A leg whose download of `bazel-reached` failed while `changes` succeeded
+fails with an `::error` instead: the other legs run their own files, so its share of the unit
+whole could leave out a target its file named, and the run would read green. Failing keeps the
+leg's time bound, which running the whole unit on one leg would not.
 Each bazel-test step passes the action `toJSON(needs.changes)` (`changes: ${{ inputs.ci-ok-changes }}`)
 for that, since an action cannot read `needs`, but .github/workflows/browser-image.yaml's: that
 file is part of the browser image's recipe, so an edit to it moves the hash
