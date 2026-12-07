@@ -90,7 +90,7 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
   ```
 
   In every target, a key that follows a module directory and a `/` belongs to that module, the longest such directory counting: a scoped envoy map leaves `internal/redact` in `'packages/daemon/internal/redact/**'` alone.
-  A scoped map is refused (`symbols-scope`) where a source sits in no module, where its sources sit in two or more modules, and where a source is a module's root, whose `go.mod` moves with it.
+  A scoped map is refused (`symbols-scope`) where a source sits in no module, where its sources sit in two or more modules, and where a source is a module's root or its `go.mod`, since the map would move that `go.mod`.
   A `symbols_scope` other than `module`, or one on a map with no `symbols`, is refused.
   A build older than the field refuses a map that has it as an unknown field: build `legion-carry` from `main` ("Build `legion-carry`", above).
 

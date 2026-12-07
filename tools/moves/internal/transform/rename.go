@@ -32,13 +32,13 @@ type renamePair struct {
 }
 
 // textNeedle is one string a file_rename rewrites in its non_go_targets. A tree path is followed
-// by '.' in a sibling file's name (asks.go beside asks/), which is no reference to it. A scoped
-// needle is a symbols key of a map with symbols_scope "module", which matches only in text
-// relative to the move's module (symbolScope).
+// by '.' in a sibling file's name (asks.go beside asks/), which is no reference to it. A symbol
+// needle is a symbols key; in a map with symbols_scope "module" it matches only in text relative
+// to the move's module (symbolScope).
 type textNeedle struct {
 	old, new string
 	treePath bool
-	scoped   bool
+	symbol   bool
 }
 
 // renameTree moves every tracked path under each source to its destination, rewrites Go imports
@@ -115,7 +115,7 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 		}
 	}
 	for old, new := range m.Symbols {
-		text = append(text, textNeedle{old: old, new: new, scoped: scope != nil})
+		text = append(text, textNeedle{old: old, new: new, symbol: true})
 		needles = append(needles, old)
 	}
 	slices.SortFunc(text, func(a, b textNeedle) int { return len(b.old) - len(a.old) })
@@ -405,18 +405,21 @@ type symbolScope struct {
 }
 
 // newSymbolScope is the scope of map m, whose symbols_scope is "module", on a tree. It refuses
-// (symbols-scope) a source that sits in no module; a source that is a module's root, whose go.mod
-// moves with it, so that a second application would find the source in another module; and
-// sources that sit in two or more modules.
+// (symbols-scope) a source that sits in no module; a source that is its module's root or that
+// root's go.mod, whose move takes the module's go.mod away, so that a second application would
+// find the source in another module or in none; and sources that sit in two or more modules.
 func newSymbolScope(m manifest.Manifest, entries []gitx.Entry, byPath map[string]gitx.Entry) (*symbolScope, error) {
-	var outside, roots, placed, modules []string
+	var outside, roots, rootModules, placed, modules []string
 	for _, source := range m.Sources {
 		root, ok := moduleRoot(byPath, source)
 		switch {
 		case !ok:
 			outside = append(outside, source)
-		case root == source:
+		case root == source || source == path.Join(root, "go.mod"):
 			roots = append(roots, source)
+			if !slices.Contains(rootModules, root) {
+				rootModules = append(rootModules, root)
+			}
 		default:
 			placed = append(placed, refuse.Path(source)+" in "+refuse.Path(root))
 			if !slices.Contains(modules, root) {
@@ -439,8 +442,8 @@ func newSymbolScope(m manifest.Manifest, entries []gitx.Entry, byPath map[string
 			fmt.Sprintf("before map %s merges, drop symbols_scope from it or move only sources that sit under one go.mod; on a carry, keep the go.mod at or above %s that the map's own tree has, commit, and run legion-carry again", m.ID, refuse.Paths(outside)))
 	case len(roots) > 0:
 		return nil, refusal(
-			fmt.Sprintf("%s holds a go.mod, which moves with it, so a second application of the map would find the source in another module", refuse.Paths(roots)),
-			fmt.Sprintf("before map %s merges, drop symbols_scope from it or move the packages under %s rather than the module's root; on a carry, move the go.mod at %s out of the source in your branch, commit, and run legion-carry again", m.ID, refuse.Paths(roots), refuse.Paths(roots)))
+			fmt.Sprintf("moving %s moves the go.mod of its module, so a second application of the map would find the source in another module or in none", refuse.Paths(roots)),
+			fmt.Sprintf("before map %s merges, drop symbols_scope from it or move the packages under %s rather than the module's root or its go.mod; on a carry, move the go.mod at %s in your branch to a path the map does not move, commit, and run legion-carry again", m.ID, refuse.Paths(rootModules), refuse.Paths(rootModules)))
 	case len(modules) > 1:
 		return nil, refusal(
 			fmt.Sprintf("its sources sit in %d modules: %s", len(modules), strings.Join(placed, ", ")),
@@ -493,20 +496,15 @@ func (s *symbolScope) at(name string, content []byte) func(i int) bool {
 // spaces and of one pair of matching quotes. Every top-level line ends the section before it, and
 // one with no key, such as "---" or "- x", opens none.
 func (s *symbolScope) sections(content []byte) (sections [][2]int, keyed bool) {
-	open := -1
-	for start := 0; start < len(content); {
-		next := len(content)
-		if n := bytes.IndexByte(content[start:], '\n'); n >= 0 {
-			next = start + n + 1
-		}
-		switch content[start] {
+	open, start := -1, 0
+	for line := range bytes.Lines(content) {
+		switch line[0] {
 		case ' ', '\t', '#', '\n', '\r':
 		default:
 			if open >= 0 {
 				sections = append(sections, [2]int{open, start})
 				open = -1
 			}
-			line := content[start:next]
 			if colon := bytes.IndexByte(line, ':'); colon >= 0 {
 				key := bytes.Trim(line[:colon], " ")
 				if len(key) >= 2 && (key[0] == '"' || key[0] == '\'') && key[len(key)-1] == key[0] {
@@ -520,7 +518,7 @@ func (s *symbolScope) sections(content []byte) (sections [][2]int, keyed bool) {
 				}
 			}
 		}
-		start = next
+		start += len(line)
 	}
 	if open >= 0 {
 		sections = append(sections, [2]int{open, len(content)})
@@ -649,9 +647,9 @@ func nameByte(b byte) bool {
 // or is '.' that does not begin a sibling file's suffix the tree holds. Text that already reads
 // the new form is left alone, so a second application changes nothing. The ranges keep, in
 // order, are the relative specifiers of a TypeScript or JavaScript file, which only the specifier
-// pass rewrites: they are copied as they are, and no needle reaches into one. A scoped needle
-// matches only at an offset inScope accepts; a map without symbols_scope has no scoped needle,
-// and passes no inScope.
+// pass rewrites: they are copied as they are, and no needle reaches into one. A symbol needle
+// matches only at an offset inScope accepts where inScope is set; a map without symbols_scope
+// passes none, and its symbol needles match at every path boundary.
 func rewriteText(content []byte, needles []textNeedle, treeHas func(string) bool, keep []span, inScope func(int) bool) []byte {
 	var out bytes.Buffer
 	for i := 0; i < len(content); {
@@ -690,7 +688,7 @@ func rewriteText(content []byte, needles []textNeedle, treeHas func(string) bool
 			if k := strings.Index(n.new, n.old); k >= 0 && i >= k && bytes.HasPrefix(content[i-k:], []byte(n.new)) {
 				continue
 			}
-			if n.scoped && !inScope(i) {
+			if n.symbol && inScope != nil && !inScope(i) {
 				continue
 			}
 			out.WriteString(n.new)

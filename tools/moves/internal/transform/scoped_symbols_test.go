@@ -84,30 +84,6 @@ func envoyScopedMap() manifest.Manifest {
 	}
 }
 
-// sameLines fails the test where got differs from want, naming each line of file that differs:
-// its number, what it holds and what it should hold.
-func sameLines(t *testing.T, file, got, want string) {
-	t.Helper()
-	gotLines, wantLines := strings.Split(got, "\n"), strings.Split(want, "\n")
-	differs := false
-	for i := range max(len(gotLines), len(wantLines)) {
-		var g, w string
-		if i < len(gotLines) {
-			g = gotLines[i]
-		}
-		if i < len(wantLines) {
-			w = wantLines[i]
-		}
-		if g != w {
-			t.Errorf("line %d of %s is %q, want %q", i+1, file, g, w)
-			differs = true
-		}
-	}
-	if differs {
-		t.Fatalf("%s reads\n%s", file, got)
-	}
-}
-
 // A map whose symbols are scoped to its module rewrites a symbols key only in that module's text:
 // in the legs file's envoy section and nowhere in its daemon section or header, under
 // packages/envoy and not under packages/daemon in a workflow's paths, and in a script where no
@@ -138,15 +114,15 @@ func TestRenameScopesSymbolsToTheMovesModule(t *testing.T) {
       - clock
       - clock/clocktest
 `, 1)
-			sameLines(t, ".github/go-legs.yaml", testrepo.Show(t, dir, got, ".github/go-legs.yaml"), strings.TrimSuffix(want, "\n"))
+			testrepo.SameLines(t, ".github/go-legs.yaml", testrepo.Show(t, dir, got, ".github/go-legs.yaml"), strings.TrimSuffix(want, "\n"))
 		}},
 		{"docs-pages: the envoy path is rewritten and the daemon path is not", func(t *testing.T) {
 			want := strings.Replace(twoModuleDocsPages, "'packages/envoy/internal/redact/**'", "'packages/envoy/redact/**'", 1)
-			sameLines(t, ".github/workflows/docs-pages.yaml", testrepo.Show(t, dir, got, ".github/workflows/docs-pages.yaml"), strings.TrimSuffix(want, "\n"))
+			testrepo.SameLines(t, ".github/workflows/docs-pages.yaml", testrepo.Show(t, dir, got, ".github/workflows/docs-pages.yaml"), strings.TrimSuffix(want, "\n"))
 		}},
 		{"other text: a module-relative name is rewritten and the daemon's path is not", func(t *testing.T) {
 			want := strings.Replace(twoModuleLegsScript, `remove("internal/clock")`, `remove("clock")`, 1)
-			sameLines(t, ".github/scripts/legs.py", testrepo.Show(t, dir, got, ".github/scripts/legs.py"), strings.TrimSuffix(want, "\n"))
+			testrepo.SameLines(t, ".github/scripts/legs.py", testrepo.Show(t, dir, got, ".github/scripts/legs.py"), strings.TrimSuffix(want, "\n"))
 		}},
 		{"second application: the map applied to its own result gives the same tree", func(t *testing.T) {
 			again, err := transform.Apply(ctx, r, got, m)
@@ -165,16 +141,16 @@ func TestRenameScopesSymbolsToTheMovesModule(t *testing.T) {
 			row.check(t)
 		})
 	}
-	for _, row := range rows {
-		if ran[row.name] != 1 {
-			t.Errorf("row %q ran %d times, want once", row.name, ran[row.name])
+	for name, count := range ran {
+		if count != 1 {
+			t.Errorf("row %q ran %d times, want once", name, count)
 		}
 	}
 }
 
 // A map whose symbols are scoped to its module is refused (symbols-scope), naming the map, where
 // its sources sit in two modules, where a source sits in no module, and where a source is a
-// module's root, whose go.mod would move with it.
+// module's root or its go.mod, which the map would move.
 func TestRenameRefusesASymbolsScopeWithNoOneModule(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -211,6 +187,12 @@ func TestRenameRefusesASymbolsScopeWithNoOneModule(t *testing.T) {
 			m:     scoped([]string{"packages/envoy"}, []string{"packages/relay"}),
 			names: []string{"packages/envoy"},
 		},
+		{
+			name:  "a source that is a module's go.mod",
+			files: twoModuleFiles(),
+			m:     scoped([]string{"packages/envoy/go.mod"}, []string{"packages/envoy/module.mod"}),
+			names: []string{"packages/envoy/go.mod"},
+		},
 	}
 	if len(rows) == 0 {
 		t.Fatal("the table holds no row")
@@ -235,9 +217,9 @@ func TestRenameRefusesASymbolsScopeWithNoOneModule(t *testing.T) {
 			}
 		})
 	}
-	for _, row := range rows {
-		if ran[row.name] != 1 {
-			t.Errorf("row %q ran %d times, want once", row.name, ran[row.name])
+	for name, count := range ran {
+		if count != 1 {
+			t.Errorf("row %q ran %d times, want once", name, count)
 		}
 	}
 }

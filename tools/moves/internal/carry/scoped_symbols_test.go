@@ -1,13 +1,10 @@
 package carry_test
 
 import (
-	"context"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/moves/internal/carry"
-	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
@@ -81,7 +78,6 @@ packages/envoy:
 // rewritten at the branch's new place, and the daemon section stays as the branch has it.
 func TestCarryScopesSymbolsToTheMovesModule(t *testing.T) {
 	testrepo.Isolate(t)
-	ctx := context.Background()
 	m := manifest.Manifest{
 		ID: "20261207120000-envoy-redact", Kind: manifest.FileRename,
 		Sources:      []string{"packages/envoy/internal/redact", "packages/envoy/internal/clock"},
@@ -106,10 +102,7 @@ func TestCarryScopesSymbolsToTheMovesModule(t *testing.T) {
 				files[root+"/internal/clock/clocktest/clocktest.go"] = "package clocktest\n"
 			}
 			dir := testrepo.Init(t, files)
-			r, err := gitx.Open(ctx, dir)
-			if err != nil {
-				t.Fatal(err)
-			}
+			r := openRepo(t, dir)
 			base := testrepo.Git(t, dir, "rev-parse", "HEAD")
 			upstream := testrepo.MoveCommit(t, r, base, m)
 			testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
@@ -126,25 +119,7 @@ func TestCarryScopesSymbolsToTheMovesModule(t *testing.T) {
 			if !slices.Equal(o.result.Moves, []string{m.ID}) {
 				t.Fatalf("Moves = %v, want [%s]", o.result.Moves, m.ID)
 			}
-			got := testrepo.Show(t, dir, "HEAD", ".github/go-legs.yaml")
-			gotLines, wantLines := strings.Split(got, "\n"), strings.Split(carriedLegs, "\n")
-			differs := false
-			for i := range max(len(gotLines), len(wantLines)) {
-				var g, w string
-				if i < len(gotLines) {
-					g = gotLines[i]
-				}
-				if i < len(wantLines) {
-					w = wantLines[i]
-				}
-				if g != w {
-					t.Errorf("line %d of the carried .github/go-legs.yaml is %q, want %q", i+1, g, w)
-					differs = true
-				}
-			}
-			if differs {
-				t.Fatalf("the carried .github/go-legs.yaml reads\n%s", got)
-			}
+			testrepo.SameLines(t, "the carried .github/go-legs.yaml", testrepo.Show(t, dir, "HEAD", ".github/go-legs.yaml"), carriedLegs)
 		}},
 	}
 	if len(rows) == 0 {
@@ -157,9 +132,9 @@ func TestCarryScopesSymbolsToTheMovesModule(t *testing.T) {
 			row.check(t)
 		})
 	}
-	for _, row := range rows {
-		if ran[row.name] != 1 {
-			t.Errorf("row %q ran %d times, want once", row.name, ran[row.name])
+	for name, count := range ran {
+		if count != 1 {
+			t.Errorf("row %q ran %d times, want once", name, count)
 		}
 	}
 }
