@@ -24,8 +24,8 @@ type releasePodRuntime struct {
 }
 
 // PodWorkspaceWork is the pods' launcher read, which the fake runtime declares too.
-func (r releasePodRuntime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool) (runtime.WorkspaceWork, error) {
-	return r.releasePods.PodWorkspaceWork(ctx, issue, allHeads)
+func (r releasePodRuntime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	return r.releasePods.PodWorkspaceWork(ctx, issue, allHeads, mergedHeads)
 }
 
 // A daemon of a runtime that runs pods and no workflow — its configuration names no dispatch_url,

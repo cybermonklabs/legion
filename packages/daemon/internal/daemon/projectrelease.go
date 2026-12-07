@@ -106,8 +106,9 @@ const projectReleaseErrorInFull = "project release: an error in full; the result
 // claim's launch, which is where the background hold of an issue pod is read from (background),
 // and the session names each claim of an issue holds and whether the record holds the issue's pull
 // request merged, which the read of the issue's workspace carries to the shim (unpushedRead); the
-// end of a deleted pod's hold streaks, which the idle pass the mark holds would otherwise end only
-// after the next boot (stopAndDelete); and the standing records of the replacements of the
+// merged heads the record of an issue names, which its launcher's read leaves out (launcherRead);
+// the end of a deleted pod's hold streaks, which the idle pass the mark holds would otherwise end
+// only after the next boot (stopAndDelete); and the standing records of the replacements of the
 // project's issue pods, which the release settles before it deletes a pod, forgetting each one
 // whose act was not made (settleReplacements).
 type projectReleaseStore interface {
@@ -123,6 +124,7 @@ type projectReleaseStore interface {
 	ClaimActivity(ctx context.Context, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error)
 	ClaimHolds(ctx context.Context, project string, token claim.Token) ([]supervise.Hold, error)
 	PullRequestMerged(ctx context.Context, issue string) (bool, error)
+	MergedHeads(ctx context.Context, project, issue string) ([]string, error)
 	EndPodHoldStreaks(ctx context.Context, project, issue string) error
 	PodReplacements(ctx context.Context, project string) ([]store.PodReplacement, error)
 	ForgetPodReplacement(ctx context.Context, project, issue, operation string) error

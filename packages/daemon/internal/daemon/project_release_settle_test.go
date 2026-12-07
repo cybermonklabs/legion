@@ -61,8 +61,8 @@ func (p *roundPods) SuspendIssue(ctx context.Context, issue, _ string, authorize
 	return p.rt.EndIssuePod(ctx, issue, authorize, settle...)
 }
 
-func (p *roundPods) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool) (runtime.WorkspaceWork, error) {
-	return p.rt.PodWorkspaceWork(ctx, issue, allHeads)
+func (p *roundPods) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	return p.rt.PodWorkspaceWork(ctx, issue, allHeads, mergedHeads)
 }
 
 func (r *podUpdateRig) roundReleaser(ctx context.Context, mark *projectRelease) *projectReleaser {

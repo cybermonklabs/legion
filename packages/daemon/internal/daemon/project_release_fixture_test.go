@@ -183,6 +183,10 @@ func (s *releaseRecord) PullRequestMerged(context.Context, string) (bool, error)
 	return s.merged, s.mergedErr
 }
 
+// MergedHeads names none: no pull request of this store's issues merged, so the launcher's read
+// leaves nothing out.
+func (*releaseRecord) MergedHeads(context.Context, string, string) ([]string, error) { return nil, nil }
+
 // EndPodHoldStreaks ends nothing: no hold of this store's pods stands. The end of a deleted pod's
 // streaks is the store's own, which TestAProjectReleaseEndsTheHoldOfThePodItDeletes runs over a
 // real one.
@@ -280,7 +284,7 @@ func (p *releasePods) readAct(_ context.Context, act runtime.RecordedAct) (runti
 	return runtime.ActUncertain, nil
 }
 
-func (p *releasePods) PodWorkspaceWork(_ context.Context, issue string, _ bool) (runtime.WorkspaceWork, error) {
+func (p *releasePods) PodWorkspaceWork(_ context.Context, issue string, _ bool, _ []string) (runtime.WorkspaceWork, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.launcherReads = append(p.launcherReads, issue)
