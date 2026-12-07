@@ -236,7 +236,8 @@ A serving boot leaves a pending concurrent-index file unexecuted and unrecorded,
 It holds a real concurrent build beyond 300 seconds while the pinned previous broker serves within its existing startup bound.
 That broker starts once the builder's `pg_stat_progress_create_index` row shows the scan phase; one 300-second bound covers its health 200 and an authenticated route, with the route's login and enrollment.
 Each of those requests runs under that bound, and a failed request is a recorded status or failure kind, so the scenario still reaches its final index, version, process and SQLSTATE checks.
-`old-boot-lock-observations` samples `pg_locks` and `pg_stat_activity` every 20 ms from the builder's start to its version record.
+`old-boot-lock-observations` samples `pg_locks` and `pg_stat_activity` every 20 ms from the builder's start until the concurrent statement ends, at its version record or by an end of its own a sample sees (an error, a deadlock among them, or the builder's backend gone), which the evidence records as `statement_end`.
+A monitor that stopped while the statement still ran leaves `old-boot-lock-observations` UNKNOWN.
 While the concurrent statement runs, a sample with the builder's granted key `8330001` or the old boot waiting on it fails, as do a change of `pg_stat_database.deadlocks`, a reported `40P01`, and a `55P03` other than a retried version-table step that later succeeds.
 A gap above 100 ms, a failed sample query or no sample of the concurrent statement makes both race properties UNKNOWN, even beside such a failure, so that run never catches a control.
 It also checks work-pool capacity and authentication, idle context-aware runner retries, exclusion and uncertain-unlock backend disposal.

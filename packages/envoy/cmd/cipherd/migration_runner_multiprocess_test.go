@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -265,7 +266,10 @@ func awaitIdleRunnerRetries(t *testing.T, db *pgx.Conn, app string, e *auditEvid
 		var state, query string
 		var started time.Time
 		var idle, waiter bool
-		err := db.QueryRow(ctx, `select pid,state,query,query_start,xact_start is null and backend_xmin is null,
+		// A backend that has run no statement yet has no state, query or query_start: it reads as
+		// not yet idle after a try, and the next reading looks again.
+		err := db.QueryRow(ctx, `select pid,coalesce(state,''),coalesce(query,''),coalesce(query_start,'epoch'),
+			xact_start is null and backend_xmin is null,
 			exists(select from pg_locks l where l.pid=a.pid and l.locktype='advisory' and not l.granted)
 			from pg_stat_activity a where datname=current_database() and application_name=$1 limit 1`, app).Scan(&pid, &state, &query, &started, &idle, &waiter)
 		if err == pgx.ErrNoRows {
@@ -554,7 +558,10 @@ func (r raceResult) bootCauses() (failed, unknown []string) {
 }
 
 // lockCauses are old-boot-lock-observations' failed and unjudged parts. A violation a sample or a
-// process reported fails it; a missing, failed or gapped observation leaves it UNKNOWN.
+// process reported fails it; a missing, failed or gapped observation leaves it UNKNOWN, and so does
+// a monitor that stopped while the concurrent statement still ran. Otherwise the samples cover the
+// statement from the builder's start to its end, whether a sample saw its version record or an end
+// of its own: an error, a deadlock among them, or its backend gone (raceLocks.StatementEnd).
 func (r raceResult) lockCauses() (failed, unknown []string) {
 	check := func(ok bool, cause string) {
 		if !ok {
@@ -575,7 +582,7 @@ func (r raceResult) lockCauses() (failed, unknown []string) {
 	check(r.runner.OtherLockTimeouts == 0, "the runner reported a lock timeout outside a retried pre-build or version-record step")
 	check(r.runner.RetriedVersionTableTimeouts == 0 || r.migrateExit == 0 && r.finalRecords == 1, "a retried version-table lock timeout had no later successful attempt")
 	unknown = r.samplingGaps()
-	unread(r.locks.Ended == "version-record", "the monitor did not reach the version record")
+	unread(r.locks.StatementEnd != statementRunning, "the monitor stopped while the concurrent statement was still running")
 	unread(r.scanned && r.locks.OldBackendsSeen, "no sample saw the old boot's backends")
 	return failed, unknown
 }
@@ -605,12 +612,12 @@ func judgeObservation(e *auditEvidence, property auditProperty, caseName, expect
 }
 
 // runLongConcurrentBuild runs the head's explicit migrate command on a concurrent build of more
-// than 300 seconds and samples its locks from before its start to its version record. Once the
-// builder's progress row shows the scan phase it boots oldBroker, the previous serving binary, and
-// requires health 200 and an authenticated route, its login and enrollment included, within one
-// 300-second bound of that start. At the end the index is valid, its version applied, migrate
-// exited 0 and the old broker still serves. Every outcome a mutant can cause is an observation,
-// so the scenario completes.
+// than 300 seconds and samples its locks from before its start to its version record or its exit,
+// so through the concurrent statement's end. Once the builder's progress row shows the scan phase
+// it boots oldBroker, the previous serving binary, and requires health 200 and an authenticated
+// route, its login and enrollment included, within one 300-second bound of that start. At the end
+// the index is valid, its version applied, migrate exited 0 and the old broker still serves. Every
+// outcome a mutant can cause is an observation, so the scenario completes.
 func runLongConcurrentBuild(t *testing.T, binary, oldBroker string, oldIdentity map[string]any, e *auditEvidence, selected map[string]bool) {
 	t.Helper()
 	const app = "maintenance-long-runner"
@@ -682,7 +689,7 @@ func runLongConcurrentBuild(t *testing.T, binary, oldBroker string, oldIdentity 
 	}
 	if selected["old-boot-lock-observations"] {
 		failed, unknown := r.lockCauses()
-		judgeObservation(e, "old-boot-lock-observations", "long-concurrent-build", "samples at most 100 ms apart from the builder's start to its version record; during the concurrent statement the builder holds the migration-runner class and no 8330001, and no old-boot backend waits on 8330001; pg_stat_database.deadlocks unchanged; no 40P01; a 55P03 only as a logged, retried version-table step with a later successful attempt", failed, unknown, r.fields())
+		judgeObservation(e, "old-boot-lock-observations", "long-concurrent-build", "samples at most 100 ms apart from the builder's start to the concurrent statement's end, at its version record or by an error, a deadlock or its backend's end; during the concurrent statement the builder holds the migration-runner class and no 8330001, and no old-boot backend waits on 8330001; pg_stat_database.deadlocks unchanged; no 40P01; a 55P03 only as a logged, retried version-table step with a later successful attempt", failed, unknown, r.fields())
 	}
 }
 
@@ -950,7 +957,7 @@ func TestASamplingGapLeavesTheRaceUnknownEvenBesideAViolation(t *testing.T) {
 		scanned: true, healthSeconds: 40, servedWithinBound: true, authenticatedAt: at,
 		progress: buildProgress{Active: true, Phase: scanPhase},
 		locks: raceLocks{Samples: 15400, MaxGapMS: 25, StatementSamples: 15300, StatementSeconds: 305, ScanPhaseSeen: true,
-			OldBackendsSeen: true, Ended: "version-record", lastStatement: at.Add(time.Minute)},
+			OldBackendsSeen: true, StatementEnd: statementRecorded, Ended: "version-record", lastStatement: at.Add(time.Minute)},
 		finalValid: true, finalRecords: 1,
 		after: oldBootRoutes{Health: http.StatusOK, Authenticated: true},
 	}
@@ -983,6 +990,78 @@ func TestASamplingGapLeavesTheRaceUnknownEvenBesideAViolation(t *testing.T) {
 					t.Errorf("%s of a %s run with a %s = %s with %d failed parts, want UNKNOWN keeping each violation", property, run.name, gap, got, len(failed))
 				}
 			}
+		}
+	}
+}
+
+// The held-key control's build ends before its version record (CI run 47744196421): the old boot
+// waits on the builder's 8330001, the build waits for the old boot's transaction, and a deadlock
+// ends the statement while the builder's backend stays connected. The monitor sampled from the
+// builder's start to that end, so its samples cover the statement, and the builder's 8330001 and
+// the old boot's wait they show fail both race properties, whichever end they saw. The same run
+// with a sample gap is UNKNOWN for both, keeping the violation among its failed parts. A monitor
+// whose last sample still showed the statement leaves old-boot-lock-observations UNKNOWN, while
+// old-boot-during-index judges what the run did: a builder that died mid-statement fails it by its
+// exit and its invalid index, as before. A covered build that failed with no violation fails
+// old-boot-during-index, and its lock observations pass.
+func TestAnEarlyEndedStatementIsJudgedWhenTheSamplesCoverItsEnd(t *testing.T) {
+	t.Parallel()
+	at := time.Now()
+	held := raceResult{
+		scanned: true,
+		locks: raceLocks{Samples: 15340, MaxGapMS: 27, StatementSamples: 15305, StatementSeconds: 306, ScanPhaseSeen: true,
+			BuilderBootKeyDuringStatement: 15305, OldBootWaitDuringStatement: 15303, BuilderBootKeyOutsideStatement: 32,
+			OldBackendsSeen: true, StatementEnd: statementFailed, Ended: "builder-exit", lastStatement: at},
+		migrateExit: 1, deadlocksAfter: 1,
+		runner: reportedErrors{SQLStates: map[string]int{"40P01": 1}, Deadlocks: 1},
+		after:  oldBootRoutes{Health: http.StatusOK, Authenticated: true},
+	}
+	sampled := []string{
+		"a sample during the concurrent statement shows the builder's granted 8330001",
+		"a sample during the concurrent statement shows the old boot waiting on 8330001",
+	}
+	gapped, stoppedHeld := held, held
+	gapped.locks.MaxGapMS = 150
+	stoppedHeld.locks.StatementEnd, stoppedHeld.locks.Ended = statementRunning, "stopped"
+	failedBuild := held
+	failedBuild.locks.BuilderBootKeyDuringStatement, failedBuild.locks.OldBootWaitDuringStatement, failedBuild.locks.BuilderBootKeyOutsideStatement = 0, 0, 0
+	failedBuild.deadlocksAfter, failedBuild.runner = 0, reportedErrors{}
+	died := failedBuild
+	died.locks.StatementEnd, died.migrateExit = statementRunning, -1
+	for property, c := range map[auditProperty]struct {
+		causes func(raceResult) ([]string, []string)
+		// failedBuild is the verdict of a covered build that failed with no violation, and
+		// stopped that of a run whose monitor's last sample still showed the statement.
+		failedBuild, stopped auditStatus
+	}{
+		"old-boot-during-index":      {raceResult.bootCauses, auditFail, auditFail},
+		"old-boot-lock-observations": {raceResult.lockCauses, auditPass, auditUnknown},
+	} {
+		for _, end := range []string{statementFailed, statementBackendGone, statementBuilt, statementRecorded} {
+			r := held
+			r.locks.StatementEnd = end
+			failed, unknown := c.causes(r)
+			if got := raceVerdict(failed, unknown); got != auditFail || !slices.Contains(failed, sampled[0]) || !slices.Contains(failed, sampled[1]) {
+				t.Errorf("%s of a covered statement that ended %q beside a violating sample = %s, failed %q, unjudged %q; want FAIL naming both samples", property, end, got, failed, unknown)
+			}
+		}
+		if failed, unknown := c.causes(gapped); raceVerdict(failed, unknown) != auditUnknown || !slices.Contains(failed, sampled[0]) {
+			t.Errorf("%s of an early-ended statement with a sample gap: failed %q, unjudged %q; want UNKNOWN keeping the violation", property, failed, unknown)
+		}
+		for name, run := range map[string]struct {
+			r        raceResult
+			violates bool
+		}{
+			"a held key's run whose monitor stopped while the statement ran": {stoppedHeld, true},
+			"a builder that died while its statement ran":                    {died, false},
+		} {
+			failed, unknown := c.causes(run.r)
+			if got := raceVerdict(failed, unknown); got != c.stopped || slices.Contains(failed, sampled[0]) != run.violates {
+				t.Errorf("%s of %s = %s, failed %q, unjudged %q; want %s keeping any violation", property, name, got, failed, unknown, c.stopped)
+			}
+		}
+		if failed, unknown := c.causes(failedBuild); raceVerdict(failed, unknown) != c.failedBuild || len(unknown) > 0 {
+			t.Errorf("%s of a covered build that failed with no violation: failed %q, unjudged %q; want %s", property, failed, unknown, c.failedBuild)
 		}
 	}
 }

@@ -13,8 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The old-boot race is sampled every raceSamplePeriod from the builder's start to its version
-// record. A gap above raceSampleBound between two successful samples leaves
+// The old-boot race is sampled every raceSamplePeriod from before the builder's start until the
+// concurrent statement has ended, at its version record or by an end of its own the samples see
+// (raceSample.end). A gap above raceSampleBound between two successful samples leaves
 // old-boot-lock-observations UNKNOWN: a longer hold or wait would appear in a sample, and a
 // shorter one is within the short compatible lock the design allows.
 const (
@@ -32,7 +33,8 @@ const (
 // CREATE INDEX CONCURRENTLY's session ShareUpdateExclusiveLock on the probe's table, which the
 // build takes at its start and keeps to its end. Advisory locks are read by key in this database:
 // the runner class, and the old boot's version-table key 8330001 (classid 0, objid 8330001,
-// objsubid 1).
+// objsubid 1). For the statement's end it reads whether the backend that last ran it ($4) is still
+// connected and whether the probe index is valid.
 const raceSampleQuery = `with runner as (
 	select pid from pg_stat_activity where datname = current_database() and application_name = $1
 ), old as (
@@ -58,6 +60,8 @@ select
 	(select count(*) from boot b join runner r on r.pid = b.pid where not b.granted),
 	(select count(*) from boot b join old o on o.pid = b.pid where not b.granted),
 	(select count(*) from old),
+	exists(select from pg_stat_activity where pid = $4),
+	coalesce((select indisvalid from pg_index where indexrelid = to_regclass('maintenance_probe_index')), false),
 	exists(select from broker_schema_migrations where version = $3)`
 
 // raceSample is one reading of raceSampleQuery.
@@ -70,11 +74,47 @@ type raceSample struct {
 	runnerBootHeld, runnerBootWaiting int
 	oldBootWaiting                    int
 	oldBackends                       int
-	recorded                          bool
+	// builderBackend is whether the backend that last ran the concurrent statement is still
+	// connected, and indexValid whether the probe index is valid: they name the statement's end.
+	builderBackend, indexValid bool
+	recorded                   bool
+}
+
+// How the concurrent statement ended, as raceLocks.StatementEnd records it. Every end but
+// statementRunning is one a sample saw, so samples with no gap cover the statement from the
+// builder's start to that end; a statement still running at the monitor's last sample is one they
+// do not cover.
+const (
+	// statementRunning: the monitor's last sample still showed the statement.
+	statementRunning = "running"
+	// statementRecorded: a sample after it saw the fixture's version record.
+	statementRecorded = "version-record"
+	// statementBuilt: it left a valid index, and no later sample saw the version record.
+	statementBuilt = "built"
+	// statementFailed: it left no valid index while its backend stayed connected: an error ended
+	// it, a deadlock (40P01) or a lock timeout among them, which the runner's output names.
+	statementFailed = "error"
+	// statementBackendGone: it left no valid index, and its backend was gone.
+	statementBackendGone = "builder-backend-gone"
+)
+
+// end names the concurrent statement's end from a sample that no longer shows it.
+func (s raceSample) end() string {
+	switch {
+	case s.recorded:
+		return statementRecorded
+	case s.indexValid:
+		return statementBuilt
+	case s.builderBackend:
+		return statementFailed
+	}
+	return statementBackendGone
 }
 
 // lockWait is one wait on 8330001 that consecutive samples saw, by the runner or the old boot,
-// with the phase of its first sample and how long the samples saw it.
+// with the phase of its first sample and how long the samples saw it. The phase is pre-build,
+// build (the concurrent statement), version-record (after a statement that left a valid index) or
+// after-statement-end (after one that ended without it: an error, or its backend gone).
 type lockWait struct {
 	Who          string  `json:"who"`
 	Phase        string  `json:"phase"`
@@ -84,12 +124,16 @@ type lockWait struct {
 }
 
 // raceLocks is what the monitor saw: counts, the largest gap and booleans, no raw rows.
+// StatementEnd is how the concurrent statement ended (statementRunning and the others), and Ended
+// why the monitor did: a sample saw the version record, the sample after the builder's exit, or a
+// stop.
 type raceLocks struct {
 	Samples                        int        `json:"samples"`
 	QueryErrors                    int        `json:"query_errors"`
 	MaxGapMS                       float64    `json:"max_sample_gap_ms"`
 	StatementSamples               int        `json:"statement_samples"`
 	StatementSeconds               float64    `json:"statement_seconds"`
+	StatementEnd                   string     `json:"statement_end"`
 	ScanPhaseSeen                  bool       `json:"scan_phase_seen"`
 	RunnerClassMissing             int        `json:"runner_class_missing_samples"`
 	BuilderBootKeyDuringStatement  int        `json:"builder_boot_key_samples_during_statement"`
@@ -98,6 +142,7 @@ type raceLocks struct {
 	OldBackendsSeen                bool       `json:"old_boot_backends_seen"`
 	Waits                          []lockWait `json:"boot_key_waits"`
 	Ended                          string     `json:"ended"`
+	builderPID                     int32
 	firstStatement, lastStatement  time.Time
 	last                           time.Time
 	oldWait, runnerWait            *lockWait
@@ -115,6 +160,7 @@ func (w *raceLocks) observe(s raceSample, at time.Time) (scanStarted bool) {
 	switch {
 	case s.statementPID != 0:
 		phase = "build"
+		w.builderPID, w.StatementEnd = s.statementPID, statementRunning
 		if w.firstStatement.IsZero() {
 			w.firstStatement = at
 		}
@@ -134,7 +180,15 @@ func (w *raceLocks) observe(s raceSample, at time.Time) (scanStarted bool) {
 			w.ScanPhaseSeen, scanStarted = true, true
 		}
 	case !w.firstStatement.IsZero():
-		phase = "version-record"
+		// The first sample without the statement names its end; a later one only adds the
+		// version record a completed build writes next, and a retried statement runs again.
+		if w.StatementEnd == statementRunning || w.StatementEnd == statementBuilt && s.recorded {
+			w.StatementEnd = s.end()
+		}
+		phase = "after-statement-end"
+		if w.StatementEnd == statementBuilt || w.StatementEnd == statementRecorded {
+			phase = "version-record"
+		}
 	}
 	if phase != "build" && s.runnerBootHeld > 0 {
 		w.BuilderBootKeyOutsideStatement++
@@ -210,7 +264,8 @@ func (m *raceMonitor) follow(exited <-chan struct{}) {
 }
 
 // watch samples until a sample sees the version record, one sample after the builder exits, or
-// ctx ends. A failed query is counted, never skipped: any makes the observation UNKNOWN.
+// ctx ends. A failed query is counted, never skipped: any makes the observation UNKNOWN. Whichever
+// ends it, the statement's end is the one its samples saw (raceLocks.StatementEnd).
 func (m *raceMonitor) watch(ctx context.Context, conn *pgx.Conn, app string, excluded []int32, ready chan<- struct{}) raceLocks {
 	var w raceLocks
 	ticker := time.NewTicker(raceSamplePeriod)
@@ -219,7 +274,7 @@ func (m *raceMonitor) watch(ctx context.Context, conn *pgx.Conn, app string, exc
 	afterExit := false
 	for first := true; ; first = false {
 		var s raceSample
-		err := conn.QueryRow(ctx, raceSampleQuery, app, excluded, int64(runnerIndexVersion)).Scan(&s.statementPID, &s.phase, &s.runnerClass, &s.runnerBootHeld, &s.runnerBootWaiting, &s.oldBootWaiting, &s.oldBackends, &s.recorded)
+		err := conn.QueryRow(ctx, raceSampleQuery, app, excluded, int64(runnerIndexVersion), w.builderPID).Scan(&s.statementPID, &s.phase, &s.runnerClass, &s.runnerBootHeld, &s.runnerBootWaiting, &s.oldBootWaiting, &s.oldBackends, &s.builderBackend, &s.indexValid, &s.recorded)
 		at := time.Now()
 		if first {
 			close(ready)
@@ -324,7 +379,7 @@ func TestRaceLocksSeparatePhasesGapsAndWaits(t *testing.T) {
 		{40, raceSample{statementPID: 7, phase: scanPhase, runnerClass: 1}, true},
 		{190, raceSample{statementPID: 7, phase: scanPhase, runnerClass: 1, oldBootWaiting: 1, oldBackends: 2}, false},
 		{210, raceSample{statementPID: 7, phase: scanPhase, runnerClass: 0, runnerBootHeld: 1, oldBackends: 2}, false},
-		{230, raceSample{runnerBootWaiting: 1}, false},
+		{230, raceSample{runnerBootWaiting: 1, builderBackend: true, indexValid: true}, false},
 	}
 	for _, sample := range samples {
 		if got := w.observe(sample.s, at(sample.ms)); got != sample.scan {
@@ -341,6 +396,52 @@ func TestRaceLocksSeparatePhasesGapsAndWaits(t *testing.T) {
 	for i := range want {
 		if got.Waits[i].Who != want[i].Who || got.Waits[i].Phase != want[i].Phase || got.Waits[i].Milliseconds != want[i].Milliseconds || got.Waits[i].OpenAtEnd != want[i].OpenAtEnd {
 			t.Errorf("wait %d = %+v, want %+v", i, got.Waits[i], want[i])
+		}
+	}
+}
+
+// The first sample without the concurrent statement names how it ended, and a later one only adds
+// the version record a completed build writes next. The held-key control's deadlock leaves no
+// valid index while the builder's backend stays connected; a build whose backend left with it
+// leaves none either; a retried statement runs again until a sample no longer shows it. A sample
+// after a statement that left a valid index is in the version-record phase, and one after a
+// statement that ended without it is after-statement-end, never version-record.
+func TestRaceLocksNameHowTheConcurrentStatementEnded(t *testing.T) {
+	t.Parallel()
+	statement := raceSample{statementPID: 7, phase: scanPhase, runnerClass: 1}
+	connected, built := raceSample{builderBackend: true}, raceSample{builderBackend: true, indexValid: true}
+	recorded := raceSample{builderBackend: true, indexValid: true, recorded: true}
+	for _, c := range []struct {
+		name    string
+		samples []raceSample
+		// want is the statement's end, and phase the phase of the last sample, in which the
+		// old boot starts a wait.
+		want, phase string
+	}{
+		{"no statement", []raceSample{{}, connected}, "", "pre-build"},
+		{"version record after the built index", []raceSample{{}, statement, built, recorded}, statementRecorded, "version-record"},
+		{"version record in the first sample after it", []raceSample{statement, recorded}, statementRecorded, "version-record"},
+		{"built and never recorded", []raceSample{statement, built, {indexValid: true}}, statementBuilt, "version-record"},
+		{"an error with the backend connected", []raceSample{statement, connected, {}}, statementFailed, "after-statement-end"},
+		{"backend gone", []raceSample{statement, {}}, statementBackendGone, "after-statement-end"},
+		{"still running at the last sample", []raceSample{{}, statement, statement}, statementRunning, "build"},
+		{"retried after an error", []raceSample{statement, connected, statement}, statementRunning, "build"},
+		{"retried after an error and recorded", []raceSample{statement, connected, statement, recorded}, statementRecorded, "version-record"},
+	} {
+		var w raceLocks
+		start := time.Now()
+		for i, s := range c.samples {
+			if i == len(c.samples)-1 {
+				s.oldBootWaiting = 1
+			}
+			w.observe(s, start.Add(time.Duration(i)*raceSamplePeriod))
+		}
+		got := w.finish("builder-exit")
+		if got.StatementEnd != c.want || (got.builderPID == statement.statementPID) != (got.StatementSamples > 0) {
+			t.Errorf("%s: the statement's end is %q with builder pid %d, want %q", c.name, got.StatementEnd, got.builderPID, c.want)
+		}
+		if len(got.Waits) != 1 || got.Waits[0].Phase != c.phase {
+			t.Errorf("%s: the last sample's wait is %+v, want one in phase %q", c.name, got.Waits, c.phase)
 		}
 	}
 }
