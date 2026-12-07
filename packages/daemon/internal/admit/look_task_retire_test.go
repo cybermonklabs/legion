@@ -33,6 +33,7 @@ import (
 // A check of a pull request alone, with no merge on the record, is a merge known with no final head
 // and no base: the request would wait for the read of those (RequestWaits).
 func TestARootsTodoQueuesTheRetirementOfItsLooksTask(t *testing.T) {
+	t.Parallel()
 	opened := fixedNow.Add(-time.Hour).UTC().Truncate(time.Microsecond)
 	for _, tc := range []struct {
 		name       string

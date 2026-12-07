@@ -184,6 +184,7 @@ var retroAfterCloseDoors = []struct {
 // the tree running again and stops nothing of it: no suspend of the root architect and no
 // linger_close row for the hour after the end.
 func TestAReadmissionEndsAnOpenRetroAfterAClose(t *testing.T) {
+	t.Parallel()
 	for _, door := range retroAfterCloseDoors {
 		t.Run(door.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -245,6 +246,7 @@ func TestAReadmissionEndsAnOpenRetroAfterAClose(t *testing.T) {
 // the end on the root (a linger_close row naming the end), whose rows the workflow's
 // TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState asserts.
 func TestAChildsReadmissionPastItsTreesLingerQueuesTheClose(t *testing.T) {
+	t.Parallel()
 	for _, door := range retroAfterCloseDoors {
 		t.Run(door.name, func(t *testing.T) {
 			pool := migratedPool(t)

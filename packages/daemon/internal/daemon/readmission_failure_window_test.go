@@ -128,11 +128,13 @@ func (r *todoMoveRig) moved(key, parent, status string) {
 }
 
 // readmitRoot is a person's backlog and then todo on the tree's root: admission re-admits it at its
-// next generation and its promotion queues its architect's start.
+// next generation, Dispatch's rank answers the waiting line's ask (drainFixtureRank), and the
+// promotion that answer lets queues its architect's start.
 func (r *todoMoveRig) readmitRoot() {
 	r.t.Helper()
 	r.moved(r.root.Key, "", "backlog")
 	r.moved(r.root.Key, "", "todo")
+	drainFixtureRank(r.t, r.pool, r.admission, r.runner.dispatch, r.engine, r.admission)
 }
 
 // onTheStore has the rig's machines write their claims through the daemon's own claim store, in

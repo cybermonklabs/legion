@@ -17,9 +17,11 @@ type DriftKind string
 // The kinds of drift, one per facet PodDrift reads (the Sandbox runtime's podShapeDrift,
 // leakCheckDrift, accountDrift, driftedInPod and rolesDrift), one for a recorded shape that cannot
 // be read, one for the floor of the daemon contracts whose pods this daemon can still run roles
-// in, and one for the repository a pod was built from where the issue's record has left it, a
-// reason the daemon decides itself (internal/daemon's repositoryDrift). The exchange identity is
-// two kinds: the drift under which a launch into the pod is refused until a round replaces it, and
+// in, one for the repository a pod was built from where the issue's record has left it, and one
+// for a pod made below the first contract whose shim and launcher leave a workspace read's merged
+// heads out where the issue's record names a merged head, the two reasons the daemon decides
+// itself (internal/daemon's repositoryDrift and mergedHeadsDrift). The exchange identity is two
+// kinds: the drift under which a launch into the pod is refused until a round replaces it, and
 // every other drift of it.
 const (
 	DriftImage                  DriftKind = "image"
@@ -42,6 +44,7 @@ const (
 	DriftGhNoPairs              DriftKind = "gh_no_pairs"
 	DriftFloor                  DriftKind = "floor"
 	DriftRepository             DriftKind = "repository"
+	DriftMergedHeads            DriftKind = "merged_heads"
 )
 
 // DriftDeclaration is one kind's answer, whether a pod's roles keep working under it, with the
@@ -125,6 +128,11 @@ var driftDeclarations = []DriftDeclaration{
 		"workspace once, and holds that repository's owner's gh directories and token for its whole " +
 		"life, so no role can move the work onto the repository the issue's record has moved to in " +
 		"it."},
+	{Kind: DriftMergedHeads, Reason: "A pod made below the workspace-merged-heads entry runs a shim and a " +
+		"launcher that ignore the merged heads of the workspace-work frame for its whole life, so its " +
+		"read of the workspace counts a squash-merged pull request's final head as work that origin " +
+		"does not hold, a commit no role's push can land, and that read keeps the pod for ever. Only a " +
+		"pod made on the current image reads the heads."},
 }
 
 // DriftDeclarations is every kind's declaration, in its declared order.
