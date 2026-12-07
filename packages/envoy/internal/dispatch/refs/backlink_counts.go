@@ -87,13 +87,13 @@ func QueueBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, toK
 // would otherwise be silently low.
 //
 // The acting credential is bound as $3, which every arm's visibility predicate names: an edge
-// whose source who may not see raises no count, by the same test the list of those edges binds
-// (readEdgeRows), so a count and its list cannot disagree. Each arm binds its source's predicate
-// whole, whatever the source's kind, where the list binds it through the gate (authorOnlyGate):
-// the gate answers what the predicate answers of every row the store's writers store, and the
-// count is held to main's statement at 16d6d3e2 (refstest.Main16d6d3e2BacklinkCountSQL), which
-// tests every source, over whatever rows the tables hold, a row that reserves for its author a
-// node of a kind no writer reserves so among them.
+// whose source who may not see raises no count. Each arm binds its source's predicate whole,
+// whatever the source's kind, where the list (readEdgeRows) binds it through the gate
+// (authorOnlyGate). The gate and predicate agree on every row the store's writers store, so a count
+// and its list agree on every such row. The count is
+// held to main's statement at 16d6d3e2 (refstest.Main16d6d3e2BacklinkCountSQL), which tests every
+// source, over whatever rows the tables hold, a row that reserves for its author a node of a kind
+// no writer reserves so among them.
 //
 // A count of one address binds that address itself and not an array of one, which is the
 // statement every page read of a single node runs (the issue read's own count). An array tells

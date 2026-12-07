@@ -5,15 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 )
-
-// drainDecisionsForms is drainOwedFrom of the live decisions forms queue (RefsDecisionsFormsOwed).
-func drainDecisionsForms(t *testing.T, tx pgx.Tx, kind, id string) {
-	t.Helper()
-	drainOwedFrom(t, tx, RefsDecisionsFormsOwed, kind, id)
-}
 
 // The release before this one reads `dispatch://CORE-2/decisions` as no reference. Its re-index of
 // a comment that holds one deletes the issue's edge from the comment and from its block, which owes
@@ -59,7 +51,7 @@ func TestAnOlderBuildsSettleOfTheFormsQueueIsRelayedAndTheDecisionsDrainRestores
 		t.Fatalf("the comment holds the edges %v after the release before indexed it, want none", edges)
 	}
 
-	drainDecisionsForms(t, tx, "comment", comment)
+	drainOwedFrom(t, tx, RefsDecisionsFormsOwed, "comment", comment)
 
 	if edges := edgesFrom(t, tx, "comment", comment); !slices.Equal(edges, []string{"issue CORE-2"}) {
 		t.Fatalf("the drain wrote the edges %v, want the issue the Decisions page names", edges)
@@ -111,7 +103,7 @@ func TestAnOlderBuildsInsertOfTheRetiredDocumentsEdgeIsOwedWithNothingDeleted(t 
 		t.Fatalf("the comment holds the edges %v after the release before indexed it, want the issue's and the retired document's", held)
 	}
 
-	drainDecisionsForms(t, tx, "comment", comment)
+	drainOwedFrom(t, tx, RefsDecisionsFormsOwed, "comment", comment)
 
 	if after := edgesFrom(t, tx, "comment", comment); !slices.Equal(after, edges) {
 		t.Fatalf("the drain left the edges %v, want %v: the retired document's edge is not one this build writes for the link", after, edges)

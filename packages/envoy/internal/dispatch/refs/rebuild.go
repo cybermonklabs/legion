@@ -182,6 +182,21 @@ func loadSourceIDs(ctx context.Context, pool Pool, query string) ([]string, erro
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
+// goneSourceOwed is the condition of the orphan sweep's delete from each forms queue (sweepOrphans),
+// written after the delete's own `delete from <queue> o`: the row's source, by its kind and id, is
+// no artifact, ask, comment or issue message that stands.
+const goneSourceOwed = `
+		where not exists (
+			select 1 from artifacts a where o.kind = 'artifact' and a.id = o.id
+			union all
+			select 1 from asks k where o.kind = 'ask' and k.id = o.id
+			union all
+			select 1 from comments c where o.kind = 'comment' and c.id = o.id
+			union all
+			select 1 from messages m where o.kind = 'message' and m.issue_key is not null and m.id = o.id
+		)
+	`
+
 // sweepOrphans deletes the edges of every source that is gone and, after that delete and in its
 // transaction, what refs_forms_owed holds for every source that is gone, which that delete has just
 // owed it (migration 20261117025906), and what refs_store_forms_owed, refs_decisions_forms_owed
@@ -217,66 +232,26 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("delete orphan references: %w", err)
 	}
-	// Each queue's delete names its table: the census of item-row writers and the projection
-	// scan read the table a statement writes from its text, and a name built at runtime is one
-	// they cannot read.
+	// Each queue's delete names its table, before the condition the four share (goneSourceOwed):
+	// the census of item-row writers and the projection scan read the table a statement writes
+	// from its text, and a name built at runtime is one they cannot read.
 	if _, err := tx.Exec(ctx, `
-		delete from refs_forms_owed o
-		where not exists (
-			select 1 from artifacts a where o.kind = 'artifact' and a.id = o.id
-			union all
-			select 1 from asks k where o.kind = 'ask' and k.id = o.id
-			union all
-			select 1 from comments c where o.kind = 'comment' and c.id = o.id
-			union all
-			select 1 from messages m where o.kind = 'message' and m.issue_key is not null and m.id = o.id
-		)
-	`); err != nil {
+		delete from refs_forms_owed o`+goneSourceOwed); err != nil {
 		return 0, fmt.Errorf("settle the index owed by the sources the orphan sweep found gone: %w", err)
 	}
 	// kept for one release: store-forms-ref-repair
 	if _, err := tx.Exec(ctx, `
-		delete from refs_store_forms_owed o
-		where not exists (
-			select 1 from artifacts a where o.kind = 'artifact' and a.id = o.id
-			union all
-			select 1 from asks k where o.kind = 'ask' and k.id = o.id
-			union all
-			select 1 from comments c where o.kind = 'comment' and c.id = o.id
-			union all
-			select 1 from messages m where o.kind = 'message' and m.issue_key is not null and m.id = o.id
-		)
-	`); err != nil {
+		delete from refs_store_forms_owed o`+goneSourceOwed); err != nil {
 		return 0, fmt.Errorf("settle the store forms index owed by the sources the orphan sweep found gone: %w", err)
 	}
 	// kept for one release: decisions-ref-repair
 	if _, err := tx.Exec(ctx, `
-		delete from refs_decisions_forms_owed o
-		where not exists (
-			select 1 from artifacts a where o.kind = 'artifact' and a.id = o.id
-			union all
-			select 1 from asks k where o.kind = 'ask' and k.id = o.id
-			union all
-			select 1 from comments c where o.kind = 'comment' and c.id = o.id
-			union all
-			select 1 from messages m where o.kind = 'message' and m.issue_key is not null and m.id = o.id
-		)
-	`); err != nil {
+		delete from refs_decisions_forms_owed o`+goneSourceOwed); err != nil {
 		return 0, fmt.Errorf("settle the decisions index owed by the sources the orphan sweep found gone: %w", err)
 	}
 	// kept for one release: decisions-ref-repair
 	if _, err := tx.Exec(ctx, `
-		delete from refs_decisions_forms_seed_owed o
-		where not exists (
-			select 1 from artifacts a where o.kind = 'artifact' and a.id = o.id
-			union all
-			select 1 from asks k where o.kind = 'ask' and k.id = o.id
-			union all
-			select 1 from comments c where o.kind = 'comment' and c.id = o.id
-			union all
-			select 1 from messages m where o.kind = 'message' and m.issue_key is not null and m.id = o.id
-		)
-	`); err != nil {
+		delete from refs_decisions_forms_seed_owed o`+goneSourceOwed); err != nil {
 		return 0, fmt.Errorf("settle the bootstrap decisions index owed by the sources the orphan sweep found gone: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `

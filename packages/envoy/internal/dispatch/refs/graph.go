@@ -491,14 +491,15 @@ func excerptOf(node resolvedNode, origins text.Origins) *model.GraphExcerpt {
 //
 // Every arm carries the visibility predicate of the end it answers, bound from the registry
 // (visibility.go) and never applied to the rows in Go: an edge whose far end who may not see is
-// no row of this read, and neither is one at a block who may not see. That is what keeps a
-// count and the list behind it saying the same thing, since the count binds the same predicate
-// over the same ends (BacklinkCounts). Each predicate is bound through the gate (authorOnlyGate),
-// so it reads `graph_nodes` only for an end that can be reserved for its author: the far end of
-// an edge, whose kind is a column, is tested on its kind in SQL first, and an end whose kind is a
-// literal of the build - a block of the node read, or the block holding an edge out of it - binds
-// its kind's predicate only where the gate keeps it (gatedKind): a document's block does, and a
-// block of an ask, a comment or a message, which the store reserves for nobody, binds none.
+// no row of this read, and neither is one at a block who may not see. Each predicate is bound
+// through the gate (authorOnlyGate), so it reads `graph_nodes` only for an end that can be
+// reserved for its author: the far end of an edge, whose kind is a column, is tested on its kind
+// in SQL first, and an end whose kind is a literal of the build - a block of the node read, or the
+// block holding an edge out of it - binds its kind's predicate only where the gate keeps it
+// (gatedKind): a document's block does, and a block of an ask, a comment or a message, which the
+// store reserves for nobody, binds none. The count binds each source's predicate whole
+// (BacklinkCounts), which the gate equals on every row a writer stores, so a count and the list
+// behind it agree on every such row.
 //
 // The node's own kind is written into the statement as a literal and only its id is bound, as
 // the count writes the kind it counts for (backlinkCountSQL). graph_edges is a union of
