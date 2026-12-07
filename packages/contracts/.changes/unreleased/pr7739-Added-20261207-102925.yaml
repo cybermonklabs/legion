@@ -2,3 +2,5 @@ kind: Added
 body: |-
   The v1 OpenAPI document declares the optional display-tree fields of a risk's and a constraint's texts.
 time: 2026-12-07T10:29:25.608436908Z
+custom:
+    Issue: pr7739
