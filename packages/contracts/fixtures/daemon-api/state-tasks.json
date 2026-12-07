@@ -27,6 +27,14 @@
     ],
     "blocked": [],
     "held": [],
+    "rank": {
+      "setting": "priority_first",
+      "order": [
+        "LEGION-209"
+      ],
+      "readAt": "2126-11-22T09:00:00Z",
+      "unread": null
+    },
     "slots": {
       "inUse": 1,
       "cap": 4,
@@ -235,11 +243,11 @@
         "holdsSlot": false,
         "rootKey": "LEGION-209",
         "priority": null,
-        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank."
+        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, in Dispatch's delivery rank."
       },
       "why": {
         "state": "waiting",
-        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank."
+        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, in Dispatch's delivery rank."
       },
       "treeMovedAt": "2126-11-22T09:00:00Z",
       "quietHours": 0,
