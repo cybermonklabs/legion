@@ -199,11 +199,19 @@ func (in *Intake) Run(ctx context.Context) {
 // route takes the envelope and not its payload alone. That record is no delivery fact either, and
 // a record that fails is route's error, errMergeGroupNotRecorded, which deliver hands back.
 //
+// route handles the envelope as the GitHub delivery it carries, its SourceEventID
+// (withDeliveryID). Only the writes made through appliedOnce or claimEffect are written once for
+// that delivery, however often NATS or the redelivery sweep hands the envelope back. The
+// merge-group cancel's record is not one of them: it dedupes by the envelope's own dedupe key
+// (cancel.RecordEvent), and a repeated delivery deliberately opens again an event decided failed
+// or handed_off.
+//
 // An envelope whose handler stored a fact the issue.deployed rule reads (a pull request's row, a
 // run, its jobs) ends with recordDeployed, whether or not the handler then failed: a run written
 // before its jobs fetch failed may still be the run that shipped a pull request stored earlier.
 // A handler stores such a fact only by the settings, so one that reports it wrote had settings.
 func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelope *contracts.Envelope) (handled bool, err error) {
+	ctx = withDeliveryID(ctx, envelope.SourceEventID)
 	raw := envelope.Payload
 	if raw == "" {
 		return false, nil
@@ -596,9 +604,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		}
 		envelope = &decoded
 	}
-	// Each effect the handlers write is written once for the GitHub delivery the envelope carries
-	// (appliedOnce), however often NATS or the redelivery sweep hands the envelope back.
-	handled, err := in.route(withDeliveryID(ctx, envelope.SourceEventID), in.settings.Load(), envelope)
+	handled, err := in.route(ctx, in.settings.Load(), envelope)
 	switch {
 	case errors.Is(err, errMalformedPayload):
 		in.tuning.log.Error("dispatch delivery: decode envelope payload", "subject", msg.Subject, "error", err)
