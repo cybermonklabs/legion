@@ -26,20 +26,16 @@ import (
 // The acknowledgement bound runs on a fake clock the row never moves, and the publish's own
 // context never ends, so a publish that waited for its acknowledgement before it named the denial
 // would never answer, and the shared wait fails it by name. The client's JetStream requests and its
-// start's hang guard wait to the shared give-up too (bus.Answered, bus.WithStartHangGuard), in
-// place of the bus's 10 s and 36 s, margins a loaded runner can pass: a start or a request the
-// server never answers ends at the give-up and fails by name. The seed is the connect's own
-// (testnats.SeedOnly), so the row sets no environment and runs beside the others.
+// start's hang guard wait to the shared give-up too (bus.Answered), in place of the bus's 10 s and
+// 36 s, margins a loaded runner can pass: a start or a request the server never answers ends at the
+// give-up and fails by name. The seed is the connect's own (testnats.SeedOnly), so the row sets no
+// environment and runs beside the others.
 func TestAStoredPublishNATSDeniesIsAnsweredAtTheDenial(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.dispatch.issue.ACME-1.message.created"
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyGranted(t, public, "$JS.API.>", "_INBOX.>").URL
-	options := []bus.ConnectOption{bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithPublishAcknowledgementClock(clocktest.New(time.Unix(0, 0)))}
-	if end, bounded := testwait.GiveUpAt(t); bounded {
-		options = append(options, bus.WithStartHangGuard(time.Until(end)))
-	}
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, options...)...)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithPublishAcknowledgementClock(clocktest.New(time.Unix(0, 0))))...)
 	if err != nil {
 		t.Fatalf("connect as the granted user: %v", err)
 	}
