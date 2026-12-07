@@ -2424,7 +2424,7 @@ DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   bash scripts/e2e/check-states-publish.sh     # → "check states publish e2e: PASS in <n>s", exit 0
 ```
 
-Runs on any Linux host with `go`, `bun`, `curl`, `psql`, `openssl` and `python3` (for [`lib/loopback-dsn.py`](#libloopback-dsnpy)) — no Docker.
+Runs on any Linux host with `go`, `bun`, `curl`, `psql`, `openssl` and `python3` (for [`lib/loopback-dsn.py`](#libloopback-dsnpy) and [`lib/held-port.py`](#libheld-portpy)) — no Docker.
 It proves the check states settler (`packages/envoy/internal/dispatch/api/check_states.go`) and the wait of a `test` handoff (`api/check_states_fence.go`, `recordHandoff` in `api/handoffs.go`) on the wire:
 the real `envoy-dispatch` computes the state of each `before_merge` check of an issue at each head of its pull request, publishes one `check.state_changed` event for each change of a state, and the run reads each event's envelope on the run's own NATS, where the Legion daemon reads it.
 
@@ -2448,20 +2448,11 @@ Each item below names an input and its default, then what it means.
   The cases run in the order below whatever order the list gives, and a name that is no case stops the driver with exit 2 before its setup.
   `scripts/red-at-base.sh` runs one case of an `e2e` line through it
 
-- `CHECK_STATES_PUBLISH_E2E_DISPATCH_PORT` — `19091`
-
-  the server's port; refused when something already answers on it
-
-- `CHECK_STATES_PUBLISH_E2E_ENVOY_PORT` — `19093`
-
-  the fake Envoy listener's port; refused the same way
-
-- `CHECK_STATES_PUBLISH_E2E_GITHUB_PORT` — `19095`
-
-  the fake GitHub's port; refused the same way, and the three must differ
-
 The script drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `FAKE_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
-It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on, on a port the kernel picks), the harness's fake Envoy listener (`packages/dispatch/e2e/fake-envoy.ts`), the harness's fake GitHub (`packages/dispatch/e2e/fake-github.ts`, which the server reads as `DISPATCH_GITHUB_API_BASE`), and the server with NATS on, dev sign-in, an insecure cookie, an agent token minted for the run and a throwaway RSA App key, in an environment holding nothing else.
+It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on), the harness's fake Envoy listener (`packages/dispatch/e2e/fake-envoy.ts`), the harness's fake GitHub (`packages/dispatch/e2e/fake-github.ts`, which the server reads as `DISPATCH_GITHUB_API_BASE`), and the server with NATS on, dev sign-in, an insecure cookie, an agent token minted for the run and a throwaway RSA App key, in an environment holding nothing else.
+Every one of them serves on a port the kernel picks.
+NATS (`-p -1`) and the two fakes, whose `FAKE_ENVOY_PORT` and `FAKE_GITHUB_PORT` the sweep above drops, bind port 0 themselves and log the port they got, which the script reads back with [`lib/rig.sh`](#librigsh)'s `report_port`.
+The server serves on a socket the script holds from the kernel's pick until the server serves on it, handed over as `DISPATCH_LISTEN_FD` (`start_held`).
 The App key is what makes the delivery intake run at all, and every GitHub call the server makes goes to the fake.
 No setting and no test hook touches the settler: it runs on the schedule a deployment runs, and a `test` handoff waits the 30 s a deployment waits.
 
@@ -2501,7 +2492,7 @@ Each item below names a case and how it is driven, then what must hold for it to
   Once the lease is let go, the envelope of `k1` at H2 comes, `yes` from the tester; the second command exits 0, the issue holds exactly one new `test` handoff, and `GET /api/v1/handoffs/{id}` of it carries `check_states_serial` equal to that envelope's `serial`
 
 Every case prints `== <case>`, what it read, and `ok <case> (<n>s)` or `FAIL <case>: <why>`; every chosen case runs, a summary follows, and any FAIL exits 1.
-The work directory, under `TMPDIR`, holds the binaries and the logs of natsd, the two fakes and the server:
+The work directory, under `TMPDIR`, holds the binaries, the server's port file and the logs of natsd, the two fakes and the server:
 removed when the run passes, kept (without the binaries) and printed when it fails.
 Every process the run started is stopped on any exit.
 

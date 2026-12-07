@@ -43,11 +43,13 @@
 # envelope, and test-handoff-unsettled's first handoff-write is recorded at once); unset, the
 # script builds ./cmd/dispatch from this checkout.
 #
-# The ports are CHECK_STATES_PUBLISH_E2E_DISPATCH_PORT (19091), CHECK_STATES_PUBLISH_E2E_ENVOY_PORT
-# (19093) and CHECK_STATES_PUBLISH_E2E_GITHUB_PORT (19095), each refused when something already
-# answers on it; NATS listens on a port the kernel picks. The work directory, under TMPDIR, holds
-# the binaries and every process's log: removed when the run passes, kept and printed when it
-# fails.
+# Every process serves on a port the kernel picks. NATS (`-p -1`) and the two fakes, whose port
+# variables (FAKE_ENVOY_PORT, FAKE_GITHUB_PORT) the sweep below drops, bind port 0 themselves and log
+# the port they got, which the script reads back (lib/rig.sh's report_port). envoy-dispatch serves
+# on a socket the script holds from the kernel's pick until the server serves on it, handed over as
+# DISPATCH_LISTEN_FD (lib/rig.sh's start_held). The work directory, under TMPDIR, holds the
+# binaries, the server's port file and every process's log: removed when the run passes, kept and
+# printed when it fails.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -65,7 +67,7 @@ fail() {
   exit 1
 }
 # What lib/rig.sh reads of its caller: start_process and await_start log under $evidence/logs, the
-# work directory's once the build makes it.
+# work directory's once the build makes it, and start_held keeps the server's port file in $work.
 evidence=''
 timeout_hook=''
 # shellcheck source-path=SCRIPTDIR source=lib/rig.sh
@@ -77,9 +79,6 @@ timeout_hook=''
 dispatch_bin=${DISPATCH_BIN:-}
 database_url=${DATABASE_URL:-}
 cases=${CHECK_STATES_PUBLISH_E2E_CASES:-}
-dispatch_port=${CHECK_STATES_PUBLISH_E2E_DISPATCH_PORT:-19091}
-envoy_port=${CHECK_STATES_PUBLISH_E2E_ENVOY_PORT:-19093}
-github_port=${CHECK_STATES_PUBLISH_E2E_GITHUB_PORT:-19095}
 
 # A Legion pane exports the real listener (ENVOY_URL), the real Dispatch (DISPATCH_URL,
 # DISPATCH_TOKEN_FILE) and an nkey for the real NATS; nothing this run starts inherits any of it.
@@ -140,14 +139,6 @@ require_loopback_dsn db_host DATABASE_URL "$database_url" "this run resets the d
 if [ -n "$dispatch_bin" ]; then
   [ -x "$dispatch_bin" ] || fail "DISPATCH_BIN=$dispatch_bin is not an executable file"
 fi
-for port in "$dispatch_port" "$envoy_port" "$github_port"; do
-  if ! [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$port" -gt 65535 ]; then
-    fail "'$port' is not a port"
-  fi
-  port_answers "$port" && fail "something already answers on 127.0.0.1:$port"
-done
-[ "$(printf '%s\n' "$dispatch_port" "$envoy_port" "$github_port" | sort -u | wc -l)" -eq 3 ] ||
-  fail "the Dispatch, fake Envoy and fake GitHub ports are not three different ports"
 note "database host $db_host (URL not printed); cases ${cases:-all}"
 pass
 
@@ -185,14 +176,26 @@ note "JetStream on $nats_url"
 pass
 
 begin fake-envoy
-FAKE_ENVOY_PORT=$envoy_port start_process fake_envoy bun "$root/packages/dispatch/e2e/fake-envoy.ts"
+# FAKE_ENVOY_PORT is unset, so the fake binds port 0 (packages/dispatch/e2e/harness-ports.ts) and
+# logs `fake envoy listener on 127.0.0.1:<port>` once it listens.
+start_process fake_envoy bun "$root/packages/dispatch/e2e/fake-envoy.ts"
+await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy listener to report its port" \
+  report_port "$work/logs/fake_envoy.log" 'fake envoy listener on 127\.0\.0\.1:'
+envoy_port=$(report_port "$work/logs/fake_envoy.log" 'fake envoy listener on 127\.0\.0\.1:') ||
+  fail "the fake Envoy listener logged no port; see $work/logs/fake_envoy.log"
 await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy listener to answer /healthz" \
   curl -fsS --max-time 2 "http://127.0.0.1:$envoy_port/healthz"
 note "fake Envoy listener on http://127.0.0.1:$envoy_port"
 pass
 
 begin fake-github
-FAKE_GITHUB_PORT=$github_port start_process fake_github bun "$root/packages/dispatch/e2e/fake-github.ts"
+# FAKE_GITHUB_PORT is unset, so the fake binds port 0 as the fake Envoy does, and logs
+# `fake github listener on 127.0.0.1:<port>` once it listens.
+start_process fake_github bun "$root/packages/dispatch/e2e/fake-github.ts"
+await_start fake_github "$fake_github_pid" 60 "the fake GitHub to report its port" \
+  report_port "$work/logs/fake_github.log" 'fake github listener on 127\.0\.0\.1:'
+github_port=$(report_port "$work/logs/fake_github.log" 'fake github listener on 127\.0\.0\.1:') ||
+  fail "the fake GitHub logged no port; see $work/logs/fake_github.log"
 await_start fake_github "$fake_github_pid" 60 "the fake GitHub to answer /healthz" \
   curl -fsS --max-time 2 "http://127.0.0.1:$github_port/healthz"
 github_url=http://127.0.0.1:$github_port
@@ -208,10 +211,13 @@ begin dispatch
 # delivery intake run at all, and every call it makes goes to the fake GitHub above. No setting
 # and no test hook touches the check states settler: it runs on the schedule a deployment runs,
 # and the test handoff waits the 30 s a deployment waits.
+# It serves on a socket held from the kernel's pick of its port until it serves on it
+# (lib/rig.sh's start_held), handed over as descriptor 3: `env -i` clears the DISPATCH_LISTEN_FD
+# the helper sets, so the command names it itself. held-port.py puts the port in for {port}, and
+# start_held sets dispatch_port once the socket is held.
 agent_token=$(openssl rand -hex 24)
 app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throwaway App key"
-dispatch_url=http://127.0.0.1:$dispatch_port
-start_process dispatch env -i \
+start_held dispatch dispatch_port DISPATCH_LISTEN_FD -- env -i \
   PATH="$PATH" \
   TMPDIR="$work" \
   HOME=/nonexistent \
@@ -226,13 +232,15 @@ start_process dispatch env -i \
   DISPATCH_GITHUB_API_BASE="$github_url" \
   DISPATCH_IDENTITY=cookie \
   DISPATCH_INSECURE_COOKIE=1 \
+  DISPATCH_LISTEN_FD=3 \
   DISPATCH_LISTEN_HOST=127.0.0.1 \
-  DISPATCH_PORT="$dispatch_port" \
-  DISPATCH_SERVER_URL="$dispatch_url" \
+  DISPATCH_PORT='{port}' \
+  DISPATCH_SERVER_URL='http://127.0.0.1:{port}' \
   DISPATCH_WEB_DIST="$work/web-dist" \
   ENVOY_URL="http://127.0.0.1:$envoy_port" \
   NATS_URLS="$nats_url" \
   "$dispatch_bin"
+dispatch_url=http://127.0.0.1:$dispatch_port
 await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to answer /healthz" \
   curl -fsS --max-time 2 "$dispatch_url/healthz"
 note "envoy-dispatch on $dispatch_url, NATS on, delivery intake reading $nats_url"
