@@ -10,4 +10,4 @@ body: |-
   `envoy_subscribe`'s answer say that the listener serves the session no GitHub topic.
 time: 2026-12-07T01:32:41Z
 custom:
-  Issue: INFRA-8301
+  Issue: pr7720

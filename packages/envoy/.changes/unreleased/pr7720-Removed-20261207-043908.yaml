@@ -7,4 +7,4 @@ body: |-
   which still parses, so a broker starts under a setting that lists one.
 time: 2026-12-07T04:39:08Z
 custom:
-  Issue: INFRA-8301
+  Issue: pr7720
