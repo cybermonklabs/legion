@@ -1497,6 +1497,13 @@ const IdempotencyKeyMax = ${IDEMPOTENCY_KEY_MAX}
 const IdempotencyKeyReused = ${JSON.stringify(IDEMPOTENCY_KEY_REUSED)}
 const IdempotencyKeyInFlight = ${JSON.stringify(IDEMPOTENCY_KEY_IN_FLIGHT)}
 const IdempotencyKeyCommitted = ${JSON.stringify(IDEMPOTENCY_KEY_COMMITTED)}
+
+// CheckStatesUnsettled is the code of the 503 a test handoff answers when the check states its
+// issue's results changed are not all published within its wait: nothing is recorded. The keyed
+// layer stores it under the request's key, the one 5xx it stores, so it is Dispatch's verdict on
+// the request and no answer to retry under its key. Generated from CHECK_STATES_UNSETTLED in
+// packages/contracts.
+const CheckStatesUnsettled = ${JSON.stringify(CHECK_STATES_UNSETTLED)}
 `;
 }
 

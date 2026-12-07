@@ -71,6 +71,7 @@ go packages/envoy/internal/dispatch/cireconcile ^TestVerifySkipsFormerHeadReadAn
 go packages/envoy/internal/dispatch/cireconcile ^TestAnOldNameRequestForAFormerHeadIsNotReadFromGitHub$ packages/envoy/internal/dispatch/cireconcile/verify_test.go packages/envoy/internal/dispatch/cireconcile/github_test.go packages/envoy/internal/dispatch/cireconcile/pass_test.go
 go packages/envoy/internal/dispatch/cireconcile ^TestAnOldNameRequestForAStillCurrentHeadIsReadFromTheCanonicalRepository$ packages/envoy/internal/dispatch/cireconcile/verify_test.go packages/envoy/internal/dispatch/cireconcile/github_test.go packages/envoy/internal/dispatch/cireconcile/pass_test.go
 go packages/envoy/cmd/dispatch ^TestWiredCIRecordReadersSeparateSettlerAliasesFromMergeWindow$ packages/envoy/cmd/dispatch/cireconcile_test.go
+go packages/daemon/internal/dispatch ^TestTheKeyedVerdictReadsEachAnswerAsTheAgentsClientDoes$ packages/daemon/internal/dispatch/keyed_test.go
 bun packages/contracts does.not.retry.503.CHECK_STATES_UNSETTLED packages/contracts/src/dispatch-api.test.ts
 bun packages/contracts parts.from.outage.on.409.KEY_IN_FLIGHT.and.503.CHECK_STATES_UNSETTLED packages/contracts/src/http-status.test.ts
 bun packages/envoy-client 503.CHECK_STATES_UNSETTLED.settles.as.Dispatch.refusal.without.retry packages/envoy-client/src/__tests__/dispatch-write-outcomes.test.ts
