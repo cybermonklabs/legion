@@ -30,6 +30,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import {
+  announceWait,
   Interrupted,
   Supervisor,
   startCheck,
@@ -47,10 +48,6 @@ const envoyDir = fileURLToPath(new URL("../../envoy", import.meta.url));
 
 /** Where a run with no `busBinDirVariable` builds natsd, under the module's ignored `out/`. */
 const builtDir = join(envoyDir, "out", "dispatch-e2e-bus");
-
-/** How long natsd may take to say it is ready. A JetStream start reads its store directory, which
- *  is empty here, and the server answers in well under a second on a quiet machine. */
-const readyMs = 30_000;
 
 /** natsd's own readiness line, which it logs once its client listener is bound. */
 const readyLine = "Server is ready";
@@ -161,14 +158,26 @@ export function stackBus(options: {
         await supervisor.stop();
         await output.drained;
       };
+      // The wait has no bound of its own, as the harness's waits for its listeners have none
+      // (`serving` in e2e/harness-start.ts says why): a JetStream start that a loaded machine
+      // holds past a fixed bound is only slow. It ends on natsd's readiness, its exit or its
+      // failure to start at all, or the pool's stop, whose Interrupted names this bus
+      // (`startCheck`), and it writes when it begins and ends (`announceWait`).
       try {
-        const check = startCheck(output, supervisor, readyMs, (reason) =>
+        const check = startCheck(output, supervisor, what, (reason) =>
           startRefusal(output, `${what} ${reason}`)
         );
         let port = reported();
-        while (port === undefined) {
-          await check("before it was ready", `say "${readyLine}"`);
-          port = reported();
+        if (port === undefined) {
+          const waited = announceWait("e2e/harness-bus.ts", `${what} says "${readyLine}"`);
+          try {
+            while (port === undefined) {
+              await check("was ready");
+              port = reported();
+            }
+          } finally {
+            waited();
+          }
         }
         return { stop, url: `nats://127.0.0.1:${port}` };
       } catch (error) {
