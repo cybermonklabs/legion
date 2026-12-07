@@ -1,0 +1,1029 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/x509"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dpopproof"
+)
+
+// tokensRows is every row tokens mode reports, c-runtime-tokens' rows.
+var tokensRows = []string{
+	"tokens.issuer-keys.add",
+	"tokens.issuer-keys.eligibility",
+	"tokens.issuer-keys.activate",
+	"tokens.continuity.refresh-while-live",
+	"tokens.continuity.approved-code-redeemed",
+	"tokens.continuity.access-at-120s",
+	"tokens.continuity.pending-code-at-120s",
+	"tokens.cross.candidate-holder-baseline-broker",
+	"tokens.cross.baseline-holder-candidate-broker",
+	"tokens.proof.compact-accepted",
+	"tokens.proof.json-refused",
+	"tokens.principal.person",
+	"tokens.principal.workload",
+	"tokens.principal.baseline-parity",
+	"tokens.validity.delay-0s",
+	"tokens.validity.delay-3s",
+	"tokens.validity.delay-4.9s",
+	"tokens.validity.waiters",
+	"tokens.validity.exhausted",
+	"tokens.validity.cache-expiry",
+	"tokens.bucket.drained",
+	"tokens.bucket.approval-control",
+	"tokens.bucket.signin-control",
+	"tokens.batch.mixed",
+	"tokens.batch.duplicates",
+	"tokens.batch.oversize",
+	"tokens.batch.whole-query-failure",
+}
+
+// The lifetimes tokens mode's candidate broker runs under: refresh60/access900/device900. The
+// refresh token is a machine login's launcher credential (BROKER_LAUNCHER_CREDENTIAL_SECONDS); the
+// device code lives the broker's own 15 minutes (machineLoginPendingTTL).
+const (
+	tokensRefreshSeconds = 60
+	tokensAccessSeconds  = 900
+	tokensDeviceSeconds  = 900
+	// keyEligibleAfter is how long after issuer-keys add a staged key may be activated.
+	keyEligibleAfter = 2 * time.Minute
+	// continuityAfter is how long after activation the old key's access token and pending user
+	// code are used: past the refresh-only cutoff, activation plus the refresh lifetime.
+	continuityAfter = 120 * time.Second
+	// revocationBound is spec R1's and R7's bound: a holder admits a revoked credential at most
+	// this long after the revocation was sent, which is before its commit.
+	revocationBound = 10 * time.Second
+	// windowSlack is the work a verifier does after its deadline check and before the decision
+	// reaches its caller, which outsideItsWindow allows a decision past its answer's deadline.
+	windowSlack = 250 * time.Millisecond
+	// drainAddress is the source address the introspection bucket is drained from and the
+	// controls are sent from, through BROKER_TRUSTED_PROXY_HEADER.
+	drainAddress = "10.77.0.1"
+)
+
+// tokensWorld is tokens mode's brokers and credentials.
+type tokensWorld struct {
+	o          options
+	rep        *report
+	iss        *issuer
+	dispatch   *dispatchStand
+	candidate  *broker
+	baseline   *broker
+	clockFile  string
+	apiToken   string
+	key        *ecdsa.PrivateKey
+	adaUID     string
+	leeUID     string
+	jobUID     string
+	adaSession string
+	leeSession string
+}
+
+func runTokens(ctx context.Context, rep *report, o options) error {
+	iss, signInSecret, err := standUp(o.dir)
+	if err != nil {
+		return err
+	}
+	dispatch, err := newDispatchStand()
+	if err != nil {
+		return err
+	}
+	dispatchTokenFile, err := writeSecret(o.dir, "dispatch-access-token", dispatch.token)
+	if err != nil {
+		return err
+	}
+	secrets := []storedSecret{
+		{Name: secretsPrefix + "ada-agent-token", Tags: map[string]string{"owner": ada, "tier": "agent"}, Value: "ada-agent-token-stand-in"},
+		{Name: secretsPrefix + "ada-human-key", Tags: map[string]string{"owner": ada, "tier": "human"}, Value: "ada-human-key-stand-in"},
+		{Name: secretsPrefix + "service-token", Tags: map[string]string{"owner": serviceName, "tier": "agent"}, Value: "service-token-stand-in"},
+	}
+	secretsFile, err := writeJSONFile(o.dir, "memory-secrets.json", map[string]any{"secrets": secrets})
+	if err != nil {
+		return err
+	}
+	shared := append(commonSettings(iss, signInSecret, secretsFile),
+		"BROKER_TRUSTED_PROXY_HEADER=X-Forwarded-For",
+		"BROKER_MACHINE_LOGIN_URL=http://127.0.0.1/credentials/machine",
+		"BROKER_ACCESS_TOKEN_SECONDS="+strconv.Itoa(tokensAccessSeconds),
+		"BROKER_LAUNCHER_CREDENTIAL_SECONDS="+strconv.Itoa(tokensRefreshSeconds),
+		"BROKER_EXCHANGE_K8S_AUDIENCE="+exchangeAudience,
+		"BROKER_EXCHANGE_ACCOUNTS="+adaPodAccount+"="+project+"="+ada+" "+leePodAccount+"="+project+"="+lee,
+		"BROKER_EXCHANGE_JOB_ACCOUNTS="+jobAccount+"="+project+"="+jobSession,
+		"BROKER_SERVICE_LOGINS="+registrarService+"="+registrarAccount+" "+serviceName+"="+serviceLoginAccount+" "+personService+"="+adaOperatorAccount,
+		"BROKER_POD_REGISTRARS="+registrarAccount+"="+adaPodAccount+" "+registrarAccount+"="+leePodAccount,
+		"BROKER_SERVICES="+serviceName+"="+servicePodAccount,
+		"BROKER_POD_OPERATORS="+ada+"="+adaOperatorAccount,
+	)
+	candidateSettings := append(append([]string{}, shared...),
+		"BROKER_PROJECT_ACCESS_URL="+dispatch.url,
+		"BROKER_PROJECT_ACCESS_TOKEN_FILE="+dispatchTokenFile,
+	)
+	stack, err := handshake(ctx, o, map[string][]string{"candidate": candidateSettings, "baseline": shared})
+	if err != nil {
+		return err
+	}
+	key, err := proof.NewKey()
+	if err != nil {
+		return err
+	}
+	w := &tokensWorld{
+		o: o, rep: rep, iss: iss, dispatch: dispatch,
+		candidate: newBroker(stack.Brokers["candidate"]), baseline: newBroker(stack.Brokers["baseline"]),
+		clockFile: stack.ClockFile, apiToken: iss.mint(apiAccount, brokerAudience, ""), key: key,
+		adaUID: newPodUID("ada-worker"), leeUID: newPodUID("lee-worker"), jobUID: newPodUID("job"),
+		adaSession: "revocation-ada-session", leeSession: "revocation-lee-session",
+	}
+	// The broker's clock one second ahead of every holder's, for the whole run (spec R1).
+	if err := setClockOffset(w.clockFile, "1s"); err != nil {
+		return err
+	}
+	registrar := iss.mint(registrarAccount, brokerAudience, "")
+	for _, b := range []*broker{w.candidate, w.baseline} {
+		if err := b.register(ctx, iss.mint(adaPodAccount, brokerAudience, w.adaUID), w.adaSession, registrar); err != nil {
+			return err
+		}
+	}
+	if err := w.candidate.register(ctx, iss.mint(leePodAccount, brokerAudience, w.leeUID), w.leeSession, registrar); err != nil {
+		return err
+	}
+	// lee's token is exchanged while Dispatch still answers for lee, and from then on Dispatch
+	// answers lee unavailable: the batch's uncheckable hold, read once the gate's cache of the
+	// earlier answer (projectaccess.CacheTTL, 30 s) has lapsed.
+	leeToken, err := w.candidate.exchange(ctx, key, exchangeForm(iss.mint(leePodAccount, exchangeAudience, w.leeUID), w.leeSession), "")
+	if err != nil {
+		return fmt.Errorf("lee's exchange: %w", err)
+	}
+	dispatch.setUnavailable(lee)
+	leeUnavailableFrom := time.Now()
+
+	staged, stagedAt := w.stageKey(ctx)
+	w.crossRows(ctx)
+	w.proofRows(ctx)
+	w.principalRows(ctx)
+	for _, delay := range []time.Duration{0, 3 * time.Second, 4900 * time.Millisecond} {
+		w.validityRow(ctx, delay)
+	}
+	w.waitersRow(ctx)
+	w.exhaustedRow(ctx)
+	w.cacheExpiryRow(ctx)
+	w.bucketRows(ctx)
+	pause(ctx, time.Until(leeUnavailableFrom.Add(31*time.Second)))
+	w.batchRows(ctx, leeToken)
+	w.wholeQueryRow(ctx)
+	if staged != "" {
+		w.rotation(ctx, staged, stagedAt)
+	}
+	return nil
+}
+
+// setClockOffset writes the broker's introspection clock offset file
+// (BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE), a new file renamed over the old as
+// OffsetFileClock asks.
+func setClockOffset(path, offset string) error {
+	if path == "" {
+		return fmt.Errorf("brokers.json names no introspection clock offset file")
+	}
+	temporary := path + ".next"
+	if err := os.WriteFile(temporary, []byte(offset+"\n"), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(temporary, path)
+}
+
+// adaToken is a fresh access token of ada's pod, exchanged at the candidate broker.
+func (w *tokensWorld) adaToken(ctx context.Context) (string, error) {
+	return w.candidate.exchange(ctx, w.key, exchangeForm(w.iss.mint(adaPodAccount, exchangeAudience, w.adaUID), w.adaSession), "")
+}
+
+// --- Issuer keys (R4) ---------------------------------------------------------------------
+
+// issuerKey is one key as issuer-keys list prints it.
+type issuerKey struct {
+	state, created, eligible, activated, verifyUntil string
+}
+
+var stagedLine = regexp.MustCompile(`staged key (\S+), which can be activated`)
+
+// issuerKeys runs cipherd issuer-keys with args on the candidate's database.
+func (w *tokensWorld) issuerKeys(ctx context.Context, args ...string) (int, string, error) {
+	return runCommand(ctx, []string{"BROKER_DATABASE_URL=" + w.o.databaseURL}, w.o.cipherBinary, append([]string{"issuer-keys"}, args...)...)
+}
+
+// listKeys is issuer-keys list, by key id.
+func (w *tokensWorld) listKeys(ctx context.Context) (map[string]issuerKey, error) {
+	code, out, err := w.issuerKeys(ctx, "list")
+	if err != nil || code != 0 {
+		return nil, fmt.Errorf("issuer-keys list exited %d: %v %s", code, err, strings.TrimSpace(out))
+	}
+	keys := map[string]issuerKey{}
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		values := map[string]string{}
+		for _, field := range fields[1:] {
+			if name, value, ok := strings.Cut(field, "="); ok {
+				values[name] = value
+			}
+		}
+		keys[fields[0]] = issuerKey{state: values["state"], created: values["created"], eligible: values["eligible"],
+			activated: values["activated"], verifyUntil: values["verify_until"]}
+	}
+	return keys, nil
+}
+
+// stageKey runs issuer-keys add and list and an early activate, reporting add and eligibility,
+// and answers the staged key's id and when it was staged ("" when it could not be).
+func (w *tokensWorld) stageKey(ctx context.Context) (string, time.Time) {
+	stagedAt := time.Now()
+	code, out, err := w.issuerKeys(ctx, "add")
+	match := stagedLine.FindStringSubmatch(out)
+	if err != nil || code != 0 || match == nil {
+		w.rep.add("tokens.issuer-keys.add", false, "cipherd issuer-keys add exits 0 and names the staged key",
+			fmt.Sprintf("it exited %d (%v): %s", code, err, firstLine(out)), nil)
+		return "", stagedAt
+	}
+	id := match[1]
+	keys, err := w.listKeys(ctx)
+	if err != nil {
+		w.rep.add("tokens.issuer-keys.add", false, "issuer-keys list reads the staged key back", err.Error(), nil)
+		return "", stagedAt
+	}
+	active := ""
+	for other, key := range keys {
+		if key.state == "active" {
+			active = other
+		}
+	}
+	w.rep.check("tokens.issuer-keys.add", keys[id].state == "staged" && active != "",
+		"issuer-keys add stages a key, and list reads it as staged beside the active key",
+		fmt.Sprintf("add staged %s; list reads it %q and the active key %q", id, keys[id].state, active),
+		map[string]any{"staged": id, "active": active})
+	created, errCreated := time.Parse(time.RFC3339, keys[id].created)
+	eligible, errEligible := time.Parse(time.RFC3339, keys[id].eligible)
+	early, earlyOut, _ := w.issuerKeys(ctx, "activate", id)
+	gap := eligible.Sub(created)
+	w.rep.check("tokens.issuer-keys.eligibility",
+		errCreated == nil && errEligible == nil && gap >= keyEligibleAfter-time.Second && gap <= keyEligibleAfter+time.Second && early == 1,
+		"the staged key is eligible 2 minutes after it was created, and activate refuses it before then",
+		fmt.Sprintf("list reads created %s and eligible %s (%.0fs apart); an activate at once exited %d: %s",
+			keys[id].created, keys[id].eligible, gap.Seconds(), early, firstLine(earlyOut)),
+		map[string]any{"eligible_after_seconds": gap.Seconds(), "early_activate_exit": early})
+	return id, stagedAt
+}
+
+// rotation waits for the staged key's eligibility, issues the old key's credentials immediately
+// before activation, activates it, and holds each credential to its continuity row.
+func (w *tokensWorld) rotation(ctx context.Context, id string, stagedAt time.Time) {
+	pause(ctx, time.Until(stagedAt.Add(keyEligibleAfter+2*time.Second)))
+	b := w.candidate
+	oldAccess, errAccess := w.adaToken(ctx)
+	_, oldAnswer, _, _ := b.introspect(ctx, oldAccess, w.apiToken)
+	refreshLogin, errRefresh := b.authorize(ctx, ada, "revocation-refresh-host")
+	var oldRefresh string
+	if errRefresh == nil {
+		if errRefresh = b.approveLogin(ctx, refreshLogin, ada, w.apiToken); errRefresh == nil {
+			_, oldRefresh, errRefresh = b.redeem(ctx, refreshLogin)
+		}
+	}
+	approvedCode, errApproved := b.authorize(ctx, ada, "revocation-approved-host")
+	if errApproved == nil {
+		errApproved = b.approveLogin(ctx, approvedCode, ada, w.apiToken)
+	}
+	pendingCode, errPending := b.authorize(ctx, ada, "revocation-pending-host")
+
+	// The staged key's eligibility is read on the database's clock; an activate a moment early
+	// is refused and tried again, a second apart, a few times.
+	code, out, err := w.issuerKeys(ctx, "activate", id)
+	for attempt := 0; attempt < 10 && err == nil && code != 0; attempt++ {
+		pause(ctx, time.Second)
+		code, out, err = w.issuerKeys(ctx, "activate", id)
+	}
+	activated := time.Now()
+	keys, errList := w.listKeys(ctx)
+	retained := ""
+	var retainedUntil time.Time
+	for other, key := range keys {
+		if key.state == "verifying" {
+			retained = other
+			retainedUntil, _ = time.Parse(time.RFC3339, key.verifyUntil)
+		}
+	}
+	// A replaced key whose signed credentials include one with no expiry verifies "unbounded",
+	// which covers the old access token too.
+	coversAccess := oldAnswer.ExpiresAt > 0 && (keys[retained].verifyUntil == "unbounded" ||
+		!retainedUntil.Before(time.Unix(oldAnswer.ExpiresAt, 0).Add(-time.Second)))
+	w.rep.check("tokens.issuer-keys.activate",
+		err == nil && code == 0 && errList == nil && keys[id].state == "active" && retained != "" && coversAccess,
+		"activate makes the staged key the signer, and the key it replaces verifies until the latest end of the credentials it signed (the old access token's exp among them)",
+		fmt.Sprintf("activate exited %d: %s; list reads %s %q and the replaced key %s verifying until %s, against the old access token's exp %s",
+			code, firstLine(out), id, keys[id].state, retained, keys[retained].verifyUntil, time.Unix(oldAnswer.ExpiresAt, 0).UTC().Format(time.RFC3339)),
+		map[string]any{"activated": activated.UTC().Format(time.RFC3339), "verify_until": keys[retained].verifyUntil,
+			"refresh_seconds": tokensRefreshSeconds, "access_seconds": tokensAccessSeconds, "device_seconds": tokensDeviceSeconds})
+
+	renewed, errRenew := "", errRefresh
+	if errRenew == nil {
+		renewed, errRenew = b.refresh(ctx, refreshLogin.key, oldRefresh)
+	}
+	renewedActive := false
+	if errRenew == nil {
+		_, answer, _, _ := b.introspect(ctx, renewed, w.apiToken)
+		renewedActive = answer.Active
+	}
+	w.rep.check("tokens.continuity.refresh-while-live", errRenew == nil && renewedActive,
+		"the old key's refresh token, used while it lives, renews into a live access token",
+		fmt.Sprintf("refreshed %.1fs after activation: %v; the renewed token introspects active %t", time.Since(activated).Seconds(), errText(errRenew), renewedActive), nil)
+
+	if errApproved == nil {
+		_, _, errApproved = b.redeem(ctx, approvedCode)
+	}
+	w.rep.check("tokens.continuity.approved-code-redeemed", errApproved == nil,
+		"a device code approved before activation redeems after it",
+		"the code approved before activation, redeemed after it: "+errText(errApproved), nil)
+
+	pause(ctx, time.Until(activated.Add(continuityAfter)))
+	at := time.Since(activated)
+	accessActive, accessAdmitted := false, errAccess
+	if errAccess == nil {
+		_, answer, _, _ := b.introspect(ctx, oldAccess, w.apiToken)
+		accessActive = answer.Active
+		transport := newHolderTransport()
+		if v, err := newVerifier(b.base, w.apiToken, transport, 10*time.Second); err == nil {
+			_, accessAdmitted = verify(ctx, v, w.key, oldAccess)
+		} else {
+			accessAdmitted = err
+		}
+	}
+	w.rep.check("tokens.continuity.access-at-120s", errAccess == nil && accessActive && accessAdmitted == nil,
+		"the old key's pod access token, issued before activation, is live and admitted 120 s after it, past the refresh-only cutoff",
+		fmt.Sprintf("%.1fs after activation the old access token introspects active %t and the verifier admits it: %s", at.Seconds(), accessActive, errText(accessAdmitted)), nil)
+
+	if errPending == nil {
+		if errPending = b.approveLogin(ctx, pendingCode, ada, w.apiToken); errPending == nil {
+			_, _, errPending = b.redeem(ctx, pendingCode)
+		}
+	}
+	w.rep.check("tokens.continuity.pending-code-at-120s", errPending == nil,
+		"the old key's pending user code, approved 120 s after activation through the real routes, redeems",
+		fmt.Sprintf("%.1fs after activation the pending code was approved and redeemed: %s", time.Since(activated).Seconds(), errText(errPending)), nil)
+}
+
+// --- Holders of two builds against brokers of two builds --------------------------------------------
+
+// holderInput and holderOutput are cmd/cipherd/testdata/released-scalar-client's standard input
+// and output: the probe that runs one build's Verifier.
+type holderInput struct {
+	BrokerURL    string   `json:"broker_url"`
+	AccountToken string   `json:"account_token"`
+	KeyPKCS8     []byte   `json:"key_pkcs8"`
+	Tokens       []string `json:"tokens"`
+}
+
+type holderOutput struct {
+	Commit  string `json:"commit"`
+	Version string `json:"version"`
+	Results []struct {
+		Outcome string `json:"outcome"`
+	} `json:"results"`
+}
+
+// runHolder runs the holder binary on tokens at brokerURL, the credentials on its standard input.
+func (w *tokensWorld) runHolder(ctx context.Context, binary, brokerURL string, tokens []string) (holderOutput, error) {
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(w.key)
+	if err != nil {
+		return holderOutput{}, err
+	}
+	input, err := json.Marshal(holderInput{BrokerURL: brokerURL, AccountToken: w.apiToken, KeyPKCS8: pkcs8, Tokens: tokens})
+	if err != nil {
+		return holderOutput{}, err
+	}
+	runCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	command := exec.CommandContext(runCtx, binary)
+	command.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + w.o.dir}
+	command.Stdin = bytes.NewReader(input)
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	if err := command.Run(); err != nil {
+		return holderOutput{}, fmt.Errorf("%s: %v: %s", filepath.Base(binary), err, firstLine(stderr.String()))
+	}
+	var out holderOutput
+	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
+		return holderOutput{}, fmt.Errorf("%s printed no output it reads: %w", filepath.Base(binary), err)
+	}
+	return out, nil
+}
+
+func (w *tokensWorld) crossRows(ctx context.Context) {
+	baselineToken, err := w.baseline.exchange(ctx, w.key, exchangeForm(w.iss.mint(adaPodAccount, exchangeAudience, w.adaUID), w.adaSession), "")
+	var out holderOutput
+	if err == nil {
+		out, err = w.runHolder(ctx, w.o.candidateHold, w.baseline.base, []string{baselineToken})
+	}
+	outcome := ""
+	if err == nil && len(out.Results) == 1 {
+		outcome = out.Results[0].Outcome
+	}
+	w.rep.check("tokens.cross.candidate-holder-baseline-broker", err == nil && outcome == "broker_unreachable" && out.Commit == w.o.head,
+		"the candidate's strict holder, against the baseline broker, whose answer carries no valid_for, reports the broker unavailable and admits nothing",
+		fmt.Sprintf("the holder of %s answered %q for the baseline broker's token: %s", shortCommit(out.Commit), outcome, errText(err)),
+		map[string]any{"holder_commit": out.Commit, "holder_version": out.Version, "outcome": outcome})
+
+	candidateToken, err := w.adaToken(ctx)
+	out = holderOutput{}
+	if err == nil {
+		out, err = w.runHolder(ctx, w.o.baselineHold, w.candidate.base, []string{candidateToken})
+	}
+	outcome = ""
+	if err == nil && len(out.Results) == 1 {
+		outcome = out.Results[0].Outcome
+	}
+	w.rep.check("tokens.cross.baseline-holder-candidate-broker", err == nil && outcome == "verified" && out.Commit == w.o.baseline,
+		"the baseline's holder, against the candidate broker, reads its additive answer and admits the token",
+		fmt.Sprintf("the holder of %s answered %q for the candidate broker's token: %s", shortCommit(out.Commit), outcome, errText(err)),
+		map[string]any{"holder_commit": out.Commit, "holder_version": out.Version, "outcome": outcome})
+}
+
+// --- Compact proofs only (R8), through the token endpoint ------------------------------------------
+
+// jsonSerializations is a compact JWS's two JSON forms, each carrying exactly its three segments,
+// as internal/cipher/jws/jwstest builds them.
+func jsonSerializations(compact string) map[string]string {
+	parts := strings.Split(compact, ".")
+	if len(parts) != 3 {
+		return nil
+	}
+	flattened, _ := json.Marshal(map[string]string{"protected": parts[0], "payload": parts[1], "signature": parts[2]})
+	general, _ := json.Marshal(map[string]any{"payload": parts[1], "signatures": []map[string]string{{"protected": parts[0], "signature": parts[2]}}})
+	return map[string]string{"flattened JSON": string(flattened), "general JSON": string(general)}
+}
+
+func (w *tokensWorld) proofRows(ctx context.Context) {
+	b := w.candidate
+	form := func() url.Values {
+		return exchangeForm(w.iss.mint(adaPodAccount, exchangeAudience, w.adaUID), w.adaSession)
+	}
+	refusals := map[string]string{}
+	refused := true
+	compact, err := dpopproof.Sign(w.key, http.MethodPost, b.base+"/v1/oauth/token", "", "")
+	if err != nil {
+		refused = false
+	}
+	for name, serialized := range jsonSerializations(compact) {
+		got, err := b.postForm(ctx, "/v1/oauth/token", form(), "", http.Header{"Dpop": {serialized}})
+		refusals[name] = fmt.Sprintf("%d %s", got.status, got.code())
+		if err != nil || got.status != http.StatusBadRequest || got.text("error") != "invalid_dpop_proof" || got.text("access_token") != "" {
+			refused = false
+		}
+	}
+	w.rep.check("tokens.proof.json-refused", refused && len(refusals) == 2,
+		"the token endpoint refuses a DPoP proof in either JSON serialization, 400 invalid_dpop_proof with no access token",
+		fmt.Sprintf("it answered %v", refusals), map[string]any{"answers": refusals})
+	fresh, err := dpopproof.Sign(w.key, http.MethodPost, b.base+"/v1/oauth/token", "", "")
+	status := 0
+	if err == nil {
+		var got answer
+		got, err = b.postForm(ctx, "/v1/oauth/token", form(), "", http.Header{"Dpop": {fresh}})
+		status = got.status
+		if err == nil && got.text("access_token") == "" {
+			err = fmt.Errorf("no access token (%s)", got.code())
+		}
+	}
+	w.rep.check("tokens.proof.compact-accepted", err == nil && status == http.StatusOK,
+		"the same exchange with the compact proof is answered 200 with an access token",
+		fmt.Sprintf("it answered %d: %s", status, errText(err)), nil)
+}
+
+// --- Typed principals (R9): a person's pod and a service's pod, through the real flows ---------------
+
+// principalOutcomes is each request's state and each pod's operator, as one broker answers them.
+func (w *tokensWorld) principalOutcomes(ctx context.Context, b *broker) (map[string]string, error) {
+	serviceUID, personUID := newPodUID("service-worker"), newPodUID("ada-operator")
+	service, err := b.logInAndEnroll(ctx, "service-pod", serviceName, w.iss.mint(serviceLoginAccount, brokerAudience, ""),
+		serviceUID, w.iss.mint(servicePodAccount, brokerAudience, serviceUID))
+	if err != nil {
+		return nil, err
+	}
+	person, err := b.logInAndEnroll(ctx, "ada-pod", personService, w.iss.mint(adaOperatorAccount, brokerAudience, personUID),
+		personUID, w.iss.mint(adaOperatorAccount, brokerAudience, personUID))
+	if err != nil {
+		return nil, err
+	}
+	outcomes := map[string]string{}
+	for _, p := range []pod{person, service} {
+		for _, name := range []string{"ADA_AGENT_TOKEN", "ADA_HUMAN_KEY", "SERVICE_TOKEN"} {
+			reply, err := b.ask(ctx, p, name)
+			if err != nil {
+				return nil, err
+			}
+			outcomes[p.name+" "+name] = reply.State
+		}
+		operator, err := b.operator(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		outcomes[p.name+" operator"] = operator
+	}
+	return outcomes, nil
+}
+
+func (w *tokensWorld) principalRows(ctx context.Context) {
+	expected := map[string]string{
+		"ada-pod ADA_AGENT_TOKEN": "granted", "ada-pod ADA_HUMAN_KEY": "pending", "ada-pod SERVICE_TOKEN": "denied", "ada-pod operator": ada,
+		"service-pod SERVICE_TOKEN": "granted", "service-pod ADA_AGENT_TOKEN": "pending", "service-pod ADA_HUMAN_KEY": "pending", "service-pod operator": "",
+	}
+	candidate, errCandidate := w.principalOutcomes(ctx, w.candidate)
+	matches := func(prefix string) (bool, string) {
+		var seen []string
+		ok := errCandidate == nil
+		for key, want := range expected {
+			if !strings.HasPrefix(key, prefix) {
+				continue
+			}
+			seen = append(seen, fmt.Sprintf("%s=%q", key, candidate[key]))
+			if candidate[key] != want {
+				ok = false
+			}
+		}
+		return ok, strings.Join(sortStrings(seen), ", ")
+	}
+	ok, seen := matches("ada-pod ")
+	w.rep.check("tokens.principal.person", ok,
+		"the pod BROKER_POD_OPERATORS maps to ada acts for ada: her agent-tier secret granted, her human-tier one pending, the service's denied, and its enrollment names ada",
+		fmt.Sprintf("%s %s", seen, errText(errCandidate)), map[string]any{"outcomes": candidate})
+	ok, seen = matches("service-pod ")
+	w.rep.check("tokens.principal.workload", ok,
+		"the pod BROKER_SERVICES binds acts for its service: the service's secret granted, ada's pending for ada, and its enrollment names no person",
+		fmt.Sprintf("%s %s", seen, errText(errCandidate)), nil)
+	baseline, errBaseline := w.principalOutcomes(ctx, w.baseline)
+	same := errCandidate == nil && errBaseline == nil && len(baseline) == len(candidate)
+	var differ []string
+	for key, value := range candidate {
+		if baseline[key] != value {
+			same = false
+			differ = append(differ, fmt.Sprintf("%s: candidate %q, baseline %q", key, value, baseline[key]))
+		}
+	}
+	w.rep.check("tokens.principal.baseline-parity", same,
+		"the same flows on the baseline broker give the same authorization outcomes: typed normalization changed none",
+		fmt.Sprintf("%d outcomes compared, differing: [%s] %s", len(candidate), strings.Join(sortStrings(differ), "; "), errText(errBaseline)), nil)
+}
+
+// --- Send-time validity (R1) --------------------------------------------------------------------------
+
+// validityRow revokes a token while a verifier admits it every 100 ms, each answer delayed by
+// delay after the broker gave it and one live answer held in flight until the revocation has
+// answered, with the broker's clock a second ahead.
+func (w *tokensWorld) validityRow(ctx context.Context, delay time.Duration) {
+	id := "tokens.validity.delay-" + strconv.FormatFloat(delay.Seconds(), 'f', -1, 64) + "s"
+	expected := "the revoked token is last admitted at most 10 s after the revocation was sent, the answer in flight across the commit is kept until its send plus valid_for and no longer, every admission comes before its answer's send plus valid_for, and the kept token is still admitted 12 s after"
+	revoked, errRevoked := w.adaToken(ctx)
+	kept, errKept := w.adaToken(ctx)
+	if errRevoked != nil || errKept != nil {
+		w.rep.add(id, false, expected, "the two tokens could not be exchanged: "+errText(errRevoked)+" "+errText(errKept), nil)
+		return
+	}
+	transport := newHolderTransport()
+	transport.track(revoked)
+	transport.track(kept)
+	transport.setDelay(delay)
+	v, err := newVerifier(w.candidate.base, w.apiToken, transport, 10*time.Second)
+	if err != nil {
+		w.rep.add(id, false, expected, "the verifier could not be built: "+err.Error(), nil)
+		return
+	}
+	probeCtx, stop := context.WithCancel(ctx)
+	var running sync.WaitGroup
+	onRevoked, onKept := verifierProbe(v, w.key, revoked), verifierProbe(v, w.key, kept)
+	running.Add(2)
+	go onRevoked.run(probeCtx, &running)
+	go onKept.run(probeCtx, &running)
+	stopped := false
+	halt := func() {
+		if !stopped {
+			stopped = true
+			stop()
+			running.Wait()
+		}
+	}
+	defer halt()
+	if !until(ctx, 40*time.Second, 50*time.Millisecond, func() bool {
+		return onRevoked.admittedSince(time.Time{}) && onKept.admittedSince(time.Time{})
+	}) {
+		w.rep.add(id, false, expected, "the verifier never admitted both tokens before the revocation", nil)
+		return
+	}
+	armed := transport.hold(introspectionOf(revoked))
+	var inFlight flight
+	select {
+	case inFlight = <-armed.written:
+	case <-time.After(30 * time.Second):
+		w.rep.add(id, false, expected, "the verifier sent no second introspection of the revoked token within 30 s", nil)
+		return
+	}
+	revokeSent := time.Now()
+	errRevoke := w.candidate.revoke(ctx, revoked, oauthwire.ExchangeClientID, w.apiToken)
+	revokeAnswered := time.Now()
+	close(armed.release)
+	until(ctx, 30*time.Second, 100*time.Millisecond, func() bool {
+		return time.Since(revokeSent) > revocationBound+3*time.Second && onKept.admittedSince(revokeSent.Add(12*time.Second))
+	})
+	halt()
+	last, found := onRevoked.lastAdmission()
+	took := last.decided.Sub(revokeSent)
+	keptInFlight := false
+	for _, d := range onRevoked.decisions() {
+		if d.admitted && d.decided.After(revokeAnswered) {
+			keptInFlight = true
+		}
+	}
+	late := append(outsideItsWindow(onRevoked.decisions(), transport.flightsOf(revoked), windowSlack),
+		outsideItsWindow(onKept.decisions(), transport.flightsOf(kept), windowSlack)...)
+	keptLater := onKept.admittedSince(revokeSent.Add(12 * time.Second))
+	validFor := time.Duration(0)
+	for _, f := range transport.flightsOf(kept) {
+		if f.hasValid && f.validFor > validFor {
+			validFor = f.validFor
+		}
+	}
+	w.rep.check(id, errRevoke == nil && inFlight.active && found && took <= revocationBound && keptInFlight && len(late) == 0 && keptLater, expected,
+		fmt.Sprintf("each answer delayed %s, the broker's clock 1 s ahead, valid_for %s: the revoked token was last admitted %.3f s after the revocation was sent (the revocation answered after %.3f s: %s); the answer in flight across the commit admitted after it: %t; admissions past their answer's send plus valid_for: %d; the kept token admitted 12 s after: %t",
+			delay, validFor, took.Seconds(), revokeAnswered.Sub(revokeSent).Seconds(), errText(errRevoke), keptInFlight, len(late), keptLater),
+		map[string]any{"delay_seconds": delay.Seconds(), "last_admission_seconds": seconds(took), "late_admissions": len(late),
+			"valid_for_seconds": validFor.Seconds(), "broker_clock_ahead_seconds": 1})
+}
+
+// burst has n requests on token arrive at once at a verifier of transport, each introspection
+// bounded by window, and answers each one's decision and error.
+func (w *tokensWorld) burst(ctx context.Context, transport *holderTransport, window time.Duration, token string, n int) ([]decision, []error, error) {
+	v, err := newVerifier(w.candidate.base, w.apiToken, transport, window)
+	if err != nil {
+		return nil, nil, err
+	}
+	decisions, errs := make([]decision, n), make([]error, n)
+	var done sync.WaitGroup
+	for i := range n {
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			started := time.Now()
+			_, errs[i] = verify(ctx, v, w.key, token)
+			decisions[i] = decision{started: started, decided: time.Now(), admitted: errs[i] == nil}
+		}()
+	}
+	done.Wait()
+	return decisions, errs, nil
+}
+
+// waitersRow has eight requests arrive at once for a token no answer is held for, its one
+// introspection delayed 3 s: they share one flight and all are held to its send plus valid_for.
+func (w *tokensWorld) waitersRow(ctx context.Context) {
+	const waiters = 8
+	expected := "eight requests arriving at once on a cold token share one introspection, and each is admitted before that introspection's send plus valid_for"
+	token, err := w.adaToken(ctx)
+	transport := newHolderTransport()
+	var decisions []decision
+	var errs []error
+	if err == nil {
+		transport.track(token)
+		transport.setDelay(3 * time.Second)
+		decisions, errs, err = w.burst(ctx, transport, 10*time.Second, token, waiters)
+	}
+	flights := transport.flightsOf(token)
+	admitted := 0
+	for _, e := range errs {
+		if e == nil {
+			admitted++
+		}
+	}
+	late := outsideItsWindow(decisions, flights, windowSlack)
+	w.rep.check("tokens.validity.waiters", err == nil && len(flights) == 1 && admitted == waiters && len(late) == 0, expected,
+		fmt.Sprintf("%d requests made %d introspection(s) and %d were admitted; %d admitted past send plus valid_for %s", waiters, len(flights), admitted, len(late), errText(err)),
+		map[string]any{"introspections": len(flights), "admitted": admitted})
+}
+
+// exhaustedRow delays the one introspection of a cold token past its valid_for: the request that
+// opened the flight and every waiter are refused as the broker unreachable, and none is admitted.
+func (w *tokensWorld) exhaustedRow(ctx context.Context) {
+	const waiters = 4
+	expected := "an answer that arrives after its send plus valid_for admits neither the request that opened its flight nor any waiter: each is refused as the broker unreachable"
+	token, err := w.adaToken(ctx)
+	transport := newHolderTransport()
+	var errs []error
+	if err == nil {
+		transport.track(token)
+		transport.setDelay(9 * time.Second)
+		_, errs, err = w.burst(ctx, transport, 15*time.Second, token, waiters)
+	}
+	unreachable := 0
+	for _, e := range errs {
+		if e != nil && errUnreachable(e) {
+			unreachable++
+		}
+	}
+	flights := transport.flightsOf(token)
+	live := len(flights) == 1 && flights[0].active
+	w.rep.check("tokens.validity.exhausted", err == nil && live && unreachable == waiters, expected,
+		fmt.Sprintf("a live answer delayed 9 s (%d introspection, live %t): %d of %d requests refused as the broker unreachable %s", len(flights), live, unreachable, waiters, errText(err)),
+		map[string]any{"refused_unreachable": unreachable})
+}
+
+// cacheExpiryRow probes one live token every 100 ms for 18 s: its answer is kept until its send
+// plus valid_for and then asked again, and every probe is admitted.
+func (w *tokensWorld) cacheExpiryRow(ctx context.Context) {
+	expected := "a live token probed every 100 ms for 18 s is introspected again each time its answer's send plus valid_for passes, and every probe is admitted"
+	token, err := w.adaToken(ctx)
+	transport := newHolderTransport()
+	var onToken *prober
+	if err == nil {
+		transport.track(token)
+		var v *ciphertoken.Verifier
+		v, err = newVerifier(w.candidate.base, w.apiToken, transport, 10*time.Second)
+		if err == nil {
+			onToken = verifierProbe(v, w.key, token)
+			probeCtx, stop := context.WithTimeout(ctx, 18*time.Second)
+			var running sync.WaitGroup
+			running.Add(1)
+			go onToken.run(probeCtx, &running)
+			running.Wait()
+			stop()
+		}
+	}
+	if err != nil {
+		w.rep.add("tokens.validity.cache-expiry", false, expected, err.Error(), nil)
+		return
+	}
+	decisions := onToken.decisions()
+	refused := 0
+	for _, d := range decisions {
+		if !d.admitted {
+			refused++
+		}
+	}
+	flights := transport.flightsOf(token)
+	late := outsideItsWindow(decisions, flights, windowSlack)
+	w.rep.check("tokens.validity.cache-expiry", len(flights) >= 2 && len(flights) <= 4 && refused == 0 && len(late) == 0, expected,
+		fmt.Sprintf("%d probes, %d introspections, %d refused, %d admitted past send plus valid_for", len(decisions), len(flights), refused, len(late)),
+		map[string]any{"probes": len(decisions), "introspections": len(flights)})
+}
+
+// --- Introspection's own bucket (R2) -------------------------------------------------------------
+
+func (w *tokensWorld) bucketRows(ctx context.Context) {
+	b := w.candidate
+	from := http.Header{"X-Forwarded-For": {drainAddress}}
+	drainCtx, stop := context.WithTimeout(ctx, 45*time.Second)
+	defer stop()
+	var mu sync.Mutex
+	sent, first429, failures := 0, 0, 0
+	started := time.Now()
+	var workers sync.WaitGroup
+	for range 64 {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for drainCtx.Err() == nil {
+				mu.Lock()
+				if sent >= 60000 || (first429 > 0 && sent > first429+500) {
+					mu.Unlock()
+					return
+				}
+				sent++
+				n := sent
+				mu.Unlock()
+				got, err := b.postForm(drainCtx, "/v1/oauth/introspect", url.Values{"token": {"drain-" + strconv.Itoa(n)}}, w.apiToken, from)
+				mu.Lock()
+				switch {
+				case err != nil:
+					failures++
+				case got.status == http.StatusTooManyRequests && (first429 == 0 || n < first429):
+					first429 = n
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	workers.Wait()
+	drained := time.Since(started)
+	w.rep.check("tokens.bucket.drained", first429 > 0,
+		"introspections from one source address run its bucket of their own dry (429) after its burst of 22,400",
+		fmt.Sprintf("%d introspections from %s in %.1f s; the first 429 answered request %d; %d failed to send", sent, drainAddress, drained.Seconds(), first429, failures),
+		map[string]any{"sent": sent, "first_429": first429})
+
+	noRedirect := &http.Client{Timeout: 10 * time.Second, Transport: b.client.Transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	statusOf := func(method, path, bearer string, body []byte) int {
+		request, err := http.NewRequestWithContext(ctx, method, b.base+path, bytes.NewReader(body))
+		if err != nil {
+			return 0
+		}
+		request.Header.Set("X-Forwarded-For", drainAddress)
+		if bearer != "" {
+			request.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		if body != nil {
+			request.Header.Set("Content-Type", "application/json")
+		}
+		response, err := noRedirect.Do(request)
+		if err != nil {
+			return 0
+		}
+		_ = response.Body.Close()
+		return response.StatusCode
+	}
+	pending := statusOf(http.MethodGet, "/v1/pending", w.apiToken, nil)
+	lookup := statusOf(http.MethodPost, "/v1/machine-logins/lookup", w.apiToken, []byte(`{"code":"BCDF-GHJK"}`))
+	page := statusOf(http.MethodGet, "/approve/"+strings.Repeat("0", 64), "", nil)
+	unlimited := func(status int) bool { return status != 0 && status != http.StatusTooManyRequests && status < 500 }
+	w.rep.check("tokens.bucket.approval-control", unlimited(pending) && unlimited(lookup) && unlimited(page),
+		"from the address whose introspection bucket is dry, the approval routes and page answer with no 429",
+		fmt.Sprintf("from %s, %.1f s after the drain: GET /v1/pending %d, POST /v1/machine-logins/lookup %d, GET /approve/<record> %d", drainAddress, time.Since(started.Add(drained)).Seconds(), pending, lookup, page), nil)
+	signin := statusOf(http.MethodGet, "/signin/status", "", nil)
+	w.rep.check("tokens.bucket.signin-control", signin == http.StatusOK,
+		"from that address, GET /signin/status answers 200",
+		fmt.Sprintf("GET /signin/status from %s answered %d", drainAddress, signin), nil)
+}
+
+// --- The batch route (R3) ------------------------------------------------------------------------
+
+func (w *tokensWorld) batchRows(ctx context.Context, leeToken string) {
+	b := w.candidate
+	expected := "one 200 with one item per position in order: ada's live answer, the revoked token's and the unknown string's inactive answers, ada's answer again at the duplicate, 503 HOLD_UNCHECKABLE at lee's (Dispatch answers lee unavailable) and the job's live answer, each item one of answer or error, and no token echoed"
+	adaLive, err := w.adaToken(ctx)
+	revoked := ""
+	if err == nil {
+		if revoked, err = w.adaToken(ctx); err == nil {
+			err = b.revoke(ctx, revoked, oauthwire.ExchangeClientID, w.apiToken)
+		}
+	}
+	job := ""
+	if err == nil {
+		form := exchangeForm(w.iss.mint(jobAccount, exchangeAudience, w.jobUID), "")
+		form.Del("session")
+		job, err = b.exchange(ctx, w.key, form, "")
+	}
+	if err != nil {
+		w.rep.add("tokens.batch.mixed", false, expected, "the batch's tokens could not be made: "+err.Error(), nil)
+		w.rep.add("tokens.batch.duplicates", false, "the duplicate position is answered as the first", "not reached", nil)
+	} else {
+		garbage := "not-a-broker-token-" + randomText(8)
+		positions := []string{adaLive, revoked, garbage, adaLive, leeToken, job}
+		got, read, err := b.batch(ctx, positions, w.apiToken)
+		items := read.Results
+		one := len(items) == len(positions)
+		for _, item := range items {
+			if (item.Answer == nil) == (item.Error == nil) {
+				one = false
+			}
+		}
+		echoed := false
+		for _, token := range positions {
+			if bytes.Contains(got.body, []byte(token)) {
+				echoed = true
+			}
+		}
+		answerAt := func(i int) *oauthwire.Introspection {
+			if i < len(items) {
+				return items[i].Answer
+			}
+			return nil
+		}
+		errorAt := func(i int) *oauthwire.IntrospectionBatchError {
+			if i < len(items) {
+				return items[i].Error
+			}
+			return nil
+		}
+		live := func(i int) bool { a := answerAt(i); return a != nil && a.Active }
+		inactive := func(i int) bool { a := answerAt(i); return a != nil && !a.Active }
+		hold := errorAt(4)
+		uncheckable := hold != nil && hold.Status == http.StatusServiceUnavailable && hold.Code == "HOLD_UNCHECKABLE"
+		service := answerAt(5)
+		described := make([]string, len(items))
+		for i, item := range items {
+			switch {
+			case item.Answer != nil:
+				described[i] = fmt.Sprintf("answer active=%t", item.Answer.Active)
+			case item.Error != nil:
+				described[i] = fmt.Sprintf("error %d %s", item.Error.Status, item.Error.Code)
+			}
+		}
+		w.rep.check("tokens.batch.mixed",
+			err == nil && got.status == http.StatusOK && one && !echoed && live(0) && answerAt(0).Session == w.adaSession &&
+				inactive(1) && inactive(2) && uncheckable && service != nil && service.Active && service.Person == "" && service.Service != "",
+			expected, fmt.Sprintf("HTTP %d, %d items for %d positions: [%s]; a token echoed: %t %s", got.status, len(items), len(positions), strings.Join(described, "; "), echoed, errText(err)),
+			map[string]any{"items": described})
+		first, again := answerAt(0), answerAt(3)
+		same := first != nil && again != nil && again.Active && again.Session == first.Session && again.Person == first.Person && again.ExpiresAt == first.ExpiresAt
+		w.rep.check("tokens.batch.duplicates", same,
+			"a token named twice is answered at each of its positions, the same answer",
+			fmt.Sprintf("positions 0 and 3 name one token; the same answer at both: %t", same), nil)
+	}
+
+	oversize := make([]string, oauthwire.MaxIntrospectionBatchTokens+1)
+	for i := range oversize {
+		oversize[i] = "x" + strconv.Itoa(i)
+	}
+	got, _, err := b.batch(ctx, oversize, w.apiToken)
+	w.rep.check("tokens.batch.oversize", err == nil && got.status == http.StatusBadRequest && got.fields["results"] == nil,
+		"a batch of 50,001 tokens is refused whole, 400",
+		fmt.Sprintf("50,001 tokens answered %d %s %s", got.status, got.code(), errText(err)), nil)
+}
+
+// setConnections lets the candidate's database take connections or not, ending each it holds when
+// it takes none, through the server's own role: the failure of the batch's shared query.
+func (w *tokensWorld) setConnections(ctx context.Context, allow bool) error {
+	conn, err := pgx.Connect(ctx, w.o.adminURL)
+	if err != nil {
+		return fmt.Errorf("connect as the server's role: %w", err)
+	}
+	defer conn.Close(ctx)
+	name := pgx.Identifier{w.o.databaseName}.Sanitize()
+	if _, err := conn.Exec(ctx, "alter database "+name+" with allow_connections "+strconv.FormatBool(allow)); err != nil {
+		return fmt.Errorf("alter the database's connections: %w", err)
+	}
+	if !allow {
+		if _, err := conn.Exec(ctx, "select pg_terminate_backend(pid) from pg_stat_activity where datname = $1 and pid <> pg_backend_pid()", w.o.databaseName); err != nil {
+			return fmt.Errorf("end the database's connections: %w", err)
+		}
+	}
+	return nil
+}
+
+func (w *tokensWorld) wholeQueryRow(ctx context.Context) {
+	expected := "with the database taking no connections, a batch is refused whole, 503 DATABASE_UNAVAILABLE with no partial result, and answers again once it takes them"
+	token, err := w.adaToken(ctx)
+	var during answer
+	if err == nil && w.o.adminURL != "" && w.o.databaseName != "" {
+		if err = w.setConnections(ctx, false); err == nil {
+			during, _, err = w.candidate.batch(ctx, []string{token}, w.apiToken)
+		}
+		if restore := w.setConnections(context.WithoutCancel(ctx), true); restore != nil && err == nil {
+			err = restore
+		}
+	} else if err == nil {
+		err = fmt.Errorf("the script passed no REVOCATION_PROBE_ADMIN_DATABASE_URL or REVOCATION_PROBE_DATABASE")
+	}
+	recovered := err == nil && until(ctx, 30*time.Second, 500*time.Millisecond, func() bool {
+		got, _, batchErr := w.candidate.batch(ctx, []string{token}, w.apiToken)
+		return batchErr == nil && got.status == http.StatusOK
+	})
+	w.rep.check("tokens.batch.whole-query-failure",
+		err == nil && during.status == http.StatusServiceUnavailable && during.code() == "DATABASE_UNAVAILABLE" && during.fields["results"] == nil && recovered,
+		expected, fmt.Sprintf("the batch answered %d %s with results %t while the database took no connections; it answered 200 again after: %t %s",
+			during.status, during.code(), during.fields["results"] != nil, recovered, errText(err)), nil)
+}
+
+// --- Words ---------------------------------------------------------------------------------------
+
+// firstLine is text's first line, trimmed.
+func firstLine(text string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
+	return line
+}
+
+// errText is err's words, "ok" for none.
+func errText(err error) string {
+	if err == nil {
+		return "ok"
+	}
+	return err.Error()
+}
+
+// shortCommit is a commit's first 12 hex digits.
+func shortCommit(commit string) string {
+	if len(commit) > 12 {
+		return commit[:12]
+	}
+	if commit == "" {
+		return "(no commit)"
+	}
+	return commit
+}
+
+// sortStrings is texts sorted, in place.
+func sortStrings(texts []string) []string {
+	slices.Sort(texts)
+	return texts
+}

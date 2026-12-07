@@ -1939,6 +1939,200 @@ After both runs, remove the two exact directories created above:
 rm -rf -- "$mutant" "$released"
 ```
 
+## revocation-check.sh
+
+Runs the runtime scenarios of INFRA-7125's checks c-runtime-tokens, c-runtime-airlock and
+c-tenfold-validity, one mode each, against real `cmd/cipherd` processes on a test Postgres.
+Run it from `packages/envoy` on CI or an authorized build machine or Job, never in a shared issue
+pod: it builds Go, and tenfold mode offers 2,712.5 validations a second for over two minutes.
+
+```sh
+CIPHER_BINARY="$CIPHER_BINARY" CIPHER_COMMIT="$(git rev-parse HEAD)" \
+  CIPHER_BASELINE_BINARY="$CIPHER_BASELINE_BINARY" CIPHER_BASELINE_COMMIT="$BASELINE_SHA" \
+  BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" REVOCATION_CHECK_SUMMARY="$TMPDIR/tokens.jsonl" \
+  bash scripts/revocation-check.sh tokens
+CIPHER_BINARY="$CIPHER_BINARY" CIPHER_COMMIT="$(git rev-parse HEAD)" \
+  BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" REVOCATION_CHECK_SUMMARY="$TMPDIR/airlock.jsonl" \
+  bash scripts/revocation-check.sh airlock
+CIPHER_BINARY="$CIPHER_BINARY" CIPHER_COMMIT="$(git rev-parse HEAD)" \
+  BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" REVOCATION_CHECK_SUMMARY="$TMPDIR/tenfold.jsonl" \
+  bash scripts/revocation-check.sh tenfold
+```
+
+### Inputs
+
+Every input is a variable; the script takes no option and refuses a wrong input (exit 2) before it
+creates anything.
+
+| Variable | What it is |
+| --- | --- |
+| `CIPHER_BINARY` | The candidate `cipherd`: a Go build of `cmd/cipherd` that records its commit (`-ldflags "-X main.buildCommit=<sha>"`, else `vcs.revision`) and was not built from a changed tree. A stub, a build of another command, or a build that records no commit or two different ones, is refused. |
+| `CIPHER_COMMIT` | The commit the caller says `CIPHER_BINARY` is. The binary's recorded commit and this checkout's `HEAD` must both be it, and `packages/envoy` must hold no change, since the probe and the candidate's holder are built from this checkout. |
+| `CIPHER_BASELINE_BINARY`, `CIPHER_BASELINE_COMMIT` | The baseline `cipherd` and its commit, held to the same rules. Tokens mode and airlock's `baseline` control need them. The baseline may not be `CIPHER_COMMIT`. Tokens mode builds the baseline's holder from that commit, so this checkout's history must hold it. |
+| `BROKER_TEST_DATABASE_URL` | A dedicated test Postgres server, `postgres://<user>[:<password>]@<host>:<port>/<database>`, whose login may create and drop databases. It is never passed as an argument (`lib/pg-url.sh`). |
+| `REVOCATION_CHECK_SUMMARY` | Where the JSON-lines summary is written: a path that does not exist yet, or an empty file. |
+| `REVOCATION_CHECK_CONTROL` | Optional: the negative control to run instead of the check (below). |
+| `REVOCATION_CHECK_RUN_SECONDS` | Optional: the bound on the probe's run. The defaults are 2400 for tokens, 1500 for airlock and 3600 for tenfold. |
+| `TMPDIR` | Where the work directory is made. |
+
+It needs `go`, `git`, `jq`, `psql` and `curl` on `PATH`, `tar` in tokens mode, and `patch` for the
+`receipt-validity` and `shared-bucket` controls.
+
+### What a run does
+
+The scenarios are `scripts/testdata/revocation-probe`, a probe the script builds from this checkout.
+It is under `testdata` so that `go list ./...` does not list it. So no CI inventory moves:
+`.github/go-legs.yaml`, `ci_job_reads.py` and `release.yaml` are unchanged.
+The probe serves the stand-ins from the module's own test packages: the cluster's and the
+sign-in's OIDC issuer (`oidctest`), a Dispatch for the hold gate, and the GitHub App and the
+airlock's upstream (`proxyrulestest`).
+It drives the brokers over HTTP with the module's production holders: `ciphertoken.Verifier`, and a
+batch renewer of `POST /v1/oauth/introspect/batch` on `oauthwire`'s types that counts each answer's
+`ciphertoken.ValidFor` from the call's send.
+It does not re-implement token verification, and it runs no package test.
+Tokens mode also runs two scalar holders, `cmd/cipherd/testdata/released-scalar-client`: one built
+from this checkout, and one built on the baseline commit's own module, as
+`build-released-scalar-client.sh` builds a release's.
+
+1. The script checks every input, makes a work directory under `TMPDIR`, and builds the probe, the
+   holders and a control's broker.
+2. It creates one database for each broker role: tokens has a candidate and a baseline database,
+   airlock one, and tenfold one that its two candidate processes share.
+3. It starts the probe. The probe writes each role's settings (`broker-<role>.env`, `BROKER_` lines
+   only) and a `ready` mark.
+4. It starts each broker, one at a time, on loopback ports of the kernel's choice, in an environment
+   of those settings and its own. No `BROKER_`, `KUBERNETES_`, `CIPHER_` or `REVOCATION_` variable
+   of the caller's reaches the broker. It waits for the broker's own `broker listening`,
+   `broker metrics listening` and (airlock mode) `airlock proxy listening` lines and for `/healthz`,
+   then names every broker to the probe in `brokers.json`.
+5. It waits for the probe within `REVOCATION_CHECK_RUN_SECONDS`, and notes any broker that exits
+   during the run.
+6. It stops every process, drops every database it created, and removes the builds. After a run
+   that passed it removes the work directory. After any other run it keeps the directory with every
+   process's log.
+
+Every wait is bounded and fails with a message.
+The candidate brokers of tokens and tenfold mode are given
+`BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE`, a file holding a Go duration that the broker adds to
+its clock when it computes an answer's `valid_for`. The broker reads the file again at each
+reading, so the probe moves that clock while the broker runs: tokens mode sets it 1 s ahead for the
+whole run, and tenfold mode sets it 1 s ahead during its failover phase.
+The setting is refused in a cluster (`KUBERNETES_SERVICE_HOST` set) and on a production start, as
+its sibling `BROKER_PROXY_TEST_CLOCK_OFFSET_FILE` is.
+A baseline broker is given no clock file.
+
+### Output
+
+Each row is one JSON object on one line of `REVOCATION_CHECK_SUMMARY`:
+`{"mode", "row", "pass", "expected", "observed", "control", "at", "detail"}`.
+`control` is present only under a control, and `detail` only when the row has numbers to report.
+Each row is also one `PASS <row>: <observed>` or `FAIL <row>: <observed> (expected: <expected>)`
+line on standard output.
+The script writes `<mode>.identity` (the head, the baseline, the control, each role's binary,
+commit, database and clock file, and the Go version), `<mode>.run-bound`, `<mode>.brokers-lived` and
+`<mode>.verdict`. It writes `<mode>.stack` when the stack cannot be set up.
+The probe writes the rows below. It writes `<mode>.setup` when it stops early, and a FAIL for each
+of its rows that it never reached, so a run that was cut off never reads as a pass.
+The script exits 0 when every row passed, 1 when any row failed, and 2 when it refused an input.
+No line holds a credential. Tokens, proofs and stand-in secrets stay in files under the work
+directory that only their owner can read, and in the probe's memory.
+
+### Tokens rows (c-runtime-tokens)
+
+The candidate runs refresh60/access900/device900, with its introspection clock 1 s ahead.
+
+| Row | Passes when |
+| --- | --- |
+| `tokens.issuer-keys.add` | `issuer-keys add` stages a key, and `list` reads it as staged beside the active key. |
+| `tokens.issuer-keys.eligibility` | The staged key is eligible 2 minutes after it was created, and `activate` refuses it before then. |
+| `tokens.issuer-keys.activate` | `activate` makes it the signer. The key it replaces verifies until the latest end of the credentials it signed, which includes the old access token's `exp`. |
+| `tokens.continuity.refresh-while-live` | The old key's refresh token, used while it lives, renews into a live access token. |
+| `tokens.continuity.approved-code-redeemed` | A device code approved before activation redeems after it. |
+| `tokens.continuity.access-at-120s` | The old key's pod access token is live and admitted 120 s after activation. |
+| `tokens.continuity.pending-code-at-120s` | The old key's pending user code, approved 120 s after activation through the real routes, redeems. |
+| `tokens.cross.candidate-holder-baseline-broker` | The candidate's strict holder, against the baseline broker, reports `broker_unreachable` and admits nothing. |
+| `tokens.cross.baseline-holder-candidate-broker` | The baseline's holder, against the candidate broker, reads its additive answer: `verified`. |
+| `tokens.proof.json-refused` | The token endpoint refuses a DPoP proof in either JSON serialization, 400 `invalid_dpop_proof`, with no access token. |
+| `tokens.proof.compact-accepted` | The same exchange with the compact proof is answered 200 with an access token. |
+| `tokens.principal.person` | A pod that `BROKER_POD_OPERATORS` maps to ada acts for ada: her agent-tier secret granted, her human-tier one pending, the service's denied, and its enrollment names her. |
+| `tokens.principal.workload` | A pod that `BROKER_SERVICES` binds acts for its service: the service's secret granted, ada's pending, and its enrollment names no person. |
+| `tokens.principal.baseline-parity` | The same flows on the baseline broker give the same outcomes. |
+| `tokens.validity.delay-0s`, `-3s`, `-4.9s` | With each answer delayed that long, the revoked token is last admitted at most 10 s after the revocation was sent. The answer in flight across the commit is kept until its send plus `valid_for` and no longer. No admission comes at or after its answer's send plus `valid_for`. The kept token is still admitted 12 s later. |
+| `tokens.validity.waiters` | Eight requests on a cold token share one introspection, and each is admitted before its send plus `valid_for`. |
+| `tokens.validity.exhausted` | An answer that arrives after its send plus `valid_for` admits neither its opener nor any waiter: each is refused as the broker unreachable. |
+| `tokens.validity.cache-expiry` | A live token probed every 100 ms for 18 s is introspected again each time its answer's deadline passes, and every probe is admitted. |
+| `tokens.bucket.drained` | Introspections from one source address run its own bucket dry (429) after its burst of 22,400. |
+| `tokens.bucket.approval-control` | From that address, `GET /v1/pending`, `POST /v1/machine-logins/lookup` and the approval page answer with no 429. |
+| `tokens.bucket.signin-control` | From that address, `GET /signin/status` answers 200. |
+| `tokens.batch.mixed` | One 200 with one item per position, in order: live, inactive, inactive for an unknown string, a duplicate, 503 `HOLD_UNCHECKABLE` for an unavailable person, and a job's live answer. No token is echoed. |
+| `tokens.batch.duplicates` | A token named twice gets the same answer at each of its positions. |
+| `tokens.batch.oversize` | A batch of 50,001 tokens is refused whole, 400. |
+| `tokens.batch.whole-query-failure` | While the database takes no connections, a batch is refused whole, 503 `DATABASE_UNAVAILABLE`, with no partial result, and it is answered 200 again afterward. |
+
+### Airlock rows (c-runtime-airlock)
+
+| Row | Passes when |
+| --- | --- |
+| `airlock.mint.approved-creation` | A GitHub-profile request that a person must approve costs one check mint and one revoke when it is created. |
+| `airlock.mint.approved-release` | From the approval on the broker's page, through the release and two calls, the grant costs one mint and no revoke. |
+| `airlock.mint.automatic-one-mint` | A request nobody is asked about, released and used twice, costs one mint and no revoke. |
+| `airlock.mint.concurrent-first-use` | The release mints nothing, and eight concurrent first calls on eight connections share one mint. |
+| `airlock.mint.new-generation` | After a reread, the next value generation costs one more mint for two calls. |
+| `airlock.ws.open-both` | Two grants' RFC 6455 WebSockets open through the proxy. Each carries its real value to the service and a message both ways. |
+| `airlock.ws.revoked-closes` | The revoked grant's socket ends, with no close frame of the command's, at most 15 s after the revocation was sent. |
+| `airlock.ws.other-stays` | The other grant's socket still carries a message after that. |
+| `airlock.protocols.both-versions` | Over HTTP/1.1 and over HTTP/2 inside the proxy's TLS, the live grant's call is forwarded, and the revoked grant's next call on its kept connection is refused with 407. |
+| `airlock.evict.http1`, `airlock.evict.http2` | On the kept connection, the first call after the revocation is refused with 407 `GRANT_NOT_LIVE` and `Cipher-Proxy-Values-Removed: 1` within 15 s. The `broker_airlock_value_entries` gauge loses exactly that one entry, and the next call is refused with no header and no change. |
+| `airlock.evict.unknown-placeholder` | A CONNECT with a placeholder that no grant holds is refused with 407, has no removal header, and leaves the gauge unchanged. |
+| `airlock.outside-profile.refused` | A write and a read outside the profile's allow are refused 403 without being forwarded, and the upstream receives neither. |
+| `airlock.etag.grant-isolation` | Two grants of one installation token share no validator: each grant's second GET carries its own grant's ETag and gets its own stored body after GitHub's 304. |
+| `airlock.etag.repeats` | `broker_airlock_github_calls_total` counts the four GETs of `GITHUB_READ` on installation 7 as two repeats and two first calls. |
+
+### Tenfold rows (c-tenfold-validity)
+
+Two candidate processes share one database.
+The probe registers 21,700 distinct unaffected tokens and validates each once every 8 s, staggered
+across the two processes, which is 2,712.5 validations a second.
+After one 8 s warm-up cycle, the normal phase runs for 64 s, with two renewers of 10,850 tokens each
+calling every 4 s.
+The failover phase then runs for 64 s, with one renewer holding all 21,700 tokens, the other
+stopped, and the broker's clock 1 s ahead. It includes one 50,000-position call.
+In each phase, a scalar sample and a batch sample are revoked under the load. Each sample's answer,
+written before the commit, is held on its way.
+
+| Row | Passes when |
+| --- | --- |
+| `tenfold.population` | The 21,700 tokens and the samples are registered, all distinct, before the schedule starts. |
+| `tenfold.warmup` | One complete cycle of 21,700 validations runs before the steady phases. |
+| `tenfold.<phase>.scalar.offered` | The phase offers exactly 173,600 validations, each issued within 1 s of its moment. |
+| `tenfold.<phase>.scalar.completed` | Every scheduled validation is admitted within its 5 s deadline. |
+| `tenfold.<phase>.batch.renewals` | The renewers make every scheduled call (32, then 16), with 347,200 positions in each phase, every one live. Every token is renewed before the deadline that its previous answer installed, and every fourth call is held 2 s below that deadline. |
+| `tenfold.<phase>.no-capacity-429` | No caller is answered with a capacity 429 or a 5xx. |
+| `tenfold.<phase>.revocation.scalar`, `.revocation.batch` | The sample, probed every 100 ms beside the load, is last admitted at most 10 s after its revocation was sent. An answer written before the commit is kept on its way 3 s past it, and no admission comes at or after its answer's send plus `valid_for`. |
+| `tenfold.bulk-50000` | The 50,000-position call answers every position live, for its own session. |
+| `tenfold.capacity` | `ciphertoken.CacheCapacity` is at least twice the measured peak of distinct live tokens. |
+| `tenfold.report` | The head, replicas, population, schedule, intervals, caller classes, and each phase's offered and successful counts and rates. |
+
+### Negative controls
+
+`REVOCATION_CHECK_CONTROL` selects one. A control run must exit 1 with the rows named here failing.
+A build, setup or transport failure (`<mode>.stack`, `<mode>.setup`) is not the negative witness.
+
+| Mode | `REVOCATION_CHECK_CONTROL` | What changes | Rows that must fail |
+| --- | --- | --- | --- |
+| tokens, tenfold | `receipt-validity` | The probe is built with `testdata/revocation-probe/controls/receipt-validity.patch`, applied to `internal/ciphertoken` through `go build -overlay`, and with `-X main.renewerValidity=receipt`. The probe's `ciphertoken.Verifier` and its batch renewer then count validity from the answer's arrival. | tokens: `tokens.validity.delay-3s`, `tokens.validity.delay-4.9s`, `tokens.validity.exhausted`. tenfold: `tenfold.*.revocation.scalar`, `tenfold.*.revocation.batch`. |
+| airlock | `baseline` | `CIPHER_BASELINE_BINARY` runs in the candidate's place. | One or more of `airlock.mint.*`, `airlock.evict.*` and `airlock.etag.grant-isolation`. |
+| airlock | `header-shim` | The probe adds `Cipher-Proxy-Values-Removed` to every 407 that has none, and deletes nothing. | `airlock.evict.http1`, `airlock.evict.http2` and `airlock.evict.unknown-placeholder` (the gauge comparison). |
+| tenfold | `shared-bucket` | Both brokers are built from this checkout with `controls/shared-bucket.patch`, so token reads spend the shared 50/s account bucket. | `tenfold.*.scalar.completed` and `tenfold.*.no-capacity-429`. |
+| tenfold | `introspect-503`, `introspect-timeout` | After the warm-up, the probe answers every hundredth unaffected introspection with 503, or holds it past its deadline. The offered schedule is kept. | `tenfold.*.scalar.completed`. |
+
+The tokens check's other two negative controls are rows of every run. The baseline broker, with the
+candidate's strict holder, must give `broker_unreachable`
+(`tokens.cross.candidate-holder-baseline-broker`). A JSON-serialized proof must be refused while the
+compact one succeeds (`tokens.proof.json-refused`, `tokens.proof.compact-accepted`).
+The script, like `approve-check.sh`, never writes the checkout: a control's patch is applied to
+copies of the files it changes, under the work directory.
+
 ## Measuring the related-item check on a project's duplicates
 
 `related-recall.sh` copies one project's pairs of issues closed one into the other, and every other
