@@ -7,7 +7,7 @@ run-name: "${{ inputs.replaces-run && format('CI replacement: run {0}, work {1},
 # why: .github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others
 on:
   pull_request:
-    types: [opened, reopened, synchronize]
+    types: [opened, reopened, synchronize, ready_for_review]
   merge_group:
     types: [checks_requested]
   # why: .github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head

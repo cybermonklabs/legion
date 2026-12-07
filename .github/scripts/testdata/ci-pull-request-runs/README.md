@@ -158,6 +158,17 @@ hand-made, from the routes and shapes of the captures below.
     jobs-ready.json > jobs-skip.json
   ```
 
+- `jobs-skip-entry.json`, a skip run's jobs beside one entry of #7520's `shard` job, which the
+  jobs API names by `shard (${{ matrix.entry.entry }})`, as `shard (x86-64-1)`; no run of the
+  configured graph's `ci.yaml` was captured here. It is `jobs-skip.json` with one job added: the
+  captured `lint / lint` job of `jobs-ready.json`, which ended `success`, under that name, its
+  only changed field:
+
+  ```bash
+  jq --slurpfile ready jobs-ready.json '. + [$ready[0][] | select(.name == "lint / lint") | .name = "shard (x86-64-1)"]' \
+    jobs-skip.json > jobs-skip-entry.json
+  ```
+
 - `compare-diverged.json` is `compare-ahead.json` changed by `jq '.status = "diverged" | .behind_by = 1'`,
   hand-made in those two fields: no two commits of the repository with a small diff diverge where a
   read found them. Its `commits`, `files` and `merge_base_commit` stay those of the `ahead` answer.

@@ -2417,4 +2417,101 @@ first_step "$root" image "Check the tree's names" "github.event_name == 'merge_g
 run_check "$root"
 group_refused "private-names' step's name on a step of image" image "Check the tree's names"
 
+# ---------------------------------------------------------------------------------------------------
+# The three forms together (plan #same-head, "derived-gate, skip and replacement combination
+# cases"): a job's own start gate, the same-head skip term and the marker term beside the merge
+# group's own test are each read as no test of an output, so any of them may stand beside the
+# others as conjuncts of the whole condition; a job with its gate is in the planned class, and one
+# with the skip term and no gate in the same-head class. Each in any other place is still refused.
+# accepts_all: a copy of ci-ok-classes.jq's output filter that leaves no job unclassified, a rule 16
+# that accepts every form.
+accepts_all='reduce ((.unclassified // {}) | to_entries[]) as $e (.; del(.unclassified[$e.key]) | .always_run += [$e.key])'
+marker_form_test="(github.event_name == 'merge_group' || $marker_term)"
+
+echo "case: rule 16 and ci-ok-classes.jq accept a job's gate beside the marker term, and beside both the marker term and the skip term"
+# priority-conflicts with its gate, the merge group's test with the marker term, and, in the second
+# fixture, the skip term: each is in the planned class, mapped to its gate. Negative controls: the
+# same if:s under a copy of the program that reads the marker term as a test of an output, and,
+# for the second, under one that refuses the skip term: each fails, naming the term's output.
+combo_gate_marker="\${{ !cancelled() && $pc_planned == 'true' && $marker_form_test && $rerun_term }}"
+combo_all="\${{ !cancelled() && $pc_planned == 'true' && $skip_term && $marker_form_test && $rerun_term }}"
+n=0
+for given in "$combo_gate_marker" "$combo_all"; do
+  n=$((n + 1))
+  root=$(planned_fixture "combo-accepted-$n")
+  add_outputs "$root" merge_group_base merge_group_event_base
+  job_if "$root" priority-conflicts "$given"
+  run_check "$root"
+  accepted=$([ "$status" -eq 0 ] && [ "$(class_of "$(classes_of "$root")" priority-conflicts)" = planned ] \
+    && [ "$(jq -r '.planned["priority-conflicts"]' <<<"$(classes_of "$root")")" = priority_conflicts_planned ] \
+    && echo true || echo false)
+  check "if: $given: passes, priority-conflicts in the planned class under its gate" "$accepted"
+  root=$(planned_fixture "combo-accepted-no-marker-$n")
+  add_outputs "$root" merge_group_base merge_group_event_base
+  job_if "$root" priority-conflicts "$given"
+  classes_program_copy "$root" 'def marker_form: [^\n]*;' 'def marker_form: "^$never";'
+  run_check "$root"
+  check "  negative control: a program that reads the marker term as a test fails it, naming merge_group_base" \
+    "$([ "$accepted" = true ] && [ "$status" -eq 1 ] && [ "$(has "$out" merge_group_base)" = true ] && echo true || echo false)"
+done
+root=$(planned_fixture "combo-accepted-no-skip")
+add_outputs "$root" merge_group_base merge_group_event_base
+job_if "$root" priority-conflicts "$combo_all"
+classes_program_copy "$root" 'def holds_skip_term: [^\n]*;' 'def holds_skip_term: false;'
+run_check "$root"
+check "  negative control: a program that refuses the skip term fails the three together, naming same_head_run" \
+  "$([ "$status" -eq 1 ] && [ "$(has "$out" same_head_run)" = true ] && echo true || echo false)"
+
+echo "case: rule 16 and ci-ok-classes.jq accept the skip term beside the marker term on a job with no gate, in the same-head class"
+# app, which a plan does not start, runs on a merge group and a validated replacement alone, and is
+# held back on a skip run. Negative control: a copy of the program that refuses the skip term
+# leaves it unclassified, and rule 16 fails it.
+combo_skip_marker="\${{ $skip_term && $marker_form_test && $rerun_term }}"
+root=$(group_fixture combo-skip-marker)
+job_if "$root" app "$combo_skip_marker"
+run_check "$root"
+# Beside same_head, app is in deep_run, as every job whose if: names no inputs.formal-models-deep.
+skip_marker=$([ "$status" -eq 0 ] && grep -qx same_head <<<"$(class_of "$(classes_of "$root")" app)" \
+  && ! grep -qx always_run <<<"$(class_of "$(classes_of "$root")" app)" && echo true || echo false)
+check "if: $combo_skip_marker: passes, app in the same-head class" "$skip_marker"
+root=$(group_fixture combo-skip-marker-refused)
+job_if "$root" app "$combo_skip_marker"
+classes_program_copy "$root" 'def holds_skip_term: [^\n]*;' 'def holds_skip_term: false;'
+run_check "$root"
+check "  negative control: a program that refuses the skip term fails it, and leaves app unclassified" \
+  "$([ "$skip_marker" = true ] && [ "$status" -eq 1 ] && [ "$(class_of "$(classes_of "$root")" app)" = unclassified ] \
+    && echo true || echo false)"
+
+echo "case: rule 16 and ci-ok-classes.jq refuse the three forms together in any other place"
+# Each starts priority-conflicts where its own gate is false or on another job's plan, or holds it
+# back on no skip run: the gate and the marker term behind one ||; the marker term as a conjunct of
+# its own, without the merge group's test; the skip term behind a ||; and the marker form and the
+# skip term beside browser-report's gate. Each is refused, naming the job and the output, and
+# ci-ok-classes.jq leaves the job unclassified. Negative control: the same fixture under a copy of
+# the program that leaves no job unclassified, which passes each.
+combo_forms=(
+  "the gate and the marker term behind one ||@@priority_conflicts_planned@@\${{ !cancelled() && ($pc_planned == 'true' || $marker_term) && $skip_term && $rerun_term }}"
+  "the marker term without the merge group's test@@merge_group_base@@\${{ !cancelled() && $pc_planned == 'true' && $marker_term && $rerun_term }}"
+  "the skip term behind a ||@@same_head_run@@\${{ !cancelled() && $pc_planned == 'true' && ($skip_term || $marker_form_test) && $rerun_term }}"
+  "the marker form and the skip term beside another job's gate@@browser_report_planned@@\${{ !cancelled() && needs.changes.outputs.browser_report_planned == 'true' && $skip_term && $marker_form_test && $rerun_term }}"
+)
+n=0
+for form in "${combo_forms[@]}"; do
+  n=$((n + 1))
+  label=${form%%@@*} rest=${form#*@@}
+  output=${rest%%@@*} given=${rest#*@@}
+  root=$(planned_fixture "combo-refused-$n")
+  add_outputs "$root" merge_group_base merge_group_event_base
+  job_if "$root" priority-conflicts "$given"
+  run_check "$root"
+  check "$label: fails, naming job priority-conflicts and $output" \
+    "$([ "$status" -eq 1 ] && [ "$(has "$out" "job priority-conflicts's if:")" = true ] && [ "$(has "$out" "$output")" = true ] \
+      && echo true || echo false)"
+  check "  and ci-ok-classes.jq leaves priority-conflicts unclassified" \
+    "$(is "$(class_of "$(classes_of "$root")" priority-conflicts)" unclassified)"
+  classes_copy "$root" "$accepts_all"
+  run_check "$root"
+  check "  negative control: under a copy of ci-ok-classes.jq that accepts it, it passes" "$(is "$status" 0)"
+done
+
 summary "rules 12 to 19 of check-workflow-files.sh"

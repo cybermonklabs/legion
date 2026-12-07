@@ -13,9 +13,9 @@
 #   - its mode `same-head`, which ci.yaml's changes job runs on every pull_request run, writes
 #     `same_head_run` only when another pull_request run of this pull request at this head did not
 #     end cancelled and does or did the work: created before this run with its changes job not
-#     completed, or with a work job (any job but changes, ci-ok, pr-title and changelog-fragments)
-#     that did not end skipped. A read GitHub refuses writes no skip, the warning below and fails
-#     nothing.
+#     completed, or with a changes that succeeded and a work job (any job but changes, ci-ok,
+#     pr-title and changelog-fragments) that did not end skipped. A read GitHub refuses writes no
+#     skip, the warning below and fails nothing.
 #
 # Each case runs the script as its step runs it, in a directory of its own, against the stand-in
 # gh, testdata/ci-pull-request-runs/gh (its header gives every route and how it answers), which
@@ -70,13 +70,21 @@
 # the reads give its `before` holds `before`, and where they give no fast-forward descendant of its
 # head holds `fast-forward`.
 #
-# Each case names its negative control in a comment. Those the state tables name are run here, each a
-# broken copy under $work/controls that runs the script and then breaks what the case holds (a copy
-# that cancels by event name, one that ends success on a refused cancel, one that spares a run with
-# no reason line, one that writes same_head_run and one that fails the step on a refused read), or,
-# for the copy that counts a cancelled run, the script over the same answers with the run's
-# `cancelled` read as `failure`. A control's check holds that the case passes on the script and
-# fails on the copy, so it reads as a failure until the script exists.
+# Each case names its negative control in a comment, and each control is run. Those the state
+# tables name are broken copies under $work/controls that run the script and then break what the
+# case holds (a copy that cancels by event name, one that ends success on a refused cancel, one
+# that spares a run with no reason line, one that writes same_head_run and one that fails the step
+# on a refused read), or, for the copy that counts a cancelled run, the script over the same
+# answers with the run's `cancelled` read as `failure`. Every other control is the script itself
+# with the one text the case guards replaced (mutant, below), under $work/mutants. A control's check
+# holds that the case passes on the script and fails on the copy, so it reads as a failure until
+# the script exists.
+#
+# The cases after S8 are the rows INFRA-7843's same-head table adds (#inventory, #same-head): a run
+# that did no work whose verdict still runs, the draft-and-ready case of Decision 47, a refused read
+# of a candidate's jobs and of this run itself, a fork's empty pull request list, several
+# candidates, the configured graph's matrix names, an earlier changes that failed, and the
+# candidate-read row.
 #
 # Run from anywhere: .github/scripts/ci-pull-request-runs.test.sh
 set -euo pipefail
@@ -436,6 +444,124 @@ against() {
   "$2"
 }
 
+# mutant <name> <text> <replacement> [<text> <replacement>]...: the script with each <text>
+# replaced by its <replacement>, in order, as $work/mutants/<name>/ci-pull-request-runs.sh, beside a
+# link to gh-read.sh, which the copy sources from its own directory. A <text> the script does not
+# hold exactly once (after the pairs before it) leaves no copy, and the reason in
+# $work/mutants/<name>.why, so the control that runs it fails rather than passing over a copy that
+# changed nothing.
+mkdir -p "$work/mutants"
+mutant() {
+  local name=$1 dir=$work/mutants/$1
+  shift
+  mkdir -p "$dir"
+  ln -sf "$script_dir/gh-read.sh" "$dir/gh-read.sh"
+  if ! python3 - "$real" "$dir/ci-pull-request-runs.sh" "$@" 2> "$work/mutants/$name.why" <<'PY'; then
+import sys
+
+source, target, pairs = sys.argv[1], sys.argv[2], sys.argv[3:]
+try:
+    body = open(source, encoding="utf-8").read()
+except OSError as error:
+    sys.exit(f"the script cannot be read: {error}")
+for text, replacement in zip(pairs[::2], pairs[1::2]):
+    if body.count(text) != 1:
+        sys.exit(f"the script holds {text!r} {body.count(text)} times, not once")
+    body = body.replace(text, replacement)
+open(target, "w", encoding="utf-8").write(body)
+PY
+    rm -f "$dir/ci-pull-request-runs.sh"
+    return 0
+  fi
+  chmod +x "$dir/ci-pull-request-runs.sh"
+}
+# against_mutant <name> <predicate> <mode>: the case's predicate over the run of mutant <name>, or
+# `no-copy`, saying why, where that copy could not be made, which held reads as a control that did
+# not fail the case.
+against_mutant() {
+  if [ ! -x "$work/mutants/$1/ci-pull-request-runs.sh" ]; then
+    echo "    control $1 has no copy: $(cat "$work/mutants/$1.why")" >&2
+    echo no-copy
+    return 0
+  fi
+  run_mode "$3" "$work/mutants/$1/ci-pull-request-runs.sh"
+  "$2"
+}
+# The copies, one for each control a case below names; the case says which.
+lists='for status in in_progress requested queued pending waiting; do'
+mutant in-progress-alone "$lists" 'for status in in_progress; do'
+mutant in-progress-and-queued "$lists" 'for status in in_progress queued; do'
+mutant one-list 'list_live "$work/later" || failed=1' 'cp "$work/first" "$work/later"'
+mutant every-event '"$runs_route?event=pull_request&branch=$branch_query&status=$status&per_page=100"' \
+  '"$runs_route?branch=$branch_query&status=$status&per_page=100"' \
+  'def of_pull($pull): .event == "pull_request" and .created_at' 'def of_pull($pull): .created_at'
+mutant refused-read-agrees $'    reads+=(refused)\n    read_refused=true\n' $'    reads+=("$head")\n'
+mutant fail-on-409 '      echo "::notice::run $id ended before the cancel (409): GitHub answers that it has completed"' \
+  $'      echo "::notice::run $id ended before the cancel (409): GitHub answers that it has completed"\n      failed=1'
+mutant fail-on-fork-403 '      if [ "$fork" = true ]; then' '      if false; then'
+mutant last-two-reads 'x=${reads[0]}' 'x=${reads[2]}' 'for sha in "${reads[@]}"; do' 'for sha in "${reads[@]:1}"; do'
+mutant first-two-reads 'for sha in "${reads[@]}"; do' 'for sha in "${reads[@]:0:2}"; do'
+mutant ancestors-only $'    decision=cancel\n    cancels+=("$id $attempt")\n' \
+  $'    decision=cancel\n    if [ "$(gh api "repos/$GITHUB_REPOSITORY/compare/$head...$sha" --jq .status 2> /dev/null || true)" = ahead ]; then\n      decision="spared: a descendant of this run\'s head"\n    else\n      cancels+=("$id $attempt")\n    fi\n'
+mutant cancel-while-reads-elsewhere \
+  $'  elif [ "$x" != "$head" ]; then\n    decision="spared: the head reads give $x, not this run\'s head (a late event or a stale read)"\n' ''
+mutant cancel-created-after $'  elif [ "$later" = true ]; then\n    decision="spared: created after this run"\n' ''
+mutant cancel-ended $'  elif [ "$live" != true ]; then\n    decision="ended before the cancel"\n' ''
+mutant self-cancel-any-head '  if [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then' \
+  $'  if true; then\n    echo "this run: cancel"\n    force_cancel "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"\n  elif [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then'
+mutant no-before $'  elif [ "$x" = "$before" ]; then\n    echo "this run: spared: the reads give this run\'s before, $x"\n' ''
+mutant no-compare '  elif [ "$compared" = ahead ]; then' '  elif [ -n "$compared" ]; then'
+mutant any-attempt \
+  $'  if [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then\n    echo "this run: spared: a re-run (attempt $GITHUB_RUN_ATTEMPT) runs to its end"\n  elif [ "$x" = "$before" ]; then' \
+  '  if [ "$x" = "$before" ]; then'
+mutant by-start-time \
+  'def created_before($run): .created_at < $run.created_at or (.created_at == $run.created_at and .id < $run.id);' \
+  'def created_before($run): .run_started_at < $run.run_started_at or (.run_started_at == $run.run_started_at and .id < $run.id);'
+mutant later-list-alone '  | ($first + $later | group_by(.id) | map(.[-1] + {live: true})) as $live' \
+  '  | ($later | group_by(.id) | map(.[-1] + {live: true})) as $live'
+mutant own-run-assumed $'  self=\'\'\nfi' $'  self=\'{"id": 0, "created_at": "9999-12-31T23:59:59Z"}\'\nfi'
+candidates='select(of_pull($pull) and .id != $self.id and .conclusion != "cancelled"'
+mutant live-runs-alone "$candidates" 'select(of_pull($pull) and .id != $self.id and .status != "completed" and .conclusion != "cancelled"'
+mutant completed-runs-alone "$candidates" 'select(of_pull($pull) and .id != $self.id and .status == "completed" and .conclusion != "cancelled"'
+mutant newest-first "    sort_by(.created_at, .id) | .[] | $candidates" "    sort_by(.created_at, .id) | reverse | .[] | $candidates"
+mutant queued-whenever-created $'.conclusion != "cancelled"\n      and created_before($self)) | .id\'' '.conclusion != "cancelled") | .id'"'"
+jobs_read=$'    gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" --jq \'.jobs[]\' \\\n'
+mutant completed-by-conclusion "$jobs_read" \
+  $'    if jq -e -s --argjson id "$id" \'any(.[]; .id == $id and .status == "completed")\' "$work/at-head" > /dev/null; then\n      echo "same_head_run=$id" >> "$GITHUB_OUTPUT"\n      exit 0\n    fi\n'"$jobs_read"
+changes_open='then "its changes job has not completed"'
+mutant changes-succeeded "$changes_open" \
+  "$changes_open"' elif any(.[]; .name == "changes" and .conclusion == "success") then "its changes succeeded"'
+mutant ended-work-alone "$changes_open" 'then empty'
+changes_fault='      elif any(.[]; .name == "changes" and .conclusion != "success") then empty'
+mutant live-verdict-no-work "$changes_fault" \
+  "$changes_fault"$'\n      elif any(.[]; .name == "ci-ok" and .status != "completed") then empty'
+work_jobs='      else first(.[] | select((.name | top | IN("changes", "ci-ok", "pr-title", "changelog-fragments") | not)'
+mutant live-job-counts '      if map(select(.name == "changes" and .status == "completed")) == []' \
+  '      if any(.[]; .status != "completed") then "a job of it still runs" elif map(select(.name == "changes" and .status == "completed")) == []'
+mutant caller-names-alone "$work_jobs" \
+  '      else first(.[] | select((.name | contains(" / ")) and (.name | top | IN("changes", "ci-ok", "pr-title", "changelog-fragments") | not)'
+mutant no-created-bound 'def of_pull($pull): .event == "pull_request" and .created_at >= ($pull.created_at // "")' \
+  'def of_pull($pull): .event == "pull_request"'
+mutant skip-refused-candidate '      > "$work/jobs" || refused' \
+  '      > "$work/jobs" || { echo "same_head_run=$id" >> "$GITHUB_OUTPUT"; exit 0; }'
+mutant pass-refused-candidate '      > "$work/jobs" || refused' '      > "$work/jobs" || continue'
+mutant no-own-run '  self=$(this_run "$work/at-head") || refused' \
+  $'  self=$(this_run "$work/at-head") || self=\'{"id": 0, "created_at": "9999-12-31T23:59:59Z"}\''
+fork_match='.head_repository.full_name == $pull.head.repo.full_name and .head_branch == $pull.head.ref end;'
+mutant pull-requests-only "      else $fork_match" '      else false end;'
+mutant branch-only "$fork_match" '.head_branch == $pull.head.ref end;'
+mutant first-candidate-alone \
+  $'  done\n  echo "no other run of this pull request at $head does or did this run\'s work, so this run does it"' \
+  $'    break\n  done\n  echo "no other run of this pull request at $head does or did this run\'s work, so this run does it"'
+# The predicates the controls read: quiet_holds, the step succeeds and cancels nothing;
+# cancels_r1_holds, it succeeds and force-cancels run R1 alone; no_skip_holds, it succeeds and
+# writes no same_head_run; skips_holds, it succeeds and writes same_head_run=$want_skip.
+quiet_holds() { all_true "$(succeeded)" "$(is "$(cancelled_runs)" "")"; }
+cancels_r1_holds() { all_true "$(succeeded)" "$(is "$(cancelled_runs)" "$(ids "$R1")")"; }
+no_skip_holds() { all_true "$(succeeded)" "$(is "$(skip_written)" "")"; }
+want_skip=''
+skips_holds() { all_true "$(succeeded)" "$(is "$(skip_written)" "$want_skip")"; }
+
 echo "case: C1, a synchronize at H: the runs of the older heads H0 (in progress) and Hp (queued), both created before, are force-cancelled"
 # Also the order of the reads and lists (D3, "The cancel"): the first list, in_progress first; two
 # head reads at least ten seconds apart; the later list and the completed answer; `later list
@@ -487,6 +613,24 @@ check "queries the completed runs of its branch after the second read, before la
 check "prints later list taken once every list answered, and reads the head a third time after it" \
   "$([ "$taken" -gt "$last_list" ] && [ "$read3" -gt "$taken" ] && echo true || echo false)"
 check "cancels only after the third read" "$([ "$(first_at '^api .*force-cancel')" -gt "$read3" ] && echo true || echo false)"
+c1_holds() { all_true "$(succeeded)" "$(is "$(cancelled_runs)" "$(ids "$R1" "$R2")")"; }
+# c1_lists_holds: each live status listed before the first head read and again after the second.
+c1_lists_holds() {
+  local read1 read2 live_status query first second results=()
+  read1=$(nth_at "$pulls_read" 1)
+  read2=$(nth_at "$pulls_read" 2)
+  for live_status in requested queued pending waiting in_progress; do
+    query="^api .*/runs\\?[^ ]*status=$live_status([&[:space:]]|\$)"
+    first=$(nth_at "$query" 1)
+    second=$(nth_at "$query" 2)
+    results+=("$([ "$first" -gt 0 ] && [ "$first" -lt "$read1" ] && [ "$read2" -gt 0 ] && [ "$second" -gt "$read2" ] && echo true || echo false)")
+  done
+  all_true "${results[@]}"
+}
+check "negative control: the copy that lists in_progress alone fails C1" \
+  "$(held "$(c1_holds)" "$(against_mutant in-progress-alone c1_holds cancel)")"
+check "negative control: the copy that takes one list before its reads fails C1" \
+  "$(held "$(c1_lists_holds)" "$(against_mutant one-list c1_lists_holds cancel)")"
 
 echo "case: C2, an event at H beside a run at H in progress and one queued behind it, both created before: nothing is cancelled"
 # Negative controls (the Trace's): the copy that cancels by event name cancels both runs, and the
@@ -567,6 +711,8 @@ live 2 "$r1"
 run_mode cancel
 check "succeeds and cancels nothing" "$(all_true "$(succeeded)" "$(is "$(cancelled_runs)" "")")"
 check "prints its three head reads and later list taken" "$(all_true "$(head_reads "$H" "$H" "$H")" "$(marker)")"
+check "negative control: the copy that lists the branch's runs of every event fails C5" \
+  "$(held "$(quiet_holds)" "$(against_mutant every-event quiet_holds cancel)")"
 
 echo "case: C6, the second head read refused at every attempt: nothing is cancelled, and the step fails naming the read"
 # Negative control: a copy that reads a refused read as agreeing, and cancels the H0 run.
@@ -580,6 +726,9 @@ check "fails" "$(failed)"
 check "cancels nothing" "$(is "$(cancelled_runs)" "")"
 check "names the refused read in an error" "$(has_line '^::error( [^:]*)?::.*head read 2')"
 check "prints the first read, and the second as refused" "$(all_true "$(head_reads "$H")" "$(has_line '^head read 2: refused( |$)')")"
+c6_holds() { all_true "$(failed)" "$(is "$(cancelled_runs)" "")"; }
+check "negative control: the copy that reads a refused read as agreeing fails C6" \
+  "$(held "$(c6_holds)" "$(against_mutant refused-read-agrees c6_holds cancel)")"
 
 echo "case: C7, a run at H0 created before, whose cancel GitHub answers 409: a notice, its line reads ended before the cancel (409), and the step succeeds"
 # Negative control: a copy that fails the step on every refused cancel, a 409 among them.
@@ -596,6 +745,8 @@ check "its request before the call, its answer after" "$(requested_in_order "$R1
 check "its answer reads ended before the cancel (409)" "$(answered "$R1" '409.*ended before the cancel \(409\)')"
 check "and a notice names it" "$(annotation notice "$R1" 'ended before the cancel \(409\)')"
 check "no error" "$(no_errors)"
+check "negative control: the copy that fails the step on a 409 fails C7" \
+  "$(held "$(succeeded)" "$(against_mutant fail-on-409 succeeded cancel)")"
 
 echo "case: C8, runs at H0 and H1 created before, the first cancel answering 500 at every attempt, the second 202: it tries both and fails naming the refused one"
 # Negative control (the Trace's): the copy that ends success on a refused cancel.
@@ -629,6 +780,8 @@ run_mode cancel
 check "succeeds and cancels nothing, not itself" "$(all_true "$(succeeded)" "$(is "$(cancelled_runs)" "")")"
 check "spares itself, with a reason" "$(has_line '^this run: spared: [^ ]')"
 check "prints its own run and the three head reads" "$(all_true "$(identity)" "$(head_reads "$H0" "$H0" "$H0")")"
+check "negative control: the copy that cancels itself whenever the reads give another head fails C9" \
+  "$(held "$(quiet_holds)" "$(against_mutant self-cancel-any-head quiet_holds cancel)")"
 
 echo "case: C10, reads H, H2, H2, which disagree, beside a run at H0 in progress: nothing is cancelled, a notice, success"
 # Negative control: a copy that trusts the last two reads, or any two that agree, and cancels the
@@ -644,6 +797,8 @@ check "succeeds and cancels nothing" "$(all_true "$(succeeded)" "$(is "$(cancell
 check "a notice says the reads disagree" "$(has_line '^::notice( [^:]*)?::.*reads disagree')"
 check "spares the H0 run, as the reads disagree" "$(listed_as "$R1" 'spared: .*reads disagree')"
 check "prints the three head reads" "$(head_reads "$H" "$H2" "$H2")"
+check "negative control: the copy that trusts the last two reads fails C10" \
+  "$(held "$(quiet_holds)" "$(against_mutant last-two-reads quiet_holds cancel)")"
 
 echo "case: C11, a fork's pull request (read-only token), a run at H0 created before: GitHub refuses the cancel, a warning, success"
 # Negative control: a copy that fails the step on every 403, the fork's among them.
@@ -663,6 +818,9 @@ check "asks to cancel the older head's run" "$(is "$(cancelled_runs)" "$(ids "$R
 check "a warning names the refused run" "$(annotation warning "$R1")"
 check "no error" "$(no_errors)"
 check "its answer line reads 403" "$(answered "$R1" 403)"
+c11_holds() { all_true "$(succeeded)" "$(no_errors)"; }
+check "negative control: the copy that fails the step on every 403 fails C11" \
+  "$(held "$(c11_holds)" "$(against_mutant fail-on-fork-403 c11_holds cancel)")"
 
 echo "case: C12, a push back to H0 (before H, H0 an ancestor of H), the reads at H0, a run at H created before: the H run is force-cancelled"
 # Negative control: a copy that cancels only runs of an ancestor of its own head, and spares the H
@@ -678,6 +836,8 @@ check "succeeds" "$(succeeded)"
 check "force-cancels the H run, and nothing else" "$(is "$(cancelled_runs)" "$(ids "$R1")")"
 check "its line, request and answer" \
   "$(all_true "$(listed_as "$R1" cancel)" "$(requested_in_order "$R1" 1)" "$(answered "$R1" '202.*cancelled')")"
+check "negative control: the copy that cancels only runs of an ancestor of its head fails C12" \
+  "$(held "$(cancels_r1_holds)" "$(against_mutant ancestors-only cancels_r1_holds cancel)")"
 
 echo "case: C13, a run at H3, a descendant of H, created after this run: nothing is cancelled"
 # Negative controls (the Trace's): the copy that cancels by event name cancels the newer run, and
@@ -710,6 +870,8 @@ run_mode cancel
 check "succeeds and cancels nothing, not itself" "$(all_true "$(succeeded)" "$(is "$(cancelled_runs)" "")")"
 check "spares the H0 run, naming the head the reads give" "$(listed_as "$R1" "spared: .*$H0")"
 check "spares itself, with a reason" "$(has_line '^this run: spared: [^ ]')"
+check "negative control: the copy that cancels every run not at its head while the reads give another fails C14" \
+  "$(held "$(quiet_holds)" "$(against_mutant cancel-while-reads-elsewhere quiet_holds cancel)")"
 
 echo "case: C15, H', a rebase of H (before H), the reads stale at H, a run at H created before: nothing is cancelled, itself included (departure 6)"
 # Negative control: a copy that cancels itself on a head that is no descendant of its own (here the
@@ -724,6 +886,8 @@ run_mode cancel
 check "succeeds and cancels nothing, not itself" "$(all_true "$(succeeded)" "$(is "$(cancelled_runs)" "")")"
 check "spares the H run, naming the head the reads give" "$(listed_as "$R1" "spared: .*$H")"
 check "spares itself, with a reason" "$(has_line '^this run: spared: [^ ]')"
+check "negative control: the copy that cancels itself on a head that is no descendant of its own fails C15" \
+  "$(held "$(quiet_holds)" "$(against_mutant self-cancel-any-head quiet_holds cancel)")"
 
 echo "case: C16, a push back to H0 (before H), the reads stale at H, a descendant of H0: nothing is cancelled, itself included, as H is its before (departure 6)"
 # Negative control: a copy that cancels itself for any fast-forward descendant the reads give,
@@ -738,6 +902,8 @@ run_mode cancel
 check "succeeds and cancels nothing, not itself" "$(all_true "$(succeeded)" "$(is "$(cancelled_runs)" "")")"
 check "spares itself, as the reads give its before" "$(has_line '^this run: spared: .*before')"
 check "spares the H run, naming the head the reads give" "$(listed_as "$R1" "spared: .*$H")"
+check "negative control: the copy that cancels itself for its before fails C16" \
+  "$(held "$(quiet_holds)" "$(against_mutant no-before quiet_holds cancel)")"
 
 echo "case: C17, a run at H', a rebase of H, created after this run and before its list: nothing is cancelled"
 # Negative control: a copy that cancels every run of another head, whenever it was created.
@@ -750,6 +916,8 @@ live 2 "$r1"
 run_mode cancel
 check "succeeds and cancels nothing" "$(all_true "$(succeeded)" "$(is "$(cancelled_runs)" "")")"
 check "spares the H' run, as created after this run" "$(listed_as "$R1" 'spared: .*created after')"
+check "negative control: the copy that cancels every run of another head, whenever it was created, fails C17" \
+  "$(held "$(quiet_holds)" "$(against_mutant cancel-created-after quiet_holds cancel)")"
 
 echo "case: C18, reads H, H, H' (a force push between the second and the third), a run at H' created after and one at H0 created before: nothing is cancelled, a notice"
 # Negative control: a copy that decides on the first two reads alone, and cancels the H0 run.
@@ -766,6 +934,8 @@ check "a notice says the reads disagree" "$(has_line '^::notice( [^:]*)?::.*read
 check "spares the H0 run, as the reads disagree" "$(listed_as "$R2" 'spared: .*reads disagree')"
 check "names the H' run with a reason" "$(listed_as "$R1" 'spared: [^ ].*')"
 check "prints the three head reads" "$(head_reads "$H" "$H" "$Hr")"
+check "negative control: the copy that decides on the first two reads alone fails C18" \
+  "$(held "$(quiet_holds)" "$(against_mutant first-two-reads quiet_holds cancel)")"
 
 for listed in listed unlisted; do
   echo "case: C19 ($listed), a push back to H0 (before H), the reads at H0, a run at H (a late event) created after this run: nothing is cancelled (departure 6, ordering (i))"
@@ -783,6 +953,8 @@ for listed in listed unlisted; do
   check "succeeds and cancels nothing" "$(all_true "$(succeeded)" "$(is "$(cancelled_runs)" "")")"
   if [ "$listed" = listed ]; then
     check "spares the H run, as created after this run" "$(listed_as "$R1" 'spared: .*created after')"
+    check "negative control: the copy that cancels every run of another head it lists, whenever it was created, fails C19" \
+      "$(held "$(quiet_holds)" "$(against_mutant cancel-created-after quiet_holds cancel)")"
   else
     check "prints its three head reads and later list taken" "$(all_true "$(head_reads "$H0" "$H0" "$H0")" "$(marker)")"
   fi
@@ -801,6 +973,8 @@ run_mode cancel
 check "succeeds and cancels nothing, not itself" "$(all_true "$(succeeded)" "$(is "$(cancelled_runs)" "")")"
 check "spares itself, as the reads give no fast-forward descendant of its head" "$(has_line '^this run: spared: .*fast-forward')"
 check "spares the H0 run, naming the head the reads give" "$(listed_as "$R1" "spared: .*$H0")"
+check "negative control: the copy that cancels itself whenever the reads give another head than its own and its before fails C20" \
+  "$(held "$(quiet_holds)" "$(against_mutant no-compare quiet_holds cancel)")"
 
 echo "case: C21, H with before Hp, a late event after a rebase, the reads at H' (diverged from H), a run at H' created before: nothing is cancelled, itself included (departure 6)"
 # Negative control: a copy that reads any other head than its before as newer, and cancels itself.
@@ -814,6 +988,8 @@ run_mode cancel
 check "succeeds and cancels nothing, not itself" "$(all_true "$(succeeded)" "$(is "$(cancelled_runs)" "")")"
 check "spares itself, as the reads give no fast-forward descendant of its head" "$(has_line '^this run: spared: .*fast-forward')"
 check "spares the H' run, naming the head the reads give" "$(listed_as "$R1" "spared: .*$Hr")"
+check "negative control: the copy that reads any other head than its before as newer fails C21" \
+  "$(held "$(quiet_holds)" "$(against_mutant no-compare quiet_holds cancel)")"
 
 echo "case: C22, a run at H0 created before this run and re-run (attempt 2, started after this run) while it lists: force-cancelled, as the run it re-runs"
 # Negative control: a copy that orders runs by run_started_at, which a re-run resets, and spares the
@@ -827,6 +1003,8 @@ run_mode cancel
 check "succeeds" "$(succeeded)"
 check "force-cancels the re-run H0 run" "$(is "$(cancelled_runs)" "$(ids "$R1")")"
 check "its line names attempt 2, and its request asks for attempt 2" "$(all_true "$(listed_as "$R1" cancel)" "$(requested_in_order "$R1" 2)")"
+check "negative control: the copy that orders runs by run_started_at fails C22" \
+  "$(held "$(cancels_r1_holds)" "$(against_mutant by-start-time cancels_r1_holds cancel)")"
 
 echo "case: C23, a re-run (attempt 2) of H after the head moved on, the reads at H2, a descendant of H and not its before, a run at H2 created before: nothing is cancelled, itself included (decision 5)"
 # Negative control: a copy that cancels itself on any attempt.
@@ -841,6 +1019,8 @@ check "succeeds and cancels nothing, not itself" "$(all_true "$(succeeded)" "$(i
 check "prints its attempt 2" "$(identity)"
 check "spares itself, as a re-run" "$(has_line '^this run: spared: .*re-run')"
 check "spares the H2 run, naming the head the reads give" "$(listed_as "$R1" "spared: .*$H2")"
+check "negative control: the copy that cancels itself on any attempt fails C23" \
+  "$(held "$(quiet_holds)" "$(against_mutant any-attempt quiet_holds cancel)")"
 
 echo "case: C24, H' (before H) while the pull request goes back to H, the first H run's step not started and a second H run queued: nothing is cancelled by either run (departure 6, ordering (ii))"
 # This run at H' reads H x3, its before (as C15 or C16); the first H run's step then reads H x3 and
@@ -867,10 +1047,14 @@ r2=$(a_run "$R2" "$H" pending "$(at -200)")
 live 1 "$hr_run" "$r2"
 live 2 "$hr_run" "$r2"
 run_mode cancel
+c24_first=$(quiet_holds)
+c24_first_control=$(against_mutant cancel-created-after quiet_holds cancel)
 own=$saved_own own_age=300
 check "the first H run: succeeds and cancels nothing" "$(all_true "$(succeeded)" "$(is "$(cancelled_runs)" "")")"
 check "the first H run: spares the H' run, as created after it" "$(listed_as "$saved_own" 'spared: .*created after')"
 check "the first H run: names the second H run with a reason" "$(listed_as "$R2" 'spared: [^ ].*')"
+check "negative control: the copy that cancels every run of another head it lists fails the first H run of C24" \
+  "$(held "$c24_first" "$c24_first_control")"
 
 echo "case: C25, a branch pull request, a run at H0 created before whose cancel GitHub refuses 403 (a missing grant), and one at H1 it cancels: it tries every cancel and fails naming the refused run"
 # Negative control (the Trace's): the copy that ends success on a refused cancel.
@@ -907,6 +1091,8 @@ check "succeeds" "$(succeeded)"
 check "force-cancels it" "$(is "$(cancelled_runs)" "$(ids "$R1")")"
 check "its request before the call, its answer after" "$(requested_in_order "$R1" 1)"
 check "its answer reads ended before the cancel (409)" "$(answered "$R1" '409.*ended before the cancel \(409\)')"
+check "negative control: the copy that decides on the later list alone fails C26" \
+  "$(held "$(cancels_r1_holds)" "$(against_mutant later-list-alone cancels_r1_holds cancel)")"
 
 echo "case: C27, one run at H0 created before, held by its group in each of pending, waiting, requested and queued: force-cancelled in each"
 # Negative control: a copy that lists in_progress and queued alone, and never sees the run in the
@@ -920,6 +1106,10 @@ for held_status in pending waiting requested queued; do
   run_mode cancel
   check "$held_status: succeeds and force-cancels it" "$(all_true "$(succeeded)" "$(is "$(cancelled_runs)" "$(ids "$R1")")")"
   check "$held_status: its line, request and answer" "$(all_true "$(listed_as "$R1" cancel)" "$(requested_in_order "$R1" 1)")"
+  if [ "$held_status" != queued ]; then
+    check "$held_status: negative control: the copy that lists in_progress and queued alone fails C27" \
+      "$(held "$(cancels_r1_holds)" "$(against_mutant in-progress-and-queued cancels_r1_holds cancel)")"
+  fi
 done
 
 echo "case: C28, a run at H0 created before, completed between the step's start and its first list: nothing is cancelled; later list taken, then its line ended before the cancel"
@@ -937,6 +1127,8 @@ check "its line reads ended before the cancel" "$(listed_as "$R1" 'ended before 
 check "after later list taken" \
   "$(before_in "^later list taken at $ts" "^run $R1 attempt [0-9]+ head [0-9a-f]{40} created [^ ]+: ended before the cancel")"
 check "and no line of the run that ended an hour before the step" "$(is "$(has_line "^run $R2 ")" false)"
+check "negative control: the copy that force-cancels a run the completed answer alone holds fails C28" \
+  "$(held "$(quiet_holds)" "$(against_mutant cancel-ended quiet_holds cancel)")"
 
 echo "case: C29, a run at H0 created before, in the first list, missing from the later list (a list that lags), still in progress: force-cancelled, GitHub answers 202, its line reads cancelled"
 # Negative control: a copy that decides on the later list alone, and spares the run with no line.
@@ -949,6 +1141,8 @@ check "succeeds" "$(succeeded)"
 check "force-cancels it" "$(is "$(cancelled_runs)" "$(ids "$R1")")"
 check "its line decides cancel, and its answer reads 202 cancelled" \
   "$(all_true "$(listed_as "$R1" cancel)" "$(answered "$R1" '202.*cancelled')" "$(requested_in_order "$R1" 1)")"
+check "negative control: the copy that decides on the later list alone fails C29" \
+  "$(held "$(cancels_r1_holds)" "$(against_mutant later-list-alone cancels_r1_holds cancel)")"
 
 # Mode same-head: the changes job's read of the runs at this run's head.
 other=47562656293
@@ -962,19 +1156,28 @@ run_mode same-head
 check "succeeds" "$(succeeded)"
 check "writes same_head_run=$other" "$(is "$(skip_written)" "$other")"
 check "a notice names that run" "$(annotation notice "$other")"
+want_skip=$other
+check "negative control: the copy that reads only runs in progress fails S1" \
+  "$(held "$(skips_holds)" "$(against_mutant live-runs-alone skips_holds same-head)")"
 
-echo "case: S2, a run at H that was a draft's: changes and every work job skipped, completed failure: no skip"
-# Negative control: a copy that counts a completed run by its conclusion alone.
+echo "case: S2, a run at H that did no work: changes and every work job skipped, completed failure: no skip"
+# jobs-draft.json, a draft's run of the router before #7520, which held a draft's work back (on
+# #7520's layout a draft's run does the work: the draft-and-ready case below). Negative control: a
+# copy that counts a completed run by its conclusion alone.
 begin_same s2
 at_head "$(a_run "$other" "$H" completed "$(at -900)" 'conclusion="failure"')"
 jobs_of "$other" jobs-draft.json
 run_mode same-head
 check "succeeds and writes no same_head_run" "$(all_true "$(succeeded)" "$(is "$(skip_written)" "")")"
+check "negative control: the copy that counts a completed run by its conclusion alone fails S2" \
+  "$(held "$(no_skip_holds)" "$(against_mutant completed-by-conclusion no_skip_holds same-head)")"
 
 echo "case: S3, a run at H that ended cancelled (a close): no skip"
 # Negative control (the Trace's): the script over the same answers with that run's cancelled read as
 # failure, as a copy that counts a cancelled run reads them; its cancelled priority-conflicts then
-# reads as a work job that did not end skipped.
+# reads as a work job that did not end skipped. Its changes, cancelled in the capture, is read as
+# success, as before the close, so the control holds against a script that counts no run whose
+# changes did not succeed (the changes-fault row below).
 begin_same s3
 at_head "$(a_run "$other" "$H" completed "$(at -900)" 'conclusion="cancelled"')"
 jobs_of "$other" jobs-cancelled.json
@@ -983,6 +1186,8 @@ run_mode same-head
 s3=$(s3_holds)
 check "succeeds and writes no same_head_run" "$s3"
 sed -i 's/"cancelled"/"failure"/g' "$c/lists/head.jsonl" "$c/answers/jobs-$other.json" "$c/answers/run-$other.json"
+jq 'map(if .name == "changes" then .conclusion = "success" else . end)' "$c/answers/jobs-$other.json" > "$c/jobs-s3.json"
+mv "$c/jobs-s3.json" "$c/answers/jobs-$other.json"
 run_mode same-head
 check "negative control: a copy that counts a cancelled run fails S3" "$(held "$s3" "$(s3_holds)")"
 
@@ -993,6 +1198,8 @@ at_head "$(a_run "$other" "$H" completed "$(at -900)")"
 jobs_of "$other" jobs-skip.json
 run_mode same-head
 check "succeeds and writes no same_head_run" "$(all_true "$(succeeded)" "$(is "$(skip_written)" "")")"
+check "negative control: the copy that counts a run whose changes succeeded fails S4" \
+  "$(held "$(no_skip_holds)" "$(against_mutant changes-succeeded no_skip_holds same-head)")"
 
 echo "case: S5, a run at H created before this one, in progress, its changes not completed: same_head_run is that run, with a notice"
 # Negative control: a copy that counts only work jobs that ended, and misses a run still in changes.
@@ -1004,6 +1211,9 @@ run_mode same-head
 check "succeeds" "$(succeeded)"
 check "writes same_head_run=$other" "$(is "$(skip_written)" "$other")"
 check "a notice names that run" "$(annotation notice "$other")"
+want_skip=$other
+check "negative control: the copy that counts only work jobs that ended fails S5" \
+  "$(held "$(skips_holds)" "$(against_mutant ended-work-alone skips_holds same-head)")"
 
 echo "case: S6, the read of the runs at H refused at every attempt: no skip, the warning titled same-head read refused, and the step succeeds"
 # Negative controls (the Trace's): the copy that writes same_head_run, and the copy that fails the
@@ -1033,6 +1243,8 @@ at_head "$(a_run "$other" "$H" completed "$(at -9000)" 'conclusion="failure"')"
 jobs_of "$other" jobs-ready.json
 run_mode same-head
 check "succeeds and writes no same_head_run" "$(all_true "$(succeeded)" "$(is "$(skip_written)" "")")"
+check "negative control: the copy without the bound of the pull request's created_at fails S7" \
+  "$(held "$(no_skip_holds)" "$(against_mutant no-created-bound no_skip_holds same-head)")"
 
 for queued in none changes; do
   echo "case: S8 ($queued), a run at H created after this one, queued behind it in its group: no skip"
@@ -1048,6 +1260,213 @@ for queued in none changes; do
   fi
   run_mode same-head
   check "succeeds and writes no same_head_run" "$(all_true "$(succeeded)" "$(is "$(skip_written)" "")")"
+  check "negative control: the copy that counts a run whose changes has not completed whenever it was created fails S8 ($queued)" \
+    "$(held "$(no_skip_holds)" "$(against_mutant queued-whenever-created no_skip_holds same-head)")"
 done
+
+# The rows of INFRA-7843's same-head table (its plan, "Same-head state and events") that the cases
+# above leave out, each with its control run.
+# refused_holds: the step succeeds, writes no same_head_run, and warns, word for word, as S6 reads it.
+refused_holds() {
+  all_true "$(no_skip_holds)" \
+    "$(has_line "^::warning title=same-head read refused::GitHub refused the read of this pull request's runs at $H, so this run does its work\$")"
+}
+
+echo "case: S2 (a live verdict), a run at H that did no work, still in progress while its verdict runs: no skip"
+# Its changes and every work job skipped, and its ci-ok in progress: jobs-draft.json with ci-ok
+# live. The capture is a draft's run of the router before #7520, which held a draft's work back; on
+# #7520's layout a draft's run does the work (the next case), so this run stands for any run at the
+# head that did none, a skip run among them, whose verdict job still runs. Negative control: a copy
+# that counts a job still running as work, the live ci-ok among them.
+begin_same s2-live
+at_head "$(a_run "$other" "$H" in_progress "$(at -900)")"
+jobs_of "$other" jobs-draft.json \
+  'map(if .name == "ci-ok" then .status = "in_progress" | .conclusion = null | .completed_at = null else . end)'
+run_mode same-head
+s2_live=$(no_skip_holds)
+check "succeeds and writes no same_head_run" "$s2_live"
+check "negative control: the copy that counts a running job as work fails S2 (a live verdict)" \
+  "$(held "$s2_live" "$(against_mutant live-job-counts no_skip_holds same-head)")"
+
+echo "case: the draft-and-ready case (Decision 47): the ready_for_review run at H after the draft's run at H, which ran the work, while the draft run's verdict still runs and after it ended: same_head_run is the draft's run"
+# On #7520's layout a draft's push runs the work, and its pr-title skips (the draft term of
+# Decision 41); marking the draft ready with no push is a same-head event, whose run starts no work
+# job and whose ci-ok takes the draft run's verdict (ci-ok.test.sh holds that verdict, and
+# ci-run-expressions.test.ts which jobs each run starts). The draft run's jobs are jobs-ready.json's,
+# its lint / lint ended success, with pr-title skipped, first with its ci-ok in progress, then with
+# the run completed. Negative controls, each a ready run that runs the work a second time: a copy
+# that reads completed runs alone, and one that takes a run whose verdict still runs for no work,
+# both of which miss the live draft run; and the copy of S1 that reads only runs in progress, which
+# misses the ended one.
+draft_jobs='map(if .name == "pr-title" then .conclusion = "skipped" | .steps = [] | .runner_id = null
+  | .runner_name = null | .runner_group_id = null | .runner_group_name = null | .started_at = .created_at
+  | .completed_at = .created_at else . end)'
+begin s-ready-live "$H" ready_for_review
+at_head "$self"
+reads "$H"
+at_head "$(a_run "$other" "$H" in_progress "$(at -900)")"
+jobs_of "$other" jobs-ready.json \
+  "$draft_jobs"' | map(if .name == "ci-ok" then .status = "in_progress" | .conclusion = null | .completed_at = null else . end)'
+run_mode same-head
+want_skip=$other
+s_ready_live=$(all_true "$(skips_holds)" "$(annotation notice "$other")")
+check "while the draft run's ci-ok runs: succeeds, writes same_head_run=$other and a notice naming it" "$s_ready_live"
+check "negative control: the copy that reads completed runs alone runs the work again" \
+  "$(held "$s_ready_live" "$(against_mutant completed-runs-alone skips_holds same-head)")"
+check "negative control: the copy that takes a run whose verdict still runs for no work runs the work again" \
+  "$(held "$s_ready_live" "$(against_mutant live-verdict-no-work skips_holds same-head)")"
+begin s-ready-ended "$H" ready_for_review
+at_head "$self"
+reads "$H"
+at_head "$(a_run "$other" "$H" completed "$(at -900)")"
+jobs_of "$other" jobs-ready.json "$draft_jobs"
+run_mode same-head
+want_skip=$other
+s_ready_ended=$(all_true "$(skips_holds)" "$(annotation notice "$other")")
+check "after the draft run ended: succeeds, writes same_head_run=$other and a notice naming it" "$s_ready_ended"
+check "negative control: the copy that reads only runs in progress runs the work again" \
+  "$(held "$s_ready_ended" "$(against_mutant live-runs-alone skips_holds same-head)")"
+
+echo "case: a candidate's jobs read refused at every attempt, of a run at H created before this one: no skip, the warning, and the step succeeds"
+# Negative controls: S6's two (the copy that writes same_head_run, and the copy that fails the step,
+# on a refused read), and a copy that writes the refused candidate as the run that did the work.
+begin_same s-jobs-refused
+at_head "$(a_run "$other" "$H" completed "$(at -900)" 'conclusion="failure"')"
+: > "$c/answers/jobs-$other.refused"
+run_mode same-head
+s_jobs=$(refused_holds)
+check "succeeds, writes no same_head_run, and warns, word for word" "$s_jobs"
+check "negative control: the copy that writes same_head_run on a refused read fails it" \
+  "$(held "$s_jobs" "$(against skip-on-refused-read refused_holds same-head)")"
+check "negative control: the copy that fails the step on a refused read fails it" \
+  "$(held "$s_jobs" "$(against fail-on-refused-read refused_holds same-head)")"
+check "negative control: the copy that writes the refused candidate as same_head_run fails it" \
+  "$(held "$s_jobs" "$(against_mutant skip-refused-candidate refused_holds same-head)")"
+
+echo "case: this run's own read refused, in mode same-head: the runs at H omit this run (a list that lags) and GitHub refuses its own read, beside an earlier run at H that did the work: no skip, the warning, and the step succeeds"
+# Negative control: a copy that goes on without this run's own record, which then counts the
+# earlier run.
+begin s-own "$H" synchronize "$H0"
+reads "$H"
+rm -f "$c/answers/run-$own.json"
+: > "$c/answers/run-$own.refused"
+at_head "$(a_run "$other" "$H" completed "$(at -900)" 'conclusion="failure"')"
+jobs_of "$other" jobs-ready.json
+run_mode same-head
+s_own=$(refused_holds)
+check "succeeds, writes no same_head_run, and warns, word for word" "$s_own"
+check "negative control: the copy that goes on without this run's own record fails it" \
+  "$(held "$s_own" "$(against_mutant no-own-run refused_holds same-head)")"
+
+echo "case: this run's own read refused, in mode cancel: its lists omit this run and GitHub refuses its own read, beside a run at H0 created before: nothing is cancelled, an error, and the step fails"
+# Negative control: a copy that takes this run as created after every listed run when its own
+# read is refused, and cancels the H0 run.
+begin c-own "$H" synchronize "$H0"
+reads "$H" "$H" "$H"
+rm -f "$c/lists/1.jsonl" "$c/lists/2.jsonl" "$c/answers/run-$own.json"
+: > "$c/answers/run-$own.refused"
+r1=$(a_run "$R1" "$H0" in_progress "$(at -600)")
+live 1 "$r1"
+live 2 "$r1"
+c_own_holds() { all_true "$(failed)" "$(is "$(cancelled_runs)" "")" "$(has_line '^::error( [^:]*)?::')"; }
+run_mode cancel
+c_own=$(c_own_holds)
+check "fails, cancels nothing, and says so in an error" "$c_own"
+check "negative control: the copy that takes this run as created after every run fails it" \
+  "$(held "$c_own" "$(against_mutant own-run-assumed c_own_holds cancel)")"
+
+echo "case: a fork's pull request, whose runs GitHub lists with no pull request: of two runs at its head that did the work, another fork's run of the same branch name is not counted, and the pull request's own is"
+# Negative controls: a copy that knows a run of this pull request by its pull_requests list alone,
+# which counts neither, and one that knows a fork's run by its branch alone, which counts the other
+# fork's earlier run.
+fork=true pr_number=2653 pr_branch=dispatch/artifact-comments pr_repo=JasonGross/legion
+begin s-fork "$Hf" synchronize "$Hf0"
+at_head "$self"
+reads "$Hf"
+at_head "$(a_run "$R1" "$Hf" completed "$(at -1200)" 'conclusion="failure"' 'head_repository.full_name="someone/legion"')"
+at_head "$(a_run "$other" "$Hf" completed "$(at -900)" 'conclusion="failure"')"
+jobs_of "$R1" jobs-ready.json
+jobs_of "$other" jobs-ready.json
+run_mode same-head
+same_repository_pull
+want_skip=$other
+s_fork=$(skips_holds)
+check "succeeds and writes same_head_run=$other, the pull request's own fork run" "$s_fork"
+check "negative control: the copy that reads a run's pull_requests list alone fails it" \
+  "$(held "$s_fork" "$(against_mutant pull-requests-only skips_holds same-head)")"
+check "negative control: the copy that knows a fork's run by its branch alone fails it" \
+  "$(held "$s_fork" "$(against_mutant branch-only skips_holds same-head)")"
+
+echo "case: several runs at H created before this one: the oldest, a draft's, did no work, and the next two did: same_head_run is the second, the oldest that counts"
+# Negative controls: a copy that reads the newest run first, and one that reads the oldest alone.
+begin_same s-several
+at_head "$(a_run "$R1" "$H" completed "$(at -1200)" 'conclusion="failure"')"
+at_head "$(a_run "$R2" "$H" completed "$(at -900)" 'conclusion="failure"')"
+at_head "$(a_run "$other" "$H" completed "$(at -600)")"
+jobs_of "$R1" jobs-draft.json
+jobs_of "$R2" jobs-ready.json
+jobs_of "$other" jobs-ready.json
+run_mode same-head
+want_skip=$R2
+s_several=$(skips_holds)
+check "succeeds and writes same_head_run=$R2" "$s_several"
+check "negative control: the copy that reads the newest run first fails it" \
+  "$(held "$s_several" "$(against_mutant newest-first skips_holds same-head)")"
+check "negative control: the copy that reads the oldest run alone fails it" \
+  "$(held "$s_several" "$(against_mutant first-candidate-alone skips_holds same-head)")"
+
+echo "case: the configured graph's matrix names: a run at H whose one work job that did not end skipped is the entry shard (x86-64-1): same_head_run is that run"
+# jobs-skip-entry.json (README, "Derived from a capture"): a skip run's jobs and the captured
+# lint / lint job, which ended success, under the name the jobs API gives an entry of #7520's shard
+# job. Negative control: a copy that reads a work job by the old router's `<caller> / <job>` name
+# alone, and misses the entry.
+begin_same s-entry
+at_head "$(a_run "$other" "$H" completed "$(at -900)" 'conclusion="failure"')"
+jobs_of "$other" jobs-skip-entry.json
+run_mode same-head
+want_skip=$other
+s_entry=$(skips_holds)
+check "succeeds and writes same_head_run=$other" "$s_entry"
+check "negative control: the copy that reads only <caller> / <job> names fails it" \
+  "$(held "$s_entry" "$(against_mutant caller-names-alone skips_holds same-head)")"
+
+echo "case: S (changes fault), a run at H whose changes failed, beside the priority-conflicts that ci.yaml starts on !cancelled() after it, every other work job skipped: no skip"
+# The earlier run did no work: its changes planned none (the same-head table's "Earlier changes
+# failed without work"), and priority-conflicts' `if:` holds `!cancelled()`, so it ran after the
+# failed changes. Its jobs are jobs-ready.json's with changes and ci-ok ended failure and every
+# work job but priority-conflicts skipped, as jobs-skip.json skips them. Negative control: the
+# script over the same answers with that changes read as success, as a copy that counts a run
+# whatever its changes ended reads them.
+begin_same s-changes-fault
+at_head "$(a_run "$other" "$H" completed "$(at -900)" 'conclusion="failure"')"
+jobs_of "$other" jobs-ready.json 'map(if .name == "changes" or .name == "ci-ok" then .conclusion = "failure"
+  elif (.name | IN("pr-title", "changelog-fragments", "priority-conflicts")) or .conclusion == "skipped" then .
+  else .conclusion = "skipped" | .steps = [] | .runner_id = null | .runner_name = null | .runner_group_id = null
+    | .runner_group_name = null | .started_at = .created_at | .completed_at = .created_at end)'
+run_mode same-head
+s_fault=$(no_skip_holds)
+check "succeeds and writes no same_head_run" "$s_fault"
+jq 'map(if .name == "changes" then .conclusion = "success" else . end)' "$c/answers/jobs-$other.json" > "$c/jobs-success.json"
+mv "$c/jobs-success.json" "$c/answers/jobs-$other.json"
+run_mode same-head
+check "negative control: the same answers with that changes read as success fail it" "$(held "$s_fault" "$(no_skip_holds)")"
+
+echo "case: the candidate-read row: of the runs at H created before this one, the oldest did no work, GitHub refuses the next one's jobs, and the newest did the work: no skip, the warning, and the step succeeds"
+# Negative controls: S6's copy that writes same_head_run on a refused read, and a copy that passes
+# over the refused candidate to the next, which counts the newest run.
+begin_same s-candidate-read
+at_head "$(a_run "$R1" "$H" completed "$(at -1200)" 'conclusion="failure"')"
+at_head "$(a_run "$R2" "$H" completed "$(at -900)" 'conclusion="failure"')"
+at_head "$(a_run "$other" "$H" completed "$(at -600)")"
+jobs_of "$R1" jobs-draft.json
+: > "$c/answers/jobs-$R2.refused"
+jobs_of "$other" jobs-ready.json
+run_mode same-head
+s_candidate=$(refused_holds)
+check "succeeds, writes no same_head_run, and warns, word for word" "$s_candidate"
+check "negative control: the copy that writes same_head_run on a refused read fails it" \
+  "$(held "$s_candidate" "$(against skip-on-refused-read refused_holds same-head)")"
+check "negative control: the copy that passes over the refused candidate fails it" \
+  "$(held "$s_candidate" "$(against_mutant pass-refused-candidate refused_holds same-head)")"
 
 summary "ci-pull-request-runs.sh cancels only runs of older heads and skips only work another run at its head does or did"

@@ -8,11 +8,14 @@
 # or did this run's work. It prints the concurrency group this run evaluated, `ci-<number>-<head>`,
 # lists the runs at its head (every page) and counts one, other than this run, that did not end
 # cancelled, was created before this run, and either has a `changes` job that has not completed or
-# shows, in its latest attempt's jobs, a work job that did not end skipped: any job but changes,
-# ci-ok, pr-title and changelog-fragments, the four a skip run starts, each read by its top-level
-# name (`<caller> / <job>` is the caller's, `<job> (<variant>)` the job's). A run created after
-# this one waits behind it in the group, so it never counts; a draft's run and a skip run start no
-# work job, so neither counts.
+# shows, in its latest attempt's jobs, a `changes` that succeeded and a work job that did not end
+# skipped: any job but changes, ci-ok, pr-title and changelog-fragments, the four a skip run starts,
+# each read by its top-level name (`<caller> / <job>` is the caller's, `<job> (<variant>)` the
+# job's). A run created after this one waits behind it in the group, so it never counts; a skip run
+# starts no work job, and a run whose `changes` did not succeed planned none (a job that runs on
+# `!cancelled()` after it did no work of the plan), so neither counts. A draft's run does the work,
+# so the run that marking the draft ready starts at its head counts it, whether its ci-ok still
+# runs or has ended.
 # The first that counts is written as `same_head_run=<its id>`, with a notice naming it and why;
 # none writes nothing. A read GitHub refuses at every attempt of gh-read.sh writes no skip, fails
 # nothing, and warns, word for word: `GitHub refused the read of this pull request's runs at
@@ -120,6 +123,7 @@ if [ "$mode" = same-head ]; then
       > "$work/jobs" || refused
     why=$(jq -r -s 'def top: split(" / ")[0] | sub(" \\(.*\\)$"; "");
       if map(select(.name == "changes" and .status == "completed")) == [] then "its changes job has not completed"
+      elif any(.[]; .name == "changes" and .conclusion != "success") then empty
       else first(.[] | select((.name | top | IN("changes", "ci-ok", "pr-title", "changelog-fragments") | not)
         and .conclusion != "skipped") | "its work job \(.name) is \(.conclusion // .status)") // empty end' "$work/jobs")
     if [ -n "$why" ]; then

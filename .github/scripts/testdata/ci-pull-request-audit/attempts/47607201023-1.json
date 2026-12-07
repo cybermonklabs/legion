@@ -1,0 +1,12 @@
+{
+  "conclusion": "failure",
+  "created_at": "2026-12-06T04:14:20Z",
+  "event": "pull_request",
+  "head_branch": "legion/INFRA-7844",
+  "head_sha": "75cc7649a6927fbaffcfc6f996851a7e98b262a0",
+  "id": 47607201023,
+  "run_attempt": 1,
+  "run_started_at": "2026-12-06T04:14:20Z",
+  "status": "completed",
+  "updated_at": "2026-12-06T04:21:17Z"
+}

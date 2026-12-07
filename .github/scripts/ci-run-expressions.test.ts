@@ -4,10 +4,12 @@
 // Decision 43; checks c-one-job, c-replacement-accept, c-same-head and c-workflow-rules),
 // evaluated as GitHub evaluates them: the workflow's concurrency group and run-name, the deep
 // job's own concurrency group and pr-title's if:, beside the group of tests-closed.yaml, which
-// joins one of ci.yaml's, and the call of ci.yaml in large-pr-lanes.yaml. Each file is read with
-// yaml 2.9.0, and each expression is lexed, parsed and evaluated by GitHub's own library,
-// @actions/expressions 0.3.61 (the version .github/ci-notes/ci.md records); a value with text
-// around its expressions is evaluated as the format() call GitHub's workflow parser makes of it.
+// joins one of ci.yaml's, and the call of ci.yaml in large-pr-lanes.yaml; and, for a pull
+// request's draft and ready runs (Decision 47), the trigger's types, the changes job's step if:s
+// and outputs, and every job's if:. Each file is read with yaml 2.9.0, and each expression is
+// lexed, parsed and evaluated by GitHub's own library, @actions/expressions 0.3.61 (the version
+// .github/ci-notes/ci.md records); a value with text around its expressions is evaluated as the
+// format() call GitHub's workflow parser makes of it.
 // This file is a test-only evaluator of the real files: no rule or reader of the workflows
 // evaluates an expression, and nothing here routes a run.
 //
@@ -1062,6 +1064,258 @@ describe("Decision 41: when pr-title starts", () => {
       [
         "a copy whose pr-title keeps its d679cfeb if: and needs no job",
         (files) => withPrTitle(files, undefined, `\${{ !github.event.pull_request.draft }}`),
+      ],
+    ]
+  );
+});
+
+// ---------------------------------------------------------------------------------------------
+// Decision 47: marking a draft ready is a same-head event (plan #same-head; c-same-head).
+
+// The contexts GitHub offers a step's if: and a job's outputs.
+const STEP_IF = [
+  "github",
+  "needs",
+  "strategy",
+  "matrix",
+  "job",
+  "runner",
+  "env",
+  "vars",
+  "secrets",
+  "steps",
+  "inputs",
+];
+
+/** The activity types of the pull_request trigger of ci.yaml: its types, GitHub's default where
+ * it gives none, nothing where it has no such trigger. */
+function pullRequestTypes(files: Files): string[] {
+  const on = obj(files.ci.on);
+  if (!Object.hasOwn(on, "pull_request")) return [];
+  const types = obj(on.pull_request).types;
+  if (types === undefined || types === null) return ["opened", "synchronize", "reopened"];
+  return (Array.isArray(types) ? types : [types]).map(String);
+}
+
+/** The changes job's steps as GitHub runs them in a run of `contexts`: each step's if: evaluated
+ * over the steps before it, a step that runs succeeding with the outputs `written` gives its id,
+ * and a skipped one writing none; and the job's outputs over those steps. */
+function changesRun(files: Files, contexts: Obj, written: Record<string, Obj>) {
+  const job = obj(obj(files.ci.jobs).changes);
+  const status = (name: string, value: boolean): FunctionDefinition => ({
+    name,
+    minArgs: 0,
+    maxArgs: 0,
+    call: () => new data.BooleanData(value),
+  });
+  const functions = [
+    status("success", true),
+    status("failure", false),
+    status("cancelled", false),
+    status("always", true),
+  ];
+  const steps: Record<string, Obj> = {};
+  for (const step of Array.isArray(job.steps) ? job.steps.map(obj) : []) {
+    const condition = conditionExpression(step.if);
+    const effective =
+      condition === ""
+        ? "success()"
+        : callsStatusFunction(condition)
+          ? condition
+          : `success() && (${condition})`;
+    const runs = truthy(evaluate(effective, { ...contexts, steps }, STEP_IF, functions));
+    if (typeof step.id !== "string") continue;
+    steps[step.id] = runs
+      ? { outputs: written[step.id] ?? {}, outcome: "success", conclusion: "success" }
+      : { outputs: {}, outcome: "skipped", conclusion: "skipped" };
+  }
+  const outputs: Obj = {};
+  for (const [name, value] of Object.entries(obj(job.outputs))) {
+    outputs[name] = field(value, { ...contexts, steps }, STEP_IF);
+  }
+  return { steps, outputs };
+}
+
+/** The jobs GitHub starts in a run of `contexts` whose changes job wrote `outputs`: each job once
+ * every job it needs has ended, when its if: holds; a job that starts succeeds. */
+function startedJobs(files: Files, contexts: Obj, outputs: Obj): string[] {
+  const jobs = obj(files.ci.jobs);
+  const ended: Record<string, Need> = {};
+  const started: string[] = [];
+  let left = Object.keys(jobs);
+  while (left.length > 0) {
+    const ready = left.filter((name) =>
+      needsOf(obj(jobs[name])).every((need) => Object.hasOwn(ended, need))
+    );
+    if (ready.length === 0) throw new Error(`ci.yaml's jobs ${left.join(", ")} never start`);
+    for (const name of ready) {
+      const runs = starts(obj(jobs[name]), contexts, ended);
+      if (runs) started.push(name);
+      ended[name] = {
+        result: runs ? "success" : "skipped",
+        outputs: name === "changes" && runs ? outputs : {},
+      };
+    }
+    left = left.filter((name) => !ready.includes(name));
+  }
+  return started;
+}
+
+function withChangesStepIf(files: Files, id: string, condition: string): Files {
+  const copy = structuredClone(files);
+  const steps = obj(obj(copy.ci.jobs).changes).steps;
+  for (const step of Array.isArray(steps) ? steps : []) {
+    if (isObj(step) && step.id === id) step.if = condition;
+  }
+  return copy;
+}
+
+function withJobIf(files: Files, job: string, condition: string): Files {
+  const copy = structuredClone(files);
+  const jobs = obj(copy.ci.jobs);
+  jobs[job] = { ...obj(jobs[job]), if: condition };
+  return copy;
+}
+
+describe("Decision 47: a draft's run does the work, and marking it ready runs pr-title", () => {
+  const DRAFT_RUN = "49000000501";
+  const READY_RUN = "49000000502";
+  // The jobs a skip run still starts (Verification's c-same-head); every other job is work.
+  const SKIP_RUN_JOBS = ["changes", "ci-ok", "pr-title", "changelog-fragments"];
+  // What the plan step of a pull request's push writes: work for shard, lint and
+  // priority-conflicts.
+  const PLAN: Obj = {
+    shard: JSON.stringify([{ entry: "x86-64-1" }]),
+    browser: "[]",
+    lint: JSON.stringify([{ entry: "lint" }]),
+    shard_planned: "true",
+    browser_planned: "false",
+    lint_planned: "true",
+    browser_report_planned: "false",
+    priority_conflicts_planned: "true",
+    pr_title_planned: "true",
+  };
+  const PLANNED_WORK = ["shard", "lint", "priority-conflicts"];
+  /** The pull_request run of `action` at HEAD_A, the pull request a draft or not, whose same-head
+   * step finds `sameHead` (a run id, or "" for none): whether ci.yaml runs on that action, and the
+   * jobs the run starts. */
+  const prRun = (files: Files, runId: string, action: string, draft: boolean, sameHead: string) => {
+    const contexts = pullRequestRun(HEAD_A, MERGE_A, runId, action);
+    obj(obj(obj(contexts.github).event).pull_request).draft = draft;
+    const { outputs } = changesRun(files, contexts, {
+      ref: { is_main: "false" },
+      "same-head": sameHead ? { same_head_run: sameHead } : {},
+      base: { sha: MAIN_SHA, registry_mode: "head" },
+      plan: PLAN,
+    });
+    return {
+      triggered: pullRequestTypes(files).includes(action),
+      started: startedJobs(files, contexts, outputs),
+    };
+  };
+
+  row(
+    "a draft's push runs the work and skips pr-title; marking it ready starts a run that starts no work job and runs changes, pr-title, changelog-fragments and ci-ok",
+    (files) => {
+      const problems: string[] = [];
+      const draft = prRun(files, DRAFT_RUN, "synchronize", true, "");
+      if (!draft.triggered) problems.push("a draft's push starts no run of ci.yaml");
+      for (const job of PLANNED_WORK) {
+        if (!draft.started.includes(job))
+          problems.push(`the draft's run, whose plan holds ${job}'s work, does not start ${job}`);
+      }
+      if (draft.started.includes("pr-title"))
+        problems.push("the draft's run starts pr-title, which the draft term skips");
+      // The ready run's same-head step finds the draft's run, which did the head's work.
+      const ready = prRun(files, READY_RUN, "ready_for_review", false, DRAFT_RUN);
+      if (!ready.triggered) {
+        problems.push(
+          "marking the draft ready starts no run of ci.yaml, so the head gets no pr-title until its next push"
+        );
+        return problems;
+      }
+      const work = ready.started.filter((job) => !SKIP_RUN_JOBS.includes(job));
+      if (work.length > 0) {
+        problems.push(
+          `the ready run, whose changes found run ${DRAFT_RUN} done with the head's work, starts ${work.join(", ")} a second time`
+        );
+      }
+      for (const job of SKIP_RUN_JOBS) {
+        if (!ready.started.includes(job)) problems.push(`the ready run does not start ${job}`);
+      }
+      return problems;
+    },
+    [
+      [
+        "a copy whose same-head step skips the ready event, whose ready run runs the work a second time",
+        (files) =>
+          withChangesStepIf(
+            files,
+            "same-head",
+            "github.event_name == 'pull_request' && github.event.action != 'ready_for_review'"
+          ),
+      ],
+      [
+        "a copy whose pull_request types leave out ready_for_review, which starts no ready run and so no pr-title",
+        (files) => {
+          const copy = structuredClone(files);
+          obj(obj(copy.ci.on).pull_request).types = ["opened", "reopened", "synchronize"];
+          return copy;
+        },
+      ],
+      [
+        "a copy whose pr-title carries the skip term, whose ready run starts no pr-title",
+        (files) =>
+          withJobIf(
+            files,
+            "pr-title",
+            `\${{ (${conditionExpression(obj(obj(files.ci.jobs)["pr-title"]).if)}) && !needs.changes.outputs.same_head_run }}`
+          ),
+      ],
+      [
+        "a copy whose shard carries the draft term of the router before #7520, whose draft run runs no shard work",
+        (files) =>
+          withJobIf(
+            files,
+            "shard",
+            `\${{ (${conditionExpression(obj(obj(files.ci.jobs).shard).if)}) && !github.event.pull_request.draft }}`
+          ),
+      ],
+    ]
+  );
+
+  row(
+    "only a pull_request run reads its head's other runs: on a trusted approval's call, a merge group, a schedule and a dispatch no same-head step runs",
+    (files) => {
+      const sameHeadRuns = (contexts: Obj) =>
+        changesRun(files, contexts, {}).steps["same-head"]?.outcome === "success";
+      const problems: string[] = [];
+      if (!sameHeadRuns(pullRequestRun(HEAD_A, MERGE_A, "49000000511")))
+        problems.push("a pull_request run's same-head step does not run");
+      const others: { label: string; contexts: Obj }[] = [
+        {
+          label: "a trusted approval's call",
+          contexts: approvalCall(files, "49000000512").contexts,
+        },
+        { label: "a merge group", contexts: mergeGroupRun("49000000513", "1") },
+        { label: "the daily schedule", contexts: scheduleRun("49000000514") },
+        {
+          label: "a request of test",
+          contexts: dispatchRun(files, BRANCH, HEAD_A, "49000000515", REQUEST).contexts,
+        },
+      ];
+      for (const { label, contexts } of others) {
+        if (sameHeadRuns(contexts))
+          problems.push(
+            `on ${label} the same-head step runs, so another run of the pull request's head can skip its work`
+          );
+      }
+      return problems;
+    },
+    [
+      [
+        "a copy whose same-head step runs wherever the payload carries a pull request",
+        (files) => withChangesStepIf(files, "same-head", "github.event.pull_request"),
       ],
     ]
   );

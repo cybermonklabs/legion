@@ -459,8 +459,13 @@ The browser jobs run on x86-64, since the browser targets run Playwright's brows
 
 No `paths:`: every change starts this workflow, and run policy alone holds back the sixteen slow suites on ordinary pull requests and leaves the worker image's targets out of every pull request's plan. No `branches:`
 on pull_request: a pull request on any base is tested. No `edited`: a title or body edit starts
-no run (pr-title.yaml checks those). No `ready_for_review`: a draft's run already runs every job
-at its head, and marking the draft ready changes no input of that run. No
+no run (pr-title.yaml checks those). `ready_for_review` is there because pr-title runs when a
+draft is marked ready: a draft's run runs the work at its head, but its pr-title skips (the draft
+term of its `if:`), so with no push after the draft the head would get no pr-title until the next
+push (Decision 47, dispatch://INFRA-7843/comment/578a72bf-b3e8-40de-a723-ec9942427ee0). Marking the
+draft ready changes no input of the draft's run, so the run it starts is a same-head run: it
+starts no work job, runs pr-title, and its ci-ok takes the draft run's verdict
+(#the-same-head-read-and-the-skip-run). No
 `closed`: tests-closed.yaml cancels a closed pull request's run
 (.github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled).
 merge_group runs the router on the merge queue's commit of each queued group, the entries ahead
@@ -738,22 +743,26 @@ its work" runs `.github/scripts/ci-pull-request-runs.sh same-head` right after t
 the `actions: read` the job holds for it. It prints the group the run evaluated,
 `ci-<number>-<head sha>`, and lists the pull request's runs at its head. Another run counts when it
 did not end `cancelled`, was created before this run, and either its `changes` job has not
-completed or its latest attempt shows a work job that did not end skipped: any job but `changes`,
-`ci-ok`, `pr-title` and `changelog-fragments`. The step then writes that run's id to the output
-`same_head_run`, with a notice naming it. A draft's run and a skip run start no work job, so
-neither counts: marking a draft ready runs the work, and so does a reopen after a close cancelled
-the run. A run created after this one waits behind it in the group, so it never counts. The step
-runs on pull_request alone, since large-pr-lanes.yaml calls this file under pull_request_review,
-whose payload carries a pull request too.
+completed or its latest attempt shows a `changes` that succeeded and a work job that did not end
+skipped: any job but `changes`, `ci-ok`, `pr-title` and `changelog-fragments`. The step then writes
+that run's id to the output `same_head_run`, with a notice naming it. A skip run starts no work
+job, and a run whose `changes` did not succeed planned none, whatever job ran after it on
+`!cancelled()`, so neither counts: a reopen after a close cancelled the run runs the work. A
+draft's run does the work, so the run that marking the draft ready starts counts it, whether the
+draft run's ci-ok still runs or has ended: that ready run starts no work job, runs `pr-title`, and
+its `ci-ok` takes the draft run's verdict (Decision 47,
+#why-the-router-runs-on-these-events-and-no-others). A run created after this one waits behind it
+in the group, so it never counts. The step runs on pull_request alone, since large-pr-lanes.yaml
+calls this file under pull_request_review, whose payload carries a pull request too.
 
-With `same_head_run` set, the run is a skip run. Every later step of changes skips, and `shard`,
-`browser`, `lint`, `browser-report` and `priority-conflicts` each carry the skip term
-`!needs.changes.outputs.same_head_run`, a conjunct of their `if:`, so none starts;
-`browser-report` and `priority-conflicts` run on `!cancelled()`, so they need the term as much as
-the jobs a plan feeds. `pr-title`, which main's ruleset requires and which reads the pull
-request's text, which an event can change with no push, and the advisory `changelog-fragments`
-still run, and `ci-ok` takes the verdict of the run `same_head_run` names
-(#a-skip-runs-verdict). ci-ok-classes.jq reads the five as the same-head class
+With `same_head_run` set, the run is a skip run. Every later step of changes skips, so it plans
+nothing and writes no start gate, and `shard`, `browser`, `lint`, `browser-report` and
+`priority-conflicts` each carry, beside their own start gate, the skip term
+`!needs.changes.outputs.same_head_run`, a conjunct of their `if:`, so none starts. `pr-title`,
+which main's ruleset requires and which reads the pull request's text, which an event can change
+with no push, and the advisory `changelog-fragments` still run, and `ci-ok` takes the verdict of
+the run `same_head_run` names (#a-skip-runs-verdict). ci-ok-classes.jq reads the five as the
+planned class, which ci-ok holds to a skip on a skip run, where `changes` plans nothing
 (#ci-oks-classes-are-read-off-each-jobs-if).
 
 A read GitHub refuses at every attempt of gh-read.sh writes no `same_head_run`, fails nothing, and

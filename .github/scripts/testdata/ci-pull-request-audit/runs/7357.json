@@ -1,0 +1,268 @@
+[
+  {
+    "conclusion": "success",
+    "created_at": "2026-12-06T23:47:30Z",
+    "display_title": "ci: one text check per pull request edit, bodies written at handoffs, and no full browser lane on a branch nightly",
+    "event": "pull_request",
+    "head_branch": "legion/INFRA-7988",
+    "head_repository": {
+      "full_name": "cybermonklabs/legion"
+    },
+    "head_sha": "bf7dee05829d5e64d77f287fb238523ee747ef04",
+    "id": 47718300171,
+    "name": "CI",
+    "path": ".github/workflows/ci.yaml",
+    "pull_requests": [],
+    "run_attempt": 1,
+    "run_started_at": "2026-12-06T23:47:30Z",
+    "status": "completed",
+    "updated_at": "2026-12-07T00:09:44Z"
+  },
+  {
+    "conclusion": "success",
+    "created_at": "2026-12-06T12:47:20Z",
+    "display_title": "ci: one text check per pull request edit, bodies written at handoffs, and no full browser lane on a branch nightly",
+    "event": "pull_request",
+    "head_branch": "legion/INFRA-7988",
+    "head_repository": {
+      "full_name": "cybermonklabs/legion"
+    },
+    "head_sha": "7fe69121d236aed08f4320940ae93e5fb62a764c",
+    "id": 47651229623,
+    "name": "CI",
+    "path": ".github/workflows/ci.yaml",
+    "pull_requests": [],
+    "run_attempt": 1,
+    "run_started_at": "2026-12-06T12:47:20Z",
+    "status": "completed",
+    "updated_at": "2026-12-06T14:10:13Z"
+  },
+  {
+    "conclusion": "cancelled",
+    "created_at": "2026-12-06T11:58:53Z",
+    "display_title": "ci: one text check per pull request edit, bodies written at handoffs, and no full browser lane on a branch nightly",
+    "event": "pull_request",
+    "head_branch": "legion/INFRA-7988",
+    "head_repository": {
+      "full_name": "cybermonklabs/legion"
+    },
+    "head_sha": "9254b09b064986650a818063dde15de91bdf636b",
+    "id": 47646667757,
+    "name": "CI",
+    "path": ".github/workflows/ci.yaml",
+    "pull_requests": [],
+    "run_attempt": 1,
+    "run_started_at": "2026-12-06T11:58:53Z",
+    "status": "completed",
+    "updated_at": "2026-12-06T13:01:30Z"
+  },
+  {
+    "conclusion": "failure",
+    "created_at": "2026-12-06T10:26:37Z",
+    "display_title": "ci: one text check per pull request edit, bodies written at handoffs, and no full browser lane on a branch nightly",
+    "event": "pull_request",
+    "head_branch": "legion/INFRA-7988",
+    "head_repository": {
+      "full_name": "cybermonklabs/legion"
+    },
+    "head_sha": "5910dc5025fe5dc7b7c25c60f05075a1adc15740",
+    "id": 47638467420,
+    "name": "CI",
+    "path": ".github/workflows/ci.yaml",
+    "pull_requests": [],
+    "run_attempt": 1,
+    "run_started_at": "2026-12-06T10:26:37Z",
+    "status": "completed",
+    "updated_at": "2026-12-06T11:29:56Z"
+  },
+  {
+    "conclusion": "success",
+    "created_at": "2026-12-06T05:49:14Z",
+    "display_title": "ci: one text check per pull request edit, bodies written at handoffs, and no full browser lane on a branch nightly",
+    "event": "pull_request",
+    "head_branch": "legion/INFRA-7988",
+    "head_repository": {
+      "full_name": "cybermonklabs/legion"
+    },
+    "head_sha": "72506b920384465fe951a0e15b51a0dcff886712",
+    "id": 47614883481,
+    "name": "CI",
+    "path": ".github/workflows/ci.yaml",
+    "pull_requests": [],
+    "run_attempt": 1,
+    "run_started_at": "2026-12-06T05:49:14Z",
+    "status": "completed",
+    "updated_at": "2026-12-06T06:29:02Z"
+  },
+  {
+    "conclusion": "success",
+    "created_at": "2026-12-06T03:55:11Z",
+    "display_title": "ci: one text check per pull request edit, bodies written at handoffs, and no full browser lane on a branch nightly",
+    "event": "pull_request",
+    "head_branch": "legion/INFRA-7988",
+    "head_repository": {
+      "full_name": "cybermonklabs/legion"
+    },
+    "head_sha": "a8788e3e886182ea6de61b82a449f6c64e0a9b90",
+    "id": 47605630824,
+    "name": "CI",
+    "path": ".github/workflows/ci.yaml",
+    "pull_requests": [],
+    "run_attempt": 1,
+    "run_started_at": "2026-12-06T03:55:11Z",
+    "status": "completed",
+    "updated_at": "2026-12-06T04:31:00Z"
+  },
+  {
+    "conclusion": "failure",
+    "created_at": "2026-12-06T01:18:58Z",
+    "display_title": "ci: one text check per pull request edit, bodies written at handoffs, and no full browser lane on a branch nightly",
+    "event": "pull_request",
+    "head_branch": "legion/INFRA-7988",
+    "head_repository": {
+      "full_name": "cybermonklabs/legion"
+    },
+    "head_sha": "dd99f58156a415c2c6f9a61786b62bd47a8941c4",
+    "id": 47592439740,
+    "name": "CI",
+    "path": ".github/workflows/ci.yaml",
+    "pull_requests": [],
+    "run_attempt": 1,
+    "run_started_at": "2026-12-06T01:18:58Z",
+    "status": "completed",
+    "updated_at": "2026-12-06T02:31:12Z"
+  },
+  {
+    "conclusion": "cancelled",
+    "created_at": "2026-12-06T01:18:30Z",
+    "display_title": "ci: one text check per pull request edit, bodies written at handoffs, and no full browser lane on a branch nightly",
+    "event": "pull_request",
+    "head_branch": "legion/INFRA-7988",
+    "head_repository": {
+      "full_name": "cybermonklabs/legion"
+    },
+    "head_sha": "dd99f58156a415c2c6f9a61786b62bd47a8941c4",
+    "id": 47592403213,
+    "name": "CI",
+    "path": ".github/workflows/ci.yaml",
+    "pull_requests": [],
+    "run_attempt": 1,
+    "run_started_at": "2026-12-06T01:18:30Z",
+    "status": "completed",
+    "updated_at": "2026-12-06T01:32:57Z"
+  },
+  {
+    "conclusion": "failure",
+    "created_at": "2026-12-06T00:27:17Z",
+    "display_title": "ci: one text check per pull request edit, bodies written at handoffs, and no full browser lane on a branch nightly",
+    "event": "pull_request",
+    "head_branch": "legion/INFRA-7988",
+    "head_repository": {
+      "full_name": "cybermonklabs/legion"
+    },
+    "head_sha": "53b562b7d01fd66bd1ccd4031f80ff52a22e6c20",
+    "id": 47587827936,
+    "name": "CI",
+    "path": ".github/workflows/ci.yaml",
+    "pull_requests": [],
+    "run_attempt": 1,
+    "run_started_at": "2026-12-06T00:27:17Z",
+    "status": "completed",
+    "updated_at": "2026-12-06T00:47:04Z"
+  },
+  {
+    "conclusion": "failure",
+    "created_at": "2026-12-05T23:36:42Z",
+    "display_title": "ci: one text check per pull request edit, bodies written at handoffs, and no full browser lane on a branch nightly",
+    "event": "pull_request",
+    "head_branch": "legion/INFRA-7988",
+    "head_repository": {
+      "full_name": "cybermonklabs/legion"
+    },
+    "head_sha": "14f7150f472e7e9885f0c684513a3300f0926a3a",
+    "id": 47583356379,
+    "name": "CI",
+    "path": ".github/workflows/ci.yaml",
+    "pull_requests": [],
+    "run_attempt": 1,
+    "run_started_at": "2026-12-05T23:36:42Z",
+    "status": "completed",
+    "updated_at": "2026-12-05T23:54:41Z"
+  },
+  {
+    "conclusion": "failure",
+    "created_at": "2026-12-05T23:05:39Z",
+    "display_title": "ci: one text check per pull request edit, bodies written at handoffs, and no full browser lane on a branch nightly",
+    "event": "pull_request",
+    "head_branch": "legion/INFRA-7988",
+    "head_repository": {
+      "full_name": "cybermonklabs/legion"
+    },
+    "head_sha": "703aebd5c1f0fbf5f3041f69a889756f1caaf8b5",
+    "id": 47580519708,
+    "name": "CI",
+    "path": ".github/workflows/ci.yaml",
+    "pull_requests": [],
+    "run_attempt": 1,
+    "run_started_at": "2026-12-05T23:05:39Z",
+    "status": "completed",
+    "updated_at": "2026-12-05T23:24:17Z"
+  },
+  {
+    "conclusion": "failure",
+    "created_at": "2026-12-05T22:22:58Z",
+    "display_title": "ci: one text check per pull request edit, bodies written at handoffs, and no full browser lane on a branch nightly",
+    "event": "pull_request",
+    "head_branch": "legion/INFRA-7988",
+    "head_repository": {
+      "full_name": "cybermonklabs/legion"
+    },
+    "head_sha": "9d156547178f58a9aaad95028f67423062a6b8d9",
+    "id": 47576571606,
+    "name": "CI",
+    "path": ".github/workflows/ci.yaml",
+    "pull_requests": [],
+    "run_attempt": 1,
+    "run_started_at": "2026-12-05T22:22:58Z",
+    "status": "completed",
+    "updated_at": "2026-12-05T22:34:47Z"
+  },
+  {
+    "conclusion": "failure",
+    "created_at": "2026-12-05T21:53:37Z",
+    "display_title": "ci: one text check per pull request edit, bodies written at handoffs, and no full browser lane on a branch nightly",
+    "event": "pull_request",
+    "head_branch": "legion/INFRA-7988",
+    "head_repository": {
+      "full_name": "cybermonklabs/legion"
+    },
+    "head_sha": "6a2a9a902f2f3b70b7d325437a62597bca3143ec",
+    "id": 47573737783,
+    "name": "CI",
+    "path": ".github/workflows/ci.yaml",
+    "pull_requests": [],
+    "run_attempt": 1,
+    "run_started_at": "2026-12-05T21:53:37Z",
+    "status": "completed",
+    "updated_at": "2026-12-05T22:14:13Z"
+  },
+  {
+    "conclusion": "cancelled",
+    "created_at": "2026-12-05T21:48:30Z",
+    "display_title": "ci: one text check per pull request edit, bodies written at handoffs, and no full browser lane on a branch nightly",
+    "event": "pull_request",
+    "head_branch": "legion/INFRA-7988",
+    "head_repository": {
+      "full_name": "cybermonklabs/legion"
+    },
+    "head_sha": "cc2834a95ba2925ad51a73e43b07acdcf620a76e",
+    "id": 47573259040,
+    "name": "CI",
+    "path": ".github/workflows/ci.yaml",
+    "pull_requests": [],
+    "run_attempt": 1,
+    "run_started_at": "2026-12-05T21:48:30Z",
+    "status": "completed",
+    "updated_at": "2026-12-05T21:56:52Z"
+  }
+]

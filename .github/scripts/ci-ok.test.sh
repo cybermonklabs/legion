@@ -655,4 +655,54 @@ ci_ok=$script_dir/ci-ok.sh
 check "negative control: a ci-ok.sh that passes a skip run whatever its jobs did passes it" \
   "$( [ "$skip_ran" = true ] && [ "$status" -eq 0 ] && echo true || echo false)"
 
+echo "case: the ready run after a draft (Decision 47): its ci-ok takes the draft run's verdict, failing while that verdict runs and after it failed, and passing once it succeeded"
+# On #7520's layout a draft's run does the work, and marking the draft ready starts a skip run
+# whose changes names the draft's run (ci-pull-request-runs.test.sh's draft-and-ready case); the
+# ready run's work jobs skip, its pr-title runs outside ci-ok's needs. The draft run's jobs are
+# jobs-ready.json's, as above, its ci-ok in progress, then failed, then succeeded. Negative
+# controls, each a ready run whose ci-ok passes where the draft run's verdict has not ended or
+# failed: a copy of ci-ok.sh that reads a ci-ok still in progress as one that succeeded, and one
+# that takes a completed ci-ok whatever it concluded.
+# ready_verdicts: the exit status of $ci_ok on the ready run while the draft run's ci-ok runs, once
+# it failed, and once it succeeded, as `<live> <failed> <passed>`.
+ready_verdicts() {
+  local live failed
+  same_head_jobs in_progress null
+  run_skip_run "$skip_run_needs"
+  live=$status
+  same_head_jobs completed '"failure"'
+  run_skip_run "$skip_run_needs"
+  failed=$status
+  same_head_jobs completed '"success"'
+  run_skip_run "$skip_run_needs"
+  echo "$live $failed $status"
+}
+got=$(ready_verdicts)
+ready_held=$([ "$got" = "1 1 0" ] && echo true || echo false)
+check "fails while the draft run's ci-ok runs and once it failed, and passes once it succeeded (exits: $got)" "$ready_held"
+same_head_jobs in_progress null
+run_skip_run "$skip_run_needs"
+check "while the draft run's ci-ok runs, names that run and that its ci-ok has not completed" \
+  "$(same_head_error 'not completed')"
+if copy=$(ci_ok_copy ready-live-passes 'read -r status conclusion <<<"\$verdict" \|\| true' \
+  'read -r status conclusion <<<"$verdict" || true\n    [ "$status" != in_progress ] || { status=completed; conclusion=success; }'); then
+  ci_ok=$copy
+  got=$(ready_verdicts)
+  ci_ok=$script_dir/ci-ok.sh
+  check "negative control: a ci-ok.sh that reads the draft run's live ci-ok as success passes the ready run before that verdict ended (exits: $got)" \
+    "$([ "$ready_held" = true ] && [ "${got%% *}" = 0 ] && echo true || echo false)"
+else
+  check "ci_ok_copy found the read of the draft run's ci-ok in ci-ok.sh" false
+fi
+if copy=$(ci_ok_copy ready-failed-passes 'elif \[ "\$conclusion" != success \]; then' 'elif false; then'); then
+  ci_ok=$copy
+  got=$(ready_verdicts)
+  ci_ok=$script_dir/ci-ok.sh
+  failed=${got#* }
+  check "negative control: a ci-ok.sh that takes a completed ci-ok whatever it concluded passes the ready run while the draft run's verdict fails (exits: $got)" \
+    "$([ "$ready_held" = true ] && [ "${failed%% *}" = 0 ] && echo true || echo false)"
+else
+  check "ci_ok_copy found the test of the draft run's ci-ok's conclusion in ci-ok.sh" false
+fi
+
 summary "ci-ok.sh fails unless every job succeeded, or, on a skip run, the run whose work it found passed"
