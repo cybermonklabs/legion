@@ -10,18 +10,20 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/judge/internal/agentloop"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// The three words the model may answer with (R9). Grant releases the request's keys. Deny
-// refuses it, and the refusal is final: the request is denied, its agent is told it will not be
-// granted, and nobody else is asked. Person is no verdict at all: the request goes to its person,
-// who decides it (Runner.write hands it over through LogJudged), and nothing is refused.
+// The three words the model may answer with (R9), the words of a verdict's keys
+// (wire.JudgeVerdictKey.Word). Grant releases the request's keys. Deny refuses it, and the
+// refusal is final: the request is denied, its agent is told it will not be granted, and nobody
+// else is asked. Person is no verdict at all: the request goes to its person, who decides it, and
+// nothing is refused.
 const (
-	Grant  = "grant"
-	Deny   = "deny"
-	Person = "person"
+	Grant  = wire.VerdictGrant
+	Deny   = wire.VerdictDeny
+	Person = wire.VerdictPerson
 )
 
 // modelBound is how long each model call has, one for each key a run decides, all made at once

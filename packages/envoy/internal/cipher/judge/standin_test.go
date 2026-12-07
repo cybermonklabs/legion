@@ -1,7 +1,8 @@
 // packages/envoy/internal/cipher/judge/standin_test.go
 // The stand-ins every test of this package runs against: a Dispatch that answers the judge's two
-// GETs, a model endpoint that speaks Chat Completions, and a request machine that records what
-// the judge wrote to it. Nothing here reaches the network or a database.
+// GETs, a model endpoint that speaks Chat Completions, and a broker that answers the held answer of
+// each request a test makes, as cipherd reads its facts, and records every verdict the judge
+// posted to it. Nothing here reaches the network beyond the loopback, or a database.
 package judge
 
 import (
@@ -11,12 +12,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -84,12 +86,25 @@ func guidedPolicy(t *testing.T, first, second string) *policy.Current {
 // key: it needs no decision, the judge decides nothing of it, and it carries no judge tag.
 const agentKey = "AGENT_KEY"
 
+// pendingRequest is a request cipherd holds for the judge, as a test makes one: its record and
+// request, the enrollment and session that asked, the names it asks for and those of them that
+// need a decision, its lifetime, reason and approver, and when its hold ends. The fake broker
+// answers it in the held answer with the facts its own fields give each name (fakeBroker.record).
+type pendingRequest struct {
+	RecordID, RequestID     string
+	EnrollmentID, SessionID string
+	Secrets, Decided        []string
+	LifetimeSeconds         *int
+	Reason, Approver        string
+	HoldEnds                time.Time
+}
+
 // pending is a request the judge holds: one judge key, which is the key it decides, a signed
 // lifetime of 15 minutes, a reason naming an issue, and the whole of the judge's hold
 // (requests.JudgeHold) ahead of it on the wall clock. citedPending is the same request whose
 // reason also cites the ask its approver answered on that issue.
-func pending() requests.PendingRequest {
-	return requests.PendingRequest{
+func pending() pendingRequest {
+	return pendingRequest{
 		RecordID: "record-1", RequestID: "request-1", EnrollmentID: "enrollment-1",
 		SessionID: "legion-1353", Secrets: []string{testSecret}, Decided: []string{testSecret},
 		LifetimeSeconds: new(900),
@@ -99,7 +114,7 @@ func pending() requests.PendingRequest {
 	}
 }
 
-func citedPending() requests.PendingRequest {
+func citedPending() pendingRequest {
 	p := pending()
 	p.Reason = "Posting the approved notes for " + testIssue + ", approved at dispatch://" + testIssue + "/ask/" + testAsk
 	return p
@@ -568,326 +583,270 @@ func messageText(content json.RawMessage) (string, error) {
 	return parts[0].Text, nil
 }
 
-// fakeRequests is the request machine as the judge sees it: it answers the policy question a
-// test sets and keeps every detail object the judge wrote.
-type fakeRequests struct {
-	mu     sync.Mutex
-	policy PolicyReader
-	// decision, withheld, admin and policyErr are what JudgePolicy answers, and
-	// policyAsked the names it was asked about. withheldName, when set, is the one name
-	// withheld answers true for, which is how a test withholds one key of several;
-	// automaticName is the one name the policy answers automatic for, and deniedName the one
-	// it answers deny for.
+// fakeBroker is cipherd as the judge sees it (Broker): the held answer of each request a test
+// makes, with the facts its fields give each name, as cipherd reads them for the answer
+// (requests.Machine.JudgeHeld, through JudgePolicy and JudgeProject); the request read again before
+// the model; and every verdict the judge posted, which it answers as cipherd's commit would (act).
+type fakeBroker struct {
+	mu sync.Mutex
+	// policy is the live policy whose tags give each name its judge seconds and guidance.
+	policy *policy.Current
+	// decision, withheld, admin and policyErr are the policy facts each name gets, as
+	// JudgePolicy answered them. withheldName, when set, is the one name withheld is true for,
+	// which is how a test withholds one key of several; automaticName is the one name the policy
+	// answers automatic for, and deniedName the one it answers deny for.
 	decision                                policy.Decision
 	withheld                                bool
 	withheldName, automaticName, deniedName string
 	admin                                   bool
 	policyErr                               error
-	policyAsked                             []string
-	// private and projectErr are what JudgeProject answers, projectAsked the names it was
-	// asked about and projectReasons the signed reasons, and projectTakes how long it takes to
-	// answer: like the real read of Dispatch, it gives up when its context ends first.
-	private        bool
-	projectErr     error
-	projectAsked   []string
-	projectReasons []string
-	projectTakes   time.Duration
-	// phase is what notePhase recorded of the run's Dispatch phase (phaseTimes), and
-	// firstPhaseRead what the machine's clock read at the phase's first read, when that clock
-	// is a fake (phaseRead).
-	phase          dispatchTimes
-	firstPhaseRead fakeReading
-	// state and stateErr are what JudgeRequestState answers, and stateAsked how many
-	// times a run asked it. LogJudged reads state too, for the verdict of the row it writes.
-	state      string
-	stateErr   error
-	stateAsked int
-	// applyErr is what ApplyJudgeDecision answers, logErr what LogJudged answers and denyErr
-	// what DenyJudged answers.
-	applyErr, logErr, denyErr error
-	// writeTakes is how long each write takes before it commits, which is how a test gives
-	// the run's own transaction something to need its remaining budget for, and applyTakes
-	// how long ApplyJudgeDecision's reads before its transaction take: like the real reads of
-	// Dispatch, they give up when the context ends first.
-	writeTakes, applyTakes time.Duration
-	// commitTakes is how long ApplyJudgeDecision's transaction takes before it commits, ended
-	// with the context's own error when the context ends first, as a stopping broker's does;
-	// wrote is what LogJudged answers it did, JudgedWritten when empty.
-	commitTakes time.Duration
-	wrote       requests.JudgedWrite
-	// clock is what projectTakes, writeTakes, applyTakes and commitTakes are waited on, the
-	// wall clock when nil (standInWait).
+	// private and projectErr are the project facts each name gets, as JudgeProject answered them.
+	private    bool
+	projectErr error
+	// state and stateErr are what Record answers: a state other than pending is a record cipherd
+	// no longer holds (ErrNotHolding), and stateErr an error; recordReads is each record Record
+	// was asked for. gone is each record cipherd holds no longer, which no page holds either.
+	state       string
+	stateErr    error
+	recordReads []string
+	gone        map[string]bool
+	// onRecord, when set, runs as Record is asked, before it reads the facts, so a test can move
+	// them between the held answer and the read again.
+	onRecord func()
+	// made is each request the fake answered, by record, which Record answers again on the facts
+	// as they are then; holding the requests its pages answer, in record id order, pageSize at a
+	// time (requests.JudgeHeldPage when 0); testStore its pages' test_store; and afters each
+	// ?after= a page was read with.
+	made      map[string]pendingRequest
+	holding   []pendingRequest
+	pageSize  int
+	testStore bool
+	afters    []string
+	// postTakes is how long a verdict's post takes before cipherd answers, on clock: one whose
+	// context ends first answers ErrNoAnswer. postErr is what a post answers in place of its
+	// verdict, and answer the verdict it answers, act's when empty. onPost, when set, runs as a
+	// post lands, before it answers.
+	postTakes time.Duration
+	postErr   error
+	answer    string
+	onPost    func()
+	// clock is what postTakes is waited on, the wall clock when nil (standInWait).
 	clock clock.Clock
-	// onApply, when set, runs as ApplyJudgeDecision ends, before it answers, so a test can
-	// stop the broker while an approval is in flight.
-	onApply func()
-	// bounded is, for each call to a method that reads Dispatch in the real machine
-	// (JudgePolicy and JudgeProject), the method's name and whether its context was under
-	// the judge's bound on Dispatch (requests.UnderJudgeDispatch).
-	bounded []boundedCall
-	// applied, logged and denied are the rows of each write, in order (written), and refusals
-	// the reason each denial gave its agent; given is every verdict the run itself gave a
-	// write, which the machine never takes.
-	applied, logged, denied []map[string]any
-	refusals                []string
-	given                   []string
+	// posted is every verdict the judge posted, in order.
+	posted []wire.JudgeVerdict
 }
 
-// written is the row a write of this machine keeps: what the run gave it, with the verdict the
-// row's own transaction sets, as the machine's do (decider.judgedRow, LogJudged), and none where
-// that transaction wrote nothing. A verdict the run gave is recorded in given and not kept.
-func (f *fakeRequests) written(judged map[string]any, verdict string) map[string]any {
-	row := maps.Clone(judged)
-	if row == nil {
-		row = map[string]any{}
-	}
-	if given, ok := row["verdict"]; ok {
-		f.given = append(f.given, fmt.Sprint(given))
-		delete(row, "verdict")
-	}
-	if verdict != "" {
-		row["verdict"] = verdict
-	}
-	return row
-}
-
-// givenVerdicts is every verdict the run gave a write of this machine.
-func (f *fakeRequests) givenVerdicts() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]string(nil), f.given...)
-}
-
-func newRequests() *fakeRequests {
-	return &fakeRequests{
+func newBroker() *fakeBroker {
+	return &fakeBroker{
 		decision: policy.Decision{Outcome: policy.Approval, Approver: testApprover},
-		state:    "pending",
+		state:    "pending", gone: map[string]bool{}, made: map[string]pendingRequest{},
 	}
 }
 
-// JudgePolicy answers as the machine's own does (requests.Machine.JudgePolicy): the policy folds a
-// withheld name into its outcome, so a withheld name the policy would give at once comes back as
-// its approval, with the withheld flag beside it. It records whether its context was the run's
-// Dispatch phase, since the real one reads Dispatch for a tagged name.
-func (f *fakeRequests) JudgePolicy(ctx context.Context, _, name string) (policy.Decision, bool, bool, error) {
+// record is p as the held answer answers it, on the fake's facts now, and kept for Record.
+func (f *fakeBroker) record(p pendingRequest) wire.JudgeHeldRecord {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.policyAsked = append(f.policyAsked, name)
-	f.bounded = append(f.bounded, boundedCall{"JudgePolicy", requests.UnderJudgeDispatch(ctx)})
-	f.notePhase(ctx)
-	withheld := f.withheld || (f.withheldName != "" && f.withheldName == name)
-	decision := f.decision
-	switch name {
-	case f.automaticName:
-		decision = policy.Decision{Outcome: policy.Automatic}
-	case f.deniedName:
-		decision = policy.Decision{Outcome: policy.Deny}
-	}
-	if withheld && decision.Outcome == policy.Automatic {
-		decision = policy.Decision{Outcome: policy.Approval, Approver: testApprover}
-	}
-	return decision, withheld, f.admin, f.policyErr
+	f.made[p.RecordID] = p
+	return f.recordLocked(p)
 }
 
-func (f *fakeRequests) JudgeProject(ctx context.Context, _, name, reason string) (bool, error) {
+// request is record's answer as a run reads it.
+func (f *fakeBroker) request(p pendingRequest) request { return newRequest(f.record(p)) }
+
+// recordLocked is record with f.mu held. Each name's policy facts are as JudgePolicy answers
+// them: the policy folds a withheld name into its outcome, so a withheld name the policy would
+// give at once comes back as its approval, with the withheld flag beside it.
+func (f *fakeBroker) recordLocked(p pendingRequest) wire.JudgeHeldRecord {
+	set := f.policy.Get()
+	rec := wire.JudgeHeldRecord{
+		RecordID: p.RecordID, RequestID: p.RequestID, Names: slices.Clone(p.Secrets), Reason: p.Reason, Approver: p.Approver,
+		Requester: wire.JudgeRequester{EnrollmentID: p.EnrollmentID, SessionID: p.SessionID}, Projects: []string{},
+		LifetimeSeconds: p.LifetimeSeconds, HoldEnds: p.HoldEnds, Keys: []wire.JudgeKey{}, Checks: []wire.JudgeKeyChecks{},
+		ScopeDigest:    requests.ScopeDigest(set, requests.RecordDetail{RecordID: p.RecordID, Identifiers: p.Secrets, LifetimeSeconds: p.LifetimeSeconds}),
+		PolicyRevision: set.Head.Revision,
+	}
+	for _, name := range p.Secrets {
+		seconds, judged := set.JudgeSeconds(name)
+		secret := set.Secrets[name]
+		key := wire.JudgeKey{Name: name, Tier: secret.Tier, Guidance: secret.Guidance, GuidanceDigest: Digest([]byte(secret.Guidance))}
+		if judged {
+			key.Tier, key.MaxGrantSeconds = wire.JudgeTier, int64(seconds)
+		}
+		rec.Keys = append(rec.Keys, key)
+		facts := wire.JudgeKeyChecks{Name: name, Decided: slices.Contains(p.Decided, name), JudgeSeconds: int64(seconds)}
+		if f.policyErr != nil {
+			facts.PolicyError = f.policyErr.Error()
+		} else {
+			withheld := f.withheld || (f.withheldName != "" && f.withheldName == name)
+			decision := f.decision
+			switch name {
+			case f.automaticName:
+				decision = policy.Decision{Outcome: policy.Automatic}
+			case f.deniedName:
+				decision = policy.Decision{Outcome: policy.Deny}
+			}
+			if withheld && decision.Outcome == policy.Automatic {
+				decision = policy.Decision{Outcome: policy.Approval, Approver: testApprover}
+			}
+			facts.Outcome, facts.Withheld, facts.Admin = decision.Outcome, withheld, f.admin
+		}
+		if f.projectErr != nil {
+			facts.ProjectError = f.projectErr.Error()
+		} else {
+			facts.Private = f.private
+		}
+		rec.Checks = append(rec.Checks, facts)
+	}
+	return rec
+}
+
+// Held answers the page of holding past after, as cipherd's held answer pages its set.
+func (f *fakeBroker) Held(_ context.Context, after string) (wire.JudgeHeldResponse, error) {
 	f.mu.Lock()
-	f.projectAsked = append(f.projectAsked, name)
-	f.projectReasons = append(f.projectReasons, reason)
-	f.bounded = append(f.bounded, boundedCall{"JudgeProject", requests.UnderJudgeDispatch(ctx)})
-	f.notePhase(ctx)
-	takes, clk := f.projectTakes, f.clock
+	defer f.mu.Unlock()
+	f.afters = append(f.afters, after)
+	size := cmp.Or(f.pageSize, requests.JudgeHeldPage)
+	held := slices.SortedFunc(slices.Values(f.holding), func(a, b pendingRequest) int { return strings.Compare(a.RecordID, b.RecordID) })
+	page := wire.JudgeHeldResponse{Records: []wire.JudgeHeldRecord{}, TestStore: f.testStore}
+	for _, p := range held {
+		if p.RecordID <= after || f.gone[p.RecordID] {
+			continue
+		}
+		f.made[p.RecordID] = p
+		page.Records = append(page.Records, f.recordLocked(p))
+		if len(page.Records) == size {
+			page.NextAfter = p.RecordID
+			break
+		}
+	}
+	return page, nil
+}
+
+// Record answers the record the fake made, on its facts now, and ErrNotHolding for one cipherd
+// holds no longer.
+func (f *fakeBroker) Record(_ context.Context, recordID string) (wire.JudgeHeldRecord, error) {
+	f.mu.Lock()
+	f.recordReads = append(f.recordReads, recordID)
+	onRecord := f.onRecord
+	f.mu.Unlock()
+	if onRecord != nil {
+		onRecord()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, made := f.made[recordID]
+	switch {
+	case f.stateErr != nil:
+		return wire.JudgeHeldRecord{}, f.stateErr
+	case !made || f.gone[recordID] || f.state != "pending":
+		return wire.JudgeHeldRecord{}, fmt.Errorf("%w: the request is %s", ErrNotHolding, f.state)
+	}
+	return f.recordLocked(p), nil
+}
+
+// Verdict keeps v and answers it as cipherd's commit would (act), or as answer or postErr say.
+func (f *fakeBroker) Verdict(ctx context.Context, v wire.JudgeVerdict) (wire.JudgeVerdictResponse, error) {
+	f.mu.Lock()
+	takes, clk := f.postTakes, f.clock
 	f.mu.Unlock()
 	if !standInWait(ctx, clk, takes) {
-		return false, ctx.Err()
+		return wire.JudgeVerdictResponse{}, fmt.Errorf("%w: %w", ErrNoAnswer, ctx.Err())
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.private, f.projectErr
-}
-
-// notePhase records, at the first call made under the run's Dispatch phase, the deadline on that
-// call's context (phase.seen), and, when the machine's clock is a fake, the fake's present and
-// every deadline pending on it then (firstPhaseRead). A context a fake made reports no deadline,
-// so on a fake the reading of the clock is the phase's record. f.mu is held.
-func (f *fakeRequests) notePhase(ctx context.Context) {
-	if f.phase.noted || !requests.UnderJudgeDispatch(ctx) {
-		return
+	f.posted = append(f.posted, v)
+	if f.onPost != nil {
+		f.onPost()
 	}
-	f.phase.noted = true
-	f.phase.seen, _ = ctx.Deadline()
-	if fake, ok := f.clock.(*clocktest.Fake); ok {
-		f.firstPhaseRead = fakeReading{now: fake.Now(), armed: fake.Armed()}
+	if f.postErr != nil {
+		return wire.JudgeVerdictResponse{}, f.postErr
 	}
+	return wire.JudgeVerdictResponse{Verdict: cmp.Or(f.answer, act(v, f.made[v.RecordID].Decided))}, nil
 }
 
-// dispatchTimes is what was recorded of a run's Dispatch phase: whether its first read, its first
-// JudgePolicy call, came (noted), and the deadline on that read's context (seen), zero until it
-// came and on a fake clock, whose contexts report none.
-type dispatchTimes struct {
-	noted bool
-	seen  time.Time
+// act is what cipherd makes of v, read as its commit reads a verdict (requests' actOf): a hand-over
+// hands the request to its person; a check failed for good, or a key's deny, refuses it; a grant of
+// exactly the keys the request needs a decision for (decided) grants it; and anything else hands
+// it over.
+func act(v wire.JudgeVerdict, decided []string) string {
+	if v.Outcome == wire.VerdictHandOver {
+		return requests.JudgedHandedOver
+	}
+	for _, c := range v.Checks {
+		if !c.Passed && c.Final {
+			return requests.JudgedRefused
+		}
+	}
+	if slices.ContainsFunc(v.Keys, func(k wire.JudgeVerdictKey) bool { return k.Word == wire.VerdictDeny }) {
+		return requests.JudgedRefused
+	}
+	granted := make([]string, 0, len(v.Keys))
+	for _, k := range v.Keys {
+		if k.Word != wire.VerdictGrant {
+			return requests.JudgedHandedOver
+		}
+		granted = append(granted, k.Name)
+	}
+	if len(granted) == 0 || !slices.Equal(slices.Sorted(slices.Values(granted)), slices.Sorted(slices.Values(decided))) {
+		return requests.JudgedHandedOver
+	}
+	return requests.JudgedGranted
 }
 
-// phaseTimes is what was recorded of the run's Dispatch phase so far.
-func (f *fakeRequests) phaseTimes() dispatchTimes {
+// verdicts is every verdict the judge posted, in order.
+func (f *fakeBroker) verdicts() []wire.JudgeVerdict {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.phase
+	return slices.Clone(f.posted)
 }
 
-// fakeReading is one reading of a fake clock: its present, and the deadline of every timer
-// pending on it, earliest first (clocktest.Fake.Armed).
-type fakeReading struct {
-	now   time.Time
-	armed []time.Time
+// rows is what the judge's verdicts came to: those cipherd would grant, and those it would hand to
+// the request's person.
+func (f *fakeBroker) rows() (granted, handedOver []wire.JudgeVerdict) {
+	for _, v := range f.class() {
+		switch v.act {
+		case requests.JudgedGranted:
+			granted = append(granted, v.JudgeVerdict)
+		case requests.JudgedHandedOver:
+			handedOver = append(handedOver, v.JudgeVerdict)
+		}
+	}
+	return granted, handedOver
 }
 
-// phaseRead is what the machine's fake clock read at the first call made under the run's
-// Dispatch phase (firstPhaseRead): zero until that call came, and on the wall clock.
-func (f *fakeRequests) phaseRead() fakeReading {
+// refused is every verdict cipherd would refuse the request on.
+func (f *fakeBroker) refused() []wire.JudgeVerdict {
+	var refused []wire.JudgeVerdict
+	for _, v := range f.class() {
+		if v.act == requests.JudgedRefused {
+			refused = append(refused, v.JudgeVerdict)
+		}
+	}
+	return refused
+}
+
+// classed is one posted verdict and what cipherd makes of it.
+type classed struct {
+	wire.JudgeVerdict
+	act string
+}
+
+func (f *fakeBroker) class() []classed {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.firstPhaseRead
+	out := make([]classed, 0, len(f.posted))
+	for _, v := range f.posted {
+		out = append(out, classed{v, act(v, f.made[v.RecordID].Decided)})
+	}
+	return out
 }
 
-// projectsAsked is every name JudgeProject was asked about, in order, and reasonsAsked every
-// reason it was given.
-func (f *fakeRequests) projectsAsked() []string {
+// reads is each record Record was asked for, in order.
+func (f *fakeBroker) reads() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]string(nil), f.projectAsked...)
-}
-
-func (f *fakeRequests) reasonsAsked() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]string(nil), f.projectReasons...)
-}
-
-func (f *fakeRequests) JudgeRequestState(_ context.Context, _ string) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.stateAsked++
-	return f.state, f.stateErr
-}
-
-func (f *fakeRequests) RecordScope(_ context.Context, id string) (*policy.Set, string, error) {
-	set := f.policy.Get()
-	return set, requests.ScopeDigest(set, requests.RecordDetail{RecordID: id,
-		Identifiers: pending().Secrets, LifetimeSeconds: pending().LifetimeSeconds}), nil
-}
-
-// transact is one write of this machine: the time it takes, and then whether the caller's
-// context outlived it. A transaction needs its context alive to commit, so a run that reaches a
-// write with none of its budget left writes nothing and says why, as Postgres would.
-func (f *fakeRequests) transact(ctx context.Context) error {
-	f.mu.Lock()
-	takes, clk := f.writeTakes, f.clock
-	f.mu.Unlock()
-	standInWait(ctx, clk, takes)
-	return ctx.Err()
-}
-
-func (f *fakeRequests) ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged map[string]any, shownDigest string) (requests.Decision, error) {
-	f.mu.Lock()
-	reads, commit, clk := f.applyTakes, f.commitTakes, f.clock
-	f.mu.Unlock()
-	if !standInWait(ctx, clk, reads) {
-		return requests.Decision{}, fmt.Errorf("%w: %v", requests.ErrProjectAccessUnavailable, ctx.Err())
-	}
-	// The transaction itself, which a cancelled context ends with the context's own error, as
-	// pgx's does.
-	if !standInWait(ctx, clk, commit) {
-		return requests.Decision{}, ctx.Err()
-	}
-	if err := f.transact(ctx); err != nil {
-		return requests.Decision{}, err
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	verdict := requests.JudgedGranted
-	if f.applyErr != nil {
-		verdict = "" // the transaction rolled back and wrote nothing
-	}
-	f.applied = append(f.applied, f.written(judged, verdict))
-	if f.onApply != nil {
-		f.onApply()
-	}
-	if f.applyErr != nil {
-		return requests.Decision{}, f.applyErr
-	}
-	return requests.Decision{RequestID: recordID, State: "granted", GrantID: "grant-" + modelID}, nil
-}
-
-// LogJudged writes the row, or answers what wrote answers in its place: JudgedAlreadyApplied
-// writes nothing, as the machine does when the approval's own row is there. The row's verdict is
-// what the machine's is: applied unknown where wrote says so, else handed to the person for a
-// request still pending (state), else not pending.
-func (f *fakeRequests) LogJudged(ctx context.Context, _, _ string, judged map[string]any) (requests.JudgedLog, error) {
-	if err := f.transact(ctx); err != nil {
-		return requests.JudgedLog{}, err
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	wrote := cmp.Or(f.wrote, requests.JudgedWritten)
-	if wrote == requests.JudgedAlreadyApplied {
-		return requests.JudgedLog{Write: wrote}, f.logErr
-	}
-	verdict := requests.JudgedNotPending
-	switch {
-	case wrote == requests.JudgedAppliedUnknown:
-		verdict = requests.AppliedUnknown
-	case f.state == "pending":
-		verdict = requests.JudgedHandedOver
-	}
-	f.logged = append(f.logged, f.written(judged, verdict))
-	return requests.JudgedLog{Write: wrote, Verdict: verdict}, f.logErr
-}
-
-func (f *fakeRequests) DenyJudged(ctx context.Context, recordID, modelID string, judged map[string]any, why, shownDigest string) (requests.Decision, error) {
-	if err := f.transact(ctx); err != nil {
-		return requests.Decision{}, err
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	verdict := requests.JudgedRefused
-	if f.denyErr != nil {
-		verdict = "" // the transaction rolled back and wrote nothing
-	}
-	f.denied = append(f.denied, f.written(judged, verdict))
-	f.refusals = append(f.refusals, why)
-	if f.denyErr != nil {
-		return requests.Decision{}, f.denyErr
-	}
-	return requests.Decision{RequestID: recordID, State: "denied"}, nil
-}
-
-// refused is what the judge refused: the verdict each denial carried and the reason it gave.
-func (f *fakeRequests) refused() (denied []map[string]any, refusals []string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]map[string]any(nil), f.denied...), append([]string(nil), f.refusals...)
-}
-
-// rows is what the judge wrote: the details it approved with and the details it logged alone.
-func (f *fakeRequests) rows() (applied, logged []map[string]any) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]map[string]any(nil), f.applied...), append([]map[string]any(nil), f.logged...)
-}
-
-// boundedCall is one call of a method that reads Dispatch in the real machine, and whether it was
-// made under the judge's bound on Dispatch (requests.UnderJudgeDispatch).
-type boundedCall struct {
-	method  string
-	bounded bool
-}
-
-// boundedCalls is every such call, in order.
-func (f *fakeRequests) boundedCalls() []boundedCall {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]boundedCall(nil), f.bounded...)
+	return slices.Clone(f.recordReads)
 }
 
 // tokenFile writes a projected token for the Dispatch stand-in to read back.
@@ -900,13 +859,25 @@ func tokenFile(t *testing.T, token string) string {
 	return path
 }
 
+// admittedOf is an admitted-keys file that names every judge key set serves, under its guidance
+// there, for testModel and this judge's prompt.
+func admittedOf(set *policy.Set) *Admitted {
+	a := &Admitted{keys: map[string]AdmittedKey{}}
+	for name, secret := range set.Secrets {
+		if _, judged := set.JudgeSeconds(name); judged {
+			a.keys[name] = AdmittedKey{Name: name, GuidanceDigest: Digest([]byte(secret.Guidance)), Model: testModel, PromptDigest: PromptDigest()}
+		}
+	}
+	return a
+}
+
 // testOptions judges with the three stand-ins, under the policy whose tags give the judge
-// testSecret.
-func testOptions(t *testing.T, d *dispatchStandIn, m *modelStandIn, r *fakeRequests) Options {
+// testSecret, every judge key of which the admitted-keys file names.
+func testOptions(t *testing.T, d *dispatchStandIn, m *modelStandIn, b *fakeBroker) Options {
 	t.Helper()
-	r.policy = testPolicy(t)
+	b.policy = testPolicy(t)
 	return Options{
-		Policy:   r.policy,
+		Broker:   b,
 		Dispatch: Dispatch{BaseURL: d.server.URL, Account: ciphertoken.NewAccountToken("BROKER_JUDGE_DISPATCH_TOKEN_FILE", tokenFile(t, "projected-token")), HTTP: d.server.Client()},
 		Model: Model{
 			ID: testModel,
@@ -915,15 +886,24 @@ func testOptions(t *testing.T, d *dispatchStandIn, m *modelStandIn, r *fakeReque
 				Token: func(context.Context) (string, error) { return "gateway-token", nil },
 			},
 		},
-		Requests: r,
+		Admitted: admittedOf(b.policy.Get()),
 	}
+}
+
+// retag gives b and opts the policy cur, the admitted-keys file naming its judge keys as it
+// serves them.
+func retag(b *fakeBroker, opts *Options, cur *policy.Current) {
+	b.mu.Lock()
+	b.policy = cur
+	b.mu.Unlock()
+	opts.Admitted = admittedOf(cur.Get())
 }
 
 // onFake is testOptions on one fake clock: the three stand-ins wait on it and the Runner arms
 // each bound it arms itself on it (Options.Clock), so a test moves time past a bound only once the
 // code has armed it, and no load on the machine moves a bound or a wait. The fake stands at a
 // fixed moment until the test moves it.
-func onFake(t *testing.T, d *dispatchStandIn, m *modelStandIn, r *fakeRequests) (*clocktest.Fake, Options) {
+func onFake(t *testing.T, d *dispatchStandIn, m *modelStandIn, b *fakeBroker) (*clocktest.Fake, Options) {
 	t.Helper()
 	fake := clocktest.New(time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC))
 	d.mu.Lock()
@@ -932,10 +912,10 @@ func onFake(t *testing.T, d *dispatchStandIn, m *modelStandIn, r *fakeRequests) 
 	m.mu.Lock()
 	m.clock = fake
 	m.mu.Unlock()
-	r.mu.Lock()
-	r.clock = fake
-	r.mu.Unlock()
-	opts := testOptions(t, d, m, r)
+	b.mu.Lock()
+	b.clock = fake
+	b.mu.Unlock()
+	opts := testOptions(t, d, m, b)
 	opts.Clock = fake
 	return fake, opts
 }
@@ -966,58 +946,78 @@ func armedAt(armed []time.Time, at time.Time) int {
 	return n
 }
 
-// theOneRow is the single detail object a run wrote through LogJudged — a run that decided
-// nothing, which hands the request to its person — and fails when the run wrote anything else, a
-// refusal included.
-func theOneRow(t *testing.T, f *fakeRequests) map[string]any {
+// theOneRow is the single verdict a run posted, which cipherd hands to the request's person — a
+// run that decided nothing — and fails when the run posted anything else, a refusal included.
+func theOneRow(t *testing.T, b *fakeBroker) wire.JudgeVerdict {
 	t.Helper()
-	applied, logged := f.rows()
-	denied, _ := f.refused()
-	if len(applied) != 0 || len(logged) != 1 || len(denied) != 0 {
-		t.Fatalf("the run applied %d decisions, logged %d rows and refused %d requests; want one row and nothing else", len(applied), len(logged), len(denied))
+	granted, handedOver := b.rows()
+	refused := b.refused()
+	if len(granted) != 0 || len(handedOver) != 1 || len(refused) != 0 {
+		t.Fatalf("the run posted %d grants, %d hand-overs and %d refusals; want one hand-over and nothing else", len(granted), len(handedOver), len(refused))
 	}
-	return logged[0]
+	return handedOver[0]
 }
 
-// theOneRefusal is the single refusal a run wrote through DenyJudged — the judge's final no — as
-// the verdict it carried and the reason it gave the agent, and fails when the run wrote anything
-// else.
-func theOneRefusal(t *testing.T, f *fakeRequests) (map[string]any, string) {
+// theOneRefusal is the single verdict a run posted, which cipherd refuses the request on — the
+// judge's final no — and fails when the run posted anything else.
+func theOneRefusal(t *testing.T, b *fakeBroker) wire.JudgeVerdict {
 	t.Helper()
-	applied, logged := f.rows()
-	denied, refusals := f.refused()
-	if len(applied) != 0 || len(logged) != 0 || len(denied) != 1 {
-		t.Fatalf("the run applied %d decisions, logged %d rows and refused %d requests; want one refusal and nothing else", len(applied), len(logged), len(denied))
+	granted, handedOver := b.rows()
+	refused := b.refused()
+	if len(granted) != 0 || len(handedOver) != 0 || len(refused) != 1 {
+		t.Fatalf("the run posted %d grants, %d hand-overs and %d refusals; want one refusal and nothing else", len(granted), len(handedOver), len(refused))
 	}
-	return denied[0], refusals[0]
+	return refused[0]
 }
 
-// failedCheck is the check a detail object reports as the one the run ended at (decidingFailure):
-// the first that failed for good, else the first that failed, and "" when every check it names
-// passed.
-func failedCheck(t *testing.T, detail map[string]any) string {
+// failedCheck is the check a verdict reports as the one the run ended at (decidingFailure): the
+// first that failed for good, else the first that failed, and "" when every check it names passed.
+func failedCheck(t *testing.T, v wire.JudgeVerdict) string {
 	t.Helper()
-	checks, ok := detail["checks"].([]check)
-	if !ok {
-		t.Fatalf("the detail's checks are %T, want the judge's own checks", detail["checks"])
-	}
-	if c := decidingFailure(checks); c != nil {
+	if c := decidingFailure(v.Checks); c != nil {
 		return c.Check
 	}
 	return ""
 }
 
-// failedDetail is what that same check of a detail object says it read, and "" when every check
-// passed. It is the sentence GET /v1/grant-log then serves a person, so a test that must tell two
-// failures of one check apart reads it rather than the check's name.
-func failedDetail(t *testing.T, detail map[string]any) string {
+// failedDetail is what that same check of a verdict says it read, and "" when every check passed.
+// It is the sentence GET /v1/grant-log then serves a person, so a test that must tell two failures
+// of one check apart reads it rather than the check's name.
+func failedDetail(t *testing.T, v wire.JudgeVerdict) string {
 	t.Helper()
-	checks, ok := detail["checks"].([]check)
-	if !ok {
-		t.Fatalf("the detail's checks are %T, want the judge's own checks", detail["checks"])
-	}
-	if c := decidingFailure(checks); c != nil {
+	if c := decidingFailure(v.Checks); c != nil {
 		return c.Detail
+	}
+	return ""
+}
+
+// asked is whether the run that posted v asked the model: a verdict that carries its calls.
+func asked(v wire.JudgeVerdict) bool { return len(v.Calls) > 0 }
+
+// onlyCall is the one call of a verdict, for a request with one judge key.
+func onlyCall(t *testing.T, v wire.JudgeVerdict) wire.JudgeCall {
+	t.Helper()
+	if len(v.Calls) != 1 {
+		t.Fatalf("the verdict lists calls %+v; want the one call of a one-key request", v.Calls)
+	}
+	return v.Calls[0]
+}
+
+// callsByKey is each call of a verdict by its key.
+func callsByKey(v wire.JudgeVerdict) map[string]wire.JudgeCall {
+	calls := map[string]wire.JudgeCall{}
+	for _, c := range v.Calls {
+		calls[c.Key] = c
+	}
+	return calls
+}
+
+// keyReason is the reason the verdict gives for key, as its key's entry holds it.
+func keyReason(v wire.JudgeVerdict, key string) string {
+	for _, k := range v.Keys {
+		if k.Name == key {
+			return k.Reason
+		}
 	}
 	return ""
 }

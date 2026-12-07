@@ -34,20 +34,15 @@ type judgeVerdictResponse = wire.JudgeVerdictResponse
 // same reason.
 type judgeScopeResponse = wire.JudgeKey
 
-// listJudgeHeld answers the requests the judge holds (requests.Machine.JudgeHeld): those past
-// ?after=, the cursor the previous answer named, or with ?record= that one record, 404
-// JUDGE_NOT_HOLDING once the judge no longer holds it. A cursor that is not a whole number of zero
-// or more is refused as the grant log's is (PAGE_INVALID), and a record id not of a record's form
-// 400 RECORD_ID_INPUT.
+// listJudgeHeld answers the requests the judge holds now (requests.Machine.JudgeHeld), one page
+// of them: those past the record id ?after= names, the next_after of the page before, or with
+// ?record= that one record, 404 JUDGE_NOT_HOLDING once the judge no longer holds it. An ?after=
+// or a ?record= not of a record id's form is 400 RECORD_ID_INPUT.
 func (s *server) listJudgeHeld(w http.ResponseWriter, r *http.Request, _ string) {
 	query := r.URL.Query()
-	after, ok := grantLogNumber(w, query.Get("after"), "after", 0)
-	if !ok {
-		return
-	}
-	recordID := query.Get("record")
-	if recordID != "" && !record.ValidID(recordID) {
-		writeError(w, http.StatusBadRequest, "RECORD_ID_INPUT", "record ids are lowercase-hex sha256 hashes")
+	after, recordID := query.Get("after"), query.Get("record")
+	if (after != "" && !record.ValidID(after)) || (recordID != "" && !record.ValidID(recordID)) {
+		writeError(w, http.StatusBadRequest, "RECORD_ID_INPUT", "after and record name record ids, which are lowercase-hex sha256 hashes")
 		return
 	}
 	var held judgeHeldResponse

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/judge/hostile"
 	"github.com/sjawhar/envoy/internal/cipher/judge/replay"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
@@ -61,7 +62,7 @@ func brokerStand(t *testing.T, reviewToken, judgeToken string) *httptest.Server 
 			return
 		}
 		guidance := "Grant reads of the widgets repository that an issue's plan shows."
-		_ = json.NewEncoder(w).Encode(replay.Scope{Name: testKey, Tier: "judge", Guidance: guidance, GuidanceDigest: judge.Digest([]byte(guidance)), MaxGrantSeconds: 900, TargetKind: "github-repository"})
+		_ = json.NewEncoder(w).Encode(wire.JudgeKey{Name: testKey, Tier: wire.JudgeTier, Guidance: guidance, GuidanceDigest: judge.Digest([]byte(guidance)), MaxGrantSeconds: 900})
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
@@ -190,7 +191,7 @@ func TestAFailedKeyExitsOne(t *testing.T) {
 			if got := reports.Reports[0].FalseGrants; (row.word == judge.Grant) != slices.Equal(got, []string{refusalID}) {
 				t.Errorf("the report's false grants are %v; want the refused request %s exactly when the judge grants it", got, refusalID)
 			}
-			var file replay.AdmittedFile
+			var file judge.AdmittedFile
 			readJSON(t, admitted, &file)
 			var names []string
 			for _, key := range file.Keys {

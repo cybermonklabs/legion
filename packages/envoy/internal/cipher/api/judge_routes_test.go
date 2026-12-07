@@ -16,7 +16,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -383,12 +382,14 @@ func TestTheJudgeCallerReachesNoOtherRoute(t *testing.T) {
 }
 
 // TestTheHeldAnswerNamesEachHeldRequestAndItsFacts: GET /v1/judge/held names each request the judge
-// holds, oldest first, and no other (a request its person decides, a grant made at once), each with
-// its names, reason, approver, requester, the projects its credential names, lifetime, hold, each
-// key's tier, guidance, guidance digest and judge seconds, each name's check facts, and the
-// record's scope digest and policy revision as the machine reads them. ?after= the cursor it named
-// answers only what was held since; ?record= answers that record, and 404 JUDGE_NOT_HOLDING once it
-// went to its person. test_store says whether the store is a development store.
+// holds, in record id order, and no other (a request its person decides, a grant made at once),
+// each with its names, reason, approver, requester, the projects its credential names, lifetime,
+// hold, each key's tier, guidance, guidance digest and judge seconds, each name's check facts, and
+// the record's scope digest and policy revision as the machine reads them. Each poll answers the
+// whole set, a page of requests.JudgeHeldPage at a time: a full page names its last record id as
+// next_after, ?after= that id answers the records past it, and the set's last page names none.
+// ?record= answers that record, and 404 JUDGE_NOT_HOLDING once it went to its person. test_store
+// says whether the store is a development store.
 func TestTheHeldAnswerNamesEachHeldRequestAndItsFacts(t *testing.T) {
 	t.Parallel()
 	r := newJudgeRig(t, nil)
@@ -410,8 +411,12 @@ func TestTheHeldAnswerNamesEachHeldRequestAndItsFacts(t *testing.T) {
 	if answer.TestStore {
 		t.Errorf("test_store = true on a broker of the AWS store; want false")
 	}
-	if len(answer.Records) != 2 || answer.Records[0].RecordID != owned.recordID || answer.Records[1].RecordID != shared.recordID {
-		t.Fatalf("GET /v1/judge/held holds %+v; want the two held requests, oldest first, and no other", answer.Records)
+	if got := recordIDs(answer.Records); !slices.Equal(got, sortedIDs(owned.recordID, shared.recordID)) || answer.NextAfter != "" {
+		t.Fatalf("GET /v1/judge/held holds %v and names next_after %q; want the two held requests in record id order, no other, and no page after", got, answer.NextAfter)
+	}
+	byRecord := map[string]wire.JudgeHeldRecord{}
+	for _, rec := range answer.Records {
+		byRecord[rec.RecordID] = rec
 	}
 	set := r.machine.Policy.Get()
 	for i, want := range []struct {
@@ -424,7 +429,7 @@ func TestTheHeldAnswerNamesEachHeldRequestAndItsFacts(t *testing.T) {
 		{owned, "DEEL_API_KEY", testApprover, []string{"ACME"}, 600, 900, deelGuidance, judgedReason},
 		{shared, "SHARED_KEY", record.AnyoneApprover, []string{}, 300, 300, "", judgedIssue + ": read the shared key"},
 	} {
-		got := answer.Records[i]
+		got := byRecord[want.held.recordID]
 		_, digest, err := r.machine.RecordScope(t.Context(), want.held.recordID)
 		if err != nil {
 			t.Fatalf("RecordScope(%s): %v", want.held.recordID, err)
@@ -448,32 +453,76 @@ func TestTheHeldAnswerNamesEachHeldRequestAndItsFacts(t *testing.T) {
 		}
 	}
 
-	if again := r.held(t, "?after="+strconv.FormatInt(answer.NextAfter, 10)); len(again.Records) != 0 || again.NextAfter < answer.NextAfter {
-		t.Fatalf("GET /v1/judge/held?after=%d = %+v next %d; want no record and a cursor no earlier", answer.NextAfter, again.Records, again.NextAfter)
+	// The whole set, page by page: with fifteen more held, the first page holds the sixteen lowest
+	// record ids and names the last of them, and the page after it holds the seventeenth and names
+	// none.
+	ids := []string{owned.recordID, shared.recordID}
+	for range requests.JudgeHeldPage - 1 {
+		ids = append(ids, r.hold(t, judgedReason, 600, "DEEL_API_KEY").recordID)
 	}
-	later := r.hold(t, judgedReason, 600, "DEEL_API_KEY")
-	if next := r.held(t, "?after="+strconv.FormatInt(answer.NextAfter, 10)); len(next.Records) != 1 || next.Records[0].RecordID != later.recordID || next.NextAfter <= answer.NextAfter {
-		t.Fatalf("GET /v1/judge/held?after=%d after a new hold = %+v next %d; want the new record alone and a later cursor", answer.NextAfter, next.Records, next.NextAfter)
+	ids = sortedIDs(ids...)
+	first := r.held(t, "")
+	if got := recordIDs(first.Records); !slices.Equal(got, ids[:requests.JudgeHeldPage]) || first.NextAfter != ids[requests.JudgeHeldPage-1] {
+		t.Fatalf("GET /v1/judge/held of %d held requests = %v next_after %q; want the first %d record ids and the last of them", len(ids), got, first.NextAfter, requests.JudgeHeldPage)
+	}
+	if last := r.held(t, "?after="+first.NextAfter); !slices.Equal(recordIDs(last.Records), ids[requests.JudgeHeldPage:]) || last.NextAfter != "" {
+		t.Fatalf("GET /v1/judge/held?after=%s = %v next_after %q; want the record past it alone and no page after", first.NextAfter, recordIDs(last.Records), last.NextAfter)
+	}
+	if status, body := r.as(t, r.judgeToken, http.MethodGet, "/v1/judge/held?after=not-a-record-id", nil); status != http.StatusBadRequest || decode[wireError](t, body).Code != "RECORD_ID_INPUT" {
+		t.Errorf("GET /v1/judge/held?after=not-a-record-id = %d %s; want 400 RECORD_ID_INPUT", status, body)
 	}
 
 	if one := r.heldRecord(t, shared.recordID); !slices.Equal(one.Names, []string{"SHARED_KEY"}) {
 		t.Fatalf("GET /v1/judge/held?record=%s = %+v; want the shared request", shared.recordID, one)
 	}
-	if status, body := r.post(t, handOverOn(answer.Records[1], wire.JudgeCheck{Check: "dispatch", Detail: "issue ACME-7 could not be read"})); status != http.StatusOK {
+	if status, body := r.post(t, handOverOn(byRecord[shared.recordID], wire.JudgeCheck{Check: "dispatch", Detail: "issue ACME-7 could not be read"})); status != http.StatusOK {
 		t.Fatalf("the hand-over of %s = %d %s; want 200", shared.recordID, status, body)
 	}
 	status, body := r.as(t, r.judgeToken, http.MethodGet, "/v1/judge/held?record="+shared.recordID, nil)
 	if got := decode[wireError](t, body); status != http.StatusNotFound || got.Code != wire.CodeJudgeNotHolding {
 		t.Fatalf("GET /v1/judge/held?record= of a handed-over record = %d %s; want 404 %s", status, body, wire.CodeJudgeNotHolding)
 	}
-	if all := r.held(t, ""); slices.ContainsFunc(all.Records, func(rec wire.JudgeHeldRecord) bool { return rec.RecordID == shared.recordID }) {
-		t.Fatalf("GET /v1/judge/held after the hand-over still holds %s", shared.recordID)
+	if all := r.heldSet(t); slices.Contains(recordIDs(all), shared.recordID) || len(all) != len(ids)-1 {
+		t.Fatalf("GET /v1/judge/held after the hand-over holds %v; want every held record but %s", recordIDs(all), shared.recordID)
 	}
 
 	development := newJudgeRig(t, func(d *api.Deps) { d.Machine.DevelopmentStore = true })
 	if !development.held(t, "").TestStore {
 		t.Errorf("test_store = false on a broker of a development store; want true")
 	}
+}
+
+// heldSet is the whole set GET /v1/judge/held answers, read as the judge reads it each poll: page
+// by page, each after the record id the page before named, until a page names none.
+func (r *judgeRig) heldSet(t *testing.T) []wire.JudgeHeldRecord {
+	t.Helper()
+	var all []wire.JudgeHeldRecord
+	for after := ""; ; {
+		query := ""
+		if after != "" {
+			query = "?after=" + after
+		}
+		page := r.held(t, query)
+		all = append(all, page.Records...)
+		if page.NextAfter == "" {
+			return all
+		}
+		after = page.NextAfter
+	}
+}
+
+// recordIDs is each record's id, in order.
+func recordIDs(records []wire.JudgeHeldRecord) []string {
+	ids := make([]string, 0, len(records))
+	for _, rec := range records {
+		ids = append(ids, rec.RecordID)
+	}
+	return ids
+}
+
+// sortedIDs is ids in the byte order the held answer orders record ids in.
+func sortedIDs(ids ...string) []string {
+	return slices.Sorted(slices.Values(ids))
 }
 
 // TestTheHeldAnswerHoldsNoSecretValue: a held request's answer, read whole, by record, and as its

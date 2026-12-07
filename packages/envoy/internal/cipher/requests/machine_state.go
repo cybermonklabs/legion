@@ -1752,10 +1752,7 @@ func (r newRequest) createdRequestLogEvent(enr enrollmentRow, created auditDetai
 // insertRequest writes the request row, its per-secret decisions, and its request.created audit
 // row, whose detail is created (auditDetail), and answers the judge_until it wrote: JudgeHold
 // after the database's own now() for a request the judge holds, zero for every other. A pending
-// row's record_id is filled in by createPending in the same transaction. A request the judge
-// holds is written under the held answer's lock, shared (lockJudgeHeld), so a poll of GET
-// /v1/judge/held that names its cursor past this request's request.created row has waited for
-// the transaction to commit (JudgeHeld).
+// row's record_id is filled in by createPending in the same transaction.
 func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest, created auditDetail) (time.Time, error) {
 	var pendingExpires *time.Time
 	var holdSeconds *int
@@ -1763,9 +1760,6 @@ func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest, cr
 		t := r.pendingExpiresAt
 		pendingExpires = &t
 		if r.judgeHolds {
-			if err := lockJudgeHeld(ctx, tx, false); err != nil {
-				return time.Time{}, err
-			}
 			s := int(JudgeHold / time.Second)
 			holdSeconds = &s
 		}

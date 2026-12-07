@@ -6,40 +6,41 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
-type reviewedRequests struct {
-	*requests.Machine
-	beforeScope func()
-	scopeRead   atomic.Bool
-	digest      string
+// observedBroker is a Broker that runs beforeRecord before each read of a record again, and keeps
+// whether that read came and the scope digest it answered.
+type observedBroker struct {
+	Broker
+	beforeRecord func()
+	recordRead   atomic.Bool
+	digest       atomic.Value
 }
 
-func (m *reviewedRequests) JudgeRequestState(ctx context.Context, id string) (string, error) {
-	state, err := m.Machine.JudgeRequestState(ctx, id)
-	if m.beforeScope != nil {
-		m.beforeScope()
+func (b *observedBroker) Record(ctx context.Context, id string) (wire.JudgeHeldRecord, error) {
+	if b.beforeRecord != nil {
+		b.beforeRecord()
 	}
-	return state, err
+	rec, err := b.Broker.Record(ctx, id)
+	b.recordRead.Store(true)
+	b.digest.Store(rec.ScopeDigest)
+	return rec, err
 }
 
-func (m *reviewedRequests) RecordScope(ctx context.Context, id string) (*policy.Set, string, error) {
-	set, digest, err := m.Machine.RecordScope(ctx, id)
-	m.scopeRead.Store(true)
-	m.digest = digest
-	return set, digest, err
-}
-
+// TestAJudgeDecisionOfAScopeThatChangedAfterItsReviewWritesNothing runs the judge against a real
+// cipherd (brokerRig): the model is shown the key as the held answer gives it when the request is
+// read again, after the checks and before the model, and the verdict names that read's scope
+// digest; a scope that moves while the model answers — the scopes tag of a judged Google service
+// account, or the profile a refusal names — makes cipherd answer 409 SCOPE_CHANGED and hand the
+// request to its person in the verdict's own transaction: no event, no grant, no decision, one
+// request.judged row handed to the person, and the hold ended.
 func TestAJudgeDecisionOfAScopeThatChangedAfterItsReviewWritesNothing(t *testing.T) {
 	for _, name := range []string{"reads_scope_before_model", "approve_after_scopes_tag_change", "deny_after_profile_change"} {
 		t.Run(name, func(t *testing.T) {
@@ -54,44 +55,32 @@ func TestAJudgeDecisionOfAScopeThatChangedAfterItsReviewWritesNothing(t *testing
 				cur = policytest.Roll(t, cur, local, st, policytest.ProfilesFile(profile))
 				keyName = "GOOGLE_READ"
 			}
-			service, err := enroll.New(enroll.Service{Store: st}, requests.PendingEnder{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			m := &requests.Machine{Store: st, Policy: cur, Secrets: local, PendingTTL: time.Hour, Audience: "scope-judge", Skew: time.Minute, Replay: service.Replay, Subjects: ciphertest.Identities(t)}
-			enr, key := ciphertest.InsertSession(t, st.Pool, testApprover)
-			var p requests.PendingRequest
-			m.Judge = func(pending requests.PendingRequest) { p = pending }
-			signed, err := record.Sign(key, m.Audience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: keyName, Actions: []string{"inject"}}}, "ACME-12 needs this token", "", new(600), time.Now())
-			if err != nil {
-				t.Fatal(err)
-			}
-			req, err := m.Create(t.Context(), enr, signed, "")
-			if err != nil || req.RecordID == nil || p.RecordID == "" {
-				t.Fatalf("Create = %+v, %v; want judge-held request", req, err)
-			}
-			reviewed := &reviewedRequests{Machine: m}
+			rig := newBrokerRig(t, st, local, cur)
+			recordID, requestID := rig.hold(t, keyName, "ACME-12 needs this token", 600)
+			observed := &observedBroker{Broker: rig.client}
+			guidance := "original guidance"
 			if name == "reads_scope_before_model" {
-				reviewed.beforeScope = func() {
-					secret.Tags[policy.TagGuidance] = "guidance captured after the checks"
+				guidance = "guidance captured after the checks"
+				observed.beforeRecord = func() {
+					secret.Tags[policy.TagGuidance] = guidance
 					local.Put(secret)
 					if err := cur.Refresh(t.Context()); err != nil {
-						t.Fatal(err)
+						t.Error(err)
 					}
 				}
 			}
-			word := Grant
+			word, reason := Grant, "ACME-12 is the issue this token's read serves"
 			if name == "deny_after_profile_change" {
-				word = Deny
+				word, reason = Deny, "reviewed"
 			}
-			dispatch, model := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(word, "reviewed"))
+			dispatch, model := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(word, reason))
 			handler := model.server.Config.Handler
 			model.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if !reviewed.scopeRead.Load() {
-					t.Error("model called before RecordScope read the reviewed digest")
+				if !observed.recordRead.Load() {
+					t.Error("the model was called before the request was read again")
 				}
 				if name == "deny_after_profile_change" {
-					m.Policy = policytest.Roll(t, m.Policy, local, st, policytest.ProfilesFile(strings.Replace(profile, "cloud-platform.read-only", "cloud-platform", 1)))
+					rig.machine.Policy = policytest.Roll(t, rig.machine.Policy, local, st, policytest.ProfilesFile(strings.Replace(profile, "cloud-platform.read-only", "cloud-platform", 1)))
 				} else {
 					secret.Tags[policy.TagScopes] = "cloud-platform"
 					local.Put(secret)
@@ -101,36 +90,34 @@ func TestAJudgeDecisionOfAScopeThatChangedAfterItsReviewWritesNothing(t *testing
 				}
 				handler.ServeHTTP(w, r)
 			})
-			opts := testOptions(t, dispatch, model, newRequests())
-			opts.Requests = reviewed
-			opts.Policy = cur
-			New(t.Context(), opts).consider(t.Context(), p)
-			if !reviewed.scopeRead.Load() || len(reviewed.digest) != 64 {
-				t.Errorf("reviewed scope read=%v digest=%q", reviewed.scopeRead.Load(), reviewed.digest)
+			opts := testOptions(t, dispatch, model, newBroker())
+			opts.Broker = observed
+			opts.Admitted = &Admitted{keys: map[string]AdmittedKey{keyName: {Name: keyName, GuidanceDigest: Digest([]byte(guidance)), Model: testModel, PromptDigest: PromptDigest()}}}
+			held, err := rig.client.Record(t.Context(), recordID)
+			if err != nil {
+				t.Fatalf("the held answer of %s: %v", recordID, err)
+			}
+			New(t.Context(), opts).consider(t.Context(), newRequest(held))
+			if digest, _ := observed.digest.Load().(string); !observed.recordRead.Load() || len(digest) != 64 {
+				t.Errorf("the request was read again: %v, its scope digest %q; want one read, a digest of 64 hex digits", observed.recordRead.Load(), digest)
 			}
 			if name == "reads_scope_before_model" {
-				model.mu.Lock()
-				bodies := append([][]byte(nil), model.bodies...)
-				model.mu.Unlock()
+				bodies := model.callBodies()
 				if len(bodies) != 1 {
 					t.Fatalf("model calls=%d", len(bodies))
 				}
 				data, err := callData(bodies[0])
-				if err != nil || len(data.Keys) != 1 || data.Keys[0].Guidance != "guidance captured after the checks" {
-					t.Errorf("model input did not use the captured set: %+v, %v", data, err)
+				if err != nil || len(data.Keys) != 1 || data.Keys[0].Guidance != guidance {
+					t.Errorf("the model was not shown the key as the read again answered it: %+v, %v", data, err)
 				}
 			}
-			var state string
-			var held bool
-			if err := st.Pool.QueryRow(t.Context(), `select state,coalesce(judge_until>now(),false) from requests where id=$1`, req.ID).Scan(&state, &held); err != nil {
+			var events int
+			if err := st.Pool.QueryRow(t.Context(), `select count(*) from credential_request_events where record_id = $1`, recordID).Scan(&events); err != nil {
 				t.Fatal(err)
 			}
-			var events, grants, decisions, handovers int
-			if err := st.Pool.QueryRow(t.Context(), `select (select count(*) from credential_request_events where record_id=$1),(select count(*) from grants where request_id=$2),(select count(*) from audit where request_id=$2 and kind in ('request.granted','request.denied')),(select count(*) from audit where request_id=$2 and kind='request.judged' and detail->>'verdict'=$3)`, p.RecordID, req.ID, requests.JudgedHandedOver).Scan(&events, &grants, &decisions, &handovers); err != nil {
-				t.Fatal(err)
-			}
-			if state != "pending" || held || events != 0 || grants != 0 || decisions != 0 || handovers != 1 {
-				t.Fatalf("reviewed decision left state=%s held=%v events=%d grants=%d decisions=%d handovers=%d; want pending, handed to person, no decision", state, held, events, grants, decisions, handovers)
+			w := rig.written(t, requestID)
+			if w.state != "pending" || w.held || events != 0 || w.grants != 0 || w.decisions != 0 || len(w.judged) != 1 || w.judged[0] != requests.JudgedHandedOver {
+				t.Fatalf("the reviewed decision left state=%s held=%v events=%d grants=%d decisions=%d judged=%v; want pending, handed to its person, no decision", w.state, w.held, events, w.grants, w.decisions, w.judged)
 			}
 		})
 	}

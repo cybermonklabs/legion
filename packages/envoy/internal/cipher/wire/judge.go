@@ -70,21 +70,21 @@ const (
 	CodeJudgeNotHolding = "JUDGE_NOT_HOLDING"
 )
 
-// JudgeHeldResponse is GET /v1/judge/held's answer: the requests the model judge holds, each with
-// the facts the judge's six checks read and the data the model is shown of each key, and no
-// secret value.
+// JudgeHeldResponse is GET /v1/judge/held's answer: the requests the model judge holds now, each
+// with the facts the judge's six checks read and the data the model is shown of each key, and no
+// secret value. A poll reads the whole set, page by page, each answer holding the page after the
+// record id ?after= names.
 type JudgeHeldResponse struct {
-	// The held requests this answer holds, oldest first: each pending request whose judge_until
-	// lies ahead and whose cursor is past ?after=, at most 16 of them; with ?record=, that one
+	// The held requests of this page, in record id order: each pending request whose judge_until
+	// lies ahead and whose record id is past ?after=, at most 16 of them; with ?record=, that one
 	// record. An empty array when none is.
 	Records []JudgeHeldRecord `json:"records"`
 	// Whether the broker's secret store is a development store (the memory store), the one store
 	// beside which cipher-judge honours BROKER_JUDGE_TEST_SKIP_CHECKS.
 	TestStore bool `json:"test_store"`
-	// The cursor to send as ?after= on the next poll, so the poll answers only the requests held
-	// since this one: every held request with a cursor at or below it is answered here or was
-	// answered before. With ?record=, the ?after= the call sent.
-	NextAfter int64 `json:"next_after"`
+	// The record id to send as ?after= for the next page of this poll: the last record of a full
+	// page. Empty once the page is the set's last, and with ?record=.
+	NextAfter string `json:"next_after"`
 }
 
 // JudgeHeldRecord is one request the model judge holds, as GET /v1/judge/held answers it.

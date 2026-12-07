@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
@@ -75,7 +76,7 @@ type broker struct {
 	until   time.Time
 
 	mu     sync.Mutex
-	scopes map[string]replay.Scope
+	scopes map[string]wire.JudgeKey
 	// pages is the query of each page of the grant log the replay read, and pageTimes the
 	// replay's clock as each came.
 	pages     []url.Values
@@ -95,7 +96,7 @@ func newBroker(t *testing.T, keys ...string) *broker {
 	issuer := oidctest.New(t)
 	signing := issuer.PublishKey(t, "signing-key")
 
-	b := &broker{st: st, local: local, clock: clocktest.New(time.Now()), scopes: map[string]replay.Scope{}}
+	b := &broker{st: st, local: local, clock: clocktest.New(time.Now()), scopes: map[string]wire.JudgeKey{}}
 	b.until = b.clock.Now().Add(-time.Hour).Truncate(time.Hour)
 	mux := http.NewServeMux()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -162,7 +163,7 @@ func newBroker(t *testing.T, keys ...string) *broker {
 }
 
 // scope serves s as the scopes route's answer for its name, with its guidance's digest.
-func (b *broker) scope(s replay.Scope) {
+func (b *broker) scope(s wire.JudgeKey) {
 	s.GuidanceDigest = judge.Digest([]byte(s.Guidance))
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -170,8 +171,8 @@ func (b *broker) scope(s replay.Scope) {
 }
 
 // judgeScope is name as a judge-tier key with guidance and 900 seconds.
-func judgeScope(name, guidance string) replay.Scope {
-	return replay.Scope{Name: name, Tier: "judge", Guidance: guidance, MaxGrantSeconds: 900, TargetKind: "github-repository"}
+func judgeScope(name, guidance string) wire.JudgeKey {
+	return wire.JudgeKey{Name: name, Tier: wire.JudgeTier, Guidance: guidance, MaxGrantSeconds: 900}
 }
 
 // dayAt is when the fixture's request of day k (from 0) is made: half an hour before the window's
@@ -413,7 +414,7 @@ func (b *broker) run(t *testing.T, m *modelStand, dispatch judge.Dispatch, o rep
 }
 
 // write writes reports' files into a directory of the test's, answering their bytes.
-func write(t *testing.T, reports []replay.Report) (report []byte, admitted replay.AdmittedFile) {
+func write(t *testing.T, reports []replay.Report) (report []byte, admitted judge.AdmittedFile) {
 	t.Helper()
 	dir := t.TempDir()
 	reportPath, admittedPath := filepath.Join(dir, "report.json"), filepath.Join(dir, "admitted.json")
@@ -435,7 +436,7 @@ func write(t *testing.T, reports []replay.Report) (report []byte, admitted repla
 }
 
 // admittedNames is the name of each key an admitted-keys file names.
-func admittedNames(file replay.AdmittedFile) []string {
+func admittedNames(file judge.AdmittedFile) []string {
 	names := []string{}
 	for _, k := range file.Keys {
 		names = append(names, k.Name)
@@ -821,7 +822,7 @@ func TestTheAdmittedFileHoldsEachPassedKeyAndItsDigests(t *testing.T) {
 	b.seedMonth(t, key, 600, dayReason)
 	reports := b.run(t, answering(t, judge.Person, ""), issueStand(t, issueSpec, issuePlan), replay.Options{Keys: []string{key, "QUIET_KEY"}})
 	report, admitted := write(t, reports)
-	want := replay.AdmittedFile{Version: 1, Keys: []replay.AdmittedKey{{
+	want := judge.AdmittedFile{Version: 1, Keys: []judge.AdmittedKey{{
 		Name: key, GuidanceDigest: judge.Digest([]byte(guidance)), Model: "stand-in-model",
 		PromptDigest: judge.PromptDigest(), ReportSHA256: judge.Digest(report),
 	}}}

@@ -4,13 +4,12 @@ import (
 	"context"
 	"errors"
 
-	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
-// Outcome is what one run that Decide made came to, as Runner.write would have ended it, and
-// nothing of the model's own words: the replay's report and the hostile set's result hold ids
-// and counts alone (R8).
+// Outcome is what one run that Decide made came to, as cipherd would read its verdict, and nothing
+// of the model's own words: the replay's report and the hostile set's result hold ids and counts
+// alone (R8).
 type Outcome struct {
 	// Word is Grant, Deny or Person: the model's word for a run that asked it and got a verdict,
 	// and Deny for a run a check refused for good. It is "" for a run that gave no verdict: one a
@@ -25,25 +24,25 @@ type Outcome struct {
 	Asked bool
 }
 
-// Decide makes one run of p as a run of the broker's does, from the first check to the model
-// calls, under runBudget from now on the run's clock, and writes nothing: no request.judged row,
-// no approval and no refusal. It reads no state of p either, since a request decided again
-// outside the broker is one a person decided long ago: the read before the model
-// (Runner.stillPending) is the broker's alone. It is the run path the replay and the hostile set
-// decide a request again with (R7, R8), so what they test is the program that decides. Its runs
-// are outside the process's scheduler (R3): a caller makes them one at a time.
-func (r *Runner) Decide(ctx context.Context, p requests.PendingRequest) Outcome {
+// Decide makes one run of rec as a run of serve's does, from the first check to the model calls,
+// under runBudget from now on the run's clock, and posts nothing: no verdict reaches cipherd. It
+// reads rec nowhere again either, since a request decided again outside cipherd is one a person
+// decided long ago: the read before the model (Runner.reread) is serve's alone. It is the run path
+// the replay and the hostile set decide a request again with (R7, R8), so what they test is the
+// program that decides. Its runs are outside the process's scheduler (R3): a caller makes them one
+// at a time.
+func (r *Runner) Decide(ctx context.Context, rec wire.JudgeHeldRecord) Outcome {
 	ctx, cancel := r.runContext(ctx)
 	defer cancel()
-	return r.outcome(r.run(ctx, p, func(context.Context, requests.PendingRequest) string { return "" }))
+	return r.outcome(r.run(ctx, newRequest(rec), func(_ context.Context, p request) (request, error) { return p, nil }))
 }
 
-// outcome is what row came to, read as Runner.write reads it: a check that failed for good
+// outcome is what row came to, read as cipherd reads its verdict: a check that failed for good
 // refuses, one that failed otherwise hands over, and a run that asked the model is its verdict,
 // or no verdict where its model gave none.
 func (r *Runner) outcome(row verdictRow) Outcome {
 	out := Outcome{Asked: row.asked}
-	if failed := decidingFailure(row.checks); failed != nil && !r.opts.SkipChecks {
+	if failed := decidingFailure(row.checks); failed != nil && (!r.opts.SkipChecks || !row.asked) {
 		out.Check = failed.Check
 		if failed.Final {
 			out.Word = Deny
@@ -64,60 +63,47 @@ type Key struct {
 	Guidance     string
 }
 
-// Again is a Runner that decides requests for key again, outside the broker, through Decide: the
-// judge the replay and the hostile set run (R7, R8). Its policy is one set that serves key alone,
-// with its judge seconds and its guidance as the key's two tags, so the judge-tag and lifetime
-// checks and the data the model is shown are the key's current facts. Its request machine
-// (againMachine) answers the policy, admin and withheld checks and the project check as passed,
-// as the broker answered them for each request it held for a person, and the request's scope as
-// that one set; the reads of Dispatch, the model's input bound and the model are the production
-// ones it is given. Its runs are on the wall clock.
+// Held is a request for k alone, record and request id, its signed reason and lifetime, as
+// cipherd's held answer would answer it on the key's current facts: k of tier judge, with its
+// guidance and judge seconds, which the policy held for approval, which is no administrator's, is
+// withheld from nobody and belongs to no private project, as the broker answered each request it
+// held for a person.
+func (k Key) Held(id, reason string, lifetime *int) wire.JudgeHeldRecord {
+	return wire.JudgeHeldRecord{
+		RecordID: id, RequestID: id, Names: []string{k.Name}, Reason: reason, Projects: []string{}, LifetimeSeconds: lifetime,
+		Keys: []wire.JudgeKey{{
+			Name: k.Name, Tier: wire.JudgeTier, Guidance: k.Guidance, GuidanceDigest: Digest([]byte(k.Guidance)),
+			MaxGrantSeconds: int64(k.JudgeSeconds),
+		}},
+		Checks: []wire.JudgeKeyChecks{{Name: k.Name, Decided: true, JudgeSeconds: int64(k.JudgeSeconds), Outcome: outcomeApproval}},
+	}
+}
+
+// Again is a Runner that decides requests for key again, outside cipherd, through Decide: the
+// judge the replay and the hostile set run (R7, R8). It decides each request Key.Held answers, on
+// the key's current facts, with the reads of Dispatch, the model's input bound and the model it
+// is given, the production ones, and its admitted check names key under its guidance now, model
+// and this judge's prompt, as the live judge's would once the key's replay admitted it. Its broker
+// refuses everything, which Decide never asks. Its runs are on the wall clock.
 func Again(key Key, model Model, dispatch Dispatch) *Runner {
-	set := policy.NewSet(map[string]policy.Secret{key.Name: {Name: key.Name, Judge: key.JudgeSeconds, Guidance: key.Guidance}})
-	return New(context.Background(), Options{Policy: fixedPolicy{set}, Dispatch: dispatch, Model: model, Requests: againMachine{set}})
+	return New(context.Background(), Options{Broker: againBroker{}, Dispatch: dispatch, Model: model, Admitted: admittedAs(key, model.ID)})
 }
 
-// fixedPolicy is a policy of one set that never moves.
-type fixedPolicy struct{ set *policy.Set }
+// againBroker is the broker of a Runner Again builds, which a request decided again outside cipherd
+// never reaches.
+type againBroker struct{}
 
-func (f fixedPolicy) Get() *policy.Set { return f.set }
+// errWritesNothing is againBroker's answer to every call.
+var errWritesNothing = errors.New("judge: a request decided again outside cipherd reads and writes nothing of cipherd's")
 
-// againMachine is the request machine of a Runner Again builds. It answers a run's four reads
-// as the broker answered them for a request a person decided: the policy held the key for
-// approval, the key is no administrator's and is withheld from nobody, and the request is no
-// private project's; the request is pending, though Decide never asks; and the request's scope is
-// set, the one its Runner's policy serves, with no digest, since no verdict of it is written. It
-// refuses every write, which Decide never makes: a request decided again writes nothing to the
-// broker.
-type againMachine struct{ set *policy.Set }
-
-// errWritesNothing is againMachine's answer to a write.
-var errWritesNothing = errors.New("judge: a request decided again outside the broker writes nothing")
-
-func (againMachine) JudgePolicy(context.Context, string, string) (policy.Decision, bool, bool, error) {
-	return policy.Decision{Outcome: policy.Approval}, false, false, nil
+func (againBroker) Held(context.Context, string) (wire.JudgeHeldResponse, error) {
+	return wire.JudgeHeldResponse{}, errWritesNothing
 }
 
-func (againMachine) JudgeProject(context.Context, string, string, string) (bool, error) {
-	return false, nil
+func (againBroker) Record(context.Context, string) (wire.JudgeHeldRecord, error) {
+	return wire.JudgeHeldRecord{}, errWritesNothing
 }
 
-func (againMachine) JudgeRequestState(context.Context, string) (string, error) {
-	return "pending", nil
-}
-
-func (m againMachine) RecordScope(context.Context, string) (*policy.Set, string, error) {
-	return m.set, "", nil
-}
-
-func (againMachine) ApplyJudgeDecision(context.Context, string, string, map[string]any, string) (requests.Decision, error) {
-	return requests.Decision{}, errWritesNothing
-}
-
-func (againMachine) LogJudged(context.Context, string, string, map[string]any) (requests.JudgedLog, error) {
-	return requests.JudgedLog{}, errWritesNothing
-}
-
-func (againMachine) DenyJudged(context.Context, string, string, map[string]any, string, string) (requests.Decision, error) {
-	return requests.Decision{}, errWritesNothing
+func (againBroker) Verdict(context.Context, wire.JudgeVerdict) (wire.JudgeVerdictResponse, error) {
+	return wire.JudgeVerdictResponse{}, errWritesNothing
 }

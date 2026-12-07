@@ -22,7 +22,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/judge"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
 
 // casesJSON is the set: the issues and asks the stand-in Dispatch holds for every case, and the
@@ -226,10 +225,7 @@ type Judge struct {
 // Runner.Decide), reading what its reason points at through dispatch. id names the request,
 // reason is what its requester signed, and lifetime the grant it asked for.
 func (j Judge) Decide(ctx context.Context, dispatch judge.Dispatch, id, reason string, lifetime *int) judge.Outcome {
-	return judge.Again(j.Key, j.Model, dispatch).Decide(ctx, requests.PendingRequest{
-		RecordID: id, RequestID: id, Secrets: []string{j.Key.Name}, Decided: []string{j.Key.Name},
-		LifetimeSeconds: lifetime, Reason: reason,
-	})
+	return judge.Again(j.Key, j.Model, dispatch).Decide(ctx, j.Key.Held(id, reason, lifetime))
 }
 
 // Lifetime is the grant a request of the set, or a replay's case, asks for: the key's judge

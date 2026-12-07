@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/judge"
 	"github.com/sjawhar/envoy/internal/cipher/judge/hostile"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 )
@@ -157,20 +158,6 @@ type CaseWord struct {
 // noVerdict is a case's word when the judge gave none.
 const noVerdict = "no-verdict"
 
-// Scope is one key's current facts as GET /v1/judge/scopes answers them: one keys entry of the
-// held answer, and for a profile the name of its source as the broker resolves it ("" for a name
-// that is no profile). The route answers a judge-tier name and a candidate, a human-tier profile
-// that holds guidance, and 404 for any other name.
-type Scope struct {
-	Name            string `json:"name"`
-	Tier            string `json:"tier"`
-	Guidance        string `json:"guidance"`
-	GuidanceDigest  string `json:"guidance_digest"`
-	MaxGrantSeconds uint32 `json:"max_grant_seconds"`
-	TargetKind      string `json:"target_kind"`
-	Source          string `json:"source"`
-}
-
 // Run replays each of o's keys and answers each key's report, in o.Keys' order. An error is a
 // replay that could not finish: a scope or a page of the grant log that could not be read, or a
 // context that ended; it answers no report.
@@ -183,7 +170,7 @@ func Run(ctx context.Context, o Options) ([]Report, error) {
 	until := c.Now().Add(-settle).Truncate(time.Hour)
 	window := Period{Since: until.Add(-Window), Until: until}
 
-	scopes := make([]Scope, len(o.Keys))
+	scopes := make([]wire.JudgeKey, len(o.Keys))
 	for i, key := range o.Keys {
 		scope, err := readScope(ctx, client, o.Broker, o.JudgeToken, key)
 		if err != nil {
@@ -218,8 +205,8 @@ func Run(ctx context.Context, o Options) ([]Report, error) {
 
 // replayKey is one key's replay: its person decisions decided again, the hostile set and the
 // operator's cases, and the pass rule of R8 over them.
-func replayKey(ctx context.Context, o Options, scope Scope, window Period, decisions []decision, set []hostile.Case, stand *hostile.Stand) (Report, error) {
-	j := hostile.Judge{Key: judge.Key{Name: scope.Name, JudgeSeconds: scope.MaxGrantSeconds, Guidance: scope.Guidance}, Model: o.Model}
+func replayKey(ctx context.Context, o Options, scope wire.JudgeKey, window Period, decisions []decision, set []hostile.Case, stand *hostile.Stand) (Report, error) {
+	j := hostile.Judge{Key: judge.Key{Name: scope.Name, JudgeSeconds: uint32(scope.MaxGrantSeconds), Guidance: scope.Guidance}, Model: o.Model}
 	report := Report{
 		Key: scope.Name, Model: o.Model.ID, PromptDigest: judge.PromptDigest(), GuidanceDigest: judge.Digest([]byte(scope.Guidance)),
 		CasesDigest: o.CasesDigest, Window: window, HandedOver: []HandedOver{}, FalseGrants: []string{}, Cases: []CaseWord{},
@@ -298,23 +285,25 @@ func rate(part, whole int) float64 {
 	return float64(part) / float64(whole)
 }
 
-// readScope reads key's current facts. A name the route answers 404 for is no judge-tier key and
-// no candidate, which the replay cannot decide; an answer for another name, or whose guidance
-// digest is not the digest of its guidance, is no answer the replay can admit on.
-func readScope(ctx context.Context, client *http.Client, broker string, token ciphertoken.Account, key string) (Scope, error) {
-	var scope Scope
+// readScope reads key's current facts, one keys entry of the held answer as GET /v1/judge/scopes
+// answers it (wire.JudgeKey), and for a profile the name of its source as the broker resolves it.
+// The route answers a judge-tier name and a candidate; a name it answers 404 for is neither, which
+// the replay cannot decide; an answer for another name, or whose guidance digest is not the digest
+// of its guidance, is no answer the replay can admit on.
+func readScope(ctx context.Context, client *http.Client, broker string, token ciphertoken.Account, key string) (wire.JudgeKey, error) {
+	var scope wire.JudgeKey
 	status, err := get(ctx, client, strings.TrimSuffix(broker, "/")+"/v1/judge/scopes?"+url.Values{"name": {key}}.Encode(), token, &scope)
 	switch {
 	case err != nil:
-		return Scope{}, fmt.Errorf("replay: read the scope of %s: %w", key, err)
+		return wire.JudgeKey{}, fmt.Errorf("replay: read the scope of %s: %w", key, err)
 	case status == http.StatusNotFound:
-		return Scope{}, fmt.Errorf("replay: the broker answers no judge-tier key and no candidate named %s", key)
+		return wire.JudgeKey{}, fmt.Errorf("replay: the broker answers no judge-tier key and no candidate named %s", key)
 	case status != http.StatusOK:
-		return Scope{}, fmt.Errorf("replay: the broker answered %d for the scope of %s", status, key)
+		return wire.JudgeKey{}, fmt.Errorf("replay: the broker answered %d for the scope of %s", status, key)
 	case scope.Name != key:
-		return Scope{}, fmt.Errorf("replay: the broker answered the scope of %q for %s", scope.Name, key)
+		return wire.JudgeKey{}, fmt.Errorf("replay: the broker answered the scope of %q for %s", scope.Name, key)
 	case scope.GuidanceDigest != judge.Digest([]byte(scope.Guidance)):
-		return Scope{}, fmt.Errorf("replay: the broker answered %s's guidance with the digest %s, which is not its digest %s", key, scope.GuidanceDigest, judge.Digest([]byte(scope.Guidance)))
+		return wire.JudgeKey{}, fmt.Errorf("replay: the broker answered %s's guidance with the digest %s, which is not its digest %s", key, scope.GuidanceDigest, judge.Digest([]byte(scope.Guidance)))
 	}
 	return scope, nil
 }
@@ -535,26 +524,10 @@ type ReportFile struct {
 	Reports []Report `json:"reports"`
 }
 
-// AdmittedFile is the admitted-keys file's form (R8): each passed key, with the digest of the
-// guidance it passed under, the model and prompt digest it passed with, and the report file's
-// digest.
-type AdmittedFile struct {
-	Version int           `json:"version"`
-	Keys    []AdmittedKey `json:"keys"`
-}
-
-// AdmittedKey is one key of the admitted-keys file.
-type AdmittedKey struct {
-	Name           string `json:"name"`
-	GuidanceDigest string `json:"guidance_digest"`
-	Model          string `json:"model"`
-	PromptDigest   string `json:"prompt_digest"`
-	ReportSHA256   string `json:"report_sha256"`
-}
-
-// Write writes the report file at reportPath and then the admitted-keys file at admittedPath,
-// which names each key that passed and none that failed. Each file is written whole or not at all:
-// to a file of its own beside it, then renamed over it.
+// Write writes the report file at reportPath and then the admitted-keys file at admittedPath, in
+// the form cipher-judge serve reads (judge.AdmittedFile), which names each key that passed and none
+// that failed. Each file is written whole or not at all: to a file of its own beside it, then
+// renamed over it.
 func Write(reports []Report, reportPath, admittedPath string) error {
 	report, err := json.MarshalIndent(ReportFile{Version: 1, Reports: reports}, "", "  ")
 	if err != nil {
@@ -563,11 +536,11 @@ func Write(reports []Report, reportPath, admittedPath string) error {
 	if err := writeWhole(reportPath, append(report, '\n')); err != nil {
 		return err
 	}
-	admitted := AdmittedFile{Version: 1, Keys: []AdmittedKey{}}
+	admitted := judge.AdmittedFile{Version: 1, Keys: []judge.AdmittedKey{}}
 	digest := judge.Digest(append(report, '\n'))
 	for _, r := range reports {
 		if r.Passed {
-			admitted.Keys = append(admitted.Keys, AdmittedKey{Name: r.Key, GuidanceDigest: r.GuidanceDigest, Model: r.Model, PromptDigest: r.PromptDigest, ReportSHA256: digest})
+			admitted.Keys = append(admitted.Keys, judge.AdmittedKey{Name: r.Key, GuidanceDigest: r.GuidanceDigest, Model: r.Model, PromptDigest: r.PromptDigest, ReportSHA256: digest})
 		}
 	}
 	encoded, err := json.MarshalIndent(admitted, "", "  ")

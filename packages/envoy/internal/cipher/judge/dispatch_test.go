@@ -455,9 +455,9 @@ func TestIssueReadsThePlanAndApprovals(t *testing.T) {
 	})
 
 	t.Run("the same person's answer with an act and without", func(t *testing.T) {
-		stand, model, machine := served(t), newModel(t, verdictReply(Person, "The issue does not show the act.")), newRequests()
+		stand, model, broker := served(t), newModel(t, verdictReply(Person, "The issue does not show the act.")), newBroker()
 		issue := read(t, stand)
-		New(t.Context(), testOptions(t, stand, model, machine)).consider(t.Context(), pending())
+		New(t.Context(), testOptions(t, stand, model, broker)).consider(t.Context(), broker.request(pending()))
 		shown := model.data(t).Issue
 		if shown == nil {
 			t.Fatal("the model was shown no issue")

@@ -12,7 +12,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"crypto/x509"
 	"encoding/pem"
@@ -562,14 +561,11 @@ func main() {
 	// its approval mints authenticates through this chain as any other does.
 	enr.Chain.EdgeAudience = cfg.EdgeURL
 	// The broker's one read of Dispatch, where BROKER_JUDGE_DISPATCH_URL names one: the request
-	// machine and the model judge share it, its token cache and its client.
+	// machine reads a Legion pod's issue's assignee with it.
 	dispatch := judgeDispatch(cfg)
 	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, secrets.NewRetry(registry), dispatch, groupReader)
 	reqMachine.Projects, reqMachine.Exchange, reqMachine.Subjects = projectAccess, exchangePolicy, identities.Registry
-	// The model judge, on ctx rather than on serving: a run writes a grant, so an in-flight one
-	// has to end at the first SIGTERM, before the drain, leaving its request pending for the
-	// person who decides it today rather than approving it while the pod is going away.
-	wireJudge(ctx, cfg, reqMachine, dispatch)
+	logJudge(cfg)
 	credentialLifetime := time.Duration(cfg.LauncherCredentialSeconds) * time.Second
 	oauthStore := oauthstore.New(st.Pool)
 	oauthStore.Reused = enr.RevokeReusedCredential
@@ -1765,9 +1761,8 @@ func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader 
 }
 
 // judgeDispatch is the broker's one read of Dispatch, at BROKER_JUDGE_DISPATCH_URL under the token
-// BROKER_JUDGE_DISPATCH_TOKEN_FILE holds, and nil where that URL is unset: the model judge reads a
-// request's issue with it, and the request machine a Legion pod's issue's assignee. main builds it
-// once and hands both the same one, so they share its token cache and its client.
+// BROKER_JUDGE_DISPATCH_TOKEN_FILE holds, and nil where that URL is unset: the request machine
+// reads a Legion pod's issue's assignee with it.
 func judgeDispatch(cfg config.Config) *judge.Dispatch {
 	if cfg.JudgeDispatchURL == "" {
 		return nil
@@ -1780,67 +1775,24 @@ func judgeDispatch(cfg config.Config) *judge.Dispatch {
 	}
 }
 
-// The request machine answers every question the model judge asks of the broker. The assertion
-// lives here, where the two already meet, and never in internal/cipher/requests: that package
-// must not import the judge, since the judge imports it. Breaking either of the three methods
-// fails this build rather than a deployment's first judged request.
-var _ judge.Requests = (*requests.Machine)(nil)
-
-// judgeDispatchTimeout bounds each of the judge's Dispatch GETs (the issue, its spec document and
-// the ask the reason cites). A run's own 30-second
-// budget already ends a read whose server never answers, but that budget is shared with the
-// 20-second model call, so a client with no timeout of its own would let one stalled read eat
-// the whole run. Ten seconds is wake.Envoy's own bound for the same kind of call, an authorized
-// GET against a service inside the cluster. The request machine's assignee read holds itself to
-// a shorter bound of its own (requests' assigneeBound).
+// judgeDispatchTimeout bounds each of the broker's Dispatch GETs. Ten seconds is wake.Envoy's own
+// bound for the same kind of call, an authorized GET against a service inside the cluster. The
+// request machine's assignee read holds itself to a shorter bound of its own (requests'
+// assigneeBound).
 const judgeDispatchTimeout = 10 * time.Second
 
-// wireJudge gives m the broker's model judge, when this deployment configures one, and logs in
-// one line which of the two brokers this is. The five settings are all-or-none (config.Load
-// refuses a start that sets some of them), so the model URL alone says whether there is a judge,
-// and a judge always has dispatch, the read of Dispatch main built once and gave m as well.
-// The line of a broker with a judge names the identity whose token it presents to its model:
-// metadata for the metadata server's identity token, or the service account
-// BROKER_JUDGE_MODEL_ACCOUNT names, whose token is minted at generateIdToken. It is read off the
-// reader the model holds, so the line shows what was wired rather than what was configured.
-//
-// ctx is main's own signal.NotifyContext, which the first SIGTERM cancels, and not boot's
-// `serving`, which outlives the drain: every run hangs off it, so one in flight when the broker
-// is asked to stop ends there, before the drain, and leaves its request pending for the person who
-// decides it today. A run still before its verdict writes nothing at all; one whose approval the
-// stop cuts writes its request.judged row on a context of its own, which lasts until the run's own
-// deadline, and at least a second (judge's rowContext), so the write may go on into the drain,
-// saying the approval was not applied, unless the approval's own row shows it applied. That is
-// the right way round for a judge where it is not for the policy reload — a half-finished reload
-// costs a pod stale tags for its drain, while a half-finished run would approve a credential as
-// the pod goes away.
-func wireJudge(ctx context.Context, cfg config.Config, m *requests.Machine, dispatch *judge.Dispatch) {
-	if cfg.JudgeModelURL == "" {
-		// config.Load refuses a judge beside BROKER_SIGNIN=off, so an off broker always lands here,
-		// and its line says what such a broker does with a request a person would decide.
-		detail := "none of " + strings.Join(config.JudgeSettings, ", ") + " is set, so every human-tier request waits for the person who decides it today"
-		if cfg.SignInOff {
-			detail = "BROKER_SIGNIN=off: no request waits for a person, since every one a person would decide is denied at once, so there is nothing for a judge to decide"
-		}
-		slog.Info("model judge", "state", "off", "detail", detail)
-		return
+// logJudge logs, in one line at boot, that this broker runs no model judge: the judge runs as
+// cipher-judge, a program of its own (R1), and this broker holds no request for it, so every
+// request a person would decide waits for that person.
+func logJudge(cfg config.Config) {
+	detail := "none of " + strings.Join(config.JudgeSettings, ", ") + " is set, so every human-tier request waits for the person who decides it today"
+	switch {
+	case cfg.SignInOff:
+		detail = "BROKER_SIGNIN=off: no request waits for a person, since every one a person would decide is denied at once, so there is nothing for a judge to decide"
+	case cfg.JudgeModelURL != "":
+		detail = "the model judge runs as cipher-judge, a program of its own, which this broker does not start, so every human-tier request waits for the person who decides it today"
 	}
-	account := ciphertoken.NewGoogleAccount(cfg.JudgeModelAudience)
-	account.ServiceAccount = cfg.JudgeModelAccount
-	runner := judge.New(ctx, judge.Options{
-		Policy:     m.Policy,
-		Dispatch:   *dispatch,
-		Model:      judge.NewModel(cfg.JudgeModelURL, cfg.JudgeModel, cfg.JudgeModelProtocol, account),
-		Requests:   m,
-		SkipChecks: cfg.JudgeTestSkipChecks,
-	})
-	// The hook the state machine calls for each request it writes pending: the judge takes the
-	// machine's own type, so this is the method and nothing else. Consider returns at once, so
-	// nothing of a run is on the requester's path.
-	m.Judge = runner.Consider
-	identity := cmp.Or(account.ServiceAccount, "metadata")
-	slog.Info("model judge", "state", "on", "model", cfg.JudgeModel, "protocol", cfg.JudgeModelProtocol,
-		"dispatch", redact.URL(cfg.JudgeDispatchURL), "identity", identity, "skip_checks", cfg.JudgeTestSkipChecks)
+	slog.Info("model judge", "state", "off", "detail", detail)
 }
 
 // logPodRegistrars logs, once at boot, what POST /v1/oauth/exchange/pod-sessions admits: how

@@ -643,16 +643,17 @@ func routes() []apiRoute {
 		// period has committed before the review reads it. It is the one route readsGrantLog
 		// reaches: the review reads the broker's record and changes nothing in it.
 		{http.MethodGet, "/v1/grant-log", accountAuth(readsGrantLog, (*server).listGrantLog)},
-		// List the requests the model judge holds, for cipher-judge, the caller judge: each
-		// pending request whose judge_until lies ahead, oldest first, with its names, its signed
-		// reason, its requester and the projects the requester's credential names, its lifetime,
-		// when its hold ends, each name's tier, guidance, guidance digest and longest judged
-		// grant, the facts the judge's six checks read of each name, and the record's scope
-		// digest and policy revision, which a verdict gives back; no secret value. ?after= is the
-		// cursor the previous answer named (next_after), so a poll each second computes the facts
-		// of the requests held since then alone, at most 16 an answer; ?record= answers that one
-		// record, read again before the model is asked, or 404 JUDGE_NOT_HOLDING once the judge
-		// no longer holds it. It is one of the three routes judgesRequests reaches.
+		// List the requests the model judge holds now, for cipher-judge, the caller judge: each
+		// pending request whose judge_until lies ahead, in record id order, with its names, its
+		// signed reason, its requester and the projects the requester's credential names, its
+		// lifetime, when its hold ends, each name's tier, guidance, guidance digest and longest
+		// judged grant, the facts the judge's six checks read of each name, and the record's scope
+		// digest and policy revision, which a verdict gives back; no secret value. An answer is one
+		// page of at most 16: ?after= names the record id the page starts after, the next_after of
+		// the page before, which is empty once a page is the set's last, so a poll each second
+		// reads the whole set; ?record= answers that one record, read again before the model is
+		// asked, or 404 JUDGE_NOT_HOLDING once the judge no longer holds it. It is one of the three
+		// routes judgesRequests reaches.
 		{http.MethodGet, "/v1/judge/held", accountAuth(judgesRequests, (*server).listJudgeHeld)},
 		// Commit cipher-judge's verdict on one request the judge holds, in the decision's own
 		// transaction: a grant or a refusal only where the verdict's scope digest and policy
