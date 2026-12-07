@@ -185,8 +185,7 @@ type Issue struct {
 	// Priority is the issue's own Dispatch priority (P0 to P3, or none) as the newest Dispatch
 	// observation applied to the record showed it: a live event, the boot listing or a detail
 	// read, each of which carries it, written wherever the record takes that observation's rank.
-	// It is the issue's own and never its tree root's: the root's is read from the root's record
-	// where it is wanted (PriorityOf).
+	// It never takes a priority from the delivery rank decision or from the tree root.
 	Priority Priority
 	// Resolved is the priority Dispatch resolves the issue to, with the issue it comes from, as the
 	// same observation showed it (record's Resolved), taken wherever Priority is taken: admission
@@ -361,6 +360,20 @@ type Issue struct {
 	// a copy of the root read before a rerun never writes the tree's run back. On a child's row it
 	// is the generation the child entered its tree at, and nothing reads it.
 	TreeGeneration uint64
+	// ReadmittedGeneration is the generation of the issue its newest re-admission opened — a
+	// person's move of it back to todo: admission's re-admission of a root or an orphan (admit's
+	// readmit), the workflow's re-entry of a child under its live tree (workflow's ReenterChild) —
+	// and 0 for an issue no re-admission reopened. ReadmittedSeq is the sequence of that move in the
+	// issue's Dispatch event log, which names the re-admission (Readmission): the starts of that
+	// generation's first phase carry it (Readmitted, SuperviseRequest.Readmission), and they reset
+	// the hour of each claim's failed launches once. Both are the issue's
+	// own record, written whole by PutIssue from the copy as most fields are; a generation a next
+	// change or an adoption raises later leaves them behind, which Readmitted reads as no
+	// re-admission. A person's move back to todo that opens no generation, the release of a held
+	// root (workflow's releaseHeldRoot), writes neither: its starts are written with the move, and
+	// carry its re-admission themselves.
+	ReadmittedGeneration uint64
+	ReadmittedSeq        int64
 	// Merge is the issue's newest merge, its merge snapshot: the pull request that merged, its final
 	// reviewed head, the merge commit, the base it merged into, the repository the merge fact named
 	// and GitHub's merged_at of that pull request. It is zero before the issue's first merge.
@@ -462,6 +475,57 @@ func (i Issue) TreeRun() uint64 {
 		return i.Generation
 	}
 	return i.TreeGeneration
+}
+
+// Readmission names a person's re-admission of an issue, a move of it back to todo: the issue, a
+// tree's root or a child, and the sequence of that move in the issue's Dispatch event log
+// (intake.DispatchIssue.Seq). Dispatch numbers each issue's events from 1 in the order it appends
+// them, so each move names a re-admission of its own, newer than every earlier move of that issue —
+// the second move back to todo of a held root that opens no generation among them (workflow's
+// releaseHeldRoot) — and an event the daemon applies again names the same one. The starts the
+// re-admission produces carry it (SuperviseRequest.Readmission), and each claim they reach takes it
+// once, where it is newer than every re-admission of its issue the claim took, which starts the hour
+// of the claim's failed launches over once for each re-admission (supervise.Claim.Readmissions).
+// A start the re-admission leaves to a later fact keeps it on the wait
+// that holds it (ChildrenWait.Readmission, HeldStart.Readmission, WaitedStart.Readmission).
+type Readmission struct {
+	Issue string `json:"issue"`
+	Seq   int64  `json:"seq"`
+}
+
+// readmissionColumn is r as a wait's jsonb column holds it (issues.children_wait_readmission,
+// plan_tasks.children_wait_readmission and plan_tasks.start_readmission), SQL null for none. The
+// encoding of a string and an integer does not fail.
+func readmissionColumn(r *Readmission) []byte {
+	if r == nil {
+		return nil
+	}
+	encoded, _ := json.Marshal(r)
+	return encoded
+}
+
+// readmissionFrom is the re-admission a wait's jsonb column holds (readmissionColumn), nil for SQL
+// null.
+func readmissionFrom(raw []byte) (*Readmission, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var r Readmission
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return nil, fmt.Errorf("decode a re-admission %s: %w", raw, err)
+	}
+	return &r, nil
+}
+
+// Readmitted is the re-admission that opened the issue's generation (ReadmittedGeneration,
+// ReadmittedSeq), nil for a generation no re-admission opened: an issue never re-admitted, one
+// admitted for the first time, and one whose generation a next change or an adoption has raised
+// since.
+func (i Issue) Readmitted() *Readmission {
+	if i.ReadmittedGeneration == 0 || i.ReadmittedGeneration != i.Generation {
+		return nil
+	}
+	return &Readmission{Issue: i.Key, Seq: i.ReadmittedSeq}
 }
 
 // ArchitectGeneration is the generation the issue's architect runs on, and its design gate's
@@ -1003,28 +1067,37 @@ type ChildrenWait struct {
 	// children the move into the wait named, and each child a later admission pass found open
 	// under the waiting parent (dispatch://INFRA-3320 R12).
 	Children []string
+	// Readmission is the person's re-admission the held start would have named, which the start
+	// the return writes names in its place (workflow's ReturnFromChildren, start), nil for none
+	// (issues.children_wait_readmission): the start of a held root's held phase that a person's todo
+	// released (workflow's releaseHeldRoot, retryPhase), and the start of a member a re-admitted
+	// tree's first run brought back (StartPromotedWorker), each held for the open children. So the
+	// return launches the claim without waiting out the hour of its failed launches, as the held
+	// start would have.
+	Readmission *Readmission
 }
 
 // HeldStart is the start of one task that the open Dispatch children of its issue hold, where the
 // issue's plan holds several tasks (PlanTask.HeldStart, plan_tasks.children_wait_start,
-// children_wait_task and children_wait_reason): Start, Task and Reason as ChildrenWait names them,
-// of that one task. The task stands running at the place of Start through the wait. The issue keeps
-// its one ChildrenWait beside them, which the move into awaiting_children writes from them in the
-// same transaction (workflow's awaitChildren), and the return out of awaiting_children sends each
-// task's own start to that task's agent and clears it (workflow's ReturnFromChildren). A plan of one
-// task and a run with no plan rows keep their start on the issue alone. The zero HeldStart holds
-// none.
+// children_wait_task, children_wait_reason and children_wait_readmission): Start, Task, Reason and
+// Readmission as ChildrenWait names them, of that one task. The task stands running at the place of
+// Start through the wait. The issue keeps its one ChildrenWait beside them, which the move into
+// awaiting_children writes from them in the same transaction (workflow's awaitChildren), and the
+// return out of awaiting_children sends each task's own start to that task's agent and clears it
+// (workflow's ReturnFromChildren). A plan of one task and a run with no plan rows keep their start
+// on the issue alone. The zero HeldStart holds none.
 type HeldStart struct {
-	Start  phase.Phase
-	Task   string
-	Reason string
+	Start       phase.Phase
+	Task        string
+	Reason      string
+	Readmission *Readmission
 }
 
 // Wait is the wait of the task whose start h is, for a return that sends it (workflow's
-// ReturnFromChildren): h's start, task and reason, with the moment the issue's wait began and the
-// children it was on, which issue, the issue's own wait, keeps for every task of it.
+// ReturnFromChildren): h's start, task, reason and re-admission, with the moment the issue's wait
+// began and the children it was on, which issue, the issue's own wait, keeps for every task of it.
 func (h HeldStart) Wait(issue ChildrenWait) ChildrenWait {
-	return ChildrenWait{Start: h.Start, Task: h.Task, Reason: h.Reason, Since: issue.Since, Children: issue.Children}
+	return ChildrenWait{Start: h.Start, Task: h.Task, Reason: h.Reason, Since: issue.Since, Children: issue.Children, Readmission: h.Readmission}
 }
 
 // ReturnsPastImplementing says whether a held start of held comes back, once no open child is
@@ -2216,7 +2289,10 @@ type ConflictRead struct {
 // (PullRequest.MergeForward). Role is the role asked: the implementer before merging, and the
 // merger in merging (MergeForwardAsker, cybermonklabs/legion#4979); Asked reads it. Phase is the phase
 // the issue stood in when the daemon asked, and stays in. Why is the first of R0's reasons that
-// held (dispatch://INFRA-4374 R0, ConflictWhy). AskedAt is when the ask was written. Landed is the
+// held (ConflictWhy). Checks is the required checks that had no pass on
+// the head when the ask was made, each once and sorted (classify.RequiredWithNoPass), for why
+// ConflictCheckNotGreen, and empty for every other why; the ask and the hold name them
+// (MergeForwardMessage.Checks). AskedAt is when the ask was written. Landed is the
 // first new head that arrived after the ask, "" until one does; a stored key `reviewAsked` is read
 // as nothing. Earlier is every merge forward that landed
 // before this ask in the same stretch of work, oldest first: a later ask replaces the one the
@@ -2238,14 +2314,16 @@ type ConflictRead struct {
 // while the issue stood outside merging reached no launch. It is
 // stored as the jsonb of pull_requests.merge_forward (migration
 // 20261119003157), null for nil;
-// the jsonb takes Earlier, Role, Withdrawn and SentLaunch with no migration of their own, and
-// leaves each out while it is empty, and a release before them reads the jsonb without them.
+// the jsonb takes Earlier, Role, Withdrawn, SentLaunch and Checks with no migration of their own,
+// and leaves each out while it is empty. scanPullRequest reads the jsonb with json.Unmarshal,
+// which refuses no key it does not know, so a release before them reads the jsonb without them.
 type MergeForward struct {
 	Head       string               `json:"head"`
 	Base       string               `json:"base"`
 	Role       claim.Role           `json:"role,omitempty"`
 	Phase      phase.Phase          `json:"phase"`
 	Why        ConflictWhy          `json:"why"`
+	Checks     []string             `json:"checks,omitempty"`
 	AskedAt    time.Time            `json:"askedAt"`
 	Landed     string               `json:"landed,omitempty"`
 	Earlier    []LandedMergeForward `json:"earlier,omitempty"`
@@ -2310,7 +2388,9 @@ const (
 	// ConflictRequiresCurrent: a ruleset of the base requires a pull request to be current with it.
 	ConflictRequiresCurrent ConflictWhy = "base-requires-current"
 	// ConflictCheckNotGreen: a required check was not green. After a technical review, it
-	// means the required check has no result at the head.
+	// means the required check has no result at the head. Where the base's rules decide, it is
+	// answered only while no check of the head is running (classify.ConflictNeedsMerge), and the
+	// ask names each required check with no pass on the head (MergeForwardMessage.Checks).
 	ConflictCheckNotGreen ConflictWhy = "required-check-not-green"
 )
 
@@ -2331,8 +2411,10 @@ func MergeForwardAsker(at phase.Phase) claim.Role {
 // (intake.PullRequestMergeability.Rules). It is what R0 decides a confirmed conflict on
 // (dispatch://INFRA-4374 R0, classify.ConflictNeedsMerge): a base that requires a check which has
 // not passed on the head, or that requires a pull request to be current with it, is a base the
-// head cannot merge into until the base is merged forward, and GitHub runs no check at all on a
-// head that conflicts with its base.
+// head cannot merge into until the base is merged forward. A head that conflicts with its base can
+// still have checks running, and a merge pushed onto it cancels them, so a required check with no
+// pass asks for the merge only once the read shows no check of the head running
+// (HeadChecksRunning).
 //
 // Required is every required status-check context, each once and sorted: the contexts of each
 // `required_status_checks` rule the base's rulesets apply, then a classic protection rule's
@@ -4109,6 +4191,9 @@ type Store interface {
 	// KeepWaitedStart writes what the start of the step at a running task's place, which waits for
 	// its agent, kept for the start after the wait.
 	KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error
+	// SetStartReadmission writes the person's re-admission the next start of a task waiting at no
+	// act names, which that start reads from the task's row.
+	SetStartReadmission(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, r *Readmission) error
 	// AgentWaiters is each step of a running task that waits for its agent, the one that has waited
 	// longest first (by the moment its wait began, then by task id).
 	AgentWaiters(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]RunningStep, error)
@@ -4426,6 +4511,8 @@ type Store interface {
 	// queues nothing. It answers whether it queued the event. Its caller reads StatePublished
 	// first: a call while the state events are off is refused.
 	QueueAdmissionBlock(ctx context.Context, tx pgx.Tx, project string, block AdmissionBlock) (bool, error)
+	RankState(ctx context.Context, tx pgx.Tx, project string) (RankState, error)
+	PutRankState(ctx context.Context, tx pgx.Tx, project string, state RankState) error
 	Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error
 	// EnqueueID enqueues row as Enqueue does and returns its id, for a row that claims what it names
 	// (ClaimKeptDecisions). It refuses a ready_merge row, whose insert may update another.

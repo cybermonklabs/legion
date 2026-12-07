@@ -1,6 +1,6 @@
 # Conflicts, retargets, and a wrong pushed commit
 
-Read it when GitHub reports the pull request `CONFLICTING`, the daemon's merge-forward message asks you to merge the base forward or to stop writing the workspace, your own architect asks you to resolve a conflict another tree reported, the change needs something only the base has, the pull request is retargeted, you read a merge of the base, or a commit you pushed is wrong.
+Read it when GitHub reports the pull request `CONFLICTING`, a merge-forward message asks you to merge the base forward or to stop writing the workspace, your architect asks you to resolve a conflict another tree reported, the change needs something only the base has, the pull request is retargeted, you read a merge of the base, or a pushed commit is wrong.
 
 ## Reintegrating the base
 
@@ -68,24 +68,24 @@ A head that conflicts with its base keeps the issue in its phase.
 The daemon reads GitHub twice, at least a minute apart, and acts only on a conflict both reads report.
 It acts only when the next step needs a mergeable head, which is so in four cases.
 The issue stands in `merging`.
-A check the base requires has no green result on the head, since GitHub runs no check on a conflicting head.
+A check the base requires has no green result on the head once the head's checks end: the daemon waits while a check of the head runs, since a merge pushed then would cancel it, and the ask names each required check with no pass.
 The base requires a pull request to be current with it.
 The daemon could not read the base's rules.
-Where every step of the task has run, in `accepting` with no step of its task after it, or in `retro` on a run that started before this release, which keeps the retro before the merge, the conflict waits for the merger.
+Where every step of the task has run, in `accepting` with no step after it, or in `retro` on a run started before this release (which keeps the retro before the merge), the conflict waits for the merger.
 
 - Before `merging` the implementer gets a merge-forward message on its role topic, and in `merging` the merger does.
-  Merge the base forward in `$LEGION_WORKSPACE`, the one workspace every role of the issue but the reviewer shares, as *Reintegrating the base* says, and push the issue branch, with no handoff and no completion for the merge.
+  Merge the base forward in `$LEGION_WORKSPACE`, which every role of the issue but the reviewer shares, as *Reintegrating the base* says, and push the issue branch, with no handoff or completion for the merge.
   In `implementing` the phase is the implementer's, and its assignment and its completion stand.
 
 - In `testing` and `reviewing`, the phase's worker is told to stop:
-  the tester stops writing the workspace, and the reviewer, whose `$LEGION_WORKSPACE` is its own clone of the issue, stops its review.
+  the tester stops writing the workspace, and the reviewer, whose `$LEGION_WORKSPACE` is its own clone, stops its review.
   Stop at once and complete nothing at the old head.
   The tester keeps its turn and its jobs.
-  The reviewer keeps its session, but it is started again in a clone at the new head before it is told that head, and that relaunch ends its process and the jobs of its turn.
-  When the push lands you are told the new head: read the merge as above and go on at that head.
+  The reviewer keeps its session but is relaunched in a clone at the new head before it is told that head, which ends its process and its turn's jobs.
+  When the push lands you are told the new head: read the merge as above and go on there.
 
-- `HANDOFF_HEAD_MERGED_FORWARD`: a merge forward the daemon asked for has landed above the head your completion names, or your completion names no head; it moved nothing, and the daemon keeps the refusal, so the same call again is answered `HANDOFF_ALREADY_RECORDED`.
-  Read the merge (*Reading a merge of the base*, above), then complete again at the new head with a handoff that names it.
+- `HANDOFF_HEAD_MERGED_FORWARD`: a merge forward the daemon asked for landed above your completion's head, or your completion names no head; it moved nothing, and the daemon keeps the refusal, so the same call again is answered `HANDOFF_ALREADY_RECORDED`.
+  Read the merge (*Reading a merge of the base*), then complete again at the new head with a handoff that names it.
 
 ## A wrong pushed commit
 
