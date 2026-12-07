@@ -23,7 +23,7 @@ Send each finding to the brief's destination.
 
 5. Reconcile the due population, as the lists file says, with step 9's page rule.
 
-6. Keep one fork record for each fork pull request, as the lists file's "The fork record" says.
+6. Keep one fork record for each fork pull request (lists file, "The fork record").
 
 ## Decide
 
@@ -40,7 +40,7 @@ Send each finding to the brief's destination.
 
 9. Refuse with a comment that names the condition:
 
-   - A path under `.github/`: give the adoption route (step 16).
+   - A path under `.github/`: name each path, with the adoption route (step 16) and the other way, in the steps file's words.
 
    - A conflicting head, or a base whose workflows lack the fork entry (`ci-fork.yaml`): ask for an updated push or a retarget.
 

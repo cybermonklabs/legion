@@ -1,6 +1,6 @@
 # Fork contributions: the run read
 
-Read this for step 9's run read in `skill://legion-controller/references/fork-contributions.md`: `legion fork-runs`, its results, and the time rules of an owed first decision and of follow-up work.
+Read this for step 9's run read in `skill://legion-controller/references/fork-contributions.md`: `legion fork-runs`, its results, the time rules of an owed first decision and of follow-up work, and the fixed words of the comments about runs.
 `<owner>/<name>` is the brief's repository, `<sha>` a head, and D the pull request's R2 deadline on its fork record.
 
 ## The read
@@ -9,6 +9,14 @@ Read this for step 9's run read in `skill://legion-controller/references/fork-co
   It prints one JSON object with its `runs` (each `id`, `name`, `path`, `event`, `status`, `conclusion`, `created_at`, `html_url` and `head_sha`) and its `result`: `complete`, `time` when it stopped at `--until`, or `ceiling` when a one-second slice still returns 1,000, so that no slicing can recover it.
   `--until` bounds every request: the command sends no request after it, and a `--until` already past reads nothing and returns `time`.
   Write the call's result and read time on the fork record.
+
+- Keep each run whose `path` starts `.github/workflows/ci-fork.yaml`.
+  GitHub gives a held run `completed` with the conclusion `action_required`.
+  A run is in flight at `queued`, `in_progress`, `waiting`, `pending` or `requested`.
+
+- The jobs of a `ci-fork.yaml` run that is not held: `gh api --paginate 'repos/<owner>/<name>/actions/runs/<id>/jobs?per_page=100'`.
+  A run ran `ci` when a job `ci` or `ci / …` ended `success` or `failure`, and skipped it when each such job reads `skipped`.
+  A run started at the earliest `started_at` of its jobs.
 
 - GitHub returns at most 1,000 results for a run search filtered by `head_sha` or `created` (https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-repository).
   When a search at a head returns 1,000, `legion fork-runs` splits it by `created` time, halves each slice that still returns 1,000, and removes duplicates by run id.
@@ -61,7 +69,20 @@ This is a later head, or a new run at a decided head.
 
 - Each one's finding goes to the brief's destination.
 
-## The two texts
+## The run texts
+
+A comment keeps its fixed words as written:
+
+- no run (step 9): "no run of the fork entry (`ci-fork.yaml`) exists at this head"
+
+- an edit's run (step 9): "only an edit's run exists at this head, and the tests did not run"
+
+- no hold (step 10): "The CI runs at `<sha>` started without a hold, so this route approved none of them: <link to each run>.
+  The route read the diff after they started.
+  A technical review of this head follows."
+
+- not held (step 10): "The CI runs at `<sha>` are not held: <link to each run>.
+  A technical review of this head follows."
 
 - The coverage comment, on `ceiling`:
   "This head has more workflow runs than GitHub lists, so the route cannot read them all.

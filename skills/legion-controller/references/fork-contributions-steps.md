@@ -46,29 +46,19 @@ The journal of each unit:
 - The diff: `git -C <clone> fetch origin +refs/pull/<n>/head:refs/fork/<n> +refs/heads/<base>:refs/base/<base>`, check that `refs/fork/<n>` is `<sha>`, then `git -C <clone> diff refs/base/<base>...refs/fork/<n>`, its digest that output's `sha256sum`.
   The reviewer's copy: `git -C <clone> worktree add --detach "$TMPDIR/fork-route/<n>-<sha>" <sha>`.
 
-- The runs: `legion fork-runs --repo <repo> --head <sha> --until <RFC 3339>` (`fork-contributions-runs.md`), keeping each run whose `path` starts `.github/workflows/ci-fork.yaml`.
-  GitHub gives a held run `completed` with the conclusion `action_required`.
-  A run is in flight at `queued`, `in_progress`, `waiting`, `pending` or `requested`.
-
-- The jobs of a `ci-fork.yaml` run that is not held: `gh api --paginate 'repos/<repo>/actions/runs/<id>/jobs?per_page=100'`.
-  A run ran `ci` when a job `ci` or `ci / …` ended `success` or `failure`, and skipped it when each such job reads `skipped`.
-  A run started at the earliest `started_at` of its jobs.
+- The runs and their jobs, and the words of the comments about runs: `fork-contributions-runs.md`.
 
 - Approve: write `POST repos/<repo>/actions/runs/<id>/approve`.
   Comment: write `POST repos/<repo>/issues/<n>/comments` with `{"body": "…"}`.
 
-A comment keeps its fixed words as written:
+The refusal of a path under `.github/` (step 9) names each such path, the adoption route of step 16 and the `CONTRIBUTING.md` section, and the other way, in these words:
 
-- no run: "no run of the fork entry (`ci-fork.yaml`) exists at this head"
-
-- an edit's run: "only an edit's run exists at this head, and the tests did not run"
-
-- no hold: "The CI runs at `<sha>` started without a hold, so this route approved none of them: <link to each run>.
-  The route read the diff after they started.
-  A technical review of this head follows."
-
-- not held: "The CI runs at `<sha>` are not held: <link to each run>.
-  A technical review of this head follows."
+```text
+This route approves no run of this pull request, because it changes <each path under .github/>.
+A file under .github/ can change what this repository's CI runs and with which rights, so this repository takes such a change only through a maintainer: once the owner asks for it, a maintainer reimplements it on a branch of this repository, credits you, and this pull request stays refused.
+[Pull requests from a fork](https://github.com/<repo>/blob/<default branch>/CONTRIBUTING.md#pull-requests-from-a-fork) in CONTRIBUTING.md describes that route.
+To go on here instead, remove those paths and push again.
+```
 
 ## Review, owner and merge path (steps 12 to 17)
 
