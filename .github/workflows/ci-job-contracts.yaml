@@ -52,6 +52,9 @@ jobs:
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       - name: Write the generated contract files
         run: bun run contracts
+      # The job's if: again: the gate of filter contracts_package names this step
+      # (.github/ci-gates/contracts.contracts_package.py), and check-ci-filters.sh refuses a gate
+      # whose step has no if: on its filter.
       - name: Typecheck contracts
         if: inputs.contracts_package == 'true'
         run: bun run typecheck

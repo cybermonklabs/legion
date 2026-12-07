@@ -3,11 +3,12 @@
 `@legion/contracts` holds the shapes Legion's TypeScript and Go code share:
 the Envoy envelope and subjects, the Dispatch specs the `dispatch` command is built from, Dispatch's HTTP shapes, the Legion daemon's wire shapes, and the limits both languages enforce.
 It has no release of its own; its consumers bundle it.
-`README.md` has the commands and the GitHub and Slack subject hierarchy, and `contracts/register/` names each generated file with the step that writes it.
+`README.md` has the commands and the GitHub and Slack subject hierarchy, and `contracts/register/` names each file `bun run contracts` writes, with the step that writes it.
+`src/dashboard-pages.json` is no such file: `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch` writes it.
 
 ## Rules
 
-- The contract rules, generated files and the commands that write them are in `docs/contracts.md` at the repository root.
+- The contract rules, among them the one for a limit both a server and a client enforce, the generated files and the commands that write them are in `docs/contracts.md` at the repository root.
 
 - A Dispatch shape goes in the `src/dispatch-api-*.ts` module of its area.
   Callers import `src/dispatch-api.ts`, which re-exports every module, and never name a module by path.

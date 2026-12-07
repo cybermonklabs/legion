@@ -266,8 +266,8 @@ artifact before it downloads it.
 The pack's prepack runs pi-legion's `build`, which runs `bun run contracts` first
 (docs/contracts.md), whose emitter steps compile the Dispatch server: the job installs the Go
 packages/envoy/go.mod pins, with no cache, since a release job restores none. The push paths at
-the head of release.yaml name contracts/** and scripts/contracts.ts for the worker image, whose
-plugin stage runs that same pack.
+the head of release.yaml name contracts/**, scripts/contracts.ts and scripts/contracts/** for the
+worker image, whose plugin stage runs that same pack.
 
 ## Why pi_legion_build reads the tags before setup-bun
 

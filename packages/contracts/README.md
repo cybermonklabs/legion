@@ -1,30 +1,35 @@
 # @legion/contracts
 
-This package has no release of its own, so nothing renders its changelog entries: each stays
-readable as the fragment file that holds it, under `.changes/unreleased/`. `CHANGELOG.md` is the
-history before that and stops where the fragments begin.
+This package has no release of its own, so nothing renders its changelog entries:
+each stays readable as the fragment file that holds it, under `.changes/unreleased/`.
+`CHANGELOG.md` is the history before that and stops where the fragments begin.
 
 ## Commands
 
-Run each from this directory.
+Run these in this directory:
 
 - `bun test`; one file: `bun test src/dispatch-tools.test.ts`.
+
 - `bun run typecheck` and `bun run lint`.
-- `bun run contracts` at the repository root writes every generated file, and
-  `bun run contracts:check` there names a stale one and writes nothing.
+
+Run these at the repository root:
+
+- `bun run contracts` writes each file the register's steps generate.
+
+- `bun run contracts:check` names each committed one that is stale, and writes nothing.
 
 ## Generated files
 
-`docs/contracts.md` at the repository root has the rules, and `contracts/register/` names each
-generated file with the step that writes it.
+`docs/contracts.md` at the repository root has the rules.
+`contracts/register/` names each file `bun run contracts` writes, with the step that writes it.
 
-- `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
-  table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
+- `src/dashboard-pages.json`, the dashboard's pages file, is no such file.
+  It is written from the dashboard's route table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
 
 ## GitHub Topic Hierarchy
 
-The GitHub receiver publishes per-resource topics. Consumers subscribe at the
-granularity they need using wildcard patterns.
+The GitHub receiver publishes per-resource topics.
+Consumers subscribe at the granularity they need using wildcard patterns.
 
 ### Base subjects
 
@@ -62,23 +67,37 @@ granularity they need using wildcard patterns.
 The `>` wildcard matches one or more following levels.
 The `*` wildcard matches exactly one level.
 
-`{owner}` and `{repo}` are each one level: a dot in either is written `_`, as
-`sanitizeSubjectSegment` writes one, so `sjawhar/.github` publishes under
-`notifications.github.sjawhar._github`. The spelling is lossy (`a.b` and `a_b`
-share one), so a consumer takes the repository from the payload's `repo`.
+`{owner}` and `{repo}` are each one level:
+a dot in either is written `_`, as `sanitizeSubjectSegment` writes one, so `sjawhar/.github` publishes under `notifications.github.sjawhar._github`.
+The spelling is lossy (`a.b` and `a_b` share one), so a consumer takes the repository from the payload's `repo`.
 
 ### CI check settlement
 
-`notifications.github.{owner}.{repo}.pr.{number}.checks` publishes once a commit of the pull request has its recorded checks and suites settle after the quiet period, whether or not that commit is still the head. The payload's `sha` names the commit, and a consumer decides which commit a settlement stands for.
+`notifications.github.{owner}.{repo}.pr.{number}.checks` publishes once a commit of the pull request has its recorded checks and suites settle after the quiet period, whether or not that commit is still the head.
+The payload's `sha` names the commit, and a consumer decides which commit a settlement stands for.
 
-The payload's `check_runs` names the latest run of each check that has a run id, as `{name, id, conclusion}`, sorted by name. `conclusion` is GitHub's own word for that run (`success`, `failure`, `neutral`, `cancelled`, `skipped`, `timed_out`, `action_required`, `startup_failure` or `stale`), passed on as GitHub gave it, a word GitHub adds later included; `fixtures/checks-settlement/listener-rules.json` holds one, `a_conclusion_github_adds_later`. It is left out where the listener's record holds no word for the run, and a listener of an earlier release sends it for no run. A consumer shows a check by its word and decides by the groups, not by the word: the groups `failed`, `running`, `passed`, `queued`, `cancelled` and `skipped` are the listener's rule, so a word a consumer does not know still lands in one group, and a completed run whose word the listener does not know is in `failed`. `skipped` names each check whose run GitHub concluded `skipped`: that check ran nothing on the commit.
+The payload's `check_runs` names the latest run of each check that has a run id, as `{name, id, conclusion}`, sorted by name.
+`conclusion` is GitHub's own word for that run (`success`, `failure`, `neutral`, `cancelled`, `skipped`, `timed_out`, `action_required`, `startup_failure` or `stale`), passed on as GitHub gave it, a word GitHub adds later included;
+`fixtures/checks-settlement/listener-rules.json` holds one, `a_conclusion_github_adds_later`.
+It is left out where the listener's record holds no word for the run, and a listener of an earlier release sends it for no run.
+A consumer shows a check by its word and decides by the groups, not by the word:
+the groups `failed`, `running`, `passed`, `queued`, `cancelled` and `skipped` are the listener's rule, so a word a consumer does not know still lands in one group, and a completed run whose word the listener does not know is in `failed`.
+`skipped` names each check whose run GitHub concluded `skipped`: that check ran nothing on the commit.
 
-The payload's `statuses` names each commit status the record holds for that commit, as `{context, state, created_at}` in context order, with `state` one of `success`, `failure` and `error` and `created_at` GitHub's RFC 3339 text of when it created the status. The field is left out when the record holds no status. A commit status is no check run: `check_runs`, the status groups and the failing names hold check runs alone, and a status and a check run of one name are two entries. A status has no id, so `created_at` orders two statuses of one context, never `generation`: a settlement that names a context a consumer keeps no status of for that commit, or one with a later `created_at` than the status it keeps of that context, changes those statuses alone where its attempt set is older than the one the consumer keeps, or the same at a `generation` no higher than the kept one, and is newer, and applied whole, only where its attempt set is newer or mixed, or the same at a higher `generation`. A consumer merges the `statuses` of each settlement it applies into the statuses it keeps, one context at a time: the entry with the later `created_at` stands, on an equal one the settlement's where it is applied whole and the kept one where it changes those statuses alone, and a context the settlement leaves out stays as kept (the Legion daemon's `ClassifySettlement` and `mergedStatuses`, `packages/daemon/internal/classify/settlement.go`). Dispatch's CI reconcile records the statuses from GitHub's read of each open head, since GitHub's `status` webhook event names no pull request. `fixtures/checks-settlement/listener-rules.json` holds a settlement with statuses.
+The payload's `statuses` names each commit status the record holds for that commit, as `{context, state, created_at}` in context order, with `state` one of `success`, `failure` and `error` and `created_at` GitHub's RFC 3339 text of when it created the status.
+The field is left out when the record holds no status.
+A commit status is no check run: `check_runs`, the status groups and the failing names hold check runs alone, and a status and a check run of one name are two entries.
+A status has no id, so `created_at` orders two statuses of one context, never `generation`:
+a settlement that names a context a consumer keeps no status of for that commit, or one with a later `created_at` than the status it keeps of that context, changes those statuses alone where its attempt set is older than the one the consumer keeps, or the same at a `generation` no higher than the kept one, and is newer, and applied whole, only where its attempt set is newer or mixed, or the same at a higher `generation`.
+A consumer merges the `statuses` of each settlement it applies into the statuses it keeps, one context at a time:
+the entry with the later `created_at` stands, on an equal one the settlement's where it is applied whole and the kept one where it changes those statuses alone, and a context the settlement leaves out stays as kept (the Legion daemon's `ClassifySettlement` and `mergedStatuses`, `packages/daemon/internal/classify/settlement.go`).
+Dispatch's CI reconcile records the statuses from GitHub's read of each open head, since GitHub's `status` webhook event names no pull request.
+`fixtures/checks-settlement/listener-rules.json` holds a settlement with statuses.
 
 ## Slack Topic Hierarchy
 
-The Slack receiver publishes channel-level and thread-level topics. Consumers
-subscribe at the granularity they need using wildcard patterns.
+The Slack receiver publishes channel-level and thread-level topics.
+Consumers subscribe at the granularity they need using wildcard patterns.
 
 ### Base subjects
 
@@ -97,10 +116,8 @@ subscribe at the granularity they need using wildcard patterns.
 | Thread mention (`app_mention` in thread) | Channel topic + `notifications.slack.{team}.{channel}.thread.{normalized_ts}.mention` |
 | Standalone message (no `thread_ts`) | Channel topic only (no thread envelope) |
 
-**Thread timestamp normalization:** Slack `thread_ts` values contain dots
-(e.g., `1234567890.123456`) which conflict with NATS segment separators. The
-`slackThreadSubject` helper normalizes by replacing `.` with `_`
-(→ `1234567890_123456`), making the thread identifier a single NATS segment.
+**Thread timestamp normalization:** Slack `thread_ts` values contain dots (e.g., `1234567890.123456`) which conflict with NATS segment separators.
+The `slackThreadSubject` helper normalizes by replacing `.` with `_` (→ `1234567890_123456`), making the thread identifier a single NATS segment.
 
 ### Subscription granularity
 

@@ -4440,8 +4440,7 @@ ci-job-contracts.yaml's check job restores go-envoy-test and saves nothing. Its
 so it compiles the Dispatch server and every package it imports. go-envoy is filled by a
 build of the listener and natsd alone, which holds few of those packages; go-envoy-test is filled
 on each push to main by `go test -count=1 -run '^$' ./...` over the envoy module, which builds
-every package of it, and it has an arm64 leg for this job's runner. How many seconds the restore
-saves is not measured here: the job's own runs on its pull request are the measurement.
+every package of it, and it has an arm64 leg for this job's runner.
 
 ## Why a job that writes the contract files restores go-envoy-test
 
@@ -4452,8 +4451,7 @@ under setup-go of the envoy module and a read-only restore of go-envoy-test, the
 each push to main by a build of every package of that module, so the compile finds its objects. A
 job that already restores another family under another setup-go keeps it: its own section says
 what it builds, and a second restore into the same paths fails on the read-only module files the
-first one wrote (ci-job-lint.yaml's restore says so). What the write costs each job is not
-measured here: the job's own runs on the pull request that added it are the measurement.
+first one wrote (ci-job-lint.yaml's restore says so).
 
 ## The server-change soak
 

@@ -9,8 +9,8 @@
 //
 // Nothing here reads the database or opens a listener, as WriteRouteIndex needs neither: the table
 // with its test hooks in and reflection over the Go types its routes name are the whole input.
-// `envoy-dispatch openapi` writes both documents and `--check` holds each committed artifact to
-// them.
+// `envoy-dispatch openapi` writes both documents, and `bun run contracts:check` at the repository
+// root holds each committed artifact to what it writes.
 package api
 
 import (

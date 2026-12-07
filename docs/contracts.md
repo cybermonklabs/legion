@@ -7,19 +7,36 @@ Each rule names the code or the test that holds it; a rule held by review says s
 
 A contract is a shape that one program writes and another reads: an HTTP request or answer, a bus message, a file one program writes and another reads, or a value two languages must agree on.
 Each one this repository generates is an entry of the register, `contracts/register/<id>.yaml`.
+`bun run contracts:check` fails on a generated output that no entry names (`scripts/contracts/drift.ts#inventory`).
 
 ## The writer holds the one source
 
 The program that writes a shape holds its one source, and every other copy is generated from it or held to it by one shared table of cases.
-`bun run contracts:check` fails on a register entry whose source does not exist (`scripts/contracts.ts#checkRegister`).
+`bun run contracts:check` fails on a register entry whose source does not exist (`scripts/contracts/register-check.ts#checkRegister`).
+An entry whose document a Go emitter writes names in its `source.paths` the Go that document is reflected from.
+`bun run contracts:check` fails on each Go file of the emitter step's Go closure that declares a type the document carries as a component schema and that no source path of the entry covers, naming the file and the entry (`scripts/contracts/sources.ts#sourcePathProblems`).
+A declaration matches a component by its name, first letter upper-cased, as the emitter names a component after its Go type (`packages/envoy/internal/dispatch/api/openapi.go#openAPISchemaName`), and by its shape (`scripts/contracts/sources.ts#carriedTypes`).
+A struct matches when its members, named as `encoding/json` names them, are the component's properties, or are among them where it embeds a type its file does not declare; another named type matches a component with no properties.
+So a type of the same name and another shape, as another package may declare, asks for no source path, and a type the emitter renames in its own table of names is not matched: review holds the file that declares it.
+
+## A limit both sides enforce
+
+A limit that both a server and a client enforce is one exported constant of `packages/contracts/src`, which `packages/contracts/scripts/gen-go.ts` writes into Go as `contracts.<Name>`.
+No other file writes that number a second time, in either language.
+`bun run contracts:check` holds the Go copy to the constant (`scripts/contracts/drift.ts#drift`), and review holds that no file writes the number itself.
+
+## Copies across languages
+
+A shape both languages hold is generated, or both read one shared table of cases.
+Held by review until `bun run contracts:check` scans for hand copies.
 
 ## One direction
 
 A shape goes from Go, to the document Go emits (OpenAPI or JSON Schema), to the TypeScript generated from that document.
-A zod schema is the source only where TypeScript alone reads and writes the shape.
-`bun run contracts:check` fails on a step that writes Go from TypeScript, except a `packages/contracts/scripts/gen-go.ts` step whose output names the child that ends it: `envelope`, `closed-sets` or `events` (`scripts/contracts.ts#checkRegister`).
-A TypeScript file a step's command names is its `ts_closure`, so its imports are read as its inputs, or one of the step's declared inputs or outputs (`scripts/contracts.ts#stepProblems`).
-Those imports are its relative imports, which `bun build --packages=external` follows, and, transitively, each workspace package it imports by name as Bun resolves it, which that build leaves out, with that package's `package.json`; an installed package is not one of them, since `bun.lock` and the pins in `package.json` stand for it (`scripts/contracts.ts#tsClosure`).
+A zod schema is the source only where TypeScript alone reads and writes the shape; review holds that.
+`bun run contracts:check` fails on a step that writes Go from TypeScript, except a `packages/contracts/scripts/gen-go.ts` step whose output names the child that ends it: `envelope`, `closed-sets`, `events` or `cli-actions-go` (`scripts/contracts/register-check.ts#checkRegister`).
+A TypeScript file a step's command names is its `ts_closure`, so its imports are read as its inputs, or one of the step's declared inputs or outputs (`scripts/contracts/steps.ts#stepProblems`).
+Those imports are its relative imports, which `bun build --packages=external` follows, and, transitively, each workspace package it imports by name as Bun resolves it, which that build leaves out, with that package's `package.json`; an installed package is not one of them, since `bun.lock` and the pins in `package.json` stand for it (`scripts/contracts/inputs.ts#tsClosure`).
 
 ## Generators and their versions
 
@@ -33,7 +50,7 @@ Those imports are its relative imports, which `bun build --packages=external` fo
 | `packages/contracts/scripts/gen-api.ts` with json-schema-to-typescript | 16.0.0 | an exact version in `packages/contracts/package.json` | the TypeScript types of the envelope schema and of the Dispatch frame schema |
 
 A Go library is pinned by a `require` of the module that uses it, a Go tool by a `tool` directive in `tools/go.mod`, and a TypeScript generator by an exact version in a `package.json`.
-`bun run contracts:check` fails on a generator without its pin (`scripts/contracts.ts#checkRegister`).
+`bun run contracts:check` fails on a generator without its pin (`scripts/contracts/pins.ts#pinProblem`).
 A change that adds a generator adds its row here in the same pull request.
 `packages/contracts/scripts/gen-go.ts` run by itself, outside those two commands, formats with the gofmt on PATH where the tree holds no `packages/envoy/go.mod` or the host has no `go`, so its output there holds no pin.
 
@@ -41,24 +58,40 @@ A change that adds a generator adds its row here in the same pull request.
 
 Each register entry names its `id`, `family`, `owner` and `release` (the release tag prefixes of the programs that ship it); its `baseline_path` (the document's path in a release made before releases attached documents, or `{none: <reason>}`); its `source`; each `step` with its generator, its inputs and its outputs; every `writer` and every `reader`, each with the `releases` that ship it; and its `compatibility`: `oasdiff`, `corpus`, `cases`, `replay` or `{none: <reason>}`.
 A generator step also names its `list`, the command that prints every output its generator can write.
+An output names, where they apply, its `tracked` mark (the commit rule, below), the `exception` child that ends the gen-go.ts step that writes it, and its `sources` with the `multiple_sources` child that ends an output of more than one source.
 A writer or reader in another repository names that repository, and is neither looked for nor held to this repository's release prefixes.
 A register file holds no other key: a misspelled one fails its load.
-`bun run contracts:check` prints every entry and fails on a register that holds no entry at all, a missing field, an empty `release`, a writer or reader without `releases`, a release prefix no `release-push.sh` call in `.github/workflows` tags, an entry source, output, writer, repository-local reader or step input that does not exist, a step input that is a directory, one output two steps write, and an output a generator lists or a step writes that no entry names.
+`bun run contracts:check` prints every entry and fails on each of these:
+
+- a register that holds no entry at all, and a register file that is not YAML, is not named `<id>.yaml` or holds a key the register does not know;
+
+- an entry without `family`, `owner`, `release`, `baseline_path`, `compatibility` or `source.paths`, an empty `release`, and a `compatibility` of `{none: <reason>}` with no reason;
+
+- a writer or reader without `releases`, and a release prefix of an entry or of a reader that no `release-push.sh` call in `.github/workflows` tags;
+
+- a source path, the file of a source symbol, a writer and a reader in this repository that does not exist;
+
+- a step input that matches nothing and that no step writes, a step input that is a directory, a `ts_closure` that is no file, and a TypeScript file a step's command names that its `ts_closure`, inputs and outputs do not name;
+
+- one output two steps write, a step that writes no file at an output it declares, and an output a generator lists or a step writes that no entry names;
+
+- an output of more than one source whose entry names no `multiple_sources` child, a Go file the source paths of an emitter's entry do not cover, a generator without its pin, and a step that writes Go from TypeScript outside the gen-go.ts exception.
+
 Each of this repository's own script generators is asked for its outputs whatever the register holds, so deleting the entries of one names its outputs rather than leaving them checked by nothing; `bun run contracts` refuses an empty register too, and writes nothing.
-`scripts/contracts.test.ts` holds each of these.
+The rows of `scripts/contracts/register-check.test.ts`, `scripts/contracts/step-problems.test.ts`, `scripts/contracts/steps.test.ts`, `scripts/contracts/write.test.ts`, `scripts/contracts/drift.test.ts` and `scripts/contracts/pins.test.ts` hold each of these, running the command or the function it runs.
 
 ## The commands
 
 - `bun run contracts` runs every step of the register in dependency order and writes every output into the tree, then `packages/contracts/generated/stamp.json`, the inputs it read and a digest of each directory listing it read.
   It needs `go` and `bun`, and names a missing one before any step runs.
-  It reads its inputs before the steps run, and writes no stamp when an input or a directory listing it records changed while they ran, naming it, since the outputs may come from the earlier bytes (`scripts/contracts.ts#writeContracts`).
+  It reads its inputs before the steps run, and writes no stamp when an input or a directory listing it records changed while they ran, naming it, since the outputs may come from the earlier bytes (`scripts/contracts/run.ts#writeContracts`).
   An output that already holds its render is left alone, and a changed one is written whole and renamed into place, its temporary file outside every directory the stamp lists: a run beside another over the same inputs changes no output and no listing.
   Two runs at once over inputs that change while they run are not made safe beyond that: the run that sees the change writes no stamp.
   Each package script that builds, type-checks or tests with an output (`bun test`, `bun build`, `vite build`, `tsc`) runs it first, and no install script generates anything.
   A CI job that reads an output runs it in a step of its own after its install, and its filter reads what the command reads (`.github/ci-notes/ci.md`, "contract_outputs").
   An image builds the outputs in the stage that runs the package script, which therefore holds Go and the register (`packages/envoy/docker/Dockerfile`'s web stage, `packages/daemon/docker/worker.Dockerfile`'s plugin stage).
 
-- `bun run contracts:check` runs the same steps into a scratch directory, compiling Go through `go -overlay` so a compile reads the regenerated files rather than the committed copies, and fails naming each committed output that differs.
+- `bun run contracts:check` runs the same steps into a scratch directory, compiling Go through `go -overlay` so a compile reads the regenerated files rather than the committed copies, and fails naming each committed output that differs (`scripts/contracts/run.ts#checkContracts`).
   CI's `contracts / check` job runs it on the checkout as it came.
 
 - A `bun test` whose `bunfig.toml` names `packages/contracts/scripts/stamp-preload.ts` (the root's, and each package's whose tests read an output), and the dashboard's `vite build`, fail at once when an output is missing or the stamp no longer matches an input, naming `bun run contracts` and each path that differs (`packages/contracts/scripts/contracts-stamp.ts#assertContractsFresh`).
@@ -72,16 +105,18 @@ A module outside `packages/contracts` imports one as `@legion/contracts/generate
 
 A generated Go file is committed only where `go build` or `go test` reads it, one file per source, with Go's one-line `// Code generated ... DO NOT EDIT.` header.
 Every other generated file is a build output that git ignores, except the tracked files a register entry marks `tracked` with its reason and the child that ends it.
-Never edit a generated file: change its source and run `bun run contracts`.
-`bun run contracts:check` fails on an output its entry marks `tracked` that git does not track or that names no reason or child, a generated file other than Go that git tracks with no such mark or that lies outside `packages/contracts/generated/`, any file under `packages/contracts/generated/` that git tracks and no entry names, and a committed Go file without that one-line header before its `package` clause (`scripts/contracts.ts#drift`).
-It also fails on an output with more than one source whose entry names no `multiple_sources` child that ends that (`scripts/contracts.ts#checkRegister`).
+Never edit a generated file: change its source and run its generator.
+That is `bun run contracts` for each file it writes; `packages/contracts/src/dashboard-pages.json`, which the register holds as a source, is written by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
+`bun run contracts:check` fails on an output its entry marks `tracked` that git does not track or that names no reason or child, a generated file other than Go that git tracks with no such mark or that lies outside `packages/contracts/generated/`, any file under `packages/contracts/generated/` that git tracks and no entry names, and a committed Go file without that one-line header before its `package` clause (`scripts/contracts/drift.ts#drift`).
+It also fails on an output with more than one source whose entry names no `multiple_sources` child that ends that (`scripts/contracts/register-check.ts#checkRegister`).
 
 ## The wire-package import rule
 
 A package a client imports to read the wire imports the standard library and named leaf packages only: no `net/http` and no server package.
-`packages/envoy/listenerwire/deps_test.go` holds it for the listener's wire package.
+`packages/envoy/listenerwire/deps_test.go` holds it for the listener's wire package, whose one leaf package is `packages/envoy/httpoutage`.
 A wire package holds protocol declarations only, among them pure helpers that construct, parse or validate those declarations, and no transport or server implementation.
-Held by review.
+The program that writes a contract declares it in such a package, one a client in another module can import, which imports no server code.
+Held by review, beside that test.
 
 ## The export-map rule
 
@@ -98,16 +133,6 @@ Held by review.
 Each operation of a first-party HTTP API answers one shape per status, the shape its document declares.
 Held by review.
 
-## The refusal shape
-
-A new server refuses with `{code, error}`: a code a program branches on, and the text a person reads.
-Held by review.
-
-## Copies across languages
-
-A shape both languages hold is generated, or both read one shared table of cases.
-Held by review until `bun run contracts:check` scans for hand copies.
-
 ## Integer bounds and null lists
 
 A 64-bit integer a TypeScript reader decodes carries a bound at or below 2^53 − 1, and a list that may be absent is declared so in the document, never sent as `null` where the document says a list.
@@ -122,4 +147,13 @@ Held by review, which re-runs those commands at the head and reads a disposition
 
 Change a contract so that the readers already deployed can still read it: no rollout updates both sides at once.
 A change that a deployed reader cannot read is agreed with that reader's owner first, and lands in the release after the one that stops reading the old shape.
+Removing a route or a shape is such a change: it lands only in the release after every caller in each shipped program has stopped using it, so no caller still serving calls what is gone.
 Held by review.
+
+## The refusal shape
+
+Each API declares its refusal bodies in its emitted document: each operation names the body it answers at each refusal status.
+Dispatch's two documents do, which `TestARefusalStatusAlsoAnswersThePlainErrorBody` and `TestTheV2DocumentListsEveryCodeItCanAnswer` in `packages/envoy/internal/dispatch/api/openapi_test.go` hold.
+A new server refuses with one shape, Dispatch's `ErrorBody`: `{"code": "<CODE>", "error": "<sentence>"}`, a code a program branches on and the sentence a person reads.
+It is `errorBody` in `packages/envoy/internal/dispatch/api/server.go`, which the emitter declares as `components.schemas.ErrorBody` of the `/api/v2` document.
+Held by review for a new server.
