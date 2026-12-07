@@ -112,7 +112,7 @@ func rowDatabases(t *testing.T, conn *pgx.Conn, prefix string) []string {
 // dropDatabases drops each of names that exists, on conn, ending any session still on it, as a
 // sweep does: a row drops what it made whatever state it failed in. A drop that fails fails t and
 // leaves the rest to be tried. Each drop is a drop span of t's (testdbcost).
-func dropDatabases(t *testing.T, conn *pgx.Conn, names ...string) {
+func dropDatabases(t testing.TB, conn *pgx.Conn, names ...string) {
 	t.Helper()
 	for _, name := range names {
 		drop := testdbcost.Start(t, "drop", "storetest_test.dropDatabases", testdbcost.String("database", "test"), testdbcost.DB(name))
@@ -158,7 +158,7 @@ func currentLogin(t *testing.T, conn *pgx.Conn) string {
 // (cloneStatement) that runs with JIT off, as every database a test makes is (docs/testing.md, "A
 // database a Go test creates"). The create and the turn of JIT off are one create span of t's
 // (testdbcost).
-func createRowDatabase(t *testing.T, conn *pgx.Conn, name string) {
+func createRowDatabase(t testing.TB, conn *pgx.Conn, name string) {
 	t.Helper()
 	ctx := context.Background()
 	create := testdbcost.Start(t, "create", "storetest_test.createRowDatabase", testdbcost.String("database", "test"),
@@ -179,7 +179,7 @@ func createRowDatabase(t *testing.T, conn *pgx.Conn, name string) {
 // clone's name holds no 16 hex and login key after the prefix, so no sweep takes it for a
 // template; rowAdmin drops it with the rest. The create and the turn of JIT off are one create span
 // of t's (testdbcost).
-func cloneRowTemplate(t *testing.T, conn *pgx.Conn, s scheme, template string) string {
+func cloneRowTemplate(t testing.TB, conn *pgx.Conn, s scheme, template string) string {
 	t.Helper()
 	ctx := context.Background()
 	clone := randomName(t, s.prefix+"clone_")
