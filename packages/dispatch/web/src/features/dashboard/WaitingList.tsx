@@ -287,6 +287,7 @@ export function WaitingList({
           <p
             className={`text-3xl leading-none font-semibold tabular-nums ${pageInkText}`}
             data-testid="dashboard-waiting-count"
+            {...{ elementtiming: "issue-page-content" }}
             {...authorText}
           >
             {items.length}

@@ -98,6 +98,8 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/limits":        {target: "/api/v1/limits", fromMemory: "the limits are constants"},
 	"GET /api/v1/deploys":       {target: "/api/v1/deploys?repo=acme/widgets", statement: statementOf(`\bfrom\s+deploys\b`)},
 	"GET /api/v1/projects":      {target: "/api/v1/projects", statement: statementOf(`\bcoalesce\(open_asks\.total\b`)},
+	"GET /api/v2/legion/admission-blocks": {target: "/api/v2/legion/admission-blocks",
+		statement: statementOf(`\bfrom\s+legion_settings\s+s\s+left\s+join\s+legion_current\b`)},
 	"GET /api/v1/projects/{key}/artifacts": {target: "/api/v1/projects/$project/artifacts",
 		statement: statementOf(`\bfrom\s+artifacts\s+where\s+project_key\s*=\s*\$1\s+and\s+not\s+is_primary\b`)},
 	"GET /api/v1/projects/{key}/controller": {
