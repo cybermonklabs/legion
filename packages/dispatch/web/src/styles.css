@@ -1418,11 +1418,9 @@ html:has([data-issue-page])
 
    The sheet says it is expanded on the document element (`data-margin-sheet-expanded`,
    `MarginSheet.tsx`), and the rule takes no `:has()` search for it: under
-   `body:has([data-testid="margin-sheet"][data-expanded="true"])` every element the page added
-   had the browser search the whole document for the sheet again, below 80rem. The largest
-   issue's Conversation at 390 px spent 4.6 s in style recalculations of about 10,000 elements
-   each, after 2,691 such searches of the body, where with the attribute it spent 0.7 s of about
-   380 elements each. */
+   `body:has([data-testid="margin-sheet"][data-expanded="true"])` every element the page adds
+   would have the browser search the whole document for the sheet again, below 80rem, which on
+   the largest issue's Conversation would cost seconds of style recalculation. */
 @media (width < 80rem) {
   html[data-margin-sheet-expanded] .dispatch-action-bar {
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `top` inline beside a selection, and only this beats it. */

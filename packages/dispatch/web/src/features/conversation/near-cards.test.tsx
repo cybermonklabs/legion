@@ -53,10 +53,10 @@ function card(id: string): Element {
 /** The cards of a list: its first cards (`FIRST_CARDS`) and two after them. */
 const DRAWN = Array.from({ length: FIRST_CARDS + 2 }, (_, index) => `card-${index}`);
 
-// The list's first cards read as they are drawn, as every card did before the hold; a card after
-// them holds its references' reads until the browser reports it near the screen, and then for
-// good - leaving the screen again, or cards drawn above it, hold nothing again. The card's flip
-// draws its wrapper and the references under it, never the card itself.
+// The list's first cards read as they are drawn; a card after them holds its references' reads
+// until the browser reports it near the screen, and then for good - leaving the screen again, or
+// cards drawn above it, hold nothing again. The card's flip draws its wrapper and the references
+// under it, never the card itself.
 test("a card after the list's first holds its references' reads until it comes near the screen, then for good, and its flip draws the card no more", async () => {
   const control = installIntersectionObserver();
   cardDraws.clear();

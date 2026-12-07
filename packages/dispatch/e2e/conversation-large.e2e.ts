@@ -12,14 +12,12 @@ import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
 /*
- * The Conversation of the largest issue in production, exercised by the `c-large-ci` check.
- * The Conversation tab of that issue crashed the page. A replay on `main` named the cause: from
- * the press on Conversation the tab drew every card in one synchronous React commit - one long
- * task of 7.9 s, 12.6 s of long tasks in all, and 13 s until all 1,199 of its cards were drawn -
- * because it read every comment of the issue in one request and drew a card for each thread at
- * once. The fix reads the paged comments route (`GET /api/v1/issues/{key}/comments?order=activity`,
- * `{threads, before, remaining}`, which holds no comment on an ask: those come with the asks
- * read) across every page, and draws the cards in small steps.
+ * The Conversation of the largest issue in production. The tab reads the paged comments route
+ * (`GET /api/v1/issues/{key}/comments?order=activity`, `{threads, before, remaining}`, which
+ * holds no comment on an ask: those come with the asks read) across every page, and draws the
+ * cards in small steps: a tab that read every comment in one request and drew a card for each
+ * thread at once would draw them all in one synchronous React commit, one task of seconds on an
+ * issue this large.
  *
  * The rows read the issue `conversation-large-seed.ts` writes: that issue's proportions with a
  * margin above its 2,830 comments (1,125 comment threads, 2,025 replies, 350 comments on asks),
@@ -32,27 +30,22 @@ import { asUser } from "./users";
  * roots, and that its walk reached the page whose `before` is null; they bound the draw at 10 s
  * from the press and every long task of the page from the press on at 500 ms, and fail on any
  * error the page records. Row C makes the comments read fail and holds the tab to saying so while
- * it draws the asks, messages and handoffs the other reads returned. The tab before this change
- * failed all three: rows A and B on the long task and on the paged route, which it never read, and
- * about the 10 s itself - on an issue pod of two cores it drew every card of this seed 10.2 s and
- * 10.4 s after the press in one run and inside 10 s in another, each time in one task of 7.5 to
- * 8.4 s - and row C because a failed comments read took the whole tab down to
- * `Could not load the conversation.`
+ * it draws the asks, messages and handoffs the other reads returned.
  *
  * Each row reads a wall clock, so the file runs in the `chromium-alone` project, with the machine
  * to itself (`clockSpecNames` in `e2e/configurations.ts`): `bun run e2e --
  * --project=chromium-alone e2e/conversation-large.e2e.ts --workers=1`.
  *
  * The three rows read one seed, written once before the first of them: the seed takes about a
- * minute, most of it the block index's drain, and rows that each wrote their own paid it three
- * times. So the rows are one serial group, which replaces the suite's reset before every row
+ * minute, most of it the block index's drain, and rows that each wrote their own would pay it
+ * three times. So the rows are one serial group, which replaces the suite's reset before every row
  * (`freshDatabase`, `e2e/test.ts`) with none; its `beforeAll` empties the database once
  * (`resetDatabase`) and then seeds, with five minutes for both. The rows run in order in the
  * worker that seeded, and a row that fails skips the rows after it. Each row still opens a
  * browser context and a page of its own, signed in as alice, and closes them. The page writes
  * alice's read marks as she reads, of the issue and of each thread she wrote in (`ReaderMarks`),
  * so a `beforeEach` puts them back as the seed left them: each row opens the issue with what she
- * had read before any row, as a row on a seed of its own did, and pays those marks' writes and
+ * had read before any row, as a row on a seed of its own would, and pays those marks' writes and
  * the redraws their answers make in its own measured window.
  *
  * The press is a timer of the page's own that clicks the tab, as `agent-workspace-timing.e2e.ts`
@@ -63,17 +56,17 @@ import { asUser } from "./users";
  *
  * The draw is read in the page for the same reason. Every Playwright action takes a trace snapshot
  * of the page, which walks the whole document in the page's own main thread: a read of the list
- * every 100 ms from the test took 4.8 s of the measured window in a CPU profile of row A, the
- * test's work and not the tab's. So the timer that presses also installs an observer of the
- * document, which records the page's clock the first time the list holds every card of the seed
- * and no other, and what the list holds at the bound; the row waits for that record with one
- * action and reads it once.
+ * every 100 ms from the test would spend seconds of the measured window, the test's work and not
+ * the tab's. So the timer that presses also installs an observer of the document, which records
+ * the page's clock the first time the list holds every card of the seed and no other, and what
+ * the list holds at the bound; the row waits for that record with one action and reads it once.
  */
 
 // The rows measure the page's own main thread, and a trace measures into it: every Playwright
 // action, a `waitForFunction` and an `evaluate` included, takes a trace snapshot that walks the
-// whole document in that thread. The snapshot at the end of `drawnInPage`'s wait was one task of
-// 396 ms after the draw, inside the window the rows measure. So no row of this file is traced.
+// whole document in that thread. The snapshot at the end of `drawnInPage`'s wait would be a task
+// of hundreds of milliseconds after the draw, inside the window the rows measure. So no row of
+// this file is traced.
 test.use({ trace: "off" });
 
 declare global {
@@ -96,17 +89,17 @@ declare global {
 }
 
 /** How long the hook has for the seed's minute (`test.beforeAll`, below), and each row for its
- *  reads and bounds: the five minutes each row had when it wrote a seed of its own. */
+ *  reads and bounds. */
 const ROW_MS = 300_000;
 
-/** How long after the press the tab has to draw every card (the check `c-large-ci`). */
+/** How long after the press the tab has to draw every card. */
 const DRAW_BOUND_MS = 10_000;
 
 /** How long a row goes on reading the list past that bound, so a failure says when the tab did
- *  draw every card: the tab before this change drew the largest issue's in 13 s. */
+ *  draw every card. */
 const DRAW_WATCH_MS = 60_000;
 
-/** The longest a task of the page may run from the press on (the check `c-large-ci`). */
+/** The longest a task of the page may run from the press on. */
 const LONG_TASK_MS = 500;
 
 /** How long a row goes on recording the page's tasks once every card is drawn: the newest card on
@@ -169,7 +162,7 @@ async function commentPage(response: Response, url: URL): Promise<CommentPage> {
 /**
  * Installs, before the page's own scripts, an observer of every long task the page runs (buffered,
  * so the tasks before it was installed count too), and records every error the page throws or
- * logs, a crash among them, and every answer of the paged comments route of `key`.
+ * logs, a `crash` among them, and every answer of the paged comments route of `key`.
  */
 async function watchPage(page: Page, key: string): Promise<PageWatch> {
   await page.addInitScript(() => {

@@ -24,8 +24,8 @@ function projectKeys(projects: readonly Project[]): ReadonlySet<string> {
 /** The keys of the projects the page holds, or undefined while it holds no list: observed, and
  *  never read for this. Every body observes the one list, so under a hold (`ReferenceReadsHeld`)
  *  the observer stays unsubscribed and reads the list the cache holds as it renders: a thousand
- *  bodies each subscribing to it cost the page a scan of every observer the list already had,
- *  each time one more subscribed. */
+ *  bodies each subscribing to it would cost the page a scan of every observer the list already
+ *  has, each time one more subscribes. */
 export function useProjectKeys(): ReadonlySet<string> | undefined {
   return useQuery({
     ...projectsQuery(),

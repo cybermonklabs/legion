@@ -1283,12 +1283,12 @@ const ConversationTurn = memo(function ConversationTurn({
  * holds it and the `resetKey` stands, whatever is listed above it. The steps are this component's
  * own state, so a step draws this list alone and not the tab around it: the tab's commit measures
  * the reader's place (`ViewportAnchor`, whose `enabled` reads the page's style to find what
- * scrolls) and draws the docked composer again, which on the largest issue cost each step 46 to
- * 76 ms at 390 px. A step only adds cards below the ones drawn, so it moves nothing above the
- * reader, which is all a commit of the tab measures for. `turnProps` gives each card's props as
- * the tab's latest render defines them. The tab waits for the card a link names to be on the
- * page, so this tells it whether that card (`focusId`) is drawn (`onFocusDrawn`) each time that
- * changes, and the tab renders for it then alone.
+ * scrolls) and draws the docked composer again, which on the largest issue would cost each step
+ * tens of milliseconds at 390 px. A step only adds cards below the ones drawn, so it moves nothing
+ * above the reader, which is all a commit of the tab measures for. `turnProps` gives each card's
+ * props as the tab's latest render defines them. The tab waits for the card a link names to be on
+ * the page, so this tells it whether that card (`focusId`) is drawn (`onFocusDrawn`) each time
+ * that changes, and the tab renders for it then alone.
  */
 function DrawnTurns({
   cards,
@@ -1387,7 +1387,8 @@ export function ConversationTab({
   });
   // The comments come a page of threads at a time, the newest activity first, and the tab walks
   // every page itself (below), drawing what has come while the rest is out: the largest issue
-  // holds over a thousand threads, and one read of them all, drawn at once, crashed the page.
+  // holds over a thousand threads, and one read of them all, drawn at once, would hold the page
+  // for seconds.
   // The route answers no comment on an ask: the asks read carries those, in each ask's thread.
   const comments = useInfiniteQuery(conversationCommentsQuery(issueKey));
   const { fetchNextPage, hasNextPage, isFetching, isFetchNextPageError } = comments;

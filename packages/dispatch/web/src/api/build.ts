@@ -10,7 +10,8 @@ declare const __DISPATCH_BUILD__: string;
  * a page served by Vite's dev server (it loads `/src/main.tsx`) names instead, else nothing where
  * neither is defined (bun's test runner defines no build ID). Read anew on each call, from the
  * scripts of the page's `<head>` alone, where the built page loads its entry chunk: every request
- * calls this, and a walk of the whole document cost a large Conversation seconds of its draw.
+ * calls this, and a walk of the whole document would cost a large Conversation seconds of its
+ * draw.
  */
 export function runningBuild(): string {
   for (const script of document.head.querySelectorAll<HTMLScriptElement>("script[src]")) {

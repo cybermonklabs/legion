@@ -30,11 +30,11 @@ function covering(
  * the commit that drew the last ones, each step as many cards as `STEP_BUDGET_MS` holds at the
  * cost per card the step before it measured (`performance.now()`, from the task that asked for the
  * step to its commit), until every card is drawn. So the largest Conversation is drawn in many
- * short tasks rather than one commit of a thousand cards, which held the page for seconds and
- * crashed it, and the reader can scroll and press between them. A new `resetKey` (another issue,
- * another filter) starts again at `FIRST_STEP`. Under one `resetKey` a card drawn stays drawn
- * while `cards` holds it: cards listed above it (a new conversation, one whose activity moved it
- * up) carry the count on past it, and cards that grow the list below, as a page of older comments
+ * short tasks rather than one commit of a thousand cards, which would hold the page for seconds,
+ * and the reader can scroll and press between them. A new `resetKey` (another issue, another
+ * filter) starts again at `FIRST_STEP`. Under one `resetKey` a card drawn stays drawn while
+ * `cards` holds it: cards listed above it (a new conversation, one whose activity moved it up)
+ * carry the count on past it, and cards that grow the list below, as a page of older comments
  * lands, are drawn by the steps from where the count stands.
  */
 export function useDrawnCount(cards: readonly { readonly id: string }[], resetKey: string): number {

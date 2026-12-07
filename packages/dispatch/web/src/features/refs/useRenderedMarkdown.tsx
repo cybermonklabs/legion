@@ -633,9 +633,9 @@ export function useRenderedMarkdown(
   // and mounts neither its references' portals nor its pictures' until the hold ends. React gives
   // each portal's container a listener for every event it delegates, about 150, and each
   // reference draws a tree with observers of its own: on the largest issue's Conversation, every
-  // reference of a thousand bodies, which the page kept and its collector traced while the reader
-  // had scrolled to none of them. A held reference's element holds its words instead (below), so
-  // the body reads as its text.
+  // reference of a thousand bodies, which the page would keep and its collector trace while the
+  // reader has scrolled to none of them. A held reference's element holds its words instead
+  // (below), so the body reads as its text.
   const held = useContext(ReferenceReadsHeld);
   const [referenceAnchors, setReferenceAnchors] = useState<readonly ReferenceAnchor[]>(NO_ANCHORS);
   const [pictureAnchors, setPictureAnchors] = useState<readonly PictureAnchor[]>(NO_PICTURES);

@@ -13,8 +13,8 @@ import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 /**
  * Which cards of the Conversation's list have come near the screen, so a card far from it holds
  * the reads of the references it draws (`ReferenceReadsHeld`). The largest issue's list draws a
- * thousand cards in a few seconds, and every reference of every card read its target as it was
- * drawn, though the reader had scrolled to none of them: about 2,160 reads on open.
+ * thousand cards in a few seconds, and without the hold every reference of every card would read
+ * its target as it is drawn, though the reader has scrolled to none of them.
  *
  * One `IntersectionObserver` watches each top-level card of the list (`li[data-turn]`) as it is
  * drawn, which the list's own change of children says (a `MutationObserver` of the list, as
@@ -26,7 +26,7 @@ import { ReferenceReadsHeld } from "../refs/reference-reads-held";
  */
 
 /** How many of the list's first cards hold no read: a screenful of cards at any width, whose
- *  references read their targets as they are drawn, as every card's did before the hold. */
+ *  references read their targets as they are drawn. */
 export const FIRST_CARDS = 20;
 
 /** How far above and below the screen a card counts as near: two screens each way. */

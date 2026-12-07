@@ -295,9 +295,9 @@ export function MarginSheet({
   }, [dialog.containerRef, modalSheet]);
   // Whether a sheet stands expanded, on the document element, which `styles.css` reads to dock
   // the editor's selection bar: by the sheet's own expanded state alone, in Details and the
-  // column as in the compact sheet, as the rule read the sheet's `data-expanded` before. An
-  // attribute rather than a `:has()` search for the sheet: under one, every element the page
-  // added had the browser search the whole document for it again.
+  // column as in the compact sheet, the state its `data-expanded` says. An attribute rather than
+  // a `:has()` search for the sheet: under one, every element the page adds would have the
+  // browser search the whole document for it again.
   useLayoutEffect(() => {
     if (!sheet.expanded) return;
     expandedSheets += 1;

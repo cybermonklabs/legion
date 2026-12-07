@@ -260,7 +260,7 @@ export function AskRecipients({
   // only asks once the sign-in read says the principal is a user, so nothing without the scope
   // cycles on a 403. A card far off the screen in a long list (`ReferenceReadsHeld`) reads both
   // as the cache holds them and follows neither until it comes near: every ask of the largest
-  // issue's Conversation observed them.
+  // issue's Conversation would observe them.
   const subscribed = !useContext(ReferenceReadsHeld);
   const human = useIsHuman({ subscribed });
   const readsSubscribers = subscription !== undefined && human;
