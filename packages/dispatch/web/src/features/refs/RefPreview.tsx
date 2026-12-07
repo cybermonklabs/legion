@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery } from "../../api/queries";
+import { openInteractiveScope } from "../../api/read-purpose";
 import type { DisplayTree } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
 import { LabelPill, StatusPill } from "../../components/Pill";
@@ -831,6 +832,14 @@ export function RefPreviewHost(_props: { surface?: DispatchReadingSurface }): Re
     observer.observe(document.body, { childList: true, subtree: true });
     return () => observer.disconnect();
   }, [queryClient, target]);
+
+  // A hover opens no scope of a person's read (`read-purpose.ts`). The open card's body reads
+  // what the target's text cites. So the host opens a scope in the commit that opens the card,
+  // before those reads start, and they are the person's.
+  const openTarget = current?.phase === "open" ? current.target : undefined;
+  useLayoutEffect(() => {
+    if (openTarget !== undefined) openInteractiveScope(queryClient);
+  }, [openTarget, queryClient]);
 
   const openAnchor = current?.phase === "open" ? current.target.anchor : undefined;
   useEffect(() => {

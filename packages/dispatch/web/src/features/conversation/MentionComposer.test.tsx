@@ -5,6 +5,7 @@ import { type MutationKey, onlineManager, QueryClientProvider } from "@tanstack/
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, an IME composition key, an edit into the control a send holds read-only, the same-batch pairs inside act, and the hand-made beforeinput an edit's blocks are followed by
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { http } from "msw";
 import { type ComponentProps, createRef, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -18,6 +19,7 @@ import {
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRequests } from "../../__tests__/network";
 import {
   architectureTree,
   issueCollaborators,
@@ -27,6 +29,7 @@ import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
+import { watchReadGestures } from "../../api/read-purpose";
 import type {
   Agent,
   AskRead,
@@ -498,6 +501,37 @@ test("an emptied draft takes its pills with it at once", async () => {
     expect(screen.queryByRole("region", { name: "References" })).toBeNull();
   } finally {
     realClock();
+    view.unmount();
+  }
+});
+
+// Typing opens no scope of a person's read (`read-purpose.ts`). The name of a reference the
+// person typed, which its pill waits on, is read as theirs all the same: the draft opens a scope
+// as its typing rests. The page's watch of presses is on here, and nothing is pressed: the field
+// takes the focus, and the words are typed.
+test("the name of a reference typed into the draft is read as the person's", async () => {
+  // What each read of CORE-2's summary named itself for, which this row answers itself.
+  summaryRead.mockRestore();
+  const named: (string | null)[] = [];
+  answerRequests(
+    http.get("/api/v1/issues/CORE-2/summary", ({ request }) => {
+      named.push(request.headers.get("Dispatch-Web-Read"));
+      return Response.json(summaryOf("CORE-2"));
+    })
+  );
+  const { queryClient, view } = renderComposer();
+  const stopWatching = watchReadGestures(queryClient, window);
+
+  try {
+    const field = screen.getByLabelText("Comment");
+    act(() => field.focus());
+    await userEvent.setup().keyboard("See CORE-2");
+    await waitFor(() => expect(named).toHaveLength(1));
+    expect(named).toEqual(["interactive"]);
+    const pills = await screen.findByRole("region", { name: "References" });
+    await waitFor(() => expect(pillsDrawn(pills)).toEqual([CORE_2]));
+  } finally {
+    stopWatching();
     view.unmount();
   }
 });

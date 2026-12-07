@@ -2,6 +2,7 @@ import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the hover-intent sites below need a pointer event user-event cannot send (a pointerType, a held button, a relatedTarget), and `scroll` has no user-event form at all.
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { http } from "msw";
 import { type ReactNode, useEffect, useRef } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
 
@@ -9,6 +10,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRequests } from "../../__tests__/network";
 import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError } from "../../api/client";
@@ -1582,6 +1584,55 @@ function commentRead(overrides: Partial<CommentRead["comment"]> = {}): CommentRe
     replies: [],
   };
 }
+
+// A hover opens no scope of a person's read (`read-purpose.ts`). What the open card's body cites
+// is read for the person hovering all the same: the card's opening opens a scope.
+test("a reference in an open card's body is read as the person's", async () => {
+  const getIssue = mockIssues();
+  const getComment = spyOn(api, "getComment").mockResolvedValue(
+    commentRead({ body: "Blocked on CORE-2." })
+  );
+  // What each read of CORE-2's summary named itself for.
+  const named: (string | null)[] = [];
+  answerRequests(
+    http.get("/api/v1/issues/CORE-2/summary", ({ request }) => {
+      named.push(request.headers.get("Dispatch-Web-Read"));
+      return Response.json({
+        documents: [],
+        key: "CORE-2",
+        project: "CORE",
+        status: "in_progress",
+        title: "Second target",
+      } satisfies IssueReferenceSummary);
+    })
+  );
+  jest.useFakeTimers();
+  const view = render(
+    <Harness>
+      <Link to="/" {...referenceTriggerProps({ id: "comment-1", key: "CORE-1", kind: "comment" })}>
+        the comment
+      </Link>
+    </Harness>
+  );
+  try {
+    // The hover card opens on a pointer, and only a real pointer event starts its open delay.
+    fireEvent.pointerOver(screen.getByRole("link", { name: "the comment" }), {
+      pointerType: "mouse",
+    });
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
+    });
+    const card = screen.getByRole("tooltip");
+    jest.useRealTimers();
+    await waitFor(() => expect(card).toHaveTextContent("Blocked on"));
+    await waitFor(() => expect(named).toHaveLength(1));
+    expect(named).toEqual(["interactive"]);
+  } finally {
+    view.unmount();
+    getComment.mockRestore();
+    getIssue.mockRestore();
+  }
+});
 
 // A post's card heads with its author, and an edited post carries ` · edited` after it, as the
 // post's own byline does; a post nobody edited carries none.

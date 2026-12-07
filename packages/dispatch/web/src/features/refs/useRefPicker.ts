@@ -1,12 +1,12 @@
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { withoutComments } from "@legion/proof-editor/raw-html";
-import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 
 import { apiErrorMessage, isSourceNotFound } from "../../api/client";
 import { issueCollaboratorsQuery, usersQuery, whoAmIQuery } from "../../api/queries";
-import { readerOf } from "../../api/read-purpose";
+import { openInteractiveScope, readerOf } from "../../api/read-purpose";
 import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
 import { useAgents } from "../conversation/useAgents";
 import { readRecents } from "../search/recents";
@@ -463,6 +463,13 @@ export function useRefPicker({
     ...architectureQuery(componentProject),
     enabled: readsComponents,
   });
+  // A typed key opens no scope of a person's read (`read-purpose.ts`). The picker's rows wait on
+  // its lists. So the picker opens a scope in the commit that starts reading them, before their
+  // reads start.
+  const queryClient = useQueryClient();
+  useLayoutEffect(() => {
+    if (readsParties || readsComponents) openInteractiveScope(queryClient);
+  }, [queryClient, readsComponents, readsParties]);
   // The rows whose source is a list rather than the query: the parties, the people and the
   // components, built once per answer and filtered below. A keystroke changes the query alone,
   // so it re-runs no sort of the live registry and no date of a row it already has.

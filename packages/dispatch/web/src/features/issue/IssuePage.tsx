@@ -13,6 +13,7 @@ import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError } from "../../api/client";
 import { issueCoverageQuery } from "../../api/queries";
+import { useReadScopeHold } from "../../api/read-purpose";
 import type { Artifact, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
@@ -63,6 +64,14 @@ import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from ".
  *  reader opens the tab (dispatch://INFRA-5702/spec#b-r-today-tab): this is the one import of
  *  today's page that reaches it (R14). */
 const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
+
+/** What Dashboard's panel draws while its code loads: nothing. A chunk can take longer than a
+ *  scope's quiet wait. So this holds every scope open for the reads Dashboard mounts once it
+ *  comes (`useReadScopeHold`). */
+function DashboardLoading(): null {
+  useReadScopeHold();
+  return null;
+}
 
 export function IssuePage(): ReactNode {
   const { pathname, search } = useLocation();
@@ -570,7 +579,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         role="tabpanel"
       >
         {activatedTabs.dashboard ? (
-          <React.Suspense fallback={null}>
+          <React.Suspense fallback={<DashboardLoading />}>
             <DashboardTab issueKey={issueKey} page="today" />
           </React.Suspense>
         ) : null}

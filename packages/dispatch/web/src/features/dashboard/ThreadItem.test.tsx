@@ -1,7 +1,10 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 
+import { answerRequests } from "../../__tests__/network";
 import { api } from "../../__tests__/shared-api";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
@@ -250,6 +253,35 @@ test("the reply control sends no agents read until the reader reaches it", async
     expect(listAgents).not.toHaveBeenCalled();
     act(() => box.focus());
     await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(1));
+  } finally {
+    view.unmount();
+  }
+});
+
+// A pointer that comes to rest on the reply control is a person's hover, which opens no scope of
+// a person's read (`read-purpose.ts`). The agents read the hover enables is the person's all the
+// same: the reach opens a scope before it enables the read.
+test("the agents read a hover over the reply control enables is the person's", async () => {
+  const read: CommentRead = {
+    comment: comment("c-hover", "Root words.", BEFORE, PLANNER),
+    replies: [comment("c-hover-1", "A write to answer.", AFTER, PLANNER)],
+  };
+  spies.push(spyOn(api, "getComment").mockResolvedValue(read));
+  // What each agents read named itself for.
+  const named: (string | null)[] = [];
+  answerRequests(
+    http.get("/api/v1/agents", ({ request }) => {
+      named.push(request.headers.get("Dispatch-Web-Read"));
+      return Response.json([]);
+    })
+  );
+  const view = draw(row("comment", "c-hover"));
+  try {
+    const box = await screen.findByRole("textbox", { name: "Reply" });
+    expect(named).toEqual([]);
+    await userEvent.setup().hover(box);
+    await waitFor(() => expect(named).toHaveLength(1));
+    expect(named).toEqual(["interactive"]);
   } finally {
     view.unmount();
   }

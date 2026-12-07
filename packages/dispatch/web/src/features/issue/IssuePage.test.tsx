@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import {
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
@@ -37,6 +37,7 @@ import { AGENT_LIST_REFILLING, AnswerNotKeptError, ApiError } from "../../api/cl
 import { markCorrectedPost } from "../../api/corrected-post";
 import { issueCoverageQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import { openInteractiveScope, READ_SCOPE_QUIET_MS } from "../../api/read-purpose";
 import type {
   Agent,
   Ask,
@@ -4463,5 +4464,51 @@ test("a tab's place is read down the column that scrolls the page, and put back 
     } else {
       Object.defineProperty(window, "scrollY", scrollY);
     }
+  }
+});
+
+// Dashboard's code comes in a chunk of its own, which can take longer than a scope's quiet wait.
+// Its reads are the reads of the press that opened its tab all the same: what the panel draws
+// while the chunk loads holds the scope open (`useReadScopeHold`). No other row of this file
+// opens Dashboard, so this row is the first to wait for that chunk.
+test("Dashboard's first read, once its code lands after the quiet wait, is the press's that opened its tab", async () => {
+  const restore = stubIssuePage(issue);
+  // What each read of the issue's results named itself for. It is the first of Dashboard's reads
+  // to reach the network: the page's stubs and its cache answer the ones before it.
+  const named: (string | null)[] = [];
+  answerRequests(
+    http.get("/api/v1/issues/CORE-1/results", ({ request }) => {
+      named.push(request.headers.get("Dispatch-Web-Read"));
+      return Response.json({ checks: [] });
+    })
+  );
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage("/issues/CORE-1/children", undefined, undefined, queryClient);
+
+  try {
+    const tab = await screen.findByRole("tab", { name: "Dashboard" });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(named).toEqual([]);
+    await onFakeClock(async () => {
+      // The press opens a scope, as the page's watch of presses does, and the tab. It is one
+      // synchronous click: user-event lets promises run between its events, and the chunk's
+      // load could land there.
+      openInteractiveScope(queryClient);
+      act(() => tab.click());
+      // Dashboard's code is still on its way, and nothing else of the page is reading.
+      expect(document.getElementById("issue-dashboard-panel")?.childElementCount).toBe(0);
+      expect(queryClient.isFetching()).toBe(0);
+      // The quiet wait runs out before the chunk lands.
+      act(() => {
+        jest.advanceTimersByTime(READ_SCOPE_QUIET_MS * 2);
+      });
+    });
+    await waitFor(() => expect(named).toHaveLength(1));
+    expect(named).toEqual(["interactive"]);
+  } finally {
+    view.unmount();
+    restore();
   }
 });

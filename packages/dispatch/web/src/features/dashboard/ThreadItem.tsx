@@ -9,6 +9,7 @@ import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { askThreadQuery, myRepliesKey } from "../../api/queries";
+import { openInteractiveScope } from "../../api/read-purpose";
 import type {
   Actor,
   AskRead,
@@ -166,11 +167,19 @@ function ThreadLink({ to }: { to: string }): ReactNode {
 
 /** The agents a reply's mentions offer, from the client's cache of `GET /api/v1/agents`: the read
  *  is enabled only once the reader reaches for the reply control - by focus, pointer or touch -
- *  so drawing it sends none (R8). */
+ *  so drawing it sends none (R8). A pointer that comes to rest on the control opens no scope of a
+ *  person's read (`read-purpose.ts`). So the reach that enables the read opens one first, and the
+ *  read is the person's. */
 function useReachedAgents(): { agents: typeof EMPTY_AGENTS; reach: () => void } {
+  const queryClient = useQueryClient();
   const [reached, setReached] = useState(false);
   const agents = useQuery({ ...agentsQuery(), enabled: reached }).data ?? EMPTY_AGENTS;
-  return { agents, reach: () => setReached(true) };
+  const reach = () => {
+    if (reached) return;
+    openInteractiveScope(queryClient);
+    setReached(true);
+  };
+  return { agents, reach };
 }
 
 export { useReachedAgents };

@@ -9,8 +9,9 @@ import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { api } from "../../__tests__/shared-api";
-import { AGENT_LIST_REFILLING, ApiError } from "../../api/client";
+import { AGENT_LIST_REFILLING, ApiError, createApiClient } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
+import { watchReadGestures } from "../../api/read-purpose";
 import type {
   Agent,
   ArchitectureTree,
@@ -337,6 +338,50 @@ test("the mention trigger reads parties only, including people outside the issue
     ])
   );
   expect(page.search).not.toHaveBeenCalled();
+});
+
+// A typed key opens no scope of a person's read (`read-purpose.ts`), yet the picker a typed
+// trigger opens is a person's search, whose rows wait on its lists. So the picker opens a scope
+// itself as it starts reading them. The page's watch of presses is on here, and nothing is pressed:
+// the field takes the focus, and the trigger and the letter after it are typed.
+test("a picker a typed trigger opens reads its lists as the person's", async () => {
+  // Each read the picker sends, as `<purpose> <path>`, with no answer: the row reads only what
+  // each named itself.
+  const sent: string[] = [];
+  const client = new DispatchQueryClient({
+    api: createApiClient((input, init) => {
+      sent.push(`${new Headers(init?.headers).get("Dispatch-Web-Read")} ${String(input)}`);
+      const { promise, reject } = Promise.withResolvers<Response>();
+      const signal = init?.signal;
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      return promise;
+    }),
+    defaultOptions: { queries: { retry: false } },
+  });
+  const stopWatching = watchReadGestures(client, window);
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Host issueKey="CORE-1" />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const comment = await field();
+    act(() => comment.focus());
+    await userEvent.setup().keyboard(`${BRACKETS}r`);
+    await waitFor(() => expect(sent).toHaveLength(4));
+    expect(sent.toSorted()).toEqual([
+      "interactive /api/v1/agents",
+      "interactive /api/v1/issues/CORE-1/collaborators",
+      "interactive /api/v1/projects/CORE/architecture",
+      "interactive /api/v1/users",
+    ]);
+  } finally {
+    stopWatching();
+    view.unmount();
+    client.clear();
+  }
 });
 
 // The roles a picker offers are the known ones (`role-holders.ts`): a role a session the

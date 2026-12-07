@@ -1,6 +1,8 @@
 import type { ReferenceReading } from "@legion/contracts";
-import { type ReactNode, useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { openInteractiveScope } from "../../api/read-purpose";
 import { useSettled } from "../../hooks/useSettled";
 import {
   badgeMed,
@@ -87,7 +89,19 @@ export function draftSource(
  */
 export function useDraftPills(draft: string, source: DraftSource): readonly ReferencePill[] {
   const text = useSettled(draft, draft === "" ? 0 : SEARCH_DEBOUNCE_MS);
-  const writesQuestion = useMemo(() => readTextReferences(text).needs.questions, [text]);
+  const written = useMemo(() => readTextReferences(text), [text]);
+  // Typing opens no scope of a person's read (`read-purpose.ts`). The pills wait on the reads of
+  // what the draft names. So a draft the typing rests on opens a scope where it names anything,
+  // in that commit and before those reads start, as the search does once its typing rests. A
+  // draft a composer mounts with was not typed at that moment, and opens none.
+  const queryClient = useQueryClient();
+  const lastSettled = useRef(written);
+  useLayoutEffect(() => {
+    if (written === lastSettled.current) return;
+    lastSettled.current = written;
+    if (written.references.length > 0) openInteractiveScope(queryClient);
+  }, [queryClient, written]);
+  const writesQuestion = written.needs.questions;
   const specOf =
     source !== undefined && "needsSpecOf" in source && writesQuestion
       ? source.needsSpecOf
