@@ -1467,11 +1467,13 @@ CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
 # posts a passing one.
 #
 # Each of the two carries the one `name:` DISPATCH_NAMES gives it, and no other. GitHub evaluates
-# a job's name only when the job runs. ci-ok runs on every event, and is named `ci-ok` on every
-# run but a dispatch of any ref other than exactly refs/heads/main. pr-title runs on every run but
-# a draft's (PR_TITLE_IF), and its steps check nothing on a dispatch or a scheduled run, where it
-# carries a name of its own. A draft's run skips it, leaves the name unevaluated, and its check
-# run carries the expression's text, which is no pr-title either. A dispatch of a branch tests the
+# a job's name only when the job runs. ci-ok runs on every event but a fork's own pull request run,
+# and is named `ci-ok` on every run but a dispatch of any ref other than exactly refs/heads/main.
+# pr-title runs on every run but a draft's and a fork's (PR_TITLE_IF), and its steps check nothing
+# on a dispatch or a scheduled run, where it carries a name of its own. A draft's run and a fork's
+# skip it, leave the name unevaluated, and its check run carries the expression's text, which is no
+# pr-title either; a fork's pull request takes both checks from ci-fork.yaml
+# (.github/ci-notes/ci.md#the-fork-entry-ci-forkyaml). A dispatch of a branch tests the
 # branch's own tree, not its merge with the base, and its check runs land on the branch's head,
 # which is a pull request's head: under the plain name that commit would carry a second ci-ok with
 # another tree's verdict.
@@ -1499,9 +1501,11 @@ DISPATCH_NAMES = {
     "pr-title": ("${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || "
                  "github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}"),
 }
-# pr-title's one `if:`: every event this file runs on, a draft's pull request apart, so its name is
-# evaluated on a dispatch and a scheduled run too.
-PR_TITLE_IF = "${{ !github.event.pull_request.draft }}"
+# pr-title's one `if:`: every event this file runs on, a draft's pull request and a fork's apart, so
+# its name is evaluated on a dispatch and a scheduled run too, which carry no pull request and so
+# hold the same-repository pair.
+PR_TITLE_IF = ("${{ !github.event.pull_request.draft && "
+               "github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id }}")
 # The verdict job's step that sets every other ci-ok on the head to its conclusion, and the one
 # `if:` it carries: it runs after a failed verdict (always()), on no dispatch but one of exactly
 # refs/heads/main, since every other ci-ok on such a head is a pull request's or the queue's, and
@@ -1651,7 +1655,8 @@ def check_ci_ok(documents: dict, problems: list) -> None:
         problems.append(error(WORKFLOW, f"job pr-title carries `if: {squash(str(title.get('if', '')))}`: give it "
                                         f"`if: {PR_TITLE_IF}`, so that it runs on a dispatch too and its check run is "
                                         f"named pr-title (dispatch), not the name expression's literal text, which "
-                                        f"GitHub writes for a job it skips"))
+                                        f"GitHub writes for a job it skips, and so that a fork's pull request, whose "
+                                        f"pr-title ci-fork.yaml posts, skips it"))
     for check in MERGE_GROUP_CHECKS:
         merge_job = jobs.get(check)
         if isinstance(merge_job, dict) and str(merge_job.get("if", "")).strip() != MERGE_GROUP_CHECK_JOB_IF:

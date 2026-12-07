@@ -95,7 +95,14 @@
 #      copy of this rule, so the rule holds for a pull request that leaves it as main has it, and the
 #      review of a pull request's workflow files holds back a hostile one. And a workflow
 #      that calls ci.yaml must name a job for ci-ok: its call posts `<job> / ci-ok`, which no
-#      ruleset reads, so only a job of its own holds the queue while the call runs.
+#      ruleset reads, so only a job of its own holds the queue while the call runs. One file is
+#      held to fixed texts instead: ci-fork.yaml, the fork's entry
+#      (.github/ci-notes/ci.md#the-fork-entry-ci-forkyaml), whose ci-ok runs after its call with
+#      `always()` in front of its name's condition, and whose pr-title runs on the `edited` events
+#      its call skips. Each of the two is accepted with exactly the `name:` and `if:` FORK_ENTRY_JOBS
+#      gives it, and is then held to no other clause of this rule; ci-ok's name's condition is the
+#      one every other job of that file that waits for nothing must write. Any other text of either
+#      job is read as any job's is.
 #  10. in ci.yaml and every workflow of this repository it reaches through its calls (the run a
 #      pull request and the merge queue get), a line of a step's `run:` that runs `bun test`, or
 #      `bun run` of a script whose name starts with `test`, other than under
@@ -407,6 +414,16 @@ QUOTED_LITERAL = re.compile(r"'((?:[^']|'')*)'")
 # The workflow whose call a caller must hold the queue beside (rule 9's last clause), and the check
 # it posts.
 CI_WORKFLOW, CI_VERDICT = "./.github/workflows/ci.yaml", "ci-ok"
+# ci-fork.yaml, the fork's entry, whose ci-ok and pr-title rule 9 holds to fixed texts instead (the
+# header's rule 9): each job's (`name:`, `if:`), as condition_text reads them.
+FORK_ENTRY = WORKFLOWS / "ci-fork.yaml"
+FORK = "github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id"
+FORK_ENTRY_JOBS = {
+    "ci-ok": (f"{FORK} && github.event.action != 'edited' && 'ci-ok' || 'ci-ok (fork entry not run)'",
+              f"always() && {FORK} && github.event.action != 'edited'"),
+    "pr-title": (f"{FORK} && !github.event.pull_request.draft && 'pr-title' || 'pr-title (fork entry not run)'",
+                 f"{FORK} && !github.event.pull_request.draft"),
+}
 
 
 def condition_text(value: object) -> str:
@@ -476,6 +493,8 @@ def check_one_condition(path: Path, jobs: dict) -> None:
     name agrees with it, so a drift of the name is reported beside a drift of the others."""
     held = holder = None
     verdict_named = False
+    # The fork entry's jobs held to FORK_ENTRY_JOBS' texts, which no other clause reads.
+    fixed = set()
     for job_id, job in jobs.items():
         if not isinstance(job, dict):
             continue
@@ -510,7 +529,10 @@ def check_one_condition(path: Path, jobs: dict) -> None:
         if check == CI_VERDICT:
             verdict_named = True
         runs = wanted if second is None else f"({wanted}) || {second[0]}"
-        if runs != own:
+        exact = path == FORK_ENTRY and FORK_ENTRY_JOBS.get(str(job_id)) == (condition_text(name), own)
+        if exact:
+            fixed.add(str(job_id))
+        elif runs != own:
             named_else = "" if second is None else f", and {second[1]} where `{second[0]}` holds"
             problem(path, f"{path}: job '{job_id}' is named {check}, a check main's ruleset "
                           f"requires, where `{wanted}` holds{named_else}, and runs where "
@@ -520,9 +542,10 @@ def check_one_condition(path: Path, jobs: dict) -> None:
                           f"missing where it should." + limits(path))
         # A check posted on a merge group alone (workflow_paths.MERGE_GROUP_CHECK_IF) holds no pull
         # request out of the queue, so it sets no condition for the other jobs of its file: the
-        # merge group is held by every required check.
-        if holder is None and wanted != condition_text(MERGE_GROUP_CHECK_IF):
-            held, holder = own, str(job_id)
+        # merge group is held by every required check. In the fork entry, ci-ok's name's condition
+        # is the one, since its `if:` holds always() for its call.
+        if holder is None and wanted != condition_text(MERGE_GROUP_CHECK_IF) and (not exact or check == CI_VERDICT):
+            held, holder = (wanted if exact else own), str(job_id)
     calls_ci = any(isinstance(job, dict) and str(job.get("uses", "")).strip() == CI_WORKFLOW for job in jobs.values())
     if calls_ci and not verdict_named:
         problem(path, f"{path}: a job of this workflow calls {CI_WORKFLOW[2:]}, whose own verdict is "
@@ -533,7 +556,7 @@ def check_one_condition(path: Path, jobs: dict) -> None:
     if holder is None:
         return
     for job_id, job in jobs.items():
-        if not isinstance(job, dict) or str(job_id) == holder or "needs" in job:
+        if not isinstance(job, dict) or str(job_id) == holder or str(job_id) in fixed or "needs" in job:
             continue
         own = condition_text(job.get("if", ""))
         if own != held:

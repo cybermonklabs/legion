@@ -105,7 +105,7 @@ jobs:
           job-status: ${{ job.status }}
   pr-title:
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check the pull request's text
@@ -491,7 +491,7 @@ done
 echo "case: a job named for a required check holding the re-run term"
 root=$(fixture pr-title-rerun-guard)
 replace "$root/.github/workflows/ci.yaml" \
-  "    if: \${{ !github.event.pull_request.draft }}" \
+  "    if: \${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id }}" \
   "    if: (github.event_name != 'merge_group' || github.run_attempt == '1')"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
@@ -503,12 +503,22 @@ echo "case: pr-title skipped on a dispatch, so its check run carries the name ex
 # skipped job's name nowhere, named its check run by the expression's literal text.
 root=$(fixture pr-title-skips-dispatch)
 replace "$root/.github/workflows/ci.yaml" \
-  "    if: \${{ !github.event.pull_request.draft }}" \
+  "    if: \${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id }}" \
   "    if: \${{ !github.event.pull_request.draft && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the if: it must carry and why" \
-  "$(contains "$out" "job pr-title carries \`if: \${{ !github.event.pull_request.draft && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}\`: give it \`if: \${{ !github.event.pull_request.draft }}\`, so that it runs on a dispatch too")"
+  "$(contains "$out" "job pr-title carries \`if: \${{ !github.event.pull_request.draft && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}\`: give it \`if: \${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id }}\`, so that it runs on a dispatch too")"
+
+echo "case: pr-title without the same-repository pair, which a fork's own run would run"
+root=$(fixture pr-title-runs-on-a-fork)
+replace "$root/.github/workflows/ci.yaml" \
+  "    if: \${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id }}" \
+  "    if: \${{ !github.event.pull_request.draft }}"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the if: it must carry and why" \
+  "$(contains "$out" "job pr-title carries \`if: \${{ !github.event.pull_request.draft }}\`: give it \`if: \${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id }}\`, .*so that a fork's pull request, whose pr-title ci-fork.yaml posts, skips it")"
 
 echo "case: the verdict job holding the re-run term"
 root=$(fixture ci-ok-rerun-guard)
@@ -531,7 +541,7 @@ check "and asks the verdict to need it" \
 
 echo "case: the file has no pr-title job"
 root=$(fixture pr-title-absent)
-replace "$root/.github/workflows/ci.yaml" $'  pr-title:\n'"    name: $prtitle_name"$'\n    if: ${{ !github.event.pull_request.draft }}\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Check the pull request\'s text\n        run: echo text\n' ""
+replace "$root/.github/workflows/ci.yaml" $'  pr-title:\n'"    name: $prtitle_name"$'\n    if: ${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id }}\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Check the pull request\'s text\n        run: echo text\n' ""
 replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"ci-ok\", \"private-names\"]'"
 run_check "$root"
 check "fails" "$(is "$status" 1)"

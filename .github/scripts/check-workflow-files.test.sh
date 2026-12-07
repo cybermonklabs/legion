@@ -1511,6 +1511,84 @@ check "names the job that waits for nothing" \
 check "and not the job that waits for lead" "$(is "$(contains "$out" "job 'after'")" false)"
 check "refuses that one and nothing else" "$(contains "$out" '^1 problem(s) across the 1 workflow file(s) under .github/workflows$')"
 
+echo "case: CR19, the fork entry's ci-ok and pr-title, held to their fixed texts"
+fork="github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id"
+# fork_entry <root> <file> [<old> <new>]: ci-fork.yaml's shape in that file, with <old> written as
+# <new>, beside a ci.yaml it calls.
+fork_entry() {
+  local text
+  text=$(cat <<YAML
+name: CI (fork)
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+permissions: {}
+jobs:
+  ci:
+    if: \${{ $fork && github.event.action != 'edited' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yaml
+    with:
+      fork: true
+  ci-ok:
+    name: \${{ $fork && github.event.action != 'edited' && 'ci-ok' || 'ci-ok (fork entry not run)' }}
+    needs: ci
+    if: \${{ always() && $fork && github.event.action != 'edited' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo verdict
+  pr-title:
+    name: \${{ $fork && !github.event.pull_request.draft && 'pr-title' || 'pr-title (fork entry not run)' }}
+    if: \${{ $fork && !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo title
+YAML
+)
+  if [ $# -eq 4 ]; then
+    if [ "$(grep -cF -- "$3" <<<"$text")" != 1 ]; then
+      echo "  FAIL: fork_entry: '$3' is not one line of the fork entry" >&2
+      return 1
+    fi
+    text=${text/"$3"/"$4"}
+  fi
+  printf '%s\n' "$text" > "$1/.github/workflows/$2"
+  printf 'name: CI\non:\n  workflow_call:\n    inputs:\n      fork:\n        type: boolean\n        default: false\npermissions:\n  contents: read\njobs:\n  verdict:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n' \
+    > "$1/.github/workflows/ci.yaml"
+}
+root=$(fixture fork-entry)
+fork_entry "$root" ci-fork.yaml
+run_check "$root"
+check "ci-fork.yaml's ci-ok, whose if: holds always() for its call, and pr-title, as they are: exits 0" "$(is "$status" 0)"
+root=$(fixture fork-entry-elsewhere)
+fork_entry "$root" lanes.yaml
+run_check "$root"
+check "the same texts in another file: exits 1" "$(is "$status" 1)"
+check "  ci-ok is held to its if: there" \
+  "$(has_text "$out" "job 'ci-ok' is named ci-ok, a check main's ruleset requires, where \`$fork && github.event.action != 'edited'\` holds, and runs where \`always() && $fork && github.event.action != 'edited'\` holds.")"
+root=$(fixture fork-entry-if-drift)
+fork_entry "$root" ci-fork.yaml "if: \${{ always() && $fork && github.event.action != 'edited' }}" "if: \${{ always() && $fork }}"
+run_check "$root"
+check "ci-ok's if: drops a term of its fixed text: exits 1" \
+  "$(is "$status:$(has_text "$out" "job 'ci-ok' is named ci-ok, a check main's ruleset requires")" 1:true)"
+root=$(fixture fork-entry-call-drift)
+fork_entry "$root" ci-fork.yaml "    if: \${{ $fork && github.event.action != 'edited' }}" "    if: \${{ $fork }}"
+run_check "$root"
+check "the call's if: drifts from ci-ok's name: exits 1" \
+  "$(is "$status:$(has_text "$out" "job 'ci' waits for no job and writes \`$fork\` where job 'ci-ok', which a required check is named for, writes \`$fork && github.event.action != 'edited'\`")" 1:true)"
+root=$(fixture fork-entry-title-drift)
+fork_entry "$root" ci-fork.yaml "$fork && !github.event.pull_request.draft && 'pr-title'" "$fork && 'pr-title'"
+run_check "$root"
+check "pr-title's name drifts from its fixed text: exits 1" \
+  "$(is "$status:$(has_text "$out" "job 'pr-title' is named pr-title, a check main's ruleset requires, where \`$fork\` holds")" 1:true)"
+root=$(fixture fork-entry-plain-name)
+printf 'name: Fork\non: pull_request\njobs:\n  verdict:\n    name: ci-ok\n    if: ${{ %s }}\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo verdict\n' "$fork" \
+  > "$root/.github/workflows/ci-fork.yaml"
+run_check "$root"
+check "a literal name: ci-ok on a job with a fork if: exits 1" \
+  "$(is "$status:$(contains "$out" "job 'verdict' is named ci-ok by its \`name:\`, a check main's ruleset requires, as a plain word, and carries an \`if:\`")" 1:true)"
+
 echo "case: names that yield another name under their condition hold no required check"
 root=$(fixture name-by-event)
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""No stored secret is readable from a job whose code a pull request can change.
+"""No stored secret is readable from a job whose code a pull request can change, and no run a fork's
+pull request starts reaches a cache.
 
 A job of a workflow GitHub starts on a pull request's events (pull_request, pull_request_review,
 pull_request_review_comment), on the merge queue's group (merge_group) or on another run or a
@@ -28,6 +29,49 @@ What it refuses, reporting every fault of every file in one run:
      Environment, which `on.workflow_call` cannot pass;
   4. a directory with no workflow file, a file that is not YAML or has no `on:`: UNKNOWN, never
      clean.
+
+A fork's pull request runs its own workflow files too, and a fork's run that can read or write this
+repository's Actions cache can read what a trusted run saved and plant what a trusted run restores.
+GitHub denies a job every cache access where its `cache-mode` is `none`, whatever its steps do, so
+the fork's runs take that denial (.github/ci-notes/ci.md#the-fork-entry-ci-forkyaml), and every
+restore keeps a condition that skips a fork's run besides. PAIR below is the same-repository pair,
+`github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id`: true on a
+same-repository pull request and on every event that carries no pull request, and false on a
+fork's, a deleted fork's included. It refuses as well:
+
+  5. a job that a pull_request, pull_request_review or pull_request_review_comment event starts,
+     directly or through local reusable workflow calls, that can run on a fork's run, and whose
+     effective `cache-mode` is not the literal `none`. Effective means the job's own key, else its
+     workflow's, else that of the caller job, read the same way, on each path from the workflow
+     the event starts; each path is read on its own, and a refusal names every path it holds on.
+     A job cannot run on a fork's run where a top-level conjunct of its own `if:` is false on every
+     pull-request event (FORK_EVENTS: such as `github.event_name == 'merge_group'`, read from the
+     `github.event_name` comparisons alone), or is PAIR, or, in ci.yaml alone, is FORK_TERM, on a
+     path whose caller passes no `fork` input that can be true (ci-fork.yaml's call passes `fork:
+     true`, where FORK_TERM holds on a fork's run); or where its `if:` calls no status function
+     (always(), success(), failure(), cancelled()) and a job it needs cannot run. A job that calls
+     a workflow of another repository, or one this check does not hold, is held to the key itself;
+  6. a `cache-mode` key, of a workflow or of a job, whose value is not one of the literals
+     CACHE_MODES (GitHub reads no expression there), and any `cache-mode` key in a workflow that a
+     job whose own key, or its workflow's, is `none` calls at any depth: GitHub refuses such a
+     callee's key under a `none` caller when it validates the run;
+  7. a cache restore whose `if:` lacks PAIR as a top-level conjunct, in a workflow that rule 5's
+     events reach and in every composite action under .github/actions: `actions/cache` or
+     `actions/cache/restore`; `actions/setup-go`, `actions/setup-python` or `actions/setup-java`
+     whose `cache` input is not the literal false; `actions/setup-node` with a `cache` input, or
+     without `package-manager-cache: false`; `docker/build-push-action` whose `cache-from` holds a
+     `type=gha` cache; and oven-sh/setup-bun, which only the setup-bun wrapper
+     (.github/actions/setup-bun) runs, unless its `no-cache` is BUN_NO_CACHE, which is true off
+     main. A restore whose `if:` holds `head.repo.full_name == ''` is refused whatever else it
+     holds: that term is true on a deleted fork's pull request;
+  8. a job of a pull_request_target workflow without PAIR as a top-level conjunct of its `if:`, and
+     a job of a workflow_run workflow without RUN_PAIR as a top-level conjunct, or as the right side
+     of `github.event_name == 'workflow_dispatch' ||` or `github.event_name != 'workflow_run' ||`
+     (RUN_PAIR_BEHIND). The name form RUN_NAME_FORM, which check-release-credentials.sh holds
+     image-candidate.yaml to, is accepted in that file alone.
+
+An unreadable composite action is UNKNOWN for rule 7, never clean; a root with no .github/actions
+holds no composite action.
 
 Comments and string literals name nothing: the check reads every `${{ … }}` expression of the
 parsed YAML, with its quoted strings blanked. A job's or a step's `if:`, which GitHub reads as an
@@ -96,6 +140,30 @@ SCANNER_STEPS = (
     ("step 4, the check of the pull request's text", {"name", "if", "env", "run"}, "run",
      re.compile(re.escape(TEXT_RUN)), TEXT_RUN, "env", {"GH_TOKEN": "${{ github.token }}", "PRIVATE_NAME_TERMS": TERMS}),
 )
+
+# Rules 5 to 8 (the module docstring). The events whose runs a fork's pull request starts with the
+# workflow files of its own head.
+FORK_EVENTS = {"pull_request", "pull_request_review", "pull_request_review_comment"}
+CACHE_KEY = "cache-mode"
+CACHE_MODES = ("read", "write", "write-only", "none")
+NO_CACHE = "none"
+# ci.yaml's term for the jobs the fork entry's call runs: the pair, or the call's `fork: true`
+# (.github/ci-notes/ci.md#the-fork-entry-ci-forkyaml). Accepted in that file alone.
+CI_WORKFLOW = ".github/workflows/ci.yaml"
+FORK_INPUT = "fork"
+FORK_TERM = f"{SAME_REPOSITORY} || inputs.{FORK_INPUT}"
+STATUS_FUNCTION = re.compile(r"\b(?:always|success|failure|cancelled)\s*\(")
+EVENT_IS = re.compile(r"github\.event_name\s*==\s*'([^']*)'|'([^']*)'\s*==\s*github\.event_name")
+DELETED_FORK = re.compile(r"head\.repo\.full_name\s*==\s*''|''\s*==\s*[\w.]*head\.repo\.full_name")
+# The no-cache of the setup-bun wrapper's oven-sh/setup-bun step: true off main, so a pull request's
+# run neither restores nor saves Bun.
+BUN_NO_CACHE = "${{ github.ref != 'refs/heads/main' }}"
+RUN_PAIR = "github.event.workflow_run.head_repository.id == github.event.repository.id"
+RUN_PAIR_BEHIND = (f"github.event_name == 'workflow_dispatch' || {RUN_PAIR}",
+                   f"github.event_name != 'workflow_run' || {RUN_PAIR}")
+RUN_NAME_FORM = "github.event.workflow_run.head_repository.full_name == github.repository"
+RUN_NAME_FORM_PATH = ".github/workflows/image-candidate.yaml"
+ACTIONS = ".github/actions"
 
 
 def texts(value):
@@ -276,6 +344,315 @@ def triggers_of(documents):
     return triggers
 
 
+def words(condition):
+    """An `if:` as the words of its expression: a whole `${{ … }}` is the expression itself, and a
+    line break or a run of spaces is no difference."""
+    text = " ".join(str(condition).split())
+    if text.startswith(OPEN) and text.endswith("}}"):
+        text = text[len(OPEN):-2].strip()
+    return text
+
+
+def top_level(text, operator):
+    """The parts of an expression split at each `operator` (`&&` or `||`) outside quotes and
+    brackets."""
+    parts, depth, quoted, start, at = [], 0, False, 0, 0
+    while at < len(text):
+        char = text[at]
+        if char == "'":
+            quoted = not quoted
+        elif not quoted and char in "([":
+            depth += 1
+        elif not quoted and char in ")]":
+            depth -= 1
+        elif not quoted and depth == 0 and text.startswith(operator, at):
+            parts.append(text[start:at].strip())
+            at += len(operator)
+            start = at
+            continue
+        at += 1
+    parts.append(text[start:].strip())
+    return parts
+
+
+def unwrapped(text):
+    """The expression without the parentheses that enclose the whole of it."""
+    text = text.strip()
+    while text.startswith("(") and text.endswith(")"):
+        depth, quoted = 0, False
+        for at, char in enumerate(text):
+            if char == "'":
+                quoted = not quoted
+            elif not quoted and char == "(":
+                depth += 1
+            elif not quoted and char == ")":
+                depth -= 1
+                if depth == 0 and at < len(text) - 1:
+                    return text
+        text = text[1:-1].strip()
+    return text
+
+
+def conjuncts(condition):
+    """The top-level conjuncts of an `if:`, each without enclosing parentheses: a parenthesised
+    conjunction gives its own, and an expression whose top level holds `||` is one conjunct."""
+    text = unwrapped(words(condition))
+    if not text or len(top_level(text, "||")) > 1:
+        return [text] if text else []
+    parts = top_level(text, "&&")
+    return [text] if len(parts) == 1 else [term for part in parts for term in conjuncts(part)]
+
+
+def never_on_fork_events(text):
+    """Whether an expression is false on every FORK_EVENTS event, read from its github.event_name
+    comparisons alone: a disjunction whose every part is, a conjunction one of whose parts is, and a
+    comparison of github.event_name with another event."""
+    text = unwrapped(text)
+    either = top_level(text, "||")
+    if len(either) > 1:
+        return all(never_on_fork_events(part) for part in either)
+    both = top_level(text, "&&")
+    if len(both) > 1:
+        return any(never_on_fork_events(part) for part in both)
+    named = EVENT_IS.fullmatch(text)
+    return bool(named) and (named.group(1) or named.group(2) or "").lower() not in FORK_EVENTS
+
+
+def kept_off(path, job, fork_input):
+    """Whether the job's own `if:` keeps it off a fork's run (rule 5), on a path whose caller passes
+    a `fork` input that can be true where fork_input is."""
+    for term in conjuncts(job.get("if", "")):
+        if term == SAME_REPOSITORY or never_on_fork_events(term):
+            return True
+        if path == CI_WORKFLOW and term == FORK_TERM and not fork_input:
+            return True
+    return False
+
+
+def jobs_of(document):
+    return {str(name): job if isinstance(job, dict) else {} for name, job in document["jobs"].items()}
+
+
+def needed(job):
+    needs = job.get("needs") or []
+    return [str(needs)] if isinstance(needs, str) else [str(name) for name in needs]
+
+
+def callee_of(job, documents):
+    """The workflow of the root a job calls, or None."""
+    callee = str(job.get("uses", "")).strip().removeprefix("./")
+    return callee if callee in documents else None
+
+
+def fork_runnable(path, document, fork_input):
+    """The jobs of the workflow that can run on a fork's run, as rule 5 reads them: not kept off by
+    their own `if:`, and, for a job whose `if:` calls no status function, needing none that cannot."""
+    jobs = jobs_of(document)
+    runs = {name: not kept_off(path, job, fork_input) for name, job in jobs.items()}
+    changed = True
+    while changed:
+        changed = False
+        for name, job in jobs.items():
+            if (runs[name] and not STATUS_FUNCTION.search(str(job.get("if", "")))
+                    and any(not runs.get(need, True) for need in needed(job))):
+                runs[name] = False
+                changed = True
+    return {name for name, run in runs.items() if run}
+
+
+def fork_reach(documents):
+    """Rule 5's reading: each job a fork's pull request run reaches, as {(its file, its id): [(the
+    path that reaches it, (its effective cache-mode, or None where nothing sets one, and where that
+    is set))]}, one entry a path. A job that calls a workflow of the root is not one: its callee's
+    jobs are, under the caller's key."""
+    reached = {}
+
+    def visit(path, route, fork_input, inherited, seen):
+        document = documents[path]
+        runnable = fork_runnable(path, document, fork_input)
+        for name, job in jobs_of(document).items():
+            if name not in runnable:
+                continue
+            if CACHE_KEY in job:
+                mode = (job[CACHE_KEY], f"job {name}'s own")
+            elif CACHE_KEY in document:
+                mode = (document[CACHE_KEY], f"the workflow-level key of {path}")
+            else:
+                mode = inherited
+            callee = callee_of(job, documents)
+            if callee is not None and callee not in seen:
+                given = job.get("with") if isinstance(job.get("with"), dict) else {}
+                visit(callee, f"{route}, whose job {name} calls {callee}",
+                      given.get(FORK_INPUT) not in (None, False, "false"), mode, seen | {callee})
+                continue
+            reached.setdefault((path, name), []).append((route, mode))
+
+    for path, document in documents.items():
+        events = trigger_names(document) & FORK_EVENTS
+        if events:
+            visit(path, f"{' and '.join(sorted(events))} starts {path}", False, (None, ""), {path})
+    return reached
+
+
+def cache_keys(document):
+    """Each `cache-mode` key of a workflow, as (where it is, its value)."""
+    found = [("its workflow-level key", document[CACHE_KEY])] if CACHE_KEY in document else []
+    return found + [(f"job {name}", job[CACHE_KEY]) for name, job in jobs_of(document).items() if CACHE_KEY in job]
+
+
+def called_from(path, documents):
+    """Every workflow of the root the workflow calls, at any depth."""
+    found, todo = [], [path]
+    while todo:
+        for job in jobs_of(documents[todo.pop()]).values():
+            callee = callee_of(job, documents)
+            if callee is not None and callee != path and callee not in found:
+                found.append(callee)
+                todo.append(callee)
+    return found
+
+
+def literal_false(value):
+    return value is False or (isinstance(value, str) and value.strip().lower() == "false")
+
+
+def restores(step):
+    """What a step restores from the Actions cache, as rule 7 reads it, or None."""
+    action = str(step.get("uses", "")).strip().split("@")[0].rstrip("/").lower()
+    given = step.get("with") if isinstance(step.get("with"), dict) else {}
+    if action in ("actions/cache", "actions/cache/restore"):
+        return action
+    if action in ("actions/setup-go", "actions/setup-python", "actions/setup-java") and not literal_false(given.get("cache")):
+        return f"{action} without `cache: false`"
+    manager = given.get("cache")
+    if action == "actions/setup-node" and ((str(manager).strip() and manager is not None and not literal_false(manager))
+                                           or not literal_false(given.get("package-manager-cache"))):
+        return "actions/setup-node with a `cache` input or without `package-manager-cache: false`"
+    if action == "docker/build-push-action" and "type=gha" in re.sub(r"\s", "", str(given.get("cache-from", ""))).lower():
+        return "docker/build-push-action with a `type=gha` cache-from"
+    if action == "oven-sh/setup-bun" and words(given.get("no-cache", "")) != words(BUN_NO_CACHE):
+        return f"oven-sh/setup-bun whose no-cache is not `{BUN_NO_CACHE}`"
+    return None
+
+
+def restore_gap(step):
+    """Why a restore's `if:` lets it run on a fork's run (rule 7), or None."""
+    if DELETED_FORK.search(words(step.get("if", ""))):
+        return "its if: holds `head.repo.full_name == ''`, which is true on a deleted fork's pull request"
+    if SAME_REPOSITORY not in conjuncts(step.get("if", "")):
+        return f"its if: holds no `{SAME_REPOSITORY}` as a top-level conjunct, so a fork's run restores it"
+    return None
+
+
+def step_label(index, step):
+    return f"step {index + 1} ({step.get('name') or step.get('id') or str(step.get('uses', 'run')).split('@')[0]})"
+
+
+def composite_actions(root):
+    """Every composite action under .github/actions, as {its repository-relative path: its steps},
+    and the UNKNOWN problem of each action file this check cannot read."""
+    directory = root / ACTIONS
+    found, unknown = {}, []
+    if not directory.is_dir():
+        return found, unknown
+    for path in sorted(p for p in directory.rglob("*") if p.name in ("action.yml", "action.yaml") and p.is_file()):
+        relative = path.relative_to(root).as_posix()
+        try:
+            document = yaml.safe_load(path.read_text())
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as error:
+            unknown.append(f"UNKNOWN: {relative} is not YAML ({' '.join(str(error).split())}), so its restores "
+                           f"were not checked")
+            continue
+        runs = document.get("runs") if isinstance(document, dict) else None
+        if not isinstance(runs, dict):
+            unknown.append(f"UNKNOWN: {relative} holds no runs mapping, so its restores were not checked")
+            continue
+        if str(runs.get("using", "")).strip() != "composite":
+            continue
+        steps = runs.get("steps")
+        if not isinstance(steps, list):
+            unknown.append(f"UNKNOWN: {relative} is a composite action with no steps list, so its restores were "
+                           f"not checked")
+            continue
+        found[relative] = [step for step in steps if isinstance(step, dict)]
+    return found, unknown
+
+
+def shown_mode(mode):
+    value, where = mode
+    return "set nowhere on that path" if value is None else f"`{as_yaml(CACHE_KEY, value)}`, {where}"
+
+
+def fork_problems(root, documents, triggers):
+    """Rules 5 to 8 over the root, as (their problems, the jobs rule 5 reaches, the restores rule 7
+    reads, the composite actions it read)."""
+    problems = []
+    reach = fork_reach(documents)
+    for (path, name), entries in reach.items():
+        refused = [f"{route} (cache-mode {shown_mode(mode)})" for route, mode in entries if mode[0] != NO_CACHE]
+        if refused:
+            problems.append(f"{path}: job {name}: a fork's pull request run reaches it ({'; '.join(refused)}), and "
+                            f"only a literal `cache-mode: none` on the job, its workflow or its caller job denies such "
+                            f"a run the Actions cache; set it, or keep the job off a fork's run with "
+                            f"`{SAME_REPOSITORY}` as a top-level conjunct of its if:")
+    for path, document in documents.items():
+        for where, value in cache_keys(document):
+            if not (isinstance(value, str) and value in CACHE_MODES):
+                problems.append(f"{path}: {where} sets `{as_yaml(CACHE_KEY, value)}`, which is none of the literals "
+                                f"{', '.join(CACHE_MODES)}; GitHub reads no expression there")
+    for path, document in documents.items():
+        for name, job in jobs_of(document).items():
+            callee = callee_of(job, documents)
+            if callee is None or job.get(CACHE_KEY, document.get(CACHE_KEY)) != NO_CACHE:
+                continue
+            for reached in [callee] + [c for c in called_from(callee, documents) if c != callee]:
+                for where, _ in cache_keys(documents[reached]):
+                    problems.append(f"{reached}: {where} sets cache-mode, and job {name} of {path}, whose cache-mode "
+                                    f"is none, calls {reached}: GitHub refuses a called workflow's cache-mode under a "
+                                    f"none caller when it validates the run")
+    read = 0
+    reached_workflows = [path for path in documents if triggers[path] & FORK_EVENTS]
+    for path in reached_workflows:
+        for name, job in jobs_of(documents[path]).items():
+            steps = job.get("steps") if isinstance(job.get("steps"), list) else []
+            for index, step in enumerate(steps):
+                what = isinstance(step, dict) and restores(step)
+                if what:
+                    read += 1
+                    gap = restore_gap(step)
+                    if gap:
+                        problems.append(f"{path}: job {name} {step_label(index, step)}: restores from the Actions "
+                                        f"cache ({what}) in a workflow a fork's pull request run reaches, and {gap}")
+    actions, unknown = composite_actions(root)
+    problems += unknown
+    for path, steps in actions.items():
+        for index, step in enumerate(steps):
+            what = restores(step)
+            if what:
+                read += 1
+                gap = restore_gap(step)
+                if gap:
+                    problems.append(f"{path}: {step_label(index, step)}: restores from the Actions cache ({what}) "
+                                    f"in a composite action, which any job can run, and {gap}")
+    for path, document in documents.items():
+        events = triggers[path]
+        for name, job in jobs_of(document).items():
+            terms = conjuncts(job.get("if", ""))
+            if "pull_request_target" in events and SAME_REPOSITORY not in terms:
+                problems.append(f"{path}: job {name}: pull_request_target runs it with this repository's workflow "
+                                f"files and token, and its if: holds no `{SAME_REPOSITORY}` as a top-level "
+                                f"conjunct, so a fork's pull request starts it")
+            named = path == RUN_NAME_FORM_PATH and RUN_NAME_FORM in terms
+            if "workflow_run" in events and not (named or RUN_PAIR in terms or set(terms) & set(RUN_PAIR_BEHIND)):
+                elsewhere = (f"; the name form `{RUN_NAME_FORM}` is accepted in {RUN_NAME_FORM_PATH} alone"
+                             if RUN_NAME_FORM in terms else "")
+                problems.append(f"{path}: job {name}: workflow_run runs it after a run a fork's pull request can "
+                                f"start, and its if: holds no `{RUN_PAIR}` as a top-level conjunct, nor behind "
+                                f"`{RUN_PAIR_BEHIND[0].split(' || ')[0]} ||` or `{RUN_PAIR_BEHIND[1].split(' || ')[0]} "
+                                f"||`{elsewhere}")
+    return problems, len(reach), read, len(actions)
+
+
 def check(root):
     documents = load(root)
     triggers = triggers_of(documents)
@@ -318,13 +695,18 @@ def check(root):
                     problems.append(f"{where}: {stored} is read only on the Environment "
                                     f"{' or '.join(sorted(ALLOWED[stored]))}, each admitting main alone, but the "
                                     f"job's environment is {environment or 'none a literal name gives'}")
+    found, reached, read, actions = fork_problems(root, documents, triggers)
+    problems += list(dict.fromkeys(found))
     for problem in problems:
         print(f"::error::{problem}")
     if problems:
-        print(f"check-workflow-secrets: {len(problems)} problem(s) in {len(documents)} workflows", file=sys.stderr)
+        print(f"check-workflow-secrets: {len(problems)} problem(s) in {len(documents)} workflows and {actions} "
+              f"composite actions", file=sys.stderr)
         return 1
     print(f"check-workflow-secrets: {len(documents)} workflows checked; every stored secret is read only on a "
-          f"main-only Environment, and no job a pull request can change reads one")
+          f"main-only Environment, and no job a pull request can change reads one; each of the {reached} jobs a "
+          f"fork's pull request run reaches runs with cache-mode none, and each of the {read} cache restores of "
+          f"the workflows it reaches and of the {actions} composite actions skips a fork's run")
     return 0
 
 

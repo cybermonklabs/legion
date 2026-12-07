@@ -541,8 +541,8 @@ harness_test(
     ],
 )
 
-# Job test: the workflow secret check. Its last case runs the check over every workflow of
-# this repository.
+# Job test: the workflow secret check. Its last case runs the check over every workflow and
+# composite action of this repository.
 harness_test(
     name = "check_workflow_secrets_test",
     src = "check-workflow-secrets.test.sh",
@@ -551,6 +551,7 @@ harness_test(
         "test-lib.sh",
         "workflow_paths.py",
         "//:github_workflows",
+        "//.github/actions:tree",
     ],
 )
 
@@ -1577,17 +1578,19 @@ harness_test(
     ],
 )
 
-# Job ci-filters: no job a pull request can change names a stored secret
-# (`.github/scripts/check-workflow-secrets.py`), the job's fourth check. It finds the repository
-# from its own path, reads every workflow file and
-# imports the module beside it, each declared, so its copy of the runfiles holds every file it
-# reads; a workflow added later is in //:github_workflows' glob.
+# Job ci-filters: no job a pull request can change names a stored secret, and no run a fork's pull
+# request starts reaches a cache (`.github/scripts/check-workflow-secrets.py`), the job's fourth
+# check. It finds the repository from its own path, reads every workflow file and every composite
+# action, and imports the module beside it, each declared, so its copy of the runfiles holds every
+# file it reads; a workflow added later is in //:github_workflows' glob, and an action in
+# //.github/actions:tree.
 harness_test(
     name = "check_workflow_secrets",
     src = "check-workflow-secrets.py",
     data = [
         "workflow_paths.py",
         "//:github_workflows",
+        "//.github/actions:tree",
     ],
 )
 
