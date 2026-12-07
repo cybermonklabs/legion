@@ -19,14 +19,19 @@ ALONE = [
 # by its runfiles path in the variable the suite reads (twobuild_harness_test.go, openBuild):
 # the previous release and the first-rollout release, or under twobuild-same this tree's own build
 # as the previous build and no first-rollout build, whose row then skips. Both hold the
-# first-rollout pin, which firstRolloutRelease reads. The other configurations hold none of them.
+# first-rollout pin, which firstRolloutRelease reads, and the contracts' sources, which this tree's
+# CLI imports from the checkout where the twobuild CLI rows run it (`bun
+# packages/envoy-client/bin/dispatch.ts`), so a change to the contracts alone runs those rows. The
+# other configurations hold none of them.
 # keep
 _TWOBUILD_DATA = select({
     "//packages/envoy/scripts:twobuild_head": [
+        "//packages/contracts:srcs",
         "//packages/envoy/scripts:dispatch-first-rollout-commit.txt",
         "//packages/envoy/scripts:dispatch_head_build",
     ],
     "//packages/envoy/scripts:twobuild": [
+        "//packages/contracts:srcs",
         "//packages/envoy/scripts:dispatch-first-rollout-commit.txt",
         "//packages/envoy/scripts:dispatch_first_rollout_build",
         "//packages/envoy/scripts:dispatch_previous_build",
@@ -56,6 +61,7 @@ go_library(
         "delivery_audit.go",
         "embedder.go",
         "main.go",
+        "merge_window_tail.go",
         "pprof.go",
         "project_owner.go",
         "ratereading.go",
@@ -151,6 +157,7 @@ go_test(
     name = "dispatch_test",
     timeout = "eternal",  # keep
     srcs = [
+        "acknowledged_edits_multiprocess_test.go",
         "answerer_azure_test.go",
         "answerer_test.go",
         "attribute_removal_test.go",
@@ -167,9 +174,15 @@ go_test(
         "coverage_counts_test.go",
         "coverage_fill_scale_test.go",
         "decided_wording_test.go",
+        "decision_census_test.go",
+        "decisions_step_command_test.go",
+        "decisions_step_test.go",
+        "defect_causes_test.go",
         "delivery_audit_test.go",
+        "deploys_e2e_test.go",
         "devsignin_restart_test.go",
         "dispatch_rooms_test.go",
+        "document_gone_test.go",
         "early_builds_test.go",
         "edit_memory_test.go",
         "edit_notice_restart_test.go",
@@ -193,6 +206,7 @@ go_test(
         "memory_profile_test.go",
         "memory_shapes_test.go",
         "memory_test.go",
+        "merge_window_tail_test.go",
         "multiprocess_test.go",
         "nats_exit_leased_pass_test.go",
         "nats_shutdown_test.go",
@@ -203,6 +217,7 @@ go_test(
         "outbox_load_steps_test.go",
         "parallelism_memory_test.go",
         "parent_status_fix_boot_test.go",
+        "person_drop_test.go",
         "pod_grace_period_test.go",
         "pprof_test.go",
         "previous_build_answer_test.go",
@@ -217,6 +232,7 @@ go_test(
         "redeliver_report_test.go",
         "registry_test.go",
         "repo_rename_pass_test.go",
+        "restore_approvals_test.go",
         "schema_healthz_test.go",
         "served_addresses_e2e_test.go",
         "served_origins_test.go",
@@ -228,6 +244,7 @@ go_test(
         "signin_off_test.go",
         "signin_test.go",
         "slot_pool_test.go",
+        "status_frames_test.go",
         "store_census_test.go",
         "storedorder_test.go",
         "stream_replicas_test.go",
@@ -250,6 +267,7 @@ go_test(
         "twobuild_read_token_test.go",
         "twobuild_staged_test.go",
         "twobuild_transition_test.go",
+        "twobuild_typed_nodes_test.go",
         "upload_base_test.go",
         "window_off_test.go",
         "window_settings_test.go",
@@ -314,11 +332,11 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/config",
+        "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
-        "//packages/envoy/internal/dispatch/docs/docstest/newerversion",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embedqueue",
@@ -353,6 +371,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/testlimits",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/githubappjwt",

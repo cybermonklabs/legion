@@ -13,6 +13,9 @@ go_test(
     data = [
         "//tests/models:fixture/fixture.qnt",  # keep
     ],
+    # The pinned Quint first on PATH and its evaluator as QUINT_HOME (bazel/tools/defs.bzl), which
+    # modelreplay.Quint replays the fixture model with.
+    tools = ["quint"],
     deps = [
         ":fixturelock",
         "//packages/envoy/modelreplay",

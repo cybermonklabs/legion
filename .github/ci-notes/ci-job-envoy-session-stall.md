@@ -57,10 +57,9 @@ real clocks. So the job
 compiles each command once, before any suite starts, ./cmd/ci-report and ./cmd/spec-check
 among them, which the fixture CI job's suite builds beside the CI-result stack's four.
 
-natsd and the listener are linked once as well: the step "Build natsd and the listener the
-Envoy stacks start" links both into the directory LEGION_ENVOY_STACK_BIN names. The step "Run the
-reached session-stall suites with Bazel" passes that directory to the targets of the four stall
-suites, the newer-subject delivery suite and the role topics (test/envoy-stack.ts) and of the role
-takeover smoke (`--test_env=LEGION_ENVOY_STACK_BIN`), so each starts the two binaries and builds
-nothing. A link in each suite would share the processors with rows that read real clocks, as a
-compile does.
+natsd and the listener are built once as well, by Bazel: `//packages/envoy:envoy_stack_bin` holds
+both in one directory, and the targets of the four stall suites, the newer-subject delivery suite
+and the role topics (test/envoy-stack.ts) and of the role takeover smoke hold it as the
+`envoy_stack` tool (bazel/tools/defs.bzl), whose LEGION_ENVOY_STACK_BIN names that directory, so
+each starts the two binaries and builds nothing. A build in each suite would share the processors
+with rows that read real clocks, as a compile does.

@@ -9,7 +9,10 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/testbin",
     visibility = ["//packages/daemon:__subpackages__"],
-    deps = ["//packages/daemon/internal/fixtureenv"],
+    deps = [
+        "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/lookpath",
+    ],
 )
 
 go_test(

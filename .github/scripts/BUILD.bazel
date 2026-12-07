@@ -92,8 +92,8 @@ harness_test(
 
 # Job test: the Go CPU record's reader. It reads fixtures captured from real runs, served by a
 # stand-in gh, with bash, Python, jq and yq, and reads no network. Its cases run the reader on
-# fixture Go modules it writes, and its R0 cases hold the targets and the line the reader reads a
-# Bazel run's verdicts by to the BUILD files and .github/actions/bazel-test.
+# fixture Go modules it writes, and its R0 cases hold the targets the reader reads a Bazel run's
+# verdicts by to the BUILD files.
 harness_test(
     name = "go_cpu_record_test",
     src = "go_cpu_record.test.sh",
@@ -102,7 +102,6 @@ harness_test(
         "go_build_tags.py",
         "go_cpu_record.py",
         "test-lib.sh",
-        "//.github/actions/bazel-test:action.yml",
         "//packages/envoy/cmd/cipher:BUILD.bazel",
         "//packages/envoy/internal/cipher/api:BUILD.bazel",
         "//packages/envoy/scripts:BUILD.bazel",
@@ -193,7 +192,6 @@ harness_test(
         "check-image-trigger-paths.sh",
         "test-lib.sh",
         "workflow_paths.py",
-        "//bazel:bazel_patterns.py",
     ],
 )
 
@@ -296,13 +294,28 @@ harness_test(
     ],
 )
 
-# Job test: the action pin check.
+# Job test: the action pin check, and its rule that every buildx step skips the builder's teardown.
 harness_test(
     name = "check_action_pins_test",
     src = "check-action-pins.test.sh",
     data = [
         "check-action-pins.sh",
         "test-lib.sh",
+    ],
+)
+
+# Job lint: the Azure CLI lock check and its tests, in the lint configuration; the arm64
+# configuration's test/test subtracts it. Every case copies the worker image's requirements.in and
+# its lock into a fixture of its own, and the first passes over the two as they stand; stand-ins
+# for uv, pip, pip3, curl and wget first on PATH hold that the check runs none of them.
+harness_test(
+    name = "check_azure_cli_lock_test",
+    src = "check-azure-cli-lock.test.sh",
+    data = [
+        "check-azure-cli-lock.sh",
+        "test-lib.sh",
+        "//packages/daemon:docker/azure-cli/requirements.in",
+        "//packages/daemon:docker/azure-cli/requirements.txt",
     ],
 )
 
@@ -541,19 +554,6 @@ harness_test(
     ],
 )
 
-# Job test: the workflow secret check. Its last case runs the check over every workflow of
-# this repository.
-harness_test(
-    name = "check_workflow_secrets_test",
-    src = "check-workflow-secrets.test.sh",
-    data = [
-        "check-workflow-secrets.py",
-        "test-lib.sh",
-        "workflow_paths.py",
-        "//:github_workflows",
-    ],
-)
-
 # Job test: the private-names sweep.
 harness_test(
     name = "private_names_sweep_test",
@@ -787,8 +787,8 @@ harness_test(
     ],
 )
 
-# Job test: the wrapper and the reader of the bun test reports. It runs the Bun on PATH over
-# test files of its own.
+# Job test: the wrapper and the reader of the bun test reports, and bazel/bun/runner.sh's run of a
+# bun_test's command under the wrapper. It runs the pinned Bun over test files of its own.
 harness_test(
     name = "bun_test_reports_test",
     src = "bun_test_reports.test.sh",
@@ -798,7 +798,9 @@ harness_test(
         "bun_test_run.py",
         "test-lib.sh",
         "//:.bun-version",
+        "//bazel/bun:runner.sh",
     ],
+    tools = ["bun"],
 )
 
 # Job test: the workflow file check's bun test reports rule. A case reads the upload action.
@@ -832,6 +834,19 @@ harness_test(
     name = "worker_image_contract_order_test",
     src = "worker-image-contract-order.test.sh",
     data = ["//:.github/workflows/worker-image.yaml"],
+)
+
+# Job test: e2e.yaml's head-worker-image job, which dispatches the worker image's build of the
+# run's commit or waits on one that runs (a stand-in gh). The stand-in answers with GitHub's
+# captured answers under testdata/dispatch-worker-image, and the script sources gh-read.sh.
+harness_test(
+    name = "dispatch_worker_image_test",
+    src = "dispatch-worker-image.test.sh",
+    data = glob(["testdata/dispatch-worker-image/**"]) + [
+        "dispatch-worker-image.sh",
+        "gh-read.sh",
+        "test-lib.sh",
+    ],
 )
 
 # Job test: the build cache prune of the cache fills. It builds a scratch module with the
@@ -899,6 +914,19 @@ harness_test(
         "cache-superseded.sh",
         "gh-read.sh",
         "test-lib.sh",
+    ],
+)
+
+# Job test: identity-out.sh, the step before each job's first upload, over Bazel's own captured
+# invocation (bep.json, the compact execution log, the test logs and the disk cache) with dummy
+# values planted in it, in binaries and in .zst, .gz and .zip files.
+harness_test(
+    name = "identity_out_test",
+    src = "identity-out.test.sh",
+    data = [
+        "identity-out.sh",
+        "test-lib.sh",
+        "//tools/bazelci:browser_report_fixtures",
     ],
 )
 
@@ -1114,20 +1142,17 @@ harness_test(
     tags = ["manual"],
 )
 
-# "Check image triggers cover every image input": it walks the tree, and asks Bazel for the image
-# target of a build a Bazel answer gates, through a server of its own (bazel/sh/nested-bazel.sh).
+# "Check image triggers cover every image input": it walks the tree and reads the workflows and
+# Dockerfiles in it, and asks Bazel nothing.
 harness_test(
     name = "check_image_trigger_paths",
     timeout = "long",
     src = "check-image-trigger-paths.sh",
     checkout = True,
     data = ["//:tree"],
-    env = NESTED_BAZEL_ENV,
-    env_inherit = NESTED_BAZEL_ENV_INHERIT,
     tags = [
         "manual",
         "no-sandbox",
-        "requires-network",
     ],
 )
 
@@ -1538,6 +1563,8 @@ harness_test(
 # All current reads remain declared rather than widening unrelated targets to //:tree.
 step_test(
     name = "check_ci_images_package",
+    # A ghcr.io outage ends the package mode within about 390 s (check-ci-images.sh's header).
+    timeout = "long",
     command = [".github/scripts/check-ci-images.sh", "package"],
     data = [
         "check-ci-images.sh",
@@ -1557,7 +1584,7 @@ step_test(
     tools = ["crane"],
 )
 
-# Job ci-filters: every workflow file GitHub can read and its size, the first of the job's four
+# Job ci-filters: every workflow file GitHub can read and its size, the first of the job's three
 # checks. It reads every workflow, every action file and every
 # non-test .github/scripts/*.sh (rule 6's helper_reachers search for scripts reaching gh-read.sh),
 # runs postgres-service-settings.sh --command for its rule 7 and ci-ok-classes.jq for its rule 16,
@@ -1574,20 +1601,6 @@ harness_test(
         "//:dispatch_spec",
         "//:github_workflows",
         "//.github/actions:tree",
-    ],
-)
-
-# Job ci-filters: no job a pull request can change names a stored secret
-# (`.github/scripts/check-workflow-secrets.py`), the job's fourth check. It finds the repository
-# from its own path, reads every workflow file and
-# imports the module beside it, each declared, so its copy of the runfiles holds every file it
-# reads; a workflow added later is in //:github_workflows' glob.
-harness_test(
-    name = "check_workflow_secrets",
-    src = "check-workflow-secrets.py",
-    data = [
-        "workflow_paths.py",
-        "//:github_workflows",
     ],
 )
 
@@ -1687,8 +1700,11 @@ exports_files(
 # The scripts a job's steps run and the files they read, which the step targets of
 # //.github/ci/jobs name (each in the data of a job's _steps target), the scripts the browser
 # targets of //packages/dispatch and the docs site's build (//docs/site:build) run,
-# go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets), and
-# ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with.
+# go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets),
+# ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with,
+# bun_test_run.py with bun_test_record.py, which //bazel/bun:bun_test_run gives every bun_test, and
+# ci-tools.sh, which the models command's installer sources in the formal models' legs
+# (//tests/models).
 exports_files(
     [
         "browser-image.sh",
@@ -1702,7 +1718,6 @@ exports_files(
         "check-pr-text.sh",
         "check-private-names.sh",
         "check-workflow-files.sh",
-        "check-workflow-secrets.py",
         "ci-fault-proxy.py",
         "ci-ok-classes.jq",
         "ci-ok-classes.sh",
@@ -1735,6 +1750,7 @@ exports_files(
         "go-cpu-runner.py",
         "go-release-notices.sh",
         "go_build_tags.py",
+        "identity-out.sh",
         "mirror-ci-images.sh",
         "mirror-ci-tools.sh",
         "pg-connection-ceiling.sh",
@@ -1759,6 +1775,7 @@ exports_files(
         "//.github/actions/spec-check:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
+        "//bazel/bun:__pkg__",
         "//docs/site:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/dispatch:__pkg__",
@@ -1768,6 +1785,7 @@ exports_files(
         "//packages/envoy/internal/tests3:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//scripts/e2e/lib:__pkg__",
+        "//tests/models:__pkg__",
         "//tools/moves/registry:__pkg__",
     ],
 )

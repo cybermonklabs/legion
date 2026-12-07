@@ -14,8 +14,10 @@ go_library(
         "fill.go",
         "pause.go",
         "reread.go",
+        "restore.go",
         "rules.go",
         "run.go",
+        "specvectors.go",
         "textversions.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/textversions",
@@ -24,6 +26,7 @@ go_library(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/store",
         "@com_github_google_uuid//:uuid",
@@ -35,6 +38,7 @@ go_library(
 go_test(
     name = "textversions_test",
     srcs = [
+        "ask_scope_payload_test.go",
         "bodies_test.go",
         "corrections_test.go",
         "fill_test.go",
@@ -47,6 +51,7 @@ go_test(
         "reread_bench_test.go",
         "reread_plan_test.go",
         "reread_test.go",
+        "specvectors_test.go",
     ],
     args = [
         "-test.skip",
@@ -92,4 +97,15 @@ go_test_part(
         "-test.parallel=1",
     ],
     tags = ["exclusive"],
+)
+
+# File read by //packages/envoy/internal/dispatch/api (ask_event_scope_test.go).
+# keep
+exports_files(
+    [
+        "rules.go",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
 )

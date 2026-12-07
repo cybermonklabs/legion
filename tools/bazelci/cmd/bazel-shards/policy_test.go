@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"reflect"
@@ -32,9 +33,12 @@ var slowSuites = map[string]string{
 	"test":                  "test",
 }
 
-// TestPlanRunPolicy compares the labels written by the real plan command, not just a policy
-// boolean. A mixed configuration retains its fast labels; browser/build groups disappear when
-// held back; overlaps occur once; and the flags of every retained group stay unchanged.
+// TestPlanRunPolicy compares the (configuration, label) pairs the real plan command writes for
+// each event, not a policy boolean. A mixed configuration retains its fast labels; browser/build
+// groups disappear when held back; overlaps occur once; the worker image's set is in no pull
+// request's plan, whatever its labels, lanes or approval, and in every full run's; a fast set on
+// either side of a set the plan leaves out stays; no plan changes the configurations it reads;
+// and the flags of every retained group and the Dispatch admission evidence stay unchanged.
 func TestPlanRunPolicy(t *testing.T) {
 	root, _ := gitRepo(t, "base", "head")
 	writePreviousPin(t, root, strings.Repeat("a", 40))
@@ -45,7 +49,10 @@ func TestPlanRunPolicy(t *testing.T) {
 			return []string{"file.txt"}, nil
 		}}
 	}
-	wantFull, wantPR := map[[2]string]bool{}, map[[2]string]bool{}
+	// requestedBy is each pair the plan can write, with the set that requests it: "" for a fast
+	// set, the lane of a held-back suite's set, or "worker image" for the worker image's set.
+	const byImage = "worker image"
+	requestedBy := map[[2]string]string{}
 	for job, lane := range slowSuites {
 		c := configurations.Configuration{Name: "suite-" + job, Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=600"},
 			PatternSets: []configurations.PatternSet{{From: job + "/unit", HeldBack: lane, Patterns: []string{"//" + job + ":slow"}}}}
@@ -56,7 +63,7 @@ func TestPlanRunPolicy(t *testing.T) {
 			c.Command = "build"
 		}
 		answers[c.Expression()] = []target{{Label: "//" + job + ":slow"}}
-		wantFull[[2]string{c.Name, "//" + job + ":slow"}] = true
+		requestedBy[[2]string{c.Name, "//" + job + ":slow"}] = lane
 		file.Configurations = append(file.Configurations, c)
 	}
 	mixed := configurations.Configuration{Name: "mixed", Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=900"},
@@ -64,32 +71,104 @@ func TestPlanRunPolicy(t *testing.T) {
 			{From: "fast/unit", Patterns: []string{"//fast:unit"}},
 			{From: "envoy-go/unit", HeldBack: "envoy_go", Patterns: []string{"//envoy-go:other", "//fast:unit"}},
 		}}
-	file.Configurations = append(file.Configurations, mixed)
 	answers[mixed.Expression()] = []target{{Label: "//fast:unit"}, {Label: "//envoy-go:other"}, {Label: "//fast:unit"}}
 	fast := mixed
 	fast.PatternSets = fast.PatternSets[:1]
 	answers[fast.Expression()] = []target{{Label: "//fast:unit"}}
-	wantFull[[2]string{"mixed", "//fast:unit"}] = true
-	wantFull[[2]string{"mixed", "//envoy-go:other"}] = true
-	wantPR[[2]string{"mixed", "//fast:unit"}] = true
+	requestedBy[[2]string{"mixed", "//fast:unit"}] = ""
+	requestedBy[[2]string{"mixed", "//envoy-go:other"}] = "envoy_go"
+	// The worker image's configuration as .github/ci/configurations.json holds it: a pull
+	// request's plan leaves out its one set, and so the whole configuration.
+	image := configurations.Configuration{Name: "x86-64-worker-image", Architecture: "x86-64", Job: "shard", Command: "test",
+		Flags:       []string{"--test_env=HOME", "--test_env=LEGION_REVISION=0000000000000000000000000000000000000000"},
+		PatternSets: []configurations.PatternSet{{From: "worker-image/worker-image", Patterns: []string{"//packages/daemon:worker_image", "//.github/ci/jobs:worker-image_steps"}}}}
+	// Fast sets before, between and after the worker image's set and a held-back suite's set.
+	// Each event's query is of the sets it requests, in their order, so a set that is lost or
+	// leaked makes a query the fake holds no answer for.
+	around := configurations.Configuration{Name: "around", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=300"},
+		PatternSets: []configurations.PatternSet{
+			{From: "fast/before", Patterns: []string{"//around:before"}},
+			{From: "worker-image/worker-image", Patterns: []string{"//around:image"}},
+			{From: "fast/between", Patterns: []string{"//around:between"}},
+			{From: "envoy-go/unit", HeldBack: "envoy_go", Patterns: []string{"//around:envoy_go"}},
+			{From: "fast/after", Patterns: []string{"//around:after"}},
+		}}
+	// answer makes the query of the sets of c at the indexes keep give each pattern of them as
+	// a label.
+	answer := func(c configurations.Configuration, keep ...int) {
+		sets := []configurations.PatternSet{}
+		var got []target
+		for _, i := range keep {
+			sets = append(sets, c.PatternSets[i])
+			for _, pattern := range c.PatternSets[i].Patterns {
+				got = append(got, target{Label: pattern})
+			}
+		}
+		c.PatternSets = sets
+		answers[c.Expression()] = got
+	}
+	answer(image, 0)
+	answer(around, 0, 1, 2, 3, 4) // a full run
+	answer(around, 0, 2, 3, 4)    // an approval, and a pull request with lane:envoy_go
+	answer(around, 0, 2, 4)       // any other pull request
+	requestedBy[[2]string{image.Name, "//packages/daemon:worker_image"}] = byImage
+	requestedBy[[2]string{image.Name, "//.github/ci/jobs:worker-image_steps"}] = byImage
+	requestedBy[[2]string{"around", "//around:before"}] = ""
+	requestedBy[[2]string{"around", "//around:image"}] = byImage
+	requestedBy[[2]string{"around", "//around:between"}] = ""
+	requestedBy[[2]string{"around", "//around:envoy_go"}] = "envoy_go"
+	requestedBy[[2]string{"around", "//around:after"}] = ""
+	file.Configurations = append(file.Configurations, mixed, image, around)
+	// wanted says whether a plan requests the pair: a full run requests every pair, an approval
+	// every held-back suite's, a pull request the suite of its lane, and none of them but a full
+	// run the worker image's.
+	wanted := func(pair [2]string, full, approval bool, lane string) bool {
+		switch by := requestedBy[pair]; {
+		case full || by == "":
+			return true
+		case by == byImage:
+			return false
+		default:
+			return approval || by == lane
+		}
+	}
+	// The admission evidence holds the whole Dispatch compatibility suite in every event.
+	admission := &dispatchAdmission{SchemaVersion: 1, Inputs: []string{"file.txt"}, Configurations: []admissionConfiguration{{
+		Configuration: "suite-dispatch-two-builds", Architecture: "arm64", StartupFlags: []string{}, Flags: []string{"--test_timeout=600"}, Labels: []string{"//dispatch-two-builds:slow"},
+	}}}
 	configs := filepath.Join(root, "configurations.json")
 	writeJSON(t, configs, file)
+	cold := evenColdSeconds(t, file)
+	costs, err := readColdSeconds(cold, &file)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	for _, tc := range []struct {
 		name, event, state, association, userType string
 		labels                                    []string
-		full                                      bool
+		inputs                                    map[string]any
+		full, approval, none                      bool
 		lane                                      string
 	}{
 		{name: "plain PR", event: "pull_request"},
 		{name: "one lane", event: "pull_request", labels: []string{"lane:envoy_go"}, lane: "envoy_go"},
 		{name: "case insensitive lane", event: "pull_request", labels: []string{"LANE:ENVOY_GO"}, lane: "envoy_go"},
-		{name: "unknown labels do not bypass", event: "pull_request", labels: []string{"full-ci", "large-pr", "lane:envoy-go"}},
-		{name: "trusted large approval", event: "pull_request_review", state: "approved", association: "MEMBER", labels: []string{"large-pr"}, full: true},
-		{name: "installed App approval", event: "pull_request_review", state: "approved", association: "CONTRIBUTOR", userType: "Bot", labels: []string{"large-pr"}, full: true},
+		{name: "a lane beside worker-image labels", event: "pull_request", labels: []string{"lane:envoy_go", "lane:worker_image", "lane:worker-image"}, lane: "envoy_go"},
+		{name: "unknown labels do not bypass", event: "pull_request", labels: []string{"full-ci", "large-pr", "lane:envoy-go", "lane:worker_image", "LANE:WORKER-IMAGE", "worker-image", "lane:worker-image/worker-image"}},
+		{name: "trusted large approval", event: "pull_request_review", state: "approved", association: "MEMBER", labels: []string{"large-pr", "lane:worker_image"}, approval: true},
+		{name: "installed App approval", event: "pull_request_review", state: "approved", association: "CONTRIBUTOR", userType: "Bot", labels: []string{"large-pr"}, approval: true},
 		{name: "full scratch dispatch", event: "workflow_dispatch", full: true},
+		{name: "dispatch with formal-models-deep false", event: "workflow_dispatch", inputs: map[string]any{"formal-models-deep": false, "formal-models-models": ""}, full: true},
+		{name: "dispatch with formal-models-deep \"false\"", event: "workflow_dispatch", inputs: map[string]any{"formal-models-deep": "false"}, full: true},
+		// A formal-models-deep dispatch runs the formal models alone: it plans no target, whatever
+		// the other fields of its payload say.
+		{name: "formal-models-deep dispatch", event: "workflow_dispatch", inputs: map[string]any{"formal-models-deep": true, "formal-models-models": "airlock"}, labels: []string{"lane:envoy_go"}, none: true},
+		{name: "formal-models-deep dispatch as a string", event: "workflow_dispatch", inputs: map[string]any{"formal-models-deep": "true", "formal-models-models": ""}, none: true},
 		{name: "main schedule", event: "schedule", full: true},
 		{name: "merge group", event: "merge_group", full: true},
+		// A local plan names no event and no payload.
+		{name: "local plan with no event", full: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			labels := []map[string]string{}
@@ -97,13 +176,21 @@ func TestPlanRunPolicy(t *testing.T) {
 				labels = append(labels, map[string]string{"name": name})
 			}
 			event := filepath.Join(t.TempDir(), "event.json")
-			writeJSON(t, event, map[string]any{
+			payload := map[string]any{
 				"pull_request": map[string]any{"labels": labels},
 				"review":       map[string]any{"state": tc.state, "author_association": tc.association, "user": map[string]string{"type": tc.userType}},
-			})
+			}
+			if tc.inputs != nil {
+				payload["inputs"] = tc.inputs
+			}
+			writeJSON(t, event, payload)
 			out := filepath.Join(t.TempDir(), "plan.json")
+			args := []string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold, "--shards-x64", "6", "--shards-arm64", "4", "--base", "HEAD^", "--registry-mode", "head", "--out", out}
+			if tc.event != "" {
+				args = append(args, "--event-name", tc.event, "--event-path", event)
+			}
 			var stdout, stderr bytes.Buffer
-			status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--shards-x64", "6", "--shards-arm64", "4", "--base", "HEAD^", "--registry-mode", "head", "--event-name", tc.event, "--event-path", event, "--out", out}, &stdout, &stderr, d())
+			status := runWith(args, &stdout, &stderr, d())
 			if status != 0 {
 				t.Fatalf("exit %d: %s", status, &stderr)
 			}
@@ -112,10 +199,20 @@ func TestPlanRunPolicy(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := map[[2]string]bool{}
-			for pair := range wantFull {
-				if tc.full || wantPR[pair] || (tc.lane == "envoy_go" && (pair[0] == "suite-envoy-go" || pair == [2]string{"mixed", "//envoy-go:other"})) {
+			for pair := range requestedBy {
+				if !tc.none && wanted(pair, tc.full, tc.approval, tc.lane) {
 					want[pair] = true
 				}
+			}
+			if tc.none && (len(p.Shard) != 0 || len(p.Browser) != 0 || len(p.Lint) != 0) {
+				t.Errorf("a formal-models-deep dispatch planned entries: shard %v, browser %v, lint %v", p.Shard, p.Browser, p.Lint)
+			}
+			if tc.none && !strings.Contains(stderr.String(), "mixed not planned: a formal-models-deep dispatch runs the formal models alone") {
+				t.Errorf("the plan does not say why it left the configurations out:\n%s", &stderr)
+			}
+			leftOut := strings.Contains(stderr.String(), "worker-image/worker-image (x86-64-worker-image) left out")
+			if pullRequest := !tc.full && !tc.none; leftOut != pullRequest {
+				t.Errorf("the plan says it left out the worker image: %t; want %t:\n%s", leftOut, pullRequest, &stderr)
 			}
 			seen := map[[2]string]bool{}
 			for _, placed := range everyPlaced(p) {
@@ -136,12 +233,26 @@ func TestPlanRunPolicy(t *testing.T) {
 					}
 				}
 			}
+			if !reflect.DeepEqual(p.DispatchAdmission, admission) {
+				t.Errorf("dispatch admission %+v; want %+v", p.DispatchAdmission, admission)
+			}
 		})
 	}
-	// Every lane adds only its suite, including a mixed configuration's additional labels.
-	for job, lane := range slowSuites {
+	// Every lane adds only its suite, including a mixed configuration's additional labels, and
+	// never the worker image; and no plan changes the configurations it reads.
+	before, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, lane := range slowSuites {
 		t.Run("lane "+lane, func(t *testing.T) {
-			p, err := plan(&file, planOptions{root: root, shards: map[string]int{"x86-64": 6, "arm64": 4}, base: "HEAD^", registryMode: "head", policy: runPolicy{pullRequest: true, lanes: map[string]bool{lane: true}}}, d(), &bytes.Buffer{})
+			event := filepath.Join(t.TempDir(), "event.json")
+			writeJSON(t, event, map[string]any{"pull_request": map[string]any{"labels": []map[string]string{{"name": "lane:" + lane}}}})
+			policy, err := readRunPolicy("pull_request", event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := plan(&file, planOptions{root: root, shards: map[string]int{"x86-64": 6, "arm64": 4}, cold: costs, base: "HEAD^", registryMode: "head", policy: policy}, d(), &bytes.Buffer{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -149,14 +260,19 @@ func TestPlanRunPolicy(t *testing.T) {
 			for _, placed := range everyPlaced(p) {
 				got[[2]string{placed.configuration, placed.label}] = true
 			}
-			want := map[[2]string]bool{{"mixed", "//fast:unit"}: true, {"suite-" + job, "//" + job + ":slow"}: true}
-			if lane == "envoy_go" {
-				want[[2]string{"mixed", "//envoy-go:other"}] = true
+			want := map[[2]string]bool{}
+			for pair := range requestedBy {
+				if wanted(pair, false, false, lane) {
+					want[pair] = true
+				}
 			}
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("planned %v; want %v", got, want)
 			}
 		})
+	}
+	if after, err := json.Marshal(file); err != nil || !bytes.Equal(after, before) {
+		t.Errorf("the plans changed the configurations they read (%v):\n%s\nwant\n%s", err, after, before)
 	}
 }
 
@@ -182,18 +298,48 @@ func TestPlanRefusesUntrustedApproval(t *testing.T) {
 	}
 }
 
+// TestDispatchPolicyReadsFormalModelsDeep: a dispatch's formal-models-deep is read off its payload
+// as a boolean GitHub writes either way; any other value refuses the plan rather than requesting
+// every target or none by a guess, and an unreadable payload is refused too. A dispatch with no
+// payload named, as a local plan, requests every target.
+func TestDispatchPolicyReadsFormalModelsDeep(t *testing.T) {
+	for _, value := range []any{"yes", 1, "True", []string{"true"}, map[string]bool{"x": true}, ""} {
+		path := filepath.Join(t.TempDir(), "event.json")
+		writeJSON(t, path, map[string]any{"inputs": map[string]any{"formal-models-deep": value}})
+		if policy, err := readRunPolicy("workflow_dispatch", path); err == nil {
+			t.Errorf("formal-models-deep %#v gave %+v; want a refusal", value, policy)
+		}
+	}
+	if _, err := readRunPolicy("workflow_dispatch", filepath.Join(t.TempDir(), "missing.json")); err == nil {
+		t.Error("accepted an unreadable dispatch event")
+	}
+	if policy, err := readRunPolicy("workflow_dispatch", ""); err != nil || policy.formalModelsDeep {
+		t.Errorf("a dispatch with no payload gave %+v, %v; want every target", policy, err)
+	}
+	path := filepath.Join(t.TempDir(), "event.json")
+	writeJSON(t, path, map[string]any{"inputs": map[string]any{"formal-models-deep": true}})
+	if policy, err := readRunPolicy("workflow_dispatch", path); err != nil || !policy.formalModelsDeep || policy.pullRequest || policy.holdBack {
+		t.Errorf("formal-models-deep true gave %+v, %v; want a formal-models-deep policy", policy, err)
+	}
+}
+
 func TestPlanKeepsTaggedFilterAcrossPolicy(t *testing.T) {
 	root, _ := gitRepo(t, "base", "head")
 	goFile(t, filepath.Join(root, "fast", "memory_test.go"), "memory", "func TestFast(t *testing.T) {}")
 	goFile(t, filepath.Join(root, "slow", "memory_test.go"), "memory", "func TestSlow(t *testing.T) {}")
 	c := configurations.Configuration{Name: "memory", Architecture: "arm64", Job: "shard", Command: "test", Tag: "memory", Flags: []string{"--config=memory"},
-		PatternSets: []configurations.PatternSet{{From: "fast/unit", Patterns: []string{"//fast:test"}}, {From: "envoy-go/unit", Patterns: []string{"//slow:test"}}}}
+		PatternSets: []configurations.PatternSet{{From: "fast/unit", Patterns: []string{"//fast:test"}}, {From: "envoy-go/unit", HeldBack: "envoy_go", Patterns: []string{"//slow:test"}}}}
 	fast := c
 	fast.PatternSets = fast.PatternSets[:1]
 	file := configurations.File{HeldBackSuites: slowSuites, Configurations: []configurations.Configuration{c}}
 	answers := map[string][]target{c.Expression(): {{Label: "//fast:test"}, {Label: "//slow:test"}}, fast.Expression(): {{Label: "//fast:test"}}}
-	for _, policy := range []runPolicy{{}, {pullRequest: true}} {
-		p, err := plan(&file, planOptions{root: root, shards: map[string]int{"arm64": 1}, base: "HEAD^", registryMode: "head", policy: policy}, deps{query: (&fakeQuery{answers: answers}).query}, &bytes.Buffer{})
+	costs, err := readColdSeconds(evenColdSeconds(t, file), &file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A full run's policy, a trusted approval's and a pull request's.
+	for _, policy := range []runPolicy{{}, {pullRequest: true}, {pullRequest: true, holdBack: true}} {
+		p, err := plan(&file, planOptions{root: root, shards: map[string]int{"arm64": 1}, cold: costs, base: "HEAD^", registryMode: "head", policy: policy}, deps{query: (&fakeQuery{answers: answers}).query}, &bytes.Buffer{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -222,6 +368,7 @@ func TestPlanKeepsTheFastEmbedderOnAPullRequest(t *testing.T) {
 	}
 	configs := filepath.Join(root, "configurations.json")
 	writeJSON(t, configs, configurations.File{Configurations: []configurations.Configuration{embedder}})
+	cold := evenColdSeconds(t, configurations.File{Configurations: []configurations.Configuration{embedder}})
 	event := filepath.Join(t.TempDir(), "event.json")
 	writeJSON(t, event, map[string]any{"pull_request": map[string]any{"labels": []any{}}})
 	for _, tc := range []struct {
@@ -233,7 +380,7 @@ func TestPlanKeepsTheFastEmbedderOnAPullRequest(t *testing.T) {
 	} {
 		out := filepath.Join(t.TempDir(), "plan.json")
 		var stdout, stderr bytes.Buffer
-		if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--shards-x64", "6", "--shards-arm64", "4", "--base", "HEAD^", "--registry-mode", "head", "--event-name", tc.event, "--event-path", event, "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
+		if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold, "--shards-x64", "6", "--shards-arm64", "4", "--base", "HEAD^", "--registry-mode", "head", "--event-name", tc.event, "--event-path", event, "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
 			t.Fatalf("%s: exit %d: %s", tc.event, status, &stderr)
 		}
 		p, err := readPlan(out)

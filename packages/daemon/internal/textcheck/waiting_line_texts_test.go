@@ -19,11 +19,10 @@ import (
 // texts to the daemon's own constants, and none of them reads a text: each reads a copy committed
 // beside it - internal/api/waiting_line_contract_extract.txt,
 // internal/workflow/waiting_line_words_extract.txt, cmd/legion/awaiting_summary_extract.txt and
-// cmd/legion/waiting_line_block_extract.txt - because a test that reads a shipped text needs that
-// text in its Bazel target's data, and an edit of AGENTS.md or a guide page would then rerun every
-// test of that target. This file is the other half: it holds each copy to the text it was taken
-// from, and carries the one check no copy can carry. textcheck_test's data holds the four copies
-// and the texts, each by its label in BUILD.bazel, so a change to one of them reaches these tests.
+// cmd/legion/waiting_line_block_extract.txt.
+// This file is the other half. It reads those four copies and the texts and holds each copy to
+// its source text. It also checks the whole-file ban on claims of a position in the waiting line,
+// which no copy can carry.
 // Neither half alone is the guarantee: together they hold the shipped texts to the daemon's
 // constants.
 //
@@ -83,7 +82,7 @@ const (
 	// constant, holds the files of packages/daemon to it directly and holds every quotation of
 	// the copy to it too, so the rename fails there while the quotations here stay the texts'
 	// own words.
-	waitingLineBand = "within its priority, among the issues whose work came back, oldest first"
+	waitingLineBand = "within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first"
 	// The one form word a section marker of the workflow package's copy carries, and the only
 	// one either reader of that copy knows: a body in that form is the quoted file's prose on
 	// one line. TestEveryWaitingLineWordsExtractSectionIsCollapsed below is what holds the copy
@@ -352,8 +351,7 @@ func TestTheWaitingLineBlockExtractIsTheGuidesWaitingLineBlock(t *testing.T) {
 // (positionClaims), as written or, for a Markdown file, as its rendered page shows it.
 // What it does not: whether what a file says instead is true, which stays a reader's to judge,
 // and a wrong wording nobody has written yet, since the list holds the phrases these texts used
-// and no more. internal/workflow keeps the same ban over the files of packages/daemon, which are
-// in its own target's data either way.
+// and no more. internal/workflow keeps the same ban over the files of packages/daemon.
 func TestNoShippedTextClaimsAPositionInTheWaitingLine(t *testing.T) {
 	for _, file := range waitingLineBandTexts {
 		if err := positionClaimsIn(file, shippedText(t, file)); err != nil {
@@ -599,14 +597,14 @@ func TestAWaitingLineTextIsHeldWhereAReaderSeesIt(t *testing.T) {
 		err               error
 	}{
 		{"a quotation a reader sees", "guide.md",
-			"It stands within its priority,\namong the issues whose work came back,\noldest first, until it resumes.", quotation, nil},
+			"It stands within its band of Dispatch's delivery rank,\namong the issues whose work came back,\noldest first, until it resumes.", quotation, nil},
 		{"a quotation inside a comment", "guide.md",
-			"It stands <!--\nwithin its priority, among the issues whose work came back,\noldest first, --> until it resumes.", quotation,
+			"It stands <!--\nwithin its band of Dispatch's delivery rank, among the issues whose work came back,\noldest first, --> until it resumes.", quotation,
 			errCommented},
 		{"a comment inside a quotation", "guide.md",
-			"It stands within its priority, among the issues <!-- a note --> whose work came back, oldest first.", quotation, errCommented},
+			"It stands within its band of Dispatch's delivery rank, among the issues <!-- a note --> whose work came back, oldest first.", quotation, errCommented},
 		{"a quotation of TypeScript inside a \"<!--\"", "legion-api.ts",
-			"/** It stands <!-- within its priority, among the issues whose work came back, oldest first --> */", quotation, nil},
+			"/** It stands <!-- within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first --> */", quotation, nil},
 		{"no quotation", "guide.md", "It stands among the issues, oldest first.", quotation, errPassageMissing},
 		{"a fenced sample a reader sees", "guide.md",
 			"- **What is it doing?**\n\n  ```text\n  legion WIDGETS\n" + sample + "\n  ```\n", fencedSample, nil},

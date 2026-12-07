@@ -69,22 +69,18 @@ is hold that failure until the group is the front of the queue: a failing ci-ok 
 behind the front makes the queue build on the failed entry, and decides nothing sooner (the
 "Hold a failing verdict until this group is the front of the queue" step says why).
 
-This job's `if:` is `always()` and nothing else. On a draft every job it needs skips, and the
-advisory `changelog-fragments` job runs independently of the verdict.
+This job's `if:` is `always()` and nothing else. The advisory `changelog-fragments` job runs
+independently of the verdict.
 Every job but `pr-title` and this one is skipped on a re-run attempt of a merge-group run by
 `github.run_attempt == '1'`
 (.github/ci-notes/ci-job-ci-ok.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step says
 why); this
-job carries neither. A job an `if:` holds back is skipped, and a skipped job's check run is a
-passing required check, so either term would leave the head a ci-ok nothing judged: a merge
-group would merge on it, and a draft would carry it as a pass. An `if:` can only take the job
-away, while what both cases must get is a verdict, so the job runs on both and a step of it
-concludes the failure: the two refusal steps, "Refuse a draft pull request" and "Refuse a re-run attempt of a merge-group run", one for a draft pull request and one for an
+job does not carry that term. A job an `if:` holds back is skipped, and a skipped job's check run is a
+passing required check, so the term would leave the head a ci-ok nothing judged: a merge
+group would merge on it. An `if:` can only take the job
+away, while what that attempt must get is a verdict, so the job runs on it and a step of it
+concludes the failure: the refusal step "Refuse a re-run attempt of a merge-group run", for an
 attempt above the first.
-
-On a draft, the required test jobs skip. The draft-refusal step fails so the draft does not
-carry a passing ci-ok. Marking the pull request ready for review starts a run of every job and
-a verdict over it.
 
 `checks: write` and `actions: read`: the verdict step reads this run's check runs and their
 annotations, to tell a job a runner shutdown killed from one the change broke (ci-ok.sh's
@@ -102,21 +98,6 @@ The job reads nothing of the tree but ci-ok.sh, ci-ok-classes.sh, ci-ok-classes.
 ci-ok-hold.sh, ci-ok-reconcile.sh, ci.yaml (whose jobs' `if:`s the always-run list is read off),
 and the gh-read.sh and runner-shutdown.sh they source, so the .github cone is the whole checkout
 it needs.
-
-## Why a draft pull request is refused in a step
-
-A draft pull request skips the jobs `ci-ok` judges, through the draft term in `changes` or in
-each job's own condition. The advisory `changelog-fragments` job still runs, but `ci-ok` does not
-judge it. The refusal is a step and not a term of this job's
-`if:`, as .github/ci-notes/ci-job-ci-ok.md#the-verdict-one-of-the-checks-mains-ruleset-requires-of-this-router
-says: the `if:` would skip the job, and a skipped
-job's check run is a passing required check, so the draft would carry a green ci-ok
-nothing judged.
-
-It comes before the merge-group refusal, the order a change meets the two cases in, and
-the order decides nothing anyway: no run meets both. A merge_group event carries no
-`github.event.pull_request`, so this term is false on the queue's runs, and a draft
-cannot be queued.
 
 ## Why a re-run attempt of a merge-group run is refused in a step
 

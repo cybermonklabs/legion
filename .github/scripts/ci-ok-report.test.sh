@@ -117,7 +117,7 @@ env:
   CI_OK_EXEMPT: '["ci-ok"]'
 jobs:
   changes:
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') }}
   lint:
     if: (github.event_name != 'merge_group' || github.run_attempt == '1')
   typecheck:
@@ -519,7 +519,9 @@ check "names every job no output gates, changes among them" \
   "$(is "$(jq -c .always_run <<<"$classes")" '["changes","lint","typecheck","envoy-client","docs","shard"]')"
 check "leaves the exempt job out" "$(is "$(jq -c '.always_run | index("ci-ok")' <<<"$classes")" null)"
 check "and names no job it leaves unclassified" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
-check "and reads no other class" "$(is "$(jq -c 'keys' <<<"$classes")" '["always_run","unclassified"]')"
+check "and its formal-models-deep lists are empty, as no if: names that input" \
+  "$(is "$(jq -c '[.deep_run == .always_run, .deep_only, .not_deep]' <<<"$classes")" '[true,[],[]]')"
+check "and reads no other class" "$(is "$(jq -c 'keys' <<<"$classes")" '["always_run","deep_only","deep_run","not_deep","unclassified"]')"
 
 echo "case: a job whose if: tests an output of changes is unclassified, whatever the test"
 # No output of changes selects a job: changes plans every target into the shard, browser and lint
@@ -542,13 +544,41 @@ check "each job that tests an output is unclassified, its outputs named" \
 check "and a job that reads changes' result alone runs on every run" \
   "$(is "$(jq -c .always_run <<<"$classes")" '["plain"]')"
 
+echo "case: a job whose if: names the input formal-models-deep runs on one kind of run alone"
+# A formal-models-deep dispatch runs the formal models alone: its plan holds no target, so the
+# plan's jobs skip it (`!inputs.formal-models-deep`), and its own job skips every other run
+# (`inputs.formal-models-deep`). ci-ok holds each to success on its own kind of run and to a skip
+# on the other.
+cat > "$work/deep.yaml" <<'YAML'
+jobs:
+  every:
+    if: ${{ !cancelled() }}
+  routine:
+    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && !inputs.formal-models-deep }}
+  report:
+    if: ${{ !cancelled() && ! inputs.formal-models-deep }}
+  deep:
+    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && inputs.formal-models-deep }}
+YAML
+classes=$("$script_dir/ci-ok-classes.sh" "$work/deep.yaml")
+check "every other run holds the jobs that do not run on such a dispatch alone" \
+  "$(is "$(jq -c .always_run <<<"$classes")" '["every","routine","report"]')"
+check "such a dispatch holds the jobs that do not skip it" \
+  "$(is "$(jq -c .deep_run <<<"$classes")" '["every","deep"]')"
+check "its own job is held to a skip on every other run" "$(is "$(jq -c .deep_only <<<"$classes")" '["deep"]')"
+check "and the plan's jobs to a skip on such a dispatch, a space after the ! or not" \
+  "$(is "$(jq -c .not_deep <<<"$classes")" '["routine","report"]')"
+check "and none of them is unclassified" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
+
 echo "case: the real ci.yaml's jobs, each in exactly one class"
 real_workflow="$script_dir/../workflows/ci.yaml"
 classes=$("$script_dir/ci-ok-classes.sh" "$real_workflow")
 check "names no job it cannot class" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
-check "holds every job but the exempt ones to success" \
-  "$(is "$(jq -c '.always_run | sort' <<<"$classes")" \
+check "holds every job but the exempt ones to success on one kind of run or the other" \
+  "$(is "$(jq -c '.always_run + .deep_only | sort' <<<"$classes")" \
     "$(yq -o=json '.' "$real_workflow" | jq -c '(.env.CI_OK_EXEMPT | fromjson) as $exempt | [.jobs | keys[] | select(. as $j | $exempt | index($j) | not)] | sort')")"
+check "and the job of a formal-models-deep dispatch alone is its deep job" \
+  "$(is "$(jq -c '[.deep_only, (.not_deep | sort)]' <<<"$classes")" '[["formal-models-deep"],["browser","browser-report","lint","shard"]]')"
 
 echo "case: post-check-run.sh called with no marker"
 # The marker's prefix is what tells a posted check run from a job's own check run of the same
@@ -831,13 +861,13 @@ classes_at=$(step_index "Read ci-ok's classes off each job's condition")
 check "the step before the verdict reads ci-ok's classes off ci.yaml's jobs" \
   "$(is "$classes_at $(jq -r --argjson i "${classes_at:-0}" '.steps[$i] | "\(.id) \(.run)"' <<<"$ci_ok_job")" \
     "$((verdict_at - 1)) classes .github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml --outputs >> \"\$GITHUB_OUTPUT\"")"
-check "and the verdict takes the always-run jobs from it, and the event" \
-  "$(is "$(jq -r --argjson i "$verdict_at" '.steps[$i].env | "\(.ALWAYS_RUN) \(.EVENT)"' <<<"$ci_ok_job")" \
-    "\${{ steps.classes.outputs.always_run }} \${{ github.event_name }}")"
+check "and the verdict takes the jobs it holds to success and to a skip from it, by the run's kind, and the event" \
+  "$(is "$(jq -r --argjson i "$verdict_at" '.steps[$i].env | "\(.ALWAYS_RUN) \(.SKIPPED) \(.EVENT)"' <<<"$ci_ok_job")" \
+    "\${{ inputs.formal-models-deep && steps.classes.outputs.deep_run || steps.classes.outputs.always_run }} \${{ inputs.formal-models-deep && steps.classes.outputs.not_deep || steps.classes.outputs.deep_only }} \${{ github.event_name }}")"
 check "and ci.yaml's env writes no list of them" \
   "$(is "$(yq -o=json '.env | keys' "$script_dir/../workflows/ci.yaml" | jq -c 'map(select(. == "CI_OK_SELECTED_BY" or . == "CI_OK_PULL_REQUEST_ONLY" or . == "CI_OK_ALWAYS_RUN"))')" '[]')"
-check "and --outputs writes the two lists as step outputs, one line each" \
-  "$(is "$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml" --outputs | cut -d= -f1 | tr '\n' ' ')" 'always_run unclassified ')"
+check "and --outputs writes the five lists as step outputs, one line each" \
+  "$(is "$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml" --outputs | cut -d= -f1 | tr '\n' ' ')" 'always_run deep_run deep_only not_deep unclassified ')"
 age=$(jq -r .env.CI_OK_HOLD_AGE_SECONDS <<<"$hold")
 # The last pause (30 s), the last read's three 30-second attempts and their pauses (10 s and 20 s)
 # and a minute for the job to end, inside the queue's 180-minute check timeout.

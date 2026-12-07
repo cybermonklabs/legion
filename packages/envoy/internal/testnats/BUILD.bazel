@@ -17,6 +17,7 @@ go_library(
         "handshake_hold.go",
         "hooks.go",
         "image.go",
+        "leader_reads.go",
         "legacykeys.go",
         "memory.go",
         "memory_linux.go",

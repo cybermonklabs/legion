@@ -99,15 +99,15 @@ needs() {
   echo "$doc"
 }
 
-# run_ci_ok <needs> [<event>] [<always run>]: sets out and status. The event defaults to
-# pull_request and the always-run list to the three jobs above. The GitHub half of the
-# environment is the ci-ok job's own, pointed at the stand-in above: the head its check runs are
-# on, the run they must belong to, and gh-read.sh's retry delay turned off.
+# run_ci_ok <needs> [<event>] [<always run>] [<skipped>]: sets out and status. The event defaults
+# to pull_request, the always-run list to the three jobs above and the skipped list to none. The
+# GitHub half of the environment is the ci-ok job's own, pointed at the stand-in above: the head
+# its check runs are on, the run they must belong to, and gh-read.sh's retry delay turned off.
 run_ci_ok() {
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
     GH_RETRY_SECONDS=0 HEAD_SHA=abc123 NEEDS=$1 EVENT=${2:-pull_request} \
-    ALWAYS_RUN=${3:-$always_run} "$script_dir/ci-ok.sh" 2>&1)
+    ALWAYS_RUN=${3:-$always_run} SKIPPED=${4:-} "$script_dir/ci-ok.sh" 2>&1)
   status=$?
   set -e
 }
@@ -292,26 +292,61 @@ check "warns that it could not tell a shutdown from a failure" \
   "$(contains "$out" '::warning::GitHub refused the check runs on abc123 at every attempt gh-read.sh made')"
 
 echo "case: the real ci.yaml holds every job ci-ok needs to success"
-# ci-ok's needs: and the always-run list ci-ok-classes.sh reads off the jobs' if:s are the same
-# jobs, no job's if: tests an output of changes, and the verdict step hands ci-ok.sh the event and
-# that list alone.
+# ci-ok's needs: are the always-run list ci-ok-classes.sh reads off the jobs' if:s with the job a
+# formal-models-deep dispatch runs alone, no job's if: tests an output of changes, and the
+# verdict step hands ci-ok.sh the event and, by the dispatch's input, the lists of one kind of run.
 real_workflow="$script_dir/../workflows/ci.yaml"
 real_classes=$("$script_dir/ci-ok-classes.sh" "$real_workflow")
 real_always=$(jq -c '.always_run | sort' <<<"$real_classes")
 check "no job of ci.yaml is unclassified" "$(is "$(jq -c .unclassified <<<"$real_classes")" '{}')"
-check "the always-run jobs are ci-ok's needs" \
-  "$(is "$real_always" "$(yq -o=json '.jobs["ci-ok"].needs | sort' "$real_workflow" | jq -c .)")"
+check "the always-run jobs and the deep dispatch's own job are ci-ok's needs" \
+  "$(is "$(jq -c '.always_run + .deep_only | sort' <<<"$real_classes")" "$(yq -o=json '.jobs["ci-ok"].needs | sort' "$real_workflow" | jq -c .)")"
 check "which hold the plan's jobs" \
   "$(is "$real_always" '["browser","browser-report","changes","lint","priority-conflicts","shard"]')"
-check "the verdict step hands ci-ok.sh the event and the always-run list, and no other class" \
-  "$(is "$(yq -o=json '.jobs["ci-ok"].steps[] | select(.id == "verdict") | .env | [.EVENT, .ALWAYS_RUN, has("SELECTED_BY"), has("PULL_REQUEST_ONLY")]' "$real_workflow" | jq -c .)" \
-    '["${{ github.event_name }}","${{ steps.classes.outputs.always_run }}",false,false]')"
-check_runs changes shard browser lint browser-report priority-conflicts
-real_needs=$(jq -c 'map({key: ., value: {result: "success", outputs: {}}}) | from_entries' <<<"$real_always")
-run_ci_ok "$real_needs" merge_group "$(jq -c .always_run <<<"$real_classes")"
-check "every one of them succeeding passes" "$(is "$status" 0)"
-run_ci_ok "$(jq -c '.browser.result = "failure"' <<<"$real_needs")" merge_group "$(jq -c .always_run <<<"$real_classes")"
+check "a formal-models-deep dispatch holds changes, priority-conflicts and its own job" \
+  "$(is "$(jq -c '.deep_run | sort' <<<"$real_classes")" '["changes","formal-models-deep","priority-conflicts"]')"
+check "and skips the plan's jobs, which every other run holds" \
+  "$(is "$(jq -c '[.not_deep, .deep_only] | map(sort)' <<<"$real_classes")" '[["browser","browser-report","lint","shard"],["formal-models-deep"]]')"
+check "the verdict step hands ci-ok.sh the event and one kind of run's lists, and no other class" \
+  "$(is "$(yq -o=json '.jobs["ci-ok"].steps[] | select(.id == "verdict") | .env | [.EVENT, .ALWAYS_RUN, .SKIPPED, has("SELECTED_BY"), has("PULL_REQUEST_ONLY"), has("MERGE_GROUP_ONLY")]' "$real_workflow" | jq -c .)" \
+    '["${{ github.event_name }}","${{ inputs.formal-models-deep && steps.classes.outputs.deep_run || steps.classes.outputs.always_run }}","${{ inputs.formal-models-deep && steps.classes.outputs.not_deep || steps.classes.outputs.deep_only }}",false,false,false]')"
+check_runs changes shard browser lint browser-report priority-conflicts formal-models-deep
+real_needs=$(jq -c 'map({key: ., value: {result: "success", outputs: {}}}) | from_entries
+  + {"formal-models-deep": {result: "skipped", outputs: {}}}' <<<"$real_always")
+run_ci_ok "$real_needs" merge_group "$(jq -c .always_run <<<"$real_classes")" "$(jq -c .deep_only <<<"$real_classes")"
+check "every one of them succeeding passes, the deep dispatch's job skipped" "$(is "$status" 0)"
+check "  and says the skip is its if:'s" "$(contains "$out" '^formal-models-deep: skipped (its if: leaves it out of this run)$')"
+run_ci_ok "$(jq -c '.browser.result = "failure"' <<<"$real_needs")" merge_group "$(jq -c .always_run <<<"$real_classes")" "$(jq -c .deep_only <<<"$real_classes")"
 check "one of them failing fails" "$(is "$status" 1)"
 check "  and names it" "$(contains "$out" '^::error::browser ended failure; every job runs on every run')"
+run_ci_ok "$(jq -c '.["formal-models-deep"].result = "success"' <<<"$real_needs")" pull_request "$(jq -c .always_run <<<"$real_classes")" "$(jq -c .deep_only <<<"$real_classes")"
+check "the deep dispatch's job run on another event fails" "$(is "$status" 1)"
+check "  and says its if: leaves it out" "$(contains "$out" "^::error::formal-models-deep ended success, where its if: leaves it out of this run")"
+run_ci_ok "$real_needs" pull_request "$(jq -c .always_run <<<"$real_classes")"
+check "a verdict handed no skipped list does not know what to make of the deep job" "$(is "$status" 1)"
+check "  and says so" "$(contains "$out" '^::error::formal-models-deep ended skipped, and ci-ok does not know what to make of it')"
+
+echo "case: a formal-models-deep dispatch of the real ci.yaml"
+# The plan holds no target, so shard, browser, lint and browser-report skip; changes,
+# priority-conflicts and the deep job must succeed.
+deep_needs=$(jq -c '(.deep_run | map({key: ., value: {result: "success", outputs: {}}}) | from_entries)
+  + (.not_deep | map({key: ., value: {result: "skipped", outputs: {}}}) | from_entries)' <<<"$real_classes")
+run_ci_ok "$deep_needs" workflow_dispatch "$(jq -c .deep_run <<<"$real_classes")" "$(jq -c .not_deep <<<"$real_classes")"
+check "passes with the plan's jobs skipped" "$(is "$status" 0)"
+check "  and names the jobs it held to success" "$(contains "$out" '^changes, formal-models-deep and priority-conflicts succeeded$')"
+check "  and the skips" "$(contains "$out" '^shard: skipped (its if: leaves it out of this run)$')"
+run_ci_ok "$(jq -c '.["formal-models-deep"].result = "failure"' <<<"$deep_needs")" workflow_dispatch "$(jq -c .deep_run <<<"$real_classes")" "$(jq -c .not_deep <<<"$real_classes")"
+check "fails where the deep job failed" "$(is "$status" 1)"
+check "  and names it" "$(contains "$out" '^::error::formal-models-deep ended failure; every job runs on every run')"
+run_ci_ok "$(jq -c '.["formal-models-deep"].result = "skipped"' <<<"$deep_needs")" workflow_dispatch "$(jq -c .deep_run <<<"$real_classes")" "$(jq -c .not_deep <<<"$real_classes")"
+check "fails where the deep job skipped" "$(is "$status" 1)"
+run_ci_ok "$(jq -c '.shard.result = "success"' <<<"$deep_needs")" workflow_dispatch "$(jq -c .deep_run <<<"$real_classes")" "$(jq -c .not_deep <<<"$real_classes")"
+check "fails where a job of the plan ran" "$(is "$status" 1)"
+check "  and says its if: leaves it out" "$(contains "$out" '^::error::shard ended success, where its if: leaves it out of this run')"
+
+echo "case: a skipped list that is no JSON array of names"
+run_ci_ok "$(needs changes=success shard=success lint=success)" pull_request "$always_run" '{"shard": true}'
+check "refuses it" "$(is "$status" 1)"
+check "  and says why" "$(contains "$out" '^::error::SKIPPED is not a JSON array of job names')"
 
 summary "ci-ok.sh fails unless every job succeeded"

@@ -7,9 +7,10 @@
 // ($BUILD_WORKSPACE_DIRECTORY) and the directory relative paths start from
 // ($BUILD_WORKING_DIRECTORY):
 //
-//	bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file>
-//	                  --base <commit> --registry-mode <head|merged-range>
-//	                  [--event-name <event>] [--event-path <payload>]
+//	bazel-shards plan --configurations <file> --cold-seconds <file> --shards-x64 <n>
+//	                  --shards-arm64 <n> --out <file> --base <commit>
+//	                  --registry-mode <head|merged-range> [--event-name <event>]
+//	                  [--event-path <payload>] [--summary <file>]
 //	                  [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]
 //	bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir>
 //	                  --results <dir> --cache <dir> [--disk-cache <dir>] [--audit]
@@ -21,8 +22,8 @@
 //
 // # plan
 //
-// plan reads the configuration file (.github/ci/configurations.json), applies its held-back suite
-// policy, queries each nonempty configuration and writes the shard plan and each query's timing.
+// plan reads the configuration file (.github/ci/configurations.json), applies the run policy
+// below, queries each nonempty configuration and writes the shard plan and each query's timing.
 // Each configuration's query is tests() of its targets for a test configuration, and its targets
 // themselves for a build configuration. A target tagged manual is left out unless a pattern of its
 // configuration names it, as bazel test and bazel build leave out a manual target a wildcard
@@ -33,16 +34,29 @@
 // With --event-name=pull_request, the payload's lane:<suffix> labels enable only their suites;
 // the other held-back pattern sets are omitted before querying. A pull_request_review must be a
 // trusted approval of a non-draft large-pr (the existing large-pr-lanes.yaml gate); it requests
-// all targets. Merge groups, schedules, dispatches and local plans with no event name request all
-// targets. The event and payload are explicit flags: no changed path selects a target. Run policy
-// changes membership alone, never the flags or tagged filter of a target that remains requested.
+// every held-back suite. Neither event requests the worker image's pattern set,
+// worker-image/worker-image (//packages/daemon:worker_image and
+// //.github/ci/jobs:worker-image_steps, in the configuration x86-64-worker-image): it is no
+// held-back suite, and no label, lane or approval adds it. Merge groups, schedules, dispatches
+// and local plans with no event name request all targets, the worker image's among them, but a
+// workflow_dispatch whose payload's input formal-models-deep is true (a JSON true or "true";
+// another value but false, "false" or null is refused), which requests none: such a run runs the
+// formal models alone at the depth deep, in ci.yaml's formal-models-deep job, and its shard,
+// browser and lint jobs skip. The event and payload are explicit flags: no changed path selects a
+// target. Run policy changes membership alone, never the flags or tagged filter of a target that
+// remains requested.
 //
-// The shard configurations' labels of one architecture, as (label, configuration) pairs sorted by
-// label, are split over that architecture's shard entries (--shards-x64 x86-64 ones, --shards-arm64
-// arm64 ones) in contiguous runs of equal count, the first runs one longer, as
-// bazel/bazel-select.sh's leg verb splits a unit's labels over its legs; an entry with no label is
-// left out. Each browser configuration goes whole to its browser job (alone, multiprocess,
-// embedder, visual), and each lint configuration to the lint job.
+// The shard configurations' labels of one architecture, as (configuration, label) items, are
+// placed over that architecture's shard entries (--shards-x64 x86-64 ones, --shards-arm64 arm64
+// ones) longest processing time first: taken by their cold seconds, the most first, then by label,
+// then by configuration, each item goes to the entry with the fewest cold seconds so far, the
+// lowest-numbered of those that tie; an entry with no label is left out. An item's cold seconds
+// are its row of the cold-seconds file (below), else the median row of its configuration, else
+// the median row of its architecture; plan prints how many labels have no row. Each browser
+// configuration goes whole to its browser job (alone, multiprocess, embedder, visual), and each
+// lint configuration to the lint job. plan prints each entry's predicted cold Bazel seconds, its
+// labels' cold seconds summed, and with --summary appends them to that file as a Markdown table;
+// the shard plan holds none of these seconds.
 //
 // The base commit of a base-reading check is the commit --base names: the one
 // .github/scripts/edited-migrations-base.sh printed in the changes job, whose header gives the rule
@@ -50,9 +64,9 @@
 // main, a dispatch's migration-base, else its merge base with main off main). A full commit is
 // written as it is; another name must resolve in the checkout. A run without a base never reaches
 // plan: the base helper keeps its existing failure for a dispatch of main with no migration-base.
-// --registry-mode is the normalized check operation, not another base: merged-range only for a
-// dispatch of main, head for every other run, merge groups included. Only that check's
-// configuration declares its value.
+// --registry-mode is the normalized check operation, not another base: merged-range for a merge
+// group and a dispatch of main, head for every other run. Only that check's configuration declares
+// its value.
 // A dispatch's two-builds-previous input reaches the
 // plan as --two-builds-previous: the plan refuses a name that is no commit of the checkout, a
 // commit outside the history of the checked-out commit and one older than the release
@@ -96,6 +110,18 @@
 // the same lane; a different lane or a missing held_back is refused. A source-job name holds
 // lower-case letters, digits and dashes; a lane starts with a lower-case letter and holds
 // lower-case letters, digits and underscores.
+//
+// # The cold-seconds file
+//
+// The file --cold-seconds names (.github/ci/cold-seconds.tsv) is text: each line that starts
+// with # is a comment, the first other line is the header, the four words configuration, label,
+// seconds and source separated by tabs, and each line after it is a row of those four fields: a
+// configuration of the configuration file, a label, the label's cold seconds in that
+// configuration (a number of 0 or more: the Bazel seconds it adds to its entry in a run that reads
+// no cache) and where they were read. The file's comments say how its seconds were measured. plan
+// refuses, before any query, a file it cannot read, a row of any other shape, a configuration the
+// configuration file does not hold, a second row of one (configuration, label), and a file with
+// no row of an architecture a configuration runs on, whose median a label could need.
 //
 // # The shard plan
 //
@@ -218,8 +244,8 @@
 // counts nothing and passes: the shard job's own failure is the verdict, as the old reports ran
 // only after their legs passed. A report whose configuration no group of the plan runs passes only
 // where the configuration file names it as a shard configuration and holds back each of its
-// pattern sets, since the plan leaves out no other configuration. envoy-go's report with no
-// counted log prints database_skips=NONE; envoy-go-race-api's fails.
+// pattern sets, since the plan leaves out no other configuration a report reads. envoy-go's report
+// with no counted log prints database_skips=NONE; envoy-go-race-api's fails.
 //
 // The counter and go tool test2json run with the directory of each executable the binary's
 // LEGION_TOOL_PATH names first on PATH (bazel/tools/defs.bzl, //bazel/tools:with_tools): under
@@ -227,8 +253,8 @@
 // setup-bazel's LEGION_RUNNER_TOOLS fingerprints.
 //
 // Exit codes: 0 done; 1 a refusal, a failure of git, the query, the download or a write, a group's
-// Bazel command that failed, or a report-skips report that failed; 2 a usage or configuration file
-// error.
+// Bazel command that failed, or a report-skips report that failed; 2 a usage error, or an error of
+// the configuration file or the cold-seconds file.
 package main
 
 import (
@@ -258,7 +284,7 @@ type deps struct {
 	retryWait time.Duration
 }
 
-const usage = "usage: bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file> --base <commit> --registry-mode <head|merged-range> [--event-name <event>] [--event-path <payload>] [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
+const usage = "usage: bazel-shards plan --configurations <file> --cold-seconds <file> --shards-x64 <n> --shards-arm64 <n> --out <file> --base <commit> --registry-mode <head|merged-range> [--event-name <event>] [--event-path <payload>] [--summary <file>] [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> --results <dir> --cache <dir> [--disk-cache <dir>] [--audit] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards tagged-tests --tag <tag> [--root <checkout>] <target or directory>...\n" +
 	"       bazel-shards report-skips --plan <file> --configurations <file> --results <dir> [--root <checkout>]\n"

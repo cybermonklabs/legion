@@ -39,7 +39,7 @@ Whole-run success or a requested label alone does not prove that the compatibili
 
 ## A lane label turns on one slow suite on a pull request
 
-An ordinary `pull_request` run requests all configured targets except the held-back suites below.
+An ordinary `pull_request` run requests all configured targets except the held-back suites below and the worker image's pattern set.
 `.github/ci/configurations.json` maps each source job (the part before `/` in a pattern set's `from`) to its existing lane suffix.
 The plan leaves that job's pattern sets out before querying unless the event carries its `lane:<suffix>` label.
 Shared labels still requested by a fast pattern set remain in the plan, once per configuration.
@@ -48,11 +48,11 @@ So `browser-embedder` keeps `e2e_embedder` and the `dispatch-browser-pr` step ta
 Each held-back source job's lane suffix is the `held_back` field of its pattern sets in `.github/ci/configurations.json`, and its lane label is `lane:` followed by that suffix.
 
 A lane adds exactly its suite's held-back labels, not the other suites.
-Labels are read without regard to case from the run's event, at the next push, reopen or ready-for-review; adding a label alone starts no run.
+Labels are read without regard to case from the run's event, at the next push or reopen; adding a label alone starts no run.
 An unknown label, `full-ci` included, enables nothing.
 The target planner uses neither changed paths nor prior workflow verdicts.
-Merge groups, `workflow_dispatch` runs (including the full scratch cache drills) and main's scheduled audit request all configured targets.
-No matrix has more entries than before: six x86-64 shards, four arm64 shards, four browser entries and one lint entry.
+Merge groups, `workflow_dispatch` runs (including the full scratch cache drills) and main's scheduled audit request all configured targets; a formal-models-deep dispatch requests none (#a-dispatch-can-run-the-formal-models-at-deep-depth).
+A pull request's matrices have the same entries as every other run's: six x86-64 shards, five arm64 shards, four browser entries and one lint entry.
 `dispatch-browser-pr` is no held-back suite, so an ordinary pull request's browser matrix holds the `embedder` entry.
 
 The issue-check request integration belongs at `bazel-shards`' `runPolicy.lanes`, before `plan` filters pattern sets by `held_back`.
@@ -66,16 +66,15 @@ Removing lane labels or restricting a manual branch run to one requested job is 
 The label is size metadata, not a lane: an ordinary push carrying `large-pr` still holds back the sixteen suites.
 `large-pr-lanes.yaml` runs only for an approval of a non-draft `large-pr` by an OWNER, MEMBER, COLLABORATOR or installed review App (`user.type == 'Bot'`).
 Its `lead` job follows the earliest open or passing approval run at that head, or calls `ci.yaml` when none exists.
-The called workflow keeps the `pull_request_review` event, which `bazel-shards` validates against the same trust gate before requesting all configured targets.
+The called workflow keeps the `pull_request_review` event, which `bazel-shards` validates against the same trust gate before requesting every configured target but the worker image's (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 The approval caller passes only LEGION_CACHE_BUCKET, LEGION_CACHE_REGION and LEGION_CACHE_READER_ROLE explicitly, with `id-token: write`; it inherits no secrets and passes no writer role.
 No ordinary review, untrusted approval or manual approval flag enables that policy.
 The independent job named `ci-ok` holds the queue from run creation and concludes as `approval / ci-ok`, or as the earlier run it follows; `.github/scripts/large-pr-lanes.sh` retains the head-specific lead/hold protocol.
 The two extra runner jobs, `lead` and the hold, keep an approval run within the 24-job bound.
 
-
 ## The shard, browser and lint jobs run the plan's entries
 
-Each of the three jobs is a matrix over its entries of the plan: at most 6 x86-64 and 4 arm64 shard entries, a browser job for each configuration of `.github/ci/configurations.json` whose `job` is `browser` and the lint job.
+Each of the three jobs is a matrix over its entries of the plan: at most 6 x86-64 and 5 arm64 shard entries, a browser job for each configuration of `.github/ci/configurations.json` whose `job` is `browser` and the lint job.
 An entry's runner is the plan's `runs_on`: ubuntu-24.04 for x86-64, ubuntu-24.04-arm for arm64.
 Each job checks out, runs `.github/actions/setup-bazel`, downloads the plan and runs `bazel run //tools/bazelci/cmd/bazel-shards -- run` for its entry.
 `run` runs each configuration group of the entry, one after another, as `bazel <startup flags> <test|build> --config=ci <flags> --target_pattern_file=<label file>`, with CI_BASE_SHA in each command's environment, after it writes a dispatched previous build into `packages/envoy/scripts/dispatch-previous-build-commit.txt`; its package doc says the rest.
@@ -83,7 +82,6 @@ A group whose command fails leaves the others to run, so one entry reports every
 Each invocation is collected with `bep.Bundle` before the next group runs, after a failure too.
 The job uploads two artifacts, `bazel-results-<job>-<attempt>` and `bazel-cache-<job>-<attempt>`, with hidden files: the results artifact is kept 90 days, and the cache artifact 30 days.
 Each contains one invocation-token subdirectory per invocation, with the existing single-invocation layout and UUID pairing.
-The results root holds the job's cumulative request record once, as `s3-requests.jsonl`.
 A collection error fails the job but leaves later configuration groups to run.
 In an audit-mode run (the `schedule` event, or a dispatch whose `audit` input is true) every command adds `--config=audit` (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
 
@@ -94,8 +92,30 @@ The `sysctl` command keeps `|| true` because a runner image without that key has
 The following `unshare --user --map-root-user --mount --pid --fork --mount-proc true` is the verdict: a failure fails the step.
 
 Shard and browser jobs end within 60 minutes, the reader role's one-hour session.
+The plan places the shard labels by their cold seconds so that a run with no cache ends within it, and says where its prediction does not (ci-job-changes.md#the-plan-places-each-shard-label-by-its-cold-seconds).
 
 The issue's replay measures what each entry takes cold and warm (dispatch://INFRA-7803/spec, R10).
+
+## Why every buildx step skips the builder's teardown
+
+`.github/scripts/check-action-pins.sh`, the lint configuration's `//.github/scripts:check_action_pins`, holds every `docker/setup-buildx-action` step of the repository to `cleanup: false` under `with:`; the browser image's, the worker image's and the Envoy release's buildx steps carry it today, and their `# why:` lines point here.
+With the default, `cleanup: true`, the action's Post step removes the builder it made (`docker buildx rm`) once every other step of the job has run.
+Every job of this repository runs on a GitHub-hosted runner, which GitHub discards when the job ends, so that teardown spends time on a machine GitHub deletes.
+With `cleanup: false` the builder goes with the runner.
+The worker image's build measured the teardown: [job 145770431233 of run 47550988866](https://github.com/cybermonklabs/legion/actions/runs/47550988866/job/145770431233), a dispatched build on `ubuntu-24.04` with the default, spent 57 s in it, its Post step's `docker buildx rm` running from 18:10:20.68Z to 18:11:18.05Z.
+The check holds every buildx step, so a new image build does not bring the teardown back.
+
+The action reads the input with `core.getBooleanInput('cleanup')` ([its source at the pinned commit](https://github.com/docker/setup-buildx-action/blob/f87e5991a6d7451dcb8d9637bfbc97413f497069/src/context.ts)).
+The check uses YAML 1.2 boolean literals.
+The Actions runner's [YAML reader](https://github.com/actions/runner/blob/59540b3eb0fc69115cf94026fb3e68786b49af02/src/Sdk/DTPipelines/Pipelines/ObjectTemplating/YamlObjectReader.cs) also resolves plain scalars with that schema.
+`getBooleanInput` accepts the strings `false`, `False` and `FALSE`, with surrounding whitespace trimmed.
+The check accepts those quoted strings and their plain YAML 1.2 boolean forms.
+It refuses missing `cleanup`, which takes the action's default `true`, and all other values.
+In particular, `no` and `off` must not become accepted false values through PyYAML's YAML 1.1 resolver.
+
+A refusal in a workflow names the job.
+A step anchored in one job (`&name`) runs again in each job that aliases it (`*name`), so the check reads it once in each.
+`.github/workflows/release-envoy-listener.yaml` runs its one builder step so, in the Envoy image's job and again in the merge-window image's job.
 
 ## The services every shard job starts
 
@@ -167,9 +187,10 @@ A configuration's architecture is the runner of the job it was made from, each k
 
 ## Why the router runs on these events and no others
 
-No `paths:`: every change starts this workflow, and run policy alone holds back the sixteen slow suites on ordinary pull requests. No `branches:`
+No `paths:`: every change starts this workflow, and run policy alone holds back the sixteen slow suites on ordinary pull requests and leaves the worker image's targets out of every pull request's plan. No `branches:`
 on pull_request: a pull request on any base is tested. No `edited`: a title or body edit starts
-no run (pr-title.yaml checks those). `ready_for_review` starts the run a draft skipped. No
+no run (pr-title.yaml checks those). No `ready_for_review`: a draft's run already runs every job
+at its head, and marking the draft ready changes no input of that run. No
 `closed`: tests-closed.yaml cancels a closed pull request's run
 (.github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled).
 merge_group runs the router on the merge queue's commit of each queued group, the entries ahead
@@ -192,7 +213,7 @@ naming the release before that one as the two-build tests' previous build
 `schedule` starts one run a day at main's tip in the daily audit mode
 (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), and a
 dispatch whose `audit` input is true runs in that mode too.
-`large-pr-lanes.yaml` calls this file at a trusted approval of a large pull request, preserving its `pull_request_review` event and requesting all configured targets.
+`large-pr-lanes.yaml` calls this file at a trusted approval of a large pull request, preserving its `pull_request_review` event and requesting every configured target but the worker image's (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 Its three inputs, `migration-base`, `two-builds-previous` and `audit`, remain dispatch inputs.
 
 ## The daily run: every job a merge group can run, at main's tip
@@ -210,6 +231,8 @@ input its key does not hold runs again within a day of the change that broke it.
 `audit` input is true runs the same mode on its ref.
 After their invocations, every entry of the plan runs `bazel-cache daily` against its results root, including after a failed group or collection.
 This comparison does not depend on whether setup-bazel enabled the remote reader.
+Of the job's own steps, the daily step alone holds the bucket and region secrets and setup-bazel's three credential outputs in its `env:`, as setup-bazel's reader start holds the same values in its own, and the reader role reaches no daily step (#the-remote-cache-each-bazel-job-reads).
+ci.yaml writes that step once, in the shard job, as the anchor `.github/workflows/ci.yaml#daily_comparison`, and the browser and lint jobs repeat it by its alias.
 An unavailable cache must fail the audit: the daily command's existing required-identifier, credential and bucket-read failures remain failures, not skipped comparisons.
 What it does not run: cancel-started, which cancels the runs of the groups the queue replaced,
 while a scheduled run replaces none.
@@ -262,14 +285,14 @@ No one starts a run of this workflow on a branch by hand (`gh workflow run ci.ya
 The runs that each push to a pull request starts, and the merge group's run, are the checks of a change.
 A branch with no pull request gets those runs by opening one.
 
-A test of the change needs no dispatch: an ordinary pull request's run requests all configured targets except the sixteen held-back suites, whatever the change touched (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+A test of the change needs no dispatch: an ordinary pull request's run requests all configured targets except the sixteen held-back suites and the worker image's pattern set, whatever the change touched (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 A pull request's run requests a held-back suite under its `lane:<suffix>` label.
 A trusted approval of a large pull request requests every held-back suite once, at the approved head (#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
 Every merge group's run requests all configured targets before the change merges.
 
-A dispatched run of a branch requests all configured targets, the sixteen held-back suites among them (`tools/bazelci/cmd/bazel-shards/policy.go#readRunPolicy`).
+A dispatched run of a branch that does not set `formal-models-deep` requests all configured targets, the sixteen held-back suites among them (`tools/bazelci/cmd/bazel-shards/policy.go#readRunPolicy`).
 Its matrix jobs take the runners that every pull request and merge group waits for.
-No input of a dispatch narrows it to one job or one suite.
+No input of a dispatch narrows it to one job or one suite but `formal-models-deep`, which runs the formal models alone (#a-dispatch-can-run-the-formal-models-at-deep-depth).
 Its checks count for no required check of a pull request (#why-a-dispatched-run-off-main-reports-under-names-of-its-own).
 
 The rule was first written for pull request #7619, on a reading of 2026-12-06 that this note keeps as history.
@@ -283,6 +306,8 @@ A run started by hand is the exception, for a result that no run of a pull reque
 
 - A run that sets an input only a dispatch takes: `audit`, which runs every action again and reads no result from a cache (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), or `two-builds-previous`, which names a previous build in place of the pinned release (#a-dispatch-that-names-a-previous-build).
 
+- A run of the formal models at the depth deep: `formal-models-deep`, with `formal-models-models` to name the models, which no other run of this workflow gives (#a-dispatch-can-run-the-formal-models-at-deep-depth). ci-results.yaml's header says its schedule runs its job formal-models at deep, and that formal-models runs the properties of the models its program checks name.
+
 The person who owns the change decides each such run.
 In a Legion tree, the issue's architect decides it and names the case on the issue before anyone starts the run.
 
@@ -290,6 +315,38 @@ The bypass check's run at main and release_publish's run at a release's tag are 
 Neither is a run of a branch, and neither repeats a result of a pull request or a merge group.
 The bypass check starts its run when a commit reached main without a passing merge-group ci-ok (#the-commit-main-pointed-at-before-the-push-the-bypass-check-read).
 release_publish's run tests the tag it pushed with the release before it as the two-build tests' previous build, where a run that names no previous build takes the checkout's pin (#a-dispatch-that-names-a-previous-build).
+
+## A dispatch can run the formal models at deep depth
+
+Dispatch `ci.yaml` with `formal-models-deep=true`, on main or on any other branch. Set
+`formal-models-models` to space-separated model IDs, or leave it empty for every model; the input
+is read only with `formal-models-deep`.
+Such a run runs the formal models alone, at the depth deep.
+`bazel-shards plan` reads the input off the event's payload (`--event-path`) and plans no target
+(`tools/bazelci/cmd/bazel-shards/policy.go#readDispatchPolicy`), so the plan's jobs, shard,
+browser, lint and browser-report, whose `if:` holds `!inputs.formal-models-deep`, skip.
+The jobs that run on every run still run: changes, priority-conflicts, pr-title and ci-ok.
+The job `formal-models-deep`, whose `if:` holds `inputs.formal-models-deep`, runs on such a
+dispatch alone, and every other run skips it: it calls .github/workflows/ci-job-formal-models.yaml
+with the named models (ci-job-formal-models-deep.md#what-formal-models-runs).
+It runs no Bazel, so it reads and writes no Bazel cache entry. Its legs restore the fuzz corpus,
+and on main save it (.github/ci-notes/ci-caches.md#the-two-fuzz-corpus-families).
+ci-ok judges it: ci-ok-classes.jq reads the input off each job's `if:`
+(#ci-oks-classes-are-read-off-each-jobs-if), and on such a dispatch ci-ok holds changes,
+priority-conflicts and formal-models-deep to success and the plan's jobs to a skip; on every other
+run it holds the plan's jobs to success and formal-models-deep to a skip.
+Such a run reports `ci-ok (dispatch)` on every branch, main included, and sets no other `ci-ok`
+check (#why-a-dispatched-run-off-main-reports-under-names-of-its-own).
+`tools/bazelci/cmd/bazel-shards/policy_test.go#TestPlanRunPolicy` holds the plan of such a dispatch,
+and `.github/scripts/ci-ok.test.sh` its verdict.
+
+ci-results.yaml's scheduled run, at 03:23 UTC on main, runs at deep the models a program check
+names ([its job formal-models](#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input));
+any other model runs at deep only on such a dispatch.
+Each deep router dispatch has its own workflow-level group. At deep depth each leg has a
+concurrency group keyed by ref and the matrix entry's `id` (the model, or `<model>/<leg>` for a
+leg of a depth's `legs`), with `cancel-in-progress: false`. A newer run can replace a pending run
+of the same ref and entry, but never a running one.
 
 ## The commit a change is measured against
 
@@ -358,9 +415,9 @@ cancels the other: the deployment repository's move of Dispatch can read a run o
 Two dispatches of one ref that name the same previous build share a group, and the newer cancels
 the older. Keyed on the ref alone, the second cancelled the first: on 2026-11-29, run 46273103161
 at legion-envoy-v35.60.2, naming legion-envoy-v35.51.1's commit, cancelled that tag's
-release_publish run 46271851086, which named legion-envoy-v35.60.1's. A
-dispatch of main keys on the commit it runs at and is never
-cancelled: each bypass check's run answers for its own push. That one comparison is GitHub's
+release_publish run 46271851086, which named legion-envoy-v35.60.1's. A dispatch of main keys on
+its commit and is never cancelled: each bypass check's run answers for its own push. That one
+comparison is GitHub's
 `github.ref != 'refs/heads/main'`, which ignores case, so a dispatch of a branch spelled
 refs/heads/Main keys on its commit and is never cancelled either; it errs toward running, and
 the names read the ref step's exact shell test, not this. GitHub compares concurrency group
@@ -403,21 +460,36 @@ them: ci-ok-classes.jq reads each job's own `if:`, and a job whose `if:` tests n
 run's requested targets into the jobs that the configurations name, and the remote cache, not a selection,
 decides which targets run again. So a job whose `if:` tests an output of `changes`, for 'true' or
 for not, is in no class, and ci-ok.sh fails its result.
-The ci-ok job's "Read ci-ok's classes off each job's condition" step reads the list out of this
-file (.github/scripts/ci-ok-classes.sh) and hands it to its verdict; ci-ok-report.sh, which runs
-from a composite action this file hands its job's own inputs alone, reads it the same way out of
-this file at the commit the run checked out.
+One input of the dispatch is read off the `if:`s too: a formal-models-deep dispatch runs the
+formal models alone (#a-dispatch-can-run-the-formal-models-at-deep-depth). A job whose `if:` holds
+`!inputs.formal-models-deep` (the jobs of the shard plan, which holds no target there) is in the
+always-run list and in `not_deep`, held to a skip on such a dispatch; a job whose `if:` holds
+`inputs.formal-models-deep` alone (formal-models-deep) is in `deep_run` and `deep_only`, held to
+success on such a dispatch and to a skip on every other run. `deep_run` is the list such a
+dispatch holds to success: every job of the always-run list but the not_deep ones, and the
+deep_only ones.
+The ci-ok job's "Read ci-ok's classes off each job's condition" step reads the lists out of this
+file (.github/scripts/ci-ok-classes.sh) and hands its verdict, by the input, the list it holds to
+success (ALWAYS_RUN: always_run, or deep_run) and the list it holds to a skip (SKIPPED: deep_only,
+or not_deep); ci-ok-report.sh, which runs from a composite action this file hands its job's own
+inputs alone, reads the always-run list the same way out of this file at the commit the run
+checked out, as a merge group is no dispatch.
 No reader works a job's class out a second way: rule 16 of check-workflow-files.sh
 (`.github/scripts/ci_workflow_rules.py#check_ci_ok`) refuses each job the program leaves in no
-class and refuses an env that still binds `CI_OK_SELECTED_BY`, `CI_OK_PULL_REQUEST_ONLY` or
-`CI_OK_ALWAYS_RUN`, and `ci-ok-report.test.sh` holds the program to each shape of `if:`.
+class and refuses an env that still binds `CI_OK_SELECTED_BY`, `CI_OK_PULL_REQUEST_ONLY`,
+`CI_OK_MERGE_GROUP_ONLY` or `CI_OK_ALWAYS_RUN`, and `ci-ok-report.test.sh` holds the program to
+each shape of `if:`.
 
 ## The jobs that run on every change
 
-The jobs that run on every change are every job of this file but those CI_OK_EXEMPT names. ci-ok passes
-only when each of them succeeded — a skipped, cancelled or absent one fails the verdict, since
-nothing else says the job ran, and a matrix job's result is the worst of its entries'. ci-ok.sh
-reads them from the always-run list ci-ok-classes.sh writes rather than knowing their names.
+The jobs that run on every change are the list `always_run` that .github/scripts/ci-ok-classes.sh
+writes: each job of this file, but those CI_OK_EXEMPT names, whose `if:` tests no output of
+`changes` and does not hold `inputs.formal-models-deep` alone
+(#ci-oks-classes-are-read-off-each-jobs-if). ci-ok passes only when each of them succeeded — a
+skipped, cancelled or absent one fails the verdict, since nothing else says the job ran, and a
+matrix job's result is the worst of its entries' — and formal-models-deep skipped. On a
+formal-models-deep dispatch it holds the jobs of the list `deep_run` to success and those of the
+list `not_deep` to a skip. ci-ok.sh reads these lists rather than knowing the jobs' names.
 
 ## The jobs outside ci-ok's accounting
 
@@ -499,6 +571,12 @@ Biome and no install moves it. These facts set the pin, and a move of it reads e
   .github/scripts/check-biome-tree.test.sh copies the script into its fixtures rather than linking
   it. 2.6.9 is not the pin yet: on this tree it checks 6,740 files in place of 3,155 and reports
   2,787 errors.
+- 2.5.15's launcher, the `bin/biome` script that `bunx biome` runs and that starts the native
+  binary, exits 0 when a signal kills that binary: it takes its exit code from the child's exit
+  status, which is null then, so a crash reads as a pass (biomejs/biome#12233, fixed by #12251 in
+  2.6.0, though Biome's changelog lists it under 2.6.2). The repository patches the launcher with
+  that fix (`patches/@biomejs%2Fbiome@2.5.15.patch`) until the pin moves; a move to 2.6.0 or later
+  deletes the patch.
 - From 2.4.12 the diagnostic for a file over `files.maxSize` is a warning (`!`), not an info
   (`i`) (biomejs/biome#9980), which .github/scripts/check-biome-tree.sh reads
   (.github/ci-notes/ci-job-lint.md#why-every-biome-step-prints-every-warning-and-error).
@@ -522,6 +600,21 @@ The remote cache keeps the result green on every other day: each target holds .b
 Both fetch from the network on purpose: they are members of R13's exception class (bazel/fetch/targets.json), and the cache serves their results whole.
 .github/scripts/ci-tools-proof.sh is the rig both harnesses drive, and .github/scripts/ci-tools-proof.test.sh holds its ladder-report verb to logs of its own.
 The copies this proof reads are filled by the changes job (.github/ci-notes/ci-job-changes.md#what-the-changes-job-copies-and-why-the-order-is-the-point), which every shard needs, so the copy of a new row lands before either target reads it.
+
+THE JOB TOKEN MISE READS GITHUB'S API WITH.
+Five of the six install-jj installs of the two targets give the job token to mise, for its GitHub reads, in their second step, as a runner does: three of the four in the x86-64 harness, and both in the arm64 one.
+The sixth, base-jj, the install with nowhere to go, fails in its first step, so its second step never reads `github.token`.
+Only two of the five reach GitHub with the token, the x86-64 harness's case 5 and the arm64 harness's first install-jj, which both run before the fault.
+The fault refuses the GitHub reads of the other three.
+ci-composite reads `github.token` from the file that CI_COMPOSITE_GITHUB_TOKEN_FILE names each time it evaluates the expression, and both targets take one env, `.github/ci/jobs/BUILD.bazel#_TOOL_FALLBACK_ENV`, which names one constant path, /var/tmp/legion-ci/github-token.
+So a test's key holds the path and never the token, which is in no argument, environment value, data file or runfile of the test.
+The shard job writes the token there in a step of its own, before Bazel runs the entry's tests (setup-bazel has already built its helpers with Bazel by then), and no Bazel command's environment holds it.
+GitHub discards the job's runner, and the file with it, at the job's end.
+The path is under /var/tmp because a linux-sandbox gives each test an empty /tmp of its own and keeps the rest of the host's files readable; the targets keep their sandbox.
+Off CI the file is absent, and mise reads GitHub's API with no token, as it did before.
+Under `GITHUB_ACTIONS=true` a token that is not there (no file named, or the file absent, empty or only whitespace) fails the install, so no CI run reads the API without the token in silence.
+A file that cannot be read fails the install everywhere, and each failure names the path and never the content.
+`tools/cmd/ci-composite/main_test.go#TestCompositeGitHubTokenFileBoundary` holds each case against a local API that reports what the step authenticated with.
 
 WHAT THIS PROOF DRIVES, AND WHAT IT ONLY REASONS ABOUT.
 Everything a case is read on is driven here: the fault, the origin that stands in for all four sources, the corrupted payloads, and the removals each case makes before it.
@@ -604,10 +697,8 @@ at the one resolution of the repository, as Bazel does
 
 ## The checks whose subject is text: each module's internal/textcheck package, the Dispatch
 
-None of the [text-checks targets](ci-job-text-checks.md#the-checks-whose-subject-is-text-each-modules-internaltextcheck-package-the-dispatch) opens a
-database or starts a container, so the job carries no service and no `bun install`, and each
-pattern set whose patterns subtract those targets excludes them from its
-unit (`.github/scripts/go_name_lists.py` holds the split targets in step).
+Each pattern set whose patterns subtract the [text-checks targets](ci-job-text-checks.md#the-checks-whose-subject-is-text-each-modules-internaltextcheck-package-the-dispatch)
+excludes them from its unit (`.github/scripts/go_name_lists.py` holds the split targets in step).
 
 ## The race lane: what it runs, why it is three jobs, and what is not in it
 
@@ -650,10 +741,12 @@ before a PR claimed it. Its product code is still race-instrumented wherever a r
 compiles it, since envoy-go-race-docs imports pmdoc; what went is the second, race-built run
 of pmdoc's own tests.
 
-No job of this lane installs Bun. pmdoc's Go tests read committed fixtures without Bun; the
-fixture check and the differential that uses the browser editor run in envoy-go-build.
-The delivery, bus, natscred and auth service tests run NATS in the test process
-(internal/testnats), so no job here needs a container runtime of its own.
+No job of this lane installs Bun: the API's TestAReadingIsAChildNodeOfTheDecisionItReads runs this
+tree's dispatch command under the pinned Bun, which `api_test` holds as a tool
+(bazel/tools/defs.bzl), with @bun_deps' install in the checkout. pmdoc's
+Go tests read committed fixtures without Bun; the fixture check and the differential that uses the
+browser editor run in envoy-go-build. The delivery, bus, natscred and auth service tests run NATS
+in the test process (internal/testnats), so no job here needs a container runtime of its own.
 
 ## Why the document service runs alone under the race detector
 
@@ -685,12 +778,22 @@ release it tags into the previous pin and whose pull request the deployment's Le
 and `bazel-shards plan` checks the commit a dispatch names; each refuses a commit older than
 legion-envoy-v30.11.0.
 
+## What formal-models runs
+
+A leg passes `--enforce-limit` at both depths. If a model reaches its limit for that depth, the
+command stops its runs, reports the limit, and fails the leg. A run in a pod or on a person's
+machine omits the flag, runs each check to its end, and reports each model's time against its
+limit.
+
+Every leg runs on the standard `ubuntu-24.04-arm` runner: an arm64 shard at `ci`, and a job of its
+own at `deep`. The limit is 25 minutes per leg at `ci`, 25 minutes for the deep select job and 350
+minutes per deep leg. Standard runners in this public repository cost $0 in runner charges.
+
 ## Why the reusable browser build has no publication scopes
 
 The reusable build and its caller grant only `contents: read`.
 The [publisher procedure](browser-image-publish.md#why-only-main-publishes-the-browser-image) defines that ceiling and the separate publication rights.
 These rights are separate from the shard's OIDC remote-cache reader permission.
-
 
 ## Why pr-title refuses a re-run attempt in a step of its own
 
@@ -765,11 +868,14 @@ refs/heads/Main and refs/heads/MAIN, which git accepts (`git check-ref-format` p
 and `github.ref_name != 'main'` is false for those and for a tag named main too: a dispatch of
 any of them would report ci-ok and run the reconcile step.
 
-ci-ok's name is `${{ github.event_name ==
-'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' ||
-'ci-ok' }}` and the reconcile step's if: is `${{ always() && (github.event_name !=
-'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') }}`. The comparisons left
-are of a fixed event name and of the string the step wrote, which case cannot change. A dispatch
+The name and the reconcile step share one condition,
+`github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep ||
+needs.changes.outputs.ref_is_main != 'true')`, which `.github/scripts/ci_workflow_rules.py#limited_dispatch`
+writes: this file's dispatch takes the input `formal-models-deep`, and such a dispatch runs the
+formal models alone, a verdict that is no pull request's on main too.
+The name uses the dispatch label when that condition is true. The reconcile step skips when
+the condition is true or the hold step runs. The string comparisons are on fixed event names
+and on the output of the shell step. A dispatch
 whose changes job failed or was cancelled wrote no output, and reads as a dispatch of another
 ref: it is named `ci-ok (dispatch)` and skips the reconcile step, main's included. Evaluated with
 GitHub's expression library (@actions/expressions 0.3.61) and the step run by bash for each ref
@@ -778,16 +884,16 @@ shell form reads only exactly refs/heads/main as main.
 
 The dispatched run still reaches its verdict and shows it on the head under its own name, so a
 reader by name finds one ci-ok and one pr-title on a pull request's head, and they are the pull
-request's own. Only a pull request's run and a merge group's, which the ruleset and the queue
-read, and a run on main report ci-ok, and only the first two report pr-title: a run on main posts
-its verdict on main's tip, which is no pull request's head and where a person reading that commit
-looks for it. The name is chosen by the event and the ref of the run alone, so no run has to read
-whether another run exists, and nothing races. Rule 16 of check-workflow-files.sh holds both jobs
-to their one `name:` (`.github/scripts/ci_workflow_rules.py#DISPATCH_NAMES`), the reconcile step
-to its one `if:` (`.github/scripts/ci_workflow_rules.py#RECONCILE_IF`), the changes job to the
-output and the exact step (`.github/scripts/ci_workflow_rules.py#REF_OUTPUT`,
-`.github/scripts/ci_workflow_rules.py#REF_STEP_RUN`), and every other job to a name that can
-evaluate to neither check.
+request's own. A pull request's run, a merge group's run and the daily run or the bypass check's
+dispatch on main report ci-ok. Only the first two report pr-title: they are the runs the ruleset
+and queue read. Runs on main post their verdict on main's tip, which is no pull request's head.
+No job reads whether another run exists to decide these names. Rule 16 of check-workflow-files.sh
+holds the jobs to their names (`.github/scripts/ci_workflow_rules.py#dispatch_name`) and the
+reconcile step to its condition (`.github/scripts/ci_workflow_rules.py#reconcile_condition`). It
+also holds the changes job to its output and exact step
+(`.github/scripts/ci_workflow_rules.py#REF_OUTPUT`,
+`.github/scripts/ci_workflow_rules.py#REF_STEP_RUN`). Other jobs cannot use either required check
+name.
 
 ## A cache restore comes before every step that can write a path it names
 
@@ -800,8 +906,8 @@ script starts or installs is one the floor takes" runs `bun test scripts/e2e/lib
 and that file runs `go build ./natsversion/cmd/natsfloor` when it loads.
 
 Each restore step carries a `# why:` line naming this section: those of ci.yaml's job workflows,
-ci-caches.yaml, dispatch-browser.yaml, docs-site.yaml, dispatch-browser-nightly.yaml and
-release.yaml, and those of the architecture-note and spec-file actions. The restores of
+ci-caches.yaml, codeql.yaml, dispatch-browser.yaml, docs-site.yaml, dispatch-browser-nightly.yaml
+and release.yaml, and those of the architecture-note and spec-file actions. The restores of
 release-envoy-infra.yaml and release-envoy-listener.yaml (one restore step and three setup-go
 caches) follow the rule and carry no line, since each of those files names itself in its
 `on.push.paths`, so an edit of either starts that release workflow on main.
@@ -878,14 +984,35 @@ own caller to that shape with no `with:`, so main's caller runs at the depth ci,
 caller can ask for the depth deep. ci-results.yaml has no push trigger of its own, since a push
 run of it would run the branch's copy, and its schedule runs main's newest commit once a day.
 
-No job of the pair holds a private input: with Dispatch reading the run, the private input stays
-on Dispatch's side, where no branch's code reaches, and the jobs need no secret, no ID token, no
-tailnet and no broker. A push run runs the pushed branch's workflow files and code, and the log of
-a run of this public repository is public, so .github/scripts/check-workflow-secrets.py refuses a
-repository secret: each stored secret lives in an Environment that admits main alone, which a push
-run of a branch cannot read. Rule 19 (q) refuses in either file a read
-of the secrets context, a grant of id-token: write, and a step of the Tailscale action or of the
-results action, and check-workflow-secrets.py passes over both files with no exemption.
+ci-results.yaml's job formal-models runs the checks of model properties: the model each program
+check that names it gives as the first word of its selector, run with the models command
+(tools/models/cmd/models) and --enforce-limit at the run's depth, ci on a push and deep on the
+daily schedule, so the schedule runs it at deep. It runs on ubuntu-24.04-arm, the runner
+[the formal models' legs](#what-formal-models-runs) run the same
+checks on, where each model's limit was measured. Its select step asks the models command for
+the legs of those models before step checks, since rule 19 (j) puts no step between checks,
+tests and upload, and the job installs what a leg needs from that answer: elan for a Lean model,
+installed on each such run by .github/actions/install-elan, since no workflow fills an elan
+cache (.github/ci-notes/ci-caches.md#the-elan-home), and Java, which the
+models command installs with Apalache when MODELS_JAVA is 1. It refuses a model that needs
+Postgres or Bun, naming it: the job holds no Postgres service, and .github/actions/setup-bun
+saves Bun to the Actions cache on a run of main, while rule 19 (c) admits one save in the file,
+the fuzz corpus. It refuses too a check that names it with a runner other than models, naming the
+check and its runner, since such a check gives it no model to run. The job restores the newest
+Go fuzz corpus of the family models-fuzz-corpus- at both depths, where a model fuzzes, and saves
+it once, at the depth deep, after the report is uploaded: the schedule's save is main's, and a
+branch's deep call saves to that branch's cache scope, which no run of main reads. No job deletes
+an entry: each goes after 7 days unread, by GitHub's eviction. Each attempt of a deep run saves
+at most one entry: the deep probe's run saved one entry of 53,399 bytes.
+Its timeout is one number per depth, twice the time the job took on a probe run of the workflow's
+own copy, rounded up to the next 10 minutes and at most 360 minutes, GitHub's cap: 70 minutes
+at deep (32 min 21 s) and 10 at ci (4 min 5 s), the
+runs named in the comment above it. The last line of its step summary names the minutes and
+seconds the job had run, its timeout and the depth, so each run shows how near its limit it came.
+
+No job of the pair holds a private input: with Dispatch reading the run, the private input stays on Dispatch's side, where no branch's code reaches, and the jobs need no secret, no ID token, no tailnet and no broker.
+A push run runs the pushed branch's workflow files and code, and the log of a run of this public repository is public, so each stored secret lives in an Environment that admits main alone, which a push run of a branch cannot read.
+Rule 19 (q) refuses in either file a read of the secrets context, a grant of id-token: write, and a step of the Tailscale action or of the results action.
 
 What stays the same: a branch's test code still runs in the job that writes the report, and can
 still print a false verdict, as it could when the job wrote its results through the broker. The
@@ -921,9 +1048,10 @@ The steps that ran a tool a job installed became targets, and stay targets:
 `//packages/envoy/internal/dispatch/pmdoc/gen:differential` (the pmdoc differential, which reads
 CI_BASE_SHA), `//packages/envoy/scripts:e2e_local` (the local acceptance run),
 `//packages/envoy/infra:provider_schema_test` (the provider schema check),
-`//packages/envoy/internal/cipher/proxyrules:airlock_model` (the Lean model's build and its
-axioms), and `//.github/scripts:ci_citations_check`, `:bun_lock_check`,
-`:biome_tree_check` and `:image_build_inputs_check`. A manual one runs in the configuration whose
+`//tests/models:airlock_ci_test` and `:fixture_ci_test` (each model's leg at the depth ci, with
+Lean, or Quint, Java and Apalache, from ci_tool repositories), and
+`//.github/scripts:ci_citations_check`, `:bun_lock_check`, `:biome_tree_check` and
+`:image_build_inputs_check`. A manual one runs in the configuration whose
 patterns name it, since `bazel-shards plan` keeps a manual target a pattern names: `differential`
 in `x86-64-base`, which passes `--test_env=CI_BASE_SHA`. The builds the browser targets read
 became build targets they hold, `//packages/dispatch:e2e_binaries` and `:e2e_dashboard`
@@ -939,13 +1067,23 @@ The job only reads it: the upload job after the run copies the job's new entries
 
 Which job reads it:
 
-- A job reads it when it builds or tests, its run is not from a fork, and all three reader identifiers are set.
+- A job reads it when it builds or tests, its run is not from a fork, all three reader identifiers are set, and the reader role's trust admits the run.
 
-- The workflow reads `LEGION_CACHE_BUCKET`, `LEGION_CACHE_REGION` and `LEGION_CACHE_READER_ROLE` from the repository's identifier secrets into its environment.
+- Each Bazel job of ci.yaml passes the secrets `LEGION_CACHE_BUCKET`, `LEGION_CACHE_REGION` and `LEGION_CACHE_READER_ROLE` to setup-bazel's inputs `cache-bucket`, `cache-region` and `cache-reader-role`, and no workflow or job variable holds them.
   A trusted workflow caller passes only those three secrets explicitly.
+  A caller that passes none, as every other workflow that runs setup-bazel, reads no remote cache.
 
 - A fork or a missing identifier prints `setup-bazel: no remote cache: <why>`, starts no reader and writes no remote configuration.
   Outside audit mode, the job runs every requested target and fails no step for that absence.
+
+- A run whose OIDC subject the reader role's trust does not admit makes no sign-in and reads no cache: `decide` prints one `::warning::` that names the event and the ref, and gives `read=false`, so the job runs every requested target (own defect (12), dispatch://INFRA-7803/comment/56884297-e12a-4680-8e21-0cb4fd698378).
+  Such a run is a dispatch of ci.yaml on a pull request's own `legion/<key>` branch, whose sign-in the role would refuse.
+  `decide` holds the trust's subjects in one list, `ADMITTED_SUBJECTS`: a `pull_request` event, and the refs `refs/heads/gh-readonly-queue/main/*`, `refs/heads/main`, `refs/heads/scratch/*` and `refs/heads/automation/merge-bot/*`, the live reader role's `sub` list, which `deploy/aws/ci-cache/Pulumi.yaml` declares (the merge bot's line from cybermonklabs/legion#7705).
+  A change to the role's list changes that one list.
+  A pull_request event's subject is `pull_request`, and every other event's is its ref, so a dispatch on a `scratch/` tag reads no cache.
+
+- A sign-in that fails on a run the trust admits fails the job: the sign-in step does not continue on error, since a refusal on `main` or in a merge group is a fault of the cache's setup to fix.
+  R20's outage path is another case: the sign-in succeeded and the bucket does not answer, and the job runs on (the table below).
 
 - `.github/actions/setup-bazel/remote-cache.sh decide` makes that choice, and `remote-cache.test.sh` beside it holds each case.
 
@@ -956,31 +1094,51 @@ How it reads it:
 - `--storage_mode=uncompressed` keeps each entry as Bazel sent it, and `--num_uploaders=0` makes the job's bazel-remote write nothing to the bucket.
 
 - The pinned `aws-actions/configure-aws-credentials` action assumes the reader role with the job's OIDC token.
-  It takes the region from its identifier secret and requests a 3600-second session.
+  It takes the role and the region from setup-bazel's inputs and requests a 3600-second session.
   Each reader job grants `id-token: write` and ends within 60 minutes.
+  With `output-env-credentials: false` it exports neither the region nor the session's three credentials to the job's environment: the pinned source's `exportRegion` and `exportCredentials` export only where that input is true.
+  With `output-credentials: true` it gives the three credentials as its step outputs, each masked.
 
-- setup-bazel builds `bazel-cache` and `bazel-s3proxy` together as Bazel targets once per job, before starting the reader.
-  It discovers their executable paths with `bazel info execution_root` and `bazel cquery --output=files`, before the build.
-  It exposes both executables through `$RUNNER_TEMP/bazel-ci-bin` and uses the built bundle command to collect that build's native invocation as `helpers-0000`.
+- setup-bazel builds `bazel-cache` as a Bazel target once per job, before starting the reader.
+  It discovers its executable path with `bazel info execution_root` and `bazel cquery --output=files`, before the build.
+  It exposes the executable through `$RUNNER_TEMP/bazel-ci-bin` and uses its bundle command to collect that build's native invocation as `helpers-0000`.
   The setup action's `job` input includes the matrix identity so this invocation belongs to the same artifact pair as the job's other invocations.
-  It starts `bazel-s3proxy` before bazel-remote, which sends HTTP through that local proxy with `--s3.disable_ssl`.
-  The proxy forwards each request to S3 over HTTPS and records it through `s3record`, without bucket, role or credential values.
 
-- bazel-remote uses `--s3.auth_method=access_key`, the region and bucket identifiers, and `--s3.endpoint=s3.us-east-1.amazonaws.com`.
+- bazel-remote uses `--s3.auth_method=access_key`, the region and bucket identifiers, and `--s3.endpoint=s3.us-east-1.amazonaws.com`, and reaches S3 over HTTPS with no proxy between.
+  Its S3 client, minio-go v7.0.98 in bazel-remote v2.6.4, sends each request for an Amazon endpoint to the bucket's dual-stack host, `<bucket>.s3.dualstack.us-east-1.amazonaws.com`, and not to the endpoint it is given.
+  A local recorder, `bazel-s3proxy`, stood between them before, and it refused every request to that host with a plain-text 403, which minio read as `Access Denied.`: every job's first remote-cache call failed (own defect (11), dispatch://INFRA-7803/comment/cd5377e7-2862-4602-adca-ddd98b22b406).
+  So the jobs start no proxy and write no request record, and S3's own server access logs count the bucket's requests (dispatch://INFRA-7803/comment/0ed95db4-fca4-4f4e-8124-1d9a54052d7c).
   The three temporary AWS credentials reach it only as `BAZEL_REMOTE_S3_ACCESS_KEY_ID`, `BAZEL_REMOTE_S3_SECRET_ACCESS_KEY` and `BAZEL_REMOTE_S3_SESSION_TOKEN`.
   A dispatch whose `GITHUB_REF_NAME` starts with `scratch/` uses `--s3.prefix=scratch`.
   Every other run uses the shared prefix, matching the uploader's namespace rule.
 
-- Startup waits up to 30 seconds for each owned process.
-  A failed start adds no remote configuration and stops both owned processes.
-  Provider logs are not printed or uploaded because bazel-remote includes the bucket in its startup log.
+- Startup waits up to 30 seconds for bazel-remote's gRPC port.
+  A failed start adds no remote configuration and stops the process it started.
+  Its log is not printed or uploaded because bazel-remote includes the bucket in its startup log.
 
-- The action's `request-records` output names `$RUNNER_TEMP/bazel-s3-requests`.
-  The proxy's file there is `s3-requests.jsonl`. The daily comparison writes into that same directory.
-  An `always()` step stops bazel-remote, then drains the proxy, before collecting those records once at the results root.
-  Cleanup checks each PID's process start time and signals no unrelated process.
-  A forced shutdown fails cleanup, but cleanup still attempts both owned processes.
-  `finish` preserves and collects the partial request record before returning that failure.
+- An `always()` step stops bazel-remote after the job's last Bazel command (`remote-cache.sh stop`).
+  Cleanup checks the PID's process start time and signals no unrelated process.
+  A forced shutdown fails cleanup after it ends the process.
+  The daily comparison still records its own bucket requests into `$RUNNER_TEMP/bazel-s3-requests`, as `bazel-cache daily` requires, and no step uploads that directory.
+
+Where each private value goes, and where it never goes:
+
+- Of setup-bazel's steps, the bucket reaches the reader decision and the reader's start, the region those two and the sign-in, and the role the reader decision and the sign-in.
+  The shard, browser and lint jobs, the only jobs with a daily comparison, give that step the bucket and the region as well, and never the role.
+  Each job that reads the cache gives its upload check the bucket and the role, and never the region (#no-upload-holds-a-value-of-the-caches-identity).
+  Each is in a step's own `env:` or the sign-in's input, never in a workflow or job variable.
+
+- The session's three credentials reach the reader's start, the upload check of each job that reads the cache and, in the shard, browser and lint jobs, the daily comparison, as `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` in each step's own `env:`.
+  The reader's start takes them from the sign-in's outputs `aws-access-key-id`, `aws-secret-access-key` and `aws-session-token`, and the upload check and the daily comparison from setup-bazel's outputs of those names, which pass the sign-in's on.
+  Where the job did not sign in, each output is empty: the upload check holds no credential, and the daily comparison fails for the missing credentials as it did before.
+
+- No Bazel command's environment holds any of them.
+  Bazel writes its client's whole environment into each invocation's build events (`--client_env` in the unstructured command line, as tools/bazelci/testdata/README.md records), and the job uploads those events in its `bazel-results-*` artifact.
+  So a variable of the workflow's or the job's `env:`, or one a step exported, would be in every invocation's events.
+
+- A job granted `id-token: write` holds two more such values: the runner sets `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` in each of its steps, and a process with both can ask for the job's OIDC token.
+  Each step that runs a Bazel command unsets both before it: setup-bazel's Go SDK step, whose command starts the job's Bazel server, and its helper build; the changes job's plan; the run of the shard, browser and lint jobs' entries; and browser-report's two runs.
+  A step added to such a job that runs Bazel unsets them too.
 
 The lines it adds to `~/.bazelrc`, each `common` so every command that takes it reads it:
 
@@ -1024,3 +1182,35 @@ What `.bazelrc`'s ci configuration holds for the cache:
 Each service a test reaches is at a fixed address, `localhost` and the port its job publishes, such as `postgres://postgres:ci@localhost:5432/postgres?sslmode=disable`, since an address that changes between runs gives each test that reads it a new key in every run.
 The cost of the published port was measured before (dispatch://INFRA-5962, scratch run 46055613107, three runs each way): go test's package time for `./cmd/dispatch` had a median of 547.8 s through the published port and 460.6 s at the container's address, with the port's proxy, docker-proxy, at 6.8 to 6.9 % of the machine's CPU.
 A run that serves the suite from the cache pays neither, and a run that misses pays the proxy.
+
+## No upload holds a value of the cache's identity
+
+Each job that holds a value of the cache's identity and uploads artifacts runs `.github/scripts/identity-out.sh` as the step just before its first `actions/upload-artifact` (R22; dispatch://INFRA-7803/comment/51f5e8fd-a51b-4ba5-bb63-4ed255d887bb, and the scan for values, dispatch://INFRA-7803/comment/f788298d-bbf2-4e07-92cf-4dcde09aa82c).
+Run 47736009707 put the reader role's credentials into its public artifacts: each invocation's `bep.json` held `--client_env=` entries with their values.
+Anyone signed in to GitHub can download a public repository's artifacts as soon as they are uploaded, so the check runs before the upload, not on the uploaded artifacts.
+
+- It searches for the values the job holds, never the names: the session's three credentials, the bucket and the role ARNs, each from the step's own `env:`.
+  The region is AWS's public name of a region, so it is left out.
+  A name with no value is no hit, such as the subtest `a pair named AWS_ACCESS_KEY_ID fills it from its slot` that `//packages/envoy/cmd/cipher:cipher_test` prints in its test log, or a string literal of a compiled binary in the disk cache.
+
+- An empty value is not held, and nothing is searched for it.
+  A job that made no sign-in, such as a run the reader role's trust does not admit, holds no credential, so the check searches only for the bucket and the role; a fork's run, which gets no secret, holds no value at all, so the check passes it.
+
+- It searches for each value as it is, and as Bazel's build events write it in `bep.json`, JSON whose `=` is `\u003d`, so a session token that ends in base64 padding is found there too.
+
+- It reads every file under the paths the job's uploads take, as bytes, binaries and the disk cache's blobs included, following a symlink and skipping a broken one as the upload does.
+  It reads each `.zst` (the compact execution log among them), `.gz`, `.tgz` and `.zip` decompressed as well, and a file it cannot decompress fails the check.
+
+- The step's `env:` names each upload's paths in `UPLOADS`, one `<key> <path>` line each, and the step writes each key's paths as its output `<key>`, which that upload's `path:` reads, so the check and the upload read one list.
+
+- On a hit it prints the file, the name of the variable and a count of lines, never a value, and fails.
+  Each upload of the job runs only where the check's outcome is `success`, so a job with a hit uploads nothing.
+
+- Each value comes from a repository secret, or from the sign-in's outputs, which `aws-actions/configure-aws-credentials` masks, so the job's log shows `***` in place of each with no `::add-mask::` step.
+  That the log shows `***` for an echoed dummy is the runner's behavior: the control of the real run shows it, and no harness can.
+
+The jobs that run it: `.github/workflows/ci.yaml#changes` (the shard plan, the results and the cache), `.github/workflows/ci.yaml#shard` and `.github/workflows/ci.yaml#browser` (the results and the cache), `.github/workflows/ci.yaml#lint` (the quality report, the results and the cache), `.github/workflows/ci.yaml#browser-report` (the results, the cache and the merged report), and `.github/workflows/cache-upload.yaml#upload`, which holds the writer role, the bucket and the writer's session.
+In `changes`, the shard plan's upload follows the planner invocation's collection and the check, so the check reads the files of all three uploads, and the plan is still uploaded wherever the plan step passed.
+Each other workflow's job that uploads passes no cache input to setup-bazel and signs in as no cache role, so it holds none of these values.
+
+`.github/scripts/identity-out.test.sh` holds the cases, with dummy values, over Bazel's own captured cold invocation of `tools/bazelci/testdata` (its `bep.json` with the `--client_env` entries Bazel writes, its compact execution log, its test logs and its disk cache's blobs).

@@ -7,8 +7,8 @@ load("//bazel/sh:defs.bzl", "step_test")
 # run, and `bazel run //:gazelle` writes it.
 #
 # The library of a package is named after its directory and its test <directory>_test. Every Go
-# rule is //bazel/go:defs.bzl's, which declares the package's all_files, and its go_test adds
-# //:bazel_pins to its data.
+# rule is //bazel/go:defs.bzl's, which declares the package's all_files and context_files, and its
+# go_test adds //:bazel_pins to its data.
 # gazelle:go_naming_convention import
 # gazelle:map_kind go_binary go_binary //bazel/go:defs.bzl
 # gazelle:map_kind go_library go_library //bazel/go:defs.bzl
@@ -228,10 +228,9 @@ filegroup(
         # e2e/__tests__/unit-repeat-budgets.test.ts and unit-repeat.test.ts read its budgets and steps.
         ".github/workflows/dispatch-unit-repeat.yaml",
         # e2e/__tests__/census-scripts.test.ts runs the census's scripts group over this
-        # repository, which reads the guide of both packages' tests for the commands it names
-        # (web/scripts/census/groups/scripts.ts).
+        # repository, including the testing index and its per-rule guides.
         "docs/testing.md",
-    ],
+    ] + glob(["docs/testing/*.md"]),
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
@@ -256,12 +255,15 @@ filegroup(
 filegroup(
     name = "reads_scripts_guides",
     srcs = [
-        # The guides scripts/semantic-line-breaks.guides.test.ts holds to semantic line breaks, and
-        # every Markdown file of docs/rollbacks, which it reads from the directory as it stands.
+        # The guides scripts/semantic-line-breaks.guides.test.ts holds to semantic line breaks.
         "AGENTS.md",
         "CONTRIBUTING.md",
         "docs/kubernetes.md",
-    ] + glob(["docs/rollbacks/*.md"]),
+        "docs/testing.md",
+    ] + glob([
+        "docs/rollbacks/*.md",
+        "docs/testing/*.md",
+    ]),
     visibility = ["//scripts:__pkg__"],
 )
 
@@ -317,6 +319,17 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/appauth:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        ".github/workflows/cache-upload.yaml",
+    ],
+    visibility = [
+        "//tools/bazelci/cmd/bazel-sweep:__pkg__",
     ],
 )
 
@@ -450,6 +463,8 @@ exports_files(
         ".github/workflows/browser-image.yaml",
         ".github/workflows/browser-image-publish.yaml",
         ".github/workflows/ci.yaml",
+        ".github/workflows/large-pr-label.yaml",
+        ".github/workflows/large-pr-lanes.yaml",
         ".github/workflows/main-bypass-check.yaml",
         ".github/workflows/release-envoy-listener.yaml",
         ".github/workflows/worker-image.yaml",
@@ -487,12 +502,16 @@ exports_files(
     ],
 )
 
-# What the census of the Dispatch web package's guides and scripts (the step "Check the web
-# package's guides and scripts", whose files //.github/ci/jobs:dispatch-ui_steps holds) reads in
-# this package where a place or a citation now stands: the workflows whose steps run a script of
-# packages/dispatch (the scripts group's first kind), docs/testing.md, the guide of both packages'
-# tests, whose commands are places of the fourth kind, and the files that cite a section of
-# packages/dispatch/README.md (the guidance group). The daily run finds a new one.
+# What the census groups `guidance` and `scripts` of the Dispatch web package (`bun run
+# census:structure --group guidance --group scripts`, packages/dispatch/web/scripts/census/groups/)
+# read in this package where a place or a citation now stands: the workflows whose steps run a
+# script of packages/dispatch (the scripts group's first kind), docs/testing.md and its per-rule
+# guides, whose commands are places of the fourth kind, and the files that cite a section of
+# packages/dispatch/README.md (the guidance group). No target runs those two groups now: the step
+# that ran them, "Check the web package's guides and scripts", left with the dispatch-ui job's
+# workflow, and //packages/dispatch:census_names runs the names group alone. The one holder of
+# this filegroup, //.github/ci/jobs:dispatch-ui_steps (job_steps_test, bazel/sh/job-steps.sh),
+# parses its YAML files and runs no census.
 # keep
 filegroup(
     name = "reads_dispatch_census",
@@ -503,7 +522,7 @@ filegroup(
         "docs/solutions/infra/the-postgres-18-image-mounts-its-data-one-level-up-so-move-the-mount-with-the-image-pr2364.md",
         "docs/superpowers/plans/2026-09-10-dispatch-proof-editor.md",
         "docs/testing.md",
-    ],
+    ] + glob(["docs/testing/*.md"]),
     visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
@@ -552,8 +571,9 @@ filegroup(
     ],
 )
 
-# Every workflow, for the harnesses that read each of them (ci-ok's and the workflow secret
-# check's) and envoy-go-build's spec-check guard step (//.github/ci/jobs:envoy-go-build_steps).
+# Every workflow, for the harnesses that read each of them (ci-ok's, the router's, the workflow
+# file check's and actionlint's) and envoy-go-build's spec-check guard step
+# (//.github/ci/jobs:envoy-go-build_steps).
 # keep
 filegroup(
     name = "github_workflows",
@@ -603,7 +623,6 @@ filegroup(
         ":all_files",
         "//.github/actions:all_files",
         "//.github/actions/architecture-check:all_files",
-        "//.github/actions/bazel-test:all_files",
         "//.github/actions/bun-test-reports-upload:all_files",
         "//.github/actions/ci-ok-report:all_files",
         "//.github/actions/dispatch-results:all_files",
@@ -742,6 +761,7 @@ filegroup(
         "//packages/daemon/internal/testpg:all_files",
         "//packages/daemon/internal/testpg/testdb:all_files",
         "//packages/daemon/internal/testport:all_files",
+        "//packages/daemon/internal/testrank:all_files",
         "//packages/daemon/internal/testtmp:all_files",
         "//packages/daemon/internal/testtypes:all_files",
         "//packages/daemon/internal/testwait:all_files",
@@ -787,6 +807,7 @@ filegroup(
         "//packages/envoy/deploy/scripts:all_files",
         "//packages/envoy/dispatchblocks:all_files",
         "//packages/envoy/dispatchbody:all_files",
+        "//packages/envoy/envoybus:all_files",
         "//packages/envoy/fileerr:all_files",
         "//packages/envoy/githubrate:all_files",
         "//packages/envoy/going:all_files",
@@ -915,12 +936,15 @@ filegroup(
         "//packages/envoy/internal/dispatch/cmd/seed-issue-shape:all_files",
         "//packages/envoy/internal/dispatch/config:all_files",
         "//packages/envoy/internal/dispatch/dashboard:all_files",
+        "//packages/envoy/internal/dispatch/decisionread:all_files",
         "//packages/envoy/internal/dispatch/delivery:all_files",
         "//packages/envoy/internal/dispatch/delivery/citebody:all_files",
         "//packages/envoy/internal/dispatch/delivery/deliveryseed:all_files",
         "//packages/envoy/internal/dispatch/delivery/deliverytest:all_files",
+        "//packages/envoy/internal/dispatch/delivery/linearhistory:all_files",
         "//packages/envoy/internal/dispatch/delivery/measures:all_files",
         "//packages/envoy/internal/dispatch/deliveryaudit:all_files",
+        "//packages/envoy/internal/dispatch/deliveryrank:all_files",
         "//packages/envoy/internal/dispatch/docs:all_files",
         "//packages/envoy/internal/dispatch/docs/docspeer:all_files",
         "//packages/envoy/internal/dispatch/docs/docstest:all_files",
@@ -968,7 +992,6 @@ filegroup(
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes:all_files",
-        "//packages/envoy/internal/dispatch/pmdoc/schemanodes/schemanodestest:all_files",
         "//packages/envoy/internal/dispatch/prclose:all_files",
         "//packages/envoy/internal/dispatch/prioritystore:all_files",
         "//packages/envoy/internal/dispatch/processes:all_files",
@@ -1149,6 +1172,7 @@ filegroup(
         "//tools/bazelci/pins:all_files",
         "//tools/bazelci/s3record:all_files",
         "//tools/cmd/ci-composite:all_files",
+        "//tools/internal/testcheckout:all_files",
         "//tools/models/cmd/models:all_files",
         "//tools/models/internal/buildjob:all_files",
         "//tools/models/internal/checker:all_files",
@@ -1207,7 +1231,8 @@ exports_files(
 # list the harnesses of .github/scripts read, the steps of //.github/ci/jobs, whose install
 # actions read it, fixturegit's pin of jj, which every test that runs the pinned jj reads, the
 # pins the worker image's build passes (//packages/daemon:worker_image, through bazel-pins, and
-# the tests of tools/bazelci), and the leak-check row ghroute's test holds its proven tag to.
+# the tests of tools/bazelci), the leak-check row ghroute's test holds its proven tag to, and the
+# formal models' legs (//tests/models), whose installer reads the rows of their tools.
 # keep
 exports_files(
     [".github/ci-tools.yaml"],
@@ -1218,6 +1243,7 @@ exports_files(
         "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
+        "//tests/models:__pkg__",
         "//tools/bazelci/cmd/bazel-pins:__pkg__",
         "//tools/bazelci/pins:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
@@ -1240,11 +1266,4 @@ exports_files(
         "//tools/bazelci/cmd/bazel-pins:__pkg__",
         "//tools/bazelci/pins:__pkg__",
     ],
-)
-
-# The sweep holds the upload workflow's run-name contract to the title it reads from GitHub.
-# keep
-exports_files(
-    [".github/workflows/cache-upload.yaml"],
-    visibility = ["//tools/bazelci/cmd/bazel-sweep:__pkg__"],
 )

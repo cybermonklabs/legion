@@ -48,15 +48,6 @@ filegroup(
 )
 
 filegroup(
-    name = "action_bazel_test",
-    srcs = [
-        "//.github/actions/bazel-test:all_files",
-        "//bazel:bazel-select.sh",
-        "//bazel:bazel_patterns.py",
-    ],
-)
-
-filegroup(
     name = "action_ci_ok_report",
     srcs = [
         "//.github/actions/ci-ok-report:all_files",
@@ -291,24 +282,10 @@ filegroup(
 )
 
 # One target a job: its actions, the step files the conversion walk found, and the files named above.
-# airlock-lean.
-job_steps_test(
-    name = "airlock-lean_steps",
-    data = [
-        ":action_bazel_test",
-        ":action_ci_ok_report",
-        ":action_install_elan",
-        ":action_setup_bazel",
-        "//packages/envoy/internal/cipher/proxyrules:lean/lean-toolchain",
-        "//packages/envoy/scripts:airlock-lean-axioms.sh",
-    ],
-)
-
 # broker-client.
 job_steps_test(
     name = "broker-client_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
     ],
@@ -318,7 +295,6 @@ job_steps_test(
 job_steps_test(
     name = "broker-multiprocess_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
         ":postgres_service_settings",
@@ -342,7 +318,6 @@ job_steps_test(
 job_steps_test(
     name = "ci-filters_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
         "//packages/daemon:go.mod",
@@ -353,7 +328,6 @@ job_steps_test(
 job_steps_test(
     name = "ci-images_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_crane",
         ":action_setup_bazel",
@@ -367,7 +341,6 @@ job_steps_test(
 job_steps_test(
     name = "claude-envoy_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_claude_code",
         ":action_private_names_packed_plugin",
@@ -381,7 +354,6 @@ job_steps_test(
 job_steps_test(
     name = "conflicts-script_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
     ],
@@ -391,7 +363,6 @@ job_steps_test(
 job_steps_test(
     name = "contracts_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_jj",
         ":action_setup_bazel",
@@ -404,7 +375,6 @@ job_steps_test(
 job_steps_test(
     name = "daemon-go_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_jj",
         ":action_install_omp",
@@ -451,7 +421,6 @@ job_steps_test(
 job_steps_test(
     name = "dispatch-memory_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
@@ -463,7 +432,6 @@ job_steps_test(
 job_steps_test(
     name = "dispatch-multiprocess_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
@@ -476,7 +444,6 @@ job_steps_test(
 job_steps_test(
     name = "dispatch-two-builds_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
@@ -497,7 +464,6 @@ job_steps_test(
 job_steps_test(
     name = "dispatch-ui_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
         ":action_setup_bun",
@@ -514,7 +480,6 @@ job_steps_test(
 job_steps_test(
     name = "docs_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
         ":postgres_service_settings",
@@ -527,7 +492,6 @@ job_steps_test(
 job_steps_test(
     name = "envoy-client_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_pull_test_images",
         ":action_setup_bazel",
@@ -538,7 +502,6 @@ job_steps_test(
 job_steps_test(
     name = "envoy-e2e-local_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
     ],
@@ -548,7 +511,6 @@ job_steps_test(
 job_steps_test(
     name = "envoy-go_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_jj",
         ":action_install_model_tools",
@@ -569,13 +531,17 @@ job_steps_test(
 # `openapi --check` of the dispatch binary, which reads the two committed documents from the
 # checkout; and its spec-check guard reads every regular file under .github/workflows,
 # .github/actions, .github/scripts and scripts (spec-check/guard.go, ciDirs). The conversion walk
-# did not reach those directories or OpenAPI documents, so they are named here.
+# did not reach those directories or OpenAPI documents, so they are named here. The
+# architecture-check and spec-check actions of that tree name packages/envoy's go.mod and go.sum
+# by their own path, and their check.sh runs .github/scripts/build-envoy-command.sh: their action
+# filegroups hold those.
 job_steps_test(
     name = "envoy-go-build_steps",
     data = [
-        ":action_bazel_test",
+        ":action_architecture_check",
         ":action_ci_ok_report",
         ":action_setup_bazel",
+        ":action_spec_check",
         "//:.github/go-release-targets.json",
         "//.github/actions:tree",
         "//.github/scripts:all_files",
@@ -593,7 +559,6 @@ job_steps_test(
 job_steps_test(
     name = "envoy-go-checks_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
         "//packages/envoy/deploy/scripts:compose-2.12.2_test.sh",
@@ -604,7 +569,6 @@ job_steps_test(
 job_steps_test(
     name = "envoy-go-claim-model_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
         ":postgres_service_settings",
@@ -615,7 +579,6 @@ job_steps_test(
 job_steps_test(
     name = "envoy-go-race_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
@@ -627,7 +590,6 @@ job_steps_test(
 job_steps_test(
     name = "envoy-go-race-api_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
@@ -640,7 +602,6 @@ job_steps_test(
 job_steps_test(
     name = "envoy-go-race-docs_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
@@ -653,7 +614,6 @@ job_steps_test(
 job_steps_test(
     name = "envoy-infra-build_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
         "//packages/daemon:go.mod",
@@ -671,7 +631,6 @@ job_steps_test(
 job_steps_test(
     name = "envoy-infra-go_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_pull_test_images",
         ":action_setup_bazel",
@@ -692,7 +651,6 @@ job_steps_test(
 job_steps_test(
     name = "envoy-refill_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
     ],
@@ -702,7 +660,6 @@ job_steps_test(
 job_steps_test(
     name = "envoy-session-stall_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
@@ -713,7 +670,6 @@ job_steps_test(
 job_steps_test(
     name = "envoy-smoke_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_pull_test_images",
         ":action_setup_bazel",
@@ -723,11 +679,27 @@ job_steps_test(
     ],
 )
 
+# formal-models: .github/workflows/ci-job-formal-models.yaml, which ci.yaml's formal-models-deep job
+# calls on a formal-models-deep dispatch alone. The models command its legs run is the targets'
+# of //tests/models, whose data is what the command reads; this holds the steps' own files: the
+# actions, the scripts and setup-go's tools/go.mod.
+job_steps_test(
+    name = "formal-models_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_install_elan",
+        ":action_install_model_tools",
+        ":action_setup_bun",
+        ":postgres_service_settings",
+        "//.github/scripts:identity-out.sh",
+        "//tools:go.mod",
+    ],
+)
+
 # listener-server-change.
 job_steps_test(
     name = "listener-server-change_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
         "//packages/envoy:go.mod",
@@ -738,7 +710,6 @@ job_steps_test(
 job_steps_test(
     name = "merge-window-image_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
     ],
@@ -748,7 +719,6 @@ job_steps_test(
 job_steps_test(
     name = "pi-envoy_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_omp",
         ":action_setup_bazel",
@@ -759,7 +729,6 @@ job_steps_test(
 job_steps_test(
     name = "pi-legion_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_jj",
         ":action_install_omp",
@@ -772,7 +741,6 @@ job_steps_test(
 job_steps_test(
     name = "pi-legion-build_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
     ],
@@ -782,7 +750,6 @@ job_steps_test(
 job_steps_test(
     name = "pi-shared_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_jj",
         ":action_setup_bazel",
@@ -793,7 +760,6 @@ job_steps_test(
 job_steps_test(
     name = "plugin-pack_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
     ],
@@ -803,7 +769,6 @@ job_steps_test(
 job_steps_test(
     name = "private-names-port_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
     ],
@@ -833,7 +798,6 @@ harness_test(
 job_steps_test(
     name = "sessions-script_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
         ":postgres_service_settings",
@@ -844,7 +808,6 @@ job_steps_test(
 job_steps_test(
     name = "step-models-chain_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_pull_test_images",
         ":action_setup_bazel",
@@ -857,7 +820,6 @@ job_steps_test(
 job_steps_test(
     name = "test_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_changie",
         ":action_setup_bazel",
@@ -873,7 +835,6 @@ job_steps_test(
 job_steps_test(
     name = "test-fixtures_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
     ],
@@ -883,7 +844,6 @@ job_steps_test(
 job_steps_test(
     name = "text-checks_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_jj",
         ":action_setup_bazel",
@@ -893,6 +853,23 @@ job_steps_test(
     ],
 )
 
+# The env of both tool fallback targets. harness.sh copies _main into its working directory, so
+# CI_COMPOSITE is a rootpath relative to that copy, not a guessed rules_go output path or runtime go
+# run. CI_COMPOSITE_GITHUB_TOKEN_FILE is the one constant path of the job token that ci-composite
+# reads when install-jj's step reads github.token for mise: the key holds this path and never the
+# token. The shard jobs of .github/workflows/ci.yaml write the token there before Bazel runs the
+# entry's tests. It is under /var/tmp because a linux-sandbox gives each test an empty /tmp of its
+# own. Off CI the file is absent and mise reads GitHub's API with no token; under GITHUB_ACTIONS an
+# absent token fails the install. GITHUB_REPOSITORY is github.repository, which ci-composite reads
+# from it as the runner's own job context, and which setup-bazel's decide step needs: a constant,
+# this repository, so the key is the same in every run, where Bazel would pass no runner's value
+# into the test.
+_TOOL_FALLBACK_ENV = {
+    "CI_COMPOSITE": "$(rootpath //tools/cmd/ci-composite)",
+    "CI_COMPOSITE_GITHUB_TOKEN_FILE": "/var/tmp/legion-ci/github-token",
+    "GITHUB_REPOSITORY": "cybermonklabs/legion",
+}
+
 # The tool fallback proof on x86_64: each install action of .github/actions run whole, as the
 # runner runs it (the Bazel-built ci-composite command, through steps.sh), behind the fault the rig
 # (.github/scripts/ci-tools-proof.sh) starts in front of the release hosts, with the eight installs
@@ -901,9 +878,10 @@ job_steps_test(
 # sites that read its digest runs tool-fallback-row-call-sites.sh, whose `grep -rn` reads every file
 # under .github/actions for each row's readers, so this target holds that directory whole
 # (//.github/actions:tree): a change to any action gives it a new key, one it does not install
-# among them (install-model-tools, the only reader of the quint, quint-evaluator, temurin-jre and
-# apalache rows). It reads MODULE.bazel's ci_tool repositories too. It fetches from the network on
-# purpose (requires-network), and the remote cache serves its result as any target's.
+# among them (install-model-tools, which reads the quint, quint-evaluator, temurin-jre and apalache
+# rows beside their ci_tool repositories). It reads MODULE.bazel's ci_tool repositories too. It
+# fetches from the network on purpose (requires-network), and the remote cache serves its result
+# as any target's.
 harness_test(
     name = "tool_fallback_test",
     timeout = "long",
@@ -929,9 +907,7 @@ harness_test(
         "//.github/scripts:tool-fallback-row-call-sites.sh",
         "//tools/cmd/ci-composite",
     ],
-    # harness.sh copies _main into its working directory, so use a rootpath
-    # relative to that copy, not a guessed rules_go output path or runtime go run.
-    env = {"CI_COMPOSITE": "$(rootpath //tools/cmd/ci-composite)"},
+    env = _TOOL_FALLBACK_ENV,
     tags = ["requires-network"],
 )
 
@@ -955,7 +931,7 @@ harness_test(
         ":ci_tools_proof",
         "//tools/cmd/ci-composite",
     ],
-    env = {"CI_COMPOSITE": "$(rootpath //tools/cmd/ci-composite)"},
+    env = _TOOL_FALLBACK_ENV,
     tags = ["requires-network"],
 )
 
@@ -963,7 +939,6 @@ harness_test(
 job_steps_test(
     name = "tooling-checks_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_changie",
         ":action_setup_bazel",
@@ -974,7 +949,6 @@ job_steps_test(
 job_steps_test(
     name = "typecheck_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
         "//packages/daemon:go.mod",
@@ -986,7 +960,6 @@ job_steps_test(
 job_steps_test(
     name = "worker-image_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
         "//:.bun-version",
@@ -1009,7 +982,6 @@ job_steps_test(
 job_steps_test(
     name = "dispatch_two_builds_go_steps",
     data = [
-        ":action_bazel_test",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
         "//packages/envoy:go.mod",
@@ -1023,7 +995,6 @@ job_steps_test(
 job_steps_test(
     name = "dispatch-two-builds-same_steps",
     data = [
-        ":action_bazel_test",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
         "//packages/envoy:go.mod",

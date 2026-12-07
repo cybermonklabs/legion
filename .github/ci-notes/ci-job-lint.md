@@ -10,6 +10,7 @@ A value's own arithmetic stays beside the value.
 [Source context for “Why every Biome step prints every warning and error” copied from ci.md](ci.md#why-every-biome-step-prints-every-warning-and-error)
 [Source context for “The Go module cache” copied from ci-caches.md](ci-caches.md#the-go-module-cache)
 [Source context for “The Go legion's version arguments and the command that prints its envoy packages” copied from release.md](release.md#the-go-legions-version-arguments-and-the-command-that-prints-its-envoy-packages)
+[Source context for “What the changes job copies, and why the order is the point” copied from ci.md](ci-job-ci-images.md#what-the-changes-job-copies-and-why-the-order-is-the-point)
 
 ## The shard, browser and lint jobs run the plan's entries
 
@@ -63,8 +64,12 @@ These steps are the lint job's only steps that install a tool, and the only chec
 that are no target of the lint configuration: whether the report becomes one is still to be
 decided.
 
+The report's tools write the tree they read: on a change that reaches the dashboard's composite TypeScript programs, tsc's adapter (`tools/quality/internal/tools/tsc.go#tscBuild`) cleans and builds `packages/dispatch/.tsbuild/`, and `tools/quality/internal/tools/jsenv.go#PrepareJS` runs `bun install --frozen-lockfile` and builds packages/contracts.
+On a pull request the report takes the job's checkout for the head side, as `tools/quality/cmd/quality/report.go#headTree` does where HEAD is the head, and the `all_files` of each package (`glob(["**"])`) holds every file under `packages/dispatch`, `.tsbuild/` among them once it exists.
+So the report's steps come after the job's targets, and no target of the job reads what they write.
+
 The steps run in the lint job, which every pull-request run already starts, and not in a job of
-their own: a job of its own would add one runner allocation and one queue wait to every non-draft
+their own: a job of its own would add one runner allocation and one queue wait to every
 push, and the shared runner pool is full at its busiest hours; it would repeat the checkout and
 setup this job has already done; and it would hold the daemon's read of the head's checks open
 while it ran (`packages/daemon/internal/daemon/merge_state_query.go#headChecks` waits on every
@@ -259,8 +264,11 @@ The step it was: Check image triggers cover every image input
 Target: `//.github/scripts:check_bun_version`, `:check_playwright_version`, `:check_bun_workspace_manifests`, `:check_zod_version`, `:check_gh_version`, `:check_gitleaks_version`
 The step it was: the Bun, Playwright, zod, gh and gitleaks version checks
 
+Target: `//.github/scripts:check_azure_cli_lock_test`
+The step it was: Check the Azure CLI lock pins requirements.in's versions and records its compile command (#why-the-azure-cli-lock-check-reads-two-files)
+
 Target: `//.github/scripts:check_ci_images_tree`, `:check_ci_tools`, `:check_action_pins`
-The step it was: the image rows, the tool rows and the action pins
+The step it was: the image rows, the tool rows and the action pins, every buildx step's `cleanup: false` among them (ci.md#why-every-buildx-step-skips-the-builders-teardown)
 
 Target: `//.github/scripts:check_plugin_names`, `:check_kept_for_one_release`, `:check_fireevent_reasons`, `:check_readers_place`
 The step it was: the plugin names, the things kept for one release, the fireEvent reasons and the reader's place
@@ -286,7 +294,30 @@ The step it was: the public private-name scan, the lint job's second job before
 Target: `//packages/dispatch:census_names`, `:check_editor_imports`
 The step it was: the names census and the editor import rule of the Dispatch web package
 
-`//bazel:test_inventory`, `//.github/scripts:ci_bazel_jobs_test` and `:check_image_trigger_paths` ask Bazel about the tree, and the Bazel that runs them holds its server until they end: each asks through `bazel/sh/nested-bazel.sh`, a second server with an output base of its own, which reads the runner's `~/.bazelrc` and setup-bazel's caches, since the targets inherit HOME, BAZELISK_HOME, BAZELISK_VERIFY_SHA256 and BUN_INSTALL_CACHE_DIR.
+`//bazel:test_inventory` and `//.github/scripts:ci_bazel_jobs_test` ask Bazel about the tree, and the Bazel that runs them holds its server until they end: each asks through `bazel/sh/nested-bazel.sh`, a second server with an output base of its own, which reads the runner's `~/.bazelrc` and setup-bazel's caches, since the targets inherit HOME, BAZELISK_HOME, BAZELISK_VERIFY_SHA256 and BUN_INSTALL_CACHE_DIR.
+
+`//.github/scripts:check_azure_cli_lock_test` is no manual target: it is the check's harness, whose first case runs the check over the files it reads, and the arm64 configuration's `test/test` subtracts it from `//.github/scripts:all`, as it subtracts `:ci_citations_test`, so the lint job alone runs it.
+
+### Why the Azure CLI lock check reads two files
+
+`.github/scripts/check-azure-cli-lock.sh` holds `packages/daemon/docker/azure-cli/requirements.txt`, the lock the worker image installs azure-cli from, to `packages/daemon/docker/azure-cli/requirements.in` beside it.
+The lock must pin each requirement at the version requirements.in names, and its header must record the compile command that requirements.in's comment gives.
+The image installs the lock with `--require-hashes`, which proves that the image installs what the lock names, not that the lock matches requirements.in.
+A pin raised in requirements.in with no new lock would still build the old azure-cli, and the hash check alone does not detect that mismatch.
+
+The check compares the pins and the compile command that the two files already hold, as text, and reads no other file.
+It resolves nothing from PyPI and starts no uv, pip or other program.
+The check refuses the ways the two files drift apart: a pin edited in one file and not in the other, a requirement the lock does not pin, and a lock written by another compile command.
+It does not resolve the lock's transitive dependencies again, as the compile command would.
+Whether the lock is still what the compile command would write today is settled when a bump runs the command again.
+
+The two commands are compared with each run of whitespace read as one space.
+uv indents the command it records in the lock's header with spaces of its own (`#    uv pip compile`), and requirements.in's comment indents it with others.
+
+The check was a step of the lint job, which ran it on every change.
+Its target now is its harness's, `//.github/scripts:check_azure_cli_lock_test` (`.github/scripts/check-azure-cli-lock.test.sh`), in the `lint` configuration: the harness's first case runs the check over the two files as they stand, and its other cases hold each refusal.
+The plan requests it in every run that requests the lint configuration's targets, and its inputs are the check, the harness and the two files, so the remote cache serves its result to a change that touches none of them, and a change to either file runs it again.
+The harness runs the check with every proxy and package index pointed at a closed port and with stand-ins for uv, pip, pip3, curl and wget first on `PATH`: none of them is called.
 
 ### The census of file classes and the ShellCheck error gate
 
@@ -368,6 +399,12 @@ the target, including internal/pgmigrate and the internal/testpg/testdb helper t
 tests import. A change to a test therefore invalidates this target too, though `run.tests: false`
 keeps golangci-lint from loading it.
 
+### What the changes job copies, and why the order is the point
+
+The lint configuration's tree-mode image check, `//.github/scripts:check_ci_images_tree`, accepts `${{ matrix.model.postgres && '<pinned image>' || '' }}` in a workflow service.
+An empty image starts no service.
+The checker accepts only this matrix-flag form and checks its literal against the same pins as an unconditional image.
+
 ### The Go module cache
 
 After the restore, `//.github/scripts:dispatch_envoy_boundary` finds the module's tree with `go list -m` and builds the tool there with Bazel's Go SDK and `GOFLAGS=-mod=readonly`, so a run with `GOPROXY=off GOSUMDB=off` resolves from the cache alone; it is not an outage exception.
@@ -375,10 +412,9 @@ After the restore, `//.github/scripts:dispatch_envoy_boundary` finds the module'
 ### The Go legion's version arguments and the command that prints its envoy packages
 
 ci.yaml's lint job holds the
-list to what the release builds legion from (.github/scripts/check-legion-release-paths.sh) on
-every change from which Bazel reaches the targets of its go_notices step gate (the lint job's
-`BAZEL_TARGETS` for its go-notices unit), and runs it after the go-notices restore of the module
-cache: it reads the step that
+list to what the release builds legion from (.github/scripts/check-legion-release-paths.sh) in
+every run whose plan requests //.github/scripts:check_legion_release_paths, a target of the lint
+configuration: it reads the step that
 expands LEGION_VERSION_ARGS as GitHub Actions runs it, the paths release-push.sh parses out of it,
 and the files git reads them as, so it also holds go.work, the release scripts and the target list,
 which no `go list` names. The check's header says which program it asks each question of, and

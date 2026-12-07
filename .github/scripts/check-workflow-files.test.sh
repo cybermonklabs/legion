@@ -1519,7 +1519,6 @@ on: [push, workflow_dispatch]
 jobs:
   pr-title:
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || 'pr-title' }}
-    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     steps:
       - run: echo title

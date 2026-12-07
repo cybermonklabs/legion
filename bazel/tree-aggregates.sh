@@ -4,6 +4,11 @@
 #   under that directory, its own among them. A test that reads a whole tree (a source scan, a check
 #   over a module's files) holds the tree's aggregate in its data. A glob stops at a subpackage, so
 #   only a list of every package's all_files holds every file under a directory.
+# - `context_tree`, for each directory CONTEXT_TREES names: a filegroup of the context_files of every
+#   Bazel package under that directory (bazel/go/defs.bzl): every file but the Go test files and
+#   the testdata the root .dockerignore drops. An image target whose build copies the directory
+#   whole holds its context_tree in its data, so a change to those files alone reaches no image
+#   target.
 # - `go_tree`, for each directory GO_TREES names: a go_srcs (bazel/go/srcs.bzl) over every
 #   go_library under that directory, a main package's by its go_binary (Gazelle makes a main
 #   package's go_library private to its own package, and the binary embeds it), as `bazel query`
@@ -12,11 +17,12 @@
 # A package added under such a directory is missing from its lists until this script runs again,
 # and .github/scripts/ci-bazel-jobs.test.sh's tree-aggregates-complete case fails until it does.
 #
-# Usage: bazel/tree-aggregates.sh           writes each tree's and each go_tree's list into its
-#                                           BUILD.bazel
-#        bazel/tree-aggregates.sh --check   writes nothing, and fails naming each tree whose list is
-#                                           not the packages under it, and each go_tree whose list is
-#                                           not the Go packages under it
+# Usage: bazel/tree-aggregates.sh           writes each tree's, context_tree's and go_tree's list
+#                                           into its BUILD.bazel
+#        bazel/tree-aggregates.sh --check   writes nothing, and fails naming each tree or
+#                                           context_tree whose list is not the packages under it,
+#                                           and each go_tree whose list is not the Go packages
+#                                           under it
 # BAZEL names the Bazel command to run (default: bazel).
 set -euo pipefail
 
@@ -68,6 +74,15 @@ GO_TREES=(
   packages/envoy/internal/dispatch
 )
 
+# The directories an image build copies whole whose packages hold files the root .dockerignore
+# drops from its context (Go test files, testdata), each a Bazel package: the worker image's target
+# (//packages/daemon:worker_image) holds each one's context_tree.
+CONTEXT_TREES=(
+  packages/daemon
+  packages/envoy
+  packages/pi-legion
+)
+
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 
@@ -88,14 +103,16 @@ if ! "$bazel" query --output=label_kind "kind(\"go_library|go_binary\", set(${pa
   exit 1
 fi
 
-python3 - "$mode" "$scratch/packages" "$scratch/go-targets" "${TREES[@]}" -- "${GO_TREES[@]}" <<'PY'
+python3 - "$mode" "$scratch/packages" "$scratch/go-targets" "${TREES[@]}" -- "${GO_TREES[@]}" -- "${CONTEXT_TREES[@]}" <<'PY'
 import sys
 from pathlib import Path
 
 mode, packages_file, go_targets_file = sys.argv[1:4]
 rest = sys.argv[4:]
 split = rest.index("--")
-trees, go_trees = rest[:split], rest[split + 1:]
+trees, rest = rest[:split], rest[split + 1:]
+split = rest.index("--")
+go_trees, context_trees = rest[:split], rest[split + 1:]
 packages = sorted({line.strip() for line in Path(packages_file).read_text().splitlines() if not line.startswith("@")})
 
 # `<kind> rule //<package>:<name>` for each go_library and go_binary under a GO_TREES directory.
@@ -109,6 +126,12 @@ for line in Path(go_targets_file).read_text().splitlines():
 HEADER = (
     "# The all_files of every package under this directory, for the tests that read the whole tree:\n"
     "# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of\n"
+    "# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.\n"
+    "# keep\n"
+)
+CONTEXT_HEADER = (
+    "# The context_files of every package under this directory, for the image targets whose builds copy\n"
+    "# it whole: bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of\n"
     "# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.\n"
     "# keep\n"
 )
@@ -136,13 +159,13 @@ def items(labels):
     return "".join(f'        "{label}",\n' for label in sorted(labels, key=order))
 
 
-def tree_labels(tree):
-    """The all_files of every package under tree."""
-    return [":all_files" if p == tree else f"//{p}:all_files" for p in under(tree, packages)]
+def tree_labels(tree, files="all_files"):
+    """The all_files, or the files named, of every package under tree."""
+    return [f":{files}" if p == tree else f"//{p}:{files}" for p in under(tree, packages)]
 
 
-def block(labels):
-    return (HEADER + 'filegroup(\n    name = "tree",\n    srcs = [\n' + items(labels) + "    ],\n"
+def block(labels, header=HEADER, name="tree"):
+    return (header + f'filegroup(\n    name = "{name}",\n    srcs = [\n' + items(labels) + "    ],\n"
             '    visibility = ["//visibility:public"],\n)\n')
 
 
@@ -216,8 +239,8 @@ def differs(want, have):
 
 
 failed = False
-for kind, directories in (("tree", trees), ("go_tree", go_trees)):
-    names = "TREES" if kind == "tree" else "GO_TREES"
+for kind, names, directories in (("tree", "TREES", trees), ("context_tree", "CONTEXT_TREES", context_trees),
+                                 ("go_tree", "GO_TREES", go_trees)):
     for directory in directories:
         if directory not in packages:
             print(f"::error::{directory or '//'} is no Bazel package, so it holds no {kind}: give it a BUILD.bazel, or take it out of {names} in bazel/tree-aggregates.sh")
@@ -229,6 +252,10 @@ for kind, directories in (("tree", trees), ("go_tree", go_trees)):
             rule, labels = "filegroup", tree_labels(directory)
             wanted = splice(text, block(labels), rule, kind)
             what = "the all_files of every package"
+        elif kind == "context_tree":
+            rule, labels = "filegroup", tree_labels(directory, "context_files")
+            wanted = splice(text, block(labels, CONTEXT_HEADER, kind), rule, kind)
+            what = "the context_files of every package"
         else:
             rule, labels = "go_srcs", go_labels(directory)
             wanted = with_load(splice(text, go_block(labels), rule, kind))

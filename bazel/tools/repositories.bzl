@@ -21,6 +21,13 @@ ci_tool: one tool, from its row of .github/ci-tools.yaml for the host's machine 
   runfiles. A target holds one of those in its data and finds it through an environment variable
   its macro sets (bazel/tools/defs.bzl); //bazel/tools:with_tools, the run-under command of every
   test, makes the variable an absolute path and puts the executable's directory first on PATH.
+
+  A machine `rows` names no row for (omp on arm64: its publisher builds no Linux arm64 asset) gets
+  the same targets, each executable a script that exits 1 with one line naming the tool and the
+  machine. So a query or a build on that machine loads and analyses every target that holds the
+  tool, which a whole-tree query of the lint job does, and only a test that runs the tool there
+  fails; such a test runs in a configuration of the machine that has the row
+  (.github/ci/configurations.json). A machine with a row is fetched as above.
 """
 
 load("//bazel/bun:repositories.bzl", "tool_row")
@@ -125,11 +132,62 @@ def _fetch_member(rctx, row_name, row, registry, url, member, output):
             failures.append("the ghcr.io token for " + registry)
     fail("ci_tool: no source of the row %s of .github/ci-tools.yaml served the member %s whose sha256 is %s: %s" % (row_name, member, digest, ", ".join(failures)))
 
+# The executable of a machine no row is named for: one line naming the tool and the machine.
+_NO_ROW = """#!/bin/sh
+echo "ci_tool {repository}: no row of .github/ci-tools.yaml gives {executable} for {machine} (its rows: {rows}), so it runs on no {machine} machine" >&2
+exit 1
+"""
+
+def _write_build(rctx, files):
+    """The BUILD file of the repository: one filegroup for each of `executables`, at files[name]."""
+    build = [
+        "package(default_visibility = [\"//visibility:public\"])",
+        "",
+        "# Every file of the asset, which each executable below holds in its runfiles.",
+        "filegroup(",
+        "    name = \"files\",",
+        "    srcs = glob([\"dist/**\"], exclude_directories = 1),",
+        ")",
+        "",
+        "# The directory of the asset: dist/.root, whose dirname a variable of bazel/tools/defs.bzl",
+        "# names.",
+        "filegroup(",
+        "    name = \"root\",",
+        "    srcs = [\"dist/.root\"],",
+        "    data = [\":files\"],",
+        ")",
+    ]
+    for name in rctx.attr.executables.keys():
+        build.extend([
+            "",
+            "filegroup(",
+            "    name = \"%s\"," % name,
+            "    srcs = [\"%s\"]," % files[name],
+            "    data = [\":files\"],",
+            ")",
+        ])
+    rctx.file("BUILD.bazel", "\n".join(build) + "\n")
+
+def _no_row(rctx, machine):
+    """The repository of a machine no row is named for: each executable a script that refuses."""
+    files = {}
+    for name in rctx.attr.executables.keys():
+        files[name] = "dist/" + name
+        rctx.file(files[name], _NO_ROW.format(
+            repository = rctx.attr.name,
+            executable = name,
+            machine = machine,
+            rows = ", ".join(["%s %s" % (row_machine, row) for row_machine, row in rctx.attr.rows.items()]),
+        ), executable = True)
+    rctx.file("dist/.root", "no row for %s\n" % machine)
+    _write_build(rctx, files)
+
 def _ci_tool_impl(rctx):
     machine = host_machine(rctx, "ci_tool")
     row_name = rctx.attr.rows.get(machine)
     if not row_name:
-        fail("ci_tool %s: no row of .github/ci-tools.yaml is named for %s; rows names %s" % (rctx.attr.name, machine, ", ".join(rctx.attr.rows.keys())))
+        _no_row(rctx, machine)
+        return
     text = rctx.read(rctx.attr.ci_tools)
     row = tool_row(text, row_name)
     if not row or not row.get("version") or not row.get("digest"):
@@ -153,7 +211,7 @@ def _ci_tool_impl(rctx):
             break
 
     def at(path):
-        return path.replace("{version}", version).replace("{asset}", asset)
+        return path.replace("{version}", version).replace("{asset}", asset).replace("{machine}", machine)
 
     dist = "dist/" + at(rctx.attr.into) if rctx.attr.into else "dist"
     member = row.get("primary_member") or row.get("mirror_member")
@@ -170,36 +228,12 @@ def _ci_tool_impl(rctx):
         _fetch_whole(rctx, row_name, row, registry, url, dist, rctx.attr.archive_type, at(rctx.attr.strip_prefix))
     rctx.file("dist/.root", "%s %s %s\n" % (row_name, version, row["digest"]))
 
-    build = [
-        "package(default_visibility = [\"//visibility:public\"])",
-        "",
-        "# Every file of the asset, which each executable below holds in its runfiles.",
-        "filegroup(",
-        "    name = \"files\",",
-        "    srcs = glob([\"dist/**\"], exclude_directories = 1),",
-        ")",
-        "",
-        "# The directory of the asset: dist/.root, whose dirname a variable of bazel/tools/defs.bzl",
-        "# names.",
-        "filegroup(",
-        "    name = \"root\",",
-        "    srcs = [\"dist/.root\"],",
-        "    data = [\":files\"],",
-        ")",
-    ]
+    files = {}
     for name, path in rctx.attr.executables.items():
-        file = dist + "/" + at(path)
-        if not rctx.path(file).exists:
-            fail("ci_tool %s: the row %s's asset holds no %s" % (rctx.attr.name, row_name, file))
-        build.extend([
-            "",
-            "filegroup(",
-            "    name = \"%s\"," % name,
-            "    srcs = [\"%s\"]," % file,
-            "    data = [\":files\"],",
-            ")",
-        ])
-    rctx.file("BUILD.bazel", "\n".join(build) + "\n")
+        files[name] = dist + "/" + at(path)
+        if not rctx.path(files[name]).exists:
+            fail("ci_tool %s: the row %s's asset holds no %s" % (rctx.attr.name, row_name, files[name]))
+    _write_build(rctx, files)
 
 ci_tool = repository_rule(
     implementation = _ci_tool_impl,
@@ -209,7 +243,7 @@ ci_tool = repository_rule(
         "executables": attr.string_dict(mandatory = True, doc = "Each target's name and the path of its executable in the asset; `{version}` stands for the row's version."),
         "into": attr.string(doc = "The directory under dist/ the asset is placed in, where a variable names the directory above it; `{version}` stands for the row's version."),
         "rows": attr.string_dict(mandatory = True, doc = "The row of .github/ci-tools.yaml for each machine, amd64 and arm64."),
-        "strip_prefix": attr.string(doc = "The archive's top directory, which the asset is taken from; `{version}` stands for the row's version and `{asset}` for the last part of its address less the archive's extension."),
+        "strip_prefix": attr.string(doc = "The archive's top directory, which the asset is taken from; `{version}` stands for the row's version, `{asset}` for the last part of its address less the archive's extension, and `{machine}` for the host's machine as `rows` names it."),
         "version_file": attr.label(allow_single_file = True, doc = "A file that pins the tool too, which must hold version_prefix and the row's version."),
         "version_prefix": attr.string(doc = "What version_file holds before the version."),
     },

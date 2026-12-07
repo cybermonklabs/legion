@@ -1,8 +1,5 @@
 package textcheck
 
-// The credential-argument check walks the repository's text files, so its Bazel target,
-// textcheck_repository_walk_test, holds the whole tree (//:tree) in its data.
-
 import (
 	"bytes"
 	"errors"

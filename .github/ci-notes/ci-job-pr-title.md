@@ -19,7 +19,7 @@ What it does: #the-pr-title-job-what-it-checks-and-why-it-posts-nothing
 
 pr-title, another check that ruleset requires, is
 the `pr-title` job at the end of this file, in the same shape and for the same reason: it runs
-check-pr-text.sh on a pull request that is not a draft and on the merge queue's group, the two
+check-pr-text.sh on a pull request and on the merge queue's group, the two
 events this workflow runs that carry a pull request's text, and its own check run is the report,
 so it posts nothing. pr-title.yaml carries that same check when the pull request is edited, the
 event this workflow does not run on, as its own job's check run too; its header says why it runs
@@ -32,7 +32,7 @@ pull request: find-pr-payload.sh, which reads one for a merge group alone, would
 check-pr-text.sh the schedule's own payload, and that script would fail on it. So the job is named
 `pr-title (schedule)`, which no ruleset reads: a pr-title that checks nothing never carries the
 plain name (#why-a-dispatched-run-off-main-reports-under-names-of-its-own). Rule 16 of
-check-workflow-files.sh (`.github/scripts/ci_workflow_rules.py#DISPATCH_NAMES`) holds that name.
+check-workflow-files.sh (`.github/scripts/ci_workflow_rules.py#dispatch_name`) holds that name.
 
 ## The jobs outside ci-ok's accounting
 
@@ -47,8 +47,8 @@ pr-title, another check main's ruleset requires of this router, and with `ci-ok`
 `private-names` one of the jobs of this file named for a required check. A pull request's title, body and commit
 messages reach main's squash commit, the generated release notes and GitHub's pages, and its
 comments and reviews are public on its page, so this job checks them, and that the title is a
-conventional commit subject, at every push to a pull request that is not a draft, when a
-draft is marked ready, and on the merge queue's group. It holds no secret, so it checks the
+conventional commit subject, at every push to a pull request and on the merge queue's group. It
+holds no secret, so it checks the
 rules check-private-names.sh spells; .github/workflows/private-names.yaml checks the same text
 and the head's files with the deployment's own list, and reports `private-names` on each pull
 request's head (.github/ci-notes/private-names.md).
@@ -75,11 +75,10 @@ scope, where a POST needs `checks: write`, which a fork's run's read-only GITHUB
 not carry. A dispatched run and a scheduled run carry
 neither a pull request nor a group and have no text to check, so there the checkout and the check
 are skipped and the job does nothing: it runs on them only so that GitHub evaluates its name,
-`pr-title (dispatch)` or `pr-title (schedule)`, which no ruleset reads. Its `if:` is the draft
-term alone, since the job runs on every event this workflow runs on. A job GitHub skips still posts
+`pr-title (dispatch)` or `pr-title (schedule)`, which no ruleset reads. It carries no `if:`,
+since the job runs on every event this workflow runs on. A job GitHub skips still posts
 a check run, and a skipped one is a pass; GitHub does not evaluate the name of a job it skips,
-so on a draft's run, which skips this one, the check run carries its `name:` expression's own
-text and not `pr-title`
+so a skipped run of this one would carry its `name:` expression's own text and not `pr-title`
 (.github/ci-notes/ci-job-pr-title.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own).
 
 ## What the pr-title job's scopes are for
@@ -124,20 +123,16 @@ check-private-names.sh from its own directory.
 
 ## Why a dispatched run off main reports under names of its own
 
-pr-title runs on every run but a draft's, and is
+pr-title runs on every event, and is
 named `pr-title (dispatch)` on a dispatch, main's included, `pr-title (schedule)` on a scheduled
 run (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip) and pr-title on every other
-run. A draft's run
-skips it, leaves its name unevaluated, and its check run carries the text of the expression,
-`github.event_name == 'workflow_dispatch' && … || 'pr-title'`, with the conclusion skipped:
-check run 136755360755 of draft scratch run 44874260916, whose own ci-ok, 136755360774,
-concluded failure (read 2026-11-21). A dispatch skipped it too until #5231 (check run
+run. A run that skipped it would leave its name unevaluated, and its check run would carry the
+text of the expression, `github.event_name == 'workflow_dispatch' && … || 'pr-title'`, with the
+conclusion skipped. A dispatch skipped it until #5231 (check run
 136745386648 of scratch dispatch run 44871030917, and the dispatch run of #5231's head 1bca361a),
-and a check run named by an expression's literal text reads as a defect on the head, so the job's
-`if:` admits workflow_dispatch and its steps check nothing there. Either way it is not named
-pr-title, so a draft's head carries no pr-title from this file, and
-marking the pull request ready starts the run that checks it. (pr-title.yaml, which runs on an
-edit of a pull request, draft or not, still posts its own.) pr-title needs no job, so its name
+and a check run named by an expression's literal text reads as a defect on the head, so the job
+carries no `if:` and its steps check nothing on a dispatch. (pr-title.yaml, which runs on an
+edit of a pull request, still posts its own.) pr-title needs no job, so its name
 can read nothing but the event, and what keeps a skipped pr-title from posting a pass named
-pr-title is that its name is an expression at all. Rule 16 of check-workflow-files.sh holds the job
-to that one `if:` (`.github/scripts/ci_workflow_rules.py#PR_TITLE_IF`).
+pr-title is that its name is an expression at all. Rule 16 of check-workflow-files.sh refuses
+an `if:` on the job (`.github/scripts/ci_workflow_rules.py#check_ci_ok`).

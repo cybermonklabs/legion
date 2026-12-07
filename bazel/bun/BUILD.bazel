@@ -5,6 +5,19 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+# The wrapper every bun_test runs its command under (runner.sh's --junit), and the module of the
+# rule it imports from beside it: defs.bzl adds the group to each bun_test's data. bun_test is a
+# legacy macro, whose labels Bazel checks against each package that calls it, so the group is
+# public, and .github/scripts exports the two files to this package, not to each of those.
+filegroup(
+    name = "bun_test_run",
+    srcs = [
+        "//.github/scripts:bun_test_record.py",
+        "//.github/scripts:bun_test_run.py",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 # The test of tools/bazelci/cmd/bun-manifest-fields holds bun_install's _MANIFEST_FIELDS equal to
 # the fields that command writes.
 exports_files(

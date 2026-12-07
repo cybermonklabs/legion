@@ -2,8 +2,9 @@
 
 TOOLS names each tool a test of this repository runs that the runner image does not carry, and
 what a target that runs it holds: a ci_tool, deb_package or playwright_chromium repository of
-MODULE.bazel (bazel/tools/repositories.bzl, bazel/deb, bazel/playwright), or the Go SDK Bazel
-fetched for go.work (go_sdk_tool below). The macros of bazel/go, bazel/sh and bazel/bun take a
+MODULE.bazel (bazel/tools/repositories.bzl, bazel/deb, bazel/playwright), the Go SDK Bazel
+fetched for go.work (go_sdk_tool below), or a binary this repository builds (bazel-cache, the
+Envoy stack's natsd and listener). The macros of bazel/go, bazel/sh and bazel/bun take a
 `tools` list and add tool_attributes' data and env to the target, so the tool's bytes are inputs of
 the target and a raise of its pin reaches every test that runs it. The env holds runfiles paths,
 which //bazel/tools:with_tools, the run-under command of every test (.bazelrc), makes absolute
@@ -13,8 +14,9 @@ before the test starts:
   call skipWithout of packages/test-fixtures among them);
 - each variable of a tool's `files` (LEGION_TEST_OMP, LEGION_TEST_CLAUDE, LEGION_TEST_UV,
   LEGION_TEST_ZSH): the absolute path of the executable, listed in LEGION_TOOL_FILES;
-- each variable of a tool's `dirs` (PGBIN, QUINT_HOME, PLAYWRIGHT_BROWSERS_PATH): the absolute
-  path of the directory that holds the file it names, listed in LEGION_TOOL_DIRS;
+- each variable of a tool's `dirs` (PGBIN, QUINT_HOME, PLAYWRIGHT_BROWSERS_PATH,
+  LEGION_ENVOY_STACK_BIN): the absolute path of the directory that holds the file it names,
+  listed in LEGION_TOOL_DIRS;
 - LEGION_BUN_CHECKOUT_INSTALL, of the tool `bun_checkout`, for a target that runs in the checkout
   on its node_modules (a step_test, a harness_test or a bun_test with checkout): with_tools places
   the install of @bun_deps (bazel/bun/repositories.bzl) in the checkout where the checkout has
@@ -34,6 +36,7 @@ TOOLS = {
     "chromium": struct(dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_chromium//:browsers"}),
     "claude": struct(files = {"LEGION_TEST_CLAUDE": "@claude_code//:claude"}),
     "crane": struct(path = ["@crane//:crane"]),
+    "envoy_stack": struct(dirs = {"LEGION_ENVOY_STACK_BIN": "//packages/envoy:envoy_stack_bin"}),
     "gh": struct(path = ["@gh//:gh"]),
     "go": struct(path = ["//bazel/tools:go"]),
     "helm": struct(path = ["@helm//:helm"]),

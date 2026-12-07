@@ -405,16 +405,16 @@ will move the pin.
 
 The deployment repository moves Dispatch from the release its server runs to the next one only
 on a proof that the two builds serve one database and one message bus side by side: a ci.yaml run
-at the new release's commit whose dispatch-two-builds job passed with the earlier release as its
-previous build. The merge group's run seldom is that proof: its job runs only when Bazel reached
-one of its targets from the group's change, and it pairs the change with the newest release at
-the group's base, which can be older than the release before
-(.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build has the
-counts). So once the release is published, the step reads the release before it, the newest
+at the new release's commit whose two-build tests passed with the earlier release as their
+previous build. The merge group's run seldom is that proof: its two-build tests pair the change
+with the release that dispatch-previous-build-commit.txt pins at the group's base, which can be
+older than the release before, and their result can be one the cache served for the same inputs.
+So once the release is published, the step reads the release before it, the newest
 legion-envoy-v* tag in the history of this commit that does not name this commit, and runs `gh
 workflow run ci.yaml --ref <the tag it pushed> -f two-builds-previous=<that release's commit>`. The
-run is at the release's own commit, the job runs whole, and nothing else of
-ci.yaml runs but the jobs every dispatch runs. A workflow_dispatch made with release_publish's
+run is at the release's own commit, and such a dispatch plans every target at the tag, the
+two-build tests among them, with the release before it as their previous build. A
+workflow_dispatch made with release_publish's
 GITHUB_TOKEN creates a run, and actions: write lets the token make it. It is the job's last step and
 runs once the release step succeeded, also when the
 changelog step after that failed: a refused dispatch fails the step, naming the command a person

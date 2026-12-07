@@ -1,3 +1,4 @@
+load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 # The directory of Dispatch's packages, a package only for the aggregates of its packages below,
@@ -8,6 +9,16 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 filegroup(
     name = "all_files",
     srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# This package's files an image build's context keeps (bazel/go/defs.bzl, context_files).
+filegroup(
+    name = "context_files",
+    srcs = glob(
+        ["**"],
+        exclude = CONTEXT_EXCLUDED,
+    ),
     visibility = ["//visibility:public"],
 )
 
@@ -40,12 +51,15 @@ filegroup(
         "//packages/envoy/internal/dispatch/cmd/seed-issue-shape:all_files",
         "//packages/envoy/internal/dispatch/config:all_files",
         "//packages/envoy/internal/dispatch/dashboard:all_files",
+        "//packages/envoy/internal/dispatch/decisionread:all_files",
         "//packages/envoy/internal/dispatch/delivery:all_files",
         "//packages/envoy/internal/dispatch/delivery/citebody:all_files",
         "//packages/envoy/internal/dispatch/delivery/deliveryseed:all_files",
         "//packages/envoy/internal/dispatch/delivery/deliverytest:all_files",
+        "//packages/envoy/internal/dispatch/delivery/linearhistory:all_files",
         "//packages/envoy/internal/dispatch/delivery/measures:all_files",
         "//packages/envoy/internal/dispatch/deliveryaudit:all_files",
+        "//packages/envoy/internal/dispatch/deliveryrank:all_files",
         "//packages/envoy/internal/dispatch/docs:all_files",
         "//packages/envoy/internal/dispatch/docs/docspeer:all_files",
         "//packages/envoy/internal/dispatch/docs/docstest:all_files",
@@ -93,7 +107,6 @@ filegroup(
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes:all_files",
-        "//packages/envoy/internal/dispatch/pmdoc/schemanodes/schemanodestest:all_files",
         "//packages/envoy/internal/dispatch/prclose:all_files",
         "//packages/envoy/internal/dispatch/prioritystore:all_files",
         "//packages/envoy/internal/dispatch/processes:all_files",
@@ -158,12 +171,15 @@ go_srcs(
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/config",
         "//packages/envoy/internal/dispatch/dashboard",
+        "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/delivery/citebody",
         "//packages/envoy/internal/dispatch/delivery/deliveryseed",
         "//packages/envoy/internal/dispatch/delivery/deliverytest",
+        "//packages/envoy/internal/dispatch/delivery/linearhistory",
         "//packages/envoy/internal/dispatch/delivery/measures",
         "//packages/envoy/internal/dispatch/deliveryaudit",
+        "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
@@ -210,7 +226,6 @@ go_srcs(
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
-        "//packages/envoy/internal/dispatch/pmdoc/schemanodes/schemanodestest",
         "//packages/envoy/internal/dispatch/prclose",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",

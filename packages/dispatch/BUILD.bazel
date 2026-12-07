@@ -670,6 +670,8 @@ filegroup(
             "e2e/test-results/**",
         ],
     ) + [
+        # The harness quotes each value it prints with the scripts' shellQuote.
+        "scripts/shell-quote.ts",
         "tsconfig.json",
         ":e2e/package_fields",
         ":package_fields",

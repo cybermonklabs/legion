@@ -105,9 +105,14 @@ tests of their code stay in the race build. Those are out of the race build alto
 (//go:build !race), and the two render-reuse storms run fewer seeds and fewer edits under it
 (raceEnabled), so this is their full-size run. The API's two tests of the work of the walks of the
 list of terms read raceEnabled too: the race build walks each of their sizes and holds what each
-walk found, and the API's target in the step (`api_norace_test`) counts each walk's statements in a
+walk found, and the API's target in the pattern set (`api_norace_test`) counts each walk's statements in a
 build of the package's tests with coverage counters (spec_form_terms_counted_test.go), on the
-service's Postgres, and runs the 1 MB bound. The API's second target in the step
+service's Postgres, and runs the 1 MB bound. On the same Postgres it runs the API's three tests
+of the fill of the fields priority_members stores (`//go:build !race`): the priorities read keeps
+its answer while the fill runs, and answers as the walk over a row of an issue gone before it, on
+the corpus of production's counts its binary builds (priority_read_fields_fill_test.go), and the
+cost of an append beside the fill, which skips unless DISPATCH_APPEND_COST is 1
+(priority_members_append_cost_test.go). The API's second target in the pattern set
 (`api_pg_stat_test`) runs the four on the Postgres the job's step "Start a Postgres that preloads
 pg_stat_statements" starts (DISPATCH_PG_STAT_DATABASE_URL, which the target's env names as its
 server's variable, storetest's DatabaseURLFromEnv): the bound's test reads each statement's
@@ -128,23 +133,35 @@ documents package's target runs under Go's cleanup detector (`GODEBUG=checkfinal
 `envoy-go-race-docs`'s run of the rest of it does, since it is the one package that registers a
 cleanup.
 
-The 1 MB bound stays here: its heap ratio reads only its own process's allocations, its CPU ratio,
-which load on the cores can move, read 1.1 times the work against its bound of 3 while the step's
-four go test commands ran at once (job 145210735110, before the step ran Bazel targets), and the
-test binary runs it, a serial test, before any parallel test of its package starts.
+The 1 MB bound stays here: its heap ratio reads only its own process's allocations, and its CPU
+ratio measured 1.1 times the work against its bound of 3 with all four test binaries running at
+once.
+The test binary runs it, a serial test, before any parallel test of its package starts.
 
-The step's one `bazel test` runs the unit's four targets (`bus_norace_test`, `api_norace_test`,
-`api_pg_stat_test` and `docs_norace_test`) at the same time, as Bazel runs the test targets it is
-given when no `exclusive` tag holds one apart.
+The configuration arm64-pg-stat's four targets (`bus_norace_test`, `api_norace_test`,
+`api_pg_stat_test` and `docs_norace_test`) need not share one `bazel test`: bazel-shards splits
+the arm64 labels over the arm64 shard entries, and each entry runs its share of them in one
+`bazel test` of its arm64-pg-stat group. That `bazel test` runs the targets it is given at the
+same time, as Bazel does when no `exclusive` tag holds one apart.
 That is safe because none of their tests holds a bound on the wall clock, and the rows that a load
 on the runner can fail stay in envoy-go-alone, as above. Each moved row is still a serial test in
 its own test process, so no other test runs in that process while the row reads its heap or its
-thread's CPU time. Each target keeps its own test log and events file, `-test.run`, GODEBUG and
-database URL, and runs under the step's 8-minute `--test_timeout`, twice the longest target's run
-(the job's comment gives the figures), and `bazel test` names each target that failed and fails
-the step if any did. One step keeps the job within the 27 minutes it had when the four were go
-test commands started at once: as two steps, the pg-stat target's 223 s would follow the other
-targets' instead of running beside them.
+thread's CPU time. Each target keeps its own `test.log` and `test.xml`.
+It keeps its own `-test.run`, GODEBUG and database URL, and runs under the configuration's
+8-minute `--test_timeout`.
+The test timeout is derived in
+[the targets' timing note](ci-job-envoy-go.md#why-the-race-impossible-targets-have-an-eight-minute-test-timeout).
+`bazel test` names each target that failed and fails its group if any did, and the shard job
+fails with that group.
+Where the four share an entry, the pg-stat target's 223 s runs beside the others in that group
+rather than after them.
+
+### Why the race-impossible targets have an eight-minute test timeout
+
+`docs_norace_test`'s allowance adds 103 s of measured other work, 88.6 s for settlement past ygo's queue and 35.9 s for upload past the decode cap.
+The sum is about 228 s, not a measured whole-binary duration.
+`api_pg_stat_test` measured up to 223 s.
+Eight minutes is twice the roughly 228 s allowance, rounded up, and the configuration arm64-pg-stat's `--test_timeout=480` enforces that test allowance.
 
 ## envoy-go/skips
 

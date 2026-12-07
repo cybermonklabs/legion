@@ -18,7 +18,7 @@ class Unreadable(Exception):
 
 
 def classes(document: dict, program: Path = PROGRAM) -> dict:
-    """{always_run, unclassified} of a workflow loaded with
+    """{always_run, deep_run, deep_only, not_deep, unclassified} of a workflow loaded with
     yaml.safe_load. A key YAML 1.1 reads as a boolean (`on:`) is written as JSON's "true", which
     the program never reads."""
     try:

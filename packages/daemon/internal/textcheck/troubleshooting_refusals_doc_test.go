@@ -1,13 +1,5 @@
 package textcheck
 
-// cmd/legion/troubleshooting_refusals_test.go reads no text outside its own package:
-// troubleshooting_refusals_extract.txt, the copy of the troubleshooting page's refusal table it
-// reads its rows from, stands in its own directory. This file holds that copy to the page, and
-// textcheck_test's data holds both, the extract
-// (//packages/daemon/cmd/legion:troubleshooting_refusals_extract.txt) and the page
-// (//docs/site:src/content/docs/legion/troubleshooting.md), so a change to either reaches this
-// test.
-
 import (
 	"errors"
 	"fmt"
@@ -20,11 +12,9 @@ import (
 // start` heading - is held to the daemon by cmd/legion's
 // TestTheTroubleshootingTableHoldsEveryRefusalToAMessageTheLoaderProduces, which drives a fixture
 // per row and holds the row's `It says` text to the refusal `legion config check` prints.
-// That comparison is in two halves, because a test that reads the page needs the page in its Bazel
-// target's data, and a documentation-only edit would then rerun every test of that target. The
-// product half reads cmd/legion/troubleshooting_refusals_extract.txt, a copy of the heading and its
-// table committed beside it; this half holds that copy to the page. Neither half alone is the
-// guarantee: together they hold the page's table to the refusals `legion config check` prints.
+// The product half reads cmd/legion/troubleshooting_refusals_extract.txt, a copy of the heading
+// and its table committed beside it; this half holds that copy to the page. Neither half alone
+// is the guarantee: together they hold the page's table to the refusals `legion config check` prints.
 //
 // What it proves: the page has the copy's heading as a line of its own, and the section under it,
 // to the next `## ` heading, holds the copy's table as one passage of whole lines and no table

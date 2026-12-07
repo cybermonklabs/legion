@@ -20,8 +20,8 @@ traversal by `.bazelignore` and from Gazelle by the root BUILD file.
 
 ### The commit a change is measured against
 
-The registry check alone also receives REGISTRY_MODE, computed before Bazel: `merged-range` only
-for a dispatch of main, `head` otherwise, including merge groups. Its Head and MergedRange operations stay unchanged.
+The registry check alone also receives REGISTRY_MODE, computed before Bazel: `merged-range` for a
+merge group and for a dispatch of main, `head` for every other run. Its Head and MergedRange operations stay unchanged.
 Only that configuration also declares REGISTRY_HEAD_SHA, the plan's immutable Head. MergedRange
 reads that commit, and Head mode must report that same head: two histories with the same final
 tree can have different committed-move results, so the tree and base alone cannot key the check.
@@ -38,10 +38,13 @@ every pull request reads the real tools.
 
 The checks whose subject is text: each module's `internal/textcheck` package, the Dispatch API's
 static source checks, which read the module's own source, and the two pure pins of
-`packages/daemon`'s supervise table. The job also runs each test whose data is the whole tree
-(`//:tree`) and that lint does not run itself, in a target apart from its package's other tests,
-so a change anywhere runs those tests and not the rest of their package.
+`packages/daemon`'s supervise table. The pattern set also holds each test whose data is the whole
+tree (`//:tree`) and that lint does not run itself, in a target apart from its package's other
+tests, so a change anywhere runs those tests and not the rest of their package.
 
-Those targets depend
-on the trees they walk, so a change to a checked text reaches them, and every change reaches the
-whole-tree tests; they run in the pattern set from text-checks (configuration arm64-timeout-900).
+None of them opens
+a database, starts a container or needs `bun install`; they run in the pattern set from
+text-checks (configuration arm64-timeout-900), so in an arm64 shard entry, which starts the
+Postgres and NATS services as every shard entry does. Those targets depend on the
+trees they walk, so a change to a checked text reaches them, and every change reaches the
+whole-tree tests.

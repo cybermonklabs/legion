@@ -139,7 +139,10 @@ bun_test(
 
 # Job claude-envoy (unit claude-envoy/claude-envoy): the release's two packs, the Claude Code
 # plugin and the Codex plugin (tests/pack-check.sh), after the build they pack (_BUILT): both
-# tarballs go to the target's undeclared outputs, which the job keeps with its test logs. The
+# tarballs go to the target's undeclared outputs, which the job keeps with its test logs. Between
+# the two, the public-only private-name check (.github/scripts/check-private-names.sh, which
+# //.github/scripts:reads_claude_envoy holds) reads the Claude Code tarball's own dist/ and legion/,
+# laid out below a scan root as .github/actions/private-names-packed-plugin lays them out. The
 # first pack runs in this package, under the root manifest, and `bun pm pack` loads each workspace
 # that manifest lists, so the target holds every workspace's fields.
 bun_script_test(
@@ -157,13 +160,12 @@ bun_script_test(
     ],
 )
 
-# The lint configuration's public private-name scan of the plugin's build, the scan the
-# claude-envoy job's private-names job ran over the packed tarball through
-# .github/actions/private-names-packed-plugin: .github/scripts/check-private-names.sh, public-only
-# (no term list), over the build's dist/ and legion/ laid out at their repository path (_BUILT),
-# from the copy's root, so the vendored NATS client's exception, which is that path, holds. The
-# pack writes those two directories into the tarball as they are. Manual, so it runs where the
-# lint configuration names it.
+# The lint configuration's public private-name scan of the plugin's build:
+# .github/scripts/check-private-names.sh, public-only (no term list), over the build's dist/ and
+# legion/ laid out at their repository path (_BUILT), from the copy's root, so the vendored NATS
+# client's exception, which is that path, holds. The pack writes those two directories into the
+# tarball as they are, and :pack checks the tarball's own bytes the same way. Manual, so it runs
+# where the lint configuration names it.
 bun_script_test(
     name = "check_private_names_public",
     before = _BUILT,
@@ -181,26 +183,21 @@ bun_script_test(
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): `bun run test:stall`
 # (whose --timeout is the suite's one guard) on tests/envoy-channel-stall.test.ts, which runs
-# bin/envoy-channel.ts against the Envoy stack. The host go builds the stack, reading the job's Go
-# caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so it
-# runs outside the sandbox; in the job it starts the natsd and listener the job links before Bazel
-# runs (LEGION_ENVOY_STACK_BIN, which the job's step passes with --test_env) and builds neither.
+# bin/envoy-channel.ts against the Envoy stack. It starts the natsd and listener Bazel built that
+# the envoy_stack tool holds (bazel/tools/defs.bzl, LEGION_ENVOY_STACK_BIN), builds neither and
+# fetches nothing at its run time, so it has no row in bazel/fetch/targets.json. It keeps no-sandbox,
+# which it had when the host go built the two, outside the sandbox; no run has measured it inside it.
 bun_test(
     name = "bun_test_stall",
     srcs = ["tests/envoy-channel-stall.test.ts"],
-    data = _TEST_DATA + [
-        "//:go_work",
-        "//packages/envoy:envoy_stack_go_srcs",
-    ],
+    data = _TEST_DATA,
     env = {
         "LEGION_E2E_DISPATCH_STACK": "1",
         "LEGION_E2E_ENVOY_STACK": "1",
     },
     script = "test:stall",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = ["no-sandbox"],
+    tools = ["envoy_stack"],
 )
 
 # The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the

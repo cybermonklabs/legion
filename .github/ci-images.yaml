@@ -270,5 +270,5 @@ images:
   # Every browser target that can launch WebKit or Firefox runs in it, pinned by
   # .github/scripts/dispatch-browser-target.sh at this digest.
   - built: .github/docker/browser.Dockerfile
-    tag: browser-b12f94e6
-    digest: sha256:b12f94e6637c3358b843a67f785cf7b21265b7f57f9b85a7b231f39cb0cc157f
+    tag: browser-4d65e0d6
+    digest: sha256:4d65e0d6fd76719446a698f8cf301c3c5d7dd0aad3854c0ea97ec2b0ebb946fb

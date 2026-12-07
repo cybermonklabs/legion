@@ -22,9 +22,10 @@
 #                              a configuration, so a job of every full run requests it.
 #   every-test-file-in-a-target bazel/test-inventory.sh passes.
 #   tree-aggregates-complete   each tree aggregate (bazel/tree-aggregates.sh) lists the all_files
-#                              of every package under its directory, and each go_tree aggregate
-#                              the go_library targets under its directory: the script's --check
-#                              mode passes, and the script with no argument writes what they lack.
+#                              of every package under its directory, each context_tree aggregate
+#                              their context_files, and each go_tree aggregate the go_library
+#                              targets under its directory: the script's --check mode passes, and
+#                              the script with no argument writes what they lack.
 #   lock-inputs                bun.lock, .bun-version, each file: tarball a manifest installs, each
 #                              patch under patches/ and the root manifest's package_fields (its
 #                              read fields, bun_manifest_fields of bazel/bun/defs.bzl) are inputs

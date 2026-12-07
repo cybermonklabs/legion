@@ -2,8 +2,9 @@
 """Which bun tests a CI run's jobs ran, from the records they uploaded.
 
 Every bun test run of ci.yaml's run leaves the record .github/scripts/bun_test_record.py
-describes, and each job uploads its records as the artifact `bun-test-reports-<the job's check
-run id>` in its step "Keep the bun test reports". This reads them back:
+describes. Before ci.yaml ran its bun tests as Bazel targets, each job uploaded its records as the
+artifact `bun-test-reports-<the job's check run id>` in its step "Keep the bun test reports"; a
+bun_test target uploads none. This reads those artifacts back:
 
   bun_test_reports.py <run id> [--store DIR]
   bun_test_reports.py --store DIR --offline
@@ -43,8 +44,8 @@ These are every such line:
     - an artifact of the run (or a directory of the store) is named for no job that has a step
       named "Keep the bun test reports".
 
-A job with no step of that name runs no bun test (rule 10 of check-workflow-files.sh holds every
-job that does to one), and is not listed.
+A job with no step of that name ran no bun test in a step of its own (rule 10 of
+check-workflow-files.sh holds every job that does to one), and is not listed.
 
 --store DIR keeps each artifact it downloads, unpacked, under DIR/<artifact name>/, with the run's
 job list as DIR/jobs.json, and reads a kept one before it downloads, so a second read of a run

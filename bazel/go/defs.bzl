@@ -6,6 +6,14 @@ of the repository is in exactly one package's `all_files`). A test that reads a 
 the tree's aggregate (`tree`, written by bazel/tree-aggregates.sh), which lists the `all_files` of
 every package under it.
 
+Each also declares its package's `context_files`, once: every file of the package but its Go test
+files and its testdata (CONTEXT_EXCLUDED), which the root .dockerignore drops from the context of
+an image build that copies packages/daemon or packages/envoy. An image target holds the
+`context_tree` of such a directory (written by bazel/tree-aggregates.sh), which lists the
+`context_files` of every package under it, so a change to a test file or to testdata alone reaches
+no image target. A package whose rules are written by hand declares its `context_files` the same
+way, from CONTEXT_EXCLUDED.
+
 go_test also holds its package's `all_files` and //:bazel_pins (.bazelversion and .bazelrc) in its
 data. rules_go puts no source of the package in a test's runfiles, and a test runs in its package's
 directory of them, so a test that reads a file beside it (its own sources, a fixture, an extract)
@@ -33,12 +41,26 @@ load("//bazel/fetch:defs.bzl", "fetch_marker")
 load("//bazel/tools:defs.bzl", "go_tools", "tool_attributes")
 load("//bazel/sh:defs.bzl", "step_test")
 
+# The files the root .dockerignore drops from an image build's context: testdata wherever it is
+# (`**/testdata/**`), and the Go test files of packages/daemon and packages/envoy
+# (`packages/daemon/**/*_test.go`, `packages/envoy/**/*_test.go`). An image target takes a
+# package's context_files only where its context drops every file CONTEXT_EXCLUDED matches in that
+# package, so the target's data hold every file the context keeps.
+CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
+
 def all_files():
-    """The package's `all_files`, unless an earlier rule of the package declared it."""
+    """The package's `all_files` and `context_files`, each unless an earlier rule of the package
+    declared it."""
     if not native.existing_rule("all_files"):
         native.filegroup(
             name = "all_files",
             srcs = native.glob(["**"]),
+            visibility = ["//visibility:public"],
+        )
+    if not native.existing_rule("context_files"):
+        native.filegroup(
+            name = "context_files",
+            srcs = native.glob(["**"], exclude = CONTEXT_EXCLUDED),
             visibility = ["//visibility:public"],
         )
 

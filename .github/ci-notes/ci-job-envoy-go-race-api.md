@@ -55,7 +55,7 @@ and `.github/scripts/ci-bazel-jobs.test.sh` every configuration's patterns to th
 
 ## The race lane: what it runs, why it is three jobs, and what is not in it
 
-api sits apart, on a runner of its own, because isolation is what made it fast: sharing a
+api then sat apart, on a runner of its own, because isolation is what made it fast: sharing a
 runner, the race binaries contended for the four vCPUs, and alone api fell from 1099.487 s to
 746.718 s.
 
