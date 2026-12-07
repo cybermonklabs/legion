@@ -211,7 +211,8 @@ harness_test(
 
 # Job test: the CI image check. Its package case reads this repository's image list and
 # holds its built row to ci_images.recipe_sha256: the Dockerfile path, context, workflow
-# and shared build/probe helper.
+# and shared build/probe helper. Its rule 12 case runs mirror-ci-images.sh's pin-built, to hold
+# the two scripts' gh calls to one argument list.
 harness_test(
     name = "check_ci_images_test",
     src = "check-ci-images.test.sh",
@@ -221,6 +222,7 @@ harness_test(
         "fetch-depth-if-shallow.sh",
         "check-ci-images.sh",
         "ci_images.py",
+        "mirror-ci-images.sh",
         "test-lib.sh",
         "workflow_paths.py",
         "//:.github/ci-images.yaml",
@@ -1536,6 +1538,8 @@ harness_test(
 # arm64-base alone forwards CI_BASE_SHA into the test key. The script's keyed fetch keeps
 # that base's recipe and inventory available here; it chooses no event-local base.
 # All current reads remain declared rather than widening unrelated targets to //:tree.
+# Its tools put the pinned crane and gh first on PATH, so rule 10's crane and rule 12's gh are in
+# the test's key rather than the runner's copies.
 step_test(
     name = "check_ci_images_package",
     command = [".github/scripts/check-ci-images.sh", "package"],
@@ -1554,7 +1558,10 @@ step_test(
         "no-sandbox",
         "requires-network",
     ],
-    tools = ["crane"],
+    tools = [
+        "crane",
+        "gh",
+    ],
 )
 
 # Job ci-filters: every workflow file GitHub can read and its size, the first of the job's four

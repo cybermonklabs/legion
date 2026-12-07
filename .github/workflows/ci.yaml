@@ -220,6 +220,7 @@ jobs:
       actions: read # the ci-ok-report step reads this run's jobs
       checks: write # the ci-ok-report step posts ci-ok
       id-token: write # setup-bazel trades the OIDC token for the remote cache's reader role
+      attestations: read # check_ci_images_package's rule 12 reads the browser image's attestations
     strategy:
       # One entry's failure leaves the others running, so each reports its own targets.
       fail-fast: false

@@ -29,7 +29,8 @@
 # check-ci-images.sh reads which rows the package holds, so the copy for this change must run
 # before it. It runs both scripts over the repository's own .github/ci-images.yaml, against a
 # stand-in package that holds every row but one, and drives the gate through its documented
-# CI_IMAGES_MANIFEST_HEAD seam.
+# CI_IMAGES_MANIFEST_HEAD seam, and its rule 12 through its CI_IMAGES_ATTESTATION_VERIFY seam,
+# set to the stand-in gh above.
 #
 # Run from anywhere: .github/scripts/mirror-ci-images.test.sh
 set -euo pipefail
@@ -538,6 +539,35 @@ check "names the tag it looked for" "$(contains "$out" "$REGISTRY:browser-recipe
 check "and changes no file" "$(unchanged "$root")"
 check "and asks gh nothing about it" "$(is "$(contains "$(cat "$root/state/gh-calls")" 'attestation')" false)"
 
+echo "case: pin-built and the gate's rule 12 ask gh one question"
+# pin-built pins only an image main's publisher attested, and rule 12 of check-ci-images.sh
+# refuses a pin of any other, so the two are one rule only while they ask gh one question. This
+# case runs pin-built, then the gate's package mode over the tree pin-built wrote, with the
+# stand-in gh above as the gate's verifier, so both calls land in one gh-calls file. Each is held
+# to the list written out whole below rather than read from ci_images.py, so a caller that builds
+# its own arguments, with another identity say, differs from that list.
+root=$(pin_fixture pin-same-question)
+ln -s "$gate_script" "$root/.github/scripts/check-ci-images.sh"
+main_publisher_call="attestation verify oci://$REGISTRY@$BROWSER_NEXT --repo cybermonklabs/legion --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/browser-image-publish.yaml@refs/heads/main --source-ref refs/heads/main --deny-self-hosted-runners"
+run_pin "$root"
+check "pin-built exits 0" "$(is "$status" 0)"
+# The stand-in package now holds every row of the tree pin-built wrote, and the image it pinned
+# carries this tree's recipe, so rule 12 is the one rule of the gate left to decide the row.
+printf '%s\n%s\n' "$BUN" "$BROWSER_NEXT" >> "$root/state/package"
+printf '%s\t%s\n' "$BROWSER_NEXT" "$(recipe "$root")" > "$root/state/labels"
+set +e
+out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" CI_IMAGES_ATTESTATION_VERIFY="$work/bin/gh" \
+  CRANE_STATE="$root/state" "$root/.github/scripts/check-ci-images.sh" package 2>&1)
+status=$?
+set -e
+check "the gate passes the row pin-built wrote" "$(is "$status" 0)"
+check "and counts it verified" "$(contains "$out" '1 built row(s) verified against the main publisher')"
+calls=$(grep '^attestation verify ' "$root/state/gh-calls" || true)
+check "pin-built and rule 12 asked gh two questions in all" "$(is "$(wc -l <<<"$calls")" 2)"
+check "pin-built asked the list written out above" \
+  "$(is "$(sed -n 1p <<<"$calls")" "$main_publisher_call")"
+check "and rule 12 asked the same list" "$(is "$(sed -n 2p <<<"$calls")" "$(sed -n 1p <<<"$calls")")"
+
 echo "case: an argument the script does not take"
 root=$(fixture unknown-argument)
 set +e
@@ -603,18 +633,25 @@ with open(f"{state}/tags", "w") as tags, open(f"{state}/package", "w") as packag
 # A status alone would answer for the manifest, not the label, and rule 10 refuses it.
 # recipe_sha256 reads these paths from the repository root, where every reader runs.
 # The gate and harness use the same recipe rule.
+# The attestation of that image by main's publisher, which the gate's rule 12 asks the stand-in
+# gh for, through CI_IMAGES_ATTESTATION_VERIFY, before rule 10 reads the row: `attested` holds
+# one `<subject>\t<certificate identity>` line per built row, naming the publisher on main, which
+# is the signer rule 12 holds every built row the package holds to.
+publisher = "https://github.com/cybermonklabs/legion/.github/workflows/browser-image-publish.yaml@refs/heads/main"
 os.chdir(repository)
-with open(f"{state}/labels", "w") as labels:
+with open(f"{state}/labels", "w") as labels, open(f"{state}/attested", "w") as attested:
     for row in rows:
         if "built" in row:
             recipe = recipe_sha256(row["built"], ".github/workflows/browser-image.yaml")
             labels.write(f"{row['digest']}\t{recipe}\n")
+            attested.write(f"oci://{registry}@{row['digest']}\t{publisher}\n")
 print(held_back["tag"])
 PY
 )
 
 set +e
-out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" CRANE_STATE="$state" "$gate_script" package 2>&1)
+out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" CI_IMAGES_ATTESTATION_VERIFY="$work/bin/gh" \
+  CRANE_STATE="$state" "$gate_script" package 2>&1)
 status=$?
 set -e
 check "the gate fails before the copy" "$(is "$status" 1)"
@@ -629,7 +666,8 @@ check "the copy runs" "$(is "$status" 0)"
 check "and copies that one row" "$(contains "$out" "copied $REGISTRY:$held_back ")"
 
 set +e
-out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" CRANE_STATE="$state" "$gate_script" package 2>&1)
+out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" CI_IMAGES_ATTESTATION_VERIFY="$work/bin/gh" \
+  CRANE_STATE="$state" "$gate_script" package 2>&1)
 status=$?
 set -e
 check "the gate passes after the copy" "$(is "$status" 0)"
