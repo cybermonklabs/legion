@@ -494,23 +494,18 @@ type Notice struct {
 	// (skill://legion-controller/references/wakes.md,
 	// skill://legion-architect/references/wake-routing.md).
 	Escalation string `json:"escalation,omitempty"`
-	// StoppedBy is the claim of the architect whose stop_task stopped the task a task-stopped
-	// notice reports (workflow's taskStopped), carried by no other kind (validateOutboxPayload),
-	// and absent from the task-stopped notice of a task that no architect stopped (workflow's
-	// stopUnreturned). The architect that made the call is answered by its own call, so the
-	// daemon's notice executor publishes the notice only when the architect the issue's notices
-	// reach is another claim (the daemon's deliverNotice). Published keeps it, so a re-held copy
-	// is judged the same way.
+	// StoppedBy is the claim whose stop_task stopped the task this notice reports
+	// (workflow's taskStopped). No other kind carries it (validateOutboxPayload).
+	// It is absent when a failed step stopped the task (workflow's stopUnreturned).
+	// The caller already receives its own reply. deliverNotice publishes only when the
+	// recipient is another claim. Published keeps StoppedBy, so a re-held copy uses the same rule.
 	StoppedBy claim.Token `json:"stoppedBy,omitempty"`
-	// To is the claim the notice goes to, where its writer decided it from the task the notice is
-	// about (OwnerClaim). It names a claim a notice reaches (NoticeGoesTo), which the validation
-	// holds (validateOutboxPayload). Empty, the notice goes to the architect that owns its issue,
-	// as every notice that names no claim does (the daemon's noticeRecipient, by the owner walk at
-	// each attempt), and that is what every writer of this release leaves it: the owner of a task
-	// of the top level is that architect, and no run of this release is on a part, whose owner is
-	// its task's sub-owner (OwnerClaim, RunOwnerClaim). A controller notice names none: it goes to
-	// the project's controller alone, so its encoding drops To (ControllerNotice.MarshalJSON). The
-	// release before decodes a notice strictly and refuses one that holds to (docs/kubernetes.md).
+	// To is the explicit recipient chosen by the writer from the task's owner (OwnerClaim).
+	// It must name a claim the notice can reach (NoticeGoesTo, validateOutboxPayload).
+	// A part's notice can name its parent task's sub-owner (OwnerClaim, RunOwnerClaim).
+	// Empty, it uses the delivery-time architect owner walk (the daemon's noticeRecipient).
+	// Controller notices omit To and reach only the project's controller (ControllerNotice.MarshalJSON).
+	// The preceding release refuses a notice with to. docs/kubernetes.md states the rollback condition.
 	To claim.Token `json:"to,omitempty"`
 	// Resends counts the times the notice was queued again after the listener could not forward
 	// it to its architect's session (the daemon's rehold), which stops at a cap.

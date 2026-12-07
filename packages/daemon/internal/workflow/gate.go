@@ -637,9 +637,11 @@ func (e *Engine) answerVerdictOpening(ctx context.Context, tx pgx.Tx, gate recor
 // A read that carries Dispatch's verdict (dispatch://INFRA-6065 R3) answers by the verdict. A gate
 // it opens answers as the approval Dispatch reports standing does, whatever version that approval
 // is of, since the gate opens at the latest version. While the registered step owes its digest
-// (record.DigestOwed), a newer version Dispatch shows answers no wait for a person, and the wait
-// does not move to it: the answer comes when the digest settles that version (applyArtifact). A
-// version with the request still on the person's turn moves the wait as it does today.
+// (record.DigestOwed), a newer version Dispatch shows answers no wait for a person. Where Dispatch
+// also shows the request waiting on the agent (RequestWaitsOnAgent), the wait does not move to
+// that version either: the answer comes when the digest settles it (applyArtifact). Where the
+// request is still on the person's turn, a newer version moves the wait, whether or not the digest
+// is owed.
 //
 // A registration of another document is the architect choosing a new spec for the root: a gate
 // wait on the old document moves to the new one at the version Dispatch shows, and that document's

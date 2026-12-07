@@ -176,9 +176,12 @@ func stopRefusal(issue record.Issue, task string) *intake.Refusal {
 // stopUnreturned stops s's task, whose step standing in its copy's phase failed with no step
 // before it of the type implementation to take its work back (returnTarget), as stop_task
 // stops it (stopTask), its step ending as end says; and tells the task's owner once, in a notice
-// of kind task-stopped whose reason names the task and the step. No return happened, so no pass,
-// pair, round or hook is counted. A failed step stands in the phase of its role, where a hold
-// always stands, so the stop's refusal is an error.
+// of kind task-stopped whose reason names the task and the step. The owner is read after the stop,
+// from the task's stored row (noticeOwner), since a stopped task runs no step: the sub-owner of a
+// part, and for a task of the top level the architect the issue's notices reach. A failed read of
+// the owner fails the stop with it. No return happened, so no pass, pair, round or hook is
+// counted. A failed step stands in the phase of its role, where a hold always stands, so the
+// stop's refusal is an error.
 func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end StepEnd) error {
 	issue, w := s.issue, s.walk
 	place := w.Place
@@ -191,18 +194,21 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end
 	if refusal != nil {
 		return fmt.Errorf("stop task %s of %s after its failed step: %s", w.Task, issue.Key, refusal.Message)
 	}
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "task-stopped", Role: claim.Role(w.Steps[place.Position-1].Role), Phase: issue.Phase, Reason: said})
+	return e.noticeOwner(ctx, tx, issue, w.Task, record.Notice{Kind: "task-stopped", Role: claim.Role(w.Steps[place.Position-1].Role), Phase: issue.Phase, Reason: said})
 }
 
 // taskStopped is the owner's stop_task of one task of a recorded issue: the task stops where it
 // stands, in the fact's own transaction, as stopTask stops it, its running step ending stopped,
 // with the reason that its owner stopped it, and each other task of its plan goes on, the tasks
-// that need it waiting for it. The architect the issue's notices reach is told in a task-stopped
-// notice that names the architect that made the call (Notice.StoppedBy): the daemon's notice
-// executor publishes it only where that is another claim, since the caller is answered by its own
-// call. Where tasks of the plan need the stopped task and are neither done nor left
-// (tasksWaitingOn), the notice names them and says that each other task goes on; a plan of one
-// task has no such task, so its notice says what it said before tasks.
+// that need it waiting for it. A task-stopped notice tells the task's owner, which noticeOwner
+// reads after the stop from the task's stored row, since a stopped task runs no step: the
+// sub-owner of a part, and for a task of the top level the architect the issue's notices reach. A
+// failed read of the owner fails the stop with it. The notice names the architect that made the
+// call (Notice.StoppedBy): the daemon's notice executor publishes it only where that is another
+// claim, since the caller is answered by its own call. Where tasks of the plan need the stopped
+// task and are neither done nor left (tasksWaitingOn), the notice names them and says that each
+// other task goes on; a plan of one task has no such task, so its notice says what it said before
+// tasks.
 //
 // Apply judged the stop already on the record as the fact reads it (requestRefusal): an
 // architect that owns the issue no longer, or a stop of a run the issue has left since its route
@@ -322,7 +328,10 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	default:
 		notice.Reason += fmt.Sprintf(". Tasks %s need it and wait; each other task goes on.", strings.Join(waiting, ", "))
 	}
-	return intake.Result{}, e.notice(ctx, tx, issue.Key, notice)
+	// The owner is read now, after the stop, from the task's stored row: the stopped task runs no
+	// step, so the issue's running steps hold none of it. The stop changes no key, tree or
+	// generation of the issue, so the record the fact read names the plan the owner is read from.
+	return intake.Result{}, e.noticeOwner(ctx, tx, *issue, w.Task, notice)
 }
 
 // startAtFirstStep starts s's task again at its first step, in the caller's transaction, for

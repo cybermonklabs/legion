@@ -27,6 +27,8 @@ body: |-
     Notices about a stored part go to its parent task's sub-owner.
     The recipient claim uses the current project and issue.
     This covers review-round-cap, held, worker-died, and lost or forgotten session notices.
+    Task-stopped notices about a stored part go to its parent task's sub-owner too.
+    This covers `stop_task` and a failed step with no earlier implementation step that can take the work.
     Top-level tasks and runs with no plan rows keep the delivery-time architect owner walk.
     Issue messages, controller copies and architect-specific failure paths are unchanged.
     A missing task or an owner-read error aborts the producer's transaction.
