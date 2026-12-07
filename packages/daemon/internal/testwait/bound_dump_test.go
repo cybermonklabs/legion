@@ -204,6 +204,8 @@ func TestABoundedWaitChild(t *testing.T) {
 		came := make(chan struct{}, 1)
 		came <- struct{}{}
 		awaitWithItsOwnText(t, spare, came)
+		// A span of real time is this row's subject: its bound must end while the test still runs,
+		// for the row to show that a passing test prints no stacks for a bound that ended.
 		time.Sleep(time.Until(deadline.Add(-spare)) + 200*time.Millisecond)
 		t.Log("the bound's end came while the test still ran")
 	default:
@@ -217,6 +219,8 @@ func awaitWithItsOwnText(t *testing.T, spare time.Duration, came <-chan struct{}
 	t.Helper()
 	select {
 	case <-came:
+	// A span of real time is the subject of the rows that fail here: the bound Bounded gave must
+	// end on the wall clock the watch reads, for the stacks to print under it as the test fails.
 	case <-time.After(Bounded(t, 1<<60, spare)):
 		t.Fatal("the fact never came within the bound Bounded gave the wait")
 	}
@@ -229,6 +233,8 @@ func awaitWithItsOwnSpan(t *testing.T, came <-chan struct{}) {
 	t.Helper()
 	select {
 	case <-came:
+	// A span of real time is the span row's subject: the wait's own 10 s must end on the wall
+	// clock the watch reads, before the deadline, for the stacks to print under that span.
 	case <-time.After(Bounded(t, 10*time.Second, time.Second)):
 		t.Fatal("the fact never came within the wait's own 10s")
 	}
@@ -237,6 +243,8 @@ func awaitWithItsOwnSpan(t *testing.T, came <-chan struct{}) {
 // awaitUnderTheContext waits until ctx ends, and fails t with its own text then.
 func awaitUnderTheContext(t *testing.T, ctx context.Context) {
 	t.Helper()
+	// A span of real time is the context row's subject: the planted deadline must pass on the
+	// wall clock the watch reads, for the stacks to print under the bound Context gave.
 	<-ctx.Done()
 	t.Fatalf("the call under testwait.Context ended: %v", ctx.Err())
 }
@@ -244,6 +252,8 @@ func awaitUnderTheContext(t *testing.T, ctx context.Context) {
 // awaitTheFirstSpan waits for a fact that never comes until its span of 200 ms ends, and goes on.
 func awaitTheFirstSpan(t *testing.T) {
 	t.Helper()
+	// A span of real time is the subject of the rows that wait here: this span must end on the
+	// wall clock the watch reads before the second begins, so the test ends with two ended spans.
 	<-time.After(Bounded(t, 200*time.Millisecond, time.Second))
 	t.Log("the first span ended")
 }
@@ -254,6 +264,8 @@ func awaitTheSecondSpan(t *testing.T) {
 	t.Helper()
 	span, site := Bounded(t, 200*time.Millisecond, time.Second), lineHere()
 	t.Logf("the second span was taken at %s", site)
+	// A span of real time is the subject of the rows that wait here: the test must fail once both
+	// spans have ended, for the watch to name the later one or, after an earlier failure, neither.
 	<-time.After(span)
 	t.Fatal("the fact never came within the second span")
 }

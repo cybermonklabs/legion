@@ -72,6 +72,8 @@ func TestABoundEndsChild(t *testing.T) {
 	ended, gaveUp := make(chan struct{}), make(chan struct{})
 	t.Run("bound", func(t *testing.T) {
 		t.Parallel()
+		// A span of real time is this row's subject: the bound must end on the wall clock while its
+		// test still runs, for the spent test's give-up to find it ended and name it.
 		<-time.After(Bounded(t, 1<<60, spare))
 		t.Log("forcing fired: the bound Bounded gave has ended while its test runs")
 		close(ended)

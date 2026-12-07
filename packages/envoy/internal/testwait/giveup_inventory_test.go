@@ -578,6 +578,8 @@ func failsWhenItEnds(t *testing.T, bound time.Duration, gave string) {
 	t.Helper()
 	select {
 	case <-make(chan struct{}):
+	// A span of real time is the subject of the watched rows that wait here: the member's bound
+	// must end on the wall clock the watch reads, for the stacks to print under it as the row fails.
 	case <-time.After(bound):
 		t.Fatalf("the fact never came within %s the row", gave)
 	}
@@ -599,6 +601,8 @@ func waitsOnBoundedsSpan(t *testing.T) {
 
 func waitsOnContext(t *testing.T) {
 	ctx := Context(atThisLine(t))
+	// A span of real time is this row's subject: the deadline of the context Context gave must
+	// pass on the wall clock the watch reads, for the stacks to print under it as the row fails.
 	<-ctx.Done()
 	t.Fatalf("the call under testwait.Context ended: %v", ctx.Err())
 }
@@ -614,6 +618,8 @@ func waitsOnLeft(t *testing.T) {
 // waitsOnRunChild runs a grandchild that never ends under a guard of an hour, past the child's own
 // deadline, so RunChild's Context, not the grandchild's alarm, ends it.
 func waitsOnRunChild(t *testing.T) {
+	// A span of real time is this row's subject: RunChild's Context must end on the wall clock the
+	// watch reads, for the stacks to print under it as the row fails.
 	RunChild(atThisLine(t), os.Args[0], time.Hour, "^"+inventoryChild+"$", inventoryRowEnv+"=never_ends")
 	t.Error("RunChild returned, though its child never ends")
 }
@@ -628,12 +634,16 @@ func waitsOnUntilGiveUp(t *testing.T) {
 }
 
 func waitsOnHeldBeforeGiveUp(t *testing.T) {
+	// A span of real time is this row's subject: HeldBeforeGiveUp polls until its bound ends on the
+	// wall clock the watch reads, for the stacks to print under it as the row fails.
 	if !HeldBeforeGiveUp(atThisLine(t), func() bool { return false }) {
 		t.Fatal("the condition never held before the moment HeldBeforeGiveUp waits to")
 	}
 }
 
 func waitsOnReceived(t *testing.T) {
+	// A span of real time is this row's subject: Received waits until its bound ends on the wall
+	// clock the watch reads, for the stacks to print under it as the row fails.
 	if _, ok := Received(atThisLine(t), make(chan int)); !ok {
 		t.Fatal("no value came before the moment Received waits to")
 	}
@@ -642,5 +652,7 @@ func waitsOnReceived(t *testing.T) {
 // waitsOnEndsByItsDeadline passes no meter: OnTimeWithin reads it only once the code has ended,
 // which here it never does.
 func waitsOnEndsByItsDeadline(t *testing.T) {
+	// A span of real time is this row's subject: EndsByItsDeadline waits until its bound ends on the
+	// wall clock the watch reads, for the stacks to print under it as the row fails.
 	EndsByItsDeadline(atThisLine(t), nil, "the code the row started", time.Now(), time.Second, make(chan int))
 }

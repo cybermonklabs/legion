@@ -171,7 +171,8 @@ func TestAPassingTestReadsNoSpan(t *testing.T) {
 		for range 10 {
 			end := time.Now().Add(5 * time.Millisecond)
 			Watch(t, Bound{Function: "Bounded", End: end, Span: true, EndDescription: "the wait's own span"})
-			// A span of real time is this row's subject: each span ends while its test runs.
+			// A span of real time is this row's subject: each span must end while its test runs, the
+			// case in which a failing test's watch reads the stacks under it.
 			<-time.After(time.Until(end) + time.Millisecond)
 		}
 	}) {
@@ -262,7 +263,8 @@ func TestEndedBoundChild(t *testing.T) {
 		t.Log("forcing fired: the ended test's goroutine took its bounds after its test ended")
 		end := time.Now().Add(5 * time.Millisecond)
 		Watch(t, Bound{Function: "NextTestsSpan", End: end, Span: true, EndDescription: "the next test's span"})
-		// A span of real time is this row's subject: the test fails once every bound has ended.
+		// A span of real time is this row's subject: the test must fail once every bound has ended,
+		// when a bound of the ended test that reached this test's watch could be the one it names.
 		<-time.After(time.Until(end) + 5*time.Millisecond)
 		t.Error("the next test fails after every bound ended")
 	})
@@ -326,7 +328,8 @@ func TestLateBoundChild(t *testing.T) {
 	t.Run("spent", func(t *testing.T) {
 		close(late)
 		end := <-taken
-		// A span of real time is this row's subject: the late bound must have ended.
+		// A span of real time is this row's subject: the late bound must have ended, as a spent give-up
+		// names only an ended bound, so the line's silence on it shows it is no running test's wait.
 		<-time.After(time.Until(end) + time.Millisecond)
 		t.Log("forcing fired: the ended test's deadline bound, taken after its test ended, has ended")
 		now := time.Now()

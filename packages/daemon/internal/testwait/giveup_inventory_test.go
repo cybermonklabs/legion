@@ -492,6 +492,8 @@ func failsWhenItEnds(t *testing.T, bound time.Duration, gave string) {
 	t.Helper()
 	select {
 	case <-make(chan struct{}):
+	// A span of real time is the subject of the watched rows that wait here: the member's bound
+	// must end on the wall clock the watch reads, for the stacks to print under it as the row fails.
 	case <-time.After(bound):
 		t.Fatalf("the fact never came within %s the row", gave)
 	}
@@ -513,6 +515,8 @@ func waitsOnBoundedsSpan(t *testing.T) {
 
 func waitsOnContext(t *testing.T) {
 	ctx := Context(atThisLine(t))
+	// A span of real time is this row's subject: the deadline of the context Context gave must
+	// pass on the wall clock the watch reads, for the stacks to print under it as the row fails.
 	<-ctx.Done()
 	t.Fatalf("the call under testwait.Context ended: %v", ctx.Err())
 }

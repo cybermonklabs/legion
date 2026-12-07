@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -64,10 +65,13 @@ func TestManyTestsEndingAtOnceSharedWatchChild(t *testing.T) {
 					default:
 					}
 					Watch(t, Bound{Function: "plant", End: time.Now().Add(time.Millisecond), Span: true, EndDescription: "the plant span"})
-					time.Sleep(100 * time.Microsecond)
+					runtime.Gosched()
 				}
 			}()
 			for range 20 {
+				// A span of real time is this row's subject: each span the row plants must end on the
+				// wall clock the watch reads, so the row ends with ended spans to read while its
+				// goroutine still hands Watch more.
 				<-time.After(time.Millisecond)
 				Watch(t, Bound{Function: "plant", End: time.Now().Add(time.Millisecond), Span: true, EndDescription: "the plant span"})
 			}
