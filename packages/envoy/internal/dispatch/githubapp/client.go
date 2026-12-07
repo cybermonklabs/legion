@@ -1352,6 +1352,16 @@ func (c *Client) OwnCalls(installationID int64) (core, graphql map[string]int) {
 	return c.rate.Own(strconv.FormatInt(installationID, 10))
 }
 
+// OwnWrites is the content writes among OwnCalls, by caller kind (githubrate.Counter.OwnWrites):
+// a REST POST, PATCH, PUT or DELETE, and a GraphQL mutation. Both are empty, never nil, for a
+// client built without a Counter (WithRateCounter).
+func (c *Client) OwnWrites(installationID int64) (core, graphql map[string]int) {
+	if c == nil || c.rate == nil {
+		return map[string]int{}, map[string]int{}
+	}
+	return c.rate.OwnWrites(strconv.FormatInt(installationID, 10))
+}
+
 // SecondaryUntil is the end of the latest secondary limit GitHub answered one of installation
 // id's tokens with, as the client's Counter noted it from GitHub's answer
 // (githubrate.Counter.SecondaryUntil), and the zero time when none was or the client has no

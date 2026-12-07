@@ -28,7 +28,8 @@ const rateReadingCaller = "rate_reading"
 // runRateReading is Dispatch's GitHub rate reading (githubrate): each pass lists the App's
 // installations and logs one github_rate_reading line for each live installation. The line
 // reports its permissions, the limit, usage and reset for each counter, and this process's
-// own calls since each reset by caller kind (client.OwnCalls). The first pass runs at once.
+// own calls since each reset by caller kind, with the content writes among them (client.OwnCalls
+// and client.OwnWrites). The first pass runs at once.
 // githubrate.NextWithin schedules each later pass from the beforeReset lead (githubrate.BeforeReset
 // in a deployment) and the known resets of installations not yet tried in their last minute.
 // If a pass ends in a counter's last minute but read the installation before that minute, the next
@@ -377,6 +378,7 @@ func (r *rateReading) read(ctx context.Context, installation int64, reading *git
 	githubrate.WriteConflict(r.log, reading, githubrate.GraphQL, &graphql, conflict)
 	graphql = accepted
 	core.Own, graphql.Own = r.client.OwnCalls(installation)
+	core.OwnWrites, graphql.OwnWrites = r.client.OwnWrites(installation)
 	if at := r.clock.Now(); !at.Before(core.Reset) || !at.Before(graphql.Reset) {
 		return core, graphql, errors.New("a counter reset before its own-call snapshot; the reading spans two rate windows")
 	}

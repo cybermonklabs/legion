@@ -199,11 +199,11 @@ const GitHubCommitSHA = "5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9"
 // which GitHub charges nothing for. An installation's two counters share one window, which begins
 // at the first call, GET /rate_limit or mint of the installation the stand answers after the last
 // window ended, and resets an hour later on the stand's clock (GitHubOptions.Clock), as GitHub's
-// does, or at once at CloseWindows. Each window keeps its reset, its calls, its writes
-// (POST, PATCH, PUT and DELETE, and a POST /graphql whose operation is a mutation: the meter's
-// rule, graphqlWrite), and its access_tokens requests, which carry the App's JWT and are no call
-// of the installation's, as its mints; and of the calls and writes, those that reached the stand
-// through AnswerCipherd rather than Answer. Windows and CloseWindows read them back, and
+// does, or at once at CloseWindows. Each window keeps its reset, its calls, its writes (POST,
+// PATCH, PUT and DELETE, and a POST /graphql whose operation is a mutation: the meter's rule,
+// githubrate.ContentWrite), and its access_tokens requests, which carry the App's JWT and are no
+// call of the installation's, as its mints; and of the calls and writes, those that reached the
+// stand through AnswerCipherd rather than Answer. Windows and CloseWindows read them back, and
 // WindowsHandler serves both.
 //
 // It remembers what each token it minted reaches and holds, since the installation's routes
@@ -464,7 +464,7 @@ func (g *GitHubStand) serve(w http.ResponseWriter, seen Request, cipherd bool) {
 	if route.name == "graphql" {
 		resource = githubrate.GraphQL
 	}
-	call := GitHubCall{Method: seen.Method, Path: seen.Path, Resource: resource, Write: githubWrite(seen, route), Cipherd: cipherd}
+	call := GitHubCall{Method: seen.Method, Path: seen.Path, Resource: resource, Write: githubrate.ContentWrite(seen.Method, seen.Path, []byte(seen.Body)), Cipherd: cipherd}
 	answer := &bufferedAnswer{header: http.Header{}}
 	answer.header.Set("Content-Type", "application/json")
 	switch {
@@ -923,10 +923,11 @@ const maxWindowsBody = 1 << 20
 // GitHubWindow is one rate-limit window of one installation as the stand counted it, in the JSON
 // GitHubWindowsPath answers: the installation's id; the reset the stand sent for the window in
 // its headers, in UTC; the calls answered in it (every one made with one of the installation's
-// tokens but GET /rate_limit and a 304), the writes among them (graphqlWrite's rule beside POST,
-// PATCH, PUT and DELETE), and of each, those that reached the stand through AnswerCipherd; the
-// access_tokens requests for the installation, which carry the App's JWT and are no call; and,
-// for a window that has not ended, open, which an ended window leaves out.
+// tokens but GET /rate_limit and a 304), the writes among them (githubrate.ContentWrite's rule:
+// POST, PATCH, PUT and DELETE, and a POST /graphql whose operation is a mutation), and of each,
+// those that reached the stand through AnswerCipherd; the access_tokens requests for the
+// installation, which carry the App's JWT and are no call; and, for a window that has not ended,
+// open, which an ended window leaves out.
 type GitHubWindow struct {
 	Installation  string    `json:"installation"`
 	Reset         time.Time `json:"reset"`
@@ -1284,168 +1285,6 @@ func etagNamed(ifNoneMatch, etag string) bool {
 		}
 	}
 	return false
-}
-
-// githubWrite reports whether a call is a content write by the meter's rule: REST POST, PATCH,
-// PUT or DELETE, and for POST /graphql, whether its operation is a mutation (graphqlWrite).
-func githubWrite(seen Request, route githubRoute) bool {
-	switch seen.Method {
-	case http.MethodPost:
-		return route.name != "graphql" || graphqlWrite(seen.Body)
-	case http.MethodPatch, http.MethodPut, http.MethodDelete:
-		return true
-	}
-	return false
-}
-
-// graphqlReadLimit is how much of a GraphQL body the meter's rule reads for its operation.
-const graphqlReadLimit = 64 << 10
-
-// graphqlWrite reports whether a POST /graphql body is a write by the meter's rule: the operation
-// the JSON body's operationName names, else the document's only operation, is a mutation. A body
-// whose operation the rule cannot name - longer than graphqlReadLimit, no JSON object, a document
-// it cannot read, an operationName no operation has, or several operations and no operationName -
-// counts as a write, so a count of writes is never short.
-func graphqlWrite(body string) bool {
-	if len(body) > graphqlReadLimit {
-		return true
-	}
-	var request struct {
-		Query         string `json:"query"`
-		OperationName string `json:"operationName"`
-	}
-	if json.Unmarshal([]byte(body), &request) != nil {
-		return true
-	}
-	operations, read := graphqlOperations(request.Query)
-	if !read {
-		return true
-	}
-	if request.OperationName != "" {
-		for _, operation := range operations {
-			if operation.name == request.OperationName {
-				return operation.kind == "mutation"
-			}
-		}
-		return true
-	}
-	return len(operations) != 1 || operations[0].kind == "mutation"
-}
-
-// graphqlOperation is one operation a GraphQL document defines: query, mutation or subscription,
-// and its name, "" for an anonymous one.
-type graphqlOperation struct {
-	kind, name string
-}
-
-// graphqlOperations reads the operations a GraphQL document defines, in order, skipping its
-// fragments, strings, comments, variables, directives and every selection set, and false for a
-// document it cannot read: a string left open, a bracket left open or closed twice, or a word at
-// the top of the document that begins no definition.
-func graphqlOperations(document string) ([]graphqlOperation, bool) {
-	var operations []graphqlOperation
-	depth := 0
-	// defining is whether a definition has begun at the top whose selection set has not closed;
-	// naming, whether the next word at the top is its operation's name.
-	defining, naming := false, false
-	for i := 0; i < len(document); {
-		c := document[i]
-		switch {
-		case c == '#':
-			end := strings.IndexByte(document[i:], '\n')
-			if end < 0 {
-				return operations, depth == 0 && !defining
-			}
-			i += end + 1
-		case strings.HasPrefix(document[i:], `"""`):
-			end := i + 3
-			for !strings.HasPrefix(document[end:], `"""`) {
-				if end >= len(document) {
-					return nil, false
-				}
-				if strings.HasPrefix(document[end:], `\"""`) {
-					end += 4
-					continue
-				}
-				end++
-			}
-			i = end + 3
-		case c == '"':
-			end := i + 1
-			for end < len(document) && document[end] != '"' {
-				if document[end] == '\n' {
-					return nil, false
-				}
-				if document[end] == '\\' {
-					end++
-				}
-				end++
-			}
-			if end >= len(document) {
-				return nil, false
-			}
-			i = end + 1
-		case c == '{' || c == '(' || c == '[':
-			if depth == 0 && c == '{' && !defining {
-				// The shorthand: a selection set alone is an anonymous query.
-				operations = append(operations, graphqlOperation{kind: "query"})
-			}
-			if depth == 0 {
-				defining = true
-			}
-			naming = false
-			depth++
-			i++
-		case c == '}' || c == ')' || c == ']':
-			depth--
-			if depth < 0 {
-				return nil, false
-			}
-			if depth == 0 && c == '}' {
-				defining = false
-			}
-			i++
-		case c == '@':
-			// A directive's name is no operation's.
-			naming = false
-			i++
-			for i < len(document) && graphqlNameByte(document[i]) {
-				i++
-			}
-		case graphqlNameByte(c):
-			end := i
-			for end < len(document) && graphqlNameByte(document[end]) {
-				end++
-			}
-			word := document[i:end]
-			i = end
-			if depth > 0 {
-				continue
-			}
-			switch {
-			case naming:
-				operations[len(operations)-1].name = word
-				naming = false
-			case defining:
-			case word == "query" || word == "mutation" || word == "subscription":
-				operations = append(operations, graphqlOperation{kind: word})
-				defining, naming = true, true
-			case word == "fragment":
-				defining = true
-			default:
-				return nil, false
-			}
-		default:
-			i++
-		}
-	}
-	return operations, depth == 0 && !defining
-}
-
-// graphqlNameByte reports whether c may be part of a GraphQL name (or of a number, which the
-// reader skips with the names inside a selection set).
-func graphqlNameByte(c byte) bool {
-	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
 // bufferedAnswer is an answer held whole before any of it is sent, so the stand reads its status

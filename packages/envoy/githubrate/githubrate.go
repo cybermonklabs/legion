@@ -1,13 +1,26 @@
-// Package githubrate is the GitHub rate reading the Legion daemon and Dispatch both log: one JSON
-// line, github_rate_reading, for each installation of a GitHub App, with the used count, the limit
-// and the reset of the installation's REST core counter and its GraphQL counter, and the count of
-// the program's own calls on each counter since that counter's last reset, by caller kind.
+// Package githubrate is the GitHub rate reading the Legion daemon, Dispatch and the secrets broker
+// (cipherd) each log: one JSON line, github_rate_reading, for each installation of a GitHub App,
+// with the used count, the limit and the reset of the installation's REST core counter and its
+// GraphQL counter, the count of the program's own calls on each counter since that counter's last
+// reset, by caller kind, and the content writes among those calls (ContentWrite): REST POST,
+// PATCH, PUT and DELETE, and GraphQL mutations.
 //
 // GitHub budgets each installation, not each program, and gives no breakdown by caller. Its used
 // counts are REST requests or GraphQL points; the own counts are answered calls (Counter), a 304
 // Not Modified, which GitHub does not charge, aside. A GraphQL call can cost several points, and a
 // refused REST call can cost nothing, so subtracting the own counts does not measure the use of
-// every other holder.
+// every other holder. A GraphQL body whose operation the first GraphQLPeek bytes cannot name
+// counts as a write, so the count of writes is an upper bound.
+//
+// A counter's window ends when the clock passes its reset, at a call or at a reading, so an idle
+// window ends too. cipherd's Counter keeps each window that ended, with its reset and its final own
+// calls and writes, until a line takes it (KeepEndedWindows, Fill), so no call made between the
+// last reading and a reset is lost, also where a reading failed; the daemon's and Dispatch's keep
+// none. A cipherd line, a Reading with an Incarnation, has a shape of its own (Write): its
+// incarnation, its seq and whether it is the stop line, the reset of the window its own counts
+// count in, its token requests (mints) and the ended windows it takes, and a failed reading's line
+// carries all of those beside its error, in place of GitHub's quota alone. The daemon's and
+// Dispatch's lines keep their form, with the two write fields added.
 //
 // It is a package of its own, outside internal/, because the daemon (packages/daemon, module
 // github.com/sjawhar/legion/daemon) is a Go module of its own, and Go's internal rule bars it from
@@ -100,17 +113,35 @@ const tokenLife = 2 * time.Hour
 // a charged read like any other.
 var rateLimitPaths = map[string]bool{"/rate_limit": true, "/api/v3/rate_limit": true}
 
+// graphQLPaths are GitHub's GraphQL endpoint at its API root and at a GitHub Enterprise Server's,
+// /api/graphql: a POST to either is a content write only where its operation is a mutation
+// (ContentWrite).
+var graphQLPaths = map[string]bool{"/graphql": true, "/api/graphql": true}
+
+// GraphQLPeek is how much of a GraphQL request's body ContentWrite reads for the operation it
+// runs, and so how much of it the Counter reads before the request is sent: an operation it cannot
+// name in that much is a write.
+const GraphQLPeek = 64 << 10
+
 // Counter counts the calls a program makes to GitHub with the installation tokens it registered,
-// by installation, counter and caller kind, since each counter's last reset as GitHub's answers
-// name it, and notes the secondary limits GitHub answers those tokens with (SecondaryUntil). It
-// keeps the SHA-256 of each token it is given, never the token. It is the program's own: a
-// secondary limit another program, or another process of the same program, met is not in it.
+// and the content writes among them (ContentWrite), by installation, counter and caller kind,
+// since each counter's last reset as GitHub's answers name it, and notes the secondary limits
+// GitHub answers those tokens with (SecondaryUntil). It keeps the SHA-256 of each token it is
+// given, never the token. It is the program's own: a secondary limit another program, or another
+// process of the same program, met is not in it.
 type Counter struct {
 	mu        sync.Mutex
 	now       func() time.Time
 	tokens    map[[sha256.Size]byte]registration
 	counts    map[window]*counted
 	secondary map[string]time.Time
+	// keepEnded is whether KeepEndedWindows was called, and ended, by window, each window that
+	// ended since Ended or Fill last took them, oldest first, which only such a Counter keeps.
+	keepEnded bool
+	ended     map[window][]EndedWindow
+	// learned has one slot, which observe fills, never waiting, each time it moves a reset later
+	// (ResetLearned).
+	learned chan struct{}
 }
 
 // registration is the installation a token was minted on, and when the Counter was told.
@@ -124,11 +155,14 @@ type window struct {
 	installation, counter string
 }
 
-// counted is one window's first reset, bounded expiry, calls and largest observed used count.
+// counted is one window's first reset, bounded expiry, calls and the content writes among them by
+// caller kind, and largest observed used count, and whether the end of the window, once its reset
+// has passed, is noted (end): a window whose reset passed counts no further call.
 type counted struct {
-	first, reset time.Time
-	used, limit  int
-	byKind       map[string]int
+	first, reset   time.Time
+	used, limit    int
+	byKind, writes map[string]int
+	ended          bool
 }
 
 // NewCounter makes an empty Counter.
@@ -141,8 +175,26 @@ func NewCounter() *Counter {
 func NewCounterWithClock(now func() time.Time) *Counter {
 	return &Counter{
 		now: now, tokens: map[[sha256.Size]byte]registration{}, counts: map[window]*counted{},
-		secondary: map[string]time.Time{},
+		secondary: map[string]time.Time{}, ended: map[window][]EndedWindow{}, learned: make(chan struct{}, 1),
 	}
+}
+
+// KeepEndedWindows makes the Counter keep each window that ends, with its reset and its final own
+// calls and writes, until Ended or Fill takes it, as githubmeter's Counter does so that a line
+// carries every call made between its installation's last line and a reset. A Counter it is not
+// called on keeps none, so nothing builds up in a program that writes no ended window.
+func (c *Counter) KeepEndedWindows() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.keepEnded = true
+}
+
+// ResetLearned is a channel of one slot to which the Counter sends, never waiting, each time an
+// answer it reads, a call's or a reading's (Observe), moves a window's reset later, a window's
+// first reset among them: a reader that schedules its readings by the resets the Counter holds
+// (Next) wakes on it to schedule again. Two moves before the reader takes the first are one send.
+func (c *Counter) ResetLearned() <-chan struct{} {
+	return c.learned
 }
 
 // Register says token is an installation token of installation, so the calls made with it are
@@ -167,12 +219,14 @@ func (c *Counter) Register(token, installation string) {
 // Transport is base, or http.DefaultTransport when base is nil, counting each answer to a request
 // whose Authorization header carries a registered token, under the counter the answer's
 // X-RateLimit-Resource names, core or graphql and no other, and the caller kind of the request's
-// context (CallerOf). A different reset starts a new window only after the held window expires;
-// conflicting non-idle answers are ignored. Idle answers count in a live window but move none.
-// A request with no registered token, the App's JWT among them, is never counted; neither is
-// GitHub's GET /rate_limit endpoint (rateLimitPaths), which costs nothing, nor an answer of 304 Not
-// Modified, which GitHub charges an authenticated request nothing for. It also notes each
-// secondary limit GitHub answers a registered token with (SecondaryUntil).
+// context (CallerOf), and counting it as a content write too where the request is one
+// (ContentWrite), which it decides before it sends the request. A different reset starts a new
+// window only after the held window expires; conflicting non-idle answers are ignored. Idle
+// answers count in a live window but move none. A request with no registered token, the App's JWT
+// among them, is never counted; neither is GitHub's GET /rate_limit endpoint (rateLimitPaths),
+// which costs nothing, nor an answer of 304 Not Modified, which GitHub charges an authenticated
+// request nothing for. It also notes each secondary limit GitHub answers a registered token with
+// (SecondaryUntil).
 func (c *Counter) Transport(base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
@@ -186,6 +240,7 @@ type countingTransport struct {
 }
 
 func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	request, write := contentWrite(request)
 	response, err := t.base.RoundTrip(request)
 	if err != nil {
 		return response, err
@@ -194,9 +249,39 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 		t.counter.noteSecondary(request, response)
 	}
 	if response.StatusCode != http.StatusNotModified && !rateLimitPaths[request.URL.Path] {
-		t.counter.count(request, response.Header)
+		t.counter.count(request, response.Header, write)
 	}
 	return response, nil
+}
+
+// contentWrite is whether request is a content write (ContentWrite), and the request to send. For
+// a POST to GitHub's GraphQL endpoint that carries a token and a body, it reads the body's first
+// GraphQLPeek bytes for the operation, and the request to send is a copy of request whose body is
+// those bytes and then the rest, so the whole body is sent; the copy keeps request's GetBody,
+// which gives the whole body again for a redirect or a retry. Every other request is sent as it
+// is, and its body is not read. A body whose read fails is a write, and the copy sends the same
+// failure.
+func contentWrite(request *http.Request) (*http.Request, bool) {
+	if request.Method != http.MethodPost || !graphQLPaths[request.URL.Path] ||
+		request.Body == nil || request.Body == http.NoBody {
+		return request, ContentWrite(request.Method, request.URL.Path, nil)
+	}
+	if _, ok := bearer(request.Header.Get("Authorization")); !ok {
+		// No token the Counter can have registered, so no count reads the answer.
+		return request, true
+	}
+	body := request.Body
+	head, err := io.ReadAll(io.LimitReader(body, GraphQLPeek))
+	sent := new(http.Request)
+	*sent = *request
+	sent.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(head), body), body}
+	if err != nil {
+		return sent, true
+	}
+	return sent, ContentWrite(request.Method, request.URL.Path, head)
 }
 
 // limitPeek is how much of a refusal's body is read for GitHub's wording of a rate limit: its
@@ -262,8 +347,8 @@ func (c *Counter) SecondaryUntil(installation string) time.Time {
 	return c.secondary[installation]
 }
 
-// count counts one answer, headers, to request (Transport).
-func (c *Counter) count(request *http.Request, headers http.Header) {
+// count counts one answer, headers, to request (Transport), as a content write too where write.
+func (c *Counter) count(request *http.Request, headers http.Header, write bool) {
 	token, ok := bearer(request.Header.Get("Authorization"))
 	if !ok {
 		return
@@ -294,13 +379,19 @@ func (c *Counter) count(request *http.Request, headers http.Header) {
 		return
 	}
 	counts.byKind[kind]++
+	if write {
+		counts.writes[kind]++
+	}
 }
 
 // observe holds one installation's counter to its established hour until that hour ends.
-// The caller holds c.mu. Missing resets retain the held window, as headers without one do.
+// The caller holds c.mu. Missing resets retain the held window, as headers without one do. A
+// window whose reset has passed by now ends here (end) whatever the answer, so its calls go to the
+// ended windows a line takes before any answer replaces it.
 func (c *Counter) observe(installation, resource string, bucket Bucket, now time.Time) (*counted, bool) {
 	key := window{installation: installation, counter: resource}
 	counts := c.counts[key]
+	c.end(key, counts, now)
 	if bucket.Used == 0 {
 		if counts != nil && now.Before(counts.reset) {
 			return counts, true
@@ -320,7 +411,7 @@ func (c *Counter) observe(installation, resource string, bucket Bucket, now time
 		}
 	}
 	if counts == nil {
-		counts = &counted{byKind: map[string]int{}}
+		counts = &counted{byKind: map[string]int{}, writes: map[string]int{}}
 		c.counts[key] = counts
 	}
 	if counts.first.IsZero() {
@@ -328,6 +419,10 @@ func (c *Counter) observe(installation, resource string, bucket Bucket, now time
 	}
 	if bucket.Reset.After(counts.reset) {
 		counts.reset = bucket.Reset
+		select {
+		case c.learned <- struct{}{}:
+		default:
+		}
 	}
 	counts.used = max(counts.used, bucket.Used)
 	if bucket.Limit > 0 {
@@ -402,23 +497,119 @@ func epoch(value string) (time.Time, bool) {
 func (c *Counter) Own(installation string) (core, graphql map[string]int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.own(installation, Core), c.own(installation, GraphQL)
+	now := c.now()
+	return c.own(installation, Core, now), c.own(installation, GraphQL, now)
 }
 
-func (c *Counter) own(installation, counter string) map[string]int {
-	counts := c.counts[window{installation: installation, counter: counter}]
-	if counts == nil || (!counts.reset.IsZero() && !c.now().Before(counts.reset)) {
-		return map[string]int{}
+func (c *Counter) own(installation, counter string, now time.Time) map[string]int {
+	if counts := c.live(window{installation: installation, counter: counter}, now); counts != nil {
+		return maps.Clone(counts.byKind)
 	}
-	return maps.Clone(counts.byKind)
+	return map[string]int{}
+}
+
+// OwnWrites is installation's content writes on each counter by caller kind in its established
+// window (ContentWrite), as Own answers its calls: empty, never nil, for a counter with no write
+// counted, and for one whose reset has passed with no write counted since.
+func (c *Counter) OwnWrites(installation string) (core, graphql map[string]int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	return c.ownWrites(installation, Core, now), c.ownWrites(installation, GraphQL, now)
+}
+
+func (c *Counter) ownWrites(installation, counter string, now time.Time) map[string]int {
+	if counts := c.live(window{installation: installation, counter: counter}, now); counts != nil {
+		return maps.Clone(counts.writes)
+	}
+	return map[string]int{}
+}
+
+// live is key's window where it still counts at now, and nil where the Counter holds none or its
+// reset has passed. The caller holds c.mu.
+func (c *Counter) live(key window, now time.Time) *counted {
+	counts := c.counts[key]
+	if counts == nil || (!counts.reset.IsZero() && !now.Before(counts.reset)) {
+		return nil
+	}
+	return counts
+}
+
+// end notes the end of key's window, counts, where its reset has passed by now and its end is not
+// noted yet, and keeps it among the ended windows where the Counter keeps them
+// (KeepEndedWindows), with the calls and writes it counted, which no later answer adds to. The
+// caller holds c.mu.
+func (c *Counter) end(key window, counts *counted, now time.Time) {
+	if counts == nil || counts.ended || counts.reset.IsZero() || now.Before(counts.reset) {
+		return
+	}
+	counts.ended = true
+	if c.keepEnded {
+		c.ended[key] = append(c.ended[key], EndedWindow{Reset: counts.reset, Own: maps.Clone(counts.byKind), OwnWrites: maps.Clone(counts.writes)})
+	}
+}
+
+// Ended is every window of installation's core and GraphQL counters that ended since the last
+// Ended or Fill of the installation, oldest first, each with its reset and its final own calls and
+// writes, a window whose reset has passed by now with no call since among them; the Counter
+// forgets them. A Counter that does not keep ended windows (KeepEndedWindows) answers none.
+func (c *Counter) Ended(installation string) (core, graphql []EndedWindow) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	return c.takeEnded(window{installation: installation, counter: Core}, now),
+		c.takeEnded(window{installation: installation, counter: GraphQL}, now)
+}
+
+// takeEnded is Ended of one window. The caller holds c.mu.
+func (c *Counter) takeEnded(key window, now time.Time) []EndedWindow {
+	c.end(key, c.counts[key], now)
+	ended := c.ended[key]
+	delete(c.ended, key)
+	return ended
+}
+
+// Fill puts the Counter's counts of installation on r, its line, whether or not r's reading
+// failed (Error), so every line carries them: each counter's own calls and content writes in its
+// established window (Own, OwnWrites), the reset of that window where those counts are not empty,
+// as GitHub's answers to the counted calls named it and never the reset a reading read (OwnReset),
+// and the windows that ended since the installation's last line, which this line takes (Ended).
+// It leaves GitHub's quota on r as it was. githubmeter fills every line it writes.
+func (c *Counter) Fill(installation string, r *Reading) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	c.fill(window{installation: installation, counter: Core}, &r.Core, now)
+	c.fill(window{installation: installation, counter: GraphQL}, &r.GraphQL, now)
+}
+
+// fill is Fill of one counter. The caller holds c.mu.
+func (c *Counter) fill(key window, b *Bucket, now time.Time) {
+	b.Ended = c.takeEnded(key, now)
+	b.Own, b.OwnWrites, b.OwnReset = map[string]int{}, map[string]int{}, time.Time{}
+	if counts := c.live(key, now); counts != nil && len(counts.byKind) > 0 {
+		b.Own, b.OwnWrites, b.OwnReset = maps.Clone(counts.byKind), maps.Clone(counts.writes), counts.reset
+	}
 }
 
 // Bucket is one counter of one installation as a reading reads it: GitHub's used count, limit and
-// reset, and the program's own calls on it by caller kind (Counter.Own).
+// reset, and the program's own calls on it and the content writes among them by caller kind
+// (Counter.Own, Counter.OwnWrites). Counter.Fill sets the rest, which a cipherd line alone logs:
+// the reset of the window the own counts count in, and the windows that ended since the last line.
 type Bucket struct {
 	Used, Limit int
 	Reset       time.Time
 	Own         map[string]int
+	OwnWrites   map[string]int
+	OwnReset    time.Time
+	Ended       []EndedWindow
+}
+
+// EndedWindow is one window of a counter whose reset passed: that reset, and the own calls and
+// content writes the Counter counted in it by caller kind, as they stood when it ended.
+type EndedWindow struct {
+	Reset          time.Time
+	Own, OwnWrites map[string]int
 }
 
 // CoreBucket is the REST core counter as the headers of a REST answer name it, the answer a
@@ -444,72 +635,142 @@ func CoreBucket(headers http.Header) (Bucket, error) {
 	return Bucket{Used: used, Limit: limit, Reset: reset}, nil
 }
 
+// rateLimitCounter is one counter of GET /rate_limit's answer, as resources.<name> holds it.
+type rateLimitCounter struct {
+	Limit int   `json:"limit"`
+	Used  *int  `json:"used"`
+	Reset int64 `json:"reset"`
+}
+
+// bucket is the counter as a reading takes it, and an error naming resources.name where the answer
+// holds no such counter, or one with no limit, no non-negative used count or no reset.
+func (counter *rateLimitCounter) bucket(name string) (Bucket, error) {
+	if counter == nil || counter.Limit <= 0 || counter.Used == nil || *counter.Used < 0 || counter.Reset <= 0 {
+		return Bucket{}, fmt.Errorf("GitHub's rate_limit answer holds no resources.%s counter", name)
+	}
+	return Bucket{Used: *counter.Used, Limit: counter.Limit, Reset: time.Unix(counter.Reset, 0).UTC()}, nil
+}
+
 // GraphQLBucket is the GraphQL counter GET /rate_limit's answer, body, names as resources.graphql.
 func GraphQLBucket(body []byte) (Bucket, error) {
 	var answer struct {
 		Resources struct {
-			GraphQL *struct {
-				Limit int   `json:"limit"`
-				Used  *int  `json:"used"`
-				Reset int64 `json:"reset"`
-			} `json:"graphql"`
+			GraphQL *rateLimitCounter `json:"graphql"`
 		} `json:"resources"`
 	}
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return Bucket{}, fmt.Errorf("GitHub's rate_limit answer is not JSON: %w", err)
 	}
-	counter := answer.Resources.GraphQL
-	if counter == nil || counter.Limit <= 0 || counter.Used == nil || *counter.Used < 0 || counter.Reset <= 0 {
-		return Bucket{}, fmt.Errorf("GitHub's rate_limit answer holds no resources.graphql counter")
+	return answer.Resources.GraphQL.bucket(GraphQL)
+}
+
+// RateLimitBuckets is the REST core and the GraphQL counters GET /rate_limit's answer, body, names
+// as resources.core and resources.graphql, the one read of both, so that a reader of both names no
+// field of GitHub's answer itself. An answer that lacks either is refused, as GraphQLBucket refuses
+// one that lacks resources.graphql.
+func RateLimitBuckets(body []byte) (core, graphql Bucket, err error) {
+	var answer struct {
+		Resources struct {
+			Core    *rateLimitCounter `json:"core"`
+			GraphQL *rateLimitCounter `json:"graphql"`
+		} `json:"resources"`
 	}
-	return Bucket{Used: *counter.Used, Limit: counter.Limit, Reset: time.Unix(counter.Reset, 0).UTC()}, nil
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return Bucket{}, Bucket{}, fmt.Errorf("GitHub's rate_limit answer is not JSON: %w", err)
+	}
+	if core, err = answer.Resources.Core.bucket(Core); err != nil {
+		return Bucket{}, Bucket{}, err
+	}
+	if graphql, err = answer.Resources.GraphQL.bucket(GraphQL); err != nil {
+		return Bucket{}, Bucket{}, err
+	}
+	return core, graphql, nil
 }
 
 // Reading is one installation's reading, the line Write logs.
 type Reading struct {
-	Program, Process, Project string // "daemon" or "dispatch"; os.Hostname(); the daemon's project key, "" for Dispatch
-	AppID, AppSlug            string
-	Owner, InstallationID     string
-	Installations             int               // how many installations GET /app/installations listed for the App
-	Permissions               map[string]string // the installation's permissions as GET /app/installations answered them to the App's JWT
-	BeforeReset               bool              // the reading in the last minute before a reset
-	Core, GraphQL             Bucket
-	Error                     string // set on a failed reading, which then carries no Bucket
+	Program, Process, Project string // "daemon", "dispatch" or "cipherd"; os.Hostname(); the daemon's project key, "" for Dispatch and cipherd
+	// Incarnation, Seq and Final are a cipherd line's alone, and Incarnation is what makes a
+	// reading one (Write): the 32 hex digits of the random id the process made when it started,
+	// the line's place among that incarnation's lines for the installation, from 1, and whether it
+	// is the process's stop line.
+	Incarnation           string
+	Seq                   int
+	Final                 bool
+	AppID, AppSlug        string
+	Owner, InstallationID string
+	Installations         int               // how many installations GET /app/installations listed for the App
+	Permissions           map[string]string // the installation's permissions as GET /app/installations answered them to the App's JWT
+	BeforeReset           bool              // the reading in the last minute before a reset
+	Core, GraphQL         Bucket
+	// Mints is the access-token requests the process sent for the installation since its last
+	// line, which only a cipherd line carries, and only where it is not nil.
+	Mints *int
+	Error string // set on a failed reading, which then carries no quota of GitHub's
 }
 
-// Write logs r as one record at info, Msg its message: the program, the process, the project, the
-// App's id and slug, the installation's owner and id, how many installations the App's list held,
-// the installation's permissions as the list named them, whether it is the reading before a reset,
-// and each counter's used count, limit, reset (RFC 3339) and own counts by caller kind. A failed
-// reading carries its error instead of the counters, held to ErrorLimit bytes (errorText), so a
-// pass still writes one line for each installation listed; it names the installation's
-// permissions all the same, since the list named them whatever the reading did after it. A line
-// that names no installation, a failed or empty list's, names no permissions; one that does names
-// them as an object, {} where the list named none.
+// Write logs r as one record at info, Msg its message.
+//
+// A daemon's or Dispatch's reading, one with no Incarnation, logs the program, the process, the
+// project, the App's id and slug, the installation's owner and id, how many installations the
+// App's list held, the installation's permissions as the list named them, whether it is the
+// reading before a reset, and each counter's used count, limit, reset (RFC 3339), own counts and
+// own content writes by caller kind. A failed reading carries its error instead of the counters,
+// held to ErrorLimit bytes (errorText), so a pass still writes one line for each installation
+// listed; it names the installation's permissions all the same, since the list named them
+// whatever the reading did after it. A line that names no installation, a failed or empty list's,
+// names no permissions; one that does names them as an object, {} where the list named none. It
+// never names the rest of a cipherd line.
+//
+// A cipherd reading, one with an Incarnation, logs these fields and no others, in this order:
+// program, process, incarnation, seq, final, project, app_id, app_slug, owner, installation_id,
+// installations, permissions ({} where none) and before_reset; GitHub's quota, core_used,
+// core_limit, core_reset, graphql_used, graphql_limit and graphql_reset, or where the reading
+// failed, error in their place and none of them, never a zero; the own counts, core_own,
+// core_own_writes, graphql_own and graphql_own_writes, every one of them on every line, a failed
+// reading's too; core_own_reset and graphql_own_reset (RFC 3339), each where that counter's own
+// counts are not empty; mints where it is not nil; and core_ended and graphql_ended, each where it
+// holds a window, as a list of objects of reset (RFC 3339), own and own_writes, oldest first.
+// Counter.Fill fills what the Counter holds of these.
 func Write(log *slog.Logger, r Reading) {
-	attrs := []slog.Attr{
-		slog.String("program", r.Program),
-		slog.String("process", r.Process),
+	cipherd := r.Incarnation != ""
+	attrs := make([]slog.Attr, 0, 32)
+	attrs = append(attrs, slog.String("program", r.Program), slog.String("process", r.Process))
+	if cipherd {
+		attrs = append(attrs, slog.String("incarnation", r.Incarnation), slog.Int("seq", r.Seq), slog.Bool("final", r.Final))
+	}
+	attrs = append(attrs,
 		slog.String("project", r.Project),
 		slog.String("app_id", r.AppID),
 		slog.String("app_slug", r.AppSlug),
 		slog.String("owner", r.Owner),
 		slog.String("installation_id", r.InstallationID),
 		slog.Int("installations", r.Installations),
-	}
-	if r.InstallationID != "" {
-		permissions := r.Permissions
-		if permissions == nil {
-			permissions = map[string]string{}
-		}
-		attrs = append(attrs, slog.Any("permissions", permissions))
+	)
+	if cipherd || r.InstallationID != "" {
+		attrs = append(attrs, slog.Any("permissions", orEmpty(r.Permissions)))
 	}
 	attrs = append(attrs, slog.Bool("before_reset", r.BeforeReset))
-	if r.Error != "" {
+	switch {
+	case r.Error != "":
 		attrs = append(attrs, slog.String("error", errorText(r.Error)))
-	} else {
-		attrs = append(attrs, bucketAttrs(Core, r.Core)...)
-		attrs = append(attrs, bucketAttrs(GraphQL, r.GraphQL)...)
+	case cipherd:
+		attrs = appendQuota(attrs, Core, r.Core)
+		attrs = appendQuota(attrs, GraphQL, r.GraphQL)
+	default:
+		attrs = appendOwn(appendQuota(attrs, Core, r.Core), Core, r.Core)
+		attrs = appendOwn(appendQuota(attrs, GraphQL, r.GraphQL), GraphQL, r.GraphQL)
+	}
+	if cipherd {
+		attrs = appendOwn(attrs, Core, r.Core)
+		attrs = appendOwn(attrs, GraphQL, r.GraphQL)
+		attrs = appendOwnReset(attrs, Core, r.Core)
+		attrs = appendOwnReset(attrs, GraphQL, r.GraphQL)
+		if r.Mints != nil {
+			attrs = append(attrs, slog.Int("mints", *r.Mints))
+		}
+		attrs = appendEnded(attrs, Core, r.Core)
+		attrs = appendEnded(attrs, GraphQL, r.GraphQL)
 	}
 	log.LogAttrs(context.Background(), slog.LevelInfo, Msg, attrs...)
 }
@@ -536,17 +797,54 @@ func errorText(value string) string {
 	return value[:cut] + marker
 }
 
-func bucketAttrs(counter string, b Bucket) []slog.Attr {
-	own := b.Own
-	if own == nil {
-		own = map[string]int{}
+// orEmpty is m, or an empty map where m is nil, so a line writes {} rather than null.
+func orEmpty[V any](m map[string]V) map[string]V {
+	if m == nil {
+		return map[string]V{}
 	}
-	return []slog.Attr{
+	return m
+}
+
+// appendQuota is attrs and GitHub's quota of counter, b: its used count, limit and reset.
+func appendQuota(attrs []slog.Attr, counter string, b Bucket) []slog.Attr {
+	return append(attrs,
 		slog.Int(counter+"_used", b.Used),
 		slog.Int(counter+"_limit", b.Limit),
 		slog.String(counter+"_reset", b.Reset.UTC().Format(time.RFC3339)),
-		slog.Any(counter+"_own", own),
+	)
+}
+
+// appendOwn is attrs and the own calls and content writes of counter, b, each {} where none.
+func appendOwn(attrs []slog.Attr, counter string, b Bucket) []slog.Attr {
+	return append(attrs, slog.Any(counter+"_own", orEmpty(b.Own)), slog.Any(counter+"_own_writes", orEmpty(b.OwnWrites)))
+}
+
+// appendOwnReset is attrs and the reset of the window counter's own counts, b's, count in, where
+// they are not empty.
+func appendOwnReset(attrs []slog.Attr, counter string, b Bucket) []slog.Attr {
+	if len(b.Own) == 0 {
+		return attrs
 	}
+	return append(attrs, slog.String(counter+"_own_reset", b.OwnReset.UTC().Format(time.RFC3339)))
+}
+
+// endedLine is one ended window as a cipherd line writes it.
+type endedLine struct {
+	Reset     string         `json:"reset"`
+	Own       map[string]int `json:"own"`
+	OwnWrites map[string]int `json:"own_writes"`
+}
+
+// appendEnded is attrs and the ended windows of counter, b's, where it holds any, oldest first.
+func appendEnded(attrs []slog.Attr, counter string, b Bucket) []slog.Attr {
+	if len(b.Ended) == 0 {
+		return attrs
+	}
+	windows := make([]endedLine, 0, len(b.Ended))
+	for _, ended := range b.Ended {
+		windows = append(windows, endedLine{Reset: ended.Reset.UTC().Format(time.RFC3339), Own: orEmpty(ended.Own), OwnWrites: orEmpty(ended.OwnWrites)})
+	}
+	return append(attrs, slog.Any(counter+"_ended", windows))
 }
 
 // Next is NextWithin with the default BeforeReset lead.
@@ -592,4 +890,163 @@ func InLastMinute(at time.Time, resets ...time.Time) bool {
 		}
 	}
 	return false
+}
+
+// ContentWrite says whether a request to GitHub, method to path with body, is a content write,
+// which a line counts in <counter>_own_writes: a REST POST, PATCH, PUT or DELETE, and a POST to
+// GitHub's GraphQL endpoint (graphQLPaths) whose operation is a mutation, the one the JSON body's
+// operationName names, else the document's only one. It reads at most the body's first
+// GraphQLPeek bytes, and a body whose operation that read cannot name (cut there, no JSON object,
+// a document it cannot read, an operationName no operation has, or several operations and no
+// operationName) is a write, so a count of writes is never short. Every other method is no write.
+// The Counter's Transport and the GitHub stand-in of the broker's tests both decide by it.
+func ContentWrite(method, path string, body []byte) bool {
+	switch method {
+	case http.MethodPost:
+		return !graphQLPaths[path] || graphQLMutation(body[:min(len(body), GraphQLPeek)])
+	case http.MethodPatch, http.MethodPut, http.MethodDelete:
+		return true
+	}
+	return false
+}
+
+// graphQLMutation says whether the operation a GraphQL request's body, head, runs is a mutation,
+// and true where head names no operation (ContentWrite).
+func graphQLMutation(head []byte) bool {
+	var request struct {
+		Query         string `json:"query"`
+		OperationName string `json:"operationName"`
+	}
+	if json.Unmarshal(head, &request) != nil {
+		return true
+	}
+	operations, read := graphQLOperations(request.Query)
+	if !read {
+		return true
+	}
+	if request.OperationName != "" {
+		for _, operation := range operations {
+			if operation.name == request.OperationName {
+				return operation.kind == "mutation"
+			}
+		}
+		return true
+	}
+	return len(operations) != 1 || operations[0].kind == "mutation"
+}
+
+// graphQLOperation is one operation a GraphQL document defines: query, mutation or subscription,
+// and its name, "" for an anonymous one.
+type graphQLOperation struct {
+	kind, name string
+}
+
+// graphQLOperations reads the operations a GraphQL document defines, in order, skipping its
+// fragments, strings, comments, variables, directives and every selection set, and false for a
+// document it cannot read: a string left open, a bracket left open or closed twice, or a word at
+// the top of the document that begins no definition.
+func graphQLOperations(document string) ([]graphQLOperation, bool) {
+	var operations []graphQLOperation
+	depth := 0
+	// defining is whether a definition has begun at the top whose selection set has not closed;
+	// naming, whether the next word at the top is its operation's name.
+	defining, naming := false, false
+	for i := 0; i < len(document); {
+		c := document[i]
+		switch {
+		case c == '#':
+			end := strings.IndexByte(document[i:], '\n')
+			if end < 0 {
+				return operations, depth == 0 && !defining
+			}
+			i += end + 1
+		case strings.HasPrefix(document[i:], `"""`):
+			end := i + 3
+			for !strings.HasPrefix(document[end:], `"""`) {
+				if end >= len(document) {
+					return nil, false
+				}
+				if strings.HasPrefix(document[end:], `\"""`) {
+					end += 4
+					continue
+				}
+				end++
+			}
+			i = end + 3
+		case c == '"':
+			end := i + 1
+			for end < len(document) && document[end] != '"' {
+				if document[end] == '\n' {
+					return nil, false
+				}
+				if document[end] == '\\' {
+					end++
+				}
+				end++
+			}
+			if end >= len(document) {
+				return nil, false
+			}
+			i = end + 1
+		case c == '{' || c == '(' || c == '[':
+			if depth == 0 && c == '{' && !defining {
+				// The shorthand: a selection set alone is an anonymous query.
+				operations = append(operations, graphQLOperation{kind: "query"})
+			}
+			if depth == 0 {
+				defining = true
+			}
+			naming = false
+			depth++
+			i++
+		case c == '}' || c == ')' || c == ']':
+			depth--
+			if depth < 0 {
+				return nil, false
+			}
+			if depth == 0 && c == '}' {
+				defining = false
+			}
+			i++
+		case c == '@':
+			// A directive's name is no operation's.
+			naming = false
+			i++
+			for i < len(document) && graphQLNameByte(document[i]) {
+				i++
+			}
+		case graphQLNameByte(c):
+			end := i
+			for end < len(document) && graphQLNameByte(document[end]) {
+				end++
+			}
+			word := document[i:end]
+			i = end
+			if depth > 0 {
+				continue
+			}
+			switch {
+			case naming:
+				operations[len(operations)-1].name = word
+				naming = false
+			case defining:
+			case word == "query" || word == "mutation" || word == "subscription":
+				operations = append(operations, graphQLOperation{kind: word})
+				defining, naming = true, true
+			case word == "fragment":
+				defining = true
+			default:
+				return nil, false
+			}
+		default:
+			i++
+		}
+	}
+	return operations, depth == 0 && !defining
+}
+
+// graphQLNameByte reports whether c may be part of a GraphQL name (or of a number, which the
+// reader skips with the names inside a selection set).
+func graphQLNameByte(c byte) bool {
+	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }

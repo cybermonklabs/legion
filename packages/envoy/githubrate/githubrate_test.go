@@ -10,6 +10,9 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -68,6 +71,13 @@ func answering(resource string, reset time.Time) func(*http.Request) (string, ti
 	return func(*http.Request) (string, time.Time) { return resource, reset }
 }
 
+// answerWith makes answer how the stand-in answers from its next request on.
+func (s *limitServer) answerWith(answer func(*http.Request) (string, time.Time)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.answer = answer
+}
+
 // byPath answers a request to a path holding "graphql" as the graphql counter, one holding
 // "search" as the search counter, which no count takes, and every other request as core, each
 // with reset.
@@ -115,6 +125,63 @@ func send(t *testing.T, client *http.Client, url string, header http.Header, cal
 		t.Fatal(err)
 	}
 	return response.Header
+}
+
+// ownTransport is a transport of the test's own, so that no other test server's Close reaches its
+// connections (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
+func ownTransport(t *testing.T) *http.Transport {
+	t.Helper()
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	return transport
+}
+
+// sendWith sends method to url through client with token as its bearer, every header of header
+// beside it and body as its body, under caller when it is not empty, reads the answer whole, and
+// answers its status. The body is a strings.Reader, so the request can be sent again (GetBody).
+func sendWith(t *testing.T, client *http.Client, method, url, token, caller, body string, header http.Header) int {
+	t.Helper()
+	ctx := context.Background()
+	if caller != "" {
+		ctx = WithCaller(ctx, caller)
+	}
+	var sent io.Reader
+	if body != "" {
+		sent = strings.NewReader(body)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, url, sent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	for name, values := range header {
+		request.Header[name] = values
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if _, err := io.ReadAll(response.Body); err != nil {
+		t.Fatal(err)
+	}
+	return response.StatusCode
+}
+
+// capturedBody is the request body the capture name under testdata holds: every line after its
+// first, which names the command it was captured with and when, less the newline that ends the
+// file.
+func capturedBody(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	command, body, ok := strings.Cut(string(data), "\n")
+	if !ok || !strings.HasPrefix(command, "# ") {
+		t.Fatalf("testdata/%s does not open with a # line naming its command", name)
+	}
+	return strings.TrimSuffix(body, "\n")
 }
 
 func wantCounts(t *testing.T, what string, got, want map[string]int) {
@@ -619,6 +686,7 @@ func TestWriteIsOneJSONRecord(t *testing.T) {
 	counter.Register("ghs_first", "101")
 	client := &http.Client{Transport: counter.Transport(nil)}
 	call(t, client, server.URL+"/repos/acme/widgets/pulls", "Bearer ghs_first", "outbox")
+	sendWith(t, client, http.MethodPost, server.URL+"/repos/acme/widgets/issues/1/comments", "ghs_first", "outbox", `{"body":"Merged."}`, nil)
 	core, err := CoreBucket(call(t, client, server.URL+"/repos/acme/widgets/actions/workflows?per_page=1", "Bearer ghs_first", "rate_reading"))
 	if err != nil {
 		t.Fatal(err)
@@ -641,6 +709,7 @@ func TestWriteIsOneJSONRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	core.Own, graphQL.Own = counter.Own("101")
+	core.OwnWrites, graphQL.OwnWrites = counter.OwnWrites("101")
 
 	var out logtest.Buffer
 	log := slog.New(slog.NewJSONHandler(&out, nil))
@@ -677,9 +746,10 @@ func TestWriteIsOneJSONRecord(t *testing.T) {
 		"permissions":  map[string]any{"contents": "read", "checks": "write", "metadata": "read"},
 		"before_reset": true,
 		"core_used":    float64(4213), "core_limit": float64(15000), "core_reset": "2030-03-17T17:46:40Z",
-		"core_own":     map[string]any{"outbox": float64(1), "rate_reading": float64(1)},
-		"graphql_used": float64(812), "graphql_limit": float64(5000), "graphql_reset": "2030-03-17T17:56:40Z",
-		"graphql_own": map[string]any{},
+		"core_own":        map[string]any{"outbox": float64(2), "rate_reading": float64(1)},
+		"core_own_writes": map[string]any{"outbox": float64(1)},
+		"graphql_used":    float64(812), "graphql_limit": float64(5000), "graphql_reset": "2030-03-17T17:56:40Z",
+		"graphql_own": map[string]any{}, "graphql_own_writes": map[string]any{},
 	}
 	delete(read, "time")
 	assertRecord(t, read, want)
@@ -753,6 +823,24 @@ func TestTheCountersAreReadFromGitHubsAnswers(t *testing.T) {
 	}
 	if _, err := GraphQLBucket([]byte(`not json`)); err == nil {
 		t.Fatal("GraphQLBucket read an answer that is not JSON as a reading")
+	}
+
+	// RateLimitBuckets reads both counters of one answer, and refuses one that lacks either.
+	both := `{"resources":{"core":{"limit":15000,"used":4213,"remaining":10787,"reset":1900000000},"graphql":{"limit":5000,"used":0,"remaining":5000,"reset":1900000600}}}`
+	core, graphQL, err := RateLimitBuckets([]byte(both))
+	if err != nil || core.Used != 4213 || core.Limit != 15000 || !core.Reset.Equal(time.Unix(1_900_000_000, 0)) ||
+		graphQL.Used != 0 || graphQL.Limit != 5000 || !graphQL.Reset.Equal(time.Unix(1_900_000_600, 0)) {
+		t.Fatalf("RateLimitBuckets = %+v, %+v, %v", core, graphQL, err)
+	}
+	for _, body := range []string{
+		`{"resources":{"core":{"limit":5000,"used":1,"reset":1900000000}}}`,
+		`{"resources":{"graphql":{"limit":5000,"used":1,"reset":1900000000}}}`,
+		`{"resources":{"core":{"limit":5000,"reset":1900000000},"graphql":{"limit":5000,"used":1,"reset":1900000000}}}`,
+		`not json`,
+	} {
+		if _, _, err := RateLimitBuckets([]byte(body)); err == nil {
+			t.Errorf("RateLimitBuckets read %s as a reading of both counters", body)
+		}
 	}
 }
 
@@ -900,4 +988,541 @@ func TestWriteHoldsTheErrorToItsLimit(t *testing.T) {
 	if lines := logtest.JSONLines(t, out.String()); len(lines) != 1 || lines[0]["error"] != "short" {
 		t.Errorf("the short error is written as %v, want it whole", lines)
 	}
+}
+
+// The Counter counts a content write beside each answered call that is one (ContentWrite): a REST
+// POST, PATCH, PUT or DELETE, and a POST to GitHub's GraphQL endpoint whose operation is a
+// mutation, the one operationName names or else the document's only one, read from the body's
+// first GraphQLPeek bytes. A body whose operation that read cannot name counts as a write, so the
+// count of writes is never short. A write counts only where its call does: under a registered
+// token, and not on a 304. The two captured bodies are gh's own (testdata). The body the rule
+// reads reaches GitHub whole, and whole again where the client sends it again at a redirect.
+func TestTheCounterCountsContentWritesByKind(t *testing.T) {
+	const caller = "airlock:GITHUB_WRITE:legion-implementer"
+	reset := time.Now().Add(time.Hour).Truncate(time.Second)
+	_, server := newLimitServer(t, byPath(reset))
+	transport := ownTransport(t)
+	one, none := map[string]int{caller: 1}, map[string]int{}
+	both := `query Q { viewer { login } } mutation M { __typename }`
+	for _, row := range []struct {
+		name, method, path, token, body string
+		header                          http.Header
+		core, coreWrites                map[string]int
+		graphQL, graphQLWrites          map[string]int
+	}{
+		{"a REST GET is a call and no write", http.MethodGet, "/repos/acme/widgets/pulls/1", "ghs_first", "", nil, one, none, none, none},
+		{"a REST POST is a write", http.MethodPost, "/repos/acme/widgets/issues/1/comments", "ghs_first", `{"body":"Merged."}`, nil, one, one, none, none},
+		{"a REST PATCH is a write", http.MethodPatch, "/repos/acme/widgets/pulls/1", "ghs_first", `{"state":"closed"}`, nil, one, one, none, none},
+		{"a REST PUT is a write", http.MethodPut, "/repos/acme/widgets/pulls/1/merge", "ghs_first", `{"merge_method":"squash"}`, nil, one, one, none, none},
+		{"a REST DELETE is a write", http.MethodDelete, "/installation/token", "ghs_first", "", nil, one, one, none, none},
+		{"a GraphQL mutation is a GraphQL write", http.MethodPost, "/graphql", "ghs_first", `{"query":"mutation { __typename }"}`, nil, none, none, one, one},
+		{"a GraphQL query is a GraphQL call and no write", http.MethodPost, "/graphql", "ghs_first", `{"query":"query { viewer { login } }"}`, nil, none, none, one, none},
+		{"the mutation operationName names beside a query is a write", http.MethodPost, "/graphql", "ghs_first", `{"query":"` + both + `","operationName":"M"}`, nil, none, none, one, one},
+		{"the query operationName names beside a mutation is no write", http.MethodPost, "/graphql", "ghs_first", `{"query":"` + both + `","operationName":"Q"}`, nil, none, none, one, none},
+		{"a query whose operation lies past the first 64 KiB is a write", http.MethodPost, "/graphql", "ghs_first",
+			`{"padding":"` + strings.Repeat("x", GraphQLPeek) + `","query":"query { viewer { login } }"}`, nil, none, none, one, one},
+		{"gh pr view's query, as gh sends it, is no write", http.MethodPost, "/graphql", "ghs_first", capturedBody(t, "graphql-query.txt"), nil, none, none, one, none},
+		{"gh's mutation that changes nothing, as gh sends it, is a write", http.MethodPost, "/graphql", "ghs_first", capturedBody(t, "graphql-mutation.txt"), nil, none, none, one, one},
+		{"a write under a token nobody registered counts nothing", http.MethodPost, "/repos/acme/widgets/issues/1/comments", "ghs_someone_else", `{"body":"Merged."}`, nil, none, none, none, none},
+		{"a write GitHub answers 304 counts nothing", http.MethodPatch, "/repos/acme/widgets/pulls/1", "ghs_first", `{"state":"closed"}`, http.Header{"If-None-Match": {`"abc"`}}, none, none, none, none},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			counter := NewCounter()
+			counter.Register("ghs_first", "101")
+			client := &http.Client{Transport: counter.Transport(transport)}
+			sendWith(t, client, row.method, server.URL+row.path, row.token, caller, row.body, row.header)
+			core, graphQL := counter.Own("101")
+			coreWrites, graphQLWrites := counter.OwnWrites("101")
+			wantCounts(t, "the core calls", core, row.core)
+			wantCounts(t, "the core writes", coreWrites, row.coreWrites)
+			wantCounts(t, "the GraphQL calls", graphQL, row.graphQL)
+			wantCounts(t, "the GraphQL writes", graphQLWrites, row.graphQLWrites)
+		})
+	}
+
+	t.Run("a 70 KiB GraphQL body reaches GitHub byte for byte, and again at a redirect", func(t *testing.T) {
+		body := `{"query":"mutation { __typename }","padding":"` + strings.Repeat("x", 70<<10) + `"}`
+		var mu sync.Mutex
+		var received []string
+		redirecting := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+			read, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read the body of %s %s: %v", r.Method, r.URL.Path, err)
+			}
+			mu.Lock()
+			received = append(received, r.URL.Path+" "+string(read))
+			mu.Unlock()
+			w.Header().Set(HeaderResource, GraphQL)
+			w.Header().Set(HeaderReset, strconv.FormatInt(reset.Unix(), 10))
+			w.Header().Set(HeaderUsed, "7")
+			w.Header().Set(HeaderLimit, "5000")
+			if r.URL.Path == "/graphql" {
+				w.Header().Set("Location", "/api/graphql")
+				w.WriteHeader(http.StatusTemporaryRedirect)
+				return
+			}
+			_, _ = io.WriteString(w, `{"data":{"__typename":"Mutation"}}`)
+		}})
+		counter := NewCounter()
+		counter.Register("ghs_first", "101")
+		client := &http.Client{Transport: counter.Transport(transport)}
+		if status := sendWith(t, client, http.MethodPost, redirecting.URL+"/graphql", "ghs_first", caller, body, nil); status != http.StatusOK {
+			t.Fatalf("the redirected POST answered %d, want 200", status)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if want := []string{"/graphql " + body, "/api/graphql " + body}; !slices.Equal(received, want) {
+			var got []string
+			for _, request := range received {
+				path, sent, _ := strings.Cut(request, " ")
+				got = append(got, fmt.Sprintf("%s: %d bytes, whole %t", path, len(sent), sent == body))
+			}
+			t.Errorf("GitHub received %v; want the %d-byte body whole at /graphql and again at /api/graphql", got, len(body))
+		}
+		// Both answers count, each a write: a read of the body's first 64 KiB names no operation.
+		_, graphQL := counter.Own("101")
+		_, graphQLWrites := counter.OwnWrites("101")
+		wantCounts(t, "the GraphQL calls", graphQL, map[string]int{caller: 2})
+		wantCounts(t, "the GraphQL writes", graphQLWrites, map[string]int{caller: 2})
+	})
+}
+
+// A Counter says on ResetLearned each time a counted answer moves a window's reset later: the
+// first answer of a window, and one that names its reset a second later, as GitHub's drift does.
+// An answer that names the reset the window holds, or a second earlier, says nothing, and neither
+// does a call the Counter does not count. The channel has one slot and the Counter never waits on
+// it: two moves before the reader takes the first are one signal.
+func TestResetLearnedSaysEachMoveOfAResetLater(t *testing.T) {
+	reset := time.Now().Add(30 * time.Minute).Truncate(time.Second)
+	limits, server := newLimitServer(t, answering(Core, reset))
+	counter := NewCounter()
+	counter.Register("ghs_first", "101")
+	client := &http.Client{Transport: counter.Transport(ownTransport(t))}
+	learned := func() bool {
+		select {
+		case <-counter.ResetLearned():
+			return true
+		default:
+			return false
+		}
+	}
+	for _, row := range []struct {
+		name  string
+		reset time.Time
+		token string
+		want  bool
+	}{
+		{"the first answer of a window", reset, "ghs_first", true},
+		{"an answer naming the reset the window holds", reset, "ghs_first", false},
+		{"an answer naming it a second earlier", reset.Add(-time.Second), "ghs_first", false},
+		{"an answer naming it a second later", reset.Add(time.Second), "ghs_first", true},
+		{"a call under a token nobody registered", reset.Add(time.Hour), "ghs_someone_else", false},
+	} {
+		limits.answerWith(answering(Core, row.reset))
+		call(t, client, server.URL+"/repos/acme/widgets/pulls/1", "Bearer "+row.token, "api")
+		if got := learned(); got != row.want {
+			t.Errorf("%s: ResetLearned said %t, want %t", row.name, got, row.want)
+		}
+	}
+	for _, later := range []time.Duration{2 * time.Second, 3 * time.Second} {
+		limits.answerWith(answering(Core, reset.Add(later)))
+		call(t, client, server.URL+"/repos/acme/widgets/pulls/1", "Bearer ghs_first", "api")
+	}
+	if !learned() || learned() {
+		t.Error("two moves before the reader took the first said nothing, or said it twice; want one signal")
+	}
+}
+
+// meterRig is a Counter on a clock the test moves, counting the calls of installation 101's token
+// to a stand-in GitHub whose answers name, on both counters (byPath), the reset the test sets.
+type meterRig struct {
+	now     time.Time
+	counter *Counter
+	limits  *limitServer
+	url     string
+	client  *http.Client
+}
+
+// newMeterRig is a meterRig at start whose stand-in answers reset; keep says whether its Counter
+// keeps its ended windows, as githubmeter's does (KeepEndedWindows).
+func newMeterRig(t *testing.T, start, reset time.Time, keep bool) *meterRig {
+	t.Helper()
+	limits, server := newLimitServer(t, byPath(reset))
+	rig := &meterRig{now: start, limits: limits, url: server.URL}
+	rig.counter = NewCounterWithClock(func() time.Time { return rig.now })
+	if keep {
+		rig.counter.KeepEndedWindows()
+	}
+	rig.counter.Register("ghs_first", "101")
+	rig.client = &http.Client{Transport: rig.counter.Transport(ownTransport(t))}
+	return rig
+}
+
+// at moves the clock to now and the stand-in's answers to reset.
+func (r *meterRig) at(now, reset time.Time) {
+	r.now = now
+	r.limits.answerWith(byPath(reset))
+}
+
+// get is one REST read of caller's.
+func (r *meterRig) get(t *testing.T, caller string) {
+	t.Helper()
+	sendWith(t, r.client, http.MethodGet, r.url+"/repos/acme/proofs/keys", "ghs_first", caller, "", nil)
+}
+
+// post is one REST write of caller's.
+func (r *meterRig) post(t *testing.T, caller string) {
+	t.Helper()
+	sendWith(t, r.client, http.MethodPost, r.url+"/repos/acme/proofs/statuses/abc123", "ghs_first", caller, `{"state":"success"}`, nil)
+}
+
+// graphQL is one POST /graphql of caller's, body its body.
+func (r *meterRig) graphQL(t *testing.T, caller, body string) {
+	t.Helper()
+	sendWith(t, r.client, http.MethodPost, r.url+"/graphql", "ghs_first", caller, body, nil)
+}
+
+// line is the line Write logs for reading once the Counter has filled it for its installation
+// (Fill), as githubmeter writes every line: the line as written, and decoded without its time.
+func (r *meterRig) line(t *testing.T, reading Reading) (string, map[string]any) {
+	t.Helper()
+	r.counter.Fill(reading.InstallationID, &reading)
+	var out logtest.Buffer
+	Write(slog.New(slog.NewJSONHandler(&out, nil)), reading)
+	lines := logtest.JSONLines(t, out.String())
+	if len(lines) != 1 {
+		t.Fatalf("Write wrote %d lines, want one:\n%s", len(lines), out.String())
+	}
+	delete(lines[0], "time")
+	return strings.TrimSpace(out.String()), lines[0]
+}
+
+// lineKeys is the keys of the JSON object text, in the order they were written.
+func lineKeys(t *testing.T, text string) []string {
+	t.Helper()
+	decoder := json.NewDecoder(strings.NewReader(text))
+	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
+		t.Fatalf("%s is no JSON object: %v", text, err)
+	}
+	var keys []string
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			t.Fatalf("read a key of %s: %v", text, err)
+		}
+		keys = append(keys, key.(string))
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			t.Fatalf("read the value of %v in %s: %v", key, text, err)
+		}
+	}
+	return keys
+}
+
+// checkKeys holds that the JSON object text holds the keys want, in that order, and no others.
+func checkKeys(t *testing.T, what, text string, want []string) {
+	t.Helper()
+	if got := lineKeys(t, text); !slices.Equal(got, want) {
+		t.Fatalf("%s holds the keys\n %v\nwant\n %v", what, got, want)
+	}
+}
+
+// checkEndedKeys holds that each window of both ended lists of the line text is an object of
+// reset, own and own_writes, in that order.
+func checkEndedKeys(t *testing.T, text string) {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(text), &fields); err != nil {
+		t.Fatal(err)
+	}
+	for _, list := range []string{"core_ended", "graphql_ended"} {
+		var windows []json.RawMessage
+		if err := json.Unmarshal(fields[list], &windows); err != nil || len(windows) == 0 {
+			t.Fatalf("%s is %s, want a list of windows: %v", list, fields[list], err)
+		}
+		for _, window := range windows {
+			if got := lineKeys(t, string(window)); !slices.Equal(got, []string{"reset", "own", "own_writes"}) {
+				t.Errorf("a window of %s holds the keys %v, want reset, own and own_writes", list, got)
+			}
+		}
+	}
+}
+
+// endedWindow is one window of a line's ended list as the line decodes.
+func endedWindow(reset time.Time, own, writes map[string]any) map[string]any {
+	return map[string]any{"reset": reset.Format(time.RFC3339), "own": own, "own_writes": writes}
+}
+
+// The keys of a cipherd line, in the order of the spec's Design, "The line", after the JSON
+// handler's own three.
+var (
+	cipherdIdentity = []string{"time", "level", "msg", "program", "process", "incarnation", "seq", "final", "project",
+		"app_id", "app_slug", "owner", "installation_id", "installations", "permissions", "before_reset"}
+	cipherdQuota     = []string{"core_used", "core_limit", "core_reset", "graphql_used", "graphql_limit", "graphql_reset"}
+	cipherdOwn       = []string{"core_own", "core_own_writes", "graphql_own", "graphql_own_writes"}
+	cipherdOwnResets = []string{"core_own_reset", "graphql_own_reset"}
+	cipherdEnded     = []string{"core_ended", "graphql_ended"}
+)
+
+// A cipherd line (a Reading with an Incarnation) holds the fields of the spec's Design, "The line",
+// and no others, in that order, each of its type: the identity, with the incarnation, the seq from
+// 1 and final, true on the stop line alone; GitHub's quota; the own calls and content writes of
+// both counters, as objects of consumer to number; the reset of the window each counter's own
+// counts count in, where they are not empty, as GitHub's answers to those calls named it; mints;
+// and the windows that ended since the last line, as lists of reset, own and own_writes. A reading
+// whose quota read failed holds error and none of the six quota fields, never a zero, and still
+// the own counts, their resets, mints and the ended windows; its own resets are those of the
+// windows its calls were counted in, not the reset its core read answered. A line whose own counts
+// are empty holds no own reset, and one where no window ended no ended list. A daemon reading's
+// line keeps its own form, with the two write fields, and never holds mints.
+func TestWriteLogsTheCipherdLineShape(t *testing.T) {
+	const airlock, cipherd = "airlock:GITHUB_WRITE:legion-implementer", "cipherd"
+	const mutation, query = `{"query":"mutation { __typename }"}`, `{"query":"query { viewer { login } }"}`
+	first := time.Date(2026, 12, 7, 12, 30, 0, 0, time.UTC)
+	second, third := first.Add(time.Hour), first.Add(2*time.Hour)
+	at := func(reset time.Time) string { return reset.Format(time.RFC3339) }
+	rig := newMeterRig(t, first.Add(-30*time.Minute), first, true)
+	rig.get(t, airlock)
+	rig.post(t, airlock)
+	rig.graphQL(t, cipherd, mutation)
+	rig.at(first.Add(time.Second), second)
+	rig.get(t, airlock)
+	rig.post(t, airlock)
+	rig.get(t, cipherd)
+	rig.graphQL(t, cipherd, query)
+
+	mints := func(n int) *int { return &n }
+	identity := Reading{
+		Program: "cipherd", Process: "cipherd-0", Incarnation: "6f1c2a9d4e7b40c58a3f2e1d0c9b8a76",
+		AppID: "4242", AppSlug: "example-app", Owner: "acme", InstallationID: "101", Installations: 2,
+		Permissions: map[string]string{"contents": "write", "metadata": "read"},
+	}
+	want := func(seq int, final bool, fields map[string]any) map[string]any {
+		record := map[string]any{
+			"level": "INFO", "msg": Msg, "program": "cipherd", "process": "cipherd-0", "incarnation": identity.Incarnation,
+			"seq": float64(seq), "final": final, "project": "", "app_id": "4242", "app_slug": "example-app",
+			"owner": "acme", "installation_id": "101", "installations": float64(2),
+			"permissions": map[string]any{"contents": "write", "metadata": "read"}, "before_reset": false,
+		}
+		maps.Copy(record, fields)
+		return record
+	}
+
+	read := identity
+	read.Seq, read.Mints = 1, mints(2)
+	read.Core = Bucket{Used: 4213, Limit: 15000, Reset: second}
+	read.GraphQL = Bucket{Used: 812, Limit: 5000, Reset: second.Add(10 * time.Minute)}
+	text, line := rig.line(t, read)
+	checkKeys(t, "a read line", text, slices.Concat(cipherdIdentity, cipherdQuota, cipherdOwn, cipherdOwnResets, []string{"mints"}, cipherdEnded))
+	checkEndedKeys(t, text)
+	assertRecord(t, line, want(1, false, map[string]any{
+		"core_used": float64(4213), "core_limit": float64(15000), "core_reset": at(second),
+		"graphql_used": float64(812), "graphql_limit": float64(5000), "graphql_reset": at(second.Add(10 * time.Minute)),
+		"core_own": map[string]any{airlock: float64(2), cipherd: float64(1)}, "core_own_writes": map[string]any{airlock: float64(1)},
+		"graphql_own": map[string]any{cipherd: float64(1)}, "graphql_own_writes": map[string]any{},
+		"core_own_reset": at(second), "graphql_own_reset": at(second),
+		"mints":         float64(2),
+		"core_ended":    []any{endedWindow(first, map[string]any{airlock: float64(2)}, map[string]any{airlock: float64(1)})},
+		"graphql_ended": []any{endedWindow(first, map[string]any{cipherd: float64(1)}, map[string]any{cipherd: float64(1)})},
+	}))
+
+	// The next window, then a reading whose GraphQL read failed after its core read answered a
+	// reset that no call was counted under.
+	rig.at(second.Add(time.Second), third)
+	rig.post(t, airlock)
+	rig.graphQL(t, cipherd, mutation)
+	failed := identity
+	failed.Seq, failed.Mints = 2, mints(1)
+	failed.Core = Bucket{Used: 4300, Limit: 15000, Reset: third.Add(3 * time.Minute)}
+	failed.Error = "read the GraphQL counter: GET /rate_limit: context deadline exceeded"
+	text, line = rig.line(t, failed)
+	checkKeys(t, "a failed reading's line", text, slices.Concat(cipherdIdentity, []string{"error"}, cipherdOwn, cipherdOwnResets, []string{"mints"}, cipherdEnded))
+	checkEndedKeys(t, text)
+	assertRecord(t, line, want(2, false, map[string]any{
+		"error":    failed.Error,
+		"core_own": map[string]any{airlock: float64(1)}, "core_own_writes": map[string]any{airlock: float64(1)},
+		"graphql_own": map[string]any{cipherd: float64(1)}, "graphql_own_writes": map[string]any{cipherd: float64(1)},
+		"core_own_reset": at(third), "graphql_own_reset": at(third),
+		"mints":         float64(1),
+		"core_ended":    []any{endedWindow(second, map[string]any{airlock: float64(2), cipherd: float64(1)}, map[string]any{airlock: float64(1)})},
+		"graphql_ended": []any{endedWindow(second, map[string]any{cipherd: float64(1)}, map[string]any{})},
+	}))
+
+	// The next line of the installation, where no window ended since the last.
+	again := identity
+	again.Seq, again.Mints = 3, mints(0)
+	again.Core = Bucket{Used: 4301, Limit: 15000, Reset: third}
+	again.GraphQL = Bucket{Used: 820, Limit: 5000, Reset: third}
+	text, _ = rig.line(t, again)
+	checkKeys(t, "a line where no window ended", text, slices.Concat(cipherdIdentity, cipherdQuota, cipherdOwn, cipherdOwnResets, []string{"mints"}))
+
+	// The stop line of an installation with no call of the process's own.
+	idle := identity
+	idle.Owner, idle.InstallationID, idle.Seq, idle.Final, idle.Mints = "globex", "202", 1, true, mints(0)
+	idle.Core = Bucket{Used: 10, Limit: 15000, Reset: third}
+	idle.GraphQL = Bucket{Used: 3, Limit: 5000, Reset: third}
+	text, line = rig.line(t, idle)
+	checkKeys(t, "a stop line with no own call", text, slices.Concat(cipherdIdentity, cipherdQuota, cipherdOwn, []string{"mints"}))
+	assertRecord(t, line, want(1, true, map[string]any{
+		"owner": "globex", "installation_id": "202",
+		"core_used": float64(10), "core_limit": float64(15000), "core_reset": at(third),
+		"graphql_used": float64(3), "graphql_limit": float64(5000), "graphql_reset": at(third),
+		"core_own": map[string]any{}, "core_own_writes": map[string]any{}, "graphql_own": map[string]any{}, "graphql_own_writes": map[string]any{},
+		"mints": float64(0),
+	}))
+
+	// A daemon reading's line, whatever its Mints holds.
+	var out logtest.Buffer
+	Write(slog.New(slog.NewJSONHandler(&out, nil)), Reading{
+		Program: "daemon", Process: "legion-acme-daemon-0", Project: "ACME", AppID: "4242", AppSlug: "example-app",
+		Owner: "acme", InstallationID: "101", Installations: 2, Permissions: map[string]string{"metadata": "read"},
+		Core:    Bucket{Used: 4213, Limit: 15000, Reset: third, Own: map[string]int{"outbox": 2}, OwnWrites: map[string]int{"outbox": 1}},
+		GraphQL: Bucket{Used: 812, Limit: 5000, Reset: third, Own: map[string]int{"other": 1}},
+		Mints:   mints(4),
+	})
+	text = strings.TrimSpace(out.String())
+	checkKeys(t, "a daemon reading's line", text, []string{"time", "level", "msg", "program", "process", "project", "app_id", "app_slug",
+		"owner", "installation_id", "installations", "permissions", "before_reset",
+		"core_used", "core_limit", "core_reset", "core_own", "core_own_writes", "graphql_used", "graphql_limit", "graphql_reset", "graphql_own", "graphql_own_writes"})
+	line = logtest.JSONLines(t, text)[0]
+	delete(line, "time")
+	assertRecord(t, line, map[string]any{
+		"level": "INFO", "msg": Msg, "program": "daemon", "process": "legion-acme-daemon-0", "project": "ACME",
+		"app_id": "4242", "app_slug": "example-app", "owner": "acme", "installation_id": "101", "installations": float64(2),
+		"permissions": map[string]any{"metadata": "read"}, "before_reset": false,
+		"core_used": float64(4213), "core_limit": float64(15000), "core_reset": at(third),
+		"core_own": map[string]any{"outbox": float64(2)}, "core_own_writes": map[string]any{"outbox": float64(1)},
+		"graphql_used": float64(812), "graphql_limit": float64(5000), "graphql_reset": at(third),
+		"graphql_own": map[string]any{"other": float64(1)}, "graphql_own_writes": map[string]any{},
+	})
+}
+
+// A counter's window ends when the clock passes its reset, whether or not a call comes after it,
+// and a Counter made to keep ended windows (KeepEndedWindows, githubmeter's) keeps each, with its
+// reset and its final own calls and writes by consumer, until a line takes it: the next line built
+// for the installation with Fill and Write, as githubmeter builds each, carries every window that
+// ended since the last, oldest first, whatever its reading did, and no later line carries it
+// again. A Counter that keeps none, the daemon's and Dispatch's, holds none.
+func TestAnEndedWindowIsKeptUntilALineCarriesIt(t *testing.T) {
+	const airlock, cipherd = "airlock:GITHUB_WRITE:legion-implementer", "cipherd"
+	first := time.Date(2026, 12, 7, 12, 30, 0, 0, time.UTC)
+	second, third := first.Add(time.Hour), first.Add(2*time.Hour)
+	at := func(reset time.Time) string { return reset.Format(time.RFC3339) }
+	reading := func(seq int, failure string) Reading {
+		return Reading{Program: "cipherd", Process: "cipherd-0", Incarnation: "6f1c2a9d4e7b40c58a3f2e1d0c9b8a76", Seq: seq, InstallationID: "101", Error: failure}
+	}
+	// checkLine holds that each field of want is line's, nil for a field line must not hold.
+	checkLine := func(t *testing.T, line, want map[string]any) {
+		t.Helper()
+		for field, value := range want {
+			got, present := line[field]
+			if value == nil {
+				if present {
+					t.Errorf("the line holds %s %v, want none: %v", field, got, line)
+				}
+				continue
+			}
+			gotJSON, _ := json.Marshal(got)
+			wantJSON, _ := json.Marshal(value)
+			if !present || !bytes.Equal(gotJSON, wantJSON) {
+				t.Errorf("the line's %s is %s, want %s: %v", field, gotJSON, wantJSON, line)
+			}
+		}
+	}
+	noQuota := func(fields map[string]any) map[string]any {
+		for _, field := range cipherdQuota {
+			fields[field] = nil
+		}
+		return fields
+	}
+
+	t.Run("an idle first reading after a reset holds the ended window", func(t *testing.T) {
+		rig := newMeterRig(t, first.Add(-30*time.Minute), first, true)
+		rig.get(t, airlock)
+		rig.post(t, airlock)
+		rig.at(first.Add(2*time.Minute), second)
+		// GitHub's quota read answers both counters idle: no call has begun their next windows.
+		read := reading(1, "")
+		idle := Bucket{Used: 0, Limit: 15000, Reset: first.Add(2*time.Minute + time.Hour)}
+		var err error
+		if read.Core, err = rig.counter.Observe("101", Core, idle); err != nil {
+			t.Fatal(err)
+		}
+		if read.GraphQL, err = rig.counter.Observe("101", GraphQL, idle); err != nil {
+			t.Fatal(err)
+		}
+		_, line := rig.line(t, read)
+		checkLine(t, line, map[string]any{
+			"core_used": float64(0), "core_own": map[string]any{}, "core_own_writes": map[string]any{}, "core_own_reset": nil,
+			"core_ended":    []any{endedWindow(first, map[string]any{airlock: float64(2)}, map[string]any{airlock: float64(1)})},
+			"graphql_ended": nil,
+		})
+	})
+
+	t.Run("two resets during one secondary hold are both on the skipped reading's line, oldest first", func(t *testing.T) {
+		rig := newMeterRig(t, first.Add(-30*time.Minute), first, true)
+		rig.get(t, airlock)
+		rig.post(t, airlock)
+		rig.at(first.Add(time.Second), second)
+		rig.get(t, airlock)
+		rig.post(t, cipherd)
+		rig.at(second.Add(time.Second), third)
+		rig.get(t, airlock)
+		failure := "GitHub's secondary limit holds the installation until " + at(third.Add(-30*time.Minute))
+		_, line := rig.line(t, reading(1, failure))
+		checkLine(t, line, noQuota(map[string]any{
+			"error": failure,
+			"core_ended": []any{
+				endedWindow(first, map[string]any{airlock: float64(2)}, map[string]any{airlock: float64(1)}),
+				endedWindow(second, map[string]any{airlock: float64(1), cipherd: float64(1)}, map[string]any{cipherd: float64(1)}),
+			},
+			"core_own": map[string]any{airlock: float64(1)}, "core_own_writes": map[string]any{}, "core_own_reset": at(third),
+		}))
+	})
+
+	t.Run("an error line holds the ended window and the own counts", func(t *testing.T) {
+		rig := newMeterRig(t, first.Add(-30*time.Minute), first, true)
+		rig.get(t, airlock)
+		rig.post(t, airlock)
+		rig.at(first.Add(time.Second), second)
+		rig.post(t, airlock)
+		failure := "read the core counter: GitHub answered 502"
+		_, line := rig.line(t, reading(1, failure))
+		checkLine(t, line, noQuota(map[string]any{
+			"error":      failure,
+			"core_ended": []any{endedWindow(first, map[string]any{airlock: float64(2)}, map[string]any{airlock: float64(1)})},
+			"core_own":   map[string]any{airlock: float64(1)}, "core_own_writes": map[string]any{airlock: float64(1)}, "core_own_reset": at(second),
+		}))
+	})
+
+	t.Run("a window carried once is not carried again", func(t *testing.T) {
+		rig := newMeterRig(t, first.Add(-30*time.Minute), first, true)
+		rig.get(t, airlock)
+		rig.at(first.Add(time.Second), second)
+		rig.post(t, airlock)
+		_, line := rig.line(t, reading(1, ""))
+		checkLine(t, line, map[string]any{"core_ended": []any{endedWindow(first, map[string]any{airlock: float64(1)}, map[string]any{})}})
+		_, line = rig.line(t, reading(2, ""))
+		checkLine(t, line, map[string]any{"core_ended": nil, "core_own": map[string]any{airlock: float64(1)}, "core_own_reset": at(second)})
+		if core, graphQL := rig.counter.Ended("101"); len(core) != 0 || len(graphQL) != 0 {
+			t.Errorf("Ended answers %v and %v after a line carried the window, want none", core, graphQL)
+		}
+	})
+
+	t.Run("a counter that keeps no ended window holds none", func(t *testing.T) {
+		rig := newMeterRig(t, first.Add(-30*time.Minute), first, false)
+		rig.get(t, airlock)
+		rig.post(t, airlock)
+		rig.at(first.Add(time.Second), second)
+		rig.get(t, airlock)
+		rig.at(second.Add(time.Second), third)
+		if core, graphQL := rig.counter.Ended("101"); core != nil || graphQL != nil {
+			t.Errorf("Ended answers %v and %v, want none", core, graphQL)
+		}
+		_, line := rig.line(t, reading(1, ""))
+		checkLine(t, line, map[string]any{"core_ended": nil, "graphql_ended": nil})
+		if len(rig.counter.ended) != 0 {
+			t.Errorf("the Counter holds the ended windows %v, want none", rig.counter.ended)
+		}
+	})
 }

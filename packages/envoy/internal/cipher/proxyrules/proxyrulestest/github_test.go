@@ -1091,7 +1091,7 @@ func TestTheGitHubStandCountsAndAnswersRateLimitsAsGitHubDoes(t *testing.T) {
 			{"two operations and no operationName", `{"query":"query Q { viewer { login } } mutation M { __typename }"}`, true},
 			{"an operationName no operation has", `{"query":"query Q { viewer { login } }","operationName":"M"}`, true},
 			{"a body that is no JSON", `mutation { __typename }`, true},
-			{"a query whose body runs past 64 KiB", `{"query":"query { viewer { login } }","padding":"` + strings.Repeat("x", graphqlReadLimit) + `"}`, true},
+			{"a query whose body runs past 64 KiB", `{"query":"query { viewer { login } }","padding":"` + strings.Repeat("x", githubrate.GraphQLPeek) + `"}`, true},
 		} {
 			answered := rig.call(t, rig.tls, http.MethodPost, "/graphql", token, c.body, nil)
 			if answered.status != http.StatusOK || strings.TrimSpace(answered.body) != `{"data":{}}` {
