@@ -7,7 +7,7 @@
 import { isCut } from "@legion/envoy-client/dispatch-config";
 import { z } from "zod";
 import { type DeploymentRole, DeploymentRoles } from "./deployment-roles";
-import { CapturedRead, ReadPath } from "./owner-cases-contracts";
+import { CapturedRead, ReadPath, rolesAndFactFaults } from "./owner-cases-contracts";
 import { filedPlans } from "./planning-capture";
 import { commitId, issueKey, nonEmpty } from "./record-values";
 import { GhRoute } from "./scored-runs-contracts";
@@ -225,7 +225,15 @@ export const CaseWorld = z
         message: "world.wrote must hold no key of world.filed",
       });
     }
-    if (world.moment === "planning" && world.roles !== undefined && world.fact === undefined) {
+    // A world names no set, so the rule of B3's roles and fact asks of it only that it give the
+    // fact wherever it gives roles (owner-cases-contracts.ts rolesAndFactFaults).
+    if (
+      world.moment === "planning" &&
+      rolesAndFactFaults(undefined, {
+        roles: world.roles !== undefined,
+        fact: world.fact !== undefined,
+      }).lacks.length > 0
+    ) {
       context.addIssue({
         code: "custom",
         path: ["fact"],

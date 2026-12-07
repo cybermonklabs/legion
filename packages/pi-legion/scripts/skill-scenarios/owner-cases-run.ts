@@ -55,7 +55,7 @@ import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { DeploymentRole, LaunchRole } from "./deployment-roles";
 import { LabelFeatures } from "./label-features-contracts";
-import { OwnerCase, OwnerCasesRun } from "./owner-cases-contracts";
+import { OwnerCase, OwnerCasesRun, rolesAndFactFaults } from "./owner-cases-contracts";
 import type { Environment } from "./rebuild";
 import type { StagedCase } from "./rebuild-case";
 import type { ParserBuilt } from "./scored-runs-contracts";
@@ -116,22 +116,26 @@ function caseRecord(
 }
 
 /** Why the run of `kase` refuses `roles` and `fact`, the roles of its deployment and the fact that
- * names them as its bundle gives them (`world.roles`, `world.fact`), or undefined: a case of B3
- * changes one fact, that the deployment defines a role beyond Legion's own, so its bundle gives
- * both, and a case of any other set gives no role, so its owner's launch takes none. */
+ * names them as its bundle gives them (`world.roles`, `world.fact`), or undefined, by the rule of
+ * B3's roles and fact (owner-cases-contracts.ts rolesAndFactFaults): a case of B3 changes one
+ * fact, that the deployment defines a role beyond Legion's own, so its bundle gives both, and a
+ * case of any other set gives no role, so its owner's launch takes none. */
 function rolesRefusal(
   kase: OwnerCase,
   roles: readonly DeploymentRole[] | undefined,
   fact: string | undefined
 ): string | undefined {
-  if (kase.set !== "b3")
-    return roles === undefined
-      ? undefined
-      : `the staged case of ${kase.case}, a case of ${kase.set}, gives world.roles, which a case of b3 alone gives`;
-  const lacked = [
-    ...(roles === undefined ? ["world.roles, the roles its deployment defines"] : []),
-    ...(fact === undefined ? ["world.fact, the fact that names them"] : []),
-  ];
+  const faults = rolesAndFactFaults(kase.set, {
+    roles: roles !== undefined,
+    fact: fact !== undefined,
+  });
+  if (faults.refusedRoles)
+    return `the staged case of ${kase.case}, a case of ${kase.set}, gives world.roles, which a case of b3 alone gives`;
+  const lacked = faults.lacks.map((each) =>
+    each === "roles"
+      ? "world.roles, the roles its deployment defines"
+      : "world.fact, the fact that names them"
+  );
   return lacked.length === 0
     ? undefined
     : `the staged case of ${kase.case}, a case of b3, lacks ${lacked.join(", and ")}`;

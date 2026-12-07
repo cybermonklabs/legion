@@ -627,3 +627,72 @@ func TestTheTokenIdAndFingerprintAllowlistsAllowNoOtherShape(t *testing.T) {
 		})
 	}
 }
+
+// plantedSecret is a secret of the shape gitleaks' rule generic-api-key takes after a key's name:
+// 40 hexadecimal digits of a hash, which clear the rule's entropy bound. It is the key of nothing.
+var plantedSecret = func() string {
+	sum := sha256.Sum256([]byte("a secret the credential rules' test plants beside a token id"))
+	return hex.EncodeToString(sum[:20])
+}()
+
+// The rebuild stage's scan feeds the credentials form each quoted part of a captured text on a
+// line of its own (credential-scans.ts scanString), so a Dispatch act's `"token_id":"<uuid>"`
+// reaches it as the member's name, a line of its colon and a line of the UUID. gitleaks' default
+// rules alone refuse those lines by generic-api-key, as one key and its secret, and the
+// credentials form clears them (credentialAllowlists). Its controls, in the same split form, are
+// refused all the same: a real-looking secret in a member beside the token id, the UUID under
+// another name, an upper-case UUID, a secret in place of the UUID, and the UUID followed by more
+// text.
+func TestTheCredentialRulesAllowATokenIdInTheScansSplitLines(t *testing.T) {
+	defaults, rules := defaultRulesAlone(t), credentialRules(t)
+	for _, tc := range []struct {
+		name  string
+		lines []string
+		// alone is the lines gitleaks' default rules alone refuse by generic-api-key, and want
+		// those the credentials form refuses by it.
+		alone, want []int
+	}{
+		{name: "the member", lines: []string{"token_id", ":", plantedTokenID}, alone: []int{1}},
+		{
+			name:  "the member in an act",
+			lines: []string{"act", ":{", "token_id", ":", plantedTokenID, ",", "token_name", ":", "ci"},
+			alone: []int{3},
+		},
+		{name: "white space around the colon", lines: []string{"token_id", " : ", plantedTokenID}, alone: []int{1}},
+		{
+			name:  "a real-looking secret beside the member",
+			lines: []string{"token_id", ":", plantedTokenID, ",", "token", ":", plantedSecret},
+			alone: []int{1, 5},
+			want:  []int{5},
+		},
+		{name: "the UUID under another name", lines: []string{"my_token_id", ":", plantedTokenID}, alone: []int{1}, want: []int{1}},
+		{name: "an upper-case UUID", lines: []string{"token_id", ":", strings.ToUpper(plantedTokenID)}, alone: []int{1}, want: []int{1}},
+		{name: "a secret in place of the UUID", lines: []string{"token_id", ":", plantedSecret}, alone: []int{1}, want: []int{1}},
+		{name: "the UUID followed by more text", lines: []string{"token_id", ":", plantedTokenID + "0a"}, alone: []int{1}, want: []int{1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text := strings.Join(tc.lines, "\n") + "\n"
+			findings := func(lines []int) []CredentialFinding {
+				var out []CredentialFinding
+				for _, line := range lines {
+					out = append(out, CredentialFinding{Rule: "generic-api-key", Line: line})
+				}
+				return out
+			}
+			alone, err := defaults.Credentials(bound(t), text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := findings(tc.alone); !slices.Equal(alone, want) {
+				t.Fatalf("gitleaks' default rules alone found %v, want %v: the row plants no value they refuse", alone, want)
+			}
+			found, err := rules.Credentials(bound(t), text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := findings(tc.want); !slices.Equal(found, want) {
+				t.Errorf("the credentials form found %v in %s, want %v", found, tc.name, want)
+			}
+		})
+	}
+}

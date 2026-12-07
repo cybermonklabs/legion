@@ -1647,7 +1647,12 @@ describe("capture-scored", () => {
       { version: 2, created_at: "2026-11-24T12:10:05.000001Z", authors: [other], markdown: newest },
     ]);
     expect(plan.tasks).toEqual([
-      { id: "build}one", steps: "implementer\nreviewer", body: "Build on Claude, review on GPT." },
+      {
+        id: "build}one",
+        steps: "implementer\nreviewer",
+        parent: null,
+        body: "Build on Claude, review on GPT.",
+      },
     ]);
     expect(captured.issues[0].handoffs).toEqual([
       {

@@ -76,15 +76,20 @@ keywords = ["dsp_"]
 //     as part of the secret.
 //   - A personal token's id in a Dispatch act, the JSON member `"token_id":"<uuid>"`
 //     (model.ActorAct's TokenID, packages/envoy/internal/dispatch/model/model.go): the id of the
-//     token an actor acted under, not the token. The match must be the member's name, its colon
-//     and the canonical lowercase UUID in quotes, from its start, so the UUID as the value of any
-//     other name (a share link's `?token=<uuid>`, `my_token_id`) is matched as before.
+//     token an actor acted under, not the token. The match must be, from its start, the member's
+//     name and the canonical lowercase UUID with nothing else around them, in one of two forms:
+//     the member as JSON writes it, its colon and the UUID in quotes; or the member as the
+//     rebuild stage's scan feeds it (credential-scans.ts scanString), each quoted part of a string
+//     on a line of its own, so the name, a line of its colon alone (white space around it) and a
+//     line of the UUID alone. So the UUID as the value of any other name (a share link's
+//     `?token=<uuid>`, `my_token_id`) is matched as before.
 //   - An SSH key's fingerprint after the word key, `key SHA256:` and the 43 base64 characters of
 //     a public key's hash, as `ssh-keygen -l` and GitHub write one. The match must be the word key,
 //     white space, `SHA256:` and exactly 43 base64 characters, from its start, at most one period
 //     (a sentence it ends) and at most the one character the rule ends a secret on.
 func credentialAllowlists() []*config.Allowlist {
 	const end = `\.?(?:[\x60'"\s;]|\\[nr])?$`
+	const uuid = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
 	return []*config.Allowlist{
 		{
 			Description: "a Dispatch document token: sha256: and 64 lowercase hexadecimal digits",
@@ -92,10 +97,10 @@ func credentialAllowlists() []*config.Allowlist {
 			Regexes:     []*regexp.Regexp{regexp.MustCompile(`sha256:[0-9a-f]{64}` + end)},
 		},
 		{
-			Description: `a personal token's id in a Dispatch act: "token_id":"<uuid>"`,
+			Description: `a personal token's id in a Dispatch act: "token_id":"<uuid>", as JSON or as the scan's split lines`,
 			RegexTarget: "match",
 			Regexes: []*regexp.Regexp{regexp.MustCompile(
-				`^token_id"\s*:\s*"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"?$`)},
+				`^token_id(?:"\s*:\s*"` + uuid + `"?|\n[ \t]*:[ \t]*\n` + uuid + `\n?)$`)},
 		},
 		{
 			Description: "an SSH key's fingerprint: key SHA256: and 43 base64 characters",

@@ -116,14 +116,15 @@ export const SPLIT_FEATURES_FIXTURE = {
 };
 
 /** The fields of a scored owner-cases row (scored-runs-contracts.ts RunRow) beside a run's own: the
- * planted feature records, one planned issue, no replay record met, and a planted parser with what
- * its commit declares. A test's row spreads it and gives its own `run`, `label`, `case`, `pass`,
- * `clauses` and `reach`, and whatever else it differs in. */
+ * planted feature records, one planned issue whose plan Legion's daemon takes, no replay record
+ * met, and a planted parser with what its commit declares. A test's row spreads it and gives its
+ * own `run`, `label`, `case`, `pass`, `clauses` and `reach`, and whatever else it differs in. */
 export const OWNER_CASES_ROW_FIXTURE = {
   ...RUN_FEATURES_FIXTURE,
   outcome: "scored",
   scenario: "owner-cases",
   planned: 1,
+  refused: [],
   uncaptured: [],
   uncapturedWrites: [],
   approvalPaths: [],

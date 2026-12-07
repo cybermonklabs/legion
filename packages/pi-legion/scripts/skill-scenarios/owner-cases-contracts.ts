@@ -87,6 +87,26 @@ export const OwnerCases = z
       context.addIssue({ code: "custom", message: `two cases are named ${name}` });
   });
 
+/** The rule of B3's roles and fact, which three readers hold a case to, each refusing in words of
+ * its own: the stage, which reads a world of no set (rebuild-case.ts CaseWorld), a run's launcher
+ * (owner-cases-run.ts rolesRefusal) and a run's record (OwnerCasesRun). A case of B3 changes one
+ * fact, that its deployment defines roles beyond Legion's own, so it gives those roles and the fact
+ * that names them; a case of another set gives no role; and a world whose set is not known gives
+ * the fact wherever it gives roles. It answers what of the two a case lacks, in that order, and
+ * whether it gives roles its set refuses. */
+export function rolesAndFactFaults(
+  set: OwnerCasesSet | undefined,
+  given: { roles: boolean; fact: boolean }
+): { lacks: ("roles" | "fact")[]; refusedRoles: boolean } {
+  if (set === undefined)
+    return { lacks: given.roles && !given.fact ? ["fact"] : [], refusedRoles: false };
+  if (set !== "b3") return { lacks: [], refusedRoles: given.roles };
+  return {
+    lacks: [...(given.roles ? [] : ["roles" as const]), ...(given.fact ? [] : ["fact" as const])],
+    refusedRoles: false,
+  };
+}
+
 /** `case.json` of an owner-cases run, which its launcher writes: the case's name (`id`), its first
  * planned issue, its kind and set, the run's arm and family, the turn's start (`at`), the commit
  * the case is rebuilt at, the commit the replay's Dispatch parser was built from (`parser`,
@@ -115,13 +135,17 @@ export const OwnerCasesRun = z
     roles: DeploymentRoles.optional(),
   })
   .superRefine((run, context) => {
-    if (run.set === "b3" && (run.roles === undefined || run.fact === null))
+    const faults = rolesAndFactFaults(run.set, {
+      roles: run.roles !== undefined,
+      fact: run.fact !== null,
+    });
+    if (faults.lacks.length > 0)
       context.addIssue({
         code: "custom",
         path: ["roles"],
         message: "a run of a case of b3 names the deployment's roles and the fact the case changed",
       });
-    if (run.set !== "b3" && run.roles !== undefined)
+    if (faults.refusedRoles)
       context.addIssue({
         code: "custom",
         path: ["roles"],
@@ -245,10 +269,11 @@ export const UncapturedReplayWrite = z.strictObject({
  * `uncheckedCheckBlocks`, the id of each `:::check` block it added or changed, each once in
  * document order (replay-writes.ts `#uncheckedCheckBlocks`). An answered 2xx write that stored a
  * document's text (an upload of a text, an edit that changed the text, a filing's spec) names, in
- * `storedText`, the document's id, its issue and its name, the markdown stored, and each
- * `plan_task` block as the case's parser read that text (plan-tasks.ts StoredText, PlanTask: its
- * id, its `steps` decoded, its body), in document order, an empty list where it holds none, which
- * the scorer reads each document's final state from (owner-cases.ts newestPlans). An answered write
+ * `storedText`, the document's id, its issue, its name and its reference (the document as a
+ * reference to one of its blocks names it), the markdown stored, and each `plan_task` block as
+ * the case's parser read that text (plan-tasks.ts StoredText, PlanTask: its id, its `steps` and
+ * `parent` decoded, its body), in document order, an empty list where it holds none, which the
+ * scorer reads each document's final state from (owner-cases.ts newestPlans). An answered write
  * the stand-in answered with a refusal Dispatch's own code made (dispatch-blocks.ts) names that
  * refusal in `dispatchRefusal`: its status, code and words (DispatchCodeRefusal). An answered write
  * that met one of the paths on which the stand-in answers otherwise than Dispatch and does not fix

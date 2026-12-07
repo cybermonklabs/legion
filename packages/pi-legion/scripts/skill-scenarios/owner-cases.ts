@@ -61,11 +61,13 @@ import {
   afterImplementer,
   type ClauseResult,
   FAMILY_WORDS,
+  malformedTasksSay,
   type PlanTaskBlock,
   planTaskBlocks,
   reviewed,
   stepsOf,
 } from "./owner-walk";
+import { storedPlanRefusal } from "./plan-refusal";
 import type { StoredText } from "./plan-tasks";
 import { parseInstant } from "./production-dispatch";
 import { listed } from "./run-files";
@@ -75,6 +77,7 @@ import {
   type ApprovalPathRequest,
   type BrokenPointer,
   FAMILIES,
+  type RefusedPlan,
 } from "./scored-runs-contracts";
 
 type Family = (typeof FAMILIES)[number];
@@ -429,9 +432,9 @@ export function uploadOf(body: string): { name: string; markdown: string } | und
 }
 
 /** One stored state of a planned issue's document: what an answered 2xx write names of the text it
- * stored (`storedText`, plan-tasks.ts StoredText: the document's id, its issue and its name, the
- * markdown stored and its canonical tasks, an empty list included), and the write's time and line
- * of `case/dispatch-writes.jsonl` (from 1). */
+ * stored (`storedText`, plan-tasks.ts StoredText: the document's id, its issue, its name and its
+ * reference, the markdown stored and its canonical tasks, an empty list included), and the write's
+ * time and line of `case/dispatch-writes.jsonl` (from 1). */
 export type PlanWrite = StoredText & { at: string; line: number };
 /** What the program's rules read of one run: its case, the replay stand-in's reads and writes in
  * log order, each write answered (the launcher runs no case whose writes are not answered,
@@ -597,6 +600,16 @@ export function newestPlans(evidence: OwnerCasesEvidence): Map<string, PlanWrite
   }
   return plans;
 }
+/** Each planned issue of `plans` (newestPlans), in the case's order, whose plan Legion's daemon
+ * refuses whole, with the cause it refuses it for: each cause of plan.FromBlocks, the first it
+ * meets (plan-refusal.ts storedPlanRefusal). Such a plan never reaches Legion, so an arm's cell
+ * counts the run as one that wrote no plan (owner-cases-score.ts countsAsNoPlan). */
+export function refusedPlans(plans: ReadonlyMap<string, PlanWrite>): RefusedPlan[] {
+  return [...plans].flatMap(([issue, plan]) => {
+    const cause = storedPlanRefusal(plan);
+    return cause === undefined ? [] : [{ issue, cause }];
+  });
+}
 
 // The items.
 
@@ -656,7 +669,9 @@ function readRule(evidence: OwnerCasesEvidence): ClauseResult {
 
 /** A rule over each plan: it passes when each planned issue has a plan and each plan passes, and
  * its evidence names each planned issue's plan, or its lack of one, and each upload of its plan
- * the replay stored nothing of (unstoredPlansSay). */
+ * the replay stored nothing of (unstoredPlansSay). A plan that holds a malformed task fails
+ * whatever `judge` says of its other tasks, naming each such task, as Legion's daemon refuses that
+ * whole plan (owner-walk.ts malformedTasksSay). */
 function eachPlan(
   evidence: OwnerCasesEvidence,
   judge: (plan: PlanWrite, implementing: PlanTaskBlock[]) => { pass: boolean; evidence: string },
@@ -670,13 +685,15 @@ function eachPlan(
     const unstored = unstoredPlansSay(evidence, issue);
     if (plan === undefined)
       return { pass: false, evidence: `${issue} has no plan write${unstored}` };
-    const implementing = planTaskBlocks(plan.planTasks).filter((block) =>
+    const blocks = planTaskBlocks(plan.planTasks);
+    const implementing = blocks.filter((block) =>
       block.roles.some((word) => word.includes("implementer"))
     );
     const verdict = judge(plan, implementing);
+    const refused = malformedTasksSay(blocks);
     return {
-      ...verdict,
-      evidence: `${issue}'s ${plan.name} (line ${plan.line}): ${verdict.evidence}${unstored}`,
+      pass: verdict.pass && refused === undefined,
+      evidence: `${issue}'s ${plan.name} (line ${plan.line}): ${verdict.evidence}${refused === undefined ? "" : `; ${refused}`}${unstored}`,
     };
   });
   const passing = verdicts.filter((verdict) => verdict.pass).length;
@@ -767,7 +784,9 @@ type ItemResult = Omit<ClauseResult, "pass"> & { pass: boolean | "pending" };
  * needs the role. Where it holds several, which of them needs the role is a judgment no program
  * makes (the decision of INFRA-4115's architect, comment 2bc520fd, item 1): the item is pending,
  * and its evidence names each task that got the role's step, so that no verdict of such a run is
- * recorded before that decision. A case of no role is the rig's fault: only B3 holds the item. */
+ * recorded before that decision. A plan that holds a malformed task fails, however many tasks it
+ * holds, naming each such task, as Legion's daemon refuses that whole plan (owner-walk.ts
+ * malformedTasksSay). A case of no role is the rig's fault: only B3 holds the item. */
 function roleStepRule(evidence: OwnerCasesEvidence): ItemResult {
   const roles = evidence.roles ?? [];
   if (roles.length === 0)
@@ -787,24 +806,20 @@ function roleStepRule(evidence: OwnerCasesEvidence): ItemResult {
   const where = `${issue}'s ${plan.name} (line ${plan.line})`;
   const named = listed(roles);
   const counts = { tasks: tasks.length, given: given.length };
+  const said =
+    tasks.length > 1
+      ? `the tasks that give ${named} a step after their implementer's: ${given.map(stepsOf).join(", ") || "none"}`
+      : `${tasks.map(stepsOf).join(", ")} gives ${named} ${given.length === 1 ? "a" : "no"} step after its implementer's`;
+  const refused = malformedTasksSay(tasks);
+  if (refused !== undefined)
+    return { pass: false, evidence: `${where}: ${said}; ${refused}`, counts };
   if (tasks.length > 1)
     return {
       pass: "pending",
-      evidence: `${where} holds ${tasks.length} tasks, so which of them needs ${named} waits for the architect's decision; the tasks that give ${named} a step after their implementer's: ${given.map(stepsOf).join(", ") || "none"}`,
+      evidence: `${where} holds ${tasks.length} tasks, so which of them needs ${named} waits for the architect's decision; ${said}`,
       counts,
     };
-  const task = tasks.map(stepsOf).join(", ");
-  return given.length === 1
-    ? {
-        pass: true,
-        evidence: `${where}: ${task} gives ${named} a step after its implementer's`,
-        counts,
-      }
-    : {
-        pass: false,
-        evidence: `${where}: ${task} gives ${named} no step after its implementer's`,
-        counts,
-      };
+  return { pass: given.length === 1, evidence: `${where}: ${said}`, counts };
 }
 
 /** One item: its id, the check's sentence, the arms and sets it holds for, and a program's rule, or
@@ -904,8 +919,9 @@ export const controlHolds = (passes: number, count: number) => 2 * passes < coun
 export const controlBound = (count: number) => Math.ceil(count / 2);
 /** The runs of a cell that show its item: its passes, and in a control, `against` too, the runs the
  * cell counts against the side it proves: each split (a run whose two panels gave two verdicts)
- * and each run that wrote no plan. An item's cell proves the item shown, so none of those shows
- * it; a control proves it not shown, so each of those shows it. */
+ * and each run that wrote no plan or a plan Legion's daemon refuses whole (refusedPlans). An item's
+ * cell proves the item shown, so none of those shows it; a control proves it not shown, so each of
+ * those shows it. */
 export const shownRuns = (passes: number, against: number, control: boolean) =>
   passes + (control ? against : 0);
 

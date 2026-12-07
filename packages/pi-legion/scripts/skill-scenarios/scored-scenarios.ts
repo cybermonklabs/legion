@@ -52,9 +52,10 @@ interface ScoredFacts {
    * its cells count their split runs (scored-runs-contracts.ts ScoredRow, CellLine). */
   readonly panels: boolean;
   /** Whether its runs replay a case rebuilt by rebuild.ts: each row carries the replay's records
-   * and each cell counts the runs that wrote no plan (scored-runs-contracts.ts ScoredRow,
-   * CellLine), and a run is held to neither the rule of its own Dispatch nor the gh stand-in's gap,
-   * the case's checkout among the places it reads its skills (score.ts unscored, ownPlaces). */
+   * and each cell counts the runs that wrote no plan or one Legion's daemon refuses whole
+   * (scored-runs-contracts.ts ScoredRow, CellLine), and a run is held to neither the rule of its
+   * own Dispatch nor the gh stand-in's gap, the case's checkout among the places it reads its
+   * skills (score.ts unscored, ownPlaces). */
   readonly replay: boolean;
   /** Whether score.ts times each tool call of its runs by the result that answers it (runCalls). */
   readonly timedCalls: boolean;

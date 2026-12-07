@@ -284,9 +284,9 @@ function servedByTheRun(
  * `brokenPointers`: each block pointer it introduced that Dispatch's `pmdoc.CheckBlockPointers`
  * would refuse, which the stand-in did not refuse (replay-memory.ts `brokenPointers`); an answered
  * 2xx write that stored a document's text (an upload of a text, an edit that changed the text, a
- * filing's spec) carries the document's id, its issue and its name, the markdown stored and its
- * canonical plan tasks, an empty list included, as `storedText`, reusing the parser output the
- * write already obtained (plan-tasks.ts StoredText); a
+ * filing's spec) carries the document's id, its issue, its name and its reference, the markdown
+ * stored and its canonical plan tasks, an empty list included, as `storedText`, reusing the parser
+ * output the write already obtained (plan-tasks.ts StoredText); a
  * write answered with a refusal Dispatch's own code made (dispatch-blocks.ts) carries
  * `dispatchRefusal`: that refusal's status, code and words; and an answered write that met a path
  * on which the stand-in answers otherwise than Dispatch carries `approvalPaths`, each such path

@@ -388,6 +388,24 @@ describe("roles-line-tree.sh", () => {
       expect(existsSync(path.join(refused.work, "label-trees/ctl-r"))).toBe(false);
     }
   });
+
+  // Catches: a work directory taken from a default of the script's own, which agrees with rig.sh's
+  // only while the two defaults agree, so the tree would be made where the rig does not read it.
+  test("roles-line-tree.sh refuses by name where SKILL_SCENARIOS_WORK is unset, and writes nothing", () => {
+    const repo = label(CALL);
+    const tmp = fresh("tmp");
+    const refused = run(
+      { ...RIG_STEP, part: "roles-line-tree.sh with no work directory" },
+      ["bash", path.join(scenarios, "roles-line-tree.sh"), "ctl-r", repo.commit, repo.dir],
+      { TMPDIR: tmp }
+    );
+    expect({ code: refused.code, stderr: refused.stderr }).toEqual({
+      code: 1,
+      stderr:
+        "skill-scenarios: roles-line-tree.sh: SKILL_SCENARIOS_WORK is unset; it names the rig's work directory, which scored-job.sh sets\n",
+    });
+    expect(readdirSync(tmp)).toEqual([]);
+  });
 });
 
 describe("attestation-tree.sh", () => {

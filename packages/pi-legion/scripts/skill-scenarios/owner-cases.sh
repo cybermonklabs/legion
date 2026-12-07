@@ -227,12 +227,16 @@ owner_cases_session() {
   launch_rpc "${SKILL_SCENARIOS_TIMEOUT:-1500}" "$R/task.txt" -- "${thens[@]}"
 }
 
-# owner_cases_launch DAEMON_URL GUIDANCE WORLD_REQUEST WORLD_ANSWER WORKSPACE GH PATH composes the
-# owner's launch as rig.sh's owner_launch does with the same arguments. For a case of B3, whose
+# owner_cases_launch DAEMON_URL [GUIDANCE [WORLD_REQUEST WORLD_ANSWER WORKSPACE GH PATH]] composes
+# the owner's launch as rig.sh's owner_launch does with the same arguments. For a case of B3, whose
 # roles file SKILL_SCENARIOS_REPLAY_ROLES names (owner-cases-run.ts rolesFile), it adds those roles
 # to launch_request's request as `roles` (deployment-roles.ts OwnerCasesLaunchRequest) before the
 # label's composer reads it, the request owner-only as owner_launch keeps it, since it can name the
 # batch's NATS URL; jq reads the request on its stdin, never from argv.
+# Its lines from launch_request to launch_env copy owner_launch's body, the jq that adds the roles
+# put into its pipe: rig.sh is INFRA-5581's to change, and the architect's ruling keeps new code
+# out of it, so owner_launch takes no roles, and a change to owner_launch's body is made in this
+# copy too.
 owner_cases_launch() {
   local roles=${SKILL_SCENARIOS_REPLAY_ROLES:-}
   if [ -z "$roles" ]; then
@@ -240,7 +244,8 @@ owner_cases_launch() {
     return
   fi
   [ -f "$roles" ] || fail "the roles file $roles of the owner's launch does not exist"
-  launch_request "$3" "$4" "$1" "$2" "${@:5}" | jq --slurpfile roles "$roles" '. + {roles: $roles[0]}' |
+  launch_request "${3:-$R/texts/world-request.json}" "${4:-$R/texts/world-answer.json}" "$1" "${2:-}" "${@:5}" |
+    jq --slurpfile roles "$roles" '. + {roles: $roles[0]}' |
     owner_only "$R/texts/launch-request.json"
   (umask 077 && label_texts launch "$R/texts/launch-request.json" "$R/texts/launch-answer.json")
   launch_env "$R/texts/launch-answer.json" >>"$R/pane.env"

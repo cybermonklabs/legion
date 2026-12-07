@@ -8,8 +8,10 @@ body: |-
     base64 characters, which gitleaks' `generic-api-key` matches only after a keyword and an
     assignment. The allowlists clear three shapes `generic-api-key` matches and no secret has: a
     Dispatch document token, `sha256:` and 64 lowercase hexadecimal digits after the word `token`;
-    a personal token's id in a Dispatch act, the JSON member `"token_id":"<uuid>"`; and an SSH
-    key's fingerprint after the word `key`, `key SHA256:` and 43 base64 characters. Each allows a
+    a personal token's id in a Dispatch act, the JSON member `"token_id":"<uuid>"`, as JSON writes
+    it or with its name, its colon and the UUID each on a line of its own, as the rebuild stage's
+    scan feeds it; and an SSH key's fingerprint after the word `key`, `key SHA256:` and 43 base64
+    characters. Each allows a
     match that is that shape and nothing more, so a UUID as the value of any other name (a share
     link's `?token=<uuid>`) and any other secret on the same line are still refused. It scans the
     text in fragments of whole lines of at most 256 KiB

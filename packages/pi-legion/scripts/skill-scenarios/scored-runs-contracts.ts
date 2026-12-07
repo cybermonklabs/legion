@@ -285,9 +285,34 @@ export const ParserBuilt = z.strictObject({
 });
 export type ParserBuilt = z.infer<typeof ParserBuilt>;
 
+/** Each cause for which Legion's daemon refuses a whole plan (`plan.FromBlocks`,
+ * packages/daemon/internal/plan/blocks.go), as its early returns give them: a `plan_task` or
+ * `plan_role` block with no id (`no-id`); one id on two such blocks (`id-on-two-blocks`); a task id
+ * outside the task form, `steprecord.TaskIDHolds` (`task-id-form`); a `parent` that `ParentOf`
+ * cannot read (`unreadable-parent`); a `steps` word outside the grammar of `ParseSteps`
+ * (`malformed-steps`); and task blocks whose parents make a cycle, `Places`
+ * (`parent-cycle`). */
+export const PLAN_REFUSAL_CAUSES = [
+  "no-id",
+  "id-on-two-blocks",
+  "task-id-form",
+  "unreadable-parent",
+  "malformed-steps",
+  "parent-cycle",
+] as const;
+export const PlanRefusalCause = z.enum(PLAN_REFUSAL_CAUSES);
+export type PlanRefusalCause = z.infer<typeof PlanRefusalCause>;
+
+/** A planned issue whose newest plan Legion's daemon refuses whole, and the cause it refuses the
+ * plan for (PlanRefusalCause), the first one `plan.FromBlocks` meets. */
+export const RefusedPlan = z.strictObject({ issue: issueKey, cause: PlanRefusalCause });
+export type RefusedPlan = z.infer<typeof RefusedPlan>;
+
 /** What a run of a replayed case did and met beside its clauses, changing none of them
  * (owner-cases, owner-cases-score.ts ownerCases): `planned`, how many of the case's planned issues
- * it wrote a plan of; `uncaptured`, the path of each Dispatch read the replay stand-in answered
+ * it wrote a plan of; `refused`, each planned issue whose newest plan Legion's daemon refuses whole,
+ * with its cause (RefusedPlan, owner-cases.ts refusedPlans), an empty list where none;
+ * `uncaptured`, the path of each Dispatch read the replay stand-in answered
  * `REBUILD_NOT_CAPTURED` (the `captured: false` rows of `case/dispatch-reads.jsonl` but the
  * withheld), each once in the order first read; `uncapturedWrites`, each Dispatch write the
  * stand-in answered `REBUILD_NOT_CAPTURED` because neither the run nor a captured read holds its
@@ -329,6 +354,7 @@ export type ParserBuilt = z.infer<typeof ParserBuilt>;
  * (the `from: "parser"` lines of `case/dispatch-reads.jsonl`). */
 const ReplayRecords = z.strictObject({
   planned: count,
+  refused: z.array(RefusedPlan),
   uncaptured: z.array(nonEmpty),
   uncapturedWrites: z.array(RefusedWrite),
   approvalPaths: z.array(ApprovalPathRequest),
@@ -833,10 +859,11 @@ export type Judgment = z.infer<typeof Judgment>;
 
 /** A line of `score.ts cells`: a cell's scored runs, passes and pending runs against its count; for
  * a cell of a scenario whose row has `panels` (scored-scenarios.ts SCORED) its split runs
- * (`splits`), and for one whose row has `replay` its runs that wrote no plan (`noPlan`), which a
- * cell of any other scenario has none of. Its passes, splits and pending runs are of the runs that
- * wrote a plan. A cell with fewer scored runs than its count is `UNKNOWN`; else a cell with a
- * pending run is `PENDING`; else it is `pass` or `fail`. Neither of the first two is ever a pass.
+ * (`splits`), and for one whose row has `replay` its runs that wrote no plan or a plan Legion's
+ * daemon refuses whole (`noPlan`), which a cell of any other scenario has none of. Its passes,
+ * splits and pending runs are of the other runs. A cell with fewer scored runs than its count is
+ * `UNKNOWN`; else a cell with a pending run is `PENDING`; else it is `pass` or `fail`. Neither of
+ * the first two is ever a pass.
  * An owner-cases set that did not run and that the original source head requires has the cell
  * `set:<set>`, none of its required runs scored, `notRun` the reason it did not run, and verdict
  * `UNKNOWN`: B3 and split under `head`, the twelve and B2 under each label whose arms run their

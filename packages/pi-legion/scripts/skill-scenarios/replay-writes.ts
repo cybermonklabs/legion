@@ -163,15 +163,17 @@ export type WriteOutcome =
   | { readonly response: Response; readonly captured: false; readonly reason: string };
 
 /** What a write that stored `stored` as `doc`'s text names of it (plan-tasks.ts StoredText): the
- *  document's id, its issue and its name, the markdown stored and its plan tasks, an empty list
- *  where it holds none, from the parse the write already obtained. An upload of a text, an edit
- *  that changed the text and a filing's spec name it alike, so a scorer reads each document's
- *  final state from the run's writes in their order. */
-function storedTextOf(doc: HeldDocument, stored: ParsedText): StoredText {
+ *  document's id, its issue, its name and `reference`, the document as a reference to one of its
+ *  blocks names it (replay-memory.ts RunMemory.reference), the markdown stored and its plan tasks,
+ *  an empty list where it holds none, from the parse the write already obtained. An upload of a
+ *  text, an edit that changed the text and a filing's spec name it alike, so a scorer reads each
+ *  document's final state from the run's writes in their order. */
+function storedTextOf(doc: HeldDocument, stored: ParsedText, reference: string | null): StoredText {
   return {
     artifact: String(doc.artifact.id),
     issue: doc.issueKey,
     name: String(doc.artifact.name),
+    reference,
     markdown: stored.markdown,
     planTasks: planTasks(stored.blocks),
   };
@@ -476,7 +478,7 @@ export class ReplayWrites {
       { ...this.memory.issueAnswer(key), ...this.memory.advice(key, askBlocks(seeded)) },
       broken,
       this.#uncheckedCheckBlocks(undefined, seeded),
-      storedTextOf(doc, seeded)
+      storedTextOf(doc, seeded, this.memory.reference(doc))
     );
   }
 
@@ -670,7 +672,7 @@ export class ReplayWrites {
       },
       broken,
       "bytes" in content ? [] : this.#uncheckedCheckBlocks(live, content),
-      "bytes" in content ? undefined : storedTextOf(doc, content)
+      "bytes" in content ? undefined : storedTextOf(doc, content, this.memory.reference(doc))
     );
   }
 
@@ -706,7 +708,7 @@ export class ReplayWrites {
       },
       broken,
       "bytes" in content ? [] : this.#uncheckedCheckBlocks(undefined, content),
-      "bytes" in content ? undefined : storedTextOf(doc, content)
+      "bytes" in content ? undefined : storedTextOf(doc, content, this.memory.reference(doc))
     );
   }
 
@@ -790,7 +792,7 @@ export class ReplayWrites {
       },
       broken,
       edited.changed ? this.#uncheckedCheckBlocks(live, edited.text) : [],
-      edited.changed ? storedTextOf(doc, edited.text) : undefined
+      edited.changed ? storedTextOf(doc, edited.text, this.memory.reference(doc)) : undefined
     );
   }
 }

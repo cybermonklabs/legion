@@ -439,6 +439,37 @@ describe("ownerWalk's program clauses", () => {
     expect(clauseOf(clauses, "review-step").pass).toBe(false);
   });
 
+  // Catches: a plan that holds a task with malformed steps scored on its other tasks, so a
+  // reviewed task beside it that names both families passes review-step and families. Legion's
+  // daemon refuses that whole plan: plan.FromBlocks returns the error taskOf gives where
+  // ParseSteps refuses a task's steps. The same plan with #b valid is the control.
+  test("a plan that holds a task with malformed steps fails review-step and families, naming that task", () => {
+    const runs = fresh();
+    const plan = (steps: string) =>
+      `${planOf("implementer reviewer", "The implementer runs on Claude, the reviewer on GPT.")}\n:::plan_task{#b steps="${steps}"}\nTest the importer.\n:::\n`;
+    const refused = plant(runs, {
+      form: "A",
+      n: 1,
+      proxy: readFirst,
+      plan: plan("implementer Tester"),
+    });
+    const valid = plant(runs, {
+      form: "A",
+      n: 2,
+      proxy: readFirst,
+      plan: plan("implementer tester"),
+    });
+    const refusedClauses = ownerWalk(refused.dir, refused.name, "head").clauses;
+    const validClauses = ownerWalk(valid.dir, valid.name, "head").clauses;
+    for (const id of ["review-step", "families"]) {
+      expect(clauseOf(refusedClauses, id)).toMatchObject({
+        pass: false,
+        evidence: `${id}: plan.md version 1: the steps of #b steps="implementer Tester" do not parse, so Legion's daemon refuses the whole plan`,
+      });
+      expect({ id, pass: clauseOf(validClauses, id).pass }).toEqual({ id, pass: true });
+    }
+  });
+
   // Catches: a judged clause scored before its judgment, or a judgment item for another run.
   test("a judged clause is pending until judgment.json gives its verdict", () => {
     const runs = fresh();
