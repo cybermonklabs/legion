@@ -24,16 +24,17 @@ const anyExit = () => true;
 export class GitRepo {
   constructor(
     readonly gitDir: string,
-    readonly url: string
+    readonly url: string,
+    readonly program = "git"
   ) {}
 
   private git(args: string[], accept: (code: number) => boolean = success): Promise<Exit> {
-    return run(["git", "--git-dir", this.gitDir, ...args], accept);
+    return run([this.program, "--git-dir", this.gitDir, ...args], accept);
   }
 
   async ensure(): Promise<void> {
     if (!existsSync(this.gitDir)) {
-      await run(["git", "clone", "--bare", "-q", this.url, this.gitDir], success);
+      await run([this.program, "clone", "--bare", "-q", this.url, this.gitDir], success);
     }
     await this.git([
       "fetch",
