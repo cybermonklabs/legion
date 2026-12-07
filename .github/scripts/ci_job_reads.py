@@ -813,6 +813,22 @@ CISTORE_MEMORY_JOB = "dispatch-memory-cistore"
 CISTORE_MEMORY_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} memory ./internal/cistore)
 {gotestsum_prefix(CISTORE_MEMORY_JOB, verbose=True)} -tags memory -count=1 -timeout 40m -v -run "$pattern" ./internal/cistore"""
+
+
+def cistore_memory_job():
+    """CISTORE_MEMORY_JOB's step, as an Exact entry, and what the job reads, for the gate of each
+    caller of the file that holds it. The job runs under dispatch-memory alone, by its `if:`, but
+    its id names no caller, so ci_filter_coverage.called_job_owners reads it as every caller's, and
+    each caller's gate lists it: dispatch-memory's and dispatch-lock-order's."""
+    workflow = job_file("dispatch-memory")
+    step = pinned_step(CISTORE_MEMORY_JOB, CISTORE_MEMORY_STEP, ENVOY, CISTORE_MEMORY_SCRIPT, [
+        (ENVOY, ["./internal/cistore"], "go test -tags memory ./internal/cistore", {"tags": "memory"}),
+    ], workflow=workflow)
+    return step, reads(
+        (TAGGED_TESTS, f"{at(CISTORE_MEMORY_JOB, CISTORE_MEMORY_STEP, workflow)} takes its -run from it"),
+    ) + install_gotestsum(CISTORE_MEMORY_JOB, workflow) + go_test_events(CISTORE_MEMORY_JOB, workflow)
+
+
 DISPATCH_MP_STEP = "Two-process tests of the Dispatch server"
 DISPATCH_MP_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} multiprocess ./cmd/dispatch)

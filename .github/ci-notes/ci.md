@@ -1407,7 +1407,7 @@ builds the test binary of every package of the envoy module, envoy-go-claim-mode
 the API's of that set, the multiprocess
 and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
 that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
-whose ceiling step and twobuild test step build out of it too, the two jobs of
+whose ceiling step and twobuild test step build out of it too, the three jobs of
 ci-job-dispatch-memory.yaml, and dispatch-multiprocess; .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test),
 go-browser-binaries (the binaries job of dispatch-browser.yaml, whose CGO_ENABLED=0 builds of
 the Dispatch server and the real broker's commands share most of their cache keys with a cgo
@@ -3299,13 +3299,6 @@ Such a file holds one job per caller and takes a `job` input. Each of its jobs c
 `if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job ends with the
 ci-ok-report step under its own id. A call runs the one job named for its caller, and the other
 reads `skipped` under it.
-ci-job-dispatch-memory.yaml holds one more job, dispatch-memory-cistore, which runs beside
-dispatch-memory under the same caller
-(.github/ci-notes/ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own). It
-carries `if: inputs.job == 'dispatch-memory'` and reports ci-ok under dispatch-memory, so a
-dispatch-lock-order call skips it. Named for no caller, it is read as every caller's
-(ci_filter_coverage.py's called_job_owners), so dispatch-lock-order's filter also matches what it
-reads.
 
 .github/scripts/ci_filter_coverage.py holds that shape (check_called_jobs): once a file two
 ci.yaml jobs call holds a job named for any of its callers, each caller must have a job of it
@@ -3321,6 +3314,13 @@ dispatch-browser, dispatch-browser-pr and dispatch-references, but every job of 
 any of them: it takes the caller's id as `job` for its artifact names, its read of its own jobs
 and its report, never to pick a job
 (.github/ci-notes/ci.md#the-browser-suite-jobs-their-lanes-their-inputs-and-why-the-matrix-is-in-the-called-file).
+ci-job-dispatch-memory.yaml holds one more job, dispatch-memory-cistore, which runs beside
+dispatch-memory under the same caller
+(.github/ci-notes/ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own). It
+carries `if: inputs.job == 'dispatch-memory'` and reports ci-ok under dispatch-memory, so a
+dispatch-lock-order call skips it. Named for no caller, it is read as every caller's
+(ci_filter_coverage.py's called_job_owners), so dispatch-lock-order's filter also matches what it
+reads.
 
 ## What the tooling-checks job runs
 
