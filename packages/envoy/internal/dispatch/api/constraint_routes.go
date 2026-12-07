@@ -116,7 +116,7 @@ func (constraint *constraintRead) writtenTexts() []string {
 	for _, field := range [...]*string{
 		constraint.Standard, constraint.Reference, constraint.Measurement, constraint.Value, constraint.TakenWhere,
 	} {
-		if field != nil && *field != "" {
+		if field != nil {
 			texts = append(texts, *field)
 		}
 	}

@@ -501,9 +501,11 @@ func (s *server) settleNode(w http.ResponseWriter, r *http.Request) {
 // proposedNode is one proposed node of an issue: the node as every read of the graph answers it -
 // its kind, its address, its state and its visibility among the rest - and the excerpt an edge at
 // it shows, a block's stored excerpt or the head of the node's own text, null where it has none.
+// The excerpt carries its display tree for a caller that sent `Dispatch-Trees: 1`, as an edge's
+// does (graphExcerptRead).
 type proposedNode struct {
-	Node    model.GraphNode     `json:"node"`
-	Excerpt *model.GraphExcerpt `json:"excerpt"`
+	Node    model.GraphNode   `json:"node"`
+	Excerpt *graphExcerptRead `json:"excerpt"`
 }
 
 // issueProposed is the nodes under one issue whose state is proposed.
@@ -583,8 +585,22 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		// A node its loader answers none of - a block no version holds now - is no node of the
 		// graph, and the read leaves it out as every read of the graph does.
 		if node, found := resolved[target]; found {
-			read.Nodes = append(read.Nodes, proposedNode{Node: node.Node, Excerpt: node.Excerpt})
+			proposed := proposedNode{Node: node.Node}
+			if node.Excerpt != nil {
+				proposed.Excerpt = &graphExcerptRead{GraphExcerpt: *node.Excerpt}
+			}
+			read.Nodes = append(read.Nodes, proposed)
 		}
 	}
+	// An excerpt is a cut of the node's text, which no writer stores a tree of, so it is read
+	// where it stands (shapeBuilt), in the mode of the node it was cut from (graphTextMode), as an
+	// issue's references read reads a row's name (referenceLinkReads).
+	shapeBuilt(wantsDisplayTrees(r), func(trees *displayTreeReader) {
+		for _, proposed := range read.Nodes {
+			if excerpt := proposed.Excerpt; excerpt != nil {
+				trees.textIn(graphTextMode(proposed.Node), &excerpt.TextTree, excerpt.Text)
+			}
+		}
+	})
 	WriteJSON(w, http.StatusOK, read)
 }

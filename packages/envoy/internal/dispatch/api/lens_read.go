@@ -77,21 +77,25 @@ type lensesQuery struct {
 }
 
 // lensReadKind is the kind a lens is of: the id of the lens_kind node its has_kind tuple names,
-// and the words a person reads for that kind.
+// and the words a person reads for that kind, with their display tree for a caller that sent
+// `Dispatch-Trees: 1` (lensRead.shape).
 type lensReadKind struct {
-	ID    string `json:"id"`
-	Words string `json:"words"`
+	ID        string            `json:"id"`
+	Words     string            `json:"words"`
+	WordsTree model.DisplayTree `json:"words_tree,omitempty"`
 }
 
 // lensFindingRead is one finding of a lens: its address, `dispatch://lens/<uuid>#b-<id>`, its
-// text, and its rank among the lens's findings, which is the seq of its part_of tuple: a sparse
-// key, so no gap between the ranks a reader sees tells that a finding is hidden from them.
+// text, with the text's display tree for a caller that sent `Dispatch-Trees: 1` (lensRead.shape),
+// and its rank among the lens's findings, which is the seq of its part_of tuple: a sparse key, so
+// no gap between the ranks a reader sees tells that a finding is hidden from them.
 type lensFindingRead struct {
-	Address    string `json:"address"`
-	Text       string `json:"text"`
-	Rank       int64  `json:"rank"`
-	State      string `json:"state" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility string `json:"visibility" enum:"project,author"`
+	Address    string            `json:"address"`
+	Text       string            `json:"text"`
+	TextTree   model.DisplayTree `json:"text_tree,omitempty"`
+	Rank       int64             `json:"rank"`
+	State      string            `json:"state" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility string            `json:"visibility" enum:"project,author"`
 }
 
 // riskRead is one risk under a pre-mortem: its address, `dispatch://risk/<uuid>`, its attributes,
@@ -121,7 +125,10 @@ func (risk *riskRead) shape(reader *displayTreeReader) {
 	reader.text(&risk.PreventionTree, risk.Prevention)
 }
 
-// lensRead is one lens as the lens read answers it, whole.
+// lensRead is one lens as the lens read answers it, whole. Its verdict, its kind's words, its
+// findings' texts and its risks' texts each carry their display tree beside them for a caller that
+// sent `Dispatch-Trees: 1` (lensRead.shape); every tree field is omitempty, so an answer without
+// the header keeps its bytes.
 type lensRead struct {
 	// Address is the lens's address, `dispatch://lens/<uuid>`.
 	Address string `json:"address"`
@@ -143,9 +150,10 @@ type lensRead struct {
 	// Author is the person or the session its authored_by tuple names, the writer
 	// graphstore.AuthorOf names of its made_by: the session its body named for a lens written on
 	// the shared bearer, and null only where the write named only a workload (spec v46 R12).
-	Author    *reasoningAuthor `json:"author"`
-	CreatedAt time.Time        `json:"created_at"`
-	Verdict   *string          `json:"verdict"`
+	Author      *reasoningAuthor  `json:"author"`
+	CreatedAt   time.Time         `json:"created_at"`
+	Verdict     *string           `json:"verdict"`
+	VerdictTree model.DisplayTree `json:"verdict_tree,omitempty"`
 	// State and Visibility are the store's; a lens reserved for its author reaches that author
 	// alone, who reads `author` here.
 	State      string `json:"state" enum:"live,gone,proposed,settled,overtaken"`
@@ -187,31 +195,40 @@ type nodeLenses struct {
 	Chains []lensChain `json:"chains"`
 }
 
-// shape registers the texts of every risk the answer holds with the request's reader: the risks
-// of the node itself where it is a lens, of each lens on the node and of each lens of each chain.
-// readLenses gives every lens it answers a list of risks of its own, which nothing appends to once
-// the read is whole, so each field is registered where it still stands when the reader resolves.
-// With no reader - a caller that asked for no trees - it walks nothing.
+// shape registers every stored text the answer holds with the request's reader: the texts of
+// the node itself where it is a lens, of each lens on the node and of each lens of each chain
+// (lensRead.shape). readLenses builds every lens it answers whole before it answers, and nothing
+// appends to its lists afterwards, so each field is registered where it still stands when the
+// reader resolves. With no reader - a caller that asked for no trees - it walks nothing.
 func (answer *nodeLenses) shape(reader *displayTreeReader) {
 	if reader == nil {
 		return
 	}
 	if answer.Lens != nil {
-		answer.Lens.shapeRisks(reader)
+		answer.Lens.shape(reader)
 	}
 	for index := range answer.Lenses {
-		answer.Lenses[index].shapeRisks(reader)
+		answer.Lenses[index].shape(reader)
 	}
 	for chain := range answer.Chains {
 		for index := range answer.Chains[chain].Lenses {
-			answer.Chains[chain].Lenses[index].shapeRisks(reader)
+			answer.Chains[chain].Lenses[index].shape(reader)
 		}
 	}
 }
 
-// shapeRisks registers the texts of each of the lens's risks with the request's reader
-// (riskRead.shape).
-func (lens *lensRead) shapeRisks(reader *displayTreeReader) {
+// shape registers the lens's stored texts with the request's reader, each against the tree field
+// beside it: its verdict, the words of its kind, each finding's text and each risk's three texts
+// (riskRead.shape). A lens that the read answers twice - on the node and in a chain - shares its
+// kind and its findings between the two, so their fields are registered twice and filled once.
+func (lens *lensRead) shape(reader *displayTreeReader) {
+	reader.textOf(&lens.VerdictTree, lens.Verdict)
+	if lens.Kind != nil {
+		reader.text(&lens.Kind.WordsTree, lens.Kind.Words)
+	}
+	for index := range lens.Findings {
+		reader.text(&lens.Findings[index].TextTree, lens.Findings[index].Text)
+	}
 	for index := range lens.Risks {
 		lens.Risks[index].shape(reader)
 	}
@@ -834,7 +851,7 @@ func (s *server) listLenses(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The risks' texts are registered once the read is whole, and their trees are filled before
+	// The lenses' texts are registered once the read is whole, and their trees are filled before
 	// the answer is written; what the table did not hold is stored on a goroutine of its own,
 	// beside the rest of the request (displayTreeReader).
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))

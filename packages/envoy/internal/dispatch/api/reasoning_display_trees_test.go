@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -60,7 +61,7 @@ func TestARisksTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 		target := "/api/v1/lenses?on=" + url.QueryEscape(read.on)
 		carrying := treesRequest(t, rig.handler, target, true)
 		for _, at := range read.lists {
-			requireRisksTrees(t, "GET "+target, carrying, at, risks)
+			requireListTrees(t, "GET "+target, carrying, at, risks)
 		}
 		requireNoTrees(t, "GET "+target, treesRequest(t, rig.handler, target, false))
 	}
@@ -72,23 +73,83 @@ func TestARisksTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	}
 }
 
-// The pre-mortem conversion fills each risk's three texts from the document's own sections, so
-// they are markdown. Its report answers each beside its display tree when, and only when, the
-// request holds `Dispatch-Trees: 1`, a dry run's report as well as a conversion's. A conversion
-// stores each text's tree behind its commit, whether or not its caller asked for the trees, and a
-// dry run, which writes nothing, stores none. The lens read of the lens a conversion wrote then
-// answers the same trees. Each is the tree pmdoc.ReadForDisplay makes of exactly that text.
-func TestAConversionsRisksCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
+// A lens's verdict and each of its findings' texts are markdown. The lens create's and the
+// finding write's own 201 answers, and the lens read, answer each beside its display tree when, and
+// only when, the request holds `Dispatch-Trees: 1`, and the lens read the words of the lens's kind
+// beside theirs too. Each write stores the tree of each text it wrote behind its commit, whether
+// or not its caller asked for the trees. The tree is the one pmdoc.ReadForDisplay makes of exactly
+// that text, and the emitted document declares each where the lens read carries it.
+func TestALensesTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
+	t.Parallel()
+	rig := newReasoningRig(t)
+	linked := "dispatch://" + rig.issue
+	verdict := "Keep **one** region, as [the spec](" + linked + "/spec) says."
+	findings := []string{"A second region *doubles* the cost.", "Failover takes minutes, as " + linked + " found."}
+	lensRoute := "/api/v1/issues/" + rig.issue + "/lenses"
+
+	invoked := postTrees(t, rig.handler, lensRoute, map[string]any{
+		"on": rig.spec, "kind": "trade-off", "verdict": verdict, "findings": findings,
+	}, true, http.StatusCreated)
+	requireTextTrees(t, "the lens's 201 answer", invoked, "", []writtenText{{"verdict", verdict}}, nil)
+	requireListTrees(t, "the lens's 201 answer", invoked, "findings.", findingTexts(findings...))
+	lens := decodeBody[lensInvoked](t, invoked)
+	unaskedVerdict := "Measure *first*."
+	requireNoTrees(t, "the second lens's 201 answer", postTrees(t, rig.handler, lensRoute, map[string]any{
+		"on": rig.spec, "kind": "botec", "verdict": unaskedVerdict, "findings": []string{"The **p99** is unknown."},
+	}, false, http.StatusCreated))
+
+	findingRoute := "/api/v1/issues/" + rig.issue + nodePath("lens/"+lens.ID, "findings")
+	added := []string{"The bill **doubles** too.", "And the *on-call* load, as " + linked + " says."}
+	requireTextTrees(t, "the finding's 201 answer", postTrees(t, rig.handler, findingRoute, map[string]any{"text": added[0]}, true, http.StatusCreated),
+		"", []writtenText{{"text", added[0]}}, nil)
+	requireNoTrees(t, "the finding's 201 answer", postTrees(t, rig.handler, findingRoute, map[string]any{"text": added[1]}, false, http.StatusCreated))
+	for _, text := range slices.Concat([]string{verdict, unaskedVerdict, "The **p99** is unknown."}, findings, added) {
+		requireStoredTree(t, rig.database, "a lens's text", text)
+	}
+
+	target := "/api/v1/lenses?on=" + url.QueryEscape(rig.spec)
+	read := treesRequest(t, rig.handler, target, true)
+	requireTextTrees(t, "GET "+target, read, "lenses.0.", []writtenText{{"verdict", verdict}}, nil)
+	requireTextTrees(t, "GET "+target, read, "lenses.0.kind.", []writtenText{{"words", lensKindWords(t, rig, "trade-off")}}, nil)
+	requireListTrees(t, "GET "+target, read, "lenses.0.findings.", findingTexts(slices.Concat(findings, added)...))
+	requireNoTrees(t, "GET "+target, treesRequest(t, rig.handler, target, false))
+
+	node, _ := readOpenAPITree(t)
+	document, _ := node.(map[string]any)
+	for _, path := range []string{"lenses.0.verdict_tree", "lenses.0.kind.words_tree", "lenses.0.findings.0.text_tree"} {
+		requireTreeInAnswerSchema(t, document, "/api/v1/lenses", path)
+	}
+}
+
+// findingTexts is each of texts as the one text of a finding, under its field.
+func findingTexts(texts ...string) [][]writtenText {
+	findings := make([][]writtenText, len(texts))
+	for index, text := range texts {
+		findings[index] = []writtenText{{"text", text}}
+	}
+	return findings
+}
+
+// The pre-mortem conversion fills its lens's verdict and each risk's three texts from the
+// document's own sections, so they are markdown. Its report answers each beside its display tree
+// when, and only when, the request holds `Dispatch-Trees: 1`, a dry run's report as well as a
+// conversion's. A conversion stores each text's tree behind its commit, whether or not its caller
+// asked for the trees, and a dry run, which writes nothing, stores none. The lens read of the lens
+// a conversion wrote then answers the same trees. Each is the tree pmdoc.ReadForDisplay makes of
+// exactly that text.
+func TestAConversionsLensAndRisksCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	rig := newPremortemRig(t)
 	parsed, err := parsePremortem(rig.capture.Document.Markdown)
 	if err != nil {
 		t.Fatalf("parse the captured pre-mortem: %v", err)
 	}
+	verdict := []writtenText{{"verdict", parsed.lensVerdict()}}
 	risks := make([][]writtenText, len(parsed.risks))
 	for index, risk := range parsed.risks {
 		risks[index] = []writtenText{{"heading", risk.heading}, {"early_warning", risk.earlyWarning}, {"prevention", risk.prevention}}
 	}
+	written := slices.Concat(verdict, slices.Concat(risks...))
 	// A second copy of the document, which a caller that asks for no trees converts.
 	unasked := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "graph-premortem-unasked.md", rig.capture.Document.Markdown)
 	convert := func(slug string, dryRun, trees bool) *httptest.ResponseRecorder {
@@ -97,31 +158,32 @@ func TestAConversionsRisksCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 			map[string]any{"prevented_by": rig.premortemMap(), "dry_run": dryRun}, trees, http.StatusOK)
 	}
 
-	requireRisksTrees(t, "the dry run's report", convert(rig.slug, true, true), "risks.", risks)
+	previewed := convert(rig.slug, true, true)
+	requireTextTrees(t, "the dry run's report", previewed, "lens.", verdict, nil)
+	requireListTrees(t, "the dry run's report", previewed, "risks.", risks)
 	requireNoTrees(t, "the dry run's report", convert(rig.slug, true, false))
-	for _, texts := range risks {
-		for _, text := range texts {
-			if _, held := storedTreeOf(t, rig.database, text.markdown); held {
-				t.Errorf("the dry run stored the tree of a risk's %s %q, which it wrote nothing of", text.field, text.markdown)
-			}
+	for _, text := range written {
+		if _, held := storedTreeOf(t, rig.database, text.markdown); held {
+			t.Errorf("the dry run stored the tree of a %s %q, which it wrote nothing of", text.field, text.markdown)
 		}
 	}
 
 	requireNoTrees(t, "the conversion's report", convert(unasked.Artifact.Slug, false, false))
-	for _, texts := range risks {
-		for _, text := range texts {
-			requireStoredTree(t, rig.database, "a converted risk's "+text.field, text.markdown)
-		}
+	for _, text := range written {
+		requireStoredTree(t, rig.database, "a converted "+text.field, text.markdown)
 	}
 
 	converted := convert(rig.slug, false, true)
-	requireRisksTrees(t, "the conversion's report", converted, "risks.", risks)
+	requireTextTrees(t, "the conversion's report", converted, "lens.", verdict, nil)
+	requireListTrees(t, "the conversion's report", converted, "risks.", risks)
 	lens := decodeBody[PremortemReport](t, converted).Lens.Address
 	if lens == nil {
 		t.Fatalf("the conversion names no lens: %s", converted.Body.String())
 	}
 	target := "/api/v1/lenses?on=" + url.QueryEscape(*lens)
-	requireRisksTrees(t, "GET "+target, treesRequest(t, rig.handler, target, true), "lens.risks.", risks)
+	read := treesRequest(t, rig.handler, target, true)
+	requireTextTrees(t, "GET "+target, read, "lens.", verdict, nil)
+	requireListTrees(t, "GET "+target, read, "lens.risks.", risks)
 	requireNoTrees(t, "GET "+target, treesRequest(t, rig.handler, target, false))
 }
 
@@ -182,9 +244,7 @@ func fieldsOf(texts []writtenText) []string {
 // bodyOf is a write's body: each member of fixed, and each of texts under its field.
 func bodyOf(fixed map[string]any, texts []writtenText) map[string]any {
 	body := make(map[string]any, len(fixed)+len(texts))
-	for key, value := range fixed {
-		body[key] = value
-	}
+	maps.Copy(body, fixed)
 	for _, text := range texts {
 		body[text.field] = text.markdown
 	}
@@ -207,15 +267,15 @@ func postTrees(t *testing.T, handler http.Handler, target string, body map[strin
 	return response
 }
 
-// requireRisksTrees is requireTextTrees for each risk of the list the answer holds under at, the
-// risk at index i holding the texts risks[i], and no risk past them.
-func requireRisksTrees(t *testing.T, what string, answer *httptest.ResponseRecorder, at string, risks [][]writtenText) {
+// requireListTrees is requireTextTrees for each item of the list the answer holds under at, the
+// item at index i holding the texts items[i], and no item past them.
+func requireListTrees(t *testing.T, what string, answer *httptest.ResponseRecorder, at string, items [][]writtenText) {
 	t.Helper()
-	for index, texts := range risks {
+	for index, texts := range items {
 		requireTextTrees(t, what, answer, at+strconv.Itoa(index)+".", texts, nil)
 	}
-	if _, held := valueAt(t, answer, at+strconv.Itoa(len(risks))); held {
-		t.Errorf("%s holds more than the %d risks written under %s: %s", what, len(risks), at, answer.Body.String())
+	if _, held := valueAt(t, answer, at+strconv.Itoa(len(items))); held {
+		t.Errorf("%s holds more than the %d items written under %s: %s", what, len(items), at, answer.Body.String())
 	}
 }
 
