@@ -18,17 +18,19 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
-// GitHub, Slack and Ghost Wispr redeliver a webhook under the delivery id it first carried (GitHub's
-// X-GitHub-Delivery GUID, Slack's event_id, Ghost Wispr's X-GhostWispr-Delivery). When the first
-// attempt already reached the stream — it was answered too slowly, or failed after publishing part
-// of a fan-out — the redelivery must not put a second copy there. A different delivery id must.
+// GitHub and Slack redeliver a webhook under the delivery id it first carried (GitHub's
+// X-GitHub-Delivery GUID, Slack's event_id). When the first attempt already reached the stream —
+// it was answered too slowly, or failed after publishing part of a fan-out — the redelivery must
+// not put a second copy there. A different delivery id must.
 
 const redeliverySecret = "redelivery-secret"
 
 func TestWebhookRedelivery_AGitHubRedeliveryLandsOnceAndAnotherDeliveryLands(t *testing.T) {
+	t.Parallel()
 	env := setupTestEnv(t)
 	handler := webhook.GitHubHandler(redeliverySecret, "@legion", "", env.client, refusingRecorder{t}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	body := `{
@@ -52,6 +54,7 @@ func TestWebhookRedelivery_AGitHubRedeliveryLandsOnceAndAnotherDeliveryLands(t *
 // One GitHub delivery fans out to several topics under one dedupe key (a comment that mentions the
 // trigger): each copy lands once, and the redelivery adds none.
 func TestWebhookRedelivery_AGitHubFanOutLandsOncePerTopic(t *testing.T) {
+	t.Parallel()
 	env := setupTestEnv(t)
 	handler := webhook.GitHubHandler(redeliverySecret, "@legion", "", env.client, refusingRecorder{t}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	body := `{
@@ -77,6 +80,7 @@ func TestWebhookRedelivery_AGitHubFanOutLandsOncePerTopic(t *testing.T) {
 }
 
 func TestWebhookRedelivery_ASlackRetryLandsOnceAndAnotherEventLands(t *testing.T) {
+	t.Parallel()
 	env := setupTestEnv(t)
 	handler := webhook.SlackHandler(redeliverySecret, env.client, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	event := func(eventID string) string {
@@ -97,6 +101,7 @@ func TestWebhookRedelivery_ASlackRetryLandsOnceAndAnotherEventLands(t *testing.T
 // posting an alert, say — used to wake an agent with an empty summary and a payload that held no
 // words at all. End to end, over a signed post, those words must reach the stream.
 func TestSlackAttachmentWordsReachTheStream(t *testing.T) {
+	t.Parallel()
 	env := setupTestEnv(t)
 	handler := webhook.SlackHandler(redeliverySecret, env.client, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	body := `{"type":"event_callback","team_id":"T1","event_id":"Ev_attachment_1","event":{"type":"message","subtype":"bot_message","channel":"C1","bot_id":"B1","username":"datadog","ts":"1700000000.000100","text":"","attachments":[{"title":"[Triggered] CPU load high","text":"host web-1 is at 97% for 10 minutes","fallback":"[Triggered] CPU load high"}]}}`
@@ -116,21 +121,6 @@ func TestSlackAttachmentWordsReachTheStream(t *testing.T) {
 	}
 	if want := "[Triggered] CPU load high\nhost web-1 is at 97% for 10 minutes"; payload["text"] != want {
 		t.Fatalf("payload text = %q, want %q", payload["text"], want)
-	}
-}
-
-func TestWebhookRedelivery_AGhostWisprRedeliveryLandsOnceAndAnotherDeliveryLands(t *testing.T) {
-	env := setupTestEnv(t)
-	handler := webhook.GhostWisprHandler(redeliverySecret, env.client, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
-	body := `{"event_type":"summary_ready","payload":{"session_id":"20260326041629","type":"summary_ready"}}`
-
-	postGhostWispr(t, handler, "gw-1", body)
-	postGhostWispr(t, handler, "gw-1", body) // Ghost Wispr's redelivery
-	postGhostWispr(t, handler, "gw-2", body)
-
-	got := streamDedupeKeys(t, env, contracts.GhostWisprSubject("20260326041629", "summary.ready"))
-	if want := []string{"ghostwispr.gw-1", "ghostwispr.gw-2"}; !slices.Equal(got, want) {
-		t.Fatalf("stream holds %v on the summary topic, want %v", got, want)
 	}
 }
 
@@ -177,15 +167,6 @@ func postSlack(t *testing.T, handler http.Handler, body string) {
 	serveOK(t, handler, req)
 }
 
-func postGhostWispr(t *testing.T, handler http.Handler, delivery, body string) {
-	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/webhook/ghostwispr", strings.NewReader(body))
-	req.Header.Set("X-GhostWispr-Delivery", delivery)
-	req.Header.Set("X-GhostWispr-Event", "summary_ready")
-	req.Header.Set("X-GhostWispr-Signature", "sha256="+hmacHex(redeliverySecret, body))
-	serveOK(t, handler, req)
-}
-
 // serveOK serves req and requires 200: the sender marks a delivery successful only then, so a
 // redelivery the stream recognises must still be answered 200.
 func serveOK(t *testing.T, handler http.Handler, req *http.Request) {
@@ -227,8 +208,9 @@ func streamEnvelopes(t *testing.T, env *testEnv, subject string) []contracts.Env
 		t.Fatalf("read %s: %v", subject, err)
 	}
 	defer func() { _ = sub.Unsubscribe() }()
+	ctx := testwait.Context(t)
 	for range held {
-		msg, err := sub.NextMsg(5 * time.Second)
+		msg, err := sub.NextMsgWithContext(ctx)
 		if err != nil {
 			t.Fatalf("read message %d of %d on %s: %v", len(items)+1, held, subject, err)
 		}
@@ -259,6 +241,7 @@ func streamDedupeKeys(t *testing.T, env *testEnv, subject string) []string {
 // landed and must publish the ones that did not, so the event ends up on each of its topics
 // exactly once. Without the MsgId the first topic holds two copies of one delivery.
 func TestWebhookRedelivery_AFanOutThatFailedPartWayIsCompletedByTheRedelivery(t *testing.T) {
+	t.Parallel()
 	env := setupTestEnv(t)
 	body := `{
 		"action": "created",
@@ -308,11 +291,11 @@ type failAfter struct {
 	published int
 }
 
-func (p *failAfter) PublishWithin(ctx context.Context, item contracts.Envelope) error {
+func (p *failAfter) PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error {
 	if p.published >= p.after {
 		return fmt.Errorf("publish refused after %d envelopes", p.after)
 	}
-	if err := p.inner.PublishWithin(ctx, item); err != nil {
+	if err := p.inner.PublishEachWithin(ctx, item, published); err != nil {
 		return err
 	}
 	p.published++

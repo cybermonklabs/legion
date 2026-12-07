@@ -39,7 +39,7 @@ func TestAFreshLaunchEnrollsAtRegistrationWithTheSession(t *testing.T) {
 	}
 }
 
-// In an issue pod six role processes share one pod uid, so the broker tells their enrollments
+// In an issue pod every role process shares one pod uid, so the broker tells their enrollments
 // apart by slot: the pod's real uid stays the identity the broker verifies against the projected
 // token, and the slot is the daemon's own `<role>-g<generation>`, never the composed incarnation.
 func TestAnIssuePodProcessEnrollsWithItsPodUIDAndRoleSlot(t *testing.T) {
@@ -75,9 +75,9 @@ func TestAResumedClaimEnrollsOnItsHello(t *testing.T) {
 	if got := broker.revocations(); len(got) != 1 || got[0] != first {
 		t.Fatalf("the suspension revoked %v, want [%s]", got, first)
 	}
-	h.must(RequestResume{Claim: h.token})
+	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
 	h.wantState(StateLaunching)
-	h.helloWithIdentity() // the resumed pod's hello: the claim already records its session
+	h.helloWithIdentity()
 	enrollments := broker.enrolled()
 	if len(enrollments) != 2 || enrollments[1].Session != session || enrollments[1].PodUID != h.locator().Incarnation ||
 		enrollments[1].PodUID == enrollments[0].PodUID {
@@ -96,7 +96,7 @@ func TestEveryEndOfAProcessRevokesItsEnrollment(t *testing.T) {
 		"found gone":           func(h *harness) { h.observe(runtime.Gone) },
 		"not the recorded pod": func(h *harness) { h.observe(runtime.NotRecordedProcess) },
 		"suspended":            func(h *harness) { h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator}) },
-		"stopped":              func(h *harness) { h.must(RequestStop{Claim: h.token}) },
+		"stopped":              func(h *harness) { h.must(RequestStop{Claim: h.token, By: SuspendedByOperator}) },
 		"the agent exited":     func(h *harness) { h.exit() },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -149,12 +149,12 @@ func TestAFailedRevocationIsRetriedThenLeftToTheLease(t *testing.T) {
 	h.helloWithIdentity()
 	h.register()
 	id := h.claim().Enrollment.ID
-	h.observe(runtime.Gone) // the first attempt runs on the machine's goroutine and fails
+	h.observe(runtime.Gone)
 	if got := broker.revocations(); len(got) != 0 {
 		t.Fatalf("revoked %v before any retry", got)
 	}
-	h.advance(revokeRetryDelay) // the second attempt, from the clock; fails
-	h.advance(revokeRetryDelay) // the third succeeds
+	h.advance(revokeRetryDelay)
+	h.advance(revokeRetryDelay)
 	if got := broker.revocations(); len(got) != 1 || got[0] != id {
 		t.Fatalf("revocations %v after two failures, want [%s] on the third attempt", got, id)
 	}
@@ -236,7 +236,7 @@ func TestAnEnrollmentHeldPastTheHelloTokensExpiryPresentsAFreshToken(t *testing.
 		t.Fatalf("enrolled %+v while the login was pending", c.Enrollment)
 	}
 
-	h.clock.Advance(80 * time.Minute) // the login is approved long after the hello
+	h.clock.Advance(80 * time.Minute)
 	broker.enrollErr = nil
 	fresh := podToken(h.clock.Now().Add(time.Hour))
 	h.conn.SetAgentSecretsToken(fresh)
@@ -316,7 +316,7 @@ func TestAShimThatCannotReadItsTokenAgainWaitsForItsNextHello(t *testing.T) {
 	if refused := h.logs.lines("agent-secrets: enrollment refused"); len(refused) != 0 {
 		t.Fatalf("the expired token reached the broker: %q", refused)
 	}
-	h.helloWithToken(podToken(h.clock.Now().Add(time.Hour))) // the shim reconnected
+	h.helloWithToken(podToken(h.clock.Now().Add(time.Hour)))
 	if c := h.claim(); c.Enrollment == nil {
 		t.Fatal("the fresh hello did not enroll")
 	}
@@ -325,7 +325,7 @@ func TestAShimThatCannotReadItsTokenAgainWaitsForItsNextHello(t *testing.T) {
 func TestATokenRequestTheTransportLosesIsRetriedOnTheNextAliveObservation(t *testing.T) {
 	h := newHarness(t)
 	broker := h.withSecrets()
-	h.conn.FailAgentSecretsToken(errors.New("worker-stream: agent-secrets-token: no answer on the worker stream within the RPC timeout"))
+	h.conn.FailAgentSecretsToken(errors.New("worker-stream: agent-secrets-token: no answer on the worker stream within the request's reply deadline"))
 	h.launch()
 	h.helloWithToken(podToken(h.clock.Now().Add(-time.Minute)))
 	h.register()
@@ -357,7 +357,7 @@ func TestAPermanentEnrollmentRefusalWaitsForTheNextHello(t *testing.T) {
 	if lines := h.logs.lines("agent-secrets: enrollment refused", "POD_IDENTITY_MISMATCH"); len(lines) != 1 {
 		t.Fatalf("log %q", h.logs.lines("agent-secrets"))
 	}
-	h.helloWithIdentity() // the shim reconnected with a fresh token
+	h.helloWithIdentity()
 	if c := h.claim(); c.Enrollment == nil {
 		t.Fatal("the fresh hello did not enroll")
 	}

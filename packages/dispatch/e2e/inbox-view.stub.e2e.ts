@@ -1,15 +1,18 @@
-/** The Inbox's **View** menu and its **Filter** bar over one fixed list: what a row wears, what
+/** @stack stub
+ *  The Inbox's **View** menu and its **Filter** bar over one fixed list: what a row wears, what
  *  each of the five fields filters, bands and orders by, how a band folds, and how the two
  *  columns are sized.
  *
  *  Every row here reads what the page draws over one answer - boxes, counts, bands, an order
  *  the SPA computes and a width the reader's browser keeps - so each runs against a recording
- *  rather than against a harness (packages/dispatch/README.md, "The stubbed layer"). The row
- *  that follows a hundred and twenty threads through a live priority change stayed in
+ *  rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+ *  The row that follows a hundred and twenty threads through a live priority change stayed in
  *  `inbox-view.e2e.ts`.
  */
 import { expect } from "@playwright/test";
 
+import { CONTROL, NARROW_BELOW } from "../web/src/components/control-names";
+import { control, controlRow } from "./filters";
 import { inboxList, inboxPane } from "./inbox-pane";
 import {
   bandHeadings,
@@ -26,6 +29,7 @@ import {
   valuesOf,
 } from "./inbox-view";
 import { stubbed } from "./stub/stub-test";
+import { barDesign, designOf, readBar } from "./table-controls";
 
 /** The eleven rows, and when each was last written in - what `newest` orders by, which the two
  *  reads answer. The map travels as its entries, a scene being JSON. */
@@ -34,7 +38,7 @@ const test = stubbed(async () => {
   return { ...seeded, at: [...(await lastActivity())] };
 });
 
-test("a row wears its marks without overlap, shows its issue key whole, and the bar holds three buttons @pr", async ({
+test("a row wears its marks without overlap, shows its issue key whole, and the bar holds the switch, Filter, View and More, with New message last @pr", async ({
   page,
   scene,
 }) => {
@@ -113,14 +117,28 @@ test("a row wears its marks without overlap, shows its issue key whole, and the 
   }
   expect(lefts.size).toBe(1);
 
-  // The bar carries three buttons and no other control of this issue's.
+  // View changes place with the bar's width. Mark all read always stays in More.
   await page.goto("/");
   await expect(page.locator("[data-inbox-row]").first()).toBeVisible();
-  await expect(page.locator("[data-inbox-bar] button")).toHaveText([
-    "Filter",
-    "Mark all read",
-    "View",
-  ]);
+  const bar = controlRow(page);
+  // The count stands for the asks that wait on the reader, so the bar is read once it says them.
+  await expect(bar.getByRole("button", { name: /^Blocked on you: 5 items\b/ })).toBeVisible();
+  const reading = await readBar(bar);
+  const narrow = reading.width < NARROW_BELOW;
+  expect(designOf(reading), `the bar, ${Math.round(reading.width)}px wide`).toEqual(
+    barDesign("Inbox", narrow)
+  );
+  expect(reading.controls[1]?.shown, "Blocked on you's words").toBe(
+    narrow ? "You · 5" : "Blocked on you 5"
+  );
+  await control(bar, CONTROL.moreMenu).click();
+  const more = page.getByRole("menu", { name: "More" });
+  for (const item of narrow ? ["View", "Mark all read"] : ["Mark all read"]) {
+    await expect(
+      more.getByRole("menuitem", { exact: true, name: item }),
+      `More holds no ${item}`
+    ).toBeVisible();
+  }
 });
 
 test("each of the five fields filters, bands and orders the list @pr", async ({ page, scene }) => {
@@ -138,8 +156,9 @@ test("each of the five fields filters, bands and orders the list @pr", async ({ 
     const options = await openField(page, field);
     const offeredOptions = options.getByRole("option");
     // The assignee field offers one row more than its values: `Unassigned` is offered always and
-    // first, whatever the list holds (`features/inbox/AssigneeFilter.tsx`), and every project
-    // names a default assignee, so no row the server answers is nobody's and that row reads 0.
+    // first, whatever the list holds (the Assignee field of `features/inbox/Inbox.tsx`), and
+    // every project names a default assignee, so no row the server answers is nobody's and that
+    // row reads 0.
     const offered = values.length + (field === "assignee" ? 1 : 0);
     // `count()` waits for nothing, so the popover's rows are waited for before they are
     // counted: every value of this field, plus `none` where the field has one.
@@ -259,10 +278,16 @@ test("the divider resizes the two columns, the width survives a reload, and the 
   const pane = inboxPane(page);
   await expect(pane).toBeVisible();
 
+  // The list's column is its grid track: the list's box reaches 20 px past it into the page's
+  // inset (its negative left margin), room for a row checkbox's press square.
   const widths = async (): Promise<{ list: number; pane: number }> => {
-    const [listBox, paneBox] = await Promise.all([list.boundingBox(), pane.boundingBox()]);
+    const [listBox, paneBox, reach] = await Promise.all([
+      list.boundingBox(),
+      pane.boundingBox(),
+      list.evaluate((element) => Number.parseFloat(getComputedStyle(element).marginLeft)),
+    ]);
     if (listBox === null || paneBox === null) throw new Error("the Inbox drew one column");
-    return { list: listBox.width, pane: paneBox.width };
+    return { list: listBox.width + reach, pane: paneBox.width };
   };
   const opened = await widths();
   expect(opened.pane / (opened.pane + opened.list)).toBeCloseTo(0.6, 2);

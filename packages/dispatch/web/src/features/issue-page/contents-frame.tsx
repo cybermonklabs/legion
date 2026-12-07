@@ -1,22 +1,20 @@
 import { type ReactNode, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useLocation } from "react-router-dom";
 
+import { pageHairBorder, pagePaneBg, pagePaperBg } from "../../theme/classes";
 import {
   focusVisibleRing,
-  pageHairBorder,
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaneBg,
-  pagePaperBg,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { useDialog, useMediaQuery } from "../shell/useDialog";
 import { ContentsChosen } from "./contents-chosen";
 import { issueAddress } from "./issue-address";
 import { pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
-import { isFilter } from "./presets";
 import type { SlotProps } from "./slot-props";
 import { ContentsSlot } from "./slots/contents";
 
@@ -32,8 +30,9 @@ export const PAGE_INSET = "px-3.5 md:px-7";
  * The Contents pane at the left of the issue page (R14, R8, the
  * prototype's `#left`), which draws `slots/contents.tsx`. It is drawn from 1024 px up with no
  * view on, beside the outline; under a view it is not drawn, and the view's body has the whole
- * width (the architect's ruling 5). Below 1024 px the same slot is in the sheet the Outline
- * control opens (`OutlineSheet`).
+ * width (the architect's ruling 5), and neither is it on Dashboard, which draws no outline
+ * (dispatch://INFRA-5702/spec#b-r-new-page). Below 1024 px the same slot is in the sheet the
+ * Outline control opens (`OutlineSheet`).
  *
  * It stands under the band that stays at the top of the screen (`identity-block.ts`'s
  * `--issue-identity-height`), as tall as the window less that band, and scrolls what it holds
@@ -41,8 +40,11 @@ export const PAGE_INSET = "px-3.5 md:px-7";
  */
 export function IssueContentsPane(props: SlotProps): ReactNode {
   const paned = useMediaQuery(CONTENTS_PANE_QUERY);
-  const viewOn = isFilter(issueAddress(props.route, "", "", undefined).preset);
-  if (!paned || viewOn) return null;
+  const { hash, search } = useLocation();
+  // Only Conversation draws the outline beside it: every filter draws its own view, and the
+  // issue's own address opens Dashboard unless it names a node or a words filter.
+  const outline = issueAddress(props.route, search, hash, undefined).preset === "conversation";
+  if (!paned || !outline) return null;
   return (
     <aside
       aria-label={CONTROL_LABELS.contents}
@@ -85,7 +87,14 @@ export function OutlineSheet({
         aria-expanded={open}
         aria-haspopup="dialog"
         className={`shrink-0 rounded-lg border px-3 py-1.5 text-sm leading-5 font-semibold ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
-        onClick={() => setOpen(true)}
+        onClick={(event) => {
+          // The sheet gives the focus back to what held it as it opened. Safari focuses no button
+          // a pointer presses, and a press here that closed the view chooser's menu took the
+          // focus off the menu to the body: so the control takes it first, and Escape and Close
+          // come back to it.
+          event.currentTarget.focus();
+          setOpen(true);
+        }}
         type="button"
         {...pageChrome}
       >
@@ -100,7 +109,7 @@ export function OutlineSheet({
             <div
               aria-label={CONTROL_LABELS.contents}
               aria-modal="true"
-              className={`fixed inset-x-0 top-14 bottom-0 z-50 flex flex-col rounded-t-[14px] shadow-[0_-10px_30px_rgba(0,0,0,0.2)] ${pagePaneBg} ${pageInkText}`}
+              className={`fixed inset-x-0 top-14 bottom-0 z-50 flex flex-col rounded-t-[14px] shadow-[0_-10px_30px_var(--color-contents-shadow)] ${pagePaneBg} ${pageInkText}`}
               data-testid="issue-outline-sheet"
               ref={dialog.containerRef}
               role="dialog"

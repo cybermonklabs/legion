@@ -26,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/testpool"
 )
 
 const deviceGrant = "urn:ietf:params:oauth:grant-type:device_code"
@@ -42,6 +44,9 @@ type fixture struct {
 	dsn      string
 	pool     *pgxpool.Pool
 	provider *oauth.Provider
+	// store is the store the provider runs on, for a test that sets what a deployment sets on it
+	// before the broker serves (SetSessionPairs).
+	store *oauthstore.Store
 
 	mu        sync.Mutex
 	userCodes []string
@@ -67,7 +72,7 @@ func newFixtureWith(t *testing.T, adjust func(*oauth.Config)) *fixture {
 // test starts a second broker process beside a first.
 func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture {
 	t.Helper()
-	pool, err := pgxpool.New(context.Background(), dsn)
+	pool, err := testpool.NewPool(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("open pool: %v", err)
 	}
@@ -85,14 +90,14 @@ func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture
 		RefreshLifetime: time.Hour,
 		ProofSkew:       10 * time.Second,
 		VerificationURL: "https://dispatch.example/credentials/machine",
-		Exchange:        oauth.ExchangeConfig{Policy: newPolicy(t, nil, nil)},
+		Exchange:        oauth.ExchangeConfig{Registry: identities{}.registry(t)},
 	}
 	adjust(&cfg)
 	provider, err := oauth.New(cfg, store)
 	if err != nil {
 		t.Fatalf("oauth.New: %v", err)
 	}
-	f := &fixture{dsn: dsn, pool: pool, provider: provider}
+	f := &fixture{dsn: dsn, pool: pool, provider: provider, store: store}
 	hooks := oauth.TokenHooks{
 		Before: func(_ context.Context, _ oauth2.GrantType, _ map[string]any) error {
 			f.mu.Lock()
@@ -234,6 +239,18 @@ func (f *fixture) newCredential(t *testing.T) string {
 	return id
 }
 
+// newSignInCredential inserts a Dispatch sign-in's launcher credential holding scopes, as an
+// approval mints one (its dispatch_scopes is written once, at the insert).
+func (f *fixture) newSignInCredential(t *testing.T, scopes []string) string {
+	t.Helper()
+	id := uuid.NewString()
+	if _, err := f.pool.Exec(context.Background(), `insert into launcher_credentials (id, operator, host, key_thumbprint, public_jwk, expires_at, dispatch_scopes)
+		values ($1, 'ada@example.com', 'example-host', $2, '{}'::jsonb, now() + interval '30 days', $3)`, id, "thumbprint-"+id, scopes); err != nil {
+		t.Fatalf("insert launcher_credentials: %v", err)
+	}
+	return id
+}
+
 // login runs a device login with key to its first token pair, answering its refresh token.
 func (f *fixture) login(t *testing.T, key *ecdsa.PrivateKey) string {
 	t.Helper()
@@ -271,6 +288,7 @@ func newKey(t *testing.T) *ecdsa.PrivateKey {
 }
 
 func TestDeviceAuthorizationOmitsTheCompleteURI(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	status, header, body := f.post(t, "/device_authorization", url.Values{
 		"client_id": {oauthwire.ClientID}, "scope": {"machine"}, "dpop_jkt": {thumbprint(t, newKey(t))},
@@ -304,6 +322,7 @@ func TestDeviceAuthorizationOmitsTheCompleteURI(t *testing.T) {
 
 // A request onRequest refuses is answered with its broker code and stores no device code.
 func TestARefusedDeviceRequestStoresNothing(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.refuse = &oauth.Refusal{Status: http.StatusBadRequest, Code: "REQUEST_INVALID", Message: "the request object does not verify"}
 	status, _, body := f.post(t, "/device_authorization", url.Values{"client_id": {oauthwire.ClientID}, "scope": {"machine"}}, nil)
@@ -322,6 +341,7 @@ func TestARefusedDeviceRequestStoresNothing(t *testing.T) {
 }
 
 func TestARateLimitRefusalNamesItsRetryAfter(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.refuse = &oauth.Refusal{Status: http.StatusTooManyRequests, Code: "RATE_LIMITED", Message: "too many", RetryAfter: 30}
 	status, header, body := f.post(t, "/device_authorization", url.Values{"client_id": {oauthwire.ClientID}}, nil)
@@ -335,6 +355,7 @@ func TestARateLimitRefusalNamesItsRetryAfter(t *testing.T) {
 // that code again as the member code every other refusal of the broker has, which is where the
 // answer's record reads it; it carries nothing else.
 func TestWriteRefusalNamesItsCodeBesideItsOAuthMembers(t *testing.T) {
+	t.Parallel()
 	w := httptest.NewRecorder()
 	oauth.WriteRefusal(w, &oauth.Refusal{Status: http.StatusBadRequest, Code: "REQUEST_INVALID", Message: "the request object does not verify"})
 	var body map[string]any
@@ -351,6 +372,7 @@ func TestWriteRefusalNamesItsCodeBesideItsOAuthMembers(t *testing.T) {
 }
 
 func TestTheTokenEndpointWaitsUntilTheCodeIsApproved(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	key := newKey(t)
 	deviceCode, userCode := f.authorize(t, key)
@@ -385,6 +407,7 @@ func TestTheTokenEndpointWaitsUntilTheCodeIsApproved(t *testing.T) {
 // poll's time by writing back the device code it read. That write landing after an approval
 // committed leaves the approval in place, so the next poll is issued its tokens.
 func TestAPollThatReadThePendingCodeBeforeTheApprovalKeepsTheApproval(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	key := newKey(t)
 	deviceCode, userCode := f.authorize(t, key)
@@ -414,6 +437,7 @@ func TestAPollThatReadThePendingCodeBeforeTheApprovalKeepsTheApproval(t *testing
 // clock as far off as BROKER_PROOF_SKEW_SECONDS allows every other broker proof, not the library's
 // ten seconds, and refuses one past it.
 func TestATokenRequestsDPoPSkewIsTheBrokersProofSkew(t *testing.T) {
+	t.Parallel()
 	f := newFixtureWith(t, func(c *oauth.Config) { c.ProofSkew = time.Minute })
 	key := newKey(t)
 	first := f.login(t, key)
@@ -445,6 +469,7 @@ func TestATokenRequestsDPoPSkewIsTheBrokersProofSkew(t *testing.T) {
 }
 
 func TestADeniedCodeAnswersAccessDenied(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	key := newKey(t)
 	deviceCode, userCode := f.authorize(t, key)
@@ -457,6 +482,7 @@ func TestADeniedCodeAnswersAccessDenied(t *testing.T) {
 }
 
 func TestApprovingAnUnknownCodeIsNotFound(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	if err := f.provider.ApproveDevice(context.Background(), "ABCD-EFGH", true, nil); !errors.Is(err, oauth2.ErrNotFound) {
 		t.Fatalf("ApproveDevice(unknown) = %v, want oauth2.ErrNotFound", err)
@@ -464,6 +490,7 @@ func TestApprovingAnUnknownCodeIsNotFound(t *testing.T) {
 }
 
 func TestTheTokenEndpointRefusesAProofFromAnotherKey(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	keyA, keyB := newKey(t), newKey(t)
 	deviceCode, userCode := f.authorize(t, keyA)
@@ -482,6 +509,7 @@ func TestTheTokenEndpointRefusesAProofFromAnotherKey(t *testing.T) {
 }
 
 func TestARefreshRotatesAndTheOldTokenIsRefusedAfterItsGrace(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	key := newKey(t)
 	first := f.login(t, key)
@@ -523,6 +551,7 @@ func (f *fixture) shiftGrace(t *testing.T, elapsed time.Duration) {
 // five minutes, so a helper whose answer was lost and whose retries back off past a minute still
 // keeps its login, and the token it is answered refreshes on.
 func TestALostRefreshAnswerRetriedTwoMinutesLaterKeepsTheLogin(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	key := newKey(t)
 	first := f.login(t, key)
@@ -548,6 +577,7 @@ func TestALostRefreshAnswerRetriedTwoMinutesLaterKeepsTheLogin(t *testing.T) {
 // grace ends the tokens its earlier redemption issued, so the family never forks into two live
 // branches; the earlier branch's token, presented afterwards, is a reuse.
 func TestTwoRedemptionsWithinTheGraceLeaveOneBranch(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	key := newKey(t)
 	first := f.login(t, key)
@@ -573,6 +603,7 @@ func TestTwoRedemptionsWithinTheGraceLeaveOneBranch(t *testing.T) {
 }
 
 func TestReusingARotatedTokenEndsTheLogin(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	key := newKey(t)
 	first := f.login(t, key)
@@ -595,6 +626,7 @@ func TestReusingARotatedTokenEndsTheLogin(t *testing.T) {
 // TestReusingARotatedTokenEndsTheLoginAfterASweep: a family whose newest token is live keeps its
 // rotated rows through a sweep, so a replay is still found and still revokes the family.
 func TestReusingARotatedTokenEndsTheLoginAfterASweep(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	key := newKey(t)
 	first := f.login(t, key)
@@ -618,6 +650,7 @@ func TestReusingARotatedTokenEndsTheLoginAfterASweep(t *testing.T) {
 }
 
 func TestBeforeCanRefuse(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	key := newKey(t)
 	refreshToken := f.login(t, key)
@@ -638,6 +671,7 @@ func TestBeforeCanRefuse(t *testing.T) {
 // takes as the login's end; any other Before error (a lost database connection) is a 500
 // server_error the client retries, and the refresh token stays redeemable.
 func TestABeforeFailureIsAServerError(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	key := newKey(t)
 	refreshToken := f.login(t, key)
@@ -657,11 +691,12 @@ func TestABeforeFailureIsAServerError(t *testing.T) {
 // TestNewRefusesAConfigurationItCouldNotServe: every lifetime and the proof skew must be
 // positive, the secret long enough, and an issuer named must be named whole.
 func TestNewRefusesAConfigurationItCouldNotServe(t *testing.T) {
+	t.Parallel()
 	secret := make([]byte, 32)
 	sound := oauth.Config{
 		Secret: secret, DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour,
 		VerificationURL: "https://dispatch.example/credentials/machine", ProofSkew: time.Minute,
-		Exchange: oauth.ExchangeConfig{Policy: newPolicy(t, nil, nil)},
+		Exchange: oauth.ExchangeConfig{Registry: identities{}.registry(t)},
 	}
 	for name, spoil := range map[string]func(*oauth.Config){
 		"no device lifetime":          func(c *oauth.Config) { c.DeviceLifetime = 0 },
@@ -670,8 +705,11 @@ func TestNewRefusesAConfigurationItCouldNotServe(t *testing.T) {
 		"no access lifetime":          func(c *oauth.Config) { c.AccessLifetime = 0 },
 		"no proof skew":               func(c *oauth.Config) { c.ProofSkew = 0 },
 		"a secret too short":          func(c *oauth.Config) { c.Secret = make([]byte, 31) },
-		"an issuer configured in part": func(c *oauth.Config) {
-			c.Exchange.Kubernetes = oauth.IssuerConfig{Issuer: "https://kubernetes.example"}
+		// An issuer configured in part is refused where the registry is built
+		// (identity.TokenType.Validate, TestTokenTypesAreTheConfiguredOnes); what oauth.New holds
+		// is a configured type it could not serve.
+		"a machine's type with nothing to mint its credential": func(c *oauth.Config) {
+			c.Exchange.Registry = identities{googleIssuer: issuer{URL: "https://accounts.example", Audience: "broker-machines", Keys: oidc.NewKeysAt("https://accounts.example/keys")}}.registry(t)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -685,6 +723,7 @@ func TestNewRefusesAConfigurationItCouldNotServe(t *testing.T) {
 }
 
 func TestNormalizeUserCode(t *testing.T) {
+	t.Parallel()
 	for typed, want := range map[string]string{
 		"ABCD-EFGH":   "ABCD-EFGH",
 		"abcd-efgh":   "ABCD-EFGH",
@@ -700,6 +739,7 @@ func TestNormalizeUserCode(t *testing.T) {
 }
 
 func TestNewUserCodeIsTheBrokersFormat(t *testing.T) {
+	t.Parallel()
 	for range 50 {
 		code, err := oauth.NewUserCode()
 		if err != nil {

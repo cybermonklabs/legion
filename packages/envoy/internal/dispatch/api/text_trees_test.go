@@ -3,7 +3,9 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -12,25 +14,38 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// requireStoredTree fails unless the table holds the display tree of text, in the mode a read
-// serves, as the bytes pmdoc.DisplayJSON answers: what the write stored is what a read would have
-// built, so a read after a restart serves it in place of reading the markdown again.
+// requireStoredTree fails unless the table holds the display tree of text, in the latest mode a
+// read of any stored text but a body serves, as the bytes pmdoc.DisplayJSON answers: what the
+// write stored is what a read would have built, so a read after a restart serves it in place of
+// reading the markdown again.
 func requireStoredTree(t *testing.T, database *store.Store, what, text string) {
+	t.Helper()
+	requireStoredTreeIn(t, database, pmdoc.DisplayLatest, what, text)
+}
+
+// requireStoredBodyTree is requireStoredTree for a body - a comment's, a message's, a broadcast's
+// or a reply's - which every write stores, and every read serves, in the body mode.
+func requireStoredBodyTree(t *testing.T, database *store.Store, what, text string) {
+	t.Helper()
+	requireStoredTreeIn(t, database, pmdoc.DisplayBody, what, text)
+}
+
+// requireStoredTreeIn is requireStoredTree in mode.
+func requireStoredTreeIn(t *testing.T, database *store.Store, mode pmdoc.DisplayMode, what, text string) {
 	t.Helper()
 	if text == "" {
 		t.Fatalf("%s: the test's text is empty, which has no tree and stores no row", what)
 	}
-	stored, err := texttrees.New(database.Pool).Read(
-		context.Background(), pmdoc.DisplayLatest, [][32]byte{pmdoc.TextSum(text)},
-	)
+	key := texttrees.Key{Sum: pmdoc.TextSum(text), Mode: mode}
+	stored, err := texttrees.New(database.Pool).ReadKeys(context.Background(), []texttrees.Key{key})
 	if err != nil {
 		t.Fatalf("%s: read the stored tree: %v", what, err)
 	}
-	tree, held := stored[pmdoc.TextSum(text)]
+	tree, held := stored[key]
 	if !held {
-		t.Fatalf("%s: the table holds no display tree of %q", what, text)
+		t.Fatalf("%s: the table holds no display tree of %q in mode %d", what, text, mode)
 	}
-	if want := pmdoc.DisplayJSON(text, pmdoc.DisplayLatest); !bytes.Equal(tree, want) {
+	if want := pmdoc.DisplayJSON(text, mode); !bytes.Equal(tree, want) {
 		t.Errorf("%s: the stored tree of %q is\n\t%s\nwant\n\t%s", what, text, tree, want)
 	}
 }
@@ -68,7 +83,7 @@ func TestEveryWriteOfAStoredTextStoresItsDisplayTree(t *testing.T) {
 			t.Fatalf("create the comment: status=%d body=%s", created.Code, created.Body.String())
 		}
 		comment := decodeBody[model.Comment](t, created)
-		requireStoredTree(t, database, "a comment create", comment.Body)
+		requireStoredBodyTree(t, database, "a comment create", comment.Body)
 
 		t.Run("its edit", func(t *testing.T) {
 			edited := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+comment.ID,
@@ -76,7 +91,7 @@ func TestEveryWriteOfAStoredTextStoresItsDisplayTree(t *testing.T) {
 			if edited.Code != http.StatusOK {
 				t.Fatalf("edit the comment: status=%d body=%s", edited.Code, edited.Body.String())
 			}
-			requireStoredTree(t, database, "a comment edit", decodeBody[model.Comment](t, edited).Body)
+			requireStoredBodyTree(t, database, "a comment edit", decodeBody[model.Comment](t, edited).Body)
 		})
 
 		t.Run("a reply to it", func(t *testing.T) {
@@ -85,7 +100,7 @@ func TestEveryWriteOfAStoredTextStoresItsDisplayTree(t *testing.T) {
 			if replied.Code != http.StatusCreated {
 				t.Fatalf("reply to the comment: status=%d body=%s", replied.Code, replied.Body.String())
 			}
-			requireStoredTree(t, database, "a comment reply", decodeBody[model.Comment](t, replied).Body)
+			requireStoredBodyTree(t, database, "a comment reply", decodeBody[model.Comment](t, replied).Body)
 		})
 	})
 
@@ -95,7 +110,7 @@ func TestEveryWriteOfAStoredTextStoresItsDisplayTree(t *testing.T) {
 		if created.Code != http.StatusCreated {
 			t.Fatalf("create the message: status=%d body=%s", created.Code, created.Body.String())
 		}
-		requireStoredTree(t, database, "a message create", decodeBody[model.Message](t, created).Body)
+		requireStoredBodyTree(t, database, "a message create", decodeBody[model.Message](t, created).Body)
 	})
 
 	t.Run("an ask create, its edit and its answer", func(t *testing.T) {
@@ -197,7 +212,7 @@ func TestABroadcastStoresTheOneTreeOfItsBody(t *testing.T) {
 	}
 	created := decodeBody[broadcastResponse](t, sent)
 	awaitBroadcastDeliveries(t, handler, created.ID)
-	requireStoredTree(t, database, "a broadcast's body", body)
+	requireStoredBodyTree(t, database, "a broadcast's body", body)
 	sum := pmdoc.TextSum(body)
 	var rows int
 	if err := database.Pool.QueryRow(context.Background(),
@@ -270,4 +285,68 @@ func TestAWriteWhoseTreeCannotBeStoredStillSucceeds(t *testing.T) {
 	}
 	// And the read answers the tree all the same, built from the markdown as it always was.
 	requireDisplayTree(t, handler, "/api/v1/issues/"+issue.Key+"/comments", "0.body", "0.body_tree")
+}
+
+// A delete takes a post's text off every read of it, and the text's display tree with it. The
+// stored row of that tree stays, keyed by the text alone (texttrees), as does this process's copy
+// of it (pmdoc's display cache), so each read is made under the header before the delete, which
+// leaves both trees in the table and in the cache and each list's answer kept. After the delete,
+// no read of the comment or of the message - its thread, its issue's list of its kind, and the
+// issue's event log, whose events of the post are read masked (attachPostMarks) - carries a tree
+// of the old text, or any word of it.
+func TestNoReadOfADeletedPostServesTheTreeOfItsOldText(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	const (
+		commentBody = "The **withdrawn** claim about the *rollout*."
+		messageBody = "The **withdrawn** note on the *staging* run."
+		oldWord     = "withdrawn"
+	)
+	issue := createInteractionIssue(t, handler, "TREES", "A deleted post's trees", "# Spec\n\nWritten here.\n")
+	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": commentBody}, "alice")
+	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": messageBody}, "alice")
+	reads := []struct{ name, target, treePath string }{
+		{"the comment's thread", "/api/v1/comments/" + comment.ID, "comment.body_tree"},
+		{"the issue's comment list", "/api/v1/issues/" + issue.Key + "/comments", "0.body_tree"},
+		{"the message's thread", "/api/v1/messages/" + message.ID, "message.body_tree"},
+		{"the issue's message list", "/api/v1/issues/" + issue.Key + "/messages", "0.message.body_tree"},
+	}
+	for _, read := range reads {
+		if _, held := valueAt(t, treesRequest(t, handler, read.target, true), read.treePath); !held {
+			t.Fatalf("%s carries no %s before the delete", read.name, read.treePath)
+		}
+	}
+	eventLog := "/api/v1/issues/" + issue.Key + "/events"
+	treesRequest(t, handler, eventLog, true)
+
+	deleteThreadComment(t, handler, comment.ID, "alice")
+	deleteIssueMessage(t, handler, message.ID, "alice")
+	requireStoredBodyTree(t, database, "the deleted comment's old text", commentBody)
+	requireStoredBodyTree(t, database, "the deleted message's old text", messageBody)
+
+	for _, read := range reads {
+		answer := treesRequest(t, handler, read.target, true)
+		if tree, held := valueAt(t, answer, read.treePath); held {
+			t.Errorf("%s after the delete carries %s = %s, want none", read.name, read.treePath, tree)
+		}
+		if strings.Contains(answer.Body.String(), oldWord) {
+			t.Errorf("%s after the delete carries the old text: %s", read.name, answer.Body.String())
+		}
+	}
+	answer := treesRequest(t, handler, eventLog, true)
+	var events []struct {
+		Type  string                     `json:"type"`
+		Trees map[string]json.RawMessage `json:"trees"`
+	}
+	if err := json.Unmarshal(answer.Body.Bytes(), &events); err != nil {
+		t.Fatalf("decode the event log: %v", err)
+	}
+	for _, event := range events {
+		if tree, held := event.Trees["payload.body"]; held {
+			t.Errorf("the event log's %s after the delete carries trees[payload.body] = %s, want none", event.Type, tree)
+		}
+	}
+	if strings.Contains(answer.Body.String(), oldWord) {
+		t.Errorf("the event log after the delete carries the old text: %s", answer.Body.String())
+	}
 }

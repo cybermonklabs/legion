@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // proofShaped matches what a bearer in a log line would look like: a JWS or JWT (base64url JSON,
@@ -31,11 +33,12 @@ var proofShaped = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}|[A-Za-z0-9_-]{16,}\.[
 // session can enroll until a human approves a new login. The operator file changes while the login
 // is pending, and the line still names the operator the login was signed with.
 func TestTheHelperLogsEveryChangeOfTheLauncherCredential(t *testing.T) {
+	t.Parallel()
 	var out syncBuffer
 	f := newFakeBroker(t)
 	operator := operatorFile(t, "ada@example.com")
 	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operator, MachineFile: machineFilePath(t), HTTP: f.srv.Client(),
-		Log: slog.New(slog.NewJSONHandler(&out, nil))}
+		Clock: clocktest.New(time.Now()), Log: slog.New(slog.NewJSONHandler(&out, nil))}
 	t.Cleanup(b.Close)
 	sess, _ := newSession(1, 1, "h:1:1", "", nil, nil)
 
@@ -51,13 +54,13 @@ func TestTheHelperLogsEveryChangeOfTheLauncherCredential(t *testing.T) {
 	f.mu.Lock()
 	f.loginOutcome = "issued"
 	f.mu.Unlock()
-	deadline := time.Now().Add(15 * time.Second) // pollLogin's next poll comes 2 s after the pending one
-	for b.LoginStatus().State != "issued" {
-		if time.Now().After(deadline) {
-			t.Fatalf("the login never issued: %+v", b.LoginStatus())
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	// The login's one token poll waits the interval the fake names on the Broker's fake
+	// (loginWait), and the row fires it only now, once it has set issued: that one poll issues.
+	fireFirstPoll(t, b)
+	testwait.Until(t, "the login to issue", func() (loginState, bool) {
+		ls := b.LoginStatus()
+		return ls, ls.State == "issued"
+	})
 	// pollLogin logs the login after it records it; wait for the line so it lands before the
 	// refusal's own.
 	waitForRecord(t, &out, "machine login issued; the helper holds a launcher credential")

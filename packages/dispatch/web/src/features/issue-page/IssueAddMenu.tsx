@@ -10,7 +10,9 @@ import {
 
 import type { IssueDetails } from "../../api/types";
 import { pageHeaderControl, pageMenu, pageMenuItem } from "../../theme/classes";
+import { placeInView } from "../doc/readers-place";
 import { assigneeControlName } from "../issue/AssigneeControl";
+import { dueDateControlName, dueDateTextControlName } from "../issue/DueDateControl";
 import { componentsControlName } from "../issue/IssueComponentsLine";
 import { labelsControlName } from "../issue/IssueLabels";
 import { repoControlName, repoTextControlName } from "../issue/RepoControl";
@@ -29,17 +31,19 @@ import { USABLE_CONTROL_ATTRIBUTES, usableControl } from "./usable-control";
  * so nothing is hidden behind this; what it lists is exactly what is not there yet, and picking
  * one opens the control that sets it.
  *
- * Six of the fields it lists are edited by a control drawn elsewhere on the page (the assignee,
- * the labels, the issues this one waits on, the repository, the components and the priorities
- * it advances), so the menu presses those rather than holding a second copy of them. It finds
- * each by the name exported for that control - `assigneeControlName`, `labelsControlName`,
- * `blockedByControlName`, `repoControlName` and `repoTextControlName`, `componentsControlName`,
- * `addPriorityControlName` - so the two sides cannot drift apart, and lists one only while that
- * control takes a press (`usableControl`). A press on an entry opens that property's control, and
- * a control that takes no press opens nothing: while the priorities' save is out, "Add a priority
- * to CORE-1" takes no press, and an Advances listed then would leave the form shut and the focus
- * on the body when pressed. A control of Details still takes a press while Details is closed,
- * since the reach opens Details first.
+ * Seven of the fields it lists are edited by a control drawn elsewhere on the page (the assignee,
+ * the labels, the due date, the issues this one waits on, the repository, the components and the
+ * priorities it advances), so the menu presses those rather than holding a second copy of them.
+ * It finds each by the name exported for that control - `assigneeControlName`,
+ * `labelsControlName`, `dueDateControlName` and `dueDateTextControlName`, `blockedByControlName`,
+ * `repoControlName` and `repoTextControlName`, `componentsControlName`, `addPriorityControlName` -
+ * so the two sides cannot drift apart, and lists one only while that control takes a press
+ * (`usableControl`). A press on an entry opens that property's control, and a control that takes
+ * no press opens nothing: Advances presses "Add a priority to CORE-1", the trigger of the
+ * priorities' picker, which opens the picker; while the picker's save is out that trigger takes
+ * no press (`aria-disabled`), and an Advances listed then would leave the picker shut and the
+ * focus on the body when pressed. A control of Details still takes a press while Details is
+ * closed, since the reach opens Details first.
  *
  * Which entries can be reached - which decides whether Add is drawn at all, and what its open
  * menu lists - is read from the page, never while the menu renders: during a render the page
@@ -51,11 +55,11 @@ import { USABLE_CONTROL_ATTRIBUTES, usableControl } from "./usable-control";
  * rename or remove a control an entry reaches, or change whether it takes a press, which a
  * `MutationObserver` over Details and the header reports: most such changes are a commit of the
  * control's own component alone, which draws the menu no further time. Read after the menu's
- * own commits only, Add went when it opened the priorities' form, which replaces "Add a
- * priority to CORE-1", and stayed gone once Cancel drew that control again in a commit of
- * `IssuePriorityLine` alone; the repository's select and the components' picker, each drawn
- * then once its own read answered, were never seen either. The repository's row still swaps its
- * text - "None" or the repository - and its box in commits of its own control alone.
+ * own commits only, Add would stay gone once a refused priorities' save gave "Add a priority to
+ * CORE-1" its press back in a commit of `IssuePriorityLine` alone; the repository's select and
+ * the components' picker, each drawn then once its own read answered, were never seen either.
+ * The repository's row still swaps its text - "None" or the repository - and its box in commits
+ * of its own control alone.
  */
 export function IssueAddMenu({
   drawerBox,
@@ -286,7 +290,7 @@ export function IssueAddMenu({
         open: () => {
           const control = reached();
           const reach = () => {
-            control?.scrollIntoView({ block: "nearest" });
+            if (control !== null) placeInView(control, { block: "nearest" });
             if (control instanceof HTMLSelectElement || control instanceof HTMLInputElement) {
               control.focus();
             } else {
@@ -342,6 +346,19 @@ export function IssueAddMenu({
         reachable: () => true,
       });
     }
+    if (details.due_date === null) {
+      // Inside `NoTooltips` the row of an issue with no due date draws "None", whose press draws
+      // the date box with the focus in it. Outside it, and inside it while the box is open or
+      // holds a draft or a write that is out, the row draws the box itself. "None" is tried
+      // first, so the entry presses it rather than finding no box.
+      fields.push({
+        label: PROPERTY_LABELS.due_date,
+        ...atControl(
+          dueDateTextControlName(details.key, { dueDate: null, words: { CONTROL_LABELS } }),
+          dueDateControlName(details.key)
+        ),
+      });
+    }
     if ((details.blocked_by ?? []).length === 0) {
       fields.push({
         label: PROPERTY_LABELS.blocked_by,
@@ -383,6 +400,9 @@ export function IssueAddMenu({
       });
     }
     if ((details.advances ?? []).length === 0) {
+      // The picker's trigger beside Add, by the name it has with no save in flight: a save in
+      // flight renames it ("Saving priorities of CORE-1", `savingPriorityTriggerName`), and the
+      // busy trigger is not reached, as the components' is not.
       fields.push({
         label: PROPERTY_LABELS.advances,
         ...atControl(addPriorityControlName(details.key)),

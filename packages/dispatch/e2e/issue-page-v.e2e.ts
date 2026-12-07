@@ -1,3 +1,5 @@
+/** @stack real the rows record and withdraw results and file a child through the server, and the
+ *  view draws its coverage and results reads */
 import AxeBuilder from "@axe-core/playwright";
 
 import { presetPath } from "../web/src/features/issue-page/issue-address";
@@ -14,7 +16,7 @@ import {
   STATE_LINES,
   VERIFICATION_WORDS,
 } from "../web/src/features/issue-page/page-words";
-import { blockNodeId } from "../web/src/features/issue-page/tree-drafts";
+import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import {
   createComment,
   createIssue,

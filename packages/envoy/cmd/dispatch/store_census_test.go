@@ -1,17 +1,30 @@
 //go:build basebuild
 
-// The three acceptance tests of this tag are this change's acceptance runs:
-// TestTheStoreCensusReadsZeroDifferences in this file, and TestNoWritePathThisChildChangesGetsSlower
-// (write_cost_test.go) and TestNoReadThisChildChangesGetsSlowerAndNoEventOutrunsItsNode
-// (read_cost_test.go), which share graph_cost_test.go. Each builds the server at the commit
-// BASELINE_SHA names (baseBuild, testbaseline.Commit) and compares it with this build, so each
-// needs a checkout that holds that commit, and each takes from 2 to 45 minutes on an issue pod.
-// The tag also holds TestThe8001BlockVersionIsHeldToTheLowerOfItsRatioAndItsRise, a unit test of
-// one bound that needs neither a database nor that commit and takes milliseconds.
-// They carry a build tag of their own and no CI job runs it: they are run on the pod, one at a
+// The basebuild tag holds per-change tools, not standing tests. Each is run at a child's head
+// against a base its Verification document names, never on its own as a check of main: this
+// file's TestTheStoreCensusReadsZeroDifferences, and the predicate-and-lens read cost of the
+// INFRA-1098 tree's branches (predicate_lens_read_cost_test.go, which only those branches carry).
+// That read cost runs only where LEGION_SCALE_TEST=1 is set.
+// Each builds the server at the commit BASELINE_SHA names (baseBuild, testbaseline.Commit) and
+// compares it with this build, so it needs a checkout that holds that commit, and takes from 2 to
+// 45 minutes on an issue pod. graph_cost_test.go holds the two arms, the clock and the order
+// statistic a cost tool builds on, and read_cost_test.go and write_cost_test.go the corpora and
+// readers; the cost tests of #3178 that drove them are gone from main (no Verification of an open
+// child names them), and the helpers stay for the INFRA-1098 tree's branches.
+//
+// The census tool refuses by name at its first step (requireTheSizingRunsBeforeTheMigration)
+// against any base that already holds the store, whatever the head: on such a base the census
+// reads graph_nodes as a store, and finds no row of the kinds the older build cannot write
+// (graphcensus's verdict). That is every fork point with main after #3178 until
+// cybermonklabs/legion#4173 lands, which lets the census read the store only over a database
+// migrated to the build under test (graphcensus.storeAbsence). Until then, give the census tool a
+// base from before the store: 62110c253b58ea2c852b60b85a7cd371f4951eac, the parent of #3178. A
+// branch that carries #4173 can use its own fork point with main, as the INFRA-1098 tree's do.
+//
+// They carry a build tag of their own and no CI job runs it: each is run on the pod, one at a
 // time and by name, as
 //
-//	BASELINE_SHA=$(git merge-base origin/main HEAD) go test -tags basebuild ./cmd/dispatch/ -run '^TestTheStoreCensusReadsZeroDifferences$' -count=1 -v
+//	BASELINE_SHA=62110c253b58ea2c852b60b85a7cd371f4951eac go test -tags basebuild ./cmd/dispatch/ -run '^TestTheStoreCensusReadsZeroDifferences$' -count=1 -v
 
 package main
 
@@ -21,8 +34,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,7 +49,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -51,6 +61,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testbaseline"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testtmp"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // censusSigningKey is the one DISPATCH_SIGNING_KEY every process of this run carries: the older
@@ -63,6 +74,18 @@ const censusSigningKey = "store-census-signing-key"
 // kind that checks zero rows fails this test with that kind reported. The list is the test's
 // own, so a kind the census stops checking is read by a person before this test agrees with it.
 var censusKinds = []string{"comment", "block", "block_ref", "person", "session", "role", "page"}
+
+// addedCensusKinds are the kinds `census --store` prints a line for that this change adds: the
+// interaction and frame projections of the command bar's runs (going_requests, going_events), and
+// the visibility and state of each kind whose nodes may be kept for their author or proposed. The
+// older build writes no run and no node of those kinds, and this build's migrations seed only the
+// lens kind nodes, so a store this run seeds may hold none of one: no row and no node is no
+// refusal, and a difference is.
+var addedCensusKinds = []string{
+	"interaction", "frame", "interaction_visibility_state", "lens_visibility_state",
+	"finding_visibility_state", "risk_visibility_state", "constraint_visibility_state",
+	"lens_kind_visibility_state",
+}
 
 // censusRole is the role this run addresses, and censusSession the session that writes one of
 // its comments. The role is addressed through this build alone: the older build records the
@@ -130,7 +153,10 @@ type inventoryRow struct {
 // answers agree and prove nothing either.
 func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	ctx := context.Background()
-	databaseURL := censusDatabase(t)
+	// The run's database is empty (storetest.Empty) and not storetest's clone of a migrated
+	// template, because the older build has to run its own migrations on it: a database already
+	// carrying this branch's schema would never prove that the migration kept what was there.
+	databaseURL := storetest.Empty(t)
 	older := baseBuild(t)
 
 	// ───── before the migration: the older build writes the rows ─────
@@ -140,13 +166,13 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	})
 	before.waitHealthy(t)
 	seeded := seedThroughTheOlderBuild(t, before)
-	waitForTheCensusDelivery(t, ctx, before, databaseURL)
+	waitForTheCensusDelivery(t, before, databaseURL)
 	inventory := readInventory(t, ctx, databaseURL)
 	keepInventory(t, inventory)
 	requireInventoryCarriesEveryKind(t, inventory)
 	sessions := readSessionInventory(t, ctx, databaseURL)
 	before.Cmd.Process.Signal(os.Interrupt)
-	<-before.Exited
+	testwait.Receive(t, "the older build to exit after SIGINT", before.Exited)
 	requireTheSizingRunsBeforeTheMigration(t, databaseURL)
 
 	// ───── this build migrates the same database and backfills it ─────
@@ -156,7 +182,7 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	})
 	now.waitHealthy(t)
 	runBackfill(t, databaseURL)
-	waitForTheBlockIndex(t, ctx, databaseURL)
+	waitForTheBlockIndex(t, databaseURL)
 	addressTheRole(t, now, seeded.issue)
 	addressALongRole(t, now)
 	deleteABlockThroughThisBuild(t, ctx, now, databaseURL)
@@ -206,70 +232,6 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 
 // ───── the database of this run's own ─────────────────────────────────────
 
-// censusDatabase creates an empty database on the test server for this run alone and answers its
-// URL. It is empty and not storetest's clone of a migrated template, because the older build has
-// to run its own migrations on it: a database already carrying this branch's schema would never
-// prove that the migration kept what was there.
-func censusDatabase(t *testing.T) string {
-	t.Helper()
-	raw := strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv))
-	if raw == "" {
-		t.Skipf("%s is unset", storetest.DatabaseURLEnv)
-	}
-	server, err := url.Parse(raw)
-	if err != nil {
-		t.Fatalf("read %s: %v", storetest.DatabaseURLEnv, err)
-	}
-	suffix := make([]byte, 6)
-	if _, err := rand.Read(suffix); err != nil {
-		t.Fatalf("name the census database: %v", err)
-	}
-	name := "dispatch_census_" + hex.EncodeToString(suffix)
-	admin := *server
-	admin.Path = "/postgres"
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, admin.String())
-	if err != nil {
-		t.Fatalf("connect to the test server: %v", err)
-	}
-	defer conn.Close(ctx)
-	if _, err := conn.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
-		t.Fatalf("create the census database: %v", err)
-	}
-	t.Cleanup(func() { dropCensusDatabase(t, admin.String(), name) })
-	own := *server
-	own.Path = "/" + name
-	return own.String()
-}
-
-// dropCensusDatabase drops the run's database once every process on it has gone. Postgres tears a
-// backend down after its client has closed the socket, so a drop can find a connection that is on
-// its way out; it is tried again while Postgres answers object_in_use (55006), as storetest's own
-// drop is.
-func dropCensusDatabase(t *testing.T, adminURL, name string) {
-	t.Helper()
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, adminURL)
-	if err != nil {
-		t.Logf("drop the census database %s: connect: %v", name, err)
-		return
-	}
-	defer conn.Close(ctx)
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		_, err := conn.Exec(ctx, "drop database if exists "+name)
-		if err == nil {
-			return
-		}
-		var postgres *pgconn.PgError
-		if !errors.As(err, &postgres) || postgres.Code != "55006" || time.Now().After(deadline) {
-			t.Logf("drop the census database %s: %v", name, err)
-			return
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-}
-
 // censusConnect opens one connection to the run's database for a read of the test's own.
 func censusConnect(t *testing.T, ctx context.Context, databaseURL string) *pgx.Conn {
 	t.Helper()
@@ -285,14 +247,26 @@ func censusConnect(t *testing.T, ctx context.Context, databaseURL string) *pgx.C
 
 // baseBuild builds `./cmd/dispatch` at the commit this build is compared with and answers the
 // binary. The commit is the one BASELINE_SHA names (testbaseline.Commit): the fork point with
-// main for a branch that lands on main, the parent's head for a child stacked on it. The source is
-// that commit's own tree, taken out of the repository with `git archive` into a directory of this
-// test's own, so the build is that commit's and not this working copy's. The directory and the
-// binary go when the test ends, so every run extracts and builds again, which is about a minute.
+// main for a branch that lands on main, the parent's head for a child stacked on it, and for a
+// check whose branch builds on branches that have not merged yet, a commit holding every such
+// branch (TestThePredicateAndTheLensReadsGetNoSlower's base). It is baseBuildOf of that commit.
 func baseBuild(t *testing.T) string {
 	t.Helper()
+	return baseBuildOf(t, testbaseline.Commit(t), testbaseline.Variable)
+}
+
+// baseBuildOf builds `./cmd/dispatch` at commit, the commit the environment variable variable
+// names, and answers the binary: baseBuild's commit, or another earlier build a test serves beside
+// it, as TestALensIsStaleOnceAnotherRowStandsAtItsDocumentsAddress serves main's
+// (testbaseline.MainVariable). The source is that commit's own tree, taken out of the repository
+// with `git archive` into a directory of this test's own, so the build is that commit's and not
+// this working copy's. The binary is stamped with that commit as the image build stamps one,
+// `-ldflags "-X main.buildCommit=<commit>"`, so the process registers and reports the build it is
+// (processes.Live reads two unstamped builds as one fleet). The directory and the binary go when
+// the test ends, so every run extracts and builds again, which is about a minute.
+func baseBuildOf(t *testing.T, commit, variable string) string {
+	t.Helper()
 	root := gitOutput(t, ".", "rev-parse", "--show-toplevel")
-	commit := testbaseline.Commit(t)
 	// No socket is bound anywhere under the tree, so the room asked for is the directory the
 	// build runs in rather than the longest path of the archive.
 	source := testtmp.Dir(t, filepath.Join("packages", "envoy"))
@@ -324,9 +298,10 @@ func baseBuild(t *testing.T) string {
 		Name:   "envoy-dispatch-base",
 		Dir:    filepath.Join(source, "packages", "envoy"),
 		Target: "./cmd/dispatch",
+		Flags:  []string{"-ldflags", "-X main.buildCommit=" + commit},
 		Env:    os.Environ(),
 	})
-	t.Logf("the older build is %s, from %s", binary, commit)
+	t.Logf("the older build is %s, from %s, the commit %s names, stamped with that commit", binary, commit, variable)
 	return binary
 }
 
@@ -537,26 +512,21 @@ func seedCensusDelivery(t *testing.T, server *dispatchProcess, issue string) {
 }
 
 // waitForTheCensusDelivery waits until the older build has settled the attempt that delivered a
-// comment to censusReached sent.
-func waitForTheCensusDelivery(t *testing.T, ctx context.Context, server *dispatchProcess, databaseURL string) {
+// comment to censusReached sent. The wait is the shared wait: an attempt that never settles sent
+// fails the test naming the session, with the older build's output after it.
+func waitForTheCensusDelivery(t *testing.T, server *dispatchProcess, databaseURL string) {
 	t.Helper()
+	ctx := testwait.Context(t)
 	conn := censusConnect(t, ctx, databaseURL)
-	deadline := time.Now().Add(30 * time.Second)
-	for {
+	testwait.Until(t, fmt.Sprintf("the older build to deliver the comment to %s, its attempt settled sent", censusReached), func() (withOutput[string], bool) {
 		var sent bool
 		if err := conn.QueryRow(ctx, `
 			select exists (select 1 from comment_deliveries where session_id = $1 and state = 'sent')
 		`, censusReached).Scan(&sent); err != nil {
 			t.Fatalf("read the delivery to %s: %v", censusReached, err)
 		}
-		if sent {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the older build did not deliver the comment to %s:\n%s", censusReached, server.Output.String())
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+		return readWith("no attempt to "+censusReached+" settled sent; the older build's output:", server.Output), sent
+	})
 }
 
 // censusListener is a stand-in Envoy listener for the older build: every session it is asked
@@ -740,28 +710,23 @@ func runBackfill(t *testing.T, databaseURL string) {
 // reconciliation states the part_of tuple, writes parent_block_id and clears the mark. The census
 // reads a difference on every backfilled block until that mark is drained, so this run waits for
 // it, and for every document owed a block index by a null version, rather than reading either as
-// a difference.
-func waitForTheBlockIndex(t *testing.T, ctx context.Context, databaseURL string) {
+// a difference. The wait is the shared wait: a mark that never drains fails the test naming how
+// many documents are still owed.
+func waitForTheBlockIndex(t *testing.T, databaseURL string) {
 	t.Helper()
+	ctx := testwait.Context(t)
 	conn := censusConnect(t, ctx, databaseURL)
-	deadline := time.Now().Add(3 * time.Minute)
-	ticks := 0
-	for {
+	reads := 0
+	testwait.Until(t, "the reconciliation to drain the owed mark the backfill left and index every document a null version owes", func() (string, bool) {
+		reads++
 		var owed int
 		if err := conn.QueryRow(ctx,
 			`select count(*) from document_block_versions where version is null or store_owed_at is not null`).Scan(&owed); err != nil {
 			t.Fatalf("read the documents owed a block index: %v", err)
 		}
-		if owed == 0 {
-			t.Logf("the reconciliation drained the owed mark after %d read(s)", ticks)
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d document(s) are still owed a block index", owed)
-		}
-		ticks++
-		time.Sleep(500 * time.Millisecond)
-	}
+		return fmt.Sprintf("%d document(s) still owed a block index", owed), owed == 0
+	})
+	t.Logf("the reconciliation drained the owed mark after %d read(s)", reads)
 }
 
 // addressTheRole routes an issue to a role through this build and writes a comment on it, so the
@@ -801,13 +766,13 @@ func addressALongRole(t *testing.T, server *dispatchProcess) {
 // projected by one. The document is written here and not by the older build, because the edit
 // would otherwise move rows the inventory already holds.
 //
-// It waits for the block index to settle the edit and then reads the deletion back: a row of
-// document_blocks is gone and its node stands, held gone.
+// It waits for the block index to settle the edit and then reads the deletion back, through the
+// shared wait: a row of document_blocks is gone and its node stands, held gone.
 func deleteABlockThroughThisBuild(t *testing.T, ctx context.Context, server *dispatchProcess, databaseURL string) {
 	t.Helper()
 	_, artifact := createCensusIssue(t, server, "CENSUS", "The issue whose block is deleted",
 		"# Doomed\n\nThe block that stays.\n\n## Deleted\n\nThe block this run deletes.\n")
-	waitForTheBlockIndex(t, ctx, databaseURL)
+	waitForTheBlockIndex(t, databaseURL)
 	conn := censusConnect(t, ctx, databaseURL)
 	var before int
 	var block string
@@ -822,27 +787,21 @@ func deleteABlockThroughThisBuild(t *testing.T, ctx context.Context, server *dis
 	// the block that held it and leaves its row where it was.
 	server.call(t, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits",
 		`{"ops":[{"op":"delete","block":"`+block+`"}]}`, http.StatusOK)
-	waitForTheBlockIndex(t, ctx, databaseURL)
-	deadline := time.Now().Add(time.Minute)
-	for {
-		var after, gone int
-		if err := conn.QueryRow(ctx, `
+	waitForTheBlockIndex(t, databaseURL)
+	reading := testwait.Context(t)
+	var after, gone int
+	testwait.Until(t, fmt.Sprintf("the edit to delete a block row of %s and the store to hold its node gone: the run needs a deleted block", artifact), func() (withOutput[string], bool) {
+		if err := conn.QueryRow(reading, `
 			select (select count(*) from document_blocks where artifact_id = $1::uuid),
 			       (select count(*) from graph_nodes where kind = 'block' and state = 'gone')
 		`, artifact).Scan(&after, &gone); err != nil {
 			t.Fatalf("read the deletion back: %v", err)
 		}
-		if after < before && gone > 0 {
-			t.Logf("the edit deleted %d block row(s) of %s, and the store holds %d block node(s) gone",
-				before-after, artifact, gone)
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the edit left %d block rows (it found %d) and %d gone block node(s): the run needs a deleted block",
-				after, before, gone)
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
+		return readWith(fmt.Sprintf("the edit left %d block rows (it found %d) and %d gone block node(s); this build's output:", after, before, gone), server.Output),
+			after < before && gone > 0
+	})
+	t.Logf("the edit deleted %d block row(s) of %s, and the store holds %d block node(s) gone",
+		before-after, artifact, gone)
 }
 
 // ───── the two comparisons ────────────────────────────────────────────────
@@ -1288,7 +1247,9 @@ func censusBlockRefTuples(t *testing.T, ctx context.Context, conn *pgx.Conn) []p
 
 // ───── the census ─────────────────────────────────────────────────────────
 
-// kindCensus is one kind's line of the census report.
+// kindCensus is one kind's line of the census report. A kind held triple by triple (the ties of
+// decisions, readings and asks) prints the store's side as tuples= and its differences as
+// rows_without_a_tuple= and tuples_without_a_row=, read here into the same fields.
 type kindCensus struct {
 	kind               string
 	nodes, rows        int64
@@ -1309,15 +1270,22 @@ func runStoreCensus(t *testing.T, databaseURL string) []kindCensus {
 	var read []kindCensus
 	for _, line := range strings.Split(out, "\n") {
 		fields := censusFields(line)
-		if fields == nil || fields["kind"] == "" || fields["nodes"] == "" {
+		if fields == nil || fields["kind"] == "" {
+			continue
+		}
+		side, rowsMissing, sideMissing := "nodes", "rows_without_a_node", "nodes_without_a_row"
+		if fields["tuples"] != "" {
+			side, rowsMissing, sideMissing = "tuples", "rows_without_a_tuple", "tuples_without_a_row"
+		}
+		if fields[side] == "" {
 			continue
 		}
 		read = append(read, kindCensus{
 			kind:               fields["kind"],
-			nodes:              censusCount(t, fields["nodes"]),
+			nodes:              censusCount(t, fields[side]),
 			rows:               censusCount(t, fields["rows"]),
-			rowsWithoutANode:   censusCount(t, fields["rows_without_a_node"]),
-			nodesWithoutARow:   censusCount(t, fields["nodes_without_a_row"]),
+			rowsWithoutANode:   censusCount(t, fields[rowsMissing]),
+			nodesWithoutARow:   censusCount(t, fields[sideMissing]),
 			addressesPastBound: censusCount(t, fields["addresses_past_bound"]),
 		})
 	}
@@ -1382,7 +1350,18 @@ func requireEveryKindCarriesAPopulation(t *testing.T, report []kindCensus) {
 		}
 	}
 	for _, kind := range report {
-		if !slices.Contains(censusKinds, kind.kind) {
+		switch {
+		case slices.Contains(censusKinds, kind.kind):
+		case slices.Contains(decisionCensusKinds, kind.kind), slices.Contains(decisionEdgeCensusKinds, kind.kind),
+			slices.Contains(addedCensusKinds, kind.kind):
+			// The decision tie kinds and graph_edges' answers of them, which this run writes no
+			// decision for, and the kinds this change adds (addedCensusKinds): a store may hold
+			// none of one, so no row and no node of one is no refusal, and a difference is.
+			if kind.rowsWithoutANode != 0 || kind.nodesWithoutARow != 0 {
+				t.Errorf("kind %s reads %d row(s) without a node and %d node(s) without a row",
+					kind.kind, kind.rowsWithoutANode, kind.nodesWithoutARow)
+			}
+		default:
 			t.Errorf("the census checked kind %s, which this test's list does not hold", kind.kind)
 		}
 	}
@@ -1410,21 +1389,35 @@ func requireTheLongRoleIsCountedPastTheBound(t *testing.T, report []kindCensus) 
 // requireTheSizingRunsBeforeTheMigration runs `envoy-dispatch census --store --sizing` of this
 // build over the database the older build left, before this build has migrated it. R4 takes its
 // readings on such a database, so the growth pass must read only tables that exist before this
-// branch's first migration: the census reads no kind and says the store is absent, the growth
-// pass names the store's tables as not held, and the command exits 0 on the growth pass alone.
+// branch's first migration, and the census reads the store only over a database migrated to this
+// build: the census reads no kind and says the store is absent with the reason, the growth pass
+// names graph_nodes as held exactly where the older build holds it - the fork point with main holds
+// none, a parent that is a store's own release holds its own - and the command exits 0 on the
+// growth pass alone.
 func requireTheSizingRunsBeforeTheMigration(t *testing.T, databaseURL string) {
 	t.Helper()
+	ctx := context.Background()
+	var held bool
+	if err := censusConnect(t, ctx, databaseURL).QueryRow(ctx, `select to_regclass('graph_nodes') is not null`).Scan(&held); err != nil {
+		t.Fatalf("read whether the older build holds graph_nodes: %v", err)
+	}
 	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch"), databaseURL, "census", "--store", "--sizing")
-	t.Logf("census --store --sizing before this build's migrations:\n%s", out)
+	t.Logf("census --store --sizing before this build's migrations (graph_nodes held=%t):\n%s", held, out)
 	if code != 0 {
 		t.Fatalf("census --store --sizing exited %d over the database before this build's migrations, want 0: the growth pass reads only what exists before them", code)
 	}
 	// The command's output comes back with its last line ending in no line feed, so each line is
 	// looked for with one put back.
 	printed := out + "\n"
+	// The growth pass names a table the database does not hold as held=false, and one it holds by
+	// its size.
+	graphNodes := "census: sizing table name=graph_nodes held=false\n"
+	if held {
+		graphNodes = "census: sizing table name=graph_nodes altered="
+	}
 	for _, line := range []string{
 		"census: store absent (",
-		"census: sizing table name=graph_nodes held=false\n",
+		graphNodes,
 		"census: sizing tuples-a-write kind=block_parent_moved ",
 		"census: store absent, sizing ok\n",
 	} {
@@ -1472,7 +1465,8 @@ func readOnlySession(t *testing.T, ctx context.Context, databaseURL string) stri
 	t.Helper()
 	parsed, err := url.Parse(databaseURL)
 	if err != nil {
-		t.Fatalf("read the census database URL: %v", err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the census database URL does not parse")
 	}
 	query := parsed.Query()
 	query.Set("options", "-c default_transaction_read_only=on")
@@ -1502,6 +1496,14 @@ func readOnlySession(t *testing.T, ctx context.Context, databaseURL string) stri
 // projection equality says nothing about this: both sides can agree and the answer a reader gets
 // still change.
 //
+// decodeRead drops `as_of` from both answers (withoutTheMomentOfTheRead). GET
+// /api/v1/issues/{key}/references, the one read here that answers graph nodes and closure members,
+// answers four fields beside the older build's: each node's state and visibility, and each
+// member's address and kind, which the model marks optional (`omitempty`) for the release before.
+// withoutTheAddedFields removes those four from this build's answer, and one that is missing or
+// holds another value than this build's rule gives fails the run. Every other difference fails,
+// printing both answers.
+//
 // A read counts as compared only where the older build's answer holds something
 // (answerElements): two empty lists agree field for field and prove nothing, so each read that
 // answers nothing fails the run by name, and the denominator printed is the reads that compared
@@ -1522,13 +1524,16 @@ func compareTheOldReadWithTheNew(t *testing.T, older, databaseURL string, now *d
 	// that belongs to an issue is refused by its own route (ARTIFACT_LINKED), so the issue's
 	// own comment read is the one here. lists names the fields of an object answer that hold
 	// what the read lists; a read that names none lists its own items, or is one object.
+	// issueReferences marks the one read whose answer holds graph nodes and closure members, the
+	// answer withoutTheAddedFields reads.
 	reads := []struct {
-		path  string
-		lists []string
+		path            string
+		lists           []string
+		issueReferences bool
 	}{
 		{path: "/api/v1/issues/" + seeded.issue},
 		{path: "/api/v1/issues/" + seeded.issue + "/comments"},
-		{path: "/api/v1/issues/" + seeded.issue + "/references", lists: []string{"members"}},
+		{path: "/api/v1/issues/" + seeded.issue + "/references", lists: []string{"members"}, issueReferences: true},
 		{path: "/api/v1/issues/" + seeded.issue + "/asks"},
 		{path: "/api/v1/issues?project=" + seeded.project},
 		{path: "/api/v1/artifacts/" + seeded.artifact},
@@ -1549,6 +1554,9 @@ func compareTheOldReadWithTheNew(t *testing.T, older, databaseURL string, now *d
 				read.path)
 		} else {
 			compared++
+		}
+		if read.issueReferences {
+			withoutTheAddedFields(t, read.path, is)
 		}
 		if !reflect.DeepEqual(was, is) {
 			differing++
@@ -1605,7 +1613,8 @@ func decodeRead(t *testing.T, body []byte) any {
 
 // withoutTheMomentOfTheRead drops `as_of` wherever an answer carries it. It is the clock of the
 // read and no answer about the data: two reads of one database a millisecond apart carry
-// different ones, and nothing of this child moves it. Every other field is compared.
+// different ones, and nothing of this child moves it. Every other field is compared, but the four
+// that withoutTheAddedFields removes from this build's answer.
 func withoutTheMomentOfTheRead(answer any) any {
 	switch held := answer.(type) {
 	case map[string]any:
@@ -1631,6 +1640,122 @@ func mustEncode(t *testing.T, answer any) string {
 		t.Fatalf("encode a read's answer: %v", err)
 	}
 	return string(encoded)
+}
+
+// withoutTheAddedFields removes from answer, this build's decoded answer to path, GET
+// /api/v1/issues/{key}/references (model.IssueReferences), the four fields this build adds beside
+// the older build's answer, and no field of those names elsewhere: the state and the visibility
+// of the node of each item of links and of linked_from (model.ReferenceLink, model.GraphNode), and
+// the address and the kind of each item of members (model.ReferenceMember). It logs how many of
+// each it removed. Each must be present and hold the value this build's rule gives: one absent or
+// holding another, a list or an item of another shape, and a member whose document node the answer
+// does not hold each fail the run, naming the place and what was found there.
+//
+// The rule is the census rows': every node this read answers over them is live and reaches the
+// project (graphstore.StateLive, graphstore.VisibilityProject), since the census moves the state of
+// none of those nodes and reserves none for its author. A member is what refs.Closure makes of the
+// document node a link out reaches, which links lists too: its address is that node's ref and its
+// kind that node's kind, artifact (getIssueReferences). So a member is held to the artifact node
+// of the answer whose id is its artifact's id. The census moves no document's address to a lens,
+// so a member of kind lens, or of no such node, is another value.
+func withoutTheAddedFields(t *testing.T, path string, answer any) {
+	t.Helper()
+	read := "GET " + path + ": this build's answer"
+	references, isObject := answer.(map[string]any)
+	if !isObject {
+		t.Errorf("%s is %s, not an object", read, mustEncode(t, answer))
+		return
+	}
+	// object answers value, found at place, as an object, and fails the run where it is not one.
+	object := func(place string, value any) (map[string]any, bool) {
+		held, isObject := value.(map[string]any)
+		if !isObject {
+			t.Errorf("%s: %s holds %s, not an object", read, place, mustEncode(t, value))
+		}
+		return held, isObject
+	}
+	// list answers the items of the answer's list name, and fails the run where it holds none.
+	list := func(name string) []any {
+		value, found := references[name]
+		items, isList := value.([]any)
+		switch {
+		case !found:
+			t.Errorf("%s holds no %q", read, name)
+		case !isList:
+			t.Errorf("%s: %s holds %s, not a list", read, name, mustEncode(t, value))
+		}
+		return items
+	}
+	removed := map[string]int{}
+	// take deletes field from the object at place, counted, and answers what it held; one the
+	// object does not hold fails the run.
+	take := func(place string, from map[string]any, field string) (any, bool) {
+		value, held := from[field]
+		if !held {
+			t.Errorf("%s: %s holds no %q", read, place, field)
+			return nil, false
+		}
+		delete(from, field)
+		removed[field]++
+		return value, true
+	}
+	// hold takes field from the object at place, and fails the run unless it held want.
+	hold := func(place string, from map[string]any, field, want string) {
+		if value, held := take(place, from, field); held && value != want {
+			t.Errorf("%s: %s.%s holds %s, where this build's rule gives %q", read, place, field, mustEncode(t, value), want)
+		}
+	}
+	// documents is each artifact node of links and linked_from, by its id: its place and its ref.
+	type artifactNode struct {
+		place string
+		ref   any
+	}
+	documents := map[string]artifactNode{}
+	for _, name := range []string{"links", "linked_from"} {
+		for i, item := range list(name) {
+			at := fmt.Sprintf("%s[%d]", name, i)
+			link, isObject := object(at, item)
+			if !isObject {
+				continue
+			}
+			place := at + ".node"
+			node, isObject := object(place, link["node"])
+			if !isObject {
+				continue
+			}
+			hold(place, node, "state", graphstore.StateLive)
+			hold(place, node, "visibility", graphstore.VisibilityProject)
+			if id, named := node["id"].(string); named && node["kind"] == graphstore.KindArtifact {
+				documents[id] = artifactNode{place, node["ref"]}
+			}
+		}
+	}
+	for i, item := range list("members") {
+		place := fmt.Sprintf("members[%d]", i)
+		member, isObject := object(place, item)
+		if !isObject {
+			continue
+		}
+		artifact, _ := member["artifact"].(map[string]any)
+		id, _ := artifact["id"].(string)
+		document, found := documents[id]
+		if !found {
+			t.Errorf("%s: %s stands for the document %s, and the answer holds no artifact node of that id, so its address and its kind have no node to be held to",
+				read, place, mustEncode(t, artifact["id"]))
+			take(place, member, "address")
+			take(place, member, "kind")
+			continue
+		}
+		address, _ := document.ref.(string)
+		if !strings.HasPrefix(address, "dispatch://") {
+			t.Errorf("%s: %s, the node %s stands for, holds the ref %s, which is no dispatch:// address",
+				read, document.place, place, mustEncode(t, document.ref))
+		}
+		hold(place, member, "address", address)
+		hold(place, member, "kind", graphstore.KindArtifact)
+	}
+	t.Logf("GET %s: removed from this build's answer %d \"state\" and %d \"visibility\" field(s) of the nodes of links and linked_from, and %d \"address\" and %d \"kind\" field(s) of members",
+		path, removed["state"], removed["visibility"], removed["address"], removed["kind"])
 }
 
 // ───── running a subcommand of a build ────────────────────────────────────

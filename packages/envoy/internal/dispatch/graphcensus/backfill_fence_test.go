@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // preStoreDocument is one document as a build before the node and tuple store left it: its id,
@@ -73,12 +74,27 @@ type backfillAnswer struct {
 	err    error
 }
 
+// backfillRun is a run a test starts on a connection of its own (startRun): the whole Backfill
+// (wholeBackfill), or one pass of it.
+type backfillRun func(ctx context.Context, database *store.Store) (BackfillReport, error)
+
+// wholeBackfill is Backfill as a run, writing its report nowhere.
+func wholeBackfill(ctx context.Context, database *store.Store) (BackfillReport, error) {
+	return Backfill(ctx, database, io.Discard)
+}
+
 // startBackfill runs Backfill on a pool of one connection, off the test's goroutine, and answers
 // that connection's backend process id and the channel the run's answer arrives on. One
 // connection is what lets the test watch the run's own backend: every statement of the run
 // goes through it, and a session queued on the same lock with anything else is never taken for
 // it.
 func startBackfill(t *testing.T, database *store.Store) (uint32, <-chan backfillAnswer) {
+	t.Helper()
+	return startRun(t, database, wholeBackfill)
+}
+
+// startRun is startBackfill of run.
+func startRun(t *testing.T, database *store.Store, run backfillRun) (uint32, <-chan backfillAnswer) {
 	t.Helper()
 	backfiller := storetest.SingleConnection(t, database)
 	var pid uint32
@@ -87,7 +103,7 @@ func startBackfill(t *testing.T, database *store.Store) (uint32, <-chan backfill
 	}
 	answered := make(chan backfillAnswer, 1)
 	go func() {
-		report, err := Backfill(context.Background(), backfiller, io.Discard)
+		report, err := run(context.Background(), backfiller)
 		answered <- backfillAnswer{report, err}
 	}()
 	return pid, answered
@@ -97,16 +113,11 @@ func startBackfill(t *testing.T, database *store.Store) (uint32, <-chan backfill
 // test if the run failed or did not finish.
 func awaitBackfill(t *testing.T, answered <-chan backfillAnswer) BackfillReport {
 	t.Helper()
-	select {
-	case answer := <-answered:
-		if answer.err != nil {
-			t.Fatalf("the backfill failed: %v", answer.err)
-		}
-		return answer.report
-	case <-time.After(time.Minute):
-		t.Fatal("the backfill did not finish within a minute of the lock's release")
+	answer := testwait.Receive(t, "the backfill to finish once the lock it waited on was released", answered)
+	if answer.err != nil {
+		t.Fatalf("the backfill failed: %v", answer.err)
 	}
-	return BackfillReport{}
+	return answer.report
 }
 
 // blockKind is the block kind's line of a backfill report.
@@ -160,7 +171,7 @@ func TestTheBackfillWritesNoNodeForABlockAVersionDeletedWhileItWaited(t *testing
 	}
 
 	pid, answered := startBackfill(t, database)
-	if early, done := storetest.WaitForQueuedBehind(t, holder, pid, answered, 30*time.Second); done {
+	if early, done := storetest.WaitForQueuedBehind(t, holder, pid, answered); done {
 		t.Fatalf("the backfill answered (report %#v, err %v) without waiting on the version write's locks", early.report, early.err)
 	}
 	waited := lockstep.WaitingStatement(t, database, pid)
@@ -202,10 +213,11 @@ func TestTheBackfillWritesNoNodeForABlockAVersionDeletedWhileItWaited(t *testing
 	}
 
 	// The report counts what the run wrote: one row, one node, its in_document tuple and the
-	// two base attributes its insert stated, and one document owed a block index.
-	if blocks := blockKind(t, report); blocks.Rows != 1 || blocks.Nodes != 1 || blocks.Tuples != 3 ||
+	// three base attributes its insert stated - visibility, state and the document's project -
+	// and one document owed a block index.
+	if blocks := blockKind(t, report); blocks.Rows != 1 || blocks.Nodes != 1 || blocks.Tuples != 4 ||
 		blocks.Owed != 1 || !blocks.Complete {
-		t.Errorf("the backfill reports %#v for blocks, want 1 row, 1 node, 3 tuples, 1 document owed and the cutover complete", blocks)
+		t.Errorf("the backfill reports %#v for blocks, want 1 row, 1 node, 4 tuples, 1 document owed and the cutover complete", blocks)
 	}
 
 	// The lock it waited at is the owner lock, the first of the two R23 names, which is the one
@@ -236,7 +248,7 @@ func TestTheBackfillHoldsTheOwnerRowWhileItWaitsForTheOwedRow(t *testing.T) {
 	}
 
 	pid, answered := startBackfill(t, database)
-	if early, done := storetest.WaitForQueuedBehind(t, holder, pid, answered, 30*time.Second); done {
+	if early, done := storetest.WaitForQueuedBehind(t, holder, pid, answered); done {
 		t.Fatalf("the backfill answered (report %#v, err %v) without waiting on the owed row", early.report, early.err)
 	}
 	waited := lockstep.WaitingStatement(t, database, pid)
@@ -312,7 +324,7 @@ func TestTheBackfillStatesNoMentionAVersionDeletedWhileItWaited(t *testing.T) {
 	}
 
 	pid, answered := startBackfill(t, database)
-	if early, done := storetest.WaitForQueuedBehind(t, holder, pid, answered, 30*time.Second); done {
+	if early, done := storetest.WaitForQueuedBehind(t, holder, pid, answered); done {
 		t.Fatalf("the backfill answered (report %#v, err %v) without waiting on the version write's locks", early.report, early.err)
 	}
 	waited := lockstep.WaitingStatement(t, database, pid)

@@ -12,6 +12,7 @@ import (
 // migration, so the deploy does not turn every past reply into an unread one; replies stored
 // afterwards still count. The mark is keyed on the canonical login, as the unread count reads it.
 func TestUserAgentReadBackfillMarksEveryExistingDirectConversationRead(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, 50)
 
@@ -27,7 +28,7 @@ func TestUserAgentReadBackfillMarksEveryExistingDirectConversationRead(t *testin
 	`); err != nil {
 		t.Fatalf("seed messages: %v", err)
 	}
-	before := time.Now().Add(-time.Minute)
+	before := databaseNow(t, store.Pool)
 	migrateAbove(t, store, 50, 51)
 
 	rows, err := store.Pool.Query(ctx, `select login, session_id, read_through from user_agent_read order by 1, 2`)

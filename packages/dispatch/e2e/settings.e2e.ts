@@ -1,6 +1,8 @@
+/** @stack real project defaults and architecture sources saved, refused and re-read */
 import { createHash } from "node:crypto";
 
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
+import { badgeLow } from "../web/src/theme/classes";
 import {
   baseUrl,
   createIssue,
@@ -12,19 +14,50 @@ import {
   userHeaders,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { expect, type Request, test } from "./test";
+import { listTrigger } from "./filters";
+import { openIssueDetails } from "./issue-details";
+import {
+  answerTo,
+  dropFirstAnswer,
+  firstWritePerKey,
+  runClockUntil,
+  watchStoredPuts,
+  watchWrites,
+} from "./keyed-writes";
+import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/** Whether `request` writes CORE's default repository: a set or a clear. */
-function writesCoreDefaultRepository(request: Request): boolean {
-  return (
-    request.method() === "PUT" &&
-    new URL(request.url()).pathname === "/api/v1/projects/CORE/default-repository"
-  );
+/** The open list named `label`. It is portalled out of the page's sections, so it is found by
+ *  its own name, `<label> options`. */
+function listOf(page: Page, label: string): Locator {
+  return page.getByRole("listbox", { exact: true, name: `${label} options` });
 }
 
-// SLOW(>=2s): three page loads - Settings, the new issue's page and Settings again - and two
-// writes of the default, each read back from the server.
+/** Picks `option` from the list named `label`, as a reader does: presses its trigger, then the
+ *  option in the list it opens, once the list holds it. */
+async function pick(page: Page, label: string, option: string): Promise<void> {
+  await listTrigger(page, label).click();
+  await listOf(page, label).getByRole("option", { exact: true, name: option }).click();
+}
+
+/** The names of the options the open list named `label` offers: each row's words without the
+ *  tick the picked one carries, which is hidden from its name. */
+function offered(page: Page, label: string): Promise<string[]> {
+  return listOf(page, label)
+    .getByRole("option")
+    .evaluateAll((options) =>
+      options.map((option) =>
+        [...option.children]
+          .filter((part) => part.getAttribute("aria-hidden") !== "true")
+          .map((part) => part.textContent ?? "")
+          .join("")
+      )
+    );
+}
+
+const coreDefaultRepository = "/api/v1/projects/CORE/default-repository";
+
+// SLOW(>=2s): Three page loads, two writes read back from the server, and a retry of the save.
 test("a person sets a project's default repository in Settings, a new issue of the project resolves to it, and Clear puts it back to None", async ({
   browser,
 }, testInfo) => {
@@ -41,15 +74,11 @@ test("a person sets a project's default repository in Settings, a new issue of t
     exact: true,
     name: "Clear the default repository of CORE",
   });
-  // Every write of CORE's default repository the page sends, by its body.
-  const writes: unknown[] = [];
-  page.on("request", (request) => {
-    if (writesCoreDefaultRepository(request)) {
-      writes.push(request.postDataJSON());
-    }
-  });
 
   try {
+    const firstAnswer = dropFirstAnswer(page, `**${coreDefaultRepository}`, "PUT");
+    const writes = await watchStoredPuts(page, `**${coreDefaultRepository}`);
+    await page.clock.install();
     await page.goto("/settings");
     await expect(
       page.locator("main").getByRole("heading", { exact: true, name: "Projects" })
@@ -75,10 +104,11 @@ test("a person sets a project's default repository in Settings, a new issue of t
     await expect(box).toHaveAttribute("aria-invalid", "true");
     expect(writes).toEqual([]);
 
-    const set = page.waitForResponse((response) => writesCoreDefaultRepository(response.request()));
+    const set = answerTo(page, "PUT", coreDefaultRepository);
     await box.fill("acme/widgets");
     await save.click();
-    const setAnswer = await set;
+    const setAnswer = await runClockUntil(page, set);
+    expect(await firstAnswer).toBe(200);
     expect(setAnswer.request().postDataJSON()).toEqual({ repo: "acme/widgets" });
     expect(await setAnswer.json()).toEqual({ project: "CORE", repo: "acme/widgets" });
     await expect(box).toHaveValue("acme/widgets");
@@ -99,20 +129,30 @@ test("a person sets a project's default repository in Settings, a new issue of t
       resolved_repo: "acme/gadgets",
     });
     await page.goto(`/issues/${inheriting.key}`);
-    const repository = page.getByLabel(`Repository of ${inheriting.key}`, { exact: true });
-    await expect(repository).toHaveValue("");
-    await expect(repository).toHaveAttribute("placeholder", "acme/widgets");
+    // The trigger shows the inherited value as a muted badge and describes it as inherited.
+    await openIssueDetails(page);
+    const repositoryLabel = `Repository of ${inheriting.key}`;
+    const repository = listTrigger(page, repositoryLabel);
+    const inheritedBadge = repository.getByText("acme/widgets", { exact: true });
+    await expect(inheritedBadge).toBeVisible();
+    await expect(inheritedBadge).toContainClass(`${badgeLow.bg} ${badgeLow.text}`);
+    await expect(repository).toHaveAccessibleName(`${repositoryLabel} acme/widgets`);
     await expect(repository).toHaveAccessibleDescription(
       "acme/widgets, inherited or the project's default"
     );
+    // Inherit represents an empty issue repository. No repository option is picked, and the
+    // list's text box starts empty.
+    await repository.click();
+    await expect(page.getByRole("combobox", { name: "Search repositories" })).toHaveValue("");
+    await expect(
+      listOf(page, repositoryLabel).getByRole("option", { selected: true })
+    ).toHaveAccessibleName("Inherit");
 
     // The page read again from the server holds the default. Clear sends null: the box is empty
     // and reads None again, and the issue that took the default resolves to no repository.
     await page.goto("/settings");
     await expect(box).toHaveValue("acme/widgets");
-    const cleared = page.waitForResponse((response) =>
-      writesCoreDefaultRepository(response.request())
-    );
+    const cleared = answerTo(page, "PUT", coreDefaultRepository);
     await clear.click();
     const clearAnswer = await cleared;
     expect(clearAnswer.request().postDataJSON()).toEqual({ repo: null });
@@ -127,7 +167,55 @@ test("a person sets a project's default repository in Settings, a new issue of t
       repo: "acme/gadgets",
       resolved_repo: "acme/gadgets",
     });
-    expect(writes).toEqual([{ repo: "acme/widgets" }, { repo: null }]);
+    const firstWrites = firstWritePerKey(writes);
+    expect(writes.length).toBeGreaterThan(firstWrites.length);
+    expect(firstWrites).toEqual([
+      { input: { repo: "acme/widgets" }, key: expect.any(String) },
+      { input: { repo: null }, key: expect.any(String) },
+    ]);
+  } finally {
+    await context.close();
+  }
+});
+
+// The box holds what it sends to the rule the server reads a repository by
+// (`parseGitHubRepository`): `-owner/name` is one slash between two halves, and GitHub holds no
+// owner that begins with a hyphen, so the box refuses it and the browser sends nothing. A name
+// GitHub could hold, typed into the same box next, is sent, so the watch below sees what this box
+// writes: a write of the refused name would stand before it.
+// SLOW(>=2s): A load of Settings, each of whose sections reads its own settings, and a save.
+test("a default repository written -owner/name is refused at its box with no write sent, and acme/widgets typed next is the one write", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const box = page.getByRole("textbox", { exact: true, name: "Default repository of CORE" });
+  const save = page.getByRole("button", {
+    exact: true,
+    name: "Save the default repository of CORE",
+  });
+
+  try {
+    const writes = watchWrites(page, "PUT", coreDefaultRepository);
+    await page.goto("/settings");
+    await expect(box).toHaveValue("");
+
+    await box.fill("-owner/name");
+    await save.click();
+    // The refusal is drawn under the box, in the box's own cell, and the box keeps what was typed.
+    await expect(page.getByRole("cell").filter({ has: box }).getByRole("alert")).toHaveText(
+      "Write the repository as owner/name."
+    );
+    await expect(box).toHaveValue("-owner/name");
+    await expect(box).toHaveAttribute("aria-invalid", "true");
+
+    const set = answerTo(page, "PUT", coreDefaultRepository);
+    await box.fill("acme/widgets");
+    await save.click();
+    expect((await set).status()).toBe(200);
+    expect(writes.map(({ input }) => input)).toEqual([{ repo: "acme/widgets" }]);
+    await expect(box).toHaveValue("acme/widgets");
   } finally {
     await context.close();
   }
@@ -179,9 +267,7 @@ test("a late answer to a default repository save does not undo a default another
     await heard;
     await expect(box).toHaveValue("acme/gadgets");
 
-    const answered = page.waitForResponse((response) =>
-      writesCoreDefaultRepository(response.request())
-    );
+    const answered = answerTo(page, "PUT", coreDefaultRepository);
     const readAgain = answered.then(() =>
       page.waitForResponse(
         (response) =>
@@ -212,18 +298,20 @@ test("a human creates a project from Settings and immediately creates an issue u
     await page.getByLabel("Key", { exact: true }).fill("qa");
     await page.getByLabel("Name", { exact: true }).fill("Quality");
     // The form asks for the person the new project names, and starts on the one the server would
-    // take anyway: the person creating it. The control is read by its role, as every other
-    // select of this page is: the label wraps the select, so its text carries the options too.
-    const defaultAssignee = page.getByRole("combobox", { exact: true, name: "Default assignee" });
-    await expect(defaultAssignee).toHaveValue("alice");
+    // take anyway: the person creating it. Its list's name begins with its label, as each
+    // project's own list's in the table above does, which goes on with " of <KEY>".
+    const defaultAssignee = page.getByRole("button", { name: /^Default assignee(?! of )/ });
+    await expect(defaultAssignee).toHaveText("alice");
     await page.getByRole("button", { name: "New project" }).click();
     await expect(page.getByRole("cell", { exact: true, name: "QA" })).toBeVisible();
     // The architecture sources form offers the new project at once.
-    await expect(page.getByLabel("Source project").locator('option[value="QA"]')).toHaveCount(1);
-    // The project names her from the moment it exists, and the row says so.
+    await listTrigger(page, "Source project").click();
     await expect(
-      page.getByRole("combobox", { exact: true, name: "Default assignee of QA" })
-    ).toHaveValue("alice");
+      listOf(page, "Source project").getByRole("option", { exact: true, name: "QA · Quality" })
+    ).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    // The project names her from the moment it exists, and the row says so.
+    await expect(listTrigger(page, "Default assignee of QA")).toHaveText("alice");
     await page.screenshot({
       path: testInfo.outputPath("project-create-settings.png"),
       fullPage: true,
@@ -250,12 +338,12 @@ test("an architecture source saves after the GitHub App access check, fails inli
   try {
     await page.goto("/settings");
     await expect(page.getByRole("heading", { name: "Architecture sources" })).toBeVisible();
-    await page.getByLabel("Source project").selectOption("CORE");
+    await pick(page, "Source project", "CORE · Core");
     await page.getByLabel("Source repository").fill("Legion/Arch");
     const sourceSaved = page.waitForResponse(
       (response) =>
         response.request().method() === "PUT" &&
-        response.url().endsWith("/api/v1/projects/CORE/architecture-sources/Legion/Arch") &&
+        response.url().endsWith("/api/v1/projects/CORE/architecture-sources/legion/arch") &&
         response.ok()
     );
     await page.getByRole("button", { name: "Add source" }).click();
@@ -266,7 +354,7 @@ test("an architecture source saves after the GitHub App access check, fails inli
 
     // A branch the repository does not have is refused inline with the server's 409, and the
     // stored source keeps its branch.
-    await page.getByLabel("Source project").selectOption("CORE");
+    await pick(page, "Source project", "CORE · Core");
     await page.getByLabel("Source repository").fill("legion/arch");
     await page.getByLabel("Branch", { exact: true }).fill("no-such-branch");
     await page.getByRole("button", { name: "Add source" }).click();
@@ -282,7 +370,7 @@ test("an architecture source saves after the GitHub App access check, fails inli
     // The App gets uninstalled; re-saving fails its access check inline and the
     // stored source survives.
     await seedFakeGithub({});
-    await page.getByLabel("Source project").selectOption("CORE");
+    await pick(page, "Source project", "CORE · Core");
     await page.getByLabel("Source repository").fill("legion/arch");
     await page.getByRole("button", { name: "Add source" }).click();
     await expect(
@@ -299,6 +387,57 @@ test("an architecture source saves after the GitHub App access check, fails inli
       .click();
     await expect(page.getByText("No architecture sources yet.")).toBeVisible();
     await expect(page.getByRole("cell", { exact: true, name: "legion/arch" })).not.toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+// The server stores a typed `owner/x.git.git` as `owner/x.git`, and a route reads the name in its
+// path with one trailing `.git` trimmed, so the save, the refresh and the delete of that source
+// each address `x.git.git`.
+// SLOW(>=2s): A load of Settings, a save, the import a refresh runs, and a delete.
+test("an architecture source typed owner/x.git.git is listed as owner/x.git, and its refresh and delete reach that source", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const files = {
+    "api.md": "---\ntitle: HTTP API\ndepends_on: [store]\n---\nThe API surface.\n",
+    "store.md": "---\ntitle: Store\n---\nThe durable state.\n",
+  };
+  await seedFakeGithub({ "owner/x.git": { contents: "read", files, installation_id: 101 } });
+  const commit = createHash("sha1").update(JSON.stringify(files)).digest("hex");
+  const sourcePath = "/api/v1/projects/CORE/architecture-sources/owner/x.git.git";
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  /** The ok answer to the `method` request whose URL ends with `path`. */
+  const answered = (method: string, path: string) =>
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === method && response.url().endsWith(path) && response.ok()
+    );
+
+  try {
+    await page.goto("/settings");
+    await pick(page, "Source project", "CORE · Core");
+    await page.getByLabel("Source repository").fill("owner/x.git.git");
+    const saved = answered("PUT", sourcePath);
+    await page.getByRole("button", { name: "Add source" }).click();
+    await saved;
+    await expect(page.getByRole("cell", { exact: true, name: "owner/x.git" })).toBeVisible();
+
+    const synced = answered("POST", `${sourcePath}/sync`);
+    await page
+      .getByRole("button", { name: "Refresh architecture source owner/x.git for CORE" })
+      .click();
+    await synced;
+    await expect(page.getByText(`Synced ${commit.slice(0, 12)} · 2 components`)).toBeVisible();
+
+    const deleted = answered("DELETE", sourcePath);
+    await page
+      .getByRole("button", { name: "Delete architecture source owner/x.git for CORE" })
+      .click();
+    await deleted;
+    await expect(page.getByText("No architecture sources yet.")).toBeVisible();
   } finally {
     await context.close();
   }
@@ -321,7 +460,7 @@ test("Refresh imports the architecture model and a rejected model keeps the prev
 
   try {
     await page.goto("/settings");
-    await page.getByLabel("Source project").selectOption("CORE");
+    await pick(page, "Source project", "CORE · Core");
     await page.getByLabel("Source repository").fill("legion/arch");
     const sourceSaved = page.waitForResponse(
       (response) =>
@@ -420,33 +559,36 @@ test("a person sets and changes a project's default assignee, and no write clear
 
   try {
     await page.goto("/settings");
-    const core = page.getByRole("combobox", { exact: true, name: "Default assignee of CORE" });
-    const ops = page.getByRole("combobox", { exact: true, name: "Default assignee of OPS" });
+    const core = listTrigger(page, "Default assignee of CORE");
+    const ops = listTrigger(page, "Default assignee of OPS");
     await expect(core).toBeVisible();
     // The sentence under the table: every project names somebody, and no write clears it.
     await expect(
       page.getByText("Every project names a default assignee, and it cannot be cleared")
     ).toBeVisible();
     // Each project names the person who created it until somebody moves it.
-    await expect(core).toHaveValue("alice");
+    await expect(core).toHaveText("alice");
     await expect(ops).toBeEnabled();
-    await expect(ops).toHaveValue("bob");
+    await expect(ops).toHaveText("bob");
 
     // Who has signed in is read only once the reader reaches for the control, and the control
     // offers people and nothing else: there is no way to name nobody.
     await core.focus();
-    await expect(core.locator("option")).toHaveText(["alice", "bob"]);
+    await core.click();
+    await expect.poll(() => offered(page, "Default assignee of CORE")).toEqual(["alice", "bob"]);
 
     const saved = page.waitForResponse(
       (response) =>
         response.request().method() === "PUT" &&
         new URL(response.url()).pathname === "/api/v1/projects/CORE/default-assignee"
     );
-    await core.selectOption("bob");
+    await listOf(page, "Default assignee of CORE")
+      .getByRole("option", { exact: true, name: "bob" })
+      .click();
     expect((await saved).ok()).toBe(true);
 
     await page.reload();
-    await expect(core).toHaveValue("bob");
+    await expect(core).toHaveText("bob");
     await page.screenshot({
       path: testInfo.outputPath("project-default-assignee-settings.png"),
       fullPage: true,
@@ -458,12 +600,12 @@ test("a person sets and changes a project's default assignee, and no write clear
         new URL(response.url()).pathname === "/api/v1/projects/CORE/default-assignee"
     );
     await core.focus();
-    await core.selectOption("alice");
+    await pick(page, "Default assignee of CORE", "alice");
     expect((await changed).ok()).toBe(true);
     await page.reload();
-    await expect(core).toHaveValue("alice");
+    await expect(core).toHaveText("alice");
     await expect(ops).toBeEnabled();
-    await expect(ops).toHaveValue("bob");
+    await expect(ops).toHaveText("bob");
 
     // The clearing the page no longer offers is refused at the route as well: the body the old
     // Unassigned option sent is a 400, and the project still names its person. The call is made
@@ -477,7 +619,7 @@ test("a person sets and changes a project's default assignee, and no write clear
     expect(refused.status).toBe(400);
     expect(await refused.json()).toMatchObject({ code: "INVALID_PROJECT" });
     await page.reload();
-    await expect(core).toHaveValue("alice");
+    await expect(core).toHaveText("alice");
     const defaults = await listProjectDefaultAssignees({ as: "user", login: "alice" });
     expect(defaults.map((row) => [row.project, row.assignee]).sort()).toEqual([
       ["CORE", "alice"],
@@ -514,19 +656,22 @@ test("a default assignee picked while the last pick is saving waits its turn, an
       return route.fulfill({ response });
     });
     await page.goto("/settings");
-    const core = page.getByRole("combobox", { exact: true, name: "Default assignee of CORE" });
+    const core = listTrigger(page, "Default assignee of CORE");
     await expect(core).toBeEnabled();
-    await expect(core).toHaveValue("alice");
+    await expect(core).toHaveText("alice");
     await core.focus();
-    await expect(core.locator("option")).toHaveText(["alice", "bob"]);
+    await core.click();
+    await expect.poll(() => offered(page, "Default assignee of CORE")).toEqual(["alice", "bob"]);
 
     // The pick shows at once, while its save is still held.
-    await core.selectOption("bob");
-    await expect(core).toHaveValue("bob");
+    await listOf(page, "Default assignee of CORE")
+      .getByRole("option", { exact: true, name: "bob" })
+      .click();
+    await expect(core).toHaveText("bob");
     await expect.poll(() => wire).toEqual(["sent bob"]);
 
-    await core.selectOption("alice");
-    await expect(core).toHaveValue("alice");
+    await pick(page, "Default assignee of CORE", "alice");
+    await expect(core).toHaveText("alice");
     // One at a time: the second pick has not left the browser while the first is unanswered.
     expect(wire).toEqual(["sent bob"]);
 
@@ -539,10 +684,10 @@ test("a default assignee picked while the last pick is saving waits its turn, an
     held.resolve();
     expect((await second).ok()).toBe(true);
     expect(wire).toEqual(["sent bob", "answered bob", "sent alice"]);
-    await expect(core).toHaveValue("alice");
+    await expect(core).toHaveText("alice");
 
     await page.reload();
-    await expect(core).toHaveValue("alice");
+    await expect(core).toHaveText("alice");
     // Every project is listed now, so CORE's own row is the one this reads.
     const defaults = await listProjectDefaultAssignees({ as: "user", login: "alice" });
     expect(defaults.filter((row) => row.project === "CORE")).toEqual([
@@ -583,17 +728,22 @@ test("default assignee picks made when Settings is left and reopened supersede t
       return route.fulfill({ response });
     });
     await page.goto("/settings");
-    const core = page.getByRole("combobox", { exact: true, name: "Default assignee of CORE" });
+    const core = listTrigger(page, "Default assignee of CORE");
     await expect(core).toBeEnabled();
-    await expect(core).toHaveValue("alice");
+    await expect(core).toHaveText("alice");
     await core.focus();
-    await expect(core.locator("option")).toHaveText(["alice", "bob", "carol"]);
+    await core.click();
+    await expect
+      .poll(() => offered(page, "Default assignee of CORE"))
+      .toEqual(["alice", "bob", "carol"]);
 
-    await core.selectOption("bob");
-    await expect(core).toHaveValue("bob");
+    await listOf(page, "Default assignee of CORE")
+      .getByRole("option", { exact: true, name: "bob" })
+      .click();
+    await expect(core).toHaveText("bob");
     await expect.poll(() => wire).toEqual(["sent bob"]);
-    await core.selectOption("carol");
-    await expect(core).toHaveValue("carol");
+    await pick(page, "Default assignee of CORE", "carol");
+    await expect(core).toHaveText("carol");
 
     // Away and back inside the app: Settings unmounts and mounts again, the app stays loaded.
     const navigation = page.getByRole("navigation", { name: "Navigation" });
@@ -602,16 +752,21 @@ test("default assignee picks made when Settings is left and reopened supersede t
     await navigation.getByRole("link", { name: "Settings" }).click();
     await expect(core).toBeEnabled();
     await core.focus();
-    await expect(core.locator("option")).toHaveText(["alice", "bob", "carol"]);
-    await core.selectOption("alice");
-    await expect(core).toHaveValue("alice");
+    await core.click();
+    await expect
+      .poll(() => offered(page, "Default assignee of CORE"))
+      .toEqual(["alice", "bob", "carol"]);
+    await listOf(page, "Default assignee of CORE")
+      .getByRole("option", { exact: true, name: "alice" })
+      .click();
+    await expect(core).toHaveText("alice");
 
     held.resolve();
     await expect.poll(() => wire.includes("answered alice")).toBe(true);
-    await expect(core).toHaveValue("alice");
+    await expect(core).toHaveText("alice");
 
     await page.reload();
-    await expect(core).toHaveValue("alice");
+    await expect(core).toHaveText("alice");
     const defaults = await listProjectDefaultAssignees({ as: "user", login: "alice" });
     expect(defaults.filter((row) => row.project === "CORE")).toEqual([
       { assignee: "alice", project: "CORE" },
@@ -651,22 +806,27 @@ test("default assignee picks made while a save is out are superseded by the newe
       return route.fulfill({ response });
     });
     await page.goto("/settings");
-    const core = page.getByRole("combobox", { exact: true, name: "Default assignee of CORE" });
+    const core = listTrigger(page, "Default assignee of CORE");
     await expect(core).toBeEnabled();
     await core.focus();
-    await expect(core.locator("option")).toHaveText(["alice", "bob", "carol", "dave"]);
+    await core.click();
+    await expect
+      .poll(() => offered(page, "Default assignee of CORE"))
+      .toEqual(["alice", "bob", "carol", "dave"]);
 
-    await core.selectOption("bob");
+    await listOf(page, "Default assignee of CORE")
+      .getByRole("option", { exact: true, name: "bob" })
+      .click();
     await expect.poll(() => wire).toEqual(["sent bob"]);
-    for (const pick of ["carol", "dave", "alice"]) {
-      await core.selectOption(pick);
-      await expect(core).toHaveValue(pick);
+    for (const login of ["carol", "dave", "alice"]) {
+      await pick(page, "Default assignee of CORE", login);
+      await expect(core).toHaveText(login);
     }
 
     held.resolve();
     // Wait for the newest pick's answer, then read every PUT that left the browser before it.
     await expect.poll(() => wire.includes("answered alice")).toBe(true);
-    await expect(core).toHaveValue("alice");
+    await expect(core).toHaveText("alice");
     expect(wire).toEqual(["sent bob", "answered bob", "sent alice", "answered alice"]);
     const defaults = await listProjectDefaultAssignees({ as: "user", login: "alice" });
     expect(defaults.filter((row) => row.project === "CORE")).toEqual([
@@ -703,11 +863,14 @@ test("a default assignee save refused while Settings is left says so when Settin
       });
     });
     await page.goto("/settings");
-    const core = page.getByRole("combobox", { exact: true, name: "Default assignee of CORE" });
+    const core = listTrigger(page, "Default assignee of CORE");
     await expect(core).toBeEnabled();
     await core.focus();
-    await expect(core.locator("option")).toHaveText(["alice", "bob"]);
-    await core.selectOption("bob");
+    await core.click();
+    await expect.poll(() => offered(page, "Default assignee of CORE")).toEqual(["alice", "bob"]);
+    await listOf(page, "Default assignee of CORE")
+      .getByRole("option", { exact: true, name: "bob" })
+      .click();
 
     const navigation = page.getByRole("navigation", { name: "Navigation" });
     await navigation.getByRole("link", { name: "Inbox" }).click();
@@ -717,7 +880,7 @@ test("a default assignee save refused while Settings is left says so when Settin
 
     await navigation.getByRole("link", { name: "Settings" }).click();
     await expect(core).toBeEnabled();
-    await expect(core).toHaveValue("alice");
+    await expect(core).toHaveText("alice");
     await expect(
       page.getByRole("alert").filter({ hasText: "the default assignee save was refused" })
     ).toBeVisible();
@@ -754,11 +917,10 @@ test("a default assignee the page has not read yet is never shown as Unassigned"
     // calls it failed: page timers, which the page's own clock fires.
     await page.clock.install();
     await page.goto("/settings");
-    const core = page.getByRole("combobox", { exact: true, name: "Default assignee of CORE" });
+    const core = listTrigger(page, "Default assignee of CORE");
     await expect(core).toBeVisible();
     // Not read yet: the control says so and takes no pick.
     await expect(core).toBeDisabled();
-    await expect(core).not.toHaveValue("");
     await expect(core).not.toHaveText(/Unassigned/);
     await expect(core).toHaveText("Loading…");
 
@@ -779,15 +941,67 @@ test("a default assignee the page has not read yet is never shown as Unassigned"
       )
       .toBe(1);
     await expect(core).toBeDisabled();
-    await expect(core).not.toHaveValue("");
     await expect(core).toHaveText("Unavailable");
 
     read = "pass";
     await loadError.getByRole("button", { name: "Retry" }).click();
     await expect(core).toBeEnabled();
-    await expect(core).toHaveValue("alice");
+    await expect(core).toHaveText("alice");
     await expect(loadError).toHaveCount(0);
   } finally {
     await context.close();
   }
+});
+
+// INFRA-6244, the tester's: while a scope change of the Agent tokens list is out, its scope boxes
+// are held rather than disabled (`TokenScopeChoices`), so a press of one writes nothing. The base
+// drew them disabled, which the browser paints as boxes that cannot be pressed, and a held
+// control is painted as a disabled one is (`components/held-press.ts`, `heldPress`). Builds Job
+// infra-6244-tester2-tqsh9 read the row's other box while the first change was out: on the base
+// its picture differs from its picture at rest, and at 26160f4c it is the same picture.
+test("while a token's scope change is out, its other scope boxes look as boxes that cannot be pressed", async ({
+  page,
+}) => {
+  const writes: string[] = [];
+  const held = Promise.withResolvers<void>();
+  await page.route("**/api/v1/me/agent-tokens/*", async (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
+    writes.push(new URL(route.request().url()).pathname);
+    await held.promise;
+    return route.fallback();
+  });
+  await page.goto("/settings");
+  await page.getByLabel("Token label").fill("Scoped");
+  await page.getByRole("button", { name: "New token" }).click();
+  const actAsYou = page.getByRole("checkbox", { exact: true, name: "Act as you (Scoped)" });
+  const approve = page.getByRole("checkbox", {
+    exact: true,
+    name: "Approve and control credentials (Scoped)",
+  });
+  // A new token holds both scopes. Clearing Approve leaves Act as you ticked, so Act as you is
+  // the box whose picture can be read against itself before, during and after the change.
+  await expect(approve).toBeChecked();
+  await expect(actAsYou).toBeChecked();
+  // No pointer over a box, so neither picture below carries a hover.
+  await page.mouse.move(0, 0);
+  const atRest = await actAsYou.screenshot();
+
+  await approve.click();
+  await expect.poll(() => writes.length).toBe(1);
+  await page.mouse.move(0, 0);
+  await expect
+    .poll(async () => (await actAsYou.screenshot()).equals(atRest), {
+      message: "a scope box held by the change still looks as it does at rest",
+    })
+    .toBe(false);
+
+  held.resolve();
+  await expect(approve).not.toBeChecked();
+  await expect
+    .poll(async () => (await actAsYou.screenshot()).equals(atRest), {
+      message: "the scope box does not look as it did at rest once the change is answered",
+    })
+    .toBe(true);
+  await expect(actAsYou).toBeChecked();
+  expect(writes).toHaveLength(1);
 });

@@ -16,6 +16,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -50,8 +52,13 @@ func readKeptRoleMessage(t *testing.T, client *bus.Client, role string) (contrac
 // the stream stored it, and reports false when it holds none.
 func readKeptRoleCopy(t *testing.T, client *bus.Client, role string) (contracts.Envelope, time.Time, bool) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	return readKeptRoleCopyWithin(testwait.Context(t), t, client, role)
+}
+
+// readKeptRoleCopyWithin is readKeptRoleCopy with its read made within ctx, for a caller that
+// reads the lane again and again under one context.
+func readKeptRoleCopyWithin(ctx context.Context, t *testing.T, client *bus.Client, role string) (contracts.Envelope, time.Time, bool) {
+	t.Helper()
 	stored, err := client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
 	if errors.Is(err, natsgo.ErrMsgNotFound) {
 		return contracts.Envelope{}, time.Time{}, false
@@ -70,15 +77,21 @@ func readKeptRoleCopy(t *testing.T, client *bus.Client, role string) (contracts.
 // which the role lane writes after its own handler has answered, and returns it.
 func waitForKeptRoleMessage(t *testing.T, client *bus.Client, role, eventID string) contracts.Envelope {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		item, ok := readKeptRoleMessage(t, client, role)
-		if ok && item.EventID == eventID {
-			return item
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("role %s's kept lane does not hold event %s after 5s (last read: %+v, held: %t)", role, eventID, item, ok)
-		}
-	}
+	ctx := testwait.Context(t)
+	return testwait.Until(t, fmt.Sprintf("role %s's kept lane to hold event %s", role, eventID), func() (contracts.Envelope, bool) {
+		item, _, ok := readKeptRoleCopyWithin(ctx, t, client, role)
+		return item, ok && item.EventID == eventID
+	})
+}
+
+// awaitKeptHandoversIdle waits until no handover of role is under way on the listener whose
+// configuration cfg is (roleKeepGuards.idle): a claim's handover, or a keep's, has then made every
+// forward it makes, each one stored by the stream before the handover went on.
+func awaitKeptHandoversIdle(t *testing.T, cfg *listenerDeliveryHandlerConfig, role string) {
+	t.Helper()
+	testwait.Eventually(t, "no handover of role "+role+" under way on the listener", func() bool {
+		return cfg.roleKeepDrains.idle(role)
+	})
 }
 
 // assertNothingKept fails when the stream holds any copy on role's kept subject.
@@ -112,6 +125,32 @@ func keptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client) {
 	return withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}), client
 }
 
+// heldSessionHarness is newListenerDeliveryHarnessOn over client with its session registry on a
+// fake clock of its own (session.WithSessionClock over a clocktest fake), and hands that fake back
+// to the row. The registry stamps each registration with the fake and judges it by the fake, live
+// for session.LiveWindow; the fake reads the moment the harness was built until the row moves it,
+// so a holder registered live stays live however long the row takes. The harness's own
+// sessionClock then stamps and judges nothing: a heartbeat the row writes itself
+// (storeSessionHeartbeat) is stamped from the returned fake, and the row moves that fake to age a
+// session.
+func heldSessionHarness(t *testing.T, client *bus.Client) (listenerDeliveryHarness, *clocktest.Fake) {
+	t.Helper()
+	held := clocktest.New(time.Now())
+	return newListenerDeliveryHarnessOn(t, client, session.WithSessionClock(held.Now)), held
+}
+
+// heldSessionKeptRoleDeps is keptRoleDeps with its session registry on a clock the row holds
+// (heldSessionHarness), returned with that clock, for a row that stamps a record it writes into
+// the session bucket itself, or moves the clock its sessions are judged by. Its stores are a
+// held-session harness's, over a connection of their own as keptRoleDeps' are, since
+// setupSessionsTest runs its session registry on a still fake that it does not return.
+func heldSessionKeptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client, *clocktest.Fake) {
+	t.Helper()
+	client := setupPublishTestClient(t)
+	stores, held := heldSessionHarness(t, setupPublishTestClient(t))
+	return withPublishRoute(t, &listenerDeps{client: client, registry: stores.registry, sessions: stores.sessions}), client, held
+}
+
 // publishToRole sends message to role's topic through the publish route and returns its answer.
 func publishToRole(t *testing.T, d *listenerDeps, role, body string) (*httptest.ResponseRecorder, keptPublishAnswer) {
 	t.Helper()
@@ -129,11 +168,12 @@ func publishToRole(t *testing.T, d *listenerDeps, role, body string) (*httptest.
 // lane for whoever claims the role next, and answers its sender 202 saying so. The stored copy
 // keeps its own role topic, so the next holder is handed the message as its sender sent it.
 func TestAPublishToAnUnheldRoleIsKeptAndAnsweredWithItsReason(t *testing.T) {
+	t.Parallel()
 	d, client := keptRoleDeps(t)
 	const role = "kept-unclaimed"
 
 	recorder, answer := publishToRole(t, d, role,
-		`{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","message":"nobody holds this yet"}`)
+		`{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","source_session":"ses_kept_sender","message":"nobody holds this yet"}`)
 	if recorder.Code != http.StatusAccepted {
 		t.Fatalf("publish to an unheld role: status %d, body %s; want 202", recorder.Code, recorder.Body.String())
 	}
@@ -165,25 +205,27 @@ func TestAPublishToAnUnheldRoleIsKeptAndAnsweredWithItsReason(t *testing.T) {
 // the role live, and the claim still stands: nothing but the role reaper releases one
 // (dispatch://INFRA-392).
 func TestAPublishToALapsedClaimIsKeptAndTheClaimStands(t *testing.T) {
+	t.Parallel()
 	const role = "kept-lapsed"
 	for _, tc := range []struct {
 		name   string
 		holder string
 		// register leaves the holder's record as the row needs it, and returns when the holder
-		// last registered, 0 when nothing can date it.
-		register func(t *testing.T, d *listenerDeps, client *bus.Client, holder string) int64
+		// last registered, 0 when nothing can date it. A record it writes into the session bucket
+		// itself is stamped from held, the clock the session registry judges it by.
+		register func(t *testing.T, d *listenerDeps, client *bus.Client, held *clocktest.Fake, holder string) int64
 		state    session.State
 	}{
 		{
 			name:     "a holder that never registered",
 			holder:   "ses_kept_lapsed_unregistered",
-			register: func(*testing.T, *listenerDeps, *bus.Client, string) int64 { return 0 },
+			register: func(*testing.T, *listenerDeps, *bus.Client, *clocktest.Fake, string) int64 { return 0 },
 			state:    session.Gone,
 		},
 		{
 			name:   "a holder whose registration is gone",
 			holder: "ses_kept_lapsed_departed",
-			register: func(t *testing.T, d *listenerDeps, _ *bus.Client, holder string) int64 {
+			register: func(t *testing.T, d *listenerDeps, _ *bus.Client, _ *clocktest.Fake, holder string) int64 {
 				t.Helper()
 				if err := d.sessions.Put(holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 					t.Fatalf("register %s: %v", holder, err)
@@ -202,9 +244,9 @@ func TestAPublishToALapsedClaimIsKeptAndTheClaimStands(t *testing.T) {
 		{
 			name:   "a holder past the live window",
 			holder: "ses_kept_lapsed_unresponsive",
-			register: func(t *testing.T, _ *listenerDeps, client *bus.Client, holder string) int64 {
+			register: func(t *testing.T, _ *listenerDeps, client *bus.Client, held *clocktest.Fake, holder string) int64 {
 				t.Helper()
-				heartbeat := time.Now().Add(-(session.LiveWindow + time.Minute))
+				heartbeat := held.Now().Add(-(session.LiveWindow + time.Minute))
 				storeSessionHeartbeat(t, client, holder, heartbeat)
 				return heartbeat.UnixMilli()
 			},
@@ -212,14 +254,15 @@ func TestAPublishToALapsedClaimIsKeptAndTheClaimStands(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d, client := keptRoleDeps(t)
-			lastSeen := tc.register(t, d, client, tc.holder)
+			t.Parallel()
+			d, client, held := heldSessionKeptRoleDeps(t)
+			lastSeen := tc.register(t, d, client, held, tc.holder)
 			if _, err := d.registry.SetRole(tc.holder, "test-machine", role, false); err != nil {
 				t.Fatalf("claim %s for %s: %v", role, tc.holder, err)
 			}
 
 			recorder, answer := publishToRole(t, d, role,
-				`{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","message":"is the holder still there?"}`)
+				`{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","source_session":"ses_kept_sender","message":"is the holder still there?"}`)
 			if recorder.Code != http.StatusAccepted {
 				t.Fatalf("publish to a lapsed claim: status %d, body %s; want 202 with the message kept", recorder.Code, recorder.Body.String())
 			}
@@ -252,6 +295,7 @@ func TestAPublishToALapsedClaimIsKeptAndTheClaimStands(t *testing.T) {
 // live it gets the 404 holder_lapsed naming the holder, with the claim retained, the refusal's
 // exception on the role topic's exception lane, and nothing stored for a later holder.
 func TestAPublishWithKeepFalseToALapsedClaimIsRefusedAndKeepsNothing(t *testing.T) {
+	t.Parallel()
 	d, client := keptRoleDeps(t)
 	const (
 		role   = "kept-lapsed-opted-out"
@@ -281,7 +325,7 @@ func TestAPublishWithKeepFalseToALapsedClaimIsRefusedAndKeepsNothing(t *testing.
 	if refusal.Reason != roles.Lapsed || refusal.Holder != holder || refusal.ClaimReleased == nil || *refusal.ClaimReleased {
 		t.Fatalf("the refusal is %s, want reason holder_lapsed naming %s with its claim retained", recorder.Body.String(), holder)
 	}
-	message, err := probe.NextMsg(5 * time.Second)
+	message, err := probe.NextMsgWithContext(testwait.Context(t))
 	if err != nil {
 		t.Fatalf("the refusal raised no exception: %v", err)
 	}
@@ -302,6 +346,7 @@ func TestAPublishWithKeepFalseToALapsedClaimIsRefusedAndKeepsNothing(t *testing.
 // answer: the 404 naming the state, with nothing stored for a later holder. The flag is this
 // route's own request field, read by its give-up alone (roleSend.noHolder).
 func TestAPublishWithKeepFalseToAnUnheldRoleIsRefusedAndKeepsNothing(t *testing.T) {
+	t.Parallel()
 	d, client := keptRoleDeps(t)
 	const role = "kept-opted-out"
 
@@ -321,39 +366,68 @@ func TestAPublishWithKeepFalseToAnUnheldRoleIsRefusedAndKeepsNothing(t *testing.
 // publishes again under the same id inProcessPause later, until an answer names the copy,
 // all inside its one window (storeKeptRoleCopy): a stream that refuses twice and then stores the
 // copy is a keep that kept it, under KeptMsgID each time, with its hour counted from the copy's
-// store time. A stream that refuses until the window has run out is a keep that failed, and the
-// lane holds nothing. No cluster gives the refusal on demand, so the keep is passed a publish that
-// answers it, which the keep takes in the stream's place.
+// store time. A stream that refuses until the window has run out is a keep that published again
+// while its window was open and then failed, naming both, and the lane holds nothing. No cluster
+// gives the refusal on demand, so the keep is passed a publish that answers it, which the keep
+// takes in the stream's place. The pause is waited on the keep's clock (cfg.clock), which the rows
+// that count the pauses move themselves; the window that runs out runs on that clock too.
 func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
+	t.Parallel()
 	const role = "kept-in-process"
 	inProcess := fmt.Errorf("%w: %w", bus.ErrDuplicateInProcess,
 		&natsgo.APIError{Code: 409, ErrorCode: 10158, Description: "duplicate message id is in process"})
 
 	t.Run("refused twice, then stored", func(t *testing.T) {
+		t.Parallel()
 		harness := newListenerDeliveryHarness(t)
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-in-process-stored")
 		var ids []string
+		refused := make(chan int, 2)
 		publish := func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string) (bus.StoredAck, error) {
 			ids = append(ids, msgID)
 			if len(ids) <= 2 {
+				refused <- len(ids)
 				return bus.StoredAck{}, inProcess
 			}
 			return harness.client.PublishStoredAck(ctx, subject, envelope, msgID)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), roleKeepPublishWindow)
-		defer cancel()
-		started := time.Now()
-		kept, err := storeKeptRoleCopy(ctx, harness.config, role, item, publish)
-		elapsed := time.Since(started)
+		clk := clocktest.New(time.Now())
+		cfg := harness.config
+		cfg.clock = clk
+		type keepResult struct {
+			kept keptRoleCopy
+			err  error
+		}
+		done := make(chan keepResult, 1)
+		go func() {
+			kept, err := storeKeptRoleCopy(testwait.Context(t), cfg, role, item, publish)
+			done <- keepResult{kept: kept, err: err}
+		}()
+		// After each refusal the keep pauses inProcessPause on its clock before it publishes again:
+		// the pause is armed there, the keep publishes nothing more until the test moves the clock
+		// past it, and a keep that published again with no pause is seen doing so.
+		for refusal := 1; refusal <= 2; refusal++ {
+			testwait.Receive(t, fmt.Sprintf("refusal %d of the keep's publish as in process", refusal), refused)
+			at := clk.Now().Add(inProcessPause)
+			paused := testwait.Until(t, fmt.Sprintf("the keep to arm its pause of %s after refusal %d, or to publish again", inProcessPause, refusal), func() (bool, bool) {
+				if len(refused) > 0 || len(done) > 0 {
+					return false, true
+				}
+				return true, slices.Contains(clk.Armed(), at)
+			})
+			if !paused {
+				t.Fatalf("the keep published again after refusal %d with no pause of %s armed on its clock (armed: %v)", refusal, inProcessPause, clk.Armed())
+			}
+			clk.Advance(inProcessPause)
+		}
+		result := testwait.Receive(t, "the keep to end after its third publish", done)
+		kept, err := result.kept, result.err
 		if err != nil {
 			t.Fatalf("a keep whose first two publishes were refused as in process: %v; want it kept by the third", err)
 		}
 		msgID := bus.KeptMsgID(item.DedupeKey, role)
 		if !slices.Equal(ids, []string{msgID, msgID, msgID}) {
 			t.Fatalf("the keep published under %v, want %s three times: the in-process refusal is retried under the id it refused", ids, msgID)
-		}
-		if elapsed < 2*inProcessPause {
-			t.Fatalf("the keep took %s over two refusals, want at least two pauses of %s between its publishes", elapsed, inProcessPause)
 		}
 		stored, at, ok := readKeptRoleCopy(t, harness.client, role)
 		if !ok || stored.EventID != item.EventID || kept.item.EventID != item.EventID {
@@ -365,14 +439,62 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 	})
 
 	t.Run("refused until the window ends", func(t *testing.T) {
+		t.Parallel()
 		harness := newListenerDeliveryHarness(t)
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-in-process-refused")
+		publishes := 0
+		refused := make(chan int, 8)
 		publish := func(context.Context, string, contracts.Envelope, string) (bus.StoredAck, error) {
+			publishes++
+			refused <- publishes
 			return bus.StoredAck{}, inProcess
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 4*inProcessPause)
+		clk := clocktest.New(time.Now())
+		cfg := harness.config
+		cfg.clock = clk
+		// The keep's window is on its clock, and ends inside its fourth pause: three pauses and a
+		// half of inProcessPause, as a window of four pauses ended inside the fourth on the wall
+		// clock, where each publish takes time too. The fake ends a pause and a window due at one
+		// moment in either order, so the window ends half a pause before the fourth pause would.
+		window := 4*inProcessPause - inProcessPause/2
+		end := clk.Now().Add(window)
+		ctx, cancel := clk.WithTimeout(testwait.Context(t), window)
 		defer cancel()
-		if _, err := storeKeptRoleCopy(ctx, harness.config, role, item, publish); !errors.Is(err, bus.ErrDuplicateInProcess) || !errors.Is(err, context.DeadlineExceeded) {
+		done := make(chan error, 1)
+		go func() {
+			_, err := storeKeptRoleCopy(ctx, cfg, role, item, publish)
+			done <- err
+		}()
+		// Each refusal is followed by a pause on the keep's clock while its window is open. The
+		// row moves the clock past each pause that ends inside the window, and to the window's end
+		// once the keep pauses past it, so the window ends while the keep waits to publish again.
+		for {
+			n := testwait.Receive(t, "a refusal of the keep's publish as in process", refused)
+			at := clk.Now().Add(inProcessPause)
+			paused := testwait.Until(t, fmt.Sprintf("the keep to arm its pause of %s after publish %d, or to end", inProcessPause, n), func() (bool, bool) {
+				if len(refused) > 0 || len(done) > 0 {
+					return false, true
+				}
+				return true, slices.Contains(clk.Armed(), at)
+			})
+			if !paused && len(done) == 0 {
+				t.Fatalf("the keep published again after publish %d with no pause of %s armed on its clock (armed: %v)", n, inProcessPause, clk.Armed())
+			}
+			if !paused {
+				break
+			}
+			if at.Before(end) {
+				clk.Advance(inProcessPause)
+				continue
+			}
+			clk.Set(end)
+			break
+		}
+		err := testwait.Receive(t, "the keep to end once its window ended", done)
+		if publishes <= 3 {
+			t.Fatalf("the keep published %d times, want more than three: its window of %s was open until its fourth pause, and the keep gave up while it could publish again (%v)", publishes, window, err)
+		}
+		if !errors.Is(err, bus.ErrDuplicateInProcess) || !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("a keep refused as in process until its window ended = %v, want a failed keep naming the refusal and the window", err)
 		}
 		assertNothingKept(t, harness.client, role)
@@ -384,6 +506,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 	// keep's own copy, inside its hour, which is no repeat (publishPastInProcess answers it
 	// Resent), so a role send that kept it is charged as a copy it stored (roleSend.kept).
 	t.Run("its own unanswered send stored the copy", func(t *testing.T) {
+		t.Parallel()
 		harness := newListenerDeliveryHarness(t)
 		const ownRole = role + "-own-send"
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+ownRole, "kept-in-process-own-send")
@@ -396,9 +519,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 			}
 			return ack, err
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), roleKeepPublishWindow)
-		defer cancel()
-		kept, err := storeKeptRoleCopy(ctx, harness.config, ownRole, item, publish)
+		kept, err := storeKeptRoleCopy(testwait.Context(t), harness.config, ownRole, item, publish)
 		if err != nil {
 			t.Fatalf("a keep whose first send stored the copy unanswered: %v; want the copy", err)
 		}
@@ -448,7 +569,8 @@ func assertNoKeepKey(t *testing.T, what string, body []byte) {
 // it gives the sender - which would otherwise tell the holder of every daemon notice and every
 // phase reminder "keep": false about a message it has just been handed.
 func TestNoKeptRoleCopyOrPublishAnswerCarriesAKeepKey(t *testing.T) {
-	d, client := keptRoleDeps(t)
+	t.Parallel()
+	d, client, _ := heldSessionKeptRoleDeps(t)
 	uri := testnats.URL(t)
 	const (
 		role   = "kept-no-keep-key"
@@ -456,15 +578,13 @@ func TestNoKeptRoleCopyOrPublishAnswerCarriesAKeepKey(t *testing.T) {
 	)
 
 	recorder, answer := publishToRole(t, d, role,
-		`{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","message":"nobody holds this yet","keep":true}`)
+		`{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","source_session":"ses_kept_sender","message":"nobody holds this yet","keep":true}`)
 	if recorder.Code != http.StatusAccepted || !answer.Kept {
 		t.Fatalf("publish to an unheld role: status %d, body %s; want 202 kept", recorder.Code, recorder.Body.String())
 	}
 	assertNoKeepKey(t, "the route's 202 kept answer", recorder.Body.Bytes())
 	waitForKeptRoleMessage(t, client, role, answer.EventID)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	stored, err := client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
+	stored, err := client.LastStoredMessage(testwait.Context(t), bus.KeptRoleSubject(role))
 	if err != nil {
 		t.Fatalf("read role %s's kept lane: %v", role, err)
 	}
@@ -480,12 +600,8 @@ func TestNoKeptRoleCopyOrPublishAnswerCarriesAKeepKey(t *testing.T) {
 	if claimRecorder.Code != http.StatusOK {
 		t.Fatalf("claim of %s: status %d, body %s", role, claimRecorder.Code, claimRecorder.Body.String())
 	}
-	select {
-	case frame := <-frames:
-		assertNoKeepKey(t, "the copy handed to the role's next holder", frame)
-	case <-time.After(30 * time.Second):
-		t.Fatalf("the claimant of %s was handed no kept copy in 30 seconds", role)
-	}
+	assertNoKeepKey(t, "the copy handed to the role's next holder",
+		testwait.Receive(t, "the kept copy handed to "+role+"'s claimant "+holder, frames))
 
 	// The live send's own forward and its 200, which carry the envelope the same way.
 	liveRecorder, _ := publishToRole(t, d, role,
@@ -494,19 +610,16 @@ func TestNoKeptRoleCopyOrPublishAnswerCarriesAKeepKey(t *testing.T) {
 		t.Fatalf("publish to the live holder of %s: status %d, body %s; want 200", role, liveRecorder.Code, liveRecorder.Body.String())
 	}
 	assertNoKeepKey(t, "the route's 200 answer", liveRecorder.Body.Bytes())
-	select {
-	case frame := <-frames:
-		assertNoKeepKey(t, "the copy forwarded to the live holder", frame)
-	case <-time.After(30 * time.Second):
-		t.Fatalf("the live holder of %s was forwarded nothing in 30 seconds", role)
-	}
+	assertNoKeepKey(t, "the copy forwarded to the live holder",
+		testwait.Receive(t, "the live send's forward to "+role+"'s holder "+holder, frames))
 }
 
 // The claim is where a kept message is handed over: the session that takes the role is forwarded
 // the copy once, under the role forward's dedupe key and carrying the time it was kept, and the
 // cursor the drain leaves means a second claim of the same role forwards nothing again.
 func TestAClaimForwardsEachKeptRoleMessageToItsNewHolderExactlyOnce(t *testing.T) {
-	d, client := keptRoleDeps(t)
+	t.Parallel()
+	d, client, _ := heldSessionKeptRoleDeps(t)
 	uri := testnats.URL(t)
 	const (
 		role   = "kept-drained"
@@ -514,11 +627,16 @@ func TestAClaimForwardsEachKeptRoleMessageToItsNewHolderExactlyOnce(t *testing.T
 	)
 
 	recorder, answer := publishToRole(t, d, role,
-		`{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","message":"wait for the next holder"}`)
+		`{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","source_session":"ses_kept_sender","message":"wait for the next holder"}`)
 	if recorder.Code != http.StatusAccepted || !answer.Kept {
 		t.Fatalf("publish to an unheld role: status %d, body %s; want 202 kept", recorder.Code, recorder.Body.String())
 	}
 	waitForKeptRoleMessage(t, client, role, answer.EventID)
+	ctx := testwait.Context(t)
+	keptCopy, err := client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
+	if err != nil {
+		t.Fatalf("read role %s's kept copy: %v", role, err)
+	}
 
 	frames := startStandIn(t, uri, holder)
 	if err := d.sessions.Put(holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
@@ -535,7 +653,7 @@ func TestAClaimForwardsEachKeptRoleMessageToItsNewHolderExactlyOnce(t *testing.T
 	}
 
 	claim("first")
-	forwarded := expectFrames(t, frames, 1, 500*time.Millisecond)[0]
+	forwarded := expectFrames(t, frames, 1)[0]
 	if forwarded.EventID != answer.EventID {
 		t.Fatalf("the claimant received event %s, want the kept %s", forwarded.EventID, answer.EventID)
 	}
@@ -549,12 +667,28 @@ func TestAClaimForwardsEachKeptRoleMessageToItsNewHolderExactlyOnce(t *testing.T
 		t.Fatalf("the forwarded copy carries kept_at %v, want the time the stream stored it", forwarded.KeptAt)
 	}
 
-	claim("second")
-	select {
-	case again := <-frames:
-		t.Fatalf("a second claim of %s forwarded event %s again", role, again.EventID)
-	case <-time.After(time.Second):
+	// What keeps a second claim from forwarding the copy again is the cursor the first claim's
+	// handover leaves: past the copy, with no claim of it outstanding. It is read once that
+	// handover is over.
+	awaitKeptHandoversIdle(t, d.delivery, role)
+	cursor, err := client.ReadKeptRoleCursor(ctx, role)
+	if err != nil {
+		t.Fatalf("read role %s's drain cursor: %v", role, err)
 	}
+	if cursor.Cursor.Kept < keptCopy.Sequence || cursor.Cursor.Claiming != 0 {
+		t.Fatalf("role %s's drain cursor after the first claim's handover is %+v, want it past the kept copy at %d with no claim outstanding",
+			role, cursor.Cursor, keptCopy.Sequence)
+	}
+
+	claim("second")
+	// Once the second claim's handover is over too, the holder's agent subject holds every forward
+	// either handover stored, and a marker published after them on the client they forward on
+	// reaches the stand-in before any frame they did not send.
+	awaitKeptHandoversIdle(t, d.delivery, role)
+	if count := storedForwards(t, client, contracts.LegacyAgentSubject(holder)); count != 1 {
+		t.Fatalf("the stream holds %d messages on %s's agent subject after two claims of %s, want the one forward of the kept copy", count, holder, role)
+	}
+	noFurtherFrame(t, client.Conn, holder, frames)
 }
 
 // A kept copy the stream has held longer than roleKeepWindow is not handed to a later holder: a
@@ -567,6 +701,7 @@ func TestAClaimForwardsEachKeptRoleMessageToItsNewHolderExactlyOnce(t *testing.T
 // The age is measured against the stream's own store time, which no caller may choose, so the test
 // moves the drain's clock rather than holding a copy for an hour.
 func TestAKeptRoleMessageOlderThanTheKeepWindowIsDroppedAndTheCursorMovesPastIt(t *testing.T) {
+	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const (
 		role   = "kept-expired"
@@ -590,9 +725,7 @@ func TestAKeptRoleMessageOlderThanTheKeepWindowIsDroppedAndTheCursorMovesPastIt(
 	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 	drain := func(now func() time.Time) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := drainKeptRole(ctx, cfg, role, now); err != nil {
+		if err := drainKeptRole(testwait.Context(t), cfg, role, now); err != nil {
 			t.Fatalf("drain role %s's kept lane: %v", role, err)
 		}
 	}
@@ -640,6 +773,7 @@ func TestAKeptRoleMessageOlderThanTheKeepWindowIsDroppedAndTheCursorMovesPastIt(
 // copy lies on a subject no consumer filter carries (bus.StreamSubjects), so the durable never
 // delivers it back and it is never counted received a second time.
 func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		role string
@@ -653,6 +787,7 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			harness := newListenerDeliveryHarness(t)
 			topic := contracts.RoleTopicPrefix + tc.role
 			if tc.holder != "" {
@@ -666,7 +801,8 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 			}
 			t.Cleanup(func() { _ = probe.Unsubscribe() })
 			delivered := make(chan contracts.Envelope, 8)
-			durable, err := startListenerSubscription(harness.client, "listener-kept-"+id.New(), func(message *natsgo.Msg) {
+			consumer := "listener-kept-" + id.New()
+			durable, err := startListenerSubscription(harness.client, consumer, func(message *natsgo.Msg) {
 				var item contracts.Envelope
 				if err := json.Unmarshal(message.Data, &item); err == nil {
 					delivered <- item
@@ -688,6 +824,7 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 			if kept.Topic != topic {
 				t.Fatalf("the kept copy's topic is %q, want the role topic %s", kept.Topic, topic)
 			}
+			// The lane decides between the keep and an exception before its handler returns.
 			noException(t, probe)
 			lines := logRecordsNamed(harness.logs.String(), "listener kept role message for the role's next holder", tc.role)
 			if len(lines) != 1 || lines[0]["reason"] != string(tc.reason) || lines[0]["session_id"] != tc.holder || lines[0]["event_id"] != item.EventID {
@@ -699,10 +836,22 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 					t.Fatalf("the lapsed claim after the delivery = %q, %v; want %s still holding it", held, err, tc.holder)
 				}
 			}
+			// The durable has caught up with the stream once nothing on its filter waits to be
+			// delivered and nothing it delivered waits for its ack. The kept copy is stored by then,
+			// so a copy on its filter would have been delivered, and the durable's handler hands on
+			// what it is delivered before it acknowledges it.
+			ctx := testwait.Context(t)
+			info := testwait.Until(t, "the durable to have nothing pending and nothing unacknowledged once the copy is kept", func() (*natsgo.ConsumerInfo, bool) {
+				info, err := harness.client.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(ctx))
+				if err != nil {
+					t.Fatalf("read the durable: %v", err)
+				}
+				return info, info.NumPending == 0 && info.NumAckPending == 0
+			})
 			select {
 			case back := <-delivered:
-				t.Fatalf("the durable delivered event %s on %s: a kept copy is on no consumer's filter", back.EventID, back.Topic)
-			case <-time.After(time.Second):
+				t.Fatalf("the durable delivered event %s on %s: a kept copy is on no consumer's filter (the durable's state: %+v)", back.EventID, back.Topic, info)
+			default:
 			}
 			scrape := httptest.NewRecorder()
 			harness.metrics.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
@@ -718,10 +867,12 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 // either: the stream stored its forward on its agent subject, which is the whole of a forward's
 // outcome (startRoleForward).
 func TestADeliveredSendAndADeafHoldersSendBothKeepNothing(t *testing.T) {
-	d, client := keptRoleDeps(t)
+	t.Parallel()
+	d, client, _ := heldSessionKeptRoleDeps(t)
 	uri := testnats.URL(t)
 
 	t.Run("a live holder is delivered", func(t *testing.T) {
+		t.Parallel()
 		const (
 			role   = "kept-live-holder"
 			holder = "ses_kept_live_holder"
@@ -741,6 +892,7 @@ func TestADeliveredSendAndADeafHoldersSendBothKeepNothing(t *testing.T) {
 	})
 
 	t.Run("a deaf holder is delivered the stored forward", func(t *testing.T) {
+		t.Parallel()
 		const (
 			role   = "kept-deaf-holder"
 			holder = "ses_kept_deaf_holder"
@@ -762,7 +914,8 @@ func TestADeliveredSendAndADeafHoldersSendBothKeepNothing(t *testing.T) {
 // handed the role's new holder nothing while every sender had been answered 202 kept. The walk
 // is bounded by roleKeepScanMax instead, so a claim forwards every copy still inside the window.
 func TestADrainSpendsItsBudgetOnForwardsRatherThanOnExpiredCopies(t *testing.T) {
-	harness := newListenerDeliveryHarness(t)
+	t.Parallel()
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const (
 		role   = "kept-drain-budget"
 		holder = "ses_kept_budget_claimant"
@@ -798,10 +951,8 @@ func TestADrainSpendsItsBudgetOnForwardsRatherThanOnExpiredCopies(t *testing.T) 
 		return time.Now()
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
 	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
-	if err := drainKeptRole(ctx, cfg, role, now); err != nil {
+	if err := drainKeptRole(testwait.Context(t), cfg, role, now); err != nil {
 		t.Fatalf("drain role %s's kept lane: %v", role, err)
 	}
 	if !slices.Equal(forwarded, fresh) {
@@ -814,7 +965,8 @@ func TestADrainSpendsItsBudgetOnForwardsRatherThanOnExpiredCopies(t *testing.T) 
 // the claim stops there; a cursor written once at the end of the walk let both of them forward
 // everything they had read.
 func TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder(t *testing.T) {
-	harness := newListenerDeliveryHarness(t)
+	t.Parallel()
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const (
 		role   = "kept-two-drains"
 		holder = "ses_kept_drain_holder"
@@ -855,29 +1007,42 @@ func TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder(t *testing.T) {
 	// The second drain stands in for a second listener: it has guards of its own, where one
 	// listener's guard for the role would hold it until the first drain had finished. One guard
 	// per role bounds the handovers inside one listener (roleKeepGuards); across listeners the
-	// cursor's compare-and-swap is the guard, which is what this test exercises.
+	// cursor's compare-and-swap is the guard, which is what this test exercises. Its pauses and
+	// its walk run on a clock of its own, which the test never moves: a fake whose moment is read
+	// here, before the first drain claims a copy, so the claim the first drain holds is younger
+	// than bus.KeptRoleClaimWindow to the second drain's walk, and outstanding to it
+	// (bus.KeptRoleCursor.ClaimOutstanding), however long the row takes. On the real clock that
+	// claim would read as one no drain can still be forwarding once a minute had passed, and the
+	// second drain would take it over and forward the copy the first is holding.
+	clk := clocktest.New(time.Now())
 	second := harness.config
+	second.clock = clk
 	second.roleKeepDrains = newRoleKeepGuards()
 	second.forwardRole = inlineForward(hand("second"))
 
 	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
-	done := make(chan error, 1)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
-		done <- drainKeptRole(ctx, first, role, time.Now)
-	}()
-	<-started
+	ctx := testwait.Context(t)
+	done := startDrain(ctx, first, role, time.Now)
+	testwait.Receive(t, "the first listener's drain to hold its first forward", started)
 	// The second listener's handover reads the claim the first is holding and leaves the lane to
-	// it, which it would wait bus.KeptRoleClaimWindow out to walk again; this context ends it
-	// there, since what the test is about has happened by then.
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if err := drainKeptRole(ctx, second, role, time.Now); err != nil {
+	// it, pausing bus.KeptRoleClaimWindow before it walks the lane again. That pause, waited on the
+	// handover's clock, is armed only once its walk has returned, and the handover is ended there,
+	// since what the test is about has happened by then. A handover that returned with no pause
+	// armed is judged by the error it returned, as one its pause ended.
+	secondCtx, cancelSecond := context.WithCancel(ctx)
+	defer cancelSecond()
+	ended := startDrain(secondCtx, second, role, clk.Now)
+	end := endedOrPaused(t, clk, bus.KeptRoleClaimWindow, ended)
+	err := end.err
+	if end.paused {
+		cancelSecond()
+		err = testwait.Receive(t, "the second listener's drain to end once its pause is cut short", ended)
+	}
+	if err != nil {
 		t.Fatalf("the second listener's drain of role %s's kept lane: %v", role, err)
 	}
 	close(release)
-	if err := <-done; err != nil {
+	if err := testwait.Receive(t, "the first listener's drain to end", done); err != nil {
 		t.Fatalf("the first listener's drain of role %s's kept lane: %v", role, err)
 	}
 
@@ -900,6 +1065,7 @@ func TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder(t *testing.T) {
 // not forwarded either. Each is passed over with the cursor already past it, so the role's next
 // claim is not handed it again.
 func TestTheDrainJudgesAKeptCopyByTheRulesEveryForwardPathApplies(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		role string
@@ -926,7 +1092,8 @@ func TestTheDrainJudgesAKeptCopyByTheRulesEveryForwardPathApplies(t *testing.T) 
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			harness := newListenerDeliveryHarness(t)
+			t.Parallel()
+			harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 			holder := "ses_" + strings.ReplaceAll(tc.role, "-", "_") + "_claimant"
 			cfg := harness.config
 			var forwards atomic.Int32
@@ -942,9 +1109,7 @@ func TestTheDrainJudgesAKeptCopyByTheRulesEveryForwardPathApplies(t *testing.T) 
 			claimRoleWith(t, harness, holder, tc.role, tc.entry)
 			drain := func(what string) {
 				t.Helper()
-				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				defer cancel()
-				if err := drainKeptRole(ctx, cfg, tc.role, time.Now); err != nil {
+				if err := drainKeptRole(testwait.Context(t), cfg, tc.role, time.Now); err != nil {
 					t.Fatalf("%s drain of role %s's kept lane: %v", what, tc.role, err)
 				}
 			}
@@ -972,7 +1137,8 @@ func TestTheDrainJudgesAKeptCopyByTheRulesEveryForwardPathApplies(t *testing.T) 
 // A kept copy carries its sender: the publish route stamps the sender onto the envelope before it
 // is kept, so the holder handed the copy later reads the same stamp a live delivery carries.
 func TestAKeptRoleMessageCarriesTheSenderThePublishStamped(t *testing.T) {
-	d, client := keptRoleDeps(t)
+	t.Parallel()
+	d, client, _ := heldSessionKeptRoleDeps(t)
 	uri := testnats.URL(t)
 	const (
 		role   = "kept-sender-stamp"
@@ -1004,21 +1170,25 @@ func TestAKeptRoleMessageCarriesTheSenderThePublishStamped(t *testing.T) {
 	if claimRecorder.Code != http.StatusOK {
 		t.Fatalf("claim of %s: status %d, body %s", role, claimRecorder.Code, claimRecorder.Body.String())
 	}
-	forwarded := expectFrames(t, frames, 1, 500*time.Millisecond)[0]
+	forwarded := expectFrames(t, frames, 1)[0]
 	if forwarded.Sender == nil || forwarded.Sender.SessionID != sender || forwarded.Sender.Cwd != dir {
 		t.Fatalf("the forwarded copy's sender is %+v, want the stamp the publish made for %s", forwarded.Sender, sender)
 	}
+	// The claim's handover has made every forward it makes once its listener is idle for the role.
+	awaitKeptHandoversIdle(t, d.delivery, role)
+	noFurtherFrame(t, client.Conn, holder, frames)
 }
 
 // A role token POST /v1/roles/set refuses (roles.PatternString) is a role no session can ever
 // claim, so a copy kept under it would expire unread. Keeping is off for it, and its sender gets
 // the 404 it can act on, with nothing stored.
 func TestAPublishToARoleNoClaimCanNameIsRefusedAndKeepsNothing(t *testing.T) {
+	t.Parallel()
 	d, client := keptRoleDeps(t)
 	const role = "legion-infra-INFRA-839-architect"
 
 	recorder, _ := publishThrough(d,
-		`{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","message":"a token no claim can name"}`)
+		`{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","source_session":"ses_kept_sender","message":"a token no claim can name"}`)
 	if recorder.Code != http.StatusNotFound {
 		t.Fatalf("publish to a role no claim can name: status %d, body %s; want 404", recorder.Code, recorder.Body.String())
 	}
@@ -1041,7 +1211,8 @@ func TestAPublishToARoleNoClaimCanNameIsRefusedAndKeepsNothing(t *testing.T) {
 // (keepForNextHolder, runKeptRoleDrain). The claim and its drain are made here before the keep,
 // which is the order that race leaves behind, and no second claim follows.
 func TestAKeptCopyReachesTheHolderThatClaimedTheRoleUnderTheKeep(t *testing.T) {
-	harness := newListenerDeliveryHarness(t)
+	t.Parallel()
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const (
 		role   = "kept-claimed-under-the-keep"
 		holder = "ses_kept_under_claim"
@@ -1053,9 +1224,7 @@ func TestAKeptCopyReachesTheHolderThatClaimedTheRoleUnderTheKeep(t *testing.T) {
 		return nil
 	})
 	claimRoleFor(t, harness.registry, harness.sessions, holder, role, nil)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := drainKeptRole(ctx, cfg, role, time.Now); err != nil {
+	if err := drainKeptRole(testwait.Context(t), cfg, role, time.Now); err != nil {
 		t.Fatalf("the claim's own drain of role %s's still empty kept lane: %v", role, err)
 	}
 
@@ -1063,17 +1232,13 @@ func TestAKeptCopyReachesTheHolderThatClaimedTheRoleUnderTheKeep(t *testing.T) {
 	if !keepRoleLaneMessage(cfg, role, item, roleKeptUnclaimed, "") {
 		t.Fatalf("keep the role message; the listener log says why:\n%s", harness.logs.String())
 	}
-	select {
-	case forwarded := <-forwards:
-		if forwarded.EventID != item.EventID {
-			t.Fatalf("the holder was handed event %s, want the kept %s", forwarded.EventID, item.EventID)
-		}
-		if forwarded.KeptAt == nil || *forwarded.KeptAt <= 0 {
-			t.Fatalf("the forwarded copy carries kept_at %v, want the time the stream stored it", forwarded.KeptAt)
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatalf("the copy kept for %s, which held the role already, reached it in no 20 seconds and no second claim comes:\n%s",
-			holder, harness.logs.String())
+	// No second claim comes, so the keep's own handover is what hands the copy over.
+	forwarded := testwait.Receive(t, "the copy kept for "+holder+", which held the role already, to reach it", forwards)
+	if forwarded.EventID != item.EventID {
+		t.Fatalf("the holder was handed event %s, want the kept %s", forwarded.EventID, item.EventID)
+	}
+	if forwarded.KeptAt == nil || *forwarded.KeptAt <= 0 {
+		t.Fatalf("the forwarded copy carries kept_at %v, want the time the stream stored it", forwarded.KeptAt)
 	}
 }
 
@@ -1084,6 +1249,7 @@ func TestAKeptCopyReachesTheHolderThatClaimedTheRoleUnderTheKeep(t *testing.T) {
 // (TestAPublishWithKeepFalseToAnUnheldRoleIsRefusedAndKeepsNothing). So an ordinary raw role
 // publish is kept and raises no exception.
 func TestTheRoleLaneKeepsARawRolePublishForTheRolesNextHolder(t *testing.T) {
+	t.Parallel()
 	const role = "lane-keep-raw"
 	harness := newListenerDeliveryHarness(t)
 	topic := contracts.RoleTopicPrefix + role
@@ -1109,6 +1275,7 @@ func TestTheRoleLaneKeepsARawRolePublishForTheRolesNextHolder(t *testing.T) {
 // that registers again inside that grace, or a successor that claims the role, is handed it. No
 // delivery exception goes out, the kept line names the holder, and the claim is left as it is.
 func TestTheRoleLaneKeepsAMessageForAClaimTheRestartGraceRetained(t *testing.T) {
+	t.Parallel()
 	const (
 		role   = "kept-retained-claim"
 		holder = "ses_kept_retained_holder"
@@ -1154,10 +1321,12 @@ func TestTheRoleLaneKeepsAMessageForAClaimTheRestartGraceRetained(t *testing.T) 
 // through the route would let any bearer holder rewind a role's drain or put a copy of its own on
 // the lane, so the route refuses that prefix as it refuses agent topics, and stores nothing.
 func TestAPublishToTheListenersKeptLaneIsRefused(t *testing.T) {
+	t.Parallel()
 	d, client := keptRoleDeps(t)
 	const role = "kept-lane-guard"
 	for _, subject := range []string{bus.KeptRoleSubject(role), bus.KeptRoleCursorSubject(role)} {
 		t.Run(subject, func(t *testing.T) {
+			t.Parallel()
 			recorder, _ := publishThrough(d,
 				`{"topic":"`+subject+`","source":"agent","message":"a copy of my own"}`)
 			if recorder.Code != http.StatusBadRequest {
@@ -1166,9 +1335,7 @@ func TestAPublishToTheListenersKeptLaneIsRefused(t *testing.T) {
 			if body := recorder.Body.String(); !strings.Contains(body, bus.KeptTopicPrefix) {
 				t.Fatalf("the refusal of %s is %q, want it to name %s", subject, body, bus.KeptTopicPrefix)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if _, err := client.LastStoredMessage(ctx, subject); !errors.Is(err, natsgo.ErrMsgNotFound) {
+			if _, err := client.LastStoredMessage(testwait.Context(t), subject); !errors.Is(err, natsgo.ErrMsgNotFound) {
 				t.Fatalf("the stream holds a message on %s (%v); the refused publish stored nothing", subject, err)
 			}
 		})

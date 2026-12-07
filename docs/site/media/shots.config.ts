@@ -7,9 +7,6 @@ import type { Locator, Page } from "@playwright/test";
 import { type DispatchWorkspace, expect, seedDispatchWorkspace } from "./harness";
 import type { ShotSet } from "./shot-runner";
 
-/** The Inbox page from 1280 px: the two columns, every row short in the list, one of them
- *  selected, the bands the default grouping (Priority) draws, and the snoozed question folded
- *  under Later. */
 async function inboxPaneReady(page: Page): Promise<void> {
   await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
   await expect(page.getByTestId("inbox-list")).toBeVisible();
@@ -19,22 +16,24 @@ async function inboxPaneReady(page: Page): Promise<void> {
   await expect(page.getByRole("button", { name: /^Later \(1\)/ })).toBeVisible();
 }
 
-/** The Inbox below 1280 px: no reading column, so each row holds its own card, under the same
- *  priority bands, with the snoozed question folded under Later. */
-async function inboxCardsReady(page: Page): Promise<void> {
-  await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
-  await expect(page.getByTestId("inbox-pane")).toHaveCount(0);
-  await expect(page.getByRole("article", { name: "Urgency: Blocking" })).toBeVisible();
-  await expect(page.getByRole("button", { name: /^P1 \(1\)/ })).toBeVisible();
-  await expect(page.getByRole("button", { name: /^Later \(1\)/ })).toBeVisible();
+/** The Inbox drawer, open over the project's issues: the Inbox that keeps each question's card in
+ *  its own row at every width, under the same priority bands. */
+async function inboxDrawerReady(page: Page): Promise<Locator> {
+  await expect(page.getByRole("button", { name: "Board" })).toBeVisible();
+  await page.locator("body").focus();
+  await page.keyboard.press("i");
+  const drawer = page.getByRole("dialog", { name: "Inbox" });
+  await expect(drawer.getByRole("article", { name: "Urgency: Blocking" })).toBeVisible();
+  await expect(drawer.getByRole("button", { name: /^P1 \(1\)/ })).toBeVisible();
+  return drawer;
 }
 
-/** The row of the spec's decision block, which both Inbox shots are of. */
-function signInRow(page: Page): Locator {
+/** The row of the spec's ask block, which the Inbox shots are of. */
+function signInRow(page: Page | Locator): Locator {
   return page.locator("[data-inbox-row]").filter({ hasText: "Which sign-in path?" });
 }
 
-/** The spec is live in the editor with its decision block hosted and the margin filled. */
+/** The spec is live in the editor with its ask block hosted and the margin filled. */
 async function specReady(page: Page, seeded: DispatchWorkspace): Promise<void> {
   const editor = page.getByRole("textbox", { name: "Document editor" });
   await expect(editor).toContainText("Local testing workflow");
@@ -55,7 +54,7 @@ const dispatch: ShotSet<DispatchWorkspace> = {
   shots: [
     {
       id: "inbox",
-      alt: "The Dispatch Inbox in two columns: the list of open questions and unread threads on the left, grouped by priority, and the selected question, a decision block, open in its own document on the right.",
+      alt: "The Dispatch Inbox in two columns: the list of open questions and unread threads on the left, grouped by priority, and the selected question, an ask block, open in its own document on the right.",
       route: "/",
       viewport: "desktop",
       theme: "light",
@@ -74,22 +73,22 @@ const dispatch: ShotSet<DispatchWorkspace> = {
     },
     {
       id: "ask-card",
-      alt: "An ask card in the Inbox: the question, its two options and Other, a note field, and Answer.",
-      route: "/",
+      alt: "An ask card in the Inbox drawer: the question, its two options and Other, a note field, and Answer.",
+      route: "/projects/CORE/issues",
       viewport: "desktop",
-      // Below 1280 px the Inbox has no reading column, so each question keeps its card in its
-      // own row. This shot is of that card.
+      // The drawer keeps each question's card in its own row at every width; the Inbox page draws
+      // a question's card in its reading column or view instead. This shot is of the drawer's.
       size: { height: 900, width: 1024 },
       theme: "light",
       ready: async (page) => {
-        await inboxCardsReady(page);
-        await expect(signInRow(page).locator("[data-ask-answer]")).toBeVisible();
+        const drawer = await inboxDrawerReady(page);
+        await expect(signInRow(drawer).locator("[data-ask-answer]")).toBeVisible();
       },
-      element: signInRow,
+      element: (page) => signInRow(page.getByRole("dialog", { name: "Inbox" })),
     },
     {
       id: "issue-spec",
-      alt: "An issue's spec in the editor, with a decision block in the document and a comment thread in the margin.",
+      alt: "An issue's spec in the editor, with an ask block in the document and a comment thread in the margin.",
       route: spec,
       viewport: "desktop",
       theme: "light",
@@ -222,16 +221,6 @@ const dispatch: ShotSet<DispatchWorkspace> = {
         await page.keyboard.press("?");
         const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
         await expect(help.getByRole("region", { name: "Inbox" })).toBeVisible();
-      },
-    },
-    {
-      id: "inbox-phone",
-      alt: "The Inbox on a phone in dark mode.",
-      route: "/",
-      viewport: "phone",
-      theme: "dark",
-      ready: async (page) => {
-        await expect(page.getByRole("article", { name: "Urgency: Blocking" })).toBeVisible();
       },
     },
     {

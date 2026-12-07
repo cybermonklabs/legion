@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // A settlement's version move keeps an approval request with the person when the document waits on
@@ -20,6 +21,7 @@ import (
 // so. Every move here is a settlement's (bySettlement); a route's version of the named text moves
 // the request to its agent (api's TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson).
 func TestAnApprovalRequestKeepsItsTurnOverAVersionOfTheTextThePersonWasAskedAbout(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	artifactID := createDocument(t, database, "# Spec\n\nShip it.\n")
@@ -111,7 +113,7 @@ func moveStoredApprovalAsk(t *testing.T, database *store.Store, artifactID strin
 	}
 	queued, ledger := queueWrites(ctx, tx)
 	if err := MoveApprovalAsk(queued, tx, events.NewBroker(), artifactID, model.Version{Number: number}, markdown,
-		model.Actor{Kind: "user", ID: "alice"}, true, ""); err != nil {
+		model.Actor{Kind: "user", ID: "alice"}, true, text.Origins{}); err != nil {
 		t.Fatalf("move the request to version %d: %v", number, err)
 	}
 	if err := ledger.runQueue(ctx, nil); err != nil {

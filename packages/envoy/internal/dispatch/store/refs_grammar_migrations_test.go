@@ -20,6 +20,47 @@ const (
 // for the kind `scope`, a document whose sources are.
 type owedSource struct{ kind, id string }
 
+// readOwedIn is every row of queue, a refs_*_owed table, with the enqueued_at it holds.
+func readOwedIn(t *testing.T, store *Store, queue string) map[owedSource]time.Time {
+	t.Helper()
+	rows, err := store.Pool.Query(context.Background(), `select kind, id::text, enqueued_at from `+queue)
+	if err != nil {
+		t.Fatalf("read %s: %v", queue, err)
+	}
+	defer rows.Close()
+	owed := map[owedSource]time.Time{}
+	for rows.Next() {
+		var source owedSource
+		var at time.Time
+		if err := rows.Scan(&source.kind, &source.id, &at); err != nil {
+			t.Fatalf("scan %s: %v", queue, err)
+		}
+		owed[source] = at
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate %s: %v", queue, err)
+	}
+	return owed
+}
+
+// assertOwedIn fails unless queue holds exactly the sources in want, and returns what it holds.
+func assertOwedIn(t *testing.T, store *Store, queue string, want ...owedSource) map[owedSource]time.Time {
+	t.Helper()
+	owed := readOwedIn(t, store, queue)
+	got := map[owedSource]bool{}
+	for source := range owed {
+		got[source] = true
+	}
+	wanted := map[owedSource]bool{}
+	for _, source := range want {
+		wanted[source] = true
+	}
+	if !reflect.DeepEqual(got, wanted) {
+		t.Fatalf("%s holds %v, want %v", queue, got, wanted)
+	}
+	return owed
+}
+
 func readOwedSources(t *testing.T, store *Store) map[owedSource]time.Time {
 	t.Helper()
 	rows, err := store.Pool.Query(context.Background(), `select kind, id::text, enqueued_at from refs_grammar_owed`)
@@ -110,6 +151,7 @@ func writeRefsGrammarFixture(t *testing.T, store *Store) refsGrammarFixture {
 // scope, with no edit and no command run. An image's version and a direct message, which no
 // mention is indexed from, are owed nothing.
 func TestTheRefsGrammarSeedOwesTextStoredBeforeIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, beforeRefsGrammar)
 	fixture := writeRefsGrammarFixture(t, store)
@@ -131,6 +173,7 @@ func TestTheRefsGrammarSeedOwesTextStoredBeforeIt(t *testing.T) {
 // trigger and keeps the enqueued_at that write gave it: the seed adds the rows it finds missing
 // and rewrites none.
 func TestTheRefsGrammarSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, lastRefsGrammarTrigger)
 	fixture := writeRefsGrammarFixture(t, store)
@@ -164,6 +207,7 @@ func TestTheRefsGrammarSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
 // image's version, a direct message, an update of a column the index does not read and a write
 // that leaves every column it does read as it found it - an anchor refresh - owe nothing.
 func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
 	seedCoreWithADefaultAssignee(t, store)

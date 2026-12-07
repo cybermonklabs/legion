@@ -68,6 +68,7 @@ func frozenYTextRanges(frag *crdt.YXmlFragment) ([]yTextRange, error) {
 // walkTestTrees does not build: an element named doc below the document, which adds no positions
 // of its own, beside leaves and a text holding children and an empty text.
 func TestWalkMatchesTheReferenceWalkOnHandBuiltShapes(t *testing.T) {
+	t.Parallel()
 	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
 	node := func(nodeType string, children ...*Node) *Node { return &Node{Type: nodeType, Children: children} }
 	tree := node("doc",
@@ -182,6 +183,7 @@ func writeTree(t testing.TB, tree *Node, options ...crdt.DocOption) (*crdt.Doc, 
 }
 
 func TestYTextRangesMatchesFrozenOnDocuments(t *testing.T) {
+	t.Parallel()
 	type document struct {
 		name     string
 		markdown string
@@ -195,43 +197,46 @@ func TestYTextRangesMatchesFrozenOnDocuments(t *testing.T) {
 		documents = append(documents, document{name: size.name, markdown: realSizeMarkdown(size.bytes, size.seed), realSize: true})
 	}
 	for _, document := range documents {
-		for _, marked := range []bool{false, true} {
-			name := document.name
-			if marked {
-				name += " marked"
-			}
-			tree, err := Parse(document.markdown)
-			if err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-			if marked {
-				placeAnchorMarks(tree, 47, 47)
-			}
-			_, frag := writeTree(t, tree)
-			ranges, err := assertYTextRangesMatchFrozen(t, name, frag)
-			if err != nil {
-				t.Fatalf("%s: a document Update wrote is refused: %v", name, err)
-			}
-			if !document.realSize || !marked {
-				continue
-			}
-			// A marked text is several delta operations, the case where a Yjs text spans several
-			// located runs.
-			formatted := false
-			for _, current := range ranges {
-				delta, err := yTextDeltaInTransaction(current.text)
+		t.Run(document.name, func(t *testing.T) {
+			t.Parallel()
+			for _, marked := range []bool{false, true} {
+				name := document.name
+				if marked {
+					name += " marked"
+				}
+				tree, err := Parse(document.markdown)
 				if err != nil {
-					t.Fatal(err)
+					t.Fatalf("%s: %v", name, err)
 				}
-				if len(delta) >= 2 {
-					formatted = true
-					break
+				if marked {
+					placeAnchorMarks(tree, 47, 47)
+				}
+				_, frag := writeTree(t, tree)
+				ranges, err := assertYTextRangesMatchFrozen(t, name, frag)
+				if err != nil {
+					t.Fatalf("%s: a document Update wrote is refused: %v", name, err)
+				}
+				if !document.realSize || !marked {
+					continue
+				}
+				// A marked text is several delta operations, the case where a Yjs text spans several
+				// located runs.
+				formatted := false
+				for _, current := range ranges {
+					delta, err := yTextDeltaInTransaction(current.text)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(delta) >= 2 {
+						formatted = true
+						break
+					}
+				}
+				if !formatted {
+					t.Fatalf("%s: no Yjs text holds two delta operations", name)
 				}
 			}
-			if !formatted {
-				t.Fatalf("%s: no Yjs text holds two delta operations", name)
-			}
-		}
+		})
 	}
 }
 
@@ -239,6 +244,7 @@ func TestYTextRangesMatchesFrozenOnDocuments(t *testing.T) {
 // one-pass walk must refuse it with the frozen walk's error, met in the same order, or read it the
 // same way.
 func TestYTextRangesMatchesFrozenOnRefusals(t *testing.T) {
+	t.Parallel()
 	element := func(txn *crdt.Transaction, parent *crdt.YXmlFragment, name string) *crdt.YXmlElement {
 		child := crdt.NewYXmlElement(name)
 		parent.InsertElement(txn, len(parent.Children()), child)
@@ -386,6 +392,7 @@ func TestYTextRangesMatchesFrozenOnRefusals(t *testing.T) {
 }
 
 func TestYTextRangesMatchesFrozenOnAnchorCorpus(t *testing.T) {
+	t.Parallel()
 	for _, document := range anchorCorpusMarkdown(t) {
 		t.Run(document.name, func(t *testing.T) {
 			checked := 0

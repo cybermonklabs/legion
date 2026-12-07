@@ -1,0 +1,35 @@
+-- 20261130050204_claim_review_launch.up.sql — the head a reviewer's launch gave it, kept on the
+-- claim's row, so a daemon that restarts knows where a live reviewer's own clone stands.
+--
+-- claims.review_launch_head is supervise.Claim.ReviewLaunchHead: the head the launch that started
+-- the reviewer's process gave it (runtime.SpawnSpec.ReviewHead, '' for a launch given none), at
+-- which that launch made or moved the reviewer's own clone; nothing moves the clone while the
+-- process runs. claims.review_launch_generation is supervise.Claim.ReviewLaunchGeneration, that
+-- launch's generation. The machine sets both as it builds a reviewer's launch (spawnSpec), and they
+-- reach the store with the write that records the process the launch started (launchNow). Before
+-- each send to a reviewer, and before each message the daemon holds for one, the machine compares
+-- the head the record holds for the issue's pull request with this one, read only where the
+-- generation is the claim's own (reviewHeadHolds): where they differ the process is started again,
+-- on its session, at the record's head first. Kept on the row, the comparison survives a restart of
+-- the daemon, which re-adopts a live reviewer and hands it its next task in the process it found
+-- where the head has not moved. Every other role writes both as '' and 0.
+--
+-- The migration only adds the two columns, each nullable and with no default, as a migration of a
+-- release that an earlier one may roll back from must add them. Every row the table already holds
+-- holds null in both, and the claim store reads a null as no recorded launch
+-- (coalesce(review_launch_head, '') and coalesce(review_launch_generation, 0) in claimSelect):
+-- generation 0 names no launch, so the next task of a live reviewer an earlier release launched
+-- waits for a launch at the record's head, which brings its clone there, once. Every write of this
+-- release writes both, so a row this release wrote holds no null.
+--
+-- There is no down file: migrations here are forward-only. Rolling the image back needs no
+-- restore of the schema. The release before this one names neither column in any statement (the
+-- claim store's claimSelect and upsertClaim), so it neither reads them nor writes them: a row it
+-- inserts holds null in both, and its upserts leave whatever they last held. Every launch it makes
+-- moves claims.generation past the generation recorded here, and generations only rise, so at the
+-- roll-forward a head this release recorded is read for no process the earlier release started:
+-- that reviewer's next task waits for a launch at the record's head, as on a row that holds null.
+-- The roll-forward's Migrate finds this migration's row and the two columns standing, and runs
+-- nothing.
+alter table claims add column review_launch_head text;
+alter table claims add column review_launch_generation bigint;

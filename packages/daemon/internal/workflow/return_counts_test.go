@@ -31,8 +31,8 @@ var countedReturns = record.ReturnCounts{Pass: 5, Rounds: 3, CapTold: 3,
 func testsFail(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, times int) {
 	t.Helper()
 	for range times {
-		move(t, pool, engine, key, TriggerImplementationReady, "", record.PhaseRow{})
-		move(t, pool, engine, key, TriggerTesterFailed, "", record.PhaseRow{})
+		move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, key, TriggerTesterFailed, record.TaskPlace{}, record.PhaseRow{})
 	}
 }
 
@@ -41,9 +41,9 @@ func testsFail(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, tim
 func reviewsReject(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, times int) {
 	t.Helper()
 	for range times {
-		move(t, pool, engine, key, TriggerImplementationReady, "", record.PhaseRow{})
-		move(t, pool, engine, key, TriggerTesterPassed, "", record.PhaseRow{})
-		move(t, pool, engine, key, TriggerReviewRejected, "", record.PhaseRow{})
+		move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, key, TriggerReviewRejected, record.TaskPlace{}, record.PhaseRow{})
 	}
 }
 
@@ -108,12 +108,13 @@ func implementerView(t *testing.T, pool *pgxpool.Pool, key string) api.PhaseView
 // passes and three rounds there, and the cap of 3 is told once. The served state's implementer
 // view shows the task's counts.
 func TestAnIssueWithPlanRowsCountsOnItsTask(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := stepEngine(nil)
 	root := stepRoot(t, pool, phase.Admitted)
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: countedClaim})
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	testsFail(t, pool, engine, root.Key, 2)
 	reviewsReject(t, pool, engine, root.Key, 3)
 
@@ -140,6 +141,7 @@ func TestAnIssueWithPlanRowsCountsOnItsTask(t *testing.T) {
 // issue given plan rows in the middle of its run: the returns after that count on the task, so
 // the first check of this test, the implementer's row, fails for it.
 func TestAnIssueWithNoPlanRowsCountsAsToday(t *testing.T) {
+	t.Parallel()
 	t.Run("no plan rows", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := stepEngine(nil)

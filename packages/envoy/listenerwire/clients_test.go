@@ -1,5 +1,12 @@
 package listenerwire_test
 
+// The listener's Go clients held to its wire package: wirecheck.Check type-checks them over
+// the export data of `go list -deps -export`, which it runs in each module's own directory, and
+// the load-test harness's main package is parsed for a listener route named outside its client.
+//ci:builds packages/envoy ./internal/cipher/wake ./internal/dispatch/envoy ./loadtest/listenerclient ./internal/testnats/cmd/refillrig TestListenerClientsUseListenerwire wirecheck.Check runs go list -deps -export over them in packages/envoy (internal/wirecheck/wirecheck.go goList)
+//ci:builds packages/daemon ./internal/notify ./internal/controller TestListenerClientsUseListenerwire wirecheck.Check runs go list -deps -export over them in packages/daemon (internal/wirecheck/wirecheck.go goList)
+//ci:reads packages/envoy/loadtest/*.go !**/*_test.go TestTheLoadTestCallsTheListenerOnlyThroughItsClient lists the load-test package's Go files and parses each, test files passed over (TestTheLoadTestCallsTheListenerOnlyThroughItsClient)
+
 import (
 	"go/ast"
 	"go/parser"
@@ -18,19 +25,26 @@ import (
 // package declares, and copy none, whole or in part: the broker's wake, Dispatch's client, the
 // load-test rigs' listener client and the refill rig, and the daemon's publisher and controller
 // probe, which is another module and so is read by its own directory. A type with the same
-// fields, a map and an anonymous struct are each a finding.
+// fields, a map and an anonymous struct are each a finding. Each module is a subtest of its own
+// and they run in parallel: each loads its own export data with a `go` command of its own
+// (wirecheck.Check), the two share no state but the Go build cache, which serves two commands at
+// once, and the row takes the time of the slower load rather than the sum of the two.
 func TestListenerClientsUseListenerwire(t *testing.T) {
 	const wire = "github.com/sjawhar/envoy/listenerwire"
 	for _, clients := range []struct {
-		dir  string
-		pkgs []string
+		module string
+		dir    string
+		pkgs   []string
 	}{
-		{dir: "..", pkgs: []string{"./internal/cipher/wake", "./internal/dispatch/envoy", "./loadtest/listenerclient", "./internal/testnats/cmd/refillrig"}},
-		{dir: "../../daemon", pkgs: []string{"./internal/notify", "./internal/controller"}},
+		{module: "the envoy module", dir: "..", pkgs: []string{"./internal/cipher/wake", "./internal/dispatch/envoy", "./loadtest/listenerclient", "./internal/testnats/cmd/refillrig"}},
+		{module: "the daemon module", dir: "../../daemon", pkgs: []string{"./internal/notify", "./internal/controller"}},
 	} {
-		for _, finding := range wirecheck.Check(t, clients.dir, clients.pkgs, wire, nil) {
-			t.Errorf("%s: %s", clients.dir, finding)
-		}
+		t.Run(clients.module, func(t *testing.T) {
+			t.Parallel()
+			for _, finding := range wirecheck.Check(t, clients.dir, clients.pkgs, wire, nil) {
+				t.Errorf("%s: %s", clients.dir, finding)
+			}
+		})
 	}
 }
 

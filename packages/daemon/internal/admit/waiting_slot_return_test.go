@@ -45,7 +45,7 @@ func dispatchEvent(t *testing.T, pool *pgxpool.Pool, admission *Admission, event
 func observedTick(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string, observed ...intake.IssueStatus) {
 	t.Helper()
 	mirror := blockers.NewMirror(record.NewStore(), testProject)
-	if _, err := intake.ApplyFact(context.Background(), pool, "controller", eventID,
+	if _, err := applyRankedFact(t, context.Background(), pool, "controller", eventID,
 		intake.ControllerTick{Observed: observed}, mirror, engineStub{}, admission); err != nil {
 		t.Fatalf("apply the controller tick %s: %v", eventID, err)
 	}
@@ -57,10 +57,11 @@ func slotFreeNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
 	t.Helper()
 	var free bool
 	inTx(t, pool, func(tx pgx.Tx) {
-		var err error
-		if free, err = admission.slotFree(context.Background(), tx); err != nil {
+		judged, err := admission.finalJudgement(context.Background(), tx)
+		if err != nil {
 			t.Fatalf("read whether a slot stands free: %v", err)
 		}
+		free = admission.slotFree(judged)
 	})
 	return free
 }
@@ -103,6 +104,7 @@ func assertWaitsOnce(t *testing.T, pool *pgxpool.Pool, key string) {
 // start waits on the row as every phase worker's start does
 // (record.SuperviseRequest.NeedsSlot) until the row's return delivers it.
 func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
+	t.Parallel()
 	t.Run("the wait begins, the slot goes to the candidate behind it, and the last done brings it back", func(t *testing.T) {
 		const (
 			waiter    = "LEGION-10"

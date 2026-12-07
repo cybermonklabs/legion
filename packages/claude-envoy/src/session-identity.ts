@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process"
+import { readFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { basename, join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
@@ -63,7 +65,6 @@ export function sessionHandoffFile(stateDirectory: string, claudePid: number): s
   return join(sessionHandoffDirectory(stateDirectory, claudePid), "session-id")
 }
 
-/** The directory the role records live in, named once for the writer and the sweep. */
 const ROLES_DIRECTORY = "roles"
 
 /** Role state is keyed by session id so `claude --resume <id>` finds the role it held. The
@@ -87,12 +88,6 @@ export class UnparseableRoleRecordError extends Error {
   }
 }
 
-/**
- * The role a session held, from its role file; undefined when it has none. A record written
- * before the writer was named carries no `client_instance_id` and loads unchanged. Bytes that do
- * not parse throw `UnparseableRoleRecordError`; every other failure to read them (`EACCES`,
- * `EISDIR`, any I/O error) propagates unchanged.
- */
 export async function readPersistedRole(
   roleFile: string,
 ): Promise<z.infer<typeof PersistedRole> | undefined> {
@@ -140,8 +135,38 @@ export function processExists(pid: number): boolean {
   }
 }
 
-/** Drop `sessions/<pid>` directories whose Claude process has exited. Anything else under
- *  `sessions/` is left alone: it was never this sweep's to name. */
+/** Use the same locale and time zone in hooks and servers on systems without /proc. */
+export const PS_OPTIONS = {
+  encoding: "utf8",
+  env: { LC_ALL: "C", PATH: process.env["PATH"] ?? "/usr/bin:/bin", TZ: "UTC" },
+  timeout: 1_000,
+} as const
+
+/** When process `pid` started by `/proc/<pid>/stat` alone: its 22nd field (clock ticks since
+ *  boot); undefined where that file cannot be read (no /proc, or no such process). */
+export function procStarted(pid: number): string | undefined {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]
+  } catch {
+    return undefined
+  }
+}
+
+/** When process `pid` started: `procStarted`, or where that cannot be read (macOS has no /proc),
+ *  `ps`'s start time to the second, prefixed `ps:`; undefined where neither can be read. Two
+ *  processes that had one id never share it. */
+export function processStarted(pid: number): string | undefined {
+  const started = procStarted(pid)
+  if (started !== undefined) return started
+  // No /proc (macOS): `ps` names the start to the second, which a reused pid does not repeat
+  // within a second of the process it replaced exiting, and the hook and the server read it the
+  // same way.
+  const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], PS_OPTIONS)
+  const fromPs = ps.status === 0 ? ps.stdout.trim() : ""
+  return fromPs === "" ? undefined : `ps:${fromPs}`
+}
+
 export async function pruneStaleSessionHandoffs(stateDirectory: string): Promise<void> {
   await pruneStateDirectory(join(stateDirectory, "sessions"), (file) => {
     const pid = basename(file)

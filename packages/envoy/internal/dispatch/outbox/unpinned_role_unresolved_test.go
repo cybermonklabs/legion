@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -21,10 +20,9 @@ import (
 // 250 ms window (resolveMentionTarget), whose sender pins the session on the row a round trip
 // later (coalesce(session_id, $6) in internal/dispatch/api/comment_delivery.go).
 //
-// It is the statement that file runs, column for column, because what this reading counts as
-// live and naming no session is exactly what the production row must read as
-// (loadMentionDeliveries): a fixture that guesses at those columns tells nothing about the
-// comment the API wrote.
+// The shape matches the production row read by loadMentionDeliveries, except that the fixture
+// sets created_at explicitly and puts both created_at and claimed_at stagedAhead in the future
+// so the attempt stays live through the test.
 func seedCreatedAttempt(t *testing.T, database *store.Store, commentID, target, mode string) {
 	t.Helper()
 	ctx := context.Background()
@@ -35,9 +33,9 @@ func seedCreatedAttempt(t *testing.T, database *store.Store, commentID, target, 
 		t.Fatalf("record the mention of %s: %v", target, err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, claimed_at)
-		values ($1, $2, 1, $3, null, null, 'pending', now())
-	`, commentID, target, mode); err != nil {
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, created_at, claimed_at)
+		values ($1, $2, 1, $3, null, null, 'pending', now() + $4::interval, now() + $4::interval)
+	`, commentID, target, mode, stagedAhead); err != nil {
 		t.Fatalf("open the unanswered attempt of %s: %v", target, err)
 	}
 }
@@ -76,6 +74,7 @@ func seedCreatedAttempt(t *testing.T, database *store.Store, commentID, target, 
 // Past that lease every copy of the comment is the fallback pass's, this one and a thread
 // session's alike (TestAFallbackRowWaitsWhileItsUnnamedMentionIsOwedAResend).
 func TestACommentAnUnansweredRoleMentionWhoseHolderTheOutboxCannotNameReachesThatSessionOnce(t *testing.T) {
+	t.Parallel()
 	const role = "claimed-after-the-comment-was-published"
 	const holder = "ses_claims_the_issue_and_takes_the_role"
 	ctx := store.WithTransactionTracking(context.Background())
@@ -140,8 +139,7 @@ func TestACommentAnUnansweredRoleMentionWhoseHolderTheOutboxCannotNameReachesTha
 		t.Fatalf("the comment was not published once the mention of %s settled: attempt_count %d, publish_error %v, reached %v",
 			target, attempts, failure, reached)
 	}
-	time.Sleep(time.Second)
-	if got := claimant.received(); len(got) != 0 {
+	if got := claimant.receivedNow(t, rig.client); len(got) != 0 {
 		t.Fatalf("%s was sent %+v, want nothing: its own mention of %s delivered the comment, and a copy under %s would show it that comment twice",
 			holder, got, target, fmt.Sprintf("dispatch-%d", comment.ID))
 	}

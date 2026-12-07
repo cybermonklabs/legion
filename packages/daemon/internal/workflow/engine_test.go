@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -20,12 +19,11 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -38,6 +36,7 @@ func (admissionStub) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result,
 }
 
 func TestGateRegistrationWithDesignGateOffStartsPlanningAndSeedsApprovalRead(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	store := record.NewStore()
 	ctx := context.Background()
@@ -95,6 +94,7 @@ func TestGateRegistrationWithDesignGateOffStartsPlanningAndSeedsApprovalRead(t *
 // creating the child's branch, which each start waits for, and the in_progress of the phase it
 // enters written over the todo Dispatch shows.
 func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 4, Status: "in_progress", Rank: "U"})
@@ -117,9 +117,10 @@ func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) 
 		t.Fatalf("child tree/phase = %q/%q, want LEGION-208/planning", tree, gotPhase)
 	}
 	// The first supervise row is the child's own architect's start, before its planner's
-	// (Engine.gateOpened). The second notice is the child-status that every child the line starts
-	// tells the architect above it (ChildStartedNotice).
-	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "supervise", "notice", "notice"})
+	// (Engine.gateOpened). The one notice is the child-status that every child the line starts
+	// tells the architect above it (ChildStartedNotice): the child's move out of admitted tells
+	// nobody (noticeFor).
+	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "supervise", "notice"})
 	var branchIssue string
 	var generation int
 	if err := pool.QueryRow(ctx, "select issue, (payload->>'generation')::int from outbox where kind = 'issue_branch'").Scan(&branchIssue, &generation); err != nil {
@@ -134,6 +135,7 @@ func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) 
 // orders every review it will have, and takes the head the reopen names - commits pushed while it
 // was closed reach no synchronize, so the reopen is the only fact that carries them.
 func TestAReopenedPullRequestTakesItsNewHeadAndKeepsItsReview(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
@@ -165,13 +167,14 @@ func TestAReopenedPullRequestTakesItsNewHeadAndKeepsItsReview(t *testing.T) {
 	}
 }
 
-// A spec's decisions live in a document of their own beside the spec. That document gets versions
-// of its own as the agents write decisions into it, and none of them is a change to the design a
-// person approved: the design gate is the spec's, and only the spec's own versions and reviews
-// move it. The decisions version here is above the gate's own, the one shape that would close an
-// open gate if the gate took another document's events, so the test holds the behaviour rather
-// than the arithmetic of a version too old to matter.
+// The design gate is the spec's: only the spec's own versions and reviews move it. Another
+// document of the issue gets versions of its own, and none of them is a change to the design a
+// person approved - here a decisions document an earlier release kept beside the spec, which can
+// still take a version until Dispatch's conversion retires it. Its version is above the gate's
+// own, the one shape that would close an open gate if the gate took another document's events, so
+// the test holds the behaviour rather than the arithmetic of a version too old to matter.
 func TestDecisionsDocumentLeavesDesignGateOpen(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"})
@@ -200,6 +203,7 @@ func TestDecisionsDocumentLeavesDesignGateOpen(t *testing.T) {
 }
 
 func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrder(t *testing.T) {
+	t.Parallel()
 	for _, handoffFirst := range []bool{true, false} {
 		name := "pull-request-first"
 		if handoffFirst {
@@ -212,7 +216,7 @@ func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrde
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			handoff := func() {
-				if _, err := intake.ApplyFact(ctx, pool, "api", "handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Commit: "abc123", HandoffRecord: "implement-1", HandoffVersion: 1, Verdict: "pass"}, engine, admissionStub{}); err != nil {
+				if _, err := intake.ApplyFact(ctx, pool, "api", "handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Commit: "head", HandoffRecord: "implement-1", HandoffVersion: 1, Verdict: "pass"}, engine, admissionStub{}); err != nil {
 					t.Fatalf("ApplyFact handoff: %v", err)
 				}
 			}
@@ -241,6 +245,7 @@ func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrde
 }
 
 func TestCapturedArtifactVersionAndApprovalFlowThroughConsume(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedIssue(t, pool, record.Issue{Key: "CAPTURE-4", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "CAPTURE-4", Project: "CAPTURE", Title: "captured gate", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
@@ -272,12 +277,15 @@ func TestCapturedArtifactVersionAndApprovalFlowThroughConsume(t *testing.T) {
 // before the fact reaches the engine: the review's whole path, decode, permission read and apply,
 // runs through the real consumer.
 func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "captured review", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"})
 	// The base requires no check, so the head's settlement gives no verdict, and an approval waits on none.
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head-captured", CheckedHead: "head-captured", Failing: []string{}})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: "review-1"})
+	// The reviewer completed at the head the captured review approves, so a person's approval of it
+	// ends the round (reviewRound).
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: "head-captured"})
 	var mu sync.Mutex
 	var asked []string
 	writers := func(_ context.Context, review intake.PullRequestReview) (bool, error) {
@@ -297,7 +305,8 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 		}
 		return gotPhase == string(phase.Accepting) && status == "needs_review"
 	})
-	assertOutboxKinds(t, pool, []string{"notice"})
+	// The reviewer's phase-finished and the owner-step that tells the owner its acceptance.
+	assertOutboxKinds(t, pool, []string{"notice", "notice"})
 	mu.Lock()
 	defer mu.Unlock()
 	if want := []string{"sjawhar/legion reviewer"}; !slices.Equal(asked, want) {
@@ -310,8 +319,11 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 // how many of the implementer's rounds were counted against it, and how many conflict rounds
 // were not, so an architect woken by it can tell a loop of rejected work from a base branch that
 // kept moving (dispatch://INFRA-1442). Here no round was a conflict round, so the second number
-// is none, and the third rejection reaches the cap on its own.
+// is none, and the third rejection reaches the cap on its own. The same round prompts the
+// implementer, the tester and the reviewer, one cap prompt each, and the message names them
+// (TestTheReviewRoundCapPromptsTheAgentsOfTheTask reads the prompts).
 func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"})
@@ -324,11 +336,11 @@ func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 	if _, err := intake.ApplyFact(ctx, pool, "github", "changes-requested", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("fix the widget", headOne)}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact review: %v", err)
 	}
-	assertOutboxKinds(t, pool, []string{"dispatch_message", "notice", "dispatch_status", "supervise", "notice"})
+	assertOutboxKinds(t, pool, []string{"dispatch_message", "notice", "cap_prompt", "cap_prompt", "cap_prompt", "dispatch_status", "supervise", "notice"})
 	if rounds := implementerRounds(t, pool); rounds != 3 {
 		t.Fatalf("implementer rounds = %d, want 3", rounds)
 	}
-	want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted."
+	want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted." + capPromptedOnDefault
 	messages, blocked := capPosts(t, pool)
 	if len(messages) != 1 || messages[0] != want || blocked != 1 {
 		t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message %q and one notice", messages, blocked, want)
@@ -345,8 +357,11 @@ func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 // A reviewer started on the tester's pass is told the tester's verdict as the tester's, never as a
 // bare "Handoff verdict" it could take for a field of its own completion, which the daemon refuses
 // from a reviewer (VERDICT_ROLE_FORBIDDEN), and the tester's handoff as the Dispatch record it reads
-// with `dispatch handoff-read`, with no commit, since this completion of the tester's names none.
+// with `dispatch handoff-read`, at the version the daemon accepted and at the newest, with no
+// commit, since this completion of the tester's names none, and so no head standing over a later
+// version.
 func TestAReviewerIsToldTheTestersVerdictAsTheTesters(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
@@ -357,85 +372,19 @@ func TestAReviewerIsToldTheTestersVerdictAsTheTesters(t *testing.T) {
 		t.Fatalf("ApplyFact tester completion: %v", err)
 	}
 	task := startTask(t, pool, claim.RoleReviewer)
-	if want := "Phase: reviewing. Working copy: branch legion/LEGION-208. Handoff: test version 3 (dispatch handoff-read --issue LEGION-208 --phase test --version 3). Tester's verdict: pass. Pull request: #42." +
+	if !strings.HasPrefix(task, "Working copy: branch legion/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: reviewing.") {
+		t.Fatalf("reviewer task %q does not open with the working copy it works in and then the phase it starts", task)
+	}
+	assertNamesTheHandoff(t, task, "LEGION-208", "test", 3)
+	if want := " Tester's verdict: pass. Pull request: #42." +
 		reviewedPartOf("none") + reviewEntryPartOf(phaseRowOf(t, pool, claim.RoleReviewer).Entry); !strings.HasSuffix(task, want) {
 		t.Fatalf("reviewer task %q, want it to end with %q", task, want)
 	}
+	if strings.Contains(task, "Where a later version") {
+		t.Fatalf("reviewer task %q names a head standing over a later version, but the tester's completion named no commit", task)
+	}
 	if strings.Contains(task, "Handoff verdict") {
 		t.Fatalf("reviewer task %q still names the verdict as the handoff's", task)
-	}
-}
-
-// reviewerPrompt is the reviewer's composed prompt as its pane reads it (rolePrompt).
-func reviewerPrompt(t *testing.T) string {
-	t.Helper()
-	return rolePrompt(t, claim.RoleReviewer)
-}
-
-// rolePrompt is role's composed prompt as its pane reads it: every part Compose names, read back
-// and joined in order.
-func rolePrompt(t *testing.T, role claim.Role) string {
-	t.Helper()
-	composer, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatalf("compose the shipped prompts: %v", err)
-	}
-	parts, err := composer.Compose(role, false)
-	if err != nil {
-		t.Fatalf("compose the %s's prompt: %v", role, err)
-	}
-	var prompt strings.Builder
-	for _, path := range parts.RolePromptPaths {
-		part, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read role prompt part %s: %v", path, err)
-		}
-		prompt.Write(part)
-	}
-	return prompt.String()
-}
-
-// The reviewer's prompt names the label its task's verdict carries as the tester's result and says
-// its own completion carries none, so a rename on either side alone fails here.
-func TestTheReviewerPromptNamesTheTestersVerdictLabel(t *testing.T) {
-	prompt := reviewerPrompt(t)
-	for _, want := range []string{"`" + testerVerdictLabel + ":`", "`VERDICT_ROLE_FORBIDDEN`"} {
-		if !strings.Contains(prompt, want) {
-			t.Fatalf("the reviewer's prompt does not say %q", want)
-		}
-	}
-}
-
-// The reviewer is told the commit its later round reads from, and the entry of each round, by
-// the labels its task carries (reviewround.Sentences), and its prompt and the merge gate of
-// skill://legion-worker, which the prompt sends it to, name those fields, so a rename of a label
-// in the writer alone, in the reviewer's prompt alone or in the merge gate alone fails here. The
-// reviewer writes the entry into its review's footer, so a prompt that did not name the field
-// would leave every review moving no commit.
-func TestTheReviewerIsToldTheReviewedCommitLabelItsTaskCarries(t *testing.T) {
-	mergeGate := filepath.Join("..", "..", "..", "..", "skills", "legion-worker", "references", "merge-gate.md")
-	body, err := os.ReadFile(mergeGate)
-	if err != nil {
-		t.Fatalf("read %s, the skill the reviewer's prompt sends it to: %v", mergeGate, err)
-	}
-	prompt := reviewerPrompt(t)
-	sentences := reviewround.Sentences("<sha>", 7)
-	for _, tc := range []struct {
-		field, part string
-	}{
-		{field: reviewround.CommitLabel + ": <sha>", part: " " + reviewround.CommitLabel + ": <sha>. "},
-		{field: reviewround.EntryLabel + ": <n>", part: " " + reviewround.EntryLabel + ": 7."},
-	} {
-		if !strings.Contains(sentences, tc.part) {
-			t.Fatalf("a task names its round as %q, want it to hold %q", sentences, tc.part)
-		}
-		want := "`" + tc.field
-		if !strings.Contains(prompt, want) {
-			t.Errorf("the reviewer's prompt does not say %q", want)
-		}
-		if !strings.Contains(string(body), want) {
-			t.Errorf("%s does not say %q", mergeGate, want)
-		}
 	}
 }
 
@@ -443,6 +392,7 @@ func TestTheReviewerIsToldTheReviewedCommitLabelItsTaskCarries(t *testing.T) {
 // summary, and beside it the verdict the tester gave. Neither stands in for the other; a notice
 // that carried the verdict in its summary told the architect "pass" and nothing the tester wrote.
 func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndItsVerdict(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
@@ -466,16 +416,17 @@ func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndItsVerdict(t *testing.T)
 	}
 }
 
-// A root's merge while a child runs records the merge and waits, so the close is the one its last
-// child's departure brings. That close lingers once: linger suspends, and its expiry stops, every
-// claim the tree holds — the root architect admission started and a worker that never reported a
-// handoff included, neither of which has a phase row. A redelivered merge changes nothing. Every
-// expiry row names the root generation whose linger it expires, a child's too, which keeps the
-// earlier generation of the run that admitted it. The close opens the root's production check,
-// whose first look the tester reports here before the linger ends, since the tree's close
-// waits for an open check (check_test.go). No child of such a tree is left mid-run, so the expiry
-// hands none over; the hand-over of a root a person closed is admit's cover (finished_root_test.go).
+// A root's merge while a child runs records the merge and waits in verifying, so the close is the
+// one the read after its last child's departure brings. That close lingers once: linger suspends,
+// and its expiry stops, every claim the tree holds — the root architect admission started and a
+// worker that never reported a handoff included, neither of which has a phase row. A redelivered
+// merge changes nothing. Every expiry row names the root generation whose linger it expires, a
+// child's too, which keeps the earlier generation of the run that admitted it. The project runs no
+// production check, so each close comes at the read after its merge. No child of such a tree is
+// left mid-run, so the expiry hands none over; the hand-over of a root a person closed is admit's
+// cover (finished_root_test.go).
 func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	now := time.Date(2026, 9, 23, 4, 0, 0, 0, time.UTC)
@@ -486,7 +437,14 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: "child-implementer"})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", Failing: []string{}})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209", HeadSHA: "head-43", Failing: []string{}})
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil)
+	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil)
+	read := func(issue string, generation uint64) {
+		t.Helper()
+		if _, err := intake.ApplyFact(ctx, pool, "outbox", "read:"+issue, intake.CloseChecksRead{Issue: issue, Generation: generation, ReadAt: now.Add(time.Second),
+			Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: issue}}}, engine, admissionStub{}); err != nil {
+			t.Fatalf("ApplyFact the read of %s's checks: %v", issue, err)
+		}
+	}
 
 	merged := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}
 	if _, err := intake.ApplyFact(ctx, pool, "github", "merged", merged, engine, admissionStub{}); err != nil {
@@ -495,13 +453,16 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 	if _, err := intake.ApplyFact(ctx, pool, "github", "merged-echo", merged, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact merged echo: %v", err)
 	}
-	assertPhase(t, pool, phase.Merging)
+	assertPhase(t, pool, phase.Verifying)
 	assertOutboxCount(t, pool, "linger_close", 0)
-	assertOutboxCount(t, pool, "dispatch_status", 0)
+	assertOutboxCount(t, pool, "dispatch_status", 1)
 
 	if _, err := intake.ApplyFact(ctx, pool, "github", "child-merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the child's merge: %v", err)
 	}
+	read("LEGION-209", 3)
+	assertPhase(t, pool, phase.Verifying)
+	read("LEGION-208", 7)
 	assertPhase(t, pool, phase.Done)
 	var lingerUntil time.Time
 	if err := pool.QueryRow(ctx, "select linger_until from issues where key = $1", "LEGION-208").Scan(&lingerUntil); err != nil {
@@ -523,14 +484,8 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 		t.Fatalf("linger suspended %v, want each tree claim once: %v", suspended, everyClaim)
 	}
 	assertOutboxCount(t, pool, "linger_close", 1)
-	assertOutboxCount(t, pool, "dispatch_status", 2)
-	// Both checks the two closes opened are reported before the linger ends: the tree's close waits
-	// for any member's open check (check_test.go).
-	for _, issue := range []string{"LEGION-208", "LEGION-209"} {
-		if result, err := intake.ApplyFact(ctx, pool, "api", "check:"+issue+":1:pass", intake.CheckReport{Issue: issue, Look: 1, Verdict: "pass", Summary: "driven"}, engine, admissionStub{}); err != nil || result.Refusal != nil {
-			t.Fatalf("ApplyFact %s's check pass = %+v, %v", issue, result.Refusal, err)
-		}
-	}
+	// Each issue wrote testing at its merge and done at its close.
+	assertOutboxCount(t, pool, "dispatch_status", 4)
 	if _, err := intake.ApplyFact(ctx, pool, "timer", "linger-current", intake.LingerExpired{Issue: "LEGION-208", Generation: 7}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact current linger expiry: %v", err)
 	}
@@ -545,7 +500,7 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'dispatch_status' and payload->>'kind' = 'hand-over'`).Scan(&handedOver); err != nil || handedOver != 0 {
 		t.Fatalf("hand-over writes = %d, %v; want none: the close waited until no child was running", handedOver, err)
 	}
-	assertOutboxCount(t, pool, "dispatch_status", 2)
+	assertOutboxCount(t, pool, "dispatch_status", 4)
 	var other int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where (kind = 'workspace_remove' or (kind = 'supervise' and payload->>'op' = 'tree_close'))
 		and payload->>'linger' is distinct from '7'`).Scan(&other); err != nil || other != 0 {
@@ -609,6 +564,7 @@ func assertOutboxCount(t *testing.T, pool *pgxpool.Pool, kind string, want int) 
 // until its issue closes. (The merge's row is the close itself, which suspends the tree:
 // TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace.)
 func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
+	t.Parallel()
 	// The root's architect, whose sign-off the route names it by; the seeded issue has no run of a
 	// step the record counts, so its route reads none.
 	architect := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
@@ -655,7 +611,8 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 			fact: func() intake.Fact {
 				return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)}
 			},
-			wantPhase: phase.Accepting, wantStatus: "needs_review", wantOutbox: []string{"notice"},
+			// The reviewer's phase-finished and the owner-step that tells the owner its acceptance.
+			wantPhase: phase.Accepting, wantStatus: "needs_review", wantOutbox: []string{"notice", "notice"},
 		},
 		{
 			name: "retro completion", current: phase.Retro, role: claim.RoleImplementer,
@@ -732,6 +689,7 @@ func assertStartTasksNamePhase(t *testing.T, pool *pgxpool.Pool, want phase.Phas
 // move onto accepting starts no worker: the architect that owns the issue, whose phase it is, is
 // already live.
 func TestEveryBackwardEdgeAppliesThroughIntake(t *testing.T) {
+	t.Parallel()
 	for _, from := range []phase.Phase{phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Retro, phase.Merging} {
 		for _, to := range requiredBackwardTargets(phase.Order, from) {
 			t.Run(string(from)+"-to-"+string(to), func(t *testing.T) {
@@ -774,6 +732,7 @@ func TestEveryBackwardEdgeAppliesThroughIntake(t *testing.T) {
 // write carries the status the record held as the status it was observed at, so a person's move
 // since is not written over.
 func TestAMoveBackIntoPlanningWritesInProgress(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "backward", Phase: phase.Reviewing, Generation: 1, Status: PhaseStatus(phase.Reviewing), Rank: "U"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim"})
@@ -801,6 +760,7 @@ func TestAMoveBackIntoPlanningWritesInProgress(t *testing.T) {
 // implementer's from accepting among them; or to no phase at all, which the row lookup would
 // otherwise take to match any row.
 func TestABackwardMoveNoRowServesIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		from      phase.Phase
@@ -1019,10 +979,11 @@ func randomSuffix(t *testing.T) string {
 // move sends the issue back to keys its new round on — here the merger's own words for a merge it
 // would not make (request_backward_move).
 func TestABackwardMovesTaskNamesThePullRequestAndTheReason(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "backward", Phase: phase.Merging, Generation: 1, Status: "in_progress", Rank: "U"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: phase.RoleFor(phase.Merging), Claim: "claim"})
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42})
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208"})
 	reason := "the head GitHub shows is not the head this merger read"
 	if _, err := intake.ApplyFact(context.Background(), pool, "api", "merging-reviewing", intake.BackwardMove{Issue: "LEGION-208", Requester: phase.RoleFor(phase.Merging), To: phase.Reviewing, Reason: reason}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact backward: %v", err)
@@ -1037,26 +998,33 @@ func TestABackwardMovesTaskNamesThePullRequestAndTheReason(t *testing.T) {
 
 // A merged change never moves back: the backward move of an issue whose pull request has merged
 // is refused BACKWARD_REFUSED with that reason, in whichever phase the issue stands — a root in
-// merging, whose close can wait on the rest of its tree, an issue still in reviewing whose pull
-// request merged early, and an issue in accepting, where an approval of a merged pull request's
-// head ends the review round (TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound)
+// merging, which its merged pull request finished and which the merge leaves for verifying, an
+// issue still in reviewing whose pull request merged early, and an issue in accepting, where an
+// approval of a merged pull request's head ends the review round
+// (TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound)
 // — and nothing moves, is counted or is started. The controls are the same moves on an issue in
-// merging and in accepting whose pull request is still open: each goes back and starts the
-// phase's worker, so the merge alone is what refuses the others.
+// merging and in accepting whose pull request is still open, and on an issue in merging and in
+// reviewing whose pull request merged into another issue's branch
+// (record.PullRequest.MergedIntoIssueBase), which is no merge of the issue: each goes back and
+// starts the phase's worker, so the issue's own merge alone is what refuses the others.
 func TestABackwardMoveOfAMergedIssueIsRefused(t *testing.T) {
+	t.Parallel()
 	const reason = "its pull request has merged; a merged change never moves back"
 	for _, tc := range []struct {
 		name    string
 		from    phase.Phase
 		to      phase.Phase
 		state   record.PullRequestState
+		stacked bool
 		refused bool
 	}{
-		{"the merger's on a root in merging whose pull request merged", phase.Merging, phase.Reviewing, record.PullRequestMerged, true},
-		{"the reviewer's on an issue in reviewing whose pull request merged early", phase.Reviewing, phase.Implementing, record.PullRequestMerged, true},
-		{"the architect's on an issue in accepting whose pull request merged", phase.Accepting, phase.Implementing, record.PullRequestMerged, true},
-		{"the merger's on an issue in merging whose pull request is open", phase.Merging, phase.Reviewing, record.PullRequestOpen, false},
-		{"the architect's on an issue in accepting whose pull request is open", phase.Accepting, phase.Implementing, record.PullRequestOpen, false},
+		{"the merger's on a root in merging whose pull request merged", phase.Merging, phase.Reviewing, record.PullRequestMerged, false, true},
+		{"the reviewer's on an issue in reviewing whose pull request merged early", phase.Reviewing, phase.Implementing, record.PullRequestMerged, false, true},
+		{"the architect's on an issue in accepting whose pull request merged", phase.Accepting, phase.Implementing, record.PullRequestMerged, false, true},
+		{"the merger's on an issue in merging whose pull request is open", phase.Merging, phase.Reviewing, record.PullRequestOpen, false, false},
+		{"the architect's on an issue in accepting whose pull request is open", phase.Accepting, phase.Implementing, record.PullRequestOpen, false, false},
+		{"the merger's on a root in merging whose pull request merged into another issue's branch", phase.Merging, phase.Reviewing, record.PullRequestMerged, true, false},
+		{"the reviewer's on an issue in reviewing whose pull request merged into another issue's branch", phase.Reviewing, phase.Implementing, record.PullRequestMerged, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -1067,6 +1035,9 @@ func TestABackwardMoveOfAMergedIssueIsRefused(t *testing.T) {
 			pr := record.PullRequest{State: tc.state, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{}}
 			if tc.state == record.PullRequestMerged {
 				pr.MergeSHA = "merge-42"
+			}
+			if tc.stacked {
+				pr.Base, pr.MergedIntoIssueBase = "legion/LEGION-300", true
 			}
 			seedPR(t, pool, pr)
 			engine := testEngine(config.DesignGateRootIssues, nil)
@@ -1082,7 +1053,7 @@ func TestABackwardMoveOfAMergedIssueIsRefused(t *testing.T) {
 			}
 			if !tc.refused {
 				if result.Refusal != nil {
-					t.Fatalf("the move = %+v, want it applied: the pull request is open", result.Refusal)
+					t.Fatalf("the move = %+v, want it applied: the pull request is open, or merged into another issue's branch", result.Refusal)
 				}
 				if got, pass := issuePhase(t, pool), implementerPass(t, pool); got != tc.to || pass != 1 {
 					t.Fatalf("phase = %q, pass %d; want %q and one pass", got, pass, tc.to)
@@ -1126,6 +1097,7 @@ func capPosts(t *testing.T, pool *pgxpool.Pool) (messages []string, blocked int)
 // finished with no verdict. So the notice names the move: the phase it went back to, the role that
 // asked, and that role's own words.
 func TestABackwardMovesNoticeNamesTheMoveAndItsReason(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
@@ -1150,48 +1122,5 @@ func TestABackwardMovesNoticeNamesTheMoveAndItsReason(t *testing.T) {
 	}
 	if notice["summary"] != nil || notice["verdict"] != nil {
 		t.Fatalf("the backward move's notice = %s, want no summary and no verdict: the row a move writes is empty", payload)
-	}
-}
-
-// A round the record opened while it held the head conflicting with its base is a conflict round,
-// and review_round_cap does not count it: the implementer answers such a head with a forward merge
-// nobody asked for, and the base branch moving is no loop of rejected work (dispatch://INFRA-1442,
-// main's #2946). The counted rounds therefore stand where the round before left them, and the cap
-// posts nothing — a notice is itself a way of counting, and it would wake the architect to decide a
-// round nobody spent. This is the one case of main's conflict_round_test.go that outlived the merge
-// lane that test was written against.
-func TestAConflictRoundCountsAgainstNoCap(t *testing.T) {
-	pool := migratedPool(t)
-	ctx := context.Background()
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
-		Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"})
-	// The record as the confirmed conflict of this head leaves it (workflow's mergeability): the
-	// head it holds conflicting is the head under review.
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
-		Branch: "legion/LEGION-208", HeadSHA: headOne, ConflictingHead: headOne, CheckedHead: headOne, Failing: []string{}})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: "review-1"})
-	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-	// Two rounds counted already, so a third counted round would reach the cap of three and post.
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Rounds: 2})
-	engine := testEngine(config.DesignGateRootIssues, nil)
-
-	if _, err := intake.ApplyFact(ctx, pool, "github", "changes-requested", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42,
-		State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("fix the widget", headOne)}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact the review that requested changes: %v", err)
-	}
-
-	if got := issuePhase(t, pool); got != phase.Implementing {
-		t.Fatalf("after the review the issue is in %s, want implementing", got)
-	}
-	var rounds, conflicts int
-	if err := pool.QueryRow(ctx, "select rounds, conflict_rounds from phases where issue = 'LEGION-208' and role = 'implementer'").Scan(&rounds, &conflicts); err != nil {
-		t.Fatalf("read the implementer's rounds: %v", err)
-	}
-	if rounds != 3 || conflicts != 1 {
-		t.Fatalf("the implementer's rounds = %d of which %d conflict rounds, want 3 and 1", rounds, conflicts)
-	}
-	if messages, blocked := capPosts(t, pool); len(messages) != 0 || blocked != 0 {
-		t.Fatalf("the cap posted %q and %d pr-blocked notices, want none: two of the three rounds are counted and the third is a conflict round",
-			messages, blocked)
 	}
 }

@@ -15,18 +15,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Every fact looks at every child a blocker holds: admission's promotion hands the workflow the
+// Every pass looks at every child a blocker holds: admission's promotion hands the workflow the
 // project's records and the mirror rows, and the workflow judges the tree of each child nothing
 // holds any longer (StartUnblockedChildren). That judgement reads what every one of those trees
 // is: a project whose trees each hold such a child paid a root, a slot list, a record list and a
-// design gate per tree, on every fact of every consumer, the API and the boot's replay, under the
-// one fact lock. It now reads the slots once and the gates of those trees once, whatever their
-// number.
+// design gate per tree, on every pass (the pass rule, Admission.Apply) of every consumer, the API
+// and the boot's replay, under the one fact lock. It now reads the slots once and the gates of
+// those trees once, whatever their number.
 //
 // Each tree here is a root of the waiting line that waits on an unfinished issue, so promotion
 // starts nothing and writes nothing, and no tree holds an open gate, so no child starts: the
 // statements counted are the judgement itself.
 func TestAFactJudgesHeldChildrenWithAsManyStatementsWhateverNumberOfTreesHoldOne(t *testing.T) {
+	t.Parallel()
 	run := func(t *testing.T, trees int) int64 {
 		t.Helper()
 		pool := migratedPool(t)
@@ -76,6 +77,7 @@ func TestAFactJudgesHeldChildrenWithAsManyStatementsWhateverNumberOfTreesHoldOne
 // first slot, so a judgement that stops at the first tree or child it does not start leaves the
 // open tree's child behind and fails here.
 func TestOneFactStartsTheChildOfTheTreeWhoseGateIsOpenAndLeavesTheOtherHeld(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	closed, open := "LEGION-300", "LEGION-400"
 	for _, root := range []string{closed, open} {
@@ -99,7 +101,7 @@ func TestOneFactStartsTheChildOfTheTreeWhoseGateIsOpenAndLeavesTheOtherHeld(t *t
 
 	admission := newAdmission(t, 4, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	fact := intake.DispatchArtifact{Key: open, ArtifactID: "spec-open", Kind: intake.DispatchArtifactVersion, Version: 2}
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "a document version", fact,
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "a document version", fact,
 		blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission); err != nil {
 		t.Fatalf("apply a fact with one open and one closed tree: %v", err)
 	}

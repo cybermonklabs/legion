@@ -47,7 +47,7 @@ const stopHere = `stop_here() {
  *     FILE;
  *   - `python3` answers lib/loopback-dsn.py with 127.0.0.1, the host a loopback DSN names;
  *   - `jj` answers `jj --version` with the oldest release the daemon's boot starts with, which
- *     approved-version-news.sh's check_jj reads, on a host that has no jj;
+ *     lib/live-daemon-proof.sh's check_jj reads, on a host that has no jj;
  *   - the nats-server LEGION_E2E_NATS_BIN names logs the two lines the `broker` check reads, then
  *     waits to be stopped;
  *   - the driver prints `run.driverOutput`.

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tests for `select-e2e-proofs.sh`: the matrix e2e.yaml's proof job runs, and the refusal a line
+# Tests for `select-e2e-proofs.sh`: the matrix e2e.yaml's proof job runs, whether that run must
+# build its head's worker image first (head_worker_image), and the refusal a line
 # this script cannot read gets. The discipline this suite holds is that no input reaches a
 # traceback: every refusal names the file, the row and the remedy, so the case that proves a
 # hosted row with `jj` deleted is refused by name also asserts that the output holds no
@@ -8,7 +9,9 @@
 # Each case builds a miniature repository under a temporary directory and symlinks the real
 # script into it, so the script under test is the file e2e.yaml runs. The fixtures' scripts and
 # rows are invented. One case runs the script over the repository's own
-# .github/e2e-scripts.json and scripts/e2e/, so the real data is checked too.
+# .github/e2e-scripts.json and scripts/e2e/, so the real data is checked too, and the last one
+# reads scripts/e2e/*.sh for each kind proof that reads its own head's worker image and holds its
+# row to head_worker_image true.
 #
 # Run from anywhere: .github/scripts/select-e2e-proofs.test.sh
 # CI runs it in ci.yaml's test job.
@@ -23,9 +26,9 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a tree that passes — two hosted proofs, one of them with packages and an
-# evidence variable, one proof of the `elsewhere` list, and a scripts/e2e/ holding all three.
-# Echoes the fixture root.
+# fixture <name>: a tree that passes — two hosted proofs, one of them with packages, the pinned
+# Oh My Pi and an evidence variable, one proof of the `elsewhere` list, and a scripts/e2e/ holding
+# all three. Echoes the fixture root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -49,6 +52,7 @@ fixture() {
         "postgresql-client"
       ],
       "bun": true,
+      "omp": true,
       "evidence_variable": "ALPHA_PROOF_EVIDENCE_DIR",
       "timeout_minutes": 25,
       "why_hosted": "it takes a checkout, go and the job's database, and starts no container",
@@ -59,6 +63,7 @@ fixture() {
       "go_version_file": "packages/example/go.mod",
       "apt": [],
       "bun": false,
+      "omp": false,
       "evidence_variable": "",
       "timeout_minutes": 20,
       "why_hosted": "it takes a checkout and go, and keeps its work directory",
@@ -76,8 +81,9 @@ JSON
   echo "$root"
 }
 
-# run_select <root> <event> [requested]: runs the fixture's copy of the script. Sets out, status
-# and proofs, the matrix the run wrote to its GITHUB_OUTPUT.
+# run_select <root> <event> [requested]: runs the fixture's copy of the script. Sets out, status,
+# proofs, the matrix the run wrote to its GITHUB_OUTPUT, and head_worker_image, what it wrote there
+# for that key.
 run_select() {
   local root=$1 event=$2 requested=${3:-}
   : > "$root/github-output"
@@ -87,6 +93,7 @@ run_select() {
   status=$?
   set -e
   proofs=$(sed -n 's/^proofs=//p' "$root/github-output")
+  head_worker_image=$(sed -n 's/^head_worker_image=//p' "$root/github-output")
 }
 
 # write_row_key <root> <list> <index> <key> <json value>: sets one key of one row.
@@ -167,12 +174,13 @@ check "exits 0" "$(is "$status" 0)"
 check "says what it selected" "$(contains "$out" '^1 proof(s): alpha-proof.sh$')"
 check "one entry" "$(is "$(proof_count)" 1)"
 check "the entry carries every key the matrix reads" \
-  "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,proof,script,timeout_minutes")"
+  "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
 check "script is the row's" "$(is "$(proof_field 0 script)" alpha-proof.sh)"
 check "proof is that name without its .sh" "$(is "$(proof_field 0 proof)" alpha-proof)"
 check "go_version_file is the row's" "$(is "$(proof_field 0 go_version_file)" packages/example/go.mod)"
 check "apt is the row's list, joined by spaces" "$(is "$(proof_field 0 apt)" "tmux postgresql-client")"
 check "bun is a boolean" "$(is "$(proof_field 0 bun)" true)"
+check "omp is a boolean" "$(is "$(proof_field 0 omp)" true)"
 check "jj is a boolean" "$(is "$(proof_field 0 jj)" true)"
 check "evidence_variable is the row's" "$(is "$(proof_field 0 evidence_variable)" ALPHA_PROOF_EVIDENCE_DIR)"
 check "timeout_minutes is a whole number" "$(is "$(proof_field 0 timeout_minutes)" 25)"
@@ -189,8 +197,70 @@ check "every hosted row, in name order" "$(is "$(proof_scripts)" "alpha-proof.sh
 check "says how many and which" "$(contains "$out" '^2 proof(s): alpha-proof.sh, beta-proof.sh$')"
 check "a row with no package carries an empty apt" "$(is "$(proof_field 1 apt)" "")"
 check "and the row's own limit" "$(is "$(proof_field 1 timeout_minutes)" 20)"
+check "a row with no Oh My Pi carries omp false" "$(is "$(proof_field 1 omp)" false)"
 run_select "$root" pull_request
 check "the e2e label selects the same rows" "$(is "$(proof_scripts)" "alpha-proof.sh beta-proof.sh")"
+
+echo "case: a dispatch_only row runs on its dispatch alone"
+root=$(fixture dispatch-only)
+write_row_key "$root" hosted 1 dispatch_only true
+run_select "$root" schedule
+check "the nightly passes over it" "$(is "$(proof_scripts)" "alpha-proof.sh")"
+check "and says so in its count" "$(contains "$out" '^1 proof(s): alpha-proof.sh$')"
+run_select "$root" pull_request
+check "the e2e label passes over it too" "$(is "$(proof_scripts)" "alpha-proof.sh")"
+run_select "$root" workflow_dispatch beta-proof
+check "its dispatch selects it" "$(is "$(proof_scripts)" "beta-proof.sh")"
+check "and the entry carries no dispatch_only" "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
+write_row_key "$root" hosted 1 dispatch_only false
+run_select "$root" schedule
+check "a false dispatch_only is a row like any other" "$(is "$(proof_scripts)" "alpha-proof.sh beta-proof.sh")"
+write_row_key "$root" hosted 1 dispatch_only '"yes"'
+run_select "$root" schedule
+check "a dispatch_only that is no boolean fails" "$(is "$status" 1)"
+check "and is named" "$(contains "$out" "^::error file=.github/e2e-scripts.json::hosted row beta-proof.sh has dispatch_only 'yes', which is not a boolean. Write dispatch_only as a boolean, or leave it out.$")"
+
+echo "case: a head_worker_image row's dispatch has its run build the head's worker image first"
+root=$(fixture head-worker-image)
+write_row_key "$root" hosted 1 dispatch_only true
+write_row_key "$root" hosted 1 head_worker_image true
+run_select "$root" workflow_dispatch beta-proof
+check "exits 0" "$(is "$status" 0)"
+check "its dispatch writes head_worker_image=true" "$(is "$head_worker_image" true)"
+check "and the entry carries no head_worker_image, a key the matrix does not read" \
+  "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
+run_select "$root" workflow_dispatch alpha-proof
+check "a dispatch of a hosted row without the key writes head_worker_image=false" "$(is "$head_worker_image" false)"
+run_select "$root" schedule
+check "the nightly writes head_worker_image=false" "$(is "$head_worker_image" false)"
+check "  and still passes over the dispatch_only row" "$(is "$(proof_scripts)" "alpha-proof.sh")"
+run_select "$root" pull_request
+check "the e2e label writes head_worker_image=false" "$(is "$head_worker_image" false)"
+write_row_key "$root" hosted 1 head_worker_image false
+run_select "$root" workflow_dispatch beta-proof
+check "a false head_worker_image writes head_worker_image=false" "$(is "$head_worker_image" false)"
+
+echo "case: a head_worker_image that is no boolean, or true on a row a label or the nightly runs"
+root=$(fixture head-worker-image-string)
+write_row_key "$root" hosted 1 dispatch_only true
+write_row_key "$root" hosted 1 head_worker_image '"yes"'
+run_select "$root" workflow_dispatch beta-proof
+check "a head_worker_image that is no boolean fails" "$(is "$status" 1)"
+check "and names the file, the row and the remedy" \
+  "$(contains "$out" "^::error file=.github/e2e-scripts.json::hosted row beta-proof.sh has head_worker_image 'yes', which is not a boolean. Write head_worker_image as a boolean, or leave it out.$")"
+check "and writes no matrix" "$(is "$proofs" "")"
+root=$(fixture head-worker-image-not-dispatch-only)
+write_row_key "$root" hosted 0 head_worker_image true
+run_select "$root" schedule
+check "head_worker_image true on a row with no dispatch_only fails" "$(is "$status" 1)"
+check "and names the file and the row" \
+  "$(contains "$out" "^::error file=.github/e2e-scripts.json::hosted row alpha-proof.sh has head_worker_image true")"
+check "and the remedy" "$(contains "$out" 'Set dispatch_only to true, or leave head_worker_image out\.')"
+check "and writes no matrix" "$(is "$proofs" "")"
+write_row_key "$root" hosted 0 dispatch_only false
+run_select "$root" workflow_dispatch alpha-proof
+check "head_worker_image true beside dispatch_only false fails too" "$(is "$status" 1)"
+check "and is named" "$(contains "$out" "^::error file=.github/e2e-scripts.json::hosted row alpha-proof.sh has head_worker_image true")"
 
 echo "case: a hosted row with jj deleted is refused by name, with no traceback"
 root=$(fixture missing-jj)
@@ -200,8 +270,17 @@ check "fails" "$(is "$status" 1)"
 check "names the file and the row" \
   "$(contains "$out" '^::error file=.github/e2e-scripts.json::hosted row alpha-proof.sh lacks jj\.')"
 check "names the remedy and every key the matrix reads" \
-  "$(contains "$out" 'Add each one: the matrix e2e.yaml.s proof job runs reads script, go_version_file, apt, bun, jj, evidence_variable, timeout_minutes\.$')"
+  "$(contains "$out" 'Add each one: the matrix e2e.yaml.s proof job runs reads script, go_version_file, apt, bun, omp, jj, evidence_variable, timeout_minutes\.$')"
 check "and reaches no traceback" "$(is "$(contains "$out" Traceback)" false)"
+check "and writes no matrix" "$(is "$proofs" "")"
+
+echo "case: a hosted row with omp deleted is refused by name"
+root=$(fixture missing-omp)
+drop_row_key "$root" hosted 1 omp
+run_select "$root" schedule
+check "fails" "$(is "$status" 1)"
+check "names the file, the row and the key" \
+  "$(contains "$out" '^::error file=.github/e2e-scripts.json::hosted row beta-proof.sh lacks omp\.')"
 check "and writes no matrix" "$(is "$proofs" "")"
 
 echo "case: a hosted row missing several keys names every one of them"
@@ -249,6 +328,12 @@ write_row_key "$root" hosted 0 jj 1
 run_select "$root" schedule
 check "a jj that is a number fails" "$(is "$status" 1)"
 check "and is named" "$(contains "$out" 'has jj 1, which is not a boolean. Write jj as a boolean.')"
+
+root=$(fixture omp-string)
+write_row_key "$root" hosted 0 omp '"true"'
+run_select "$root" schedule
+check "an omp that is a string fails" "$(is "$status" 1)"
+check "and is named" "$(contains "$out" "has omp 'true', which is not a boolean. Write omp as a boolean.")"
 
 echo "case: a row that is not an object, or that has no script string"
 root=$(fixture row-not-object)
@@ -344,7 +429,7 @@ root=$(fixture dispatch-elsewhere)
 run_select "$root" workflow_dispatch gamma-proof
 check "fails" "$(is "$status" 1)"
 check "names the script, what it needs and why no job runs it" \
-  "$(contains "$out" '^::error::scripts/e2e/gamma-proof.sh needs a throwaway cluster on an amd64 Linux host and a worker image by digest. A GitHub-hosted runner gives none of that, so this workflow runs it nowhere.$')"
+  "$(contains "$out" '^::error::scripts/e2e/gamma-proof.sh is on the elsewhere list of \.github/e2e-scripts\.json, so this workflow runs it nowhere\. It needs a throwaway cluster on an amd64 Linux host and a worker image by digest\.$')"
 
 echo "case: a workflow_dispatch for a name in neither list"
 root=$(fixture dispatch-unknown)
@@ -379,30 +464,94 @@ check "  no traceback" "$(is "$(contains "$out" Traceback)" false)"
 
 # The real data, through the real script: every hosted row of .github/e2e-scripts.json against the
 # scripts/e2e/ of this repository.
+#
+# The kind proofs that read the worker image of their own head (lib/kind-sandbox.sh's
+# kind_sandbox_worker_image, which names the image by HEAD's commit): each dispatch of one must
+# have its run build that image first, so each row carries head_worker_image true. The last case
+# below holds this list to what scripts/e2e/ calls.
+head_image_rows="cache-remake-kind.sh issue-pod-start-kind.sh issue-pod-start-small-kind.sh shared-clone-kind.sh"
 hosted_scripts=$(python3 -c 'import json, pathlib, sys
 rows = json.loads(pathlib.Path(sys.argv[1]).read_text())["hosted"]
-print(" ".join(sorted(row["script"] for row in rows)))' "$script_dir/../e2e-scripts.json")
+print(" ".join(sorted(row["script"] for row in rows if not row.get("dispatch_only", False))))' "$script_dir/../e2e-scripts.json")
 echo "case: the repository's own .github/e2e-scripts.json and scripts/e2e/ ($hosted_scripts)"
 real_output="$work/real-output"
 : > "$real_output"
 set +e
-out=$(EVENT=schedule REQUESTED= GITHUB_OUTPUT="$real_output" "$check_script" 2>&1)
+out=$(EVENT=schedule REQUESTED='' GITHUB_OUTPUT="$real_output" "$check_script" 2>&1)
 status=$?
 set -e
 proofs=$(sed -n 's/^proofs=//p' "$real_output")
+head_worker_image=$(sed -n 's/^head_worker_image=//p' "$real_output")
 check "a schedule run of the repository's own data passes" "$(is "$status" 0)"
-check "and emits every hosted row" "$(is "$(proof_scripts)" "$hosted_scripts")"
-for name in $hosted_scripts; do
+check "and emits every hosted row a dispatch_only does not keep to its dispatch" "$(is "$(proof_scripts)" "$hosted_scripts")"
+check "and writes head_worker_image=false" "$(is "$head_worker_image" false)"
+# The proofs whose panes run the pinned Oh My Pi are the hosted rows that have the job install it,
+# and no other row does. A dispatch_only row is held too: its workflow_dispatch selects it.
+every_hosted_script=$(python3 -c 'import json, pathlib, sys
+rows = json.loads(pathlib.Path(sys.argv[1]).read_text())["hosted"]
+print(" ".join(sorted(row["script"] for row in rows)))' "$script_dir/../e2e-scripts.json")
+for name in $every_hosted_script; do
   : > "$real_output"
   set +e
   out=$(EVENT=workflow_dispatch REQUESTED="$name" GITHUB_OUTPUT="$real_output" "$check_script" 2>&1)
   status=$?
   set -e
   proofs=$(sed -n 's/^proofs=//p' "$real_output")
+  head_worker_image=$(sed -n 's/^head_worker_image=//p' "$real_output")
   check "a workflow_dispatch of $name passes" "$(is "$status" 0)"
   check "  and emits that row alone" "$(is "$(proof_scripts)" "$name")"
   check "  with every key the matrix reads" \
-    "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,proof,script,timeout_minutes")"
+    "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
+  case "$name" in
+    claim-compaction.sh | late-completion.sh | live-rig-smoke.sh | provider-error-retry.sh | role-prompt-rule.sh) omp=true ;;
+    *) omp=false ;;
+  esac
+  check "  and has the job install Oh My Pi exactly when its panes run it" "$(is "$(proof_field 0 omp)" "$omp")"
+  case " $head_image_rows " in
+    *" $name "*) head=true ;;
+    *) head=false ;;
+  esac
+  check "  and writes head_worker_image=$head" "$(is "$head_worker_image" "$head")"
 done
+
+echo "case: every kind proof that reads its own head's worker image carries head_worker_image ($head_image_rows)"
+for name in $head_image_rows; do
+  carried=$(python3 -c 'import json, pathlib, sys
+rows = {row["script"]: row for row in json.loads(pathlib.Path(sys.argv[1]).read_text())["hosted"]}
+print(json.dumps(rows.get(sys.argv[2], {}).get("head_worker_image")))' "$script_dir/../e2e-scripts.json" "$name")
+  check "the hosted row $name carries head_worker_image true" "$(is "$carried" true)"
+done
+# Each scripts/e2e/*.sh that calls kind_sandbox_worker_image outside a comment, or that execs such
+# a script (issue-pod-start-small-kind.sh execs issue-pod-start-kind.sh --small), in name order.
+readers=$(python3 - "$script_dir/../../scripts/e2e" <<'PY'
+import pathlib
+import re
+import sys
+
+code = {
+    path.name: [line for line in path.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("#")]
+    for path in pathlib.Path(sys.argv[1]).glob("*.sh")
+}
+readers = {name for name, lines in code.items()
+           if any(re.search(r"\bkind_sandbox_worker_image\b", line) for line in lines)}
+while True:
+    named = [re.compile(rf"(?<![\w.-]){re.escape(reader)}(?![\w.-])") for reader in readers]
+    more = {name for name, lines in code.items() if name not in readers
+            and any(re.search(r"\bexec\b", line) and any(n.search(line) for n in named) for line in lines)}
+    if not more:
+        break
+    readers |= more
+print(" ".join(sorted(readers)))
+PY
+)
+for name in $readers; do
+  case " $head_image_rows " in
+    *" $name "*) listed=true ;;
+    *) listed=false ;;
+  esac
+  check "scripts/e2e/$name reads its own head's worker image and is one of them (if not, add it to the list and give its row head_worker_image true)" \
+    "$listed"
+done
+check "and the scan of scripts/e2e/ finds each of them, so it reads what they call" "$(is "$readers" "$head_image_rows")"
 
 summary "select-e2e-proofs.sh"

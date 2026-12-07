@@ -1,12 +1,10 @@
-// Deploy containment (CONTRACT.md "Sources" > "Containment", ported from the delivery-timeline
-// prototype's collector/src/collector/containment.py). A population pull request in the
-// configured deploy repository ships with the earliest-completing successful production deploy
-// whose run GitHub created after the PR's merge (DeliveryRun.Created). Creation, not the head
-// commit's timestamp, decides it: a repository that merges through GitHub's merge queue writes the
-// merge commit before GitHub records the merge, so the run that shipped a pull request can have a
-// head commit timed before its merged_at, while a push run is created only once its push has landed.
-// Unlike the prototype, which matches alternate spellings of one job (APPLY_JOBS), this schema
-// configures a list of exact production job names (delivery_settings.production_job_names).
+// Production deploys (CONTRACT.md "Sources" > "Containment", ported from the delivery-timeline
+// prototype's collector/src/collector/containment.py): which deploy runs of the configured deploy
+// repository reached production, judged by their production jobs. Unlike the prototype, which
+// matches alternate spellings of one job (APPLY_JOBS), this schema configures a list of exact
+// production job names (delivery_settings.production_job_names). Which deploy shipped a pull
+// request is not decided here: it is the first deploy whose commit holds the pull request's merge
+// (pull_request_deploys, deploy_attribution.go).
 package delivery
 
 import (
@@ -17,8 +15,7 @@ import (
 )
 
 // Apply is one successful production deploy: the run that shipped it, when it completed, and when
-// GitHub created the run (DeliveryRun.Created: what FirstShippingApply compares a PR's merge time
-// against).
+// GitHub created the run (DeliveryRun.Created), which bounds the runs a window reads.
 type Apply struct {
 	RunID       int64
 	CompletedAt time.Time
@@ -26,13 +23,35 @@ type Apply struct {
 }
 
 // UnmatchedRun is a successfully concluded run that holds no production job and is not shown to
-// have skipped it, with the name of every job it holds: a misconfigured or renamed
-// production_job_names setting otherwise produces zero deploys forever, silently, so each caller
-// warns about it, naming every job the run actually has (the Python prototype's own
-// `successful_applies` raises for this case).
+// have skipped it, with the name of every job ProductionApplies was given of it: a misconfigured
+// or renamed production_job_names setting otherwise produces zero deploys forever, silently, so
+// each caller warns about it, naming every job the run actually has (the Python prototype's own
+// `successful_applies` raises for this case). A caller that read the run's jobs by
+// Production.JudgedJobNames was given none but its skipped callers, so it reads the run's every
+// job before it names them (api's productionApplies).
 type UnmatchedRun struct {
 	Run      DeliveryRun
 	JobNames []string
+}
+
+// JudgedJobNames is every job name ProductionApplies reads of a run under p: each listed name,
+// and each name GitHub lists a skipped call of a reusable workflow holding a listed job under
+// (skippedCaller), which for a listed `deploy / production / apply` is `deploy / production` and
+// `deploy`. Given only a run's jobs of these names (ListRunJobsForRuns), ProductionApplies answers
+// the deploys, the unmatched runs and the runs missing their apply step it answers given every
+// job: Production.Job and Production.Conclusion read listed jobs alone, `real` records listed
+// names alone, and a skipped call is one of the callers named here. Only an unmatched run's
+// JobNames is narrower.
+func (p Production) JudgedJobNames() []string {
+	names := slices.Clone(p.JobNames)
+	for _, name := range p.JobNames {
+		for i := range len(name) {
+			if strings.HasPrefix(name[i:], " / ") {
+				names = append(names, name[:i])
+			}
+		}
+	}
+	return names
 }
 
 // ProductionRuns is ProductionApplies' verdict on a listing of runs: every deploy, in compareApplies'
@@ -112,7 +131,7 @@ func ProductionApplies(runs []DeliveryRun, jobsByRun map[int64][]DeliveryRunJob,
 
 // compareApplies orders applies by when each completed, then by run id. GitHub times a job's
 // completion to the second, so two production deploys can complete together; the run id tells them
-// apart, so neither the order nor FirstShippingApply rests on the order the runs were listed in,
+// apart, so the order does not rest on the order the runs were listed in,
 // which changes as the live hub narrows a window it read (narrowedTo) with no stored row changed.
 func compareApplies(a, b Apply) int {
 	return cmp.Or(a.CompletedAt.Compare(b.CompletedAt), cmp.Compare(a.RunID, b.RunID))
@@ -131,46 +150,18 @@ func skippedCaller(job DeliveryRunJob, productionJobName string) bool {
 		strings.HasPrefix(productionJobName, job.Name+" / ")
 }
 
-// FirstShippingApply is the earliest-completing apply (by CompletedAt, the lower run id among
-// applies completing together: compareApplies) among applies GitHub created strictly after
-// mergedAt, or nil if none qualifies. The boundary is exclusive: GitHub times both to the second,
-// and a run created in the merge's own second can be an earlier push's, whose head does not hold
-// the merge.
-func FirstShippingApply(mergedAt time.Time, applies []Apply) *Apply {
-	var best *Apply
-	for i, apply := range applies {
-		if !apply.CreatedAt.After(mergedAt) {
-			continue
-		}
-		if best == nil || compareApplies(apply, *best) < 0 {
-			best = &applies[i]
-		}
-	}
-	return best
-}
-
-// ContainingRun is FirstShippingApply, but only for PRs in the configured deploy repository --
-// a PR elsewhere has no deploy pipeline tracked at all and is always nil.
-func ContainingRun(pr DeliveryPullRequest, deployRepo string, applies []Apply) *Apply {
-	if pr.Repo != deployRepo {
-		return nil
-	}
-	if pr.MergedAt == nil {
-		return nil
-	}
-	return FirstShippingApply(*pr.MergedAt, applies)
-}
-
-// ComputeDeployedStatus is the PR's deploy state: DeployedStatusNotTracked for any PR outside the
-// deploy repository (there is nothing watching it -- never "waiting", which would inflate a count
-// that should only ever shrink to zero as deploys catch up); DeployedStatusDeployed when apply is
-// non-nil; DeployedStatusWaiting otherwise. Named distinctly from the DeployedStatus type (model.go)
-// it returns, since Go does not allow a function and a type to share one identifier.
-func ComputeDeployedStatus(pr DeliveryPullRequest, deployRepo string, apply *Apply) DeployedStatus {
-	if pr.Repo != deployRepo {
+// ComputeDeployedStatus is the PR's deploy state: DeployedStatusNotTracked for a PR of a repository
+// that is neither the deploy repository nor one of deployedRepos, the repositories that have a deploy
+// (ReadDeployedRepositories): there is nothing watching it -- never "waiting", which would inflate a
+// count that should only ever shrink to zero as deploys catch up; DeployedStatusDeployed when a
+// deploy is attributed to it (pr.Deploy); DeployedStatusWaiting otherwise. Named distinctly from the
+// DeployedStatus type (model.go) it returns, since Go does not allow a function and a type to share
+// one identifier.
+func ComputeDeployedStatus(pr DeliveryPullRequest, deployRepo string, deployedRepos map[string]bool) DeployedStatus {
+	if pr.Repo != deployRepo && !deployedRepos[strings.ToLower(pr.Repo)] {
 		return DeployedStatusNotTracked
 	}
-	if apply != nil {
+	if pr.Deploy != nil {
 		return DeployedStatusDeployed
 	}
 	return DeployedStatusWaiting

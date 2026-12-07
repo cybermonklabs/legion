@@ -5,16 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/envoy/httpoutage"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -64,61 +63,6 @@ const (
 	catchUpRetryDelay = 2 * time.Second
 )
 
-// catchesUp says whether the boot's catch-up reads issue: a tree root, which the records it is
-// read from hold of the daemon's project alone (projectRecords), not lingering, and one of three
-// things —
-//
-//   - a root in awaiting_person;
-//   - a root ReconcileAwaiting could move into it — at admitted, with a row of its own saying the
-//     daemon started it, its design gate never opened (record.CanWaitOnPerson, which is
-//     decideAwait's rule 0);
-//   - a root whose tree this boot's own step list opens and whose work that opening releases: one
-//     standing at admitted, whose first phase the waiting line offers a slot to (record.Waiting
-//     classes it LineFirstPhase, and StartFirstPhase runs it).
-//
-// gate is the root's own design gate under this boot's step list, the zero value for a root with
-// no step of it registered; slotted is the key of every issue holding an admission slot. A root in
-// a phase of its own tree is read by neither this nor ReconcileAwaiting: the phase's worker holds
-// the work, and the root's architect waits for it.
-//
-// The boot must read every root that pass can move, or it would decide one on a mirror of its
-// asks that has not caught up with what Dispatch recorded while the daemon was down — a person's
-// answer given then would read as unanswered, and the root would enter awaiting_person; and a
-// tree a shorter list releases would be started at a document version a waiting event supersedes,
-// which nothing moves back. A root waiting in line for its
-// first slot is not one of them: its gate stands at no open step, its architect has never run and
-// has handed nothing back, its admission is a handout of its own, and the event log below that
-// handout is history this release must not replay.
-//
-// The third case is broader than the trees a changed list actually releases, and nothing narrower
-// would do: a step dropped from gates.design before anything registered it leaves no row behind,
-// so no rule over the stored rows can tell that the list changed, and the boot reads its list
-// before the catch-up has applied anything. What it costs, per boot and for each root whose
-// design this list reads as open: the root's own event window, read a page at a time from its
-// cursor (Events, one call for a root nothing happened to, more where a window is long); one
-// read of each gate's document, one call per registered step, where the mirror holds no approval
-// request for it (bindGateRequest); and the hold itself, which keeps that root out of the boot's
-// own admission pass — no pass decides whether it waits on a person, and none resumes it once
-// answered, until the catch-up applies its window and releases it, which the same boot does. It
-// keeps its place in the waiting line while held,
-// among the issues whose work came back, oldest first, so the cost is the boot's reads
-// and a pass of latency, not a lost turn, and that is what buys the hold.
-func (w *workflowRuntime) catchesUp(issue record.Issue, gate record.TreeGate, slotted map[string]struct{}) bool {
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() {
-		return false
-	}
-	if issue.Phase == phase.AwaitingPerson {
-		return true
-	}
-	if gate.Open() {
-		if issue.Phase == phase.Admitted {
-			return true
-		}
-	}
-	_, holds := slotted[issue.Key]
-	return record.CanWaitOnPerson(issue, gate, holds)
-}
-
 // slottedIssues is the key of every issue holding an admission slot.
 func (w *workflowRuntime) slottedIssues(ctx context.Context, tx pgx.Tx) (map[string]struct{}, error) {
 	slots, err := w.records.Slots(ctx, tx)
@@ -132,10 +76,29 @@ func (w *workflowRuntime) slottedIssues(ctx context.Context, tx pgx.Tx) (map[str
 	return slotted, nil
 }
 
-// holdForCatchUp holds every root the catch-up will read, and has not finished in an earlier
-// attempt of this boot, out of admission's decision whether it waits on a person, inside the
-// boot's reconcile transaction and before its admission pass. Without a Dispatch client nothing is
-// caught up, and nothing is held.
+// holdForCatchUp holds every root the catch-up will read (record.CatchesUp), and has not finished
+// in an earlier attempt of this boot, out of admission's decision whether it waits on a person,
+// inside the boot's reconcile transaction and before its admission pass. Without a Dispatch client
+// nothing is caught up, and nothing is held.
+//
+// The boot must read every root that pass can move, or it would decide one on a mirror of its
+// asks that has not caught up with what Dispatch recorded while the daemon was down — a person's
+// answer given then would read as unanswered, and the root would enter awaiting_person; and a
+// tree a shorter list releases would be started at a document version a waiting event supersedes,
+// which nothing moves back. A root waiting in line for its first slot is not one of them: its gate
+// stands at no open step, its architect has never run and has handed nothing back, its admission is
+// a handout of its own, and the event log below that handout is history this release must not
+// replay.
+//
+// What the catch-up costs, per boot and for each root whose design this list reads as open: the
+// root's own event window, read a page at a time from its cursor (Events, one call for a root
+// nothing happened to, more where a window is long); one read of each gate's document, one call
+// per registered step, where the mirror holds no approval request for it (bindGateRequest); and
+// the hold itself, which keeps that root out of the boot's own admission pass — no pass decides
+// whether it waits on a person, and none resumes it once answered, until the catch-up applies its
+// window and releases it, which the same boot does. While held, the root keeps its place
+// within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first.
+// The cost is the boot's reads and a pass of latency, not a lost turn.
 func (w *workflowRuntime) holdForCatchUp(ctx context.Context, tx pgx.Tx) error {
 	if w.dispatch == nil {
 		return nil
@@ -154,7 +117,8 @@ func (w *workflowRuntime) holdForCatchUp(ctx context.Context, tx pgx.Tx) error {
 	}
 	var keys []string
 	for _, issue := range issues {
-		if _, done := w.caughtUp[caughtUpKey(issue)]; w.catchesUp(issue, gates[issue.Key], slotted) && !done {
+		_, holds := slotted[issue.Key]
+		if _, done := w.caughtUp[caughtUpKey(issue)]; record.CatchesUp(issue, gates[issue.Key], holds) && !done {
 			keys = append(keys, issue.Key)
 		}
 	}
@@ -217,7 +181,7 @@ func (w *workflowRuntime) catchUpAwaiting(ctx context.Context) error {
 			return err
 		}
 		for _, issue := range issues {
-			if !w.catchesUp(issue, gates[issue.Key], slotted) {
+			if _, holds := slotted[issue.Key]; !record.CatchesUp(issue, gates[issue.Key], holds) {
 				continue
 			}
 			root := catchUpRoot{issue: issue, mirrored: map[string]bool{}}
@@ -278,12 +242,13 @@ func (w *workflowRuntime) catchUpAwaiting(ctx context.Context) error {
 	return nil
 }
 
-// catchUpWithRetries catches up one root, reading Dispatch again for an error it may stop giving,
-// and returns only what makes the boot's attempt fail: the boot's own end, Dispatch not answering
-// at all, which the boot waits out, or a TLS failure of Dispatch's transport
-// (dispatch.TransportRefusal), which stops the start, even beside a read of the root Dispatch did
-// not answer, as it does at every other boot probe of Dispatch. Every other error is logged, and
-// the root is released as it stands.
+// catchUpWithRetries catches up one root, reading Dispatch again for an error it may stop giving
+// on its own, an outage (httpoutage.Is: a 5xx, a 408 or a 429), and returns only what makes the
+// boot's attempt fail: the boot's own end, Dispatch not answering at all, which the boot waits
+// out, or a TLS failure of Dispatch's transport (dispatch.TransportRefusal), which stops the
+// start, even beside a read of the root Dispatch did not answer, as it does at every other boot
+// probe of Dispatch. Every other error is logged, and the root is released as it stands: a
+// credential refusal (401, 403) waits on an operator, and a coded 4xx on nothing at all.
 func (w *workflowRuntime) catchUpWithRetries(ctx context.Context, root catchUpRoot) error {
 	bound := w.catchUpRootTimeout
 	if bound == 0 {
@@ -305,7 +270,7 @@ func (w *workflowRuntime) catchUpWithRetries(ctx context.Context, root catchUpRo
 			return nil
 		case dispatch.TransportRefusal(err):
 			return err
-		case answered && retriable(refusal) && attempt < catchUpAttempts:
+		case answered && httpoutage.Is(refusal.Status) && attempt < catchUpAttempts:
 			w.log.Warn("boot catch-up reads a root again after Dispatch refused it", "issue", root.issue.Key, "attempt", attempt, "error", err)
 			select {
 			case <-ctx.Done():
@@ -338,12 +303,6 @@ func dispatchAnswered(err error) (*dispatch.Error, bool) {
 	return refusal, true
 }
 
-// retriable says whether Dispatch may stop giving refusal on its own: a 5xx, 408 or 429. A
-// credential refusal (401, 403) waits on an operator, and a coded 4xx on nothing at all.
-func retriable(refusal *dispatch.Error) bool {
-	return refusal.Status >= 500 || refusal.Status == http.StatusRequestTimeout || refusal.Status == http.StatusTooManyRequests
-}
-
 // catchUpRoot catches up one root: it reads the issue's latest sequence on Dispatch, mirrors the
 // approval request Dispatch shows open on a gate's document the mirror holds none of (as of that
 // sequence), applies its event log's window — the events after its cursor, or after its last
@@ -353,7 +312,7 @@ func retriable(refusal *dispatch.Error) bool {
 // leaves its cursor where it was. A window with an event its handlers failed on finishes the root
 // with the cursor just below the first such event, so the next boot reads it again.
 func (w *workflowRuntime) catchUpRoot(ctx context.Context, root catchUpRoot) error {
-	current, err := w.dispatch.GetIssue(ctx, root.issue.Key)
+	current, err := w.dispatch.IssueRow(ctx, root.issue.Key)
 	if err != nil {
 		return fmt.Errorf("read the latest sequence of %s: %w", root.issue.Key, err)
 	}
@@ -421,9 +380,9 @@ func (w *workflowRuntime) bindGateRequest(ctx context.Context, root catchUpRoot,
 		if approval.AskID == "" {
 			continue
 		}
-		fact := intake.GateRequestFound{Issue: root.issue.Key, Generation: root.issue.Generation, ArtifactID: gate.ArtifactID,
+		fact := intake.GateRequestFound{Issue: root.issue.Key, Generation: root.issue.TreeRun(), ArtifactID: gate.ArtifactID,
 			RequestAsk: approval.AskID, WaitsOnAgent: approval.WaitingOn == "agent", Since: since}
-		if err := w.applyCatchUp(ctx, fmt.Sprintf("gate-request:%s:%d:%s:%d", root.issue.Key, root.issue.Generation, approval.AskID, since), fact); err != nil {
+		if err := w.applyCatchUp(ctx, fmt.Sprintf("gate-request:%s:%d:%s:%d", root.issue.Key, root.issue.TreeRun(), approval.AskID, since), fact); err != nil {
 			return err
 		}
 	}
@@ -431,7 +390,8 @@ func (w *workflowRuntime) bindGateRequest(ctx context.Context, root catchUpRoot,
 }
 
 // catchUpWindow applies every ask event (an ask.edited one when it moved an approval request),
-// review and document version Dispatch recorded on the root after from: it reads the root's event
+// review, document version and Dispatch's verdict on a version (artifact.digest, dispatch://INFRA-6065
+// R5) Dispatch recorded on the root after from: it reads the root's event
 // log past that point and applies each through the live decoder and the live handlers, with its
 // own sequence, so the asks' mirror and the architect's hand-backs stand as the live events would
 // have left them. It returns the highest sequence it read, and the lowest sequence of an event
@@ -443,10 +403,11 @@ func (w *workflowRuntime) bindGateRequest(ctx context.Context, root catchUpRoot,
 // The catch-up treats each event as the live Dispatch consumer does. An event of a type the
 // catch-up does not read is passed over before it is decoded (an issue's own events are the boot
 // listing's), and one the decoder refuses is logged and passed over for good: the live consumer
-// terminates it as poison. An event whose fact fails to apply — a handler's error, or the
-// database's (its transaction or its commit) — is logged, and the rest of the window is still
-// applied, so one event never stops a root's catch-up, but the event is not passed over: the
-// live consumer retries such an event until it applies, and the cursor stops just below it
+// gives it up at its first delivery and terminates it. An event whose fact fails to apply — a
+// handler's error, or the database's (its transaction or its commit) — is logged, and the rest of
+// the window is still applied, so one event never stops a root's catch-up, but the event is not
+// passed over: the live consumer retries such an event until it applies or the intake gives it up
+// at its bound and keeps it for a replay, and the cursor stops just below it
 // (catchUpRoot), so the next boot reads it again. That matters once an outage outlasts the
 // notification stream's retention, when the event log is the only place the event is still
 // held. An event that fails at every boot keeps the cursor below it, so each boot reads the
@@ -478,7 +439,7 @@ func (w *workflowRuntime) catchUpWindow(ctx context.Context, root catchUpRoot, f
 		read = max(read, header.Seq)
 		switch header.Type {
 		case "ask.opened", "ask.answered", "ask.resolved", "ask.handed_back", "ask.edited", "comment.created", "comment.answered",
-			"artifact.version", "artifact.approved", "artifact.changes_requested":
+			"artifact.version", "artifact.approved", "artifact.changes_requested", "artifact.digest":
 		default:
 			continue
 		}

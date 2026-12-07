@@ -1,3 +1,4 @@
+import { MOVED_SESSION_REASON } from "@legion/contracts/agent-stream";
 import type { UserInputResult } from "@legion/pi-shared/pi-types";
 
 /**
@@ -25,6 +26,17 @@ export interface AcceptedUserTurn {
   readonly mode: "aside" | "steer";
 }
 
+/** Reply for an accepted plain message that the closed session returns for replay. */
+export const MOVED_ACCEPTED_SEND_REPLY =
+  "The session closed before the agent saw this message. The message can reach the agent if this session resumes.";
+
+/** Refusal for a queued BTW that cannot start in the original session. */
+export const MOVED_BTW_REFUSAL = `The message was not sent: ${MOVED_SESSION_REASON}`;
+
+/** First reply for a confirmed slash command that did not reach the addressed session. */
+export const MOVED_COMMAND_REFUSAL =
+  "The message was not sent: this session closed before the command ran.";
+
 /**
  * Transcript entry recording one attempt of a person's direct message this session delivered, as
  * a card or as a turn: `{ message_id, attempt }`. Written before the card or turn goes out and
@@ -39,9 +51,12 @@ export function handledAttemptKey(messageId: string, attempt: number): string {
   return `${messageId}#${attempt}`;
 }
 
-/** The attempts a session's entries record it handled (`HANDLED_ATTEMPT_ENTRY`), by key. */
-export function handledAttempts(entries: readonly unknown[]): Set<string> {
-  const handled = new Set<string>();
+/** The `{ message_id, attempt }` record each `HANDLED_ATTEMPT_ENTRY` among a session's entries
+ *  holds, in the order written. */
+function handledRecords(
+  entries: readonly unknown[]
+): { readonly messageId: string; readonly attempt: number }[] {
+  const records: { readonly messageId: string; readonly attempt: number }[] = [];
   for (const entry of entries) {
     if (typeof entry !== "object" || entry === null) continue;
     if (!("type" in entry) || entry.type !== "custom") continue;
@@ -50,9 +65,22 @@ export function handledAttempts(entries: readonly unknown[]): Set<string> {
     const { data } = entry;
     if (!("message_id" in data) || typeof data.message_id !== "string") continue;
     if (!("attempt" in data) || typeof data.attempt !== "number") continue;
-    handled.add(handledAttemptKey(data.message_id, data.attempt));
+    records.push({ attempt: data.attempt, messageId: data.message_id });
   }
-  return handled;
+  return records;
+}
+
+/** The attempts a session's entries record it handled (`HANDLED_ATTEMPT_ENTRY`), by key. */
+export function handledAttempts(entries: readonly unknown[]): Set<string> {
+  return new Set(
+    handledRecords(entries).map(({ attempt, messageId }) => handledAttemptKey(messageId, attempt))
+  );
+}
+
+/** The Dispatch messages a session's entries record it handled an attempt of: among them, every
+ *  message the session took as its typed turn, which the host tags with that message's id. */
+export function handledMessages(entries: readonly unknown[]): Set<string> {
+  return new Set(handledRecords(entries).map(({ messageId }) => messageId));
 }
 
 /** What became of a person's text sent to `pi.sendUserInput`: the host's answer, the error it
@@ -64,6 +92,11 @@ export type TypedInputOutcome =
   | { readonly error: string }
   | { readonly hostVersion: string };
 
+/** The command token at the start of the text, including its slash. */
+export function slashCommandFrom(text: string): string | undefined {
+  return /^\/\S+/.exec(text)?.[0];
+}
+
 /**
  * What the session answers on Dispatch for a person's text, or undefined when there is nothing to
  * say: a prompt, skill or command that printed nothing, and, on a host without `pi.sendUserInput`,
@@ -74,7 +107,7 @@ export type TypedInputOutcome =
  * it to its own bounds and refuses a longer one, and the caller posts that refusal.
  */
 export function typedInputReply(text: string, outcome: TypedInputOutcome): string | undefined {
-  const typed = /^\/\S+/.exec(text)?.[0];
+  const typed = slashCommandFrom(text);
   const command = typed ?? "This message";
   if ("error" in outcome) return `${command} was not run: ${outcome.error}`;
   if ("hostVersion" in outcome) {
@@ -82,6 +115,7 @@ export function typedInputReply(text: string, outcome: TypedInputOutcome): strin
       ? undefined
       : `${typed} was not run: this session's agent, version ${outcome.hostVersion}, cannot run commands sent from Dispatch; nothing was sent.`;
   }
+  if (outcome.handled === "withdrawn") return undefined;
   if (outcome.handled === "terminal-only") {
     return `${command} runs only in the session's own terminal; nothing was sent.`;
   }

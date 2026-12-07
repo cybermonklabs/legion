@@ -117,13 +117,10 @@
 # takes a work directory of its own each time and inherits no DISPATCH_*, ENVOY_*, LEGION_*,
 # NATS_*, OMP*, PI_*, TMUX*, ANTHROPIC_*, CLAUDE_*, PGHOSTADDR, PGSERVICE or PGSERVICEFILE
 # variable of the caller's.
-# Several runs at once out of one jj checkout leave divergent commits behind, whatever that
-# checkout's own state. The build step reads the working copy with jj to report what it built
-# from (lib/built-from.sh), and jj snapshots the working copy at every read; the plugin pack
-# before it rewrites packages/<plugin>/package.json in place and puts it back (lib/pack-plugin.sh),
-# so each run has a window in which a tracked file differs. Two runs snapshotting that window at
-# once leave the checkout with divergent working-copy commits for someone to abandon by hand.
-# Commit the tree before the runs and expect to check `jj log` after them.
+# The build step reads the working copy with jj to report what it built from (lib/built-from.sh),
+# and jj snapshots the working copy at every read. The plugin pack writes nothing in the checkout
+# (lib/pack-plugin.sh packs a staged copy of the package), so it opens no window in which a tracked
+# file differs for several runs out of one jj checkout to snapshot at once.
 set -Eeuo pipefail
 
 # This script's own inputs are read first: the sweep below drops every variable of those families
@@ -242,8 +239,9 @@ begin() { echo "== $1"; }
 . "$root/scripts/e2e/lib/model-endpoint.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
+. "$root/scripts/e2e/lib/omp-home.sh"
 
-# ---- the selection ------------------------------------------------------------------------------
 selected=()
 if [ -z "$wanted" ]; then
   for row in "${checks[@]}"; do selected+=("${row%% *}"); done
@@ -410,7 +408,7 @@ wait_until() {
 # ---- the listener's HTTP surface ------------------------------------------------------------------
 # api sets api_status and writes the body to $answer rather than printing either: a caller that read
 # the status out of a command substitution would lose the body with the subshell.
-api() { # api METHOD PATH
+api() {
   local method=$1 path=$2 slug
   slug=$(printf '%s' "$path" | tr -c '[:alnum:]' '_' | cut -c1-48)
   answer=$evidence/answers/$check$slug.$RANDOM.json
@@ -533,7 +531,6 @@ claim_pane_pid() {
   incarnation_pid "$inc"
 }
 
-# daemon_said PATTERN counts the daemon's log lines matching PATTERN.
 daemon_said() {
   local count
   count=$(grep -c -- "$1" "$evidence/logs/daemon.log" 2>/dev/null) || count=0
@@ -714,8 +711,7 @@ while IFS= read -r line; do note "$line"; done < <(
 # plugins, packed as the release packs them and installed as the worker image installs them, under
 # a HOME of the run's own. The caller's native-module cache is linked in, so a fresh home downloads
 # nothing and the caller's own ~/.omp is neither written nor removed.
-natives=$HOME/.omp/natives
-[ -z "${XDG_DATA_HOME:-}" ] || [ ! -d "$XDG_DATA_HOME/omp" ] || natives=$XDG_DATA_HOME/omp/natives
+natives=$(omp_natives_dir)
 mkdir -p "$natives"
 ln -sfT "$natives" "$omp_home/.omp/natives"
 
@@ -726,7 +722,7 @@ profile_omp() {
     "$omp_bin" "$@")
 }
 
-install_plugin() { # install_plugin <pi-envoy|pi-legion>
+install_plugin() {
   local package=$1 tarball dest=$work/$1 name version
   tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" "$package" "$work/pack-$package" \
     2>"$evidence/logs/pack-$package.log") ||

@@ -51,12 +51,36 @@
 # then finds that HOME's mise config as a parent directory's config with no trust record and exits
 # with status 1. The daemon's boot reads that as a failed scrub of its private server's environment,
 # so boot refuses.
+# Where mise pins no NAME, as on a host whose mise pins none of these tools, such as a Legion issue
+# pod, DEST/NAME links to the first NAME on PATH that is the program itself (first_native,
+# lib/process-tree.sh). Such a host's real binaries are on PATH behind wrapper scripts of the same
+# name (a pod's /opt/legion/bin/gh and jj), and a script first on the daemon's PATH is what this
+# directory keeps from it: boot refuses a gh that is a script (RefuseScriptGH,
+# packages/daemon/internal/daemon/tools.go). mise pins no NAME where `mise which NAME` fails saying
+# "NAME is not a mise bin" and `mise ls --current --missing` names no pin mise has not installed:
+# mise (2026.8.12) says the same words for a pin it has not installed, which may be NAME's. Every
+# other failure of `mise which NAME`, as under a config mise does not trust or cannot read, stops
+# the run naming NAME and mise's own words, and so does a pin not installed, with no link made: a
+# host whose mise pins NAME never takes another NAME. mise's stderr goes to $work/real-bin-path.err,
+# never into a link, whose target is what mise prints on stdout. It fails, naming both reasons,
+# where mise pins no NAME and no NAME on PATH is the program itself.
 real_bin_path() {
-  local dest=$1 name target
+  local dest=$1 name target said missing
   shift
   mkdir -p "$dest"
   for name in "$@"; do
-    target=$(mise which "$name" 2>/dev/null) || fail "real_bin_path: mise which $name failed; is $name pinned in mise.toml?"
+    if ! target=$(mise which "$name" 2>"$work/real-bin-path.err"); then
+      said=$(<"$work/real-bin-path.err")
+      said=${said//$'\n'/; }
+      [[ $said == *"mise ERROR $name is not a mise bin."* ]] ||
+        fail "real_bin_path: mise which $name failed: ${said:-mise said nothing on stderr}"
+      missing=$(mise ls --current --missing 2>"$work/real-bin-path.err") ||
+        fail "real_bin_path: mise which $name failed ($said), and mise ls --current --missing, which names the pins mise has not installed, failed: $(<"$work/real-bin-path.err")"
+      [ -z "$missing" ] ||
+        fail "real_bin_path: mise which $name failed ($said), and mise pins tools it has not installed, any of which may be $name's (mise install installs them): ${missing//$'\n'/; }"
+      target=$(first_native "$name") ||
+        fail "real_bin_path: mise which $name failed, as mise pins no $name ($said), and $target"
+    fi
     ln -sfn "$target" "$dest/$name"
   done
   printf '%s\n' "$dest"
@@ -68,6 +92,11 @@ real_bin_path() {
 # so a healthy wait and a stall read differently to anyone watching a run's output. A poll that
 # never returns would hold the wait past its bound, so a caller's remote calls carry their own
 # timeouts.
+#
+# A caller that sets until_true_deadline (a value of $SECONDS) bounds every wait by the time left
+# until it instead of by SECONDS: a test row of this lib waits on a kernel event (an exit, a zombie)
+# that a loaded host can take longer than a proof's seconds to deliver, and its one bound on a hang
+# is the row's own. No proof sets it.
 until_true() {
   # Its time of entry is `began`, not `started`: a caller's `fail` exits inside this function, so
   # the caller's EXIT trap runs where these locals hide the caller's variables of the same names,
@@ -75,6 +104,7 @@ until_true() {
   # and left every process the failed row had started running.
   local limit=$1 what=$2 polls=0 began=$SECONDS beat=$SECONDS
   shift 2
+  if [ -n "${until_true_deadline:-}" ]; then limit=$((until_true_deadline - SECONDS)); fi
   note "waiting up to ${limit}s for $what"
   while ((SECONDS - began < limit)); do
     [ ! -s "$evidence/pane-endpoint-violation.txt" ] || fail "ABORT: $(cat "$evidence/pane-endpoint-violation.txt")"
@@ -86,6 +116,10 @@ until_true() {
     fi
     sleep 0.5
   done
+  # One poll at the bound itself, so a wait whose condition holds when the time is up, or whose
+  # deadline had passed before it began, still succeeds rather than failing unread.
+  polls=$((polls + 1))
+  if "$@" >/dev/null 2>&1; then return 0; fi
   if [ -n "$timeout_hook" ]; then "$timeout_hook" || true; fi
   fail "timed out after ${limit}s ($polls polls) waiting for $what"
 }
@@ -208,7 +242,7 @@ port_answers() {
 # (another user's process) or whose process ended during the walk is none of the answer; any other
 # complaint of the walk's (proc_walk_complaint) prints and fails with 2.
 listening_holders() {
-  local proc=${proc_root:-/proc} inodes err status=0 complaint holder order loopback
+  local proc=${proc_root:-/proc} inodes err status=0 complaint holder order loopback listing
   local -a holders=() entries=()
   [ -r /proc/net/tcp ] || {
     echo "listening_holders: /proc/net/tcp cannot be read, so the socket listening on 127.0.0.1:$1 was not looked for" >&2
@@ -244,10 +278,14 @@ listening_holders() {
     return 2
   }
   # shellcheck disable=SC2185 # find reads its paths from stdin (-files0-from -), not from argv
-  # `|| exit` keeps find's status and keeps a caller's ERR trap (`set -E`) from firing inside the
-  # substitution for the unreadable entries every walk meets.
-  mapfile -t holders < <(printf '%s\0' "${entries[@]}" | LC_ALL=C find -files0-from - -maxdepth 1 -lname "socket:\\[$inodes\\]" 2>"$err" || exit)
-  wait "$!" || status=$?
+  # The holders are read through a command substitution, whose status bash gives as find's; a
+  # process substitution's status read with `wait "$!"` is not (procs_naming, lib/process-tree.sh).
+  # `|| exit "$?"` keeps a caller's ERR trap (`set -E`) from firing inside the substitution for the
+  # unreadable entries every walk meets. It names the status, since inside an EXIT trap a bare
+  # `exit` exits with the status from before the trap.
+  # Read the status on the left side of `||`, which runs no ERR trap of a caller's.
+  listing=$(printf '%s\0' "${entries[@]}" | LC_ALL=C find -files0-from - -maxdepth 1 -lname "socket:\\[$inodes\\]" 2>"$err" || exit "$?") || status=$?
+  [ -z "$listing" ] || mapfile -t holders <<<"$listing"
   complaint=
   [ "$status" = 0 ] || complaint=$(proc_walk_complaint "$err" "$proc") || complaint=
   # GNU find exits 0 or 1 of its own accord; any other status is a find that a signal or the shell
@@ -319,20 +357,6 @@ start_process() {
   printf -v "${name}_pid" '%s' "$!"
   set +m
   record_start "$!" || started_at[$!]=gone
-}
-
-# run_processes prints the pid of every process of this run still alive: each that carries the run's
-# mark (marked_processes and run_marks, lib/process-tree.sh), which the run exports as LEGION_E2E_RUN
-# once its transcript runs. A process that works under $work or names it on its command line and
-# carries no mark, a person's shell or `tail -f` watching the run among them, is none of the run's.
-# It prints why and fails with 2 when the run's processes could not be read, so no caller reads an
-# unread machine as one with nothing left. stop_marked_processes "$work" ends what it names.
-run_processes() {
-  local pairs pid
-  pairs=$(marked_processes "$work") || return 2
-  while read -r pid _; do
-    [ -z "$pid" ] || printf '%s\n' "$pid"
-  done <<<"$pairs"
 }
 
 # shellcheck source-path=SCRIPTDIR source-path=SCRIPTDIR/lib source=process-tree.sh

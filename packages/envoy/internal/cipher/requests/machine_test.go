@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
 
@@ -24,14 +23,18 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// fixtureOperator is the person whose machine the fixture's session runs on.
 const testAudience = "broker"
 
 const (
@@ -51,8 +54,8 @@ const (
 // automatic for the operator's session; SHARED_KEY, shared and human-tier, needs anyone's approval;
 // SERVICE_KEY, the registered service's, goes at once to the pods its launcher enrolled running as
 // fixtureSubject (newServiceEnrollment) and is denied to every other session.
-func fixtureSecrets() []secrets.LocalSecret {
-	return []secrets.LocalSecret{
+func fixtureSecrets() []memory.Secret {
+	return []memory.Secret{
 		policytest.Secret("DEEL_API_KEY", fixtureOperator, policy.TierHuman, "deel-v1"),
 		policytest.Secret("ALICE_KEY", otherPerson, policy.TierAgent, "alice-v1"),
 		policytest.Secret("AUTO_TOKEN", fixtureOperator, policy.TierAgent, "auto-v1"),
@@ -61,14 +64,14 @@ func fixtureSecrets() []secrets.LocalSecret {
 	}
 }
 
-// fixtureStore is the secrets.Local m's policy and values come from.
-func fixtureStore(m *Machine) *secrets.Local {
-	return m.Secrets.(secrets.AWS).Client.(*secrets.Local)
+// fixtureStore is the memory.Store m's policy and values come from.
+func fixtureStore(m *Machine) *memory.Store {
+	return m.Secrets.(*memory.Store)
 }
 
 // retag puts changed into the fixture's store, replacing each secret of the same name, and reloads
 // the policy, as the broker's next refresh does after someone edits a secret in Secrets Manager.
-func retag(t *testing.T, m *Machine, changed ...secrets.LocalSecret) {
+func retag(t *testing.T, m *Machine, changed ...memory.Secret) {
 	t.Helper()
 	for _, s := range changed {
 		fixtureStore(m).Put(s)
@@ -92,12 +95,11 @@ func replayer(st *store.Store) func(context.Context, string, time.Time) (bool, e
 
 // newEnrollment inserts a live enrollment directly, rather than through enroll.Service.Create:
 // that service still writes the enrollments.approver_kind/approver_issue columns migration 0005
-// already dropped (Task 7's own fix, tracked in this task's report, not this file's job), so it
-// cannot be used to build fixtures on this schema yet. Its launcher credential is a person's
-// (operator) or no one's, and names no service. Returns the enrollment id and the requester's own
-// signing key, whose RFC 7638 thumbprint the row carries (and Create checks a request object's iss
-// against).
-func newEnrollment(t *testing.T, st *store.Store, kind, runtimeID string, operator, subject *string) (string, *ecdsa.PrivateKey) {
+// already dropped, so it cannot be used to build fixtures on this schema yet. Its launcher
+// credential is a person's (operator) or no one's, and names no service. Returns the enrollment id
+// and the requester's own signing key, whose RFC 7638 thumbprint the row carries (and Create
+// checks a request object's iss against).
+func newEnrollment(t testing.TB, st *store.Store, kind, runtimeID string, operator, subject *string) (string, *ecdsa.PrivateKey) {
 	t.Helper()
 	return insertEnrollment(t, st, kind, runtimeID, operator, nil, subject)
 }
@@ -112,7 +114,7 @@ func newServiceEnrollment(t *testing.T, st *store.Store, service, subject, runti
 
 // insertEnrollment inserts a launcher credential naming operator and service, and a live
 // enrollment under it.
-func insertEnrollment(t *testing.T, st *store.Store, kind, runtimeID string, operator, service, subject *string) (string, *ecdsa.PrivateKey) {
+func insertEnrollment(t testing.TB, st *store.Store, kind, runtimeID string, operator, service, subject *string) (string, *ecdsa.PrivateKey) {
 	t.Helper()
 	ctx := context.Background()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -140,38 +142,39 @@ func insertEnrollment(t *testing.T, st *store.Store, kind, runtimeID string, ope
 // fixtureService registered, its pods running as fixtureSubject, and enrolls one live box session
 // the operator runs. Returns the Machine, that enrollment's id, its own signing key (for
 // record.Sign), and the login DEEL_API_KEY's records name as approver (its owner, the operator).
-func newFixture(t *testing.T) (m *Machine, enrollmentID string, requesterKey *ecdsa.PrivateKey, approver string) {
+func newFixture(t testing.TB) (m *Machine, enrollmentID string, requesterKey *ecdsa.PrivateKey, approver string) {
 	t.Helper()
 	return newAppFixture(t)
 }
 
 // newAppFixture is newFixture whose deployment serves each of apps, a github-app secret the test
 // stores, through a profile of its own name (policytest.AppProfile), as the broker serves every
-// App it releases: one no profile names is refused (policy.ReasonGitHubAppNoProfile). With no apps
-// the deployment has no profiles file.
-func newAppFixture(t *testing.T, apps ...string) (m *Machine, enrollmentID string, requesterKey *ecdsa.PrivateKey, approver string) {
+// uppercase App it releases: one no profile names is refused (policy.ReasonGitHubAppByName). With
+// no apps the deployment has no profiles file.
+func newAppFixture(t testing.TB, apps ...string) (m *Machine, enrollmentID string, requesterKey *ecdsa.PrivateKey, approver string) {
 	t.Helper()
 	st := storetest.Open(t)
-	local := secrets.NewLocal(fixtureSecrets()...)
+	local := memory.New(fixtureSecrets()...)
 	enrollmentID, requesterKey = newEnrollment(t, st, "session", "box-a-"+t.Name(), new(fixtureOperator), nil)
 
 	m = &Machine{
 		Store:             st,
 		Policy:            appCurrent(t, local, apps...),
-		Secrets:           policytest.Store(local),
+		Secrets:           local,
 		PendingTTL:        12 * time.Hour,
 		Audience:          testAudience,
 		Skew:              time.Minute,
 		Replay:            replayer(st),
 		ServicesByAccount: map[string]string{fixtureSubject: fixtureService},
+		Subjects:          identities(t),
 	}
-	m.Chain = NewChainVerifier(st, testAudience, time.Minute, m.Airlock)
+	m.Chain = NewChainVerifier(st, testAudience, time.Minute, m.Policy)
 	return m, enrollmentID, requesterKey, fixtureOperator
 }
 
 // appCurrent is the live policy of local with fixtureService registered and, for each of apps, a
 // profile of that github-app secret's own name; with none, a deployment with no profiles file.
-func appCurrent(t *testing.T, local *secrets.Local, apps ...string) *policy.Current {
+func appCurrent(t testing.TB, local *memory.Store, apps ...string) *policy.Current {
 	t.Helper()
 	if len(apps) == 0 {
 		return policytest.Current(t, local, fixtureService)
@@ -184,7 +187,7 @@ func appCurrent(t *testing.T, local *secrets.Local, apps ...string) *policy.Curr
 }
 
 // signRequest signs an agent_secret request object over names, ready for Machine.Create.
-func signRequest(t *testing.T, m *Machine, key *ecdsa.PrivateKey, reason string, names ...string) string {
+func signRequest(t testing.TB, m *Machine, key *ecdsa.PrivateKey, reason string, names ...string) string {
 	t.Helper()
 	details := make([]record.AuthorizationDetail, len(names))
 	for i, n := range names {
@@ -198,6 +201,7 @@ func signRequest(t *testing.T, m *Machine, key *ecdsa.PrivateKey, reason string,
 }
 
 func TestCreatePendingWritesTheRecordAndApproveMintsTheGrant(t *testing.T) {
+	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
 	compact, err := record.Sign(key, m.Audience, []record.AuthorizationDetail{{Type: "agent_secret", Identifier: "DEEL_API_KEY", Actions: []string{"inject"}}}, "why", "", nil, time.Now())
@@ -231,6 +235,7 @@ func TestCreatePendingWritesTheRecordAndApproveMintsTheGrant(t *testing.T) {
 // the approver decides whatever casing Dispatch sends, and the approved event records the
 // canonical deciding login the chain later re-checks.
 func TestOnlyTheRecordsApproverDecides(t *testing.T) {
+	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
 	req, err := m.Create(ctx, enr, signRequest(t, m, key, "why", "DEEL_API_KEY"), "")
@@ -260,6 +265,7 @@ func TestOnlyTheRecordsApproverDecides(t *testing.T) {
 }
 
 func TestValuesRefusesAGrantWhoseRowWasForged(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 	req, err := m.Create(ctx, enr, signRequest(t, m, key, "why", "DEEL_API_KEY"), "")
@@ -279,15 +285,16 @@ func TestValuesRefusesAGrantWhoseRowWasForged(t *testing.T) {
 }
 
 // TestValuesRefusesAChainTheBrokerDidNotWrite pins what "every release re-verifies the whole
-// chain" means now that no approval signature exists: a grant releases only while its record is
-// an agent_secret record, reproduces its own content-addressed id, embeds a request object its
-// requester really signed, and carries exactly one terminal decision, an approval by the record's
-// approver. Each subtest writes the kind of row only a writer other than the broker could — past
-// the append-only trigger and the one-decision unique index where it must — and the grant that
-// released before the write releases nothing after it. Nor does reuse hand it back: a new request
-// for the same name opens a fresh pending request rather than returning the grant whose chain no
-// longer verifies.
+// chain" means for a chain that holds no approval signature: a grant releases only while its
+// record is an agent_secret record, reproduces its own content-addressed id, embeds a request
+// object its requester really signed, and carries exactly one terminal decision, an approval by
+// the record's approver. Each subtest writes the kind of row only a writer other than the broker
+// could — past the append-only trigger and the one-decision unique index where it must — and the
+// grant that released before the write releases nothing after it. Nor does reuse hand it back: a
+// new request for the same name opens a fresh pending request rather than returning the grant
+// whose chain no longer verifies.
 func TestValuesRefusesAChainTheBrokerDidNotWrite(t *testing.T) {
+	t.Parallel()
 	for name, tamper := range map[string]func(t testing.TB, st *store.Store, recordID string){
 		"a tampered body": storetest.Exec(
 			`alter table credential_requests disable trigger credential_requests_no_update`,
@@ -349,6 +356,7 @@ func TestValuesRefusesAChainTheBrokerDidNotWrite(t *testing.T) {
 }
 
 func TestCreateRefusesLoginHintAndForeignThumbprint(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 
@@ -370,10 +378,10 @@ func TestCreateRefusesLoginHintAndForeignThumbprint(t *testing.T) {
 	}
 }
 
-// TestCreateRefusesAnInvalidSessionID pins the bound on the request's own session_id override
-// (LEGION-587's hardening): an unsigned claim any enrolled process may send, capped and
-// shape-checked before it is ever stored.
+// TestCreateRefusesAnInvalidSessionID pins the bound on the request's own session_id override: an
+// unsigned claim any enrolled process may send, capped and shape-checked before it is ever stored.
 func TestCreateRefusesAnInvalidSessionID(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 	for name, sessionID := range map[string]string{
@@ -393,6 +401,7 @@ func TestCreateRefusesAnInvalidSessionID(t *testing.T) {
 }
 
 func TestAutomaticAndDeniedEvaluationsWriteNoRecordRow(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 
@@ -411,6 +420,7 @@ func TestAutomaticAndDeniedEvaluationsWriteNoRecordRow(t *testing.T) {
 }
 
 func TestDenyOpensNoRecord(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY", "SERVICE_KEY"), "")
@@ -431,6 +441,7 @@ func TestDenyOpensNoRecord(t *testing.T) {
 // record. Nobody approved the service pod's grant and it runs on no one's machine, so it belongs
 // to no person and every signed-in person's grant list holds it.
 func TestAServicesSecretGoesToItsOwnPodsAlone(t *testing.T) {
+	t.Parallel()
 	m, _, _, operator := newFixture(t)
 	ctx := context.Background()
 	pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-"+t.Name())
@@ -490,6 +501,7 @@ func TestAServicesSecretGoesToItsOwnPodsAlone(t *testing.T) {
 // policy serves at all aborts the whole Create call with policy.ErrUnknownSecret rather than
 // folding silently into an ordinary "deny" decision, and writes no request row at all.
 func TestCreateRefusesAnUnknownSecretNameWithNoRecordWritten(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 	_, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "NOT_A_REAL_SECRET"), "")
@@ -506,6 +518,7 @@ func TestCreateRefusesAnUnknownSecretNameWithNoRecordWritten(t *testing.T) {
 // the policy's listing has not seen yet is served on its first request, not refused until the
 // five-minute reload.
 func TestCreateServesASecretCreatedAfterTheLastReload(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
 	// No Policy.Refresh: the cached Set predates the Put, as production's does for up to 5 minutes.
@@ -525,13 +538,14 @@ func TestCreateServesASecretCreatedAfterTheLastReload(t *testing.T) {
 // secret's does, and is never handed to the model judge, since no rules entry gives the key a
 // judge; the grant that approval mints releases the value.
 func TestCreateRefusesASecretPendingItsFirstValueUntilTheValueLands(t *testing.T) {
+	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
 	var judged []PendingRequest
 	m.Judge = func(p PendingRequest) { judged = append(judged, p) }
 	created := time.Now()
 	waiting := policytest.Secret("TYPED_KEY", fixtureOperator, policy.TierHuman, "")
-	waiting.Tags[secrets.CreateLabel] = "0123456789abcdef0123456789abcdef"
+	waiting.Tags[secretstore.CreateLabel] = "0123456789abcdef0123456789abcdef"
 	waiting.CreatedAt = &created
 	fixtureStore(m).Put(waiting)
 
@@ -568,11 +582,11 @@ func TestCreateRefusesASecretPendingItsFirstValueUntilTheValueLands(t *testing.T
 // costs at most its enrollment's burst of DescribeSecret calls, and a miss past it is refused
 // without one.
 func TestMissRereadsAreBoundedPerEnrollment(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	m.MissRereads = &ratelimit.Limit{Every: time.Hour, Burst: 2}
-	count := &policytest.CountingDescriber{SecretsManagerAPI: fixtureStore(m)}
-	loader := policytest.Loader(fixtureStore(m), fixtureService) // the fixture's services, as newFixture registers them
-	loader.Store = policytest.StoreThrough(fixtureStore(m), count)
+	count := &secretstoretest.Counting{Store: fixtureStore(m)}
+	loader := policytest.Loader(count, fixtureService) // the fixture's services, as newFixture registers them
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -583,22 +597,28 @@ func TestMissRereadsAreBoundedPerEnrollment(t *testing.T) {
 			t.Fatalf("miss %d: %v", i, err)
 		}
 	}
-	if got := count.Calls.Load(); got != 2 {
-		t.Fatalf("DescribeSecret calls = %d, want 2 (the burst); the third miss must skip the reread", got)
+	if got := count.Describes.Load(); got != 2 {
+		t.Fatalf("Describe calls = %d, want 2 (the burst); the third miss must skip the reread", got)
 	}
 }
 
 // TestANameNoSecretCanCarrySpendsNoMissReread pins that a requested name no secret can carry -
-// free text, or one past Secrets Manager's name limit - is refused before it costs the
+// free text, one past Secrets Manager's name limit, or a dotted name that breaks the rules of one,
+// by a label that holds an underscore or by its 201 characters - is refused before it costs the
 // enrollment a miss-path token: after a request naming only such names, a secret created since
-// the last reload is still served by the enrollment's one reread.
+// the last reload is still served by the enrollment's one reread. The refusal is the unknown
+// secret's own, and no refusal the profiles file gives a name, each of which is an unknown secret
+// too.
 func TestANameNoSecretCanCarrySpendsNoMissReread(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	m.MissRereads = &ratelimit.Limit{Every: time.Hour, Burst: 1}
 	ctx := context.Background()
 	tooLong := "A" + strings.Repeat("B", 512-len(policytest.Prefix))
-	if _, err := m.Create(ctx, enr, signRequest(t, m, key, "free text", "not a secret name", tooLong), ""); !errors.Is(err, policy.ErrUnknownSecret) {
-		t.Fatalf("Create(names no secret can carry) = %v, want policy.ErrUnknownSecret", err)
+	dottedTooLong := "github.alice." + strings.Repeat("a", 188)
+	_, err := m.Create(ctx, enr, signRequest(t, m, key, "free text", "not a secret name", tooLong, "github.leg_ion", dottedTooLong), "")
+	if !errors.Is(err, policy.ErrUnknownSecret) || errors.Is(err, policy.ErrProfileRefused) || errors.Is(err, policy.ErrServedOnlyAsProfiles) {
+		t.Fatalf("Create(names no secret can carry) = %v, want policy.ErrUnknownSecret and no refusal of the profiles file's", err)
 	}
 	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
 	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), "")
@@ -607,29 +627,29 @@ func TestANameNoSecretCanCarrySpendsNoMissReread(t *testing.T) {
 	}
 }
 
-// TestARereadItsCallerAbandonedRaisesNoAlarm pins that a miss-path reread cut short by its own
+// TestARereadItsCallerAbandonedLogsNoLoadFailure pins that a miss-path reread cut short by its own
 // request's end is that request's failure, not Secrets Manager's: the broker logs no
 // LoadFailedMessage, the line that reports a failed reread of the store, and answers the request
 // with its context's error, writing no request and so no grant.
-func TestARereadItsCallerAbandonedRaisesNoAlarm(t *testing.T) {
+func TestARereadItsCallerAbandonedLogsNoLoadFailure(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	loader := policytest.Loader(fixtureStore(m), fixtureService)
-	loader.Store = policytest.StoreThrough(fixtureStore(m), abandoningDescriber{SecretsManagerAPI: fixtureStore(m), cancel: cancel})
+	loader := policytest.Loader(abandoningDescriber{Store: fixtureStore(m), cancel: cancel}, fixtureService)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
 	m.Policy = cur
 	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
-	logged := policytest.CaptureLog(t)
+	capture := captureRecords(m)
 	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), "")
 	if !errors.Is(err, context.Canceled) || req.GrantID != nil {
 		t.Fatalf("Create whose request ended during the reread = %+v, %v; want context.Canceled and no grant", req, err)
 	}
-	if strings.Contains(logged.String(), policy.LoadFailedMessage) {
-		t.Fatalf("an abandoned reread logged the alarm's line:\n%s", logged.String())
+	if failures := loggedLines(t, capture, policy.LoadFailedMessage); len(failures) != 0 {
+		t.Fatalf("an abandoned reread logged LoadFailedMessage:\n%s", loggedText(capture))
 	}
 	var written int
 	if err := m.Store.Pool.QueryRow(context.Background(), `select count(*) from requests where enrollment_id=$1`, enr).Scan(&written); err != nil || written != 0 {
@@ -637,43 +657,37 @@ func TestARereadItsCallerAbandonedRaisesNoAlarm(t *testing.T) {
 	}
 }
 
-// abandoningDescriber is a client that goes away while the reread's DescribeSecret is in flight:
-// it ends the request's context and fails as the AWS SDK does once its context has ended.
+// abandoningDescriber is a client that goes away while the reread's Describe is in flight: it
+// ends the request's context and fails as a store's client does once its context has ended.
 type abandoningDescriber struct {
-	secrets.SecretsManagerAPI
+	secretstore.Store
 	cancel context.CancelFunc
 }
 
-func (d abandoningDescriber) DescribeSecret(ctx context.Context, _ *secretsmanager.DescribeSecretInput, _ ...func(*secretsmanager.Options)) (*secretsmanager.DescribeSecretOutput, error) {
+func (d abandoningDescriber) Describe(ctx context.Context, id string, _ secretstore.ReadOptions) (secretstore.Listing, error) {
 	d.cancel()
-	return nil, fmt.Errorf("operation error Secrets Manager: DescribeSecret, %w", ctx.Err())
+	return secretstore.Listing{}, fmt.Errorf("describe %s: %w", id, ctx.Err())
 }
 
-// TestAnOrdinaryRereadFailureRaisesThePolicyAlarm pins the other half of that rule: a reread
+// TestAnOrdinaryRereadFailureLogsOneLoadFailure pins the other half of that rule: a reread
 // Secrets Manager itself fails, while the request is still live, logs LoadFailedMessage once,
 // naming the requested secret, and the name stays unknown with no request written.
-func TestAnOrdinaryRereadFailureRaisesThePolicyAlarm(t *testing.T) {
+func TestAnOrdinaryRereadFailureLogsOneLoadFailure(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
-	loader := policytest.Loader(fixtureStore(m), fixtureService)
-	loader.Store = policytest.StoreThrough(fixtureStore(m), failingDescriber{SecretsManagerAPI: fixtureStore(m), err: errors.New("throttled")})
+	loader := policytest.Loader(secretstoretest.Failing{Store: fixtureStore(m), DescribeErr: errors.New("throttled")}, fixtureService)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
 	m.Policy = cur
 	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
-	logged := policytest.CaptureLog(t)
+	capture := captureRecords(m)
 	if _, err := m.Create(context.Background(), enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), ""); !errors.Is(err, policy.ErrUnknownSecret) {
 		t.Fatalf("Create whose reread Secrets Manager failed = %v; want policy.ErrUnknownSecret", err)
 	}
-	var alarms []string
-	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, policy.LoadFailedMessage) {
-			alarms = append(alarms, line)
-		}
-	}
-	if len(alarms) != 1 || !strings.Contains(alarms[0], "name=BRAND_NEW_KEY") {
-		t.Fatalf("alarm lines = %q; want exactly one naming BRAND_NEW_KEY\n%s", alarms, logged.String())
+	if failures := loggedLines(t, capture, policy.LoadFailedMessage); len(failures) != 1 || failures[0].attrs["name"] != "BRAND_NEW_KEY" {
+		t.Fatalf("LoadFailedMessage lines = %v; want exactly one naming BRAND_NEW_KEY\n%s", failures, loggedText(capture))
 	}
 	var written int
 	if err := m.Store.Pool.QueryRow(context.Background(), `select count(*) from requests where enrollment_id=$1`, enr).Scan(&written); err != nil || written != 0 {
@@ -681,17 +695,8 @@ func TestAnOrdinaryRereadFailureRaisesThePolicyAlarm(t *testing.T) {
 	}
 }
 
-// failingDescriber is a Secrets Manager that answers every DescribeSecret with err.
-type failingDescriber struct {
-	secrets.SecretsManagerAPI
-	err error
-}
-
-func (d failingDescriber) DescribeSecret(context.Context, *secretsmanager.DescribeSecretInput, ...func(*secretsmanager.Options)) (*secretsmanager.DescribeSecretOutput, error) {
-	return nil, d.err
-}
-
 func TestCoalescesIdenticalPendingAndReturnsTheFirstRecordID(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 	first, err := m.Create(ctx, enr, signRequest(t, m, key, "first", "DEEL_API_KEY"), "")
@@ -712,6 +717,7 @@ func TestCoalescesIdenticalPendingAndReturnsTheFirstRecordID(t *testing.T) {
 }
 
 func TestExpirePendingWritesTheExpiredEventAndFlipsTheRequest(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
@@ -744,6 +750,7 @@ func TestExpirePendingWritesTheExpiredEventAndFlipsTheRequest(t *testing.T) {
 // writes a decision or a grant — including after the sweep has actually run, which writes exactly
 // the one 'expired' event and nothing a later decision adds to.
 func TestApplyDecisionRefusesARecordPastItsExpiry(t *testing.T) {
+	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
 	m.PendingTTL = -time.Minute
@@ -774,6 +781,7 @@ func TestApplyDecisionRefusesARecordPastItsExpiry(t *testing.T) {
 }
 
 func TestExpirePendingAuditsEveryExpiredRequest(t *testing.T) {
+	t.Parallel()
 	m, enrA, keyA, _ := newFixture(t)
 	ctx := context.Background()
 	enrB, keyB := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
@@ -811,6 +819,7 @@ func TestExpirePendingAuditsEveryExpiredRequest(t *testing.T) {
 }
 
 func TestOtherEnrollmentCannotUseGrant(t *testing.T) {
+	t.Parallel()
 	m, enrA, keyA, _ := newFixture(t)
 	ctx := context.Background()
 	enrB, _ := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
@@ -835,6 +844,7 @@ func TestOtherEnrollmentCannotUseGrant(t *testing.T) {
 }
 
 func TestRevokeStopsValues(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
@@ -850,6 +860,7 @@ func TestRevokeStopsValues(t *testing.T) {
 }
 
 func TestMachineSessionID(t *testing.T) {
+	t.Parallel()
 	m, enrA, keyA, _ := newFixture(t)
 	ctx := context.Background()
 	enrB, keyB := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
@@ -879,6 +890,7 @@ func TestMachineSessionID(t *testing.T) {
 }
 
 func TestCreateReusesLiveGrantForIdenticalNameSetWithoutNewRecord(t *testing.T) {
+	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
 	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
@@ -904,6 +916,7 @@ func TestCreateReusesLiveGrantForIdenticalNameSetWithoutNewRecord(t *testing.T) 
 }
 
 func TestCreateDoesNotReuseLiveGrantForADifferentNameSet(t *testing.T) {
+	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
 	first, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
@@ -924,6 +937,7 @@ func TestCreateDoesNotReuseLiveGrantForADifferentNameSet(t *testing.T) {
 }
 
 func TestCreateDoesNotReuseAnExpiredOrRevokedGrant(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 	granted, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
@@ -958,6 +972,7 @@ func TestCreateDoesNotReuseAnExpiredOrRevokedGrant(t *testing.T) {
 // memory before fetching the first value, so no cursor (and its pooled connection) stays open
 // across a Secrets Manager read.
 func TestValuesHoldsNoPooledConnectionWhileReadingSecrets(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
@@ -971,10 +986,10 @@ func TestValuesHoldsNoPooledConnectionWhileReadingSecrets(t *testing.T) {
 		_, err := m.Values(ctx, *req.GrantID, enr, ReleaseCall{})
 		done <- err
 	}()
-	awaitEntered(t, reader.entered, "the secret read")
+	testwait.Receive(t, "the secret read to start", reader.entered)
 	acquired := m.Store.Pool.Stat().AcquiredConns()
 	close(reader.gate)
-	if err := <-done; err != nil {
+	if err := testwait.Receive(t, "Values to return once the secret read is let go", done); err != nil {
 		t.Fatalf("Values: %v", err)
 	}
 	if acquired != 0 {
@@ -982,28 +997,18 @@ func TestValuesHoldsNoPooledConnectionWhileReadingSecrets(t *testing.T) {
 	}
 }
 
-// gatedReader is a secrets.Reader that announces each Read on entered and answers from the Store
+// gatedReader is a secretstore.Reader that announces each Read on entered and answers from the Store
 // it wraps only once gate is closed.
 type gatedReader struct {
-	secrets.Reader
+	secretstore.Reader
 	entered chan struct{}
 	gate    chan struct{}
 }
 
-func (g gatedReader) Read(ctx context.Context, source string) (string, error) {
+func (g gatedReader) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
 	g.entered <- struct{}{}
 	<-g.gate
-	return g.Reader.Read(ctx, source)
-}
-
-// awaitEntered waits for one announcement on entered, failing t after five seconds.
-func awaitEntered(t *testing.T, entered <-chan struct{}, what string) {
-	t.Helper()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("%s never started", what)
-	}
+	return g.Reader.Read(ctx, source, secretstore.ReadOptions{})
 }
 
 // TestRevokeByApproverIsLimitedToTheApproverOrOperator pins that a human may end only a grant they
@@ -1011,6 +1016,7 @@ func awaitEntered(t *testing.T, entered <-chan struct{}, what string) {
 // live. ALICE_KEY's approver (alice, its owner) is not its enrollment's operator, so each half of
 // the rule is exercised on its own.
 func TestRevokeByApproverIsLimitedToTheApproverOrOperator(t *testing.T) {
+	t.Parallel()
 	m, enr, key, operator := newFixture(t)
 	ctx := context.Background()
 
@@ -1061,6 +1067,7 @@ func TestRevokeByApproverIsLimitedToTheApproverOrOperator(t *testing.T) {
 // there is nothing to carry the approval to; a lapsed row that would go dormant takes the grant
 // instead (TestAnApprovalOnALapsedRowTheSweepHasNotEndedGrantsAndTheSweepThenCarriesIt).
 func TestApprovalAfterTheEnrollmentLapsedDenies(t *testing.T) {
+	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
 	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
@@ -1088,7 +1095,8 @@ func TestApprovalAfterTheEnrollmentLapsedDenies(t *testing.T) {
 // automatic grant never had, or no longer serves the secret at all, values are refused and the
 // grant is no longer handed back by reuse.
 func TestTightenedPolicyStopsLiveGrants(t *testing.T) {
-	autoToken := func(owner, tier string) secrets.LocalSecret {
+	t.Parallel()
+	autoToken := func(owner, tier string) memory.Secret {
 		return policytest.Secret("AUTO_TOKEN", owner, tier, "auto-v1")
 	}
 	for name, tighten := range map[string]func(t *testing.T, m *Machine){
@@ -1108,7 +1116,7 @@ func TestTightenedPolicyStopsLiveGrants(t *testing.T) {
 		},
 		"moved to another key": func(t *testing.T, m *Machine) {
 			moved := autoToken(fixtureOperator, policy.TierAgent)
-			moved.KmsKeyID = "arn:aws:kms:us-east-1:111122223333:key/another-key"
+			moved.OffKey = true
 			retag(t, m, moved)
 		},
 		"deleted": func(t *testing.T, m *Machine) {
@@ -1139,7 +1147,8 @@ func TestTightenedPolicyStopsLiveGrants(t *testing.T) {
 // requester have the secret at once keeps its grant usable and reusable, whether the edit is to
 // another secret or to this one.
 func TestUnchangedPermissionSurvivesAPolicyChange(t *testing.T) {
-	for name, edit := range map[string]secrets.LocalSecret{
+	t.Parallel()
+	for name, edit := range map[string]memory.Secret{
 		"another secret retiered": policytest.Secret("DEEL_API_KEY", fixtureOperator, policy.TierAgent, "deel-v1"),
 		"this secret now shared":  policytest.Secret("AUTO_TOKEN", policy.OwnerShared, policy.TierAgent, "auto-v1"),
 	} {
@@ -1171,9 +1180,10 @@ func TestUnchangedPermissionSurvivesAPolicyChange(t *testing.T) {
 // console's and the CLI's default), whose value Secrets Manager refuses to read as an invalid
 // request rather than a missing secret.
 func TestValuesNamesASecretDeletedBeforeTheNextRefresh(t *testing.T) {
-	for shape, remove := range map[string]func(*secrets.Local){
-		"deleted at once": func(store *secrets.Local) { store.Delete(policytest.ID("AUTO_TOKEN")) },
-		"scheduled for deletion": func(store *secrets.Local) {
+	t.Parallel()
+	for shape, remove := range map[string]func(*memory.Store){
+		"deleted at once": func(store *memory.Store) { store.Delete(policytest.ID("AUTO_TOKEN")) },
+		"scheduled for deletion": func(store *memory.Store) {
 			for _, s := range fixtureSecrets() {
 				if s.Name == policytest.ID("AUTO_TOKEN") {
 					s.DeletedAt = new(time.Now().Add(7 * 24 * time.Hour))
@@ -1200,6 +1210,7 @@ func TestValuesNamesASecretDeletedBeforeTheNextRefresh(t *testing.T) {
 // TestRevokingARevokedGrantWritesNoSecondAuditRow pins that a repeated revoke succeeds without
 // recording a revocation that never happened: one grant.revoked row, naming the first revoker.
 func TestRevokingARevokedGrantWritesNoSecondAuditRow(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
@@ -1235,6 +1246,7 @@ func TestRevokingARevokedGrantWritesNoSecondAuditRow(t *testing.T) {
 // pins who that person is). The service's pod is a pod
 // with no operator to every secret but the service's own, which it alone gets at once.
 func TestEveryRequesterIsDecidedByOwnerAndTier(t *testing.T) {
+	t.Parallel()
 	const otherOperator = "bob@example.com"
 	type outcome struct{ state, approver string }
 	granted, denied := outcome{state: "granted"}, outcome{state: "denied"}
@@ -1305,9 +1317,12 @@ func TestEveryRequesterIsDecidedByOwnerAndTier(t *testing.T) {
 // TestAnyoneDecidesASharedHumanTierRequest pins the approver record.AnyoneApprover: a request for a
 // shared human-tier secret reaches the pending list of its session's operator alone, yet any
 // person's login decides it and is recorded as the decider, the sentinel itself, in any casing,
-// and a blank login decide nothing, approve or deny, and the grant releases its value because its
-// chain verifies under that approver.
+// and a login of white space alone decide nothing, approve or deny, and the grant releases its
+// value because its chain verifies under that approver. An empty login is not among them: a
+// decision is made under an approval-page session (ApplyPageDecision), and browser_sessions
+// refuses a session with none.
 func TestAnyoneDecidesASharedHumanTierRequest(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need the shared one", "SHARED_KEY"), "")
@@ -1323,7 +1338,7 @@ func TestAnyoneDecidesASharedHumanTierRequest(t *testing.T) {
 		}
 	}
 	for _, approve := range []bool{true, false} {
-		for _, login := range []string{record.AnyoneApprover, " ANYONE ", "", "  ", "\t"} {
+		for _, login := range []string{record.AnyoneApprover, " ANYONE ", "  ", "\t"} {
 			if _, err := m.ApplyDecision(ctx, *req.RecordID, approve, login); !errors.Is(err, record.ErrNotApprover) {
 				t.Fatalf("ApplyDecision(approve=%v, %q) = %v, want record.ErrNotApprover", approve, login, err)
 			}
@@ -1356,6 +1371,7 @@ func TestAnyoneDecidesASharedHumanTierRequest(t *testing.T) {
 // and no longer the pod's, the pod's grant releases nothing and its next request is denied rather
 // than reusing the grant.
 func TestAServiceGrantStopsWhenItsServiceAccountChanges(t *testing.T) {
+	t.Parallel()
 	m, _, _, _ := newFixture(t)
 	ctx := context.Background()
 	pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-"+t.Name())
@@ -1382,6 +1398,7 @@ func TestAServiceGrantStopsWhenItsServiceAccountChanges(t *testing.T) {
 // in both lists rejected this combination too; nothing of either service is reachable through
 // it, which is why no refusal replaces it.
 func TestAPodBoundToOneServiceAndLoggedInAsAnotherGetsNoServiceSecrets(t *testing.T) {
+	t.Parallel()
 	m, _, _, _ := newFixture(t)
 	ctx := context.Background()
 	m.ServicesByAccount = map[string]string{fixtureSubject: "other-service"}
@@ -1404,14 +1421,15 @@ func TestAPodBoundToOneServiceAndLoggedInAsAnotherGetsNoServiceSecrets(t *testin
 // is not live, so its release and its reuse both refuse it and the session asks again, rather than
 // reading a source the policy no longer decides about.
 func TestAGrantFrozenOnAnotherSourceIsNotLive(t *testing.T) {
-	store := secrets.NewLocal(policytest.Secret("DEEL_API_KEY", policy.OwnerShared, policy.TierAgent, "v"))
+	t.Parallel()
+	store := memory.New(policytest.Secret("DEEL_API_KEY", policy.OwnerShared, policy.TierAgent, "v"))
 	set := policytest.Current(t, store).Get()
 	live := set.Secrets["DEEL_API_KEY"].Source
 	requester := policy.Requester{Operator: "ada@example.com"}
-	if err := stillAllowed(set, proxyrules.Rules{}, "DEEL_API_KEY", live, policy.Automatic, "", nil, requester); err != nil {
+	if err := stillAllowed(set, sourceRule{}, "DEEL_API_KEY", live, policy.Automatic, "", nil, requester); err != nil {
 		t.Fatalf("stillAllowed on the live source = %v, want nil", err)
 	}
-	if err := stillAllowed(set, proxyrules.Rules{}, "DEEL_API_KEY", "projects/000000000000/secrets/agent-secrets-deel-api-key", policy.Automatic, "", nil, requester); !errors.Is(err, ErrGrantNotLive) {
+	if err := stillAllowed(set, sourceRule{}, "DEEL_API_KEY", "projects/000000000000/secrets/agent-secrets-deel-api-key", policy.Automatic, "", nil, requester); !errors.Is(err, ErrGrantNotLive) {
 		t.Fatalf("stillAllowed on a source the policy no longer serves = %v, want ErrGrantNotLive", err)
 	}
 }
@@ -1428,8 +1446,9 @@ const leftOutLine = "broker: a profile's permission was left out, since the inst
 // what the installation holds left out (Release.GitHubLeftOut), and writes one WARN line for each
 // entry (leftOutLine) with the profile's name, the account and the entry.
 func TestTheReleaseNamesEachPermissionTheCutLeftOut(t *testing.T) {
-	logged := policytest.CaptureLog(t)
+	t.Parallel()
 	machine, enrollmentID, key, _ := newAppFixture(t, "APP_KEY")
+	capture := captureRecords(machine)
 	retag(t, machine, requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
 	var scopes []secrets.GitHubScope
 	machine.Minters = map[string]Minter{
@@ -1438,7 +1457,7 @@ func TestTheReleaseNamesEachPermissionTheCutLeftOut(t *testing.T) {
 				return secrets.Minted{}, fmt.Errorf("%w: no scope", secrets.ErrMintRefused)
 			}
 			scopes = append(scopes, *req.GitHub)
-			return secrets.Minted{Value: "token", LeftOut: map[string][]string{"ada": {"contents:write", "members"}}}, nil
+			return secrets.Minted{Value: "token", Accounts: []string{"ada"}, LeftOut: map[string][]string{"ada": {"contents:write", "members"}}}, nil
 		},
 	}
 	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read", "APP_KEY"), "")
@@ -1456,18 +1475,13 @@ func TestTheReleaseNamesEachPermissionTheCutLeftOut(t *testing.T) {
 	if !reflect.DeepEqual(scopes, want) {
 		t.Fatalf("the minter's scopes = %+v, want the profile's own, %+v", scopes, want)
 	}
-	var lines []string
-	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, "permission was left out") {
-			lines = append(lines, line)
-		}
-	}
+	lines := linesOf(capture, leftOutLine)
 	if len(lines) != 2 {
-		t.Fatalf("logged %d %q lines, want one for each entry: %s", len(lines), leftOutLine, logged.String())
+		t.Fatalf("logged %d %q lines, want one for each entry: %s", len(lines), leftOutLine, loggedText(capture))
 	}
 	for i, entry := range []string{"contents:write", "members"} {
-		if line := lines[i]; !strings.Contains(line, "WARN "+leftOutLine) || !strings.Contains(line, "name=APP_KEY") || !strings.Contains(line, "account=ada") || !strings.Contains(line, "permission="+entry) {
-			t.Fatalf("line %d = %q; want a WARN %q naming APP_KEY, ada and %s", i, line, leftOutLine, entry)
+		if line := lines[i]; line["level"] != "WARN" || line["name"] != "APP_KEY" || line["account"] != "ada" || line["permission"] != entry {
+			t.Fatalf("line %d = %v; want a WARN %q naming APP_KEY, ada and %s", i, line, leftOutLine, entry)
 		}
 	}
 }
@@ -1477,6 +1491,7 @@ func TestTheReleaseNamesEachPermissionTheCutLeftOut(t *testing.T) {
 // the caller as that refusal and not as ErrMintFailed, the class whose ERROR line tells the
 // operator to fix the App.
 func TestAScopeTheMinterRefusesIsNotAMintFailure(t *testing.T) {
+	t.Parallel()
 	machine, enrollmentID, key, _ := newAppFixture(t, "APP_KEY")
 	retag(t, machine, requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
 	machine.Minters = map[string]Minter{
@@ -1498,6 +1513,7 @@ func TestAScopeTheMinterRefusesIsNotAMintFailure(t *testing.T) {
 // google-service-account source hands its minter the profile's google scopes, as whole scope
 // URLs, and never its source's wider scopes tag.
 func TestAGoogleProfileReleaseAsksForTheProfilesScopes(t *testing.T) {
+	t.Parallel()
 	machine, enrollmentID, key, _ := newFixture(t)
 	source := policytest.TypeSecret("GCP_FLEET", fixtureOperator, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
 	source.Tags[policy.TagScopes] = "bigquery cloud-platform"
@@ -1533,6 +1549,7 @@ func TestAGoogleProfileReleaseAsksForTheProfilesScopes(t *testing.T) {
 // of a profile of it under a name of its own mints, through the real minter, under the binding the
 // deployment wrote for the source.
 func TestAGoogleProfileUnderAnotherNameMintsUnderItsSourcesBinding(t *testing.T) {
+	t.Parallel()
 	machine, enrollmentID, key, _ := newFixture(t)
 	source := policytest.TypeSecret("GCP_FLEET", fixtureOperator, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
 	source.Tags[policy.TagScopes] = "bigquery cloud-platform"

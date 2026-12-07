@@ -1,15 +1,21 @@
-import { DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { TextSelection } from "@milkdown/kit/prose/state";
-import type { EditorView, NodeView, NodeViewConstructor } from "@milkdown/kit/prose/view";
+import {
+  DOMSerializer,
+  type EditorView,
+  type NodeView,
+  type NodeViewConstructor,
+  type ProseMirrorNode,
+  TextSelection,
+} from "@legion/proof-editor";
 
 import { artifactVersionPath } from "../../api/client";
 import { pictureClassName } from "../refs/DispatchPicture";
 import { isPlainClick, openPictureLightbox } from "../refs/picture-lightbox";
 import {
   buildDispatchReference,
-  buildReferencePath,
   type DispatchReferenceRoute,
+  pendingPictureSpec,
   pictureReference,
+  referenceHref,
   shortForm,
 } from "../refs/routes";
 
@@ -25,7 +31,13 @@ function fallbackLink(
   placeCaretAfter: () => void
 ): HTMLAnchorElement {
   const link = document.createElement("a");
-  link.setAttribute("href", buildReferencePath(route));
+  // Only this dashboard's own path becomes an href, and only as `appHref` writes it
+  // (`referenceHref`); anything else leaves the link with none, so the words stand and a middle
+  // click goes nowhere off the site.
+  const href = referenceHref(route);
+  if (href !== undefined) {
+    link.setAttribute("href", href);
+  }
   link.dataset.dispatchHref = buildDispatchReference(route);
   link.textContent = shortForm(route);
   // Not a drag source: the wrapper (ProseMirror's draggable leaf root) is, so a drag that starts
@@ -68,9 +80,9 @@ export type WatchPicture = (
  * `fallbackLink`; a version-less source shows that link while no latest version is known, and a
  * source that names something other than an artifact is that link at once. `placeCaretAfter` puts
  * the editor's caret just after the node, which the link calls on a primary-button mousedown (the
- * comment in `fallbackLink` says why). Any other source - a picture on another website, a relative
- * path, a `dispatch://` string the reference grammar refuses - is drawn by the schema's own
- * `toDOM`, as today.
+ * comment in `fallbackLink` says why). Any other source except a pending one
+ * (`pendingPictureSpec`) - a picture on another website, a relative path, a `dispatch://` string
+ * the reference grammar refuses - is drawn by the schema's own `toDOM`.
  */
 export function pictureView(
   node: ProseMirrorNode,
@@ -78,6 +90,15 @@ export function pictureView(
   placeCaretAfter: () => void,
   watchPicture: WatchPicture
 ): NodeView {
+  const pending = pendingPictureSpec(node.attrs);
+  if (pending !== undefined) {
+    const dom = DOMSerializer.renderSpec(document, pending).dom as HTMLSpanElement;
+    dom.style.backgroundColor = "color-mix(in oklab, currentColor 8%, transparent)";
+    dom.style.borderRadius = "0.25rem";
+    dom.style.padding = "0 0.25rem";
+    return { dom };
+  }
+
   const picture = pictureReference(node.attrs);
   if (picture === undefined) {
     const toDOM = node.type.spec.toDOM;

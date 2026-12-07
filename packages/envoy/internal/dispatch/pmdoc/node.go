@@ -55,8 +55,6 @@ func (e *unknownElementError) Is(target error) bool { return target == ErrUnknow
 
 func (e *unknownElementError) Unwrap() error { return e.err }
 
-// unknownElement marks err as a refusal of an element this build does not know
-// (ErrUnknownElement), carrying names, the names of those elements, as data (UnknownElements).
 func unknownElement(err error, names ...string) error {
 	return &unknownElementError{err: err, elements: names}
 }
@@ -150,14 +148,37 @@ func yattrToMarkName(name string) string {
 	return name
 }
 
-// isMarkKeyDigestByte reports whether b may stand in a record mark key's digest: a standard base64
-// character.
 func isMarkKeyDigestByte(b byte) bool {
 	return isASCIIAlphaNumeric(b) || b == '+' || b == '/' || b == '='
 }
 
 func (n *Node) Validate() error {
 	return validateNode(n, 0)
+}
+
+// validateWithin is the validation of doc, the tree markdown parsed to, as the children a block of
+// type parent holds after its own: each is held to the schema as Validate holds it, and each is a
+// block or of a type parent admits after its content (AdmitsAfterContent), which stands nowhere
+// at a document's level. parent "" is the document itself (Validate). Where among the block's
+// children such a block may stand is the block's content rule, which only the whole block can be
+// held to (InsertInto).
+func validateWithin(doc *Node, parent string) error {
+	if parent == "" {
+		return doc.Validate()
+	}
+	for _, child := range doc.Children {
+		if err := validateNode(child, 1); err != nil {
+			return err
+		}
+		if isBlockNodeType(child.Type) || AdmitsAfterContent(parent, child.Type) {
+			continue
+		}
+		if err := misplacedBlock([]*Node{child}); err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: %s cannot hold %s", ErrSchema, blockName(parent), blockName(child.Type))
+	}
+	return nil
 }
 
 func validateNode(n *Node, depth int) error {
@@ -195,7 +216,10 @@ func validateNode(n *Node, depth int) error {
 
 	switch n.Type {
 	case "doc", "blockquote", "footnote_definition":
-		if len(n.Children) == 0 || !childrenAreBlocks(n.Children) {
+		if contentBreak(BlockContentBlocks, n.Children) != "" {
+			if err := misplacedBlock(n.Children); err != nil {
+				return err
+			}
 			return fmt.Errorf("%w: %s requires block children", ErrSchema, n.Type)
 		}
 	case "paragraph", "heading":
@@ -207,7 +231,10 @@ func validateNode(n *Node, depth int) error {
 			return fmt.Errorf("%w: %s requires list items", ErrSchema, n.Type)
 		}
 	case "list_item":
-		if len(n.Children) == 0 || n.Children[0].Type != "paragraph" || !childrenAreBlocks(n.Children[1:]) {
+		if contentBreak(listItemContentRule, n.Children) != "" {
+			if err := misplacedBlock(n.Children); err != nil {
+				return err
+			}
 			return fmt.Errorf("%w: list item requires a paragraph followed by blocks", ErrSchema)
 		}
 	case "code_block":
@@ -253,8 +280,6 @@ func validateNode(n *Node, depth int) error {
 	return nil
 }
 
-// undeclaredAttributes is the refusal for a typed block holding attributes its schema does not
-// declare, naming every one of them in sorted order, or nil when it declares them all.
 func undeclaredAttributes(typeName string, attrs Attrs, declared BlockAttributes) error {
 	var names []string
 	for name := range attrs {
@@ -277,31 +302,16 @@ func undeclaredAttributes(typeName string, attrs Attrs, declared BlockAttributes
 }
 
 func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
-	switch typ.Content {
-	case BlockContentParagraphs:
-		if len(n.Children) == 0 || !childrenAre(n.Children, "paragraph") {
-			return fmt.Errorf("%w: typed block %q content %q requires one or more paragraphs", ErrSchema, n.Type, typ.Content)
+	if keepsAnyOrder(n.Type) {
+		held := len(n.Children) > 0
+		for _, child := range n.Children {
+			held = held && child != nil && (isBlockNodeType(child.Type) || AdmitsAfterContent(n.Type, child.Type))
 		}
-	case BlockContentBlocks:
-		if len(n.Children) == 0 || !childrenAreBlocks(n.Children) {
-			return fmt.Errorf("%w: typed block %q content %q requires one or more blocks", ErrSchema, n.Type, typ.Content)
+		if !held {
+			return fmt.Errorf("%w: typed block %q requires block children", ErrSchema, n.Type)
 		}
-	case BlockContentParagraphsOptionalBulletList:
-		// Concurrent browser edits can leave an ask holding blocks off its content rule (two
-		// bullet lists, a paragraph after its list), and the browser keeps it. Retain that
-		// structurally valid body so settlement can mark it `invalid`; uploads and edits refuse
-		// an ask they write that breaks the rule (AskContentError).
-		if n.Type == "ask" {
-			if len(n.Children) == 0 || !childrenAreBlocks(n.Children) {
-				return fmt.Errorf("%w: typed block %q requires block children", ErrSchema, n.Type)
-			}
-			break
-		}
-		if askContentBreak(n.Children) != "" {
-			return fmt.Errorf("%w: typed block %q content %q requires paragraphs followed by an optional bullet list", ErrSchema, n.Type, typ.Content)
-		}
-	default:
-		return fmt.Errorf("%w: typed block %q has unsupported content rule %q", ErrSchema, n.Type, typ.Content)
+	} else if err := typedContentError(n, typ); err != nil {
+		return err
 	}
 	if err := undeclaredAttributes(n.Type, n.Attrs, typ.Attributes); err != nil {
 		return err
@@ -314,10 +324,10 @@ func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
 			continue
 		}
 		definition := typ.Attributes.Get(name)
-		if value == nil && definition.Default == nil {
+		if nullReadsAbsent(typ, BlockAttribute{Name: name, BlockAttributeSchema: definition}, value) {
 			continue
 		}
-		if err := validateAttributeValue(definition, value); err != nil {
+		if err := validateAttributeValue(name, definition, value); err != nil {
 			return fmt.Errorf("%w: typed block %q attribute %q: %w", ErrSchema, n.Type, name, err)
 		}
 	}
@@ -326,11 +336,73 @@ func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
 	return nil
 }
 
+// keepsAnyOrder reports whether the browser editor keeps a block of type name holding its
+// children in any order (proof-editor's relaxAskContentCheck): an ask, and a block of a type that
+// admits blocks after its own content (TypedContent: a decision, which readings close).
+// Concurrent browser edits can leave one off its content rule - an ask with two bullet lists or a
+// paragraph after its list, a decision or an ask with a paragraph landing after a reading another
+// writer added at the same place - and a tree the browser cannot build is deleted from the shared
+// document, its text with it, so the browser builds it and the server keeps it: settlement marks
+// such an ask `invalid`. Markdown written in whole is held to the rule all the same, an ask by its
+// own written rule (AskWrittenContentError) and every other such block by its content rule
+// (writtenContentError).
+func keepsAnyOrder(name string) bool {
+	return name == "ask" || len(active.Load().admitted[name]) > 0
+}
+
+// typedContentError is the refusal of n, a block of typ, whose children break typ's content rule,
+// or nil. The blocks of the types it admits after its content (TypedContent) are no part of the
+// rule, which reads the rest as it reads a block that holds none; a block of such a type standing
+// anywhere else is refused by name (misplacedBlock).
+func typedContentError(n *Node, typ BlockTypeSchema) error {
+	var requires string
+	switch typ.Content {
+	case BlockContentParagraphs:
+		requires = "one or more paragraphs"
+	case BlockContentBlocks:
+		requires = "one or more blocks"
+	case BlockContentParagraphsOptionalBulletList:
+		requires = "paragraphs followed by an optional bullet list"
+	default:
+		return fmt.Errorf("%w: typed block %q has unsupported content rule %q", ErrSchema, n.Type, typ.Content)
+	}
+	content, _ := TypedContent(n)
+	if contentBreak(typ.Content, content) == "" {
+		return nil
+	}
+	if err := misplacedBlock(content); err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: typed block %q content %q requires %s", ErrSchema, n.Type, typ.Content, requires)
+}
+
+// writtenContentError holds each block of doc, a tree of markdown a caller wrote in whole, whose
+// type the browser editor keeps in any order (keepsAnyOrder) to its content rule
+// (typedContentError), naming the first that breaks it in document order, or is nil: such
+// markdown is written in one piece, so no concurrent edit left it off its rule. An ask is held to
+// its own written rule instead (AskWrittenContentError), which every write of the document
+// service runs and answers INVALID_ASK_BLOCK.
+func writtenContentError(doc *Node) error {
+	var found error
+	walk(doc, func(node *Node, _ []int, _, _ int) bool {
+		if found != nil {
+			return false
+		}
+		if node.Type != "ask" && keepsAnyOrder(node.Type) {
+			typ, _ := typedBlock(node.Type)
+			found = typedContentError(node, typ)
+		}
+		return found == nil
+	})
+	return found
+}
+
 // AskContentError reports the first ask block in node that breaks its content rule, paragraph+
-// bullet_list? - one or more paragraphs, then at most one bullet list, last - or nil. Validate
-// lets an ask hold other blocks, since concurrent browser edits can leave one there, the browser
-// keeps it, and settlement marks the ask `invalid`; markdown written in whole is held to the rule,
-// as the browser editor's parser holds it.
+// bullet_list? - one or more paragraphs, then at most one bullet list, last - or nil. The readings
+// an ask admits after that content (TypedContent) are no part of it. Validate lets an ask hold
+// other blocks, since concurrent browser edits can leave one there, the browser keeps it, and
+// settlement marks the ask `invalid`; markdown written in whole is held to the rule, as the
+// browser editor's parser holds it.
 //
 // An ask whose question a person's edit emptied keeps the rule, options and all: the document
 // service keeps such a block and repairs it through its question (refuseEmptyQuestionEdit,
@@ -359,9 +431,10 @@ func askContentError(node *Node, written bool) error {
 		if ask.Type != "ask" {
 			return true
 		}
-		broken := askContentBreak(ask.Children)
+		content, _ := TypedContent(ask)
+		broken := askContentBreak(content)
 		if broken == "" {
-			if written && askWritesNoQuestion(ask.Children) {
+			if written && askWritesNoQuestion(content) {
 				id, _ := ask.Attrs[BlockIDAttr].(string)
 				found = fmt.Errorf("ask block %q holds its options and no question, which no one can answer, where its content rule, %s, reads the question as the paragraph before them; write it on the line under the block's opening fence, above its options", id, BlockContentParagraphsOptionalBulletList)
 				return false
@@ -420,8 +493,6 @@ func askWritesNoQuestion(children []*Node) bool {
 	return true
 }
 
-// askContentBreak names the first child that breaks the content rule paragraph+ bullet_list? -
-// one or more paragraphs, then at most one bullet list, last - or is "" when the children keep it.
 func askContentBreak(children []*Node) string {
 	if len(children) == 0 {
 		return "nothing"
@@ -443,25 +514,166 @@ func askContentBreak(children []*Node) string {
 	return ""
 }
 
+// listItemContentRule is a list item's content rule, as the Proof schema writes it: a paragraph,
+// the item's text, then any blocks.
+const listItemContentRule BlockContentRule = "paragraph block*"
+
+// ContentBreak is the content rule of block, a block an insert lands inside (Boundary.Holder) - a
+// typed block's own, a list item's (paragraph block*) or a blockquote's (block+) - and what of
+// children breaks it were they block's children (contentBreak); broken is "" where children keep
+// the rule, and both are "" where block holds an insert by no such rule: a list, whose items list
+// content joins (ListBoundary), or a block of no other type. A typed block's rule weighs the
+// children before the trailing run of blocks it admits after its content (TypedContent), so a
+// decision's readings break nothing at its end and are named by the rule anywhere else.
+func ContentBreak(block *Node, children []*Node) (rule BlockContentRule, broken string) {
+	switch block.Type {
+	case "list_item":
+		rule = listItemContentRule
+	case "blockquote":
+		rule = BlockContentBlocks
+	default:
+		typ, typed := typedBlock(block.Type)
+		if !typed {
+			return "", ""
+		}
+		rule = typ.Content
+		children, _ = splitAdmitted(block.Type, children)
+	}
+	return rule, contentBreak(rule, children)
+}
+
+// IntroducedContentBreak is the content rule of parent, the block an insert or a move writes blocks
+// into (Boundary.Holder) as the tree before that write holds it, and what of the children children
+// builds, parent's children after the write, breaks it (ContentBreak). broken is "" where those
+// children keep the rule, where parent holds the write by no such rule - the document (parent nil),
+// a list that list content joins - and where parent's own children already broke it before the
+// write: an ask a browser edit left so is no reason to refuse the write, since Validate keeps such
+// an ask and the writer's ask check weighs the one the write leaves (AskContentError). children is
+// called only where the rule decides, so a write the rule does not weigh builds no children.
+func IntroducedContentBreak(parent *Node, children func() []*Node) (rule BlockContentRule, broken string) {
+	if parent == nil {
+		return "", ""
+	}
+	if rule, broken = ContentBreak(parent, parent.Children); rule == "" || broken != "" {
+		return rule, ""
+	}
+	return ContentBreak(parent, children())
+}
+
+// RuleBreak is a write the content rule of the block it lands in cannot hold where it lands: an
+// insert's markdown, a moved block, or the blocks a delete keeps. HolderType and HolderID are the
+// type and id of that block, Rule its content rule, and Broken what breaks the rule there
+// (BreakOf): what of the write breaks it, or, where ReadingType is set, the reading the write
+// stands after ("a reading"), which is no part of the write.
+type RuleBreak struct {
+	HolderType, HolderID string
+	Rule                 BlockContentRule
+	Broken               string
+	// ReadingType and ReadingID are the first of the blocks the holder closes with (TypedContent),
+	// a decision's first reading, where the write lands after it and the rule holds the write at the
+	// end of the holder's content, ahead of those blocks: the write breaks the rule only by standing
+	// after blocks that stand last, and an anchor before this one writes it where the rule holds it.
+	// Both are empty where the write lands ahead of those blocks, and where the rule cannot hold it
+	// ahead of them either.
+	ReadingType, ReadingID string
+}
+
+// OuterBlock is the block holding the one a write lands in, where it admits that block after its
+// own content (AdmitsAfterContent): the decision or the ask holding a reading. An anchor on the
+// reading's own block lands among the readings that block closes with, so the anchor that writes
+// outside the reading is the one on the outer block. OuterType and OuterID are its type and id,
+// both empty where the write lands in any other block (OuterOf).
+type OuterBlock struct {
+	OuterType, OuterID string
+}
+
+// OuterOf is the OuterBlock of a write landing at boundary: boundary's Parent where it admits
+// boundary's Holder after its own content, and none for any other Holder or for the document.
+func OuterOf(boundary Boundary) OuterBlock {
+	if boundary.Holder == nil || !AdmitsAfterContent(boundary.Parent.Type, boundary.Holder.Type) {
+		return OuterBlock{}
+	}
+	return OuterBlock{OuterType: boundary.Parent.Type, OuterID: blockIDOf(boundary.Parent)}
+}
+
+// BreakOf is the RuleBreak of written, the blocks a write puts into holder between before and
+// after, holder's children on either side of them without the write, which break holder's content
+// rule, rule, as broken names (IntroducedContentBreak). A write that lands after a block holder
+// closes with (TypedContent) breaks the rule by standing there, so the rule is weighed again with
+// written at the end of holder's content, ahead of those blocks: where the rule holds written
+// there, the first of those blocks is the break's reading; where it does not, what breaks it there
+// is the break, which no place among or after those blocks mends either.
+func BreakOf(holder *Node, rule BlockContentRule, broken string, before, written, after []*Node) RuleBreak {
+	misfit := RuleBreak{HolderType: holder.Type, HolderID: blockIDOf(holder), Rule: rule, Broken: broken}
+	content, closing := splitAdmitted(holder.Type, slices.Concat(before, after))
+	if len(before) <= len(content) {
+		return misfit
+	}
+	if _, ahead := ContentBreak(holder, slices.Concat(content, written, closing)); ahead != "" {
+		misfit.Broken = ahead
+		return misfit
+	}
+	misfit.ReadingType, misfit.ReadingID = closing[0].Type, blockIDOf(closing[0])
+	return misfit
+}
+
+// Clause is what a refusal of the write says breaks the rule, after the holder it names: that the
+// write stands after the holder's reading where the blocks it closes with stand last, or the rule
+// and what breaks it.
+func (b RuleBreak) Clause() string {
+	if b.ReadingType != "" {
+		noun := BlockNoun(b.ReadingType)
+		return fmt.Sprintf("after its %s %q, and the %ss it closes with stand last, after its content", noun, b.ReadingID, noun)
+	}
+	return fmt.Sprintf("whose content rule, %s, cannot hold %s there", b.Rule, b.Broken)
+}
+
+// contentBreak names the first of children that breaks rule, or is "" where children keep it:
+// nothing at all where the rule asks for one block or more; the first that is no paragraph where
+// it is paragraph+ ("a heading"); the first that is no block where it is block+ or a list item's;
+// a first block that is no paragraph where it is a list item's ("a heading before its text"); and
+// what askContentBreak names where it is an ask's ("a paragraph after its options"). It is the one
+// statement of those rules, which Validate holds every tree to and an insert is weighed by
+// (ContentBreak).
+func contentBreak(rule BlockContentRule, children []*Node) string {
+	if rule == BlockContentParagraphsOptionalBulletList {
+		return askContentBreak(children)
+	}
+	if len(children) == 0 {
+		return "nothing"
+	}
+	for index, child := range children {
+		switch {
+		case child == nil:
+			return "a missing block"
+		case rule == listItemContentRule && index == 0 && child.Type != "paragraph":
+			return blockName(child.Type) + " before its text"
+		case rule == BlockContentParagraphs && child.Type != "paragraph", !isBlockNodeType(child.Type):
+			return blockName(child.Type)
+		}
+	}
+	return ""
+}
+
 // blockName is a block type as a reader names it, with its article: "a code block", "an
 // ordered list", "a horizontal rule".
 func blockName(nodeType string) string {
-	name := blockNoun(nodeType)
+	name := BlockNoun(nodeType)
 	if strings.ContainsRune("aeiou", rune(name[0])) {
 		return "an " + name
 	}
 	return "a " + name
 }
 
-func blockNoun(nodeType string) string {
+// BlockNoun is a block type as a reader names it, with no article: "code block", "list item",
+// "horizontal rule".
+func BlockNoun(nodeType string) string {
 	if nodeType == "hr" {
 		return "horizontal rule"
 	}
 	return strings.ReplaceAll(nodeType, "_", " ")
 }
 
-// BlockNames names blocks in order as a reader names them, a run of one type counted: "a bullet
-// list", "two paragraphs", "a horizontal rule and a heading".
 func BlockNames(blocks []*Node) string {
 	var names []string
 	for start := 0; start < len(blocks); {
@@ -470,7 +682,7 @@ func BlockNames(blocks []*Node) string {
 			end++
 		}
 		if count := end - start; count > 1 {
-			names = append(names, fmt.Sprintf("%s %ss", countWord(count), blockNoun(blocks[start].Type)))
+			names = append(names, fmt.Sprintf("%s %ss", countWord(count), BlockNoun(blocks[start].Type)))
 		} else {
 			names = append(names, blockName(blocks[start].Type))
 		}
@@ -492,15 +704,6 @@ func countWord(count int) string {
 func childrenAre(children []*Node, typeName string) bool {
 	for _, child := range children {
 		if child == nil || child.Type != typeName {
-			return false
-		}
-	}
-	return true
-}
-
-func childrenAreBlocks(children []*Node) bool {
-	for _, child := range children {
-		if child == nil || !isBlockNodeType(child.Type) {
 			return false
 		}
 	}
@@ -537,12 +740,62 @@ var blockNodeTypes = func() map[string]struct{} {
 	return set
 }()
 
+// isBlockNodeType reports whether typeName is in the block group: a block node of the Proof
+// schema, or a typed block that names no parents (BlockTypeSchema.Parents), since one that does
+// stands only where a parent admits it (TypedContent).
 func isBlockNodeType(typeName string) bool {
 	if _, ok := blockNodeTypes[typeName]; ok {
 		return true
 	}
-	_, typed := typedBlock(typeName)
-	return typed
+	manifest := active.Load()
+	_, typed := manifest.types[typeName]
+	return typed && !manifest.placed[typeName]
+}
+
+// TypedContent splits a typed block's children in two: the content its own content rule holds,
+// and the trailing run of blocks of the types it admits after that content (the types whose
+// parents name it, BlockTypeSchema.Parents), such as the readings a decision or an ask closes
+// with. A block of such a type anywhere before the last block of another type is content, which
+// the rule then refuses. A block of no type, or of one that admits none, holds content alone.
+func TypedContent(node *Node) (content, admitted []*Node) {
+	return splitAdmitted(node.Type, node.Children)
+}
+
+// splitAdmitted is TypedContent of children were they the children of a block of type typeName.
+func splitAdmitted(typeName string, children []*Node) (content, admitted []*Node) {
+	admits := active.Load().admitted[typeName]
+	end := len(children)
+	for end > 0 && children[end-1] != nil && admits[children[end-1].Type] {
+		end--
+	}
+	return children[:end], children[end:]
+}
+
+// AdmitsAfterContent reports whether a block of type parent admits one of type child after its
+// own content (TypedContent).
+func AdmitsAfterContent(parent, child string) bool {
+	return active.Load().admitted[parent][child]
+}
+
+// misplacedBlock is the refusal of the first of children whose type names parents, which stands
+// where none of them admits it (TypedContent leaves such a block in a parent's content), or nil.
+// The browser editor holds such a type in no node group, so its parser would drop the block
+// there, text and all.
+func misplacedBlock(children []*Node) error {
+	manifest := active.Load()
+	for _, child := range children {
+		if child == nil || !manifest.placed[child.Type] {
+			continue
+		}
+		parents := manifest.types[child.Type].Parents
+		named := make([]string, len(parents))
+		for index, parent := range parents {
+			named[index] = blockName(parent)
+		}
+		id, _ := child.Attrs[BlockIDAttr].(string)
+		return fmt.Errorf("%w: typed block %q %q stands only at the end of %s, after that block's own content", ErrSchema, child.Type, id, strings.Join(named, " or "))
+	}
+	return nil
 }
 
 func isInlineNodeType(typeName string) bool {
@@ -566,22 +819,12 @@ func (n *Node) EqualWithBlockIDs(o *Node) bool {
 
 // EqualOutsideServerState compares document content, structure and block identity as
 // EqualWithBlockIDs does, but for the attributes of a typed block that the server keeps (the
-// schema's server attributes) other than an ask's answer (IsAnswerAttribute): an ask's state, who
-// answered it and when, and whether it reads. No caller writes those, they say what the server
-// knows about the block's own text, and each is a word or a timestamp beside it.
+// schema's server attributes): an ask's state, who answered it, when and with what, and whether it
+// reads. No caller writes those, and none of them is the block's own text: a person's answer is
+// held once, on the ask's node, and while two builds serve the server
+// keeps a copy of it in the block for the build before (docs' rollWindowAskAttributes).
 func (n *Node) EqualOutsideServerState(o *Node) bool {
 	return equalNode(n, o, attrsEqualOutsideServerState)
-}
-
-// IsAnswerAttribute reports whether name is a server attribute of an ask that holds the answer
-// itself rather than what the server knows of it: the answer's own words, and the options it
-// selects. The server keeps both in agreement with the ask, but both are caller text - a selection
-// copies the asker's option labels, and renders each escaped, a `<` as seven bytes, so one choice
-// of a 1,000,000-character label made a 1 MB document 8 MB. So a write that changes either is
-// weighed as caller text is (EqualOutsideServerState), and where the document has no room for
-// them the server records the answer on the ask and leaves both out of the block.
-func IsAnswerAttribute(name string) bool {
-	return name == "answer" || name == "selected"
 }
 
 func attrsEqualOutsideServerState(nodeType string, a, b Attrs) bool {
@@ -589,7 +832,7 @@ func attrsEqualOutsideServerState(nodeType string, a, b Attrs) bool {
 	if !typed {
 		return attrsEqual(a, b)
 	}
-	return attrsEqualBut(a, b, func(name string) bool { return !IsAnswerAttribute(name) && typ.Attributes.Get(name).Server })
+	return attrsEqualBut(a, b, func(name string) bool { return typ.Attributes.Get(name).Server })
 }
 
 // equalNode compares n and o, their content and structure, holding each node's attributes to
@@ -614,17 +857,14 @@ func equalNode(n, o *Node, attrs func(nodeType string, a, b Attrs) bool) bool {
 	return true
 }
 
-// attrsEqualButBlockID is attrsEqual over every attribute but the block id.
 func attrsEqualButBlockID(a, b Attrs) bool {
 	return attrsEqualBut(a, b, func(name string) bool { return name == BlockIDAttr })
 }
 
-// attrsEqual treats nil and empty as equal and compares values by JSON semantics.
 func attrsEqual(a, b Attrs) bool {
 	return attrsEqualBut(a, b, func(string) bool { return false })
 }
 
-// attrsEqualBut is attrsEqual over the attributes ignored does not name.
 func attrsEqualBut(a, b Attrs, ignored func(name string) bool) bool {
 	for key, av := range a {
 		if ignored(key) {
@@ -652,7 +892,6 @@ func attrsEqualBut(a, b Attrs, ignored func(name string) bool) bool {
 	return true
 }
 
-// normalizeJSON makes equivalent wire representations compare equal.
 func normalizeJSON(v any) any {
 	switch x := v.(type) {
 	case int:

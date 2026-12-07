@@ -48,11 +48,13 @@ type Prefix struct {
 // numeric character reference to whitespace (`&#32;`, as stored markdown writes the space at a
 // mark's edge), or after one of ( [ " ' * _ > ` ~ |. A key is an uppercase project key of 2 to 10
 // characters, `-` and a number from 1 up, ending as keyEnds says. A `#id` is `#` and the longest
-// run of the block-id characters [A-Za-z0-9_-], read as questionRef reads it. There is no markdown
-// parse here, so a candidate in code is read, as a reference in code is.
-func Mentions(body, serverURL string, r Resolver) ([]Located, error) {
+// run of the block-id characters [A-Za-z0-9_-], read as questionRef reads it. There is no
+// markdown parse here, so a candidate in code is read, as a reference in code is, and is marked
+// as written there (Located.InCode) by the one reading of the body's code contexts extractSpans
+// makes.
+func Mentions(body string, origins Origins, r Resolver) ([]Located, error) {
 	spans := referencePattern.FindAllStringIndex(body, -1)
-	located := extractSpans(body, serverURL, spans, true)
+	located, code := extractSpans(body, origins, spans, true)
 	if r == nil {
 		return located, nil
 	}
@@ -86,12 +88,17 @@ func Mentions(body, serverURL string, r Resolver) ([]Located, error) {
 				resolved = append(resolved, Located{
 					Ref:    Ref{Kind: "issue", IssueKey: item.key, ID: item.key},
 					Offset: item.offset,
+					InCode: inCode(code, item.offset),
 				})
 			}
 			continue
 		}
 		if ref, ok := questionRef(questions, item.id); ok {
-			resolved = append(resolved, Located{Ref: ref, Offset: item.offset})
+			resolved = append(resolved, Located{
+				Ref:    ref,
+				Offset: item.offset,
+				InCode: inCode(code, item.offset),
+			})
 		}
 	}
 	if len(resolved) == 0 {
@@ -291,9 +298,6 @@ func questionRef(questions map[string]Ref, id string) (Ref, bool) {
 	return Ref{}, false
 }
 
-// questionPrefix is the ask of the one question block whose id value is a short id of, compared
-// without case; a value that is no short id (IsIDPrefix), that no block id starts with, or that
-// two block ids or more start with, names nothing.
 func questionPrefix(questions map[string]Ref, value string) (Ref, bool) {
 	if !IsIDPrefix(value) {
 		return Ref{}, false
@@ -311,9 +315,6 @@ func questionPrefix(questions map[string]Ref, value string) (Ref, bool) {
 	return found, count == 1
 }
 
-// keyAt reads the issue key starting at start, `[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*` as
-// issueKeyPattern spells it, and returns where it ends; ok is false when none starts there or
-// what follows it does not end it (keyEnds).
 func keyAt(body string, start int) (end int, ok bool) {
 	end = start + 1
 	for end < len(body) && (body[end] >= 'A' && body[end] <= 'Z' || isDigitByte(body[end])) {
@@ -330,11 +331,6 @@ func keyAt(body string, start int) (end int, ok bool) {
 	return end, keyEnds(body, end)
 }
 
-// keyEnds reports whether a key that runs up to end stands alone on its right: at the end of the
-// text, or before a character that is not a letter, a digit, `-`, `/`, `#` or `@`. Sentence
-// punctuation and the emphasis and strikethrough delimiters (`.` `,` `:` `;` `_` `*` `~`) end it
-// only when no letter or digit follows them, so `CORE-1's` and `_CORE-1_.` read CORE-1, and
-// `CORE-1.5`, `CORE-1_x`, `CORE-1/spec` and `CORE-1#q1` read nothing.
 func keyEnds(body string, end int) bool {
 	if end == len(body) {
 		return true
@@ -408,8 +404,6 @@ func isDigitByte(c byte) bool {
 	return c >= '0' && c <= '9'
 }
 
-// IsBlockIDByte reports whether c is a character of a question block's id, as the `:::ask{#id}`
-// line declares it; refs reads a declaration's id and attribute names by the same set.
 func IsBlockIDByte(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || isDigitByte(c) || c == '_' || c == '-'
 }

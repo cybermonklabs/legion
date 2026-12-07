@@ -36,7 +36,7 @@ import (
 func pullRequestStandIn(t *testing.T, head string, updated time.Time, listed *atomic.Int32) *httptest.Server {
 	t.Helper()
 	pull := `{"number":86,"state":"open","html_url":"https://github.com/acme/widgets/pull/86","body":"Dispatch: CAPTURE-1",` +
-		`"base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"` + head + `","repo":{"full_name":"acme/widgets"}},"updated_at":"` + updated.Format(time.RFC3339) + `","mergeable":true,"mergeable_state":"clean"}`
+		`"base":{"ref":"main","repo":{"full_name":"acme/widgets"}},"head":{"ref":"legion/CAPTURE-1","sha":"` + head + `","repo":{"full_name":"acme/widgets"}},"updated_at":"` + updated.Format(time.RFC3339) + `","mergeable":true,"mergeable_state":"clean"}`
 	return githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch strings.ToLower(r.URL.Path) {
 		case "/repos/acme/widgets/pulls":
@@ -223,7 +223,7 @@ func seedDeclinedOpened(t *testing.T, pool *store.Pool, opened time.Time) {
 
 // The read does not take the list's head filter on trust: a filter GitHub did not apply as meant
 // would list other pull requests, so it takes one only when its head is the issue's branch, and one
-// on another branch records nothing.
+// on another branch of the repository itself records nothing.
 func TestTheReadTakesOnlyAPullRequestOnTheIssuesBranch(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -233,7 +233,35 @@ func TestTheReadTakesOnlyAPullRequestOnTheIssuesBranch(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		w.Write([]byte(`[{"number":91,"state":"open","base":{"ref":"main"},"head":{"ref":"it/IT-1","sha":"other"},"updated_at":"2026-10-26T19:30:00Z"}]`))
+		w.Write([]byte(`[{"number":91,"state":"open","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},` +
+			`"head":{"ref":"it/IT-1","sha":"other","repo":{"full_name":"acme/widgets"}},"updated_at":"2026-10-26T19:30:00Z"}]`))
+	}))
+	t.Cleanup(server.Close)
+	readCapture(t, readRuntime(pool, server.URL, quietLogger()))
+	if got, pr := capturePhase(t, pool); got != phase.Implementing || pr != nil {
+		t.Fatalf("after the read the issue is in %s with %+v, want implementing with no pull request", got, pr)
+	}
+	if got := headReads(t, pool, "opened-read"); got != 0 {
+		t.Fatalf("the read applied %d opened facts, want none", got)
+	}
+}
+
+// The per-issue read lists the open pull request on the issue's branch through
+// githubrest.Client.OpenPullRequestOn, which takes a listed pull request only when its head is in
+// its own base repository (its fork matrix is githubrest's
+// TestOpenPullRequestOnTakesOnlyAHeadInItsOwnBaseRepository). A fork's pull request on the
+// issue's branch, listed alone, records nothing.
+func TestTheReadTakesNoPullRequestOfAFork(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	seedUnrecorded(t, pool, "handoff")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/widgets/pulls" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(`[{"number":91,"state":"open","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},` +
+			`"head":{"ref":"legion/CAPTURE-1","sha":"forked","repo":{"full_name":"acme/widgets-fork"}},"updated_at":"2026-10-26T19:40:00Z"}]`))
 	}))
 	t.Cleanup(server.Close)
 	readCapture(t, readRuntime(pool, server.URL, quietLogger()))
@@ -490,7 +518,7 @@ func (g *activityGitHub) serve(t *testing.T) *httptest.Server {
 	}, Handle: func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		pull := fmt.Sprintf(`{"number":86,"state":"open","html_url":"https://github.com/acme/widgets/pull/86","body":"","base":{"ref":"main"},`+
+		pull := fmt.Sprintf(`{"number":86,"state":"open","html_url":"https://github.com/acme/widgets/pull/86","body":"","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},`+
 			`"head":{"ref":"legion/CAPTURE-1","sha":%q,"repo":{"full_name":"acme/widgets"}},"updated_at":%q,"mergeable":true,"mergeable_state":"clean"}`,
 			g.head, g.updated.Format(time.RFC3339))
 		switch r.URL.Path {
@@ -530,7 +558,8 @@ func (g *activityGitHub) serve(t *testing.T) *httptest.Server {
 func reviewAppRuntime(pool *store.Pool, api string, log *slog.Logger) *workflowRuntime {
 	w := readRuntime(pool, api, log)
 	w.engine = workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		ReviewAppLogin: reviewAppLogin, ProductionCheckRole: claim.RoleTester, ReadMergeState: w.queueMergeState}, log)
+		ReviewAppLogin: reviewAppLogin, ProductionCheckRole: claim.RoleTester, ReadMergeState: w.queueMergeState,
+		ReadBaseMergeStates: w.queueBaseMergeStates}, log)
 	w.handlers, w.reviewAppLogin = []intake.Handler{w.engine}, reviewAppLogin
 	return w
 }

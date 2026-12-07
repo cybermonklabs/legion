@@ -39,30 +39,35 @@
 # asks for and how it reads every page), each call through gh-read.sh's gh_wait_reset, which waits
 # out a spent API budget (REST's or GraphQL's) within the JOB_TIMEOUT_MINUTES both jobs that run
 # this script set, and fails by name past it. The title, body and branch name are the pull request's
-# as it has them now, not the payload's: ci.yaml's `pr-title` job checks at a push and can finish
+# as it has them now, not the payload's: `.github/workflows/ci.yaml#pr-title` job checks at a push and can finish
 # long after a later edit's pr-title.yaml run, and both carry pr-title on the head, so a check of
 # the push's own text would report a pass over the edit's refusal. The commits are those from the
 # base branch to the event's head, and the issue comments, reviews and review comments every one
-# the pull request holds. GitHub reports a total for each list, and a list read short of its total
-# is refused loudly here, naming the list, instead of silently scanning part of it. A list that
-# changes between two pages of one run's read can miss its total that way too; the next push or
-# edit run and ci.yaml's `pr-title` job's next run (ci.yaml says when it runs) read it again, and
-# those runs' checks are the ones the merge reads. A NUL byte in any of them, which would make
+# the pull request holds. GitHub reports a total for each list, and its count and its items can
+# disagree for a moment while an item lands, or when the list changes between two pages of one
+# read: such a list (the commits aside: THE READ below) is read again, whole, up to twice
+# (READ AGAIN below), and one whose last read still disagrees is refused loudly here, naming the
+# list, instead of silently scanning part of it; the next push or edit run and
+# `.github/workflows/ci.yaml#pr-title` job's next run (ci.yaml says when it runs) read it again,
+# and those runs' checks are the ones the merge reads. A NUL byte in any of them, which would make
 # `grep -I` treat the file as binary and skip it, is stripped first.
 #
 # Usage: GITHUB_EVENT_PATH=<payload> GITHUB_REPOSITORY=<owner>/<repo> .github/scripts/check-pr-text.sh
-# CI runs it in ci.yaml's `pr-title` job at every push to a pull request that is not a draft, when
-# a draft is marked ready, and on the merge queue's group, where that job finds the queued pull
-# request with find-pr-payload.sh; that job's own check run carries the verdict as pr-title on
-# each. It runs in pr-title.yaml when a pull request is edited, the event ci.yaml does not run on
+# CI runs it in `.github/workflows/ci.yaml#pr-title` job, through pr-title-check.sh, at every push to
+# a pull request that is not a draft, when a draft is marked ready, and on the merge queue's group,
+# where it runs over every pull request the group lands, which find-pr-payload.sh finds; that
+# job's own check run carries the verdict as pr-title on each. It runs in pr-title.yaml when a pull
+# request is edited, the event ci.yaml does not run on
 # (.github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others says why it runs on no
 # other); its tests are in check-private-names.test.sh, those of the term list in
 # check-private-names-terms.test.sh, and those of the issue-key rule in
 # check-private-names-keys.test.sh.
-# check-private-names.sh takes PRIVATE_NAME_TERMS, the deployment's own list, and
-# GITHUB_EVENT_NAME from this script's environment, so both of those steps map that secret: on
-# the merge queue's group the list is required (check-private-names.sh's header), and this script
-# then exits 2 without it.
+# check-private-names.sh takes PRIVATE_NAME_TERMS, the deployment's own list,
+# PRIVATE_NAME_PUBLIC_ONLY and GITHUB_EVENT_NAME from this script's environment. Those two jobs run
+# a pull request's own workflow files, so they map no list and set PRIVATE_NAME_PUBLIC_ONLY=yes.
+# .github/workflows/private-names.yaml runs main's copy of this script with the list, on each
+# pull request's events, under the check name private-names; without the list there, a
+# pull_request_target run, the script exits 2.
 set -euo pipefail
 
 event=${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH must name the pull request event payload}
@@ -94,8 +99,9 @@ cutoff_file=.github/issue-key-cutoff
 # those lists alone, each from its own cursor, so a pull request with no more than 100 of each (and
 # no thread of more than 20 comments) costs one call; a review thread's later comments are read 100
 # at a time by the thread's id (ThreadComments). An answer that is no page of its list (no list of
-# nodes, no whole-number total, or a next page with no cursor), or a list whose pages add up to
-# other than its total, is refused, naming the list; the commits are the one exception, below.
+# nodes, no whole-number total, or a next page with no cursor) is refused, naming the list; a list
+# whose pages add up to other than its total is read again, whole, and refused, naming it, when
+# its third read still does (READ AGAIN below); the commits are the one exception, below.
 # GitHub's comparison takes a branch for its base, not a commit, so its commits run from the base
 # branch as it now is to the event's head, not from the payload's base sha: the two give the same
 # commits unless the head holds commits the base branch gained after that sha (the branch leaves
@@ -212,9 +218,6 @@ page_defs='def is_page: type == "object" and (.nodes | type) == "array"
   and (.totalCount | type) == "number" and (.totalCount | floor) == .totalCount
   and (.pageInfo.hasNextPage | type) == "boolean"
   and (.pageInfo.hasNextPage == false or (.pageInfo.endCursor | type) == "string");'
-# The read so far, $reads: for each list, its nodes, its total, whether more follow and the cursor
-# they follow from, or the page whose answer was no page of it (`broken`), after which it is asked
-# for no more. A round's answer is folded into it for each list the round asked for ($asked).
 # shellcheck disable=SC2016 # $asked, $answer, $list and $page are jq's variables, not the shell's
 fold_round="$page_defs"'
 def fold($list; $page):
@@ -234,40 +237,71 @@ def fold($list; $page):
 live="$work/live.json"
 reads="$work/reads.json"
 echo '{}' > "$reads"
-asked='{"full": true, "commits": true, "history": true, "comments": true, "reviews": true, "threads": true}'
-round=0
-while :; do
-  round=$((round + 1))
-  variables=$(jq -c --arg owner "${repository%%/*}" --arg repo "${repository#*/}" \
-    --argjson number "$number" --arg head "$head" --arg marker "$cutoff_file" --argjson asked "$asked" \
-    '$asked + {owner: $owner, repo: $repo, number: $number, head: $head, marker: $marker}
-      + (to_entries | map({key: (.key + "After"), value: .value.cursor}) | from_entries)' "$reads")
-  graphql "$work/answer" PrText "$variables"
-  if [ "$round" -eq 1 ]; then jq '.data.repository.pullRequest // {}' "$work/answer" > "$live"; fi
-  jq --slurpfile answer "$work/answer" --argjson asked "$asked" "$fold_round" "$reads" > "$reads.next"
+read_lists() {
+  local asked variables
+  asked=$(jq -nc '{full: false, commits: false, history: false, comments: false, reviews: false,
+    threads: false} + ($ARGS.positional | map({key: ., value: true}) | from_entries)' --args "$@")
+  jq --argjson asked "$asked" 'with_entries(select($asked[.key] | not))' "$reads" > "$reads.next"
   mv "$reads.next" "$reads"
-  asked=$(jq -c '. as $read | {full: false} + ({commits, history, comments, reviews, threads} | map_values(.more == true))
-    | .commits = (.commits and $read.commits.total <= 1000)' "$reads")
-  [ "$(jq '[.[]] | any' <<< "$asked")" = true ] || break
-done
-# whole <list> <name>: refuses, naming <name>, a list GitHub answered no page of or whose pages
-# add up to other than its total.
+  while :; do
+    variables=$(jq -c --arg owner "${repository%%/*}" --arg repo "${repository#*/}" \
+      --argjson number "$number" --arg head "$head" --arg marker "$cutoff_file" \
+      --argjson asked "$asked" \
+      '$asked + {owner: $owner, repo: $repo, number: $number, head: $head, marker: $marker}
+        + (to_entries | map({key: (.key + "After"), value: .value.cursor}) | from_entries)' \
+      "$reads")
+    graphql "$work/answer" PrText "$variables"
+    if jq -e '.full' <<< "$asked" > /dev/null; then
+      jq '.data.repository.pullRequest // {}' "$work/answer" > "$live"
+    fi
+    jq --slurpfile answer "$work/answer" --argjson asked "$asked" "$fold_round" "$reads" \
+      > "$reads.next"
+    mv "$reads.next" "$reads"
+    asked=$(jq -c '. as $read
+      | {full: false} + ({commits, history, comments, reviews, threads} | map_values(.more == true))
+      | .commits = (.commits and $read.commits.total <= 1000)' "$reads")
+    [ "$(jq '[.[]] | any' <<< "$asked")" = true ] || break
+  done
+}
+read_lists full commits history comments reviews threads
+# READ AGAIN. GitHub's count of a list and the items it lists can disagree for a moment while an
+# item lands: run 46114422660 refused #5960 at 05:58:10Z with its reviews counted 5 and listed 6,
+# a review was submitted at 05:58:14Z, and a run of the same head passed at 05:59:34Z. So a list
+# whose items add up to other than its total is read again, whole, from its first page, since its
+# items are what the check scans, and is refused only when its third read still disagrees. The
+# waits are gh-read.sh's ladder: the second read GH_RETRY_SECONDS seconds (10 by default; the
+# tests set 0) after the first, the third twice as many after the second. That bound keeps a list
+# GitHub never answers whole refused by name, each such list waiting at most 30 s more.
+# read_again <read> <counts>: for a list whose read <read> (1, 2 or 3) found its <counts>
+# (`<total> <name> but listed <listed>`) disagree: after the third, refuses it, naming both counts;
+# before, says it is read again and waits for the next read.
+read_again() {
+  if [ "$1" -eq 3 ]; then
+    echo "::error::GitHub's GraphQL API reports $2, so not every one can be checked" >&2
+    exit 1
+  fi
+  local seconds=$(($1 * ${GH_RETRY_SECONDS:-10}))
+  echo "check-pr-text: GitHub's GraphQL API reports $2, so they are read again in $seconds s"
+  sleep "$seconds"
+}
 whole() {
-  local list=$1 name=$2 broken listed total
-  broken=$(jq -r --arg list "$list" '.[$list].broken // empty' "$reads")
-  if [ -n "$broken" ]; then
-    echo "::error::GitHub's GraphQL API answered no page $broken of the $name, so they cannot all be" \
-      "checked" >&2
-    exit 1
-  fi
-  listed=$(jq --arg list "$list" '.[$list].nodes | length' "$reads")
-  total=$(jq --arg list "$list" '.[$list].total' "$reads")
-  # Compared as text: an integer test inside `if` that cannot parse a number would skip the refusal.
-  if [ "$listed" != "$total" ]; then
-    echo "::error::GitHub's GraphQL API reports $total $name but listed $listed, so not every one" \
-      "can be checked" >&2
-    exit 1
-  fi
+  local list=$1 name=$2 broken listed total attempt=1
+  while :; do
+    broken=$(jq -r --arg list "$list" '.[$list].broken // empty' "$reads")
+    if [ -n "$broken" ]; then
+      echo "::error::GitHub's GraphQL API answered no page $broken of the $name, so they cannot" \
+        "all be checked" >&2
+      exit 1
+    fi
+    listed=$(jq --arg list "$list" '.[$list].nodes | length' "$reads")
+    total=$(jq --arg list "$list" '.[$list].total' "$reads")
+    # Compared as text: an integer test inside `if` that cannot parse a number would skip the
+    # refusal.
+    if [ "$listed" = "$total" ]; then return 0; fi
+    read_again "$attempt" "$total $name but listed $listed"
+    attempt=$((attempt + 1))
+    read_lists "$list"
+  done
 }
 
 if ! jq -e '(.title | type == "string") and (.headRefName | type == "string")' "$live" > /dev/null 2>&1; then
@@ -376,35 +410,44 @@ if ! jq -e "$page_defs"' all(.threads.nodes[]; (.comments | is_page) and (.id | 
     "comments, so they cannot all be checked" >&2
   exit 1
 fi
-jq -c '.threads.nodes[].comments.nodes[]' "$reads" > "$work/review-comment-nodes"
-jq -r '.threads.nodes | to_entries[] | .key as $i | .value.id as $id | .value.comments
-  | select(.pageInfo.hasNextPage or (.nodes | length) != .totalCount)
+long_defs='def long: .pageInfo.hasNextPage or (.nodes | length) != .totalCount;'
+jq -c "$long_defs"' .threads.nodes[].comments | select(long | not) | .nodes[]' "$reads" \
+  > "$work/review-comment-nodes"
+jq -r "$long_defs"' .threads.nodes | to_entries[] | .key as $i | .value.id as $id | .value.comments
+  | select(long)
   | [$i + 1, $id, (.nodes | length), .totalCount, .pageInfo.hasNextPage, (.pageInfo.endCursor // "")]
   | @tsv' "$reads" > "$work/long-threads"
-while IFS=$'\t' read -r thread thread_id listed total more cursor; do
-  while [ "$more" = true ]; do
-    graphql "$work/answer" ThreadComments \
-      "$(jq -nc --arg thread "$thread_id" --arg after "$cursor" '{thread: $thread, after: $after}')"
-    if ! jq -e "$page_defs"' .data.node.comments | is_page' "$work/answer" > /dev/null; then
-      echo "::error::GitHub's GraphQL API answered no page of the comments of review thread $thread of" \
-        "#$number past its first $listed, so they cannot all be checked" >&2
-      exit 1
-    fi
-    jq -c '.data.node.comments.nodes[]' "$work/answer" >> "$work/review-comment-nodes"
-    IFS=$'\t' read -r listed total more cursor < <(jq -r --argjson listed "$listed" '.data.node.comments
-      | [$listed + (.nodes | length), .totalCount, .pageInfo.hasNextPage, (.pageInfo.endCursor // "")]
-      | @tsv' "$work/answer")
+# The rows come on fd 3, so no command inside the loop can take them as its stdin.
+while IFS=$'\t' read -r -u 3 thread thread_id listed total more cursor; do
+  jq -c --argjson thread "$thread" '.threads.nodes[$thread - 1].comments.nodes[]' "$reads" \
+    > "$work/thread-nodes"
+  attempt=1
+  while :; do
+    while [ "$more" = true ]; do
+      # An empty cursor, a read again's, asks for the thread's first page.
+      variables=$(jq -nc --arg thread "$thread_id" --arg after "$cursor" \
+        '{thread: $thread, after: (if $after == "" then null else $after end)}')
+      graphql "$work/answer" ThreadComments "$variables"
+      if ! jq -e "$page_defs"' .data.node.comments | is_page' "$work/answer" > /dev/null; then
+        echo "::error::GitHub's GraphQL API answered no page of the comments of review thread" \
+          "$thread of #$number past its first $listed, so they cannot all be checked" >&2
+        exit 1
+      fi
+      jq -c '.data.node.comments.nodes[]' "$work/answer" >> "$work/thread-nodes"
+      IFS=$'\t' read -r listed total more cursor < <(jq -r --argjson listed "$listed" \
+        '.data.node.comments | [$listed + (.nodes | length), .totalCount, .pageInfo.hasNextPage,
+          (.pageInfo.endCursor // "")] | @tsv' "$work/answer")
+    done
+    if [ "$listed" = "$total" ]; then break; fi
+    read_again "$attempt" "$total comments in review thread $thread of #$number but listed $listed"
+    attempt=$((attempt + 1))
+    : > "$work/thread-nodes"
+    listed=0 more=true cursor=''
   done
-  if [ "$listed" != "$total" ]; then
-    echo "::error::GitHub's GraphQL API reports $total comments in review thread $thread of #$number" \
-      "but listed $listed, so not every one can be checked" >&2
-    exit 1
-  fi
-done < "$work/long-threads"
+  cat "$work/thread-nodes" >> "$work/review-comment-nodes"
+done 3< "$work/long-threads"
 jq -s 'sort_by(.fullDatabaseId // "" | tostring | [length, .])' "$work/review-comment-nodes" \
   > "$work/review-comment-nodes.json"
-# Each kind a hit is reported under, beside its nodes; the scan and the report below take the
-# kinds from here.
 lists=(
   comment "$work/comment-nodes"
   review "$work/review-nodes"
@@ -664,10 +707,6 @@ BEGIN {
   }
 }
 AWK
-  # stage_rest <pages> <stage> <label>: stages each file GitHub listed in <pages> (one JSON object
-  # a page, each with its .files), in one read of the pages. Fails at the first file that adds
-  # lines GitHub returned no patch for, or when the pages do not read as that, setting `reason` to
-  # name it within <label>.
   stage_rest() {
     local pages=$1 stage=$2 label=$3 i=0 file_status additions has_patch name old patch
     if ! jq -s -j '[.[].files[]][] | .status, "\u0000", (.additions | tostring), "\u0000",
@@ -762,24 +801,16 @@ AWK
     fi
     echo "$i" > "$stage/count"
   }
-  # unread <reason>: neither GitHub nor git holds the whole diff, so the lines it adds cannot all
-  # be read: UNKNOWN, and refused.
   unread() {
     echo "::error::UNKNOWN: $1, and git could not read it either ($(head -n 1 "$work/git-error")), so" \
       "the lines it adds cannot all be read; it is refused, not passed" >&2
     key_status=2
   }
-  # carry_stages <stage>...: carry.awk over those stages as one pool (THE DIFF READING above), which
-  # writes each entry's added lines, carried words blanked, to <stage>/<i>.added.
   carry_stages() {
     local stage
     for stage in "$@"; do printf '%s\t%s\n' "$stage" "$(< "$stage/count")"; done > "$work/stages"
     LC_ALL=C awk -v stages="$work/stages" -f "$work/carry.awk"
   }
-  # place_stage <stage> <part>: each staged entry's added lines under <part>/<path>: in $keyed when
-  # the path is new text (an added file, or a renamed or copied one whose path holds a word its old
-  # path does not carry), and in $lines_only otherwise. A removed file adds nothing; its removed
-  # lines still carry.
   place_stage() {
     local stage=$1 part=$2 count i file_status name old dest
     count=$(< "$stage/count")
@@ -903,10 +934,6 @@ AWK
       place_stage "$stage" net
     fi
   fi
-  # Two runs of rule 6: one over the title, body, items, commit messages and the files the
-  # new commits (or the net diff) add, or rename to a path with a word its old path lacks, whose
-  # paths are new text too; one over the lines they add to files they only change, whose paths are
-  # not.
   for run in keyed lines_only; do
     dir=${!run}
     [ "$run" = lines_only ] && [ -z "$(ls -A "$dir")" ] && continue

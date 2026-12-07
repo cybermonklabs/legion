@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unsafe"
@@ -16,8 +17,9 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// spliceTally counts what a differential run of Layout.Splice saw.
+// Parallel splice trials add counts under the lock. The parent reads them after the subtests finish.
 type spliceTally struct {
+	mu                         sync.Mutex
 	documents, trials, spliced int
 	// textTrials and textSpliced count the text inserts and deletes in a paragraph, a heading or a
 	// list, the edit people make most, which must splice in the large majority.
@@ -28,6 +30,8 @@ type spliceTally struct {
 func newSpliceTally() *spliceTally { return &spliceTally{byKind: map[string][2]int{}} }
 
 func (tally *spliceTally) count(kind string, text, spliced bool) {
+	tally.mu.Lock()
+	defer tally.mu.Unlock()
 	tally.trials++
 	counts := tally.byKind[kind]
 	counts[0]++
@@ -42,6 +46,12 @@ func (tally *spliceTally) count(kind string, text, spliced bool) {
 			tally.textSpliced++
 		}
 	}
+}
+
+func (tally *spliceTally) countDocument() {
+	tally.mu.Lock()
+	defer tally.mu.Unlock()
+	tally.documents++
 }
 
 func (tally *spliceTally) log(t *testing.T, name string) {
@@ -374,7 +384,7 @@ func spliceDifferential(t *testing.T, name string, doc *Node, perBlock, rounds i
 	if err != nil {
 		return
 	}
-	tally.documents++
+	tally.countDocument()
 	rng := rand.New(rand.NewPCG(seed, uint64(len(markdown))))
 	texts := insertionsFor(doc)
 	for index, block := range doc.Children {
@@ -405,33 +415,44 @@ func spliceDifferential(t *testing.T, name string, doc *Node, perBlock, rounds i
 // document of testdata: each fixture's tree as the browser editor reads it, and each corpus file as
 // Parse reads it.
 func TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures(t *testing.T) {
+	t.Parallel()
 	tally := newSpliceTally()
 	perBlock, rounds := 21, 30
 	if testing.Short() {
 		perBlock, rounds = 7, 10
 	}
-	for index, fx := range loadFixtures(t) {
-		doc, err := FromJSON(fx.PMJSON)
-		if err != nil {
-			t.Fatalf("%s: %v", fx.Name, err)
+	t.Run("documents", func(t *testing.T) {
+		for index, fx := range loadFixtures(t) {
+			name := "fixture " + fx.Name
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				doc, err := FromJSON(fx.PMJSON)
+				if err != nil {
+					t.Fatal(err)
+				}
+				spliceDifferential(t, name, doc, perBlock, rounds, uint64(index), tally)
+			})
 		}
-		spliceDifferential(t, "fixture "+fx.Name, doc, perBlock, rounds, uint64(index), tally)
-	}
-	paths, err := filepath.Glob(filepath.Join("testdata", "corpus", "*.md"))
-	if err != nil || len(paths) == 0 {
-		t.Fatalf("corpus: %d files, %v", len(paths), err)
-	}
-	for index, path := range paths {
-		source, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
+		paths, err := filepath.Glob(filepath.Join("testdata", "corpus", "*.md"))
+		if err != nil || len(paths) == 0 {
+			t.Fatalf("corpus: %d files, %v", len(paths), err)
 		}
-		doc, err := Parse(string(source))
-		if err != nil {
-			continue
+		for index, path := range paths {
+			source, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc, err := Parse(string(source))
+			if err != nil {
+				continue
+			}
+			name := "corpus " + filepath.Base(path)
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				spliceDifferential(t, name, doc, perBlock, rounds, uint64(1000+index), tally)
+			})
 		}
-		spliceDifferential(t, "corpus "+filepath.Base(path), doc, perBlock, rounds, uint64(1000+index), tally)
-	}
+	})
 	tally.log(t, "testdata")
 	assertMostTextEditsSplice(t, tally)
 }
@@ -525,6 +546,7 @@ func withAttr(attrs Attrs, name string, value any) Attrs {
 // TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument runs the splice differential over a
 // generated document of at least 390 KB holding every kind of block, every top-level block mutated.
 func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
+	t.Parallel()
 	doc := generatedDocument(t, 400<<10)
 	markdown, _, layout, err := RenderWithLayout(doc)
 	if err != nil {
@@ -551,27 +573,39 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 	}
 	rng := rand.New(rand.NewPCG(644, 390))
 	texts := insertionsFor(doc)
-	for index := 0; index < len(doc.Children); index += stride {
-		kind := mutationKinds[rng.IntN(len(mutationKinds))]
-		changed := cloneNode(doc.Children[index])
-		mutate(changed, kind, rng, texts)
-		next := replaceBlocks(doc, map[int]*Node{index: changed})
-		ok := assertSpliceIsWhole(t, fmt.Sprintf("large block %d %s", index, kind), markdown, layout, next, []int{index})
-		tally.count(kind, isTextEdit(kind, doc.Children[index]), ok)
-	}
-	for round := range rounds {
-		changes := map[int]*Node{}
-		for range 2 + rng.IntN(6) {
-			index := rng.IntN(len(doc.Children))
-			changed := cloneNode(doc.Children[index])
-			mutate(changed, []string{"insert", "delete"}[rng.IntN(2)], rng, texts)
-			changes[index] = changed
+	// Parallel subtests pause until the group returns, so mutations consume the seed in order.
+	t.Run("trials", func(t *testing.T) {
+		for index := 0; index < len(doc.Children); index += stride {
+			block := doc.Children[index]
+			kind := mutationKinds[rng.IntN(len(mutationKinds))]
+			changed := cloneNode(block)
+			mutate(changed, kind, rng, texts)
+			name := fmt.Sprintf("large block %d %s", index, kind)
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				next := replaceBlocks(doc, map[int]*Node{index: changed})
+				ok := assertSpliceIsWhole(t, name, markdown, layout, next, []int{index})
+				tally.count(kind, isTextEdit(kind, block), ok)
+			})
 		}
-		touched := slices.Sorted(maps.Keys(changes))
-		ok := assertSpliceIsWhole(t, fmt.Sprintf("large round %d", round), markdown, layout, replaceBlocks(doc, changes), touched)
-		tally.count("several", false, ok)
-	}
-	tally.documents = 1
+		for round := range rounds {
+			changes := map[int]*Node{}
+			for range 2 + rng.IntN(6) {
+				index := rng.IntN(len(doc.Children))
+				changed := cloneNode(doc.Children[index])
+				mutate(changed, []string{"insert", "delete"}[rng.IntN(2)], rng, texts)
+				changes[index] = changed
+			}
+			name := fmt.Sprintf("large round %d", round)
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				touched := slices.Sorted(maps.Keys(changes))
+				ok := assertSpliceIsWhole(t, name, markdown, layout, replaceBlocks(doc, changes), touched)
+				tally.count("several", false, ok)
+			})
+		}
+	})
+	tally.countDocument()
 	tally.log(t, fmt.Sprintf("large document (%d bytes, %d top-level blocks, layout %d bytes, %s)", len(markdown), layout.Blocks(), layoutSize(layout), time.Since(started).Round(time.Millisecond)))
 	assertMostTextEditsSplice(t, tally)
 }
@@ -579,6 +613,7 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 // TestIncrementalRenderCorpus runs the splice differential over every .md file of the directory
 // DISPATCH_RENDER_CORPUS names (real documents, never committed), skipped where it is unset.
 func TestIncrementalRenderCorpus(t *testing.T) {
+	t.Parallel()
 	dir := os.Getenv("DISPATCH_RENDER_CORPUS")
 	if dir == "" {
 		t.Skip("DISPATCH_RENDER_CORPUS is unset")
@@ -611,6 +646,7 @@ func TestIncrementalRenderCorpus(t *testing.T) {
 // (ReadForRendering) and block by block (ReadBlockForRendering), and splices every block of it read
 // so into the whole rendering, unchanged.
 func TestIncrementalRenderReadsBlocksAsTheWholeRead(t *testing.T) {
+	t.Parallel()
 	spliced := 0
 	for _, fx := range loadFixtures(t) {
 		doc := crdt.New()
@@ -677,6 +713,12 @@ func listItem(spread bool, children ...*Node) *Node {
 	return &Node{Type: "list_item", Attrs: Attrs{"checked": nil, "label": "•", "listType": "bullet", "spread": spread}, Children: children}
 }
 
+// taskItem is a tight list item whose checked is checked: a task item for true or false, and a
+// plain item for nil.
+func taskItem(checked any, children ...*Node) *Node {
+	return &Node{Type: "list_item", Attrs: Attrs{"checked": checked, "label": "•", "listType": "bullet", "spread": false}, Children: children}
+}
+
 func footnoteDefinition(label string, children ...*Node) *Node {
 	return &Node{Type: "footnote_definition", Attrs: Attrs{"label": label}, Children: children}
 }
@@ -698,6 +740,7 @@ func spliceCase(t *testing.T, name string, doc *Node, changes map[int]*Node, wan
 // TestIncrementalRenderGuards holds one case for each guard of Layout.Splice, and the cases next
 // to them that splice.
 func TestIncrementalRenderGuards(t *testing.T) {
+	t.Parallel()
 	reference := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "See "}, {Type: "footnote_reference", Attrs: Attrs{"label": "a"}}}}
 	t.Run("G4 a footnote definition in the block", func(t *testing.T) {
 		doc := &Node{Type: "doc", Children: []*Node{paragraph("[^b] stays text"), reference, footnoteDefinition("a", paragraph("Note."))}}
@@ -814,9 +857,12 @@ func TestIncrementalRenderGuards(t *testing.T) {
 }
 
 // TestIncrementalRenderLayoutRecordsAsksAndSize checks what a layout tells its caller: the blocks
-// holding an ask, wherever it stands, the block count and the bytes it holds.
+// holding a credited block - an ask, wherever it stands, and a decision holding a reading - the
+// block count and the bytes it holds.
 func TestIncrementalRenderLayoutRecordsAsksAndSize(t *testing.T) {
-	doc, err := Parse("# Title\n\n:::ask{#a1 urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- A: a\n- B: b\n:::\n\nText.\n\n> :::ask{#a2 urgency=\"high\" multiple=\"false\" state=\"open\"}\n> Which?\n>\n> - A: a\n> - B: b\n> :::\n")
+	t.Parallel()
+	doc, err := Parse("# Title\n\n:::ask{#a1 urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- A: a\n- B: b\n:::\n\nText.\n\n> :::ask{#a2 urgency=\"high\" multiple=\"false\" state=\"open\"}\n> Which?\n>\n> - A: a\n> - B: b\n> :::\n\n" +
+		"::::decision{#d1}\nWe chose A.\n\n:::reading{#g1}\nThe agent reads it as A.\n:::\n::::\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -828,31 +874,35 @@ func TestIncrementalRenderLayoutRecordsAsksAndSize(t *testing.T) {
 	if err != nil || markdown != wantMarkdown || !reflect.DeepEqual(offsets, wantOffsets) {
 		t.Fatalf("RenderWithLayout differs from RenderWithBlockOffsets: %v", err)
 	}
-	if got := layout.AskBlocks(); !slices.Equal(got, []int{1, 3}) {
-		t.Errorf("AskBlocks() = %v, want [1 3]", got)
+	if got := layout.CreditedBlocks(); !slices.Equal(got, []int{1, 3, 4}) {
+		t.Errorf("CreditedBlocks() = %v, want [1 3 4]", got)
 	}
-	// The blocks the layout flags are the blocks WalkAskBlocks finds an ask in: the agreement the
-	// incremental path's ask ids rest on (holdsBlocks).
+	// The blocks the layout flags are the blocks WalkCreditedBlocks finds a credited block in: the
+	// agreement the incremental path's credited ids rest on (holdsBlocks).
 	var walked []int
+	var credited []string
 	for index, block := range doc.Children {
-		holdsAsk := false
-		WalkAskBlocks(block, func(string) { holdsAsk = true })
-		if holdsAsk {
+		holds := false
+		WalkCreditedBlocks(block, func(id string) { holds = true; credited = append(credited, id) })
+		if holds {
 			walked = append(walked, index)
 		}
 	}
-	if got := layout.AskBlocks(); !slices.Equal(got, walked) {
-		t.Errorf("AskBlocks() = %v, WalkAskBlocks finds an ask in blocks %v", got, walked)
+	if got := layout.CreditedBlocks(); !slices.Equal(got, walked) {
+		t.Errorf("CreditedBlocks() = %v, WalkCreditedBlocks finds a credited block in blocks %v", got, walked)
 	}
-	if layout.Blocks() != 4 {
-		t.Errorf("Blocks() = %d, want 4", layout.Blocks())
+	if !slices.Equal(credited, []string{"a1", "a2", "d1", "g1"}) {
+		t.Errorf("WalkCreditedBlocks visits %v, want the two asks, the decision and its reading", credited)
+	}
+	if layout.Blocks() != 5 {
+		t.Errorf("Blocks() = %d, want 5", layout.Blocks())
 	}
 	for index, end := range layout.ends {
 		if start := layout.start(index); markdown[int(end):int(end)+1] != "\n" || index > 0 && markdown[start-2:start] != "\n\n" {
 			t.Errorf("block %d ends at %d in %q", index, end, markdown)
 		}
 	}
-	if size := layoutSize(layout); size < 4*5 || size > 4*5+64 {
+	if size := layoutSize(layout); size < 5*5 || size > 5*5+64 {
 		t.Errorf("layoutSize = %d, want 5 bytes per block and the layout's own fields", size)
 	}
 }

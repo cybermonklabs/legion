@@ -10,12 +10,17 @@ package daemon
 // roles (startRoles), the rule a claim's entries are held to (claimEntries, entryRefusal), the read
 // of a told row, in the seed's transaction or in a savepoint of it (heldTold, toldInSavepoint), and
 // the write of a told row by hand, checked against the row the start path writes (seedToldRow).
+// Part one's requests to Dispatch are here too (dispatchAs, dispatchAgent),
+// which the boot's setup makes before the seed, and the seed and the steps after it, with the one
+// exchange with Dispatch both parts' requests make (dispatchExchange).
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"slices"
@@ -76,7 +81,7 @@ func (r *versionNewsLive) standAtTheirEntries() {
 // standingEntry is the entry c stands at, and fails the run unless c stands where the daemon's
 // start path leaves every claim it starts: at an entry of 1 or more of its role's phases row, given
 // that entry. Whether a holder takes its news directly compares those two entries
-// (newsClaimTakes), and a claim at entry 0 drives no such comparison. The FAIL line names the claim
+// (record.NewsClaimTakes), and a claim at entry 0 drives no such comparison. The FAIL line names the claim
 // and both numbers.
 func (r *versionNewsLive) standingEntry(c *versionNewsClaimant) int64 {
 	r.t.Helper()
@@ -92,7 +97,7 @@ func (r *versionNewsLive) standingEntry(c *versionNewsClaimant) int64 {
 
 // claimEntries reads the entry role's phases row on issue names and the entry token's claim was
 // given, each 0 where its row does not exist: the two numbers whose comparison decides whether a
-// holder takes its news directly (newsClaimTakes).
+// holder takes its news directly (record.NewsClaimTakes).
 func claimEntries(ctx context.Context, db *store.Pool, issue string, role claim.Role, token claim.Token) (entry, given int64, err error) {
 	err = db.QueryRow(ctx, `select coalesce((select entry from phases where issue = $1 and role = $2), 0),
 		coalesce((select given_entry from claims where token = $3), 0)`, issue, string(role), string(token)).Scan(&entry, &given)
@@ -113,7 +118,7 @@ func entryRefusal(name string, entry, given int64) string {
 
 // seed records every member of every tree as the daemon holds it mid-run, and starts each claim
 // the fixture names through the daemon's own start path (seedTree), in one transaction whose
-// commit runs the hooks its writes register (store.Transact), as a fact the daemon applies writes
+// commit runs the hooks its writes register (seedTransact), as a fact the daemon applies writes
 // them. Each member is recorded in its tree, in its phase, holding an admission slot, on an open
 // pull request unless it stands in admitted, and its tree's lifecycle is opened under the
 // workflow. Every role's prompt is on disk, as the daemon's own launch writes it, so a launch the
@@ -138,7 +143,7 @@ func (r *versionNewsLive) seed() {
 	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger())
 	names := slices.Sorted(maps.Keys(r.trees))
 	var differences []string
-	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedTransact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		differences = nil
 		for _, name := range names {
 			differs, err := r.seedTree(ctx, tx, engine, r.trees[name], told, &number)
@@ -241,7 +246,8 @@ func (r *versionNewsLive) seedTree(ctx context.Context, tx pgx.Tx, engine *workf
 // start starts it (workflow.Engine.StartFirstPhase), on the child recorded at admitted, where the
 // waiting line finds it once the tree's gate is open: that start queues the child's plain architect
 // start, which hands the role no entry and no task, beside the rows of the child's move into
-// planning. The child is then recorded again in the phase it stands in. A member's phase worker is
+// planning. The child is then recorded again in the phase it stands in. Each is recorded there with
+// its task where that phase stands (recordTaskAt). A member's phase worker is
 // started as the promotion of a mid-phase member starts it (workflow.Engine.StartPromotedWorker),
 // which raises that role's entry on the phase the member stands in, with the phase's resume task
 // as the entry's work. Each start queues its role's start on the outbox, and each but the child
@@ -269,8 +275,15 @@ func startRoles(ctx context.Context, tx pgx.Tx, records record.Store, engine *wo
 			if err := records.PutIssue(ctx, tx, issue); err != nil {
 				return err
 			}
+			if err := recordTaskAt(ctx, tx, records, issue); err != nil {
+				return err
+			}
 		case role == phase.RoleFor(issue.Phase):
-			if err := engine.StartPromotedWorker(ctx, tx, issue, role); err != nil {
+			s, err := engine.PromotedScope(ctx, tx, issue, role)
+			if err != nil {
+				return fmt.Errorf("read the scope the %s of %s starts on: %w", role, issue.Key, err)
+			}
+			if _, err := engine.StartPromotedWorker(ctx, tx, s, role, false, nil); err != nil {
 				return fmt.Errorf("start the %s of %s: %w", role, issue.Key, err)
 			}
 		default:
@@ -415,7 +428,11 @@ func (r *versionNewsLive) toldByStartPath(ctx context.Context, tx pgx.Tx, engine
 		planning := member
 		planning.Phase = phase.Planning
 		fact := engine.OpenFact(ctx)
-		if err := engine.StartPromotedWorker(fact, probe, planning, claim.RolePlanner); err != nil {
+		s, err := engine.PromotedScope(fact, probe, planning, claim.RolePlanner)
+		if err != nil {
+			return versionNewsTold{}, fmt.Errorf("read the scope the planner of %s starts on: %w", member.Key, err)
+		}
+		if _, err := engine.StartPromotedWorker(fact, probe, s, claim.RolePlanner, false, nil); err != nil {
 			return versionNewsTold{}, fmt.Errorf("raise the planner's entry on %s: %w", member.Key, err)
 		}
 		if err := engine.SettleFact(fact, probe); err != nil {
@@ -427,3 +444,84 @@ func (r *versionNewsLive) toldByStartPath(ctx context.Context, tx pgx.Tx, engine
 
 // versionNewsHead is the head of key's pull request.
 func versionNewsHead(key string) string { return "head-" + strings.ToLower(key) }
+
+// dispatchAs sends one request to Dispatch as the person login (dispatchUser), requires a 2xx
+// answer and decodes it into into when it is not nil.
+func (r *versionNewsLive) dispatchAs(login, method, path string, body, into any) {
+	r.t.Helper()
+	r.dispatchCall(method, path, body, 0, into, dispatchUser(login))
+}
+
+// dispatchAgent sends one request to Dispatch with the agent bearer, as a session or the daemon
+// reaches it, requires want and decodes the answer into into when it is not nil.
+func (r *versionNewsLive) dispatchAgent(method, path string, body any, want int, into any) {
+	r.t.Helper()
+	r.dispatchCall(method, path, body, want, into, bearing(r.dispatch.token))
+}
+
+// dispatchCall is one request to Dispatch: want 0 takes any 2xx answer (dispatchRefused).
+func (r *versionNewsLive) dispatchCall(method, path string, body any, want int, into any, identify func(*http.Request)) {
+	r.t.Helper()
+	status, answer, err := dispatchExchange(r.client, r.dispatch.base, method, path, body, identify)
+	if err != nil {
+		r.fail("%s", err)
+	}
+	if refused := dispatchRefused(method, path, want, status, answer); refused != "" {
+		r.fail("%s", refused)
+	}
+	if into != nil {
+		if err := json.Unmarshal(answer, into); err != nil {
+			r.fail("decode Dispatch's answer to %s %s (%s): %v", method, path, answer, err)
+		}
+	}
+}
+
+// dispatchExchange sends one request to Dispatch at base through client, identified by identify,
+// and answers its status and its body, whatever the status. Its error is a failure before the
+// answer, in the words each caller's failure line prints: the encoding of body, the request's
+// own, the send ("Dispatch <method> <path>: …") or the read of the answer ("read Dispatch's
+// answer to <method> <path>: …"). Part one's runs (dispatchCall) and part two's
+// (sessionsRun.dispatchCall) each fail their own way on it; it lives here, beside part one's
+// requests, since part one's control builds this file into its base commit.
+func dispatchExchange(client *http.Client, base, method, path string, body any, identify func(*http.Request)) (int, []byte, error) {
+	var reader io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return 0, nil, err
+		}
+		reader = bytes.NewReader(encoded)
+	}
+	request, err := http.NewRequest(method, base+path, reader)
+	if err != nil {
+		return 0, nil, err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	identify(request)
+	response, err := client.Do(request)
+	if err != nil {
+		return 0, nil, fmt.Errorf("Dispatch %s %s: %w", method, path, err)
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		return 0, nil, fmt.Errorf("read Dispatch's answer to %s %s: %w", method, path, err)
+	}
+	return response.StatusCode, answer, nil
+}
+
+// dispatchUser identifies a request to Dispatch as the person login, through the trusted identity
+// header the scratch server takes.
+func dispatchUser(login string) func(*http.Request) {
+	return func(request *http.Request) { request.Header.Set("X-Dispatch-User", login) }
+}
+
+// dispatchRefused is "" where Dispatch answered method path with want, or with any 2xx where want
+// is 0, and otherwise the words a FAIL line names that answer in: the request, its status and its
+// body.
+func dispatchRefused(method, path string, want, status int, answer []byte) string {
+	if (want != 0 && status == want) || (want == 0 && status/100 == 2) {
+		return ""
+	}
+	return fmt.Sprintf("Dispatch %s %s = %d %s", method, path, status, answer)
+}

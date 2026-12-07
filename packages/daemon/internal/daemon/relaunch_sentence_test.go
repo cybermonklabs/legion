@@ -272,7 +272,7 @@ func TestARelaunchSentenceReachesARootArchitectRelaunchedHoldingNothing(t *testi
 // A root architect whose relaunch also lost its session — the resume found the session in no
 // store, so a fresh agent runs in its place (supervise's startFresh) — is not told the old
 // session's record of what the relaunch ended: the forget of that session ends the record, told by
-// no delivery (supervise's forgetSession), since the abandoned session's sentence says that
+// no delivery (supervise's forgetStored), since the abandoned session's sentence says that
 // everything of the old session is gone and the fresh session has no transcript of the work the
 // record describes. So the catch-up its ready queues states the tree with no relaunch sentence in
 // front of it, and the claim is given no delivery of the daemon's own.
@@ -462,7 +462,7 @@ func TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask(t *testing.T
 	rig.report("subagent")
 
 	rig.observe(runtime.Gone, false)
-	rig.conn.RefusePrompt(keptBusyRefusal)
+	rig.conn.FailPrompt(keptBusy)
 	rig.boot()
 	rig.conn.FailPrompt(nil)
 
@@ -528,7 +528,7 @@ func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded
 	operatorAPI := api.NewServer("127.0.0.1", 8437, api.Options{
 		Supervisor: rig.sup, BootTokens: api.NewBootTokens(rig.st), Project: "legion", DispatchProject: "LEGION",
 		OperatorToken: freshSessionOperatorToken, Controller: rig.st, Trees: rig.st, Releaser: rig.rt, Pool: rig.pool,
-		Record: rig.runner.records, Handlers: rig.runner.handlers, RoleFor: workflow.RoleFor, Log: quietLogger(),
+		Record: rig.runner.records, Handlers: rig.runner.handlers, Log: quietLogger(),
 	}).Handler
 	operator := func(request string) *httptest.ResponseRecorder {
 		t.Helper()

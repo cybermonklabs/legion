@@ -47,16 +47,18 @@ const (
 	waitingStep             = "Run ./.github/actions/apply"
 )
 
-// TestTheWaitingSQLAgreesWithTheShippingRule: ListPullRequestsWaitingAt states in SQL when a
-// deploy ships a pull request, and FirstShippingApply states it in Go; nothing else keeps the two
-// in step. Over one fixture holding every case - a deploy on main created before a merge and after
-// it, created in a merge's own instant, one whose head commit is timed before the merge it ships (a
-// merge queue's), a re-run whose start moved past a merge its head does not hold, a row stored
-// before created_at, a deploy on a feature branch, a failed and a cancelled deploy, deploys that
-// finish only after the instant asked about, and pull requests merged at that instant or in
-// another repository - the SQL's waiting set, each with the run that ships it, must equal the set
-// the Go rule derives from the runs on main, their jobs and the pull requests the handler reads.
+// TestTheWaitingSQLAgreesWithTheShippingRule: ListPullRequestsWaitingAt states in SQL which pull
+// requests had not shipped by a moment, and the delivery view states it in Go from each pull
+// request's stored deploy (pull_request_deploys); nothing else keeps the two in step. Over one
+// fixture holding every case - a deploy on main created before a merge and after it, created in a
+// merge's own instant, one whose head commit is timed before the merge it ships (a merge queue's),
+// a re-run whose start moved past a merge its head does not hold, a row stored before created_at, a
+// deploy on a feature branch, a failed and a cancelled deploy, deploys that finish only after the
+// instant asked about, and pull requests merged at that instant or in another repository - each
+// attributed as a linear history attributes it (attributeLinearHistory), the SQL's waiting set,
+// each with the run that ships it, must equal the set the Go rule derives from the stored deploys.
 func TestTheWaitingSQLAgreesWithTheShippingRule(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	at := time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC)
 	day := func(d, h int) time.Time { return time.Date(2024, 3, d, h, 0, 0, 0, time.UTC) }
@@ -91,7 +93,7 @@ func TestTheWaitingSQLAgreesWithTheShippingRule(t *testing.T) {
 	seedWaitingHistory(t, ctx, pool, runs, prs)
 	sqlSet, goSet := waitingSets(t, ctx, pool, at, Production{JobNames: []string{waitingJob}, ApplyStep: new(waitingStep)})
 	if !maps.Equal(sqlSet, goSet) {
-		t.Fatalf("waiting at %s:\n  SQL (ListPullRequestsWaitingAt): %s\n  Go (FirstShippingApply):        %s",
+		t.Fatalf("waiting at %s:\n  SQL (ListPullRequestsWaitingAt): %s\n  Go (the stored deploys):        %s",
 			at.Format(time.RFC3339), describeWaiting(sqlSet), describeWaiting(goSet))
 	}
 	// The fixture is only a check while it holds every kind of waiter and rules the rest out.
@@ -107,9 +109,10 @@ func TestTheWaitingSQLAgreesWithTheShippingRule(t *testing.T) {
 }
 
 // TestTheWaitingSQLAgreesWithTheShippingRuleForProductionJobNamesAndStepData proves the SQL and Go
-// rules agree when a production rule follows both sides of a job rename, and when a successful
-// listed job was stored before its configured apply step was recorded.
+// readers of the stored deploys agree when a production rule follows both sides of a job rename,
+// and when a successful listed job was stored before its configured apply step was recorded.
 func TestTheWaitingSQLAgreesWithTheShippingRuleForProductionJobNamesAndStepData(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	day := func(d int) time.Time { return time.Date(2024, 4, d, 0, 0, 0, 0, time.UTC) }
 	for _, test := range []struct {
@@ -164,7 +167,7 @@ func TestTheWaitingSQLAgreesWithTheShippingRuleForProductionJobNamesAndStepData(
 			seedWaitingHistory(t, ctx, pool, test.runs, test.prs)
 			sqlSet, goSet := waitingSets(t, ctx, pool, test.at, test.production)
 			if !maps.Equal(sqlSet, goSet) {
-				t.Fatalf("waiting set:\n  SQL (ListPullRequestsWaitingAt): %s\n  Go (FirstShippingApply):        %s",
+				t.Fatalf("waiting set:\n  SQL (ListPullRequestsWaitingAt): %s\n  Go (the stored deploys):        %s",
 					describeWaiting(sqlSet), describeWaiting(goSet))
 			}
 			if !maps.Equal(goSet, test.want) {
@@ -180,6 +183,7 @@ func TestTheWaitingSQLAgreesWithTheShippingRuleForProductionJobNamesAndStepData(
 // or anywhere else, some runs are re-runs whose start moved 14 to 54 minutes past their creation,
 // and some are rows stored before created_at. Each round's seed is in its failure.
 func TestTheWaitingSQLAgreesWithTheShippingRuleOverMergeQueueHistories(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	base := time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)
 	for seed := range uint64(60) {
@@ -208,9 +212,8 @@ func TestTheWaitingSQLAgreesWithTheShippingRuleOverMergeQueueHistories(t *testin
 			case 5:
 				run.stoodDown = true
 			}
-			// Distinct per run: the Go rule breaks a tie by run id (compareApplies) and the SQL's
-			// lateral by whichever row it reads first. Tied applies share the completion, the one
-			// time the waiting view carries, so the two differ only in a run id nothing shows.
+			// Distinct per run, so the linear history's first deploy after a merge is one run
+			// whatever order equal completions are read in.
 			run.done = run.started.Add(minutes(5, 6*60) + time.Duration(i)*time.Millisecond)
 			runs = append(runs, run)
 			gaps = append(gaps, [2]time.Time{run.head, created})
@@ -232,7 +235,7 @@ func TestTheWaitingSQLAgreesWithTheShippingRuleOverMergeQueueHistories(t *testin
 		seedWaitingHistory(t, ctx, pool, runs, prs)
 		sqlSet, goSet := waitingSets(t, ctx, pool, at, Production{JobNames: []string{waitingJob}, ApplyStep: new(waitingStep)})
 		if !maps.Equal(sqlSet, goSet) {
-			t.Fatalf("seed %d, waiting at %s:\n  SQL (ListPullRequestsWaitingAt): %s\n  Go (FirstShippingApply):        %s",
+			t.Fatalf("seed %d, waiting at %s:\n  SQL (ListPullRequestsWaitingAt): %s\n  Go (the stored deploys):        %s",
 				seed, at.Format(time.RFC3339), describeWaiting(sqlSet), describeWaiting(goSet))
 		}
 	}
@@ -301,18 +304,20 @@ func seedWaitingHistory(t *testing.T, ctx context.Context, pool *store.Pool, run
 	}
 }
 
-// waitingSets is the stored history's waiting set at at as the SQL states it and as the Go rule
-// derives it from the reads the timeline handler makes, over all of time, each pull request with
-// the run that ships it after at.
+// waitingSets attributes the stored history as a linear history (attributeLinearHistory), and is
+// its waiting set at at as the SQL states it and as the Go rule derives it from the pull requests
+// the timeline handler reads with their deploys, over all of time, each pull request with the run
+// that ships it after at.
 func waitingSets(t *testing.T, ctx context.Context, pool *store.Pool, at time.Time, production Production) (sqlSet, goSet map[int]string) {
 	t.Helper()
-	waiting, err := ListPullRequestsWaitingAt(ctx, pool, waitingRepo, production, at)
+	attributeLinearHistory(t, ctx, pool, waitingRepo, production)
+	waiting, err := ListPullRequestsWaitingAt(ctx, pool, waitingRepo, at)
 	if err != nil {
 		t.Fatalf("ListPullRequestsWaitingAt: %v", err)
 	}
 	sqlSet = map[int]string{}
 	for _, w := range waiting {
-		sqlSet[w.Number] = shipment(w.DeployRun, w.DeployedAt)
+		sqlSet[w.Number] = shipmentOf(w.Deploy)
 	}
 
 	epoch := time.Unix(0, 0)
@@ -320,33 +325,39 @@ func waitingSets(t *testing.T, ctx context.Context, pool *store.Pool, at time.Ti
 	if err != nil {
 		t.Fatalf("ListPullRequestsInWindow: %v", err)
 	}
-	deployRuns, err := ListRuns(ctx, pool, waitingRepo, DeliveryRunKindDeploy, "main", epoch)
+	deployRuns, err := listRuns(ctx, pool, waitingRepo, DeliveryRunKindDeploy, "main", epoch)
 	if err != nil {
-		t.Fatalf("ListRuns: %v", err)
+		t.Fatalf("listRuns: %v", err)
 	}
-	ids := make([]int64, len(deployRuns))
-	for i, run := range deployRuns {
-		ids[i] = run.RunID
+	ids := runIDsOf(deployRuns)
+	// every is the reference read of every job of these runs, and judged is their production jobs
+	// alone; containment must answer the same deploys from either.
+	every, err := listEveryRunJobForRuns(ctx, pool, waitingRepo, ids)
+	if err != nil {
+		t.Fatalf("listEveryRunJobForRuns: %v", err)
 	}
-	jobs, err := ListRunJobsForRuns(ctx, pool, waitingRepo, ids)
+	judged, err := ListRunJobsForRuns(ctx, pool, waitingRepo, ids, production.JudgedJobNames())
 	if err != nil {
 		t.Fatalf("ListRunJobsForRuns: %v", err)
 	}
-	applies := ProductionApplies(deployRuns, jobs, production).Applies
+	applies := ProductionApplies(deployRuns, every, production).Applies
+	if fromJudged := ProductionApplies(deployRuns, judged, production).Applies; !slices.Equal(fromJudged, applies) {
+		t.Fatalf("the deploys judged from the production jobs alone = %+v, want those judged from every job, %+v", fromJudged, applies)
+	}
+	deployedRepos, err := ReadDeployedRepositories(ctx, pool)
+	if err != nil {
+		t.Fatalf("ReadDeployedRepositories: %v", err)
+	}
 	goSet = map[int]string{}
 	for _, pr := range stored {
-		if ComputeDeployedStatus(pr, waitingRepo, nil) == DeployedStatusNotTracked {
+		if ComputeDeployedStatus(pr, waitingRepo, deployedRepos) == DeployedStatusNotTracked {
 			continue
 		}
-		apply := ContainingRun(pr, waitingRepo, applies)
-		if apply != nil && apply.CompletedAt.Before(at) {
+		deploy := pr.Deploy
+		if deploy != nil && deploy.DeployedAt.Before(at) {
 			continue // shipped by at
 		}
-		if apply == nil {
-			goSet[pr.Number] = shipment(nil, nil)
-		} else {
-			goSet[pr.Number] = shipment(&apply.RunID, &apply.CompletedAt)
-		}
+		goSet[pr.Number] = shipmentOf(deploy)
 	}
 	return sqlSet, goSet
 }
@@ -356,6 +367,14 @@ func shipment(run *int64, at *time.Time) string {
 		return "no deploy yet"
 	}
 	return fmt.Sprintf("run %d at %s", *run, at.UTC().Format(time.RFC3339))
+}
+
+// shipmentOf is shipment of deploy, the deploy attributed to a pull request, nil for none.
+func shipmentOf(deploy *PullRequestDeploy) string {
+	if deploy == nil {
+		return shipment(nil, nil)
+	}
+	return shipment(deploy.RunID, &deploy.DeployedAt)
 }
 
 func describeWaiting(set map[int]string) string {

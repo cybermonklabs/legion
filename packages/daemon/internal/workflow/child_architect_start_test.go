@@ -21,25 +21,9 @@ type heldRow struct {
 // queuedRows is every row the outbox holds, decoded, in the order they were written.
 func queuedRows(t *testing.T, pool *pgxpool.Pool) []heldRow {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), "select id, kind, issue, payload from outbox order by id")
+	queued, err := queuedSince(t.Context(), pool, 0)
 	if err != nil {
 		t.Fatalf("read the outbox: %v", err)
-	}
-	defer rows.Close()
-	var queued []heldRow
-	for rows.Next() {
-		var row record.OutboxRow
-		if err := rows.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
-			t.Fatalf("scan an outbox row: %v", err)
-		}
-		payload, err := record.DecodeOutboxPayload(row)
-		if err != nil {
-			t.Fatalf("decode outbox row %d: %v", row.ID, err)
-		}
-		queued = append(queued, heldRow{issue: row.Issue, payload: payload})
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate the outbox: %v", err)
 	}
 	return queued
 }
@@ -75,6 +59,7 @@ func branchRowsOf(queued []heldRow) []int {
 // entry and no slot mark, so it waits for no slot. A root's first phase start starts no architect:
 // admission started the root's with its tree.
 func TestAChildsFirstPhaseStartQueuesItsArchitectBeforeItsPlanner(t *testing.T) {
+	t.Parallel()
 	t.Run("a child", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedHeldTree(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3)})

@@ -41,6 +41,7 @@ func statusWritesOf(t *testing.T, pool *pgxpool.Pool, key string) []record.Statu
 // The release itself writes todo, because the child enters the waiting line, so without the write
 // this start queues the board would read todo for as long as the child runs.
 func TestAReleasedChildsFirstPhaseTellsDispatchItIsInProgress(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := cfTree(t, pool, 3)
 	openGate(t, pool, admission, "gate-approved")
@@ -64,10 +65,17 @@ func TestAReleasedChildsFirstPhaseTellsDispatchItIsInProgress(t *testing.T) {
 // The same child, released while the cap is full: it waits at admitted and is promoted by a later
 // pass, which is the shape most children of a busy deployment take. The promotion writes the
 // status of the phase it starts, so the board never reads todo for work Legion has begun.
+//
+// The cap's one slot is another tree's. The root reaches planning when its gate opens, and the
+// release of its child moves it to awaiting_children, which keeps no slot (dispatch://INFRA-3320
+// R9, R11), so the root's own slot would go to the child; the cap is full only while another
+// issue holds it.
 func TestAChildPromotedByALaterPassTellsDispatchItIsInProgress(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := cfTree(t, pool, 1)
 	openGate(t, pool, admission, "gate-approved")
+	seedStarted(t, pool, "LEGION-90", phase.Implementing, nil)
 	seedMirrorChild(t, pool, cfFirst, "todo", cfRoot)
 	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 9)
 

@@ -13,12 +13,15 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // searchRequestOn is one search sent to one of the two paths the search handler serves
-// (routes_table.go): GET /api/v1/search, which declares the four members every build has read,
-// and GET /api/v1/search/results, which declares all nine.
+// (their route files): GET /api/v1/search, which declares the four members every build has read,
+// and GET /api/v1/search/results, which declares all ten.
 func searchRequestOn(t *testing.T, handler http.Handler, path, query string) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, handler, http.MethodGet, path+"?"+query, nil, "alice")
@@ -144,6 +147,61 @@ func TestSearchFindsEveryKindWithSnippetsAndHrefs(t *testing.T) {
 	}
 }
 
+// A comment's, a message's and an ask's hit names who wrote it, so a reader of the hit alone can
+// say who said it, where before the hit named nobody and the reader had to read the item too. An
+// issue's hit and a document's carry no author.
+func TestSearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "SRCH", "Navigation instruments", "# Instruments\n\nThe astrolabe measures altitude.\n")
+	written := func(path string, body map[string]any) string {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+path, body, "bob")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("POST %s: status=%d body=%s", path, response.Code, response.Body.String())
+		}
+		return decodeBody[struct {
+			ID string `json:"id"`
+		}](t, response).ID
+	}
+	comment := written("/comments", map[string]any{"body": "Replace the sextant diagram."})
+	message := written("/messages", map[string]any{"body": "Compass calibration done."})
+	ask := written("/asks", map[string]any{"question": "Keep the quadrant?", "options": []map[string]string{{"label": "Yes"}}})
+	for _, row := range []struct{ query, kind, id, author string }{
+		{"sextant", "comment", comment, "bob"},
+		{"compass", "message", message, "bob"},
+		{"quadrant", "ask", ask, "bob"},
+		{"instruments", "issue", issue.Key, ""},
+		{"astrolabe", "document", issue.PrimaryArtifactID, ""},
+	} {
+		response := searchRequest(t, handler, "q="+row.query)
+		if response.Code != http.StatusOK {
+			t.Fatalf("search %q: status=%d body=%s", row.query, response.Code, response.Body.String())
+		}
+		type authoredHit struct {
+			Kind   string       `json:"kind"`
+			ID     string       `json:"id"`
+			Author *model.Actor `json:"author"`
+		}
+		var hit *authoredHit
+		for _, result := range decodeBody[struct {
+			Results []authoredHit `json:"results"`
+		}](t, response).Results {
+			if result.Kind == row.kind && result.ID == row.id {
+				hit = &result
+			}
+		}
+		switch {
+		case hit == nil:
+			t.Errorf("search %q answered no %s %s: %s", row.query, row.kind, row.id, response.Body.String())
+		case row.author == "" && hit.Author != nil:
+			t.Errorf("the %s hit names the author %+v, want none", row.kind, *hit.Author)
+		case row.author != "" && (hit.Author == nil || hit.Author.ID != row.author):
+			t.Errorf("the %s hit names the author %+v, want %s, who wrote it", row.kind, hit.Author, row.author)
+		}
+	}
+}
+
 func TestSearchLinksAnchoredIssueItemsToTheirDocument(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -240,20 +298,13 @@ func TestSearchReadsOnlyTheLatestDocumentVersion(t *testing.T) {
 		t.Fatalf("edit document: status=%d body=%s", edit.Code, edit.Body.String())
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
-	for {
+	testwait.Until(t, "the edit's second version of the document (the versions last counted)", func() (int, bool) {
 		var versions int
 		if err := database.Pool.QueryRow(context.Background(), "select count(*) from artifact_versions where artifact_id = $1", issue.PrimaryArtifactID).Scan(&versions); err != nil {
 			t.Fatalf("count artifact versions: %v", err)
 		}
-		if versions >= 2 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("waiting for second artifact version")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return versions, versions >= 2
+	})
 
 	// The issue carries its primary document's words too (20261105145242), so neither it nor the
 	// document may answer the word the edit replaced, and both answer the word that replaced it.
@@ -429,20 +480,61 @@ func TestSearchListsAnIssueFirstForItsOwnKey(t *testing.T) {
 	}
 }
 
+func TestSearchKeyWithoutHyphen(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	first := createInteractionIssue(t, handler, "ACME", "Navigation instruments", "").Key
+	second := createInteractionIssue(t, handler, "ACME2", "Calibration instruments", "").Key
+
+	for _, tc := range []struct {
+		query   string
+		project string
+		first   string
+	}{
+		{query: "acme1", first: first},
+		{query: "acme21", first: second},
+		{query: "1", project: "ACME2", first: second},
+		{query: "1", first: first},
+	} {
+		t.Run(tc.query+"/"+tc.project, func(t *testing.T) {
+			params := url.Values{"q": {tc.query}, "kind": {"issue"}, "keywords_only": {"true"}}
+			if tc.project != "" {
+				params.Set("number_project", tc.project)
+			}
+			body := searchResponse(t, handler, params.Encode())
+			if len(body.Results) == 0 || body.Results[0].ID != tc.first {
+				t.Fatalf("results = %+v, want %s first", body.Results, tc.first)
+			}
+		})
+	}
+}
+
 // Each kind lists only its best contracts.SearchKindDepth matches: total counts every match and
 // reachable the rows the pages can return. Consecutive offsets walk those rows in one order, and
 // an offset past them answers no rows with the same counts.
+//
+// The messages are written in one transaction on the test's database rather than posted one by
+// one: the subject is how search pages and counts them, not the route that creates them, whose
+// rows TestSearchFindsEveryKindWithSnippetsAndHrefs searches through that route. Each is written
+// with its graph node, as the route writes it (seedSearchMessages), so search reads it through
+// that node's visibility (refs.VisibleEnd) as it reads a posted message, and not as a row no node
+// names, which it shows every reader. The messages_search trigger (migrations 0061 and 0087)
+// fills its vector from its body on insert, and the message arm reads that vector and the issue
+// the row is on. Every message ranks the same and carries its issue's updated_at as its recency,
+// so the order the offsets walk is the messages' ids, whatever created_at they share.
 func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "SRCH", "Navigation", "")
-	for i := range contracts.SearchKindDepth + 1 {
-		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-			"body": fmt.Sprintf("Sextant reading %d.", i),
-		}, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("create message %d: status=%d body=%s", i, response.Code, response.Body.String())
-		}
+	seeded := seedSearchMessages(t, database, issue.Key, contracts.SearchKindDepth+1)
+	var noded int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*) from graph_nodes where kind = $1 and id = any($2)
+	`, graphstore.KindMessage, seeded).Scan(&noded); err != nil {
+		t.Fatalf("count the nodes of the %d seeded messages: %v", len(seeded), err)
+	}
+	if noded != len(seeded) {
+		t.Fatalf("graph_nodes holds a message node for %d of the %d seeded messages, want one for each", noded, len(seeded))
 	}
 
 	page := func(offset int) model.SearchResponse {
@@ -482,6 +574,60 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 	if past := page(contracts.SearchKindDepth); len(past.Results) != 0 {
 		t.Fatalf("offset %d results = %#v, want none", contracts.SearchKindDepth, past.Results)
 	}
+}
+
+// seedSearchMessages writes count messages by alice on issueKey, the nth saying "Sextant reading
+// n.", and answers their ids. It writes each message's row and its graph node, as
+// createStoredMessage writes them, in one transaction, and leaves out of that transaction the
+// issue's owner lock (lockIssue), a keyed request's recovery point (queueRequestKeyRecovery), the
+// event, and the block and reference index (planPendingItem, indexWrite). Search reads none of
+// those: its keyword message arm reads the row and its issue, the filter over every arm reads the
+// node's visibility (searchKindsCTE), and the page reads message_blocks only for the blocks a
+// meaning window covers (searchPageAndTailReading), which a server with no embedder has none of.
+// The seed records no event, so the node's facts carry none (graphstore.NoEvent), where the
+// route's carry the message's own.
+func seedSearchMessages(t *testing.T, database *store.Store, issueKey string, count int) []string {
+	t.Helper()
+	ctx := context.Background()
+	author := model.Actor{Kind: "user", ID: "alice"}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the seed of %d messages: %v", count, err)
+	}
+	defer tx.Rollback(ctx)
+	var ids []string
+	var createdAt time.Time
+	if err := tx.QueryRow(ctx, `
+		select array_agg(gen_random_uuid()::text), now() from generate_series(1, $1::int)
+	`, count).Scan(&ids, &createdAt); err != nil {
+		t.Fatalf("draw the ids of %d messages: %v", count, err)
+	}
+	nodes := make([]graphstore.Uncaused, len(ids))
+	for index, id := range ids {
+		if nodes[index], err = planMessageNode(ctx, tx, id, &issueKey, nil, author, nil, createdAt); err != nil {
+			t.Fatalf("plan the node of message %s: %v", id, err)
+		}
+	}
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		for _, node := range nodes {
+			graphstore.QueueNodes(b, node)
+		}
+		b.Queue("", `
+			insert into messages (id, issue_key, author, body, created_at)
+			select seeded.id::uuid, $2, $3::jsonb, 'Sextant reading ' || seeded.n || '.', $4::timestamptz
+			from unnest($1::text[]) with ordinality as seeded(id, n)
+		`, ids, issueKey, author, createdAt)
+		for _, node := range nodes {
+			graphstore.QueueCaused(b, node, graphstore.NoEvent)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("write %d messages and their nodes: %v", count, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the seed of %d messages: %v", count, err)
+	}
+	return ids
 }
 
 func TestSearchFiltersByProjectAndHonoursLimit(t *testing.T) {
@@ -683,7 +829,7 @@ func TestSearchOnlyReturnsServerInsertedMarks(t *testing.T) {
 
 func TestMarkSnippetEscapesMarkupBeforeInjectingSearchMarks(t *testing.T) {
 	t.Parallel()
-	snippet := markSnippet("<script>alert(1)</script> " + markStart + "astrolabe" + markEnd + " <mark>x</mark>")
+	snippet := markSnippet("<script>alert(1)</script> "+markStart+"astrolabe"+markEnd+" <mark>x</mark>", markStart, markEnd)
 	if !strings.Contains(snippet, "&lt;script&gt;") || !strings.Contains(snippet, "&lt;mark&gt;x&lt;/mark&gt;") {
 		t.Fatalf("snippet %q did not escape user markup", snippet)
 	}

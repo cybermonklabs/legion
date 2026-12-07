@@ -10,13 +10,15 @@
  * `Remove Project INFRA` control: that chip says which items are searched, this one says what the
  * bar acts on. They sit on either side of the box, and only the filter chip can be removed.
  */
+import { cutText } from "@legion/contracts/text-cut";
+
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import {
-  type ProjectDocumentRoute,
   parseIssuePath,
   parseProjectPath,
   routeProjectOf,
-} from "../refs/routes";
+  unknownToShell,
+} from "../refs/page-routes";
 
 /** How much of a block's own text the chip names it by. */
 const BLOCK_TEXT_MAX = 60;
@@ -55,7 +57,7 @@ function blockText(text: string): string {
   if (collapsed.length <= BLOCK_TEXT_MAX) {
     return collapsed;
   }
-  const cut = collapsed.slice(0, BLOCK_TEXT_MAX);
+  const cut = cutText(collapsed, BLOCK_TEXT_MAX);
   const lastSpace = cut.lastIndexOf(" ");
   return `${(lastSpace === -1 ? cut : cut.slice(0, lastSpace)).trimEnd()}…`;
 }
@@ -83,7 +85,10 @@ export function scopeAtCursor(): string | undefined {
 }
 
 /** The project of the page the bar was opened from, which `Backspace` widens the chip to. */
-export function scopeOfProject(pathname: string): string | undefined {
+export function scopeOfProject(pathname: string, newPage = false): string | undefined {
+  // Each answer of this file is `main`'s at an address of the new issue page alone, where the
+  // reader draws today's page (`newPage` false, the default): no project, page or issue.
+  if (unknownToShell(pathname, newPage)) return undefined;
   const project = routeProjectOf(pathname);
   return project === undefined ? undefined : `the project ${project}`;
 }
@@ -98,8 +103,10 @@ export function scopeOfPage(
   pathname: string,
   search: string,
   documentName: string | undefined,
-  selected: readonly string[]
+  selected: readonly string[],
+  newPage = false
 ): string | undefined {
+  if (unknownToShell(pathname, newPage)) return undefined;
   const issue = parseIssuePath(pathname, search);
   if (issue !== undefined) {
     return issue.key;
@@ -116,7 +123,8 @@ export function scopeOfPage(
 
 /** The issue the page under the bar is on, whatever tab of it, and undefined on every other
  *  page: the issue an offer acts on, as against the chip's words for it. */
-export function issueOfPage(pathname: string, search: string): string | undefined {
+export function issueOfPage(pathname: string, search: string, newPage = false): string | undefined {
+  if (unknownToShell(pathname, newPage)) return undefined;
   return parseIssuePath(pathname, search)?.key;
 }
 
@@ -150,13 +158,4 @@ export function barTargets(level: BarScopeLevel, page: BarTargets): BarTargets {
     issue: level === "project" ? undefined : page.issue,
     project: page.project,
   };
-}
-
-/** The project document the page shows, whose name the chip reads it by. */
-export function documentRouteOf(
-  pathname: string,
-  search: string
-): ProjectDocumentRoute | undefined {
-  const route = parseProjectPath(pathname, search);
-  return route?.kind === "document" ? route : undefined;
 }

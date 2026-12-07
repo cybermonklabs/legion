@@ -11,14 +11,26 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // reconnectWaitFixture is a client that reaches NATS through a proxy the test can cut, a subscriber
 // on topic connected to NATS directly, and the envelope to publish there. onTick is what the
 // client's reconnect wait runs at each of its passes, its ticks (bus.WithReconnectWaitTick); nil
-// runs nothing.
+// runs nothing. The client waits shortReconnectWait between its rounds of reconnect attempts: the
+// proxy closes every dial while refuse is set, and refuse stays set until the test lets the link
+// forward again, so the client reconnects no sooner than the test allows. The rows publish on a
+// role lane, so over core NATS (PublishCoreContext), whose bound (publishBound) runs on the
+// client's clock (WithClock), a fake whose Now stands still until the test's give-up
+// (bus.MovedAtTheGiveUp), so the timer the publish arms from it does not end before the give-up,
+// however long the row's own work takes on the wall clock: no verdict reads it, and its end on the
+// real clock would fail a publish that a loaded runner had only slowed. The reconnect wait's
+// recheck (reconnectRecheck) runs on that clock too and so never fires before the give-up: the
+// wait ends on its context or on the reconnect's report (ConnectionChanged), which no callback of
+// the fixture holds back.
 type reconnectWaitFixture struct {
 	proxy    *relayProxy
 	client   *bus.Client
@@ -31,11 +43,11 @@ func newReconnectWaitFixture(t *testing.T, name string) *reconnectWaitFixture {
 	t.Helper()
 	uri := testnats.URL(t)
 	f := &reconnectWaitFixture{proxy: startRelayProxy(t, uri)}
-	client, err := bus.ConnectOwningStream([]string{f.proxy.url()}, bus.WithReconnectWaitTick(func() {
+	client, err := bus.ConnectOwningStream([]string{f.proxy.url()}, bus.Answered(t, bus.WithReconnectWait(shortReconnectWait), bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))), bus.WithReconnectWaitTick(func() {
 		if tick := f.onTick.Load(); tick != nil {
 			(*tick)()
 		}
-	}))
+	}))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -71,37 +83,43 @@ func (f *reconnectWaitFixture) startPublishWhileReconnecting(t *testing.T, ctx c
 	t.Helper()
 	f.proxy.refuse.Store(true)
 	f.proxy.drop()
-	waitFor(t, 5*time.Second, "the client to start reconnecting", f.client.Conn.IsReconnecting)
+	waitFor(t, "the client to start reconnecting", f.client.Conn.IsReconnecting)
 	f.onTick.Store(&onTick)
 	answer := make(chan error, 1)
 	go func() { answer <- f.client.PublishWithin(ctx, f.envelope) }()
 	return answer
 }
 
-// awaitAnswer returns the publish's answer and clears onTick, failing the test if the publish has
-// not answered within 15 s.
+// awaitAnswer returns the publish's answer and clears onTick, failing the test if the publish never
+// answers: the wait is bounded only by the test binary's deadline (testwait.Receive).
 func (f *reconnectWaitFixture) awaitAnswer(t *testing.T, answer <-chan error) error {
 	t.Helper()
 	defer f.onTick.Store(nil)
-	select {
-	case err := <-answer:
-		return err
-	case <-time.After(15 * time.Second):
-		t.Fatal("the publish never returned")
-		return nil
-	}
+	return testwait.Receive(t, "the publish to return", answer)
 }
 
-// requireNothingReceived fails the test if the subscriber receives anything from the publisher.
-// The publisher's connection is flushed first, so a message it sent has reached the server, and
-// been handed on, before the subscriber is read.
+// requireNothingReceived fails the test if the subscriber receives anything from the publisher
+// before a marker the test publishes once the publish under test has returned. The publisher's
+// connection is flushed, and the marker is then published on that connection to the envelope's
+// topic. What one connection publishes reaches a subscriber in the order it was published, so a
+// message the publish under test sent comes before the marker, and the subscriber's next message
+// is the marker only when that publish sent nothing.
 func (f *reconnectWaitFixture) requireNothingReceived(t *testing.T, what string, publishErr error) {
 	t.Helper()
 	if err := f.client.Conn.Flush(); err != nil {
 		t.Fatalf("flush the publisher's connection: %v", err)
 	}
-	if message, err := f.received.NextMsg(500 * time.Millisecond); err == nil {
-		t.Fatalf("the subscriber received %s from %s (publish answered %v)", string(message.Data), what, publishErr)
+	marker := "the marker published after " + what
+	if err := f.client.Conn.Publish(f.envelope.Topic, []byte(marker)); err != nil {
+		t.Fatalf("publish the marker: %v", err)
+	}
+	// No span of its own: the marker can come late on a loaded machine with nothing wrong.
+	message, err := f.received.NextMsgWithContext(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("the subscriber received nothing, not even the marker published after %s: %v", what, err)
+	}
+	if string(message.Data) != marker {
+		t.Fatalf("the subscriber received %s from %s before the marker (publish answered %v)", string(message.Data), what, publishErr)
 	}
 }
 
@@ -120,6 +138,7 @@ func (f *reconnectWaitFixture) requireNothingReceived(t *testing.T, what string,
 // the same reconnect: it must be received, so the cancelled case's silence is the cancel's doing
 // and not a publish that never reached the wait.
 func TestAPublishCancelledWhileWaitingForAReconnectSendsNothing(t *testing.T) {
+	t.Parallel()
 	f := newReconnectWaitFixture(t, "cancel-while-reconnecting")
 
 	// publishDuringReconnect starts the publish under ctx while the client is reconnecting, calls
@@ -134,20 +153,24 @@ func TestAPublishCancelledWhileWaitingForAReconnectSendsNothing(t *testing.T) {
 		case <-waiting:
 		case err := <-answer:
 			t.Fatalf("the publish answered %v without entering the reconnect wait", err)
-		case <-time.After(5 * time.Second):
-			t.Fatal("the publish never entered the reconnect wait")
+		case <-testwait.Context(t).Done():
+			t.Fatal("the publish had not entered the reconnect wait by the test's deadline")
 		}
 		release()
 		f.proxy.refuse.Store(false)
 		err := f.awaitAnswer(t, answer)
-		waitFor(t, 10*time.Second, "the client to reconnect", f.client.Conn.IsConnected)
+		waitFor(t, "the client to reconnect", f.client.Conn.IsConnected)
 		return err
 	}
 
-	// The deadline is a minute out, so publishBound's 5 s is the one PublishCoreContext keeps: still
-	// ahead when the cancel lands one tick into the wait and when the reconnect follows about a
-	// second later.
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	// The deadline is the test binary's less testwait's margin, far out, and publishBound runs on the
+	// fixture's clock, a fake whose Now stands still until the test's give-up
+	// (bus.MovedAtTheGiveUp), so the timer the publish arms from it does not end before the give-up,
+	// however long the row's own work takes on the wall clock, and the deadline PublishCoreContext
+	// keeps is still ahead when the cancel lands one tick into the wait and when the reconnect
+	// follows, a round of the client's reconnect attempts (shortReconnectWait and nats.go's jitter)
+	// later.
+	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	publishErr := publishDuringReconnect(ctx, cancel)
 	f.requireNothingReceived(t, "a publish cancelled during the reconnect wait", publishErr)
@@ -155,12 +178,12 @@ func TestAPublishCancelledWhileWaitingForAReconnectSendsNothing(t *testing.T) {
 		t.Fatalf("publish cancelled during the reconnect wait = %v, want an error naming %v", publishErr, context.Canceled)
 	}
 
-	live, cancelLive := context.WithTimeout(context.Background(), time.Minute)
-	defer cancelLive()
-	if err := publishDuringReconnect(live, func() {}); err != nil {
+	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
+	if err := publishDuringReconnect(testwait.Context(t), func() {}); err != nil {
 		t.Fatalf("publish under a live context released by the reconnect: %v", err)
 	}
-	if _, err := f.received.NextMsg(5 * time.Second); err != nil {
+	// No span of its own: the delivery can come late on a loaded machine with nothing wrong.
+	if _, err := f.received.NextMsgWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("the subscriber received nothing from the live publish released by the reconnect: %v", err)
 	}
 }
@@ -172,11 +195,14 @@ func TestAPublishCancelledWhileWaitingForAReconnectSendsNothing(t *testing.T) {
 // thing that can refuse it. Without that read the message goes out to a caller that had been told
 // nothing and had gone.
 //
-// The wait's first tick is where it happens: the tick lets the link forward again, waits for the
-// client to reconnect, and then cancels, so the wait reads a connected connection next and returns.
+// The wait's first tick is where it happens: the tick lets the link forward again, waits until the
+// client has reconnected and reported the reconnect (ConnectionChanged), and then cancels. The wait
+// takes that report as a change of the connection, so it reads the connection again rather than
+// its context, finds it connected and returns.
 // The control is the same publish with the same tick and no cancel: it must be received, so the
 // cancelled case's silence is the cancel's doing and not a publish that never got past the wait.
 func TestAPublishCancelledAsTheReconnectCompletesSendsNothing(t *testing.T) {
+	t.Parallel()
 	f := newReconnectWaitFixture(t, "cancel-as-reconnected")
 
 	// publishAsTheReconnectCompletes publishes under ctx while the client is reconnecting; the
@@ -186,18 +212,26 @@ func TestAPublishCancelledAsTheReconnectCompletesSendsNothing(t *testing.T) {
 	publishAsTheReconnectCompletes := func(ctx context.Context, release func()) error {
 		t.Helper()
 		var once sync.Once
-		var reconnected atomic.Bool
+		var tickErr error // the tick's own, read once ticked is closed
 		ticked := make(chan struct{})
 		answer := f.startPublishWhileReconnecting(t, ctx, func() {
 			once.Do(func() {
 				defer close(ticked)
+				// Taken before the link forwards again, so the client's report of the reconnect
+				// closes it, unless an earlier event already has: either way the channel the wait
+				// took before this tick is closed by the time this one is.
+				changed := f.client.ConnectionChanged()
 				f.proxy.refuse.Store(false)
-				for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-					if f.client.Conn.IsConnected() {
-						reconnected.Store(true)
-						break
+				// The tick runs on the publish's goroutine, which has no t, so it waits through the
+				// shared wait's helper form and hands its give-up to the test.
+				tickErr = testwait.InHelper("bus", "the client to reconnect and report the reconnect", func() bool {
+					select {
+					case <-changed:
+						return f.client.Conn.IsConnected()
+					default:
+						return false
 					}
-				}
+				})
 				release()
 			})
 		})
@@ -207,15 +241,19 @@ func TestAPublishCancelledAsTheReconnectCompletesSendsNothing(t *testing.T) {
 		default:
 			t.Fatalf("the publish answered %v without entering the reconnect wait", err)
 		}
-		if !reconnected.Load() {
-			t.Fatalf("the client did not reconnect within the wait's tick (publish answered %v)", err)
+		if tickErr != nil {
+			t.Fatalf("the client did not reconnect within the wait's tick: %v (publish answered %v)", tickErr, err)
 		}
 		return err
 	}
 
-	// The deadline is a minute out, so publishBound's 5 s is the one PublishCoreContext keeps, and it is
-	// still ahead when the reconnect completes about a second into the wait.
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	// The deadline is the test binary's less testwait's margin, far out, and publishBound runs on the
+	// fixture's clock, a fake whose Now stands still until the test's give-up
+	// (bus.MovedAtTheGiveUp), so the timer the publish arms from it does not end before the give-up,
+	// however long the row's own work takes on the wall clock, and the deadline PublishCoreContext
+	// keeps is still ahead when the reconnect completes, a round of the client's reconnect attempts
+	// (shortReconnectWait and nats.go's jitter) into the wait.
+	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	publishErr := publishAsTheReconnectCompletes(ctx, cancel)
 	f.requireNothingReceived(t, "a publish cancelled as the reconnect completed", publishErr)
@@ -223,12 +261,12 @@ func TestAPublishCancelledAsTheReconnectCompletesSendsNothing(t *testing.T) {
 		t.Fatalf("publish cancelled as the reconnect completed = %v, want an error naming %v", publishErr, context.Canceled)
 	}
 
-	live, cancelLive := context.WithTimeout(context.Background(), time.Minute)
-	defer cancelLive()
-	if err := publishAsTheReconnectCompletes(live, func() {}); err != nil {
+	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
+	if err := publishAsTheReconnectCompletes(testwait.Context(t), func() {}); err != nil {
 		t.Fatalf("publish under a live context as the reconnect completed: %v", err)
 	}
-	if _, err := f.received.NextMsg(5 * time.Second); err != nil {
+	// No span of its own: the delivery can come late on a loaded machine with nothing wrong.
+	if _, err := f.received.NextMsgWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("the subscriber received nothing from the live publish as the reconnect completed: %v", err)
 	}
 }

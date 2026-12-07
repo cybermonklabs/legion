@@ -24,6 +24,7 @@ import (
 // the list below is the end of the schema's own, not 0066's, and what holds 0066 itself is the
 // refusal above and `phase_ended` being taken here.
 func TestTheOutboxTakesThePhaseEndedKindWith0066(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, 65)
@@ -51,7 +52,7 @@ func TestTheOutboxTakesThePhaseEndedKindWith0066(t *testing.T) {
 		}
 	}
 	t.Logf("after the migrations the outbox takes all eighteen kinds the schema ends with, phase_ended among them")
-	if err := queue("quiesce"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
-		t.Fatalf("queueing a row of a kind that is none = %v, want the constraint to refuse it", err)
+	if err := queue("quiesce"); !refusedForItsKind(err) {
+		t.Fatalf("queueing a row of a kind that is none = %v, want the outbox kinds' foreign key to refuse it (23503)", err)
 	}
 }

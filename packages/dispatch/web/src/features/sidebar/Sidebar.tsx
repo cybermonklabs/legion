@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useContext, useState, useSyncExternalStore } from "react";
 import { Link, useLocation } from "react-router-dom";
 
 import { api } from "../../api/client";
@@ -10,6 +10,7 @@ import {
   userAgentStateQuery,
 } from "../../api/queries";
 import type { AuthenticatedUser } from "../../api/types";
+import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { PinButton } from "../../components/PinButton";
 import {
@@ -25,34 +26,31 @@ import {
   railNeedsYouBadgeBg,
   railNeedsYouBadgeText,
   railSecondaryText,
-} from "../../theme/classes";
-import { useLiveViewState } from "../agent-view/live-views";
+} from "../../theme/shell-classes";
+import { useLiveViews } from "../agent-view/live-views";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "../agents/unread";
-import { useInboxCount } from "../inbox/useInboxCount";
+import { InboxCountBadge } from "../inbox/InboxCountBadge";
+import { useDrawnInboxCount } from "../inbox/useInboxCount";
+import { useIssuePageChoice } from "../issue-page/choice";
 import { PRIORITIES_PATH } from "../priorities/priority-routes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import {
   buildIssuePath,
   buildProjectPath,
-  liveViewSessionOf,
   parseIssuePath,
   parseProjectPath,
   routeIsInbox,
-} from "../refs/routes";
+  unknownToShell,
+} from "../refs/page-routes";
+import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 
 /** The rows the Agents heading folds, named so the heading's chevron can say what it controls. */
 const PINNED_AGENTS_ID = "rail-pinned-agents";
 
 /**
- * One pinned agent in the rail (INFRA-812, R1): its running state and name, both `AgentName`'s,
- * its unread replies, what its live view is doing (`live`, `live 30s` or `asleep`, the word the
- * registry computes), and the control that unpins it.
- *
- * The name is the link into the session's live view, and it `replace`s the address when the
- * reader is already in one: a move between pinned agents from the rail is one step of their
- * reading, so Back walks the pages they came from rather than every agent they looked at. Every
- * other link into a live view - `AgentName`'s elsewhere, the Inbox's, a pasted address - pushes.
+ * One pinned agent in the rail: its running mark, name, unread replies and unpin control.
+ * The name links to the workspace. Opening another agent there replaces the workspace address.
  */
 function PinnedAgentRow({
   onNavigate,
@@ -70,7 +68,6 @@ function PinnedAgentRow({
   unread: number;
 }): ReactNode {
   const name = useAgentText().sessionText(sessionId, undefined);
-  const viewState = useLiveViewState(sessionId);
   return (
     <li
       aria-current={selected ? "page" : undefined}
@@ -91,18 +88,21 @@ function PinnedAgentRow({
           {unread}
         </span>
       )}
-      {/* What the session's view is doing, which only the registry knows: the rail renders the
-          word and computes none of it (`live-views.ts`). */}
-      <span className={`shrink-0 text-xs ${railSecondaryText}`}>{viewState}</span>
       <PinButton label={`Unpin ${name} from the sidebar`} onClick={onUnpin} pinned quiet />
     </li>
   );
 }
 
-/** One rail entry: a key, its title, and the open-ask count when there is one. */
+/** One rail entry. Its groups, in this order: Name (the label and its detail, one item) and Count
+ *  (the open-ask count, when there is one). A pinned issue or a project reads its key with its
+ *  title beside it, the title wrapping inside the Name item; a page of the app (`detailUnder`)
+ *  reads its name with the description on a line of its own under it, so a description never
+ *  stands as a second column that wraps into three lines beside a one-word name. Name shrinks and
+ *  wraps inside itself, so Count keeps its place beside it. */
 function RailRow({
   badge,
   detail,
+  detailUnder = false,
   label,
   onNavigate,
   selected,
@@ -110,6 +110,7 @@ function RailRow({
 }: {
   badge: number | undefined;
   detail: string;
+  detailUnder?: boolean;
   label: string;
   onNavigate: (() => void) | undefined;
   selected: boolean;
@@ -127,8 +128,27 @@ function RailRow({
         onClick={onNavigate}
         to={to}
       >
-        <span className="shrink-0 font-medium whitespace-nowrap">{label}</span>
-        <span className={`min-w-0 flex-1 ${railSecondaryText}`}>{detail}</span>
+        <span
+          className={
+            detailUnder
+              ? "flex min-w-0 flex-1 flex-col"
+              : "flex min-w-0 flex-1 items-baseline gap-2"
+          }
+        >
+          {detailUnder ? (
+            <>
+              <span className="font-medium">{label}</span>
+              <span className={`text-xs font-normal ${railSecondaryText}`}>{detail}</span>
+            </>
+          ) : (
+            <>
+              <span className="shrink-0 font-medium whitespace-nowrap">{label}</span>
+              <span className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${railSecondaryText}`}>
+                {detail}
+              </span>
+            </>
+          )}
+        </span>
         {badge === undefined ? null : (
           <span
             className={`shrink-0 rounded-full px-1.5 py-0.5 text-xs ${railBadgeBg} ${railBadgeText}`}
@@ -141,6 +161,36 @@ function RailRow({
   );
 }
 
+/** The rail's Inbox link, with one number on it composed in one place (`useInboxCount.ts`): the
+ *  work waiting on the reader plus the threads they have not read, which the Inbox lists beside
+ *  those asks. It reads the number itself, so a fetch of it draws the link again and not the
+ *  rail. */
+function RailInboxLink({ onNavigate }: { onNavigate: (() => void) | undefined }): ReactNode {
+  const { count, pending } = useDrawnInboxCount();
+  return (
+    <Link
+      className={`mt-1 flex flex-1 items-baseline gap-2 rounded px-2 py-1.5 text-sm font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
+      data-inbox-count-pending={pending || undefined}
+      onClick={onNavigate}
+      to="/"
+    >
+      <span>Inbox</span>
+      {/* No number while a read the count adds up has not answered (`useInboxCount`). */}
+      <InboxCountBadge count={count ?? 0} />
+    </Link>
+  );
+}
+
+/**
+ * The navigation, in the sidebar or the phone's drawer. Its groups, top to bottom, each a section
+ * of its own: the hide control; Inbox (the Inbox link with its count, then Peek, on one line);
+ * Agents (the Agents link with its new replies, then the fold beside it, on one line, and the
+ * pinned agents under them while the fold is open); Pages (Priorities, Delivery and Pipeline, each
+ * a `RailRow` with its description under its name); Pinned (one `RailRow` per pinned issue, while
+ * any is pinned); Projects (one `RailRow` per project); and Settings. Each line keeps its count
+ * and its control at its right; its name shrinks and wraps inside it, so nothing scrolls sideways
+ * at the sidebar's width.
+ */
 export function Sidebar({
   onHide,
   onNavigate,
@@ -170,22 +220,24 @@ export function Sidebar({
     prioritySummary === undefined || (prioritySummary.empty ?? "") !== ""
       ? undefined
       : prioritySummary.work_under_no_priority.count + prioritySummary.priority_work_parked.count;
-  // One number on Inbox, composed in one place (`useInboxCount.ts`): the work waiting on
-  // the reader plus the threads they have not read, which the Inbox lists beside those asks now.
-  const inboxCount = useInboxCount();
   const agentState = useQuery(userAgentStateQuery()).data;
   const unreadReplies = totalUnreadReplies(agentState);
-  // The rail's own list: the person's pinned agents, oldest pin first, and the control that
-  // unpins one from here. The registry is told the whole set in the shell (`app.tsx`), not
-  // here, because this rail is a sheet behind the Menu control below 1280 pixels and is not on
-  // the page at all while the sidebar is collapsed.
   const pinnedAgents = usePinnedAgents();
   const writePin = useAgentPinWrite();
   const [agentsOpen, setAgentsOpen] = useState(true);
-  // The live view the reader is in, which its row marks as the page and which makes a move to
-  // another pinned agent a replacement rather than a step of its own.
-  const currentLiveView = liveViewSessionOf(location.pathname);
-  const currentIssue = parseIssuePath(location.pathname)?.key;
+  const workspace = useContext(AgentWorkspaceNavigation);
+  const views = useLiveViews();
+  const hasOpenAgents = useSyncExternalStore(
+    views.subscribe,
+    () => views.opened(user.login).length > 0
+  );
+  const currentLiveView = workspace?.activeSession;
+  // Where the reader draws today's page, an address of the new issue page alone is no issue's,
+  // so no row is the page there, as on `main` (`unknownToShell`).
+  const newPage = useIssuePageChoice()[0] === "outline";
+  const currentIssue = unknownToShell(location.pathname, newPage)
+    ? undefined
+    : parseIssuePath(location.pathname)?.key;
   const currentProject = parseProjectPath(location.pathname)?.project;
 
   const hideControl =
@@ -204,7 +256,12 @@ export function Sidebar({
     return (
       <>
         {hideControl}
-        <p className={`mt-8 text-sm ${railMutedText}`}>Loading navigation…</p>
+        {/* Marked as the Inbox link is while its number is still to come: the rail draws that
+            link, and the number in it, only once these reads have answered, so until then the
+            number is not on the page, whichever of them is still out. */}
+        <p className={`mt-8 text-sm ${railMutedText}`} data-inbox-count-pending="">
+          Loading navigation…
+        </p>
       </>
     );
   }
@@ -222,20 +279,7 @@ export function Sidebar({
       {hideControl}
       <nav aria-label="Navigation" className="mt-8 space-y-5">
         <section className="flex items-center gap-1">
-          <Link
-            className={`mt-1 flex flex-1 items-baseline gap-2 rounded px-2 py-1.5 text-sm font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
-            onClick={onNavigate}
-            to="/"
-          >
-            <span>Inbox</span>
-            {inboxCount === 0 ? null : (
-              <span
-                className={`rounded-full px-1.5 py-0.5 text-xs ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
-              >
-                {inboxCount}
-              </span>
-            )}
-          </Link>
+          <RailInboxLink onNavigate={onNavigate} />
           {/* The Inbox page is the Inbox already, so there is nothing to peek at from it. */}
           {onOpenInboxDrawer === undefined || routeIsInbox(location.pathname) ? null : (
             <button
@@ -294,7 +338,7 @@ export function Sidebar({
                     key={sessionId}
                     onNavigate={onNavigate}
                     onUnpin={() => writePin(sessionId, false)}
-                    replace={currentLiveView !== undefined}
+                    replace={currentLiveView != null}
                     selected={sessionId === currentLiveView}
                     sessionId={sessionId}
                     unread={agentState?.[sessionId]?.unread_replies ?? 0}
@@ -303,12 +347,22 @@ export function Sidebar({
               </ul>
             )
           ) : null}
+          {workspace?.shown === true || !hasOpenAgents ? null : (
+            <Link
+              className={`mt-1 block rounded px-2 py-1.5 text-sm font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
+              onClick={onNavigate}
+              to={AGENT_WORKSPACE_PATH}
+            >
+              Agent workspace
+            </Link>
+          )}
         </section>
         <section>
           <ul className="mt-1 space-y-0.5">
             <RailRow
               badge={priorityFaults}
-              detail="Every project's priorities, and the work on none"
+              detail="Priorities and the work under them"
+              detailUnder
               label="Priorities"
               onNavigate={onNavigate}
               // The entry stands for the whole of the priorities, so it stays lit on one
@@ -322,6 +376,7 @@ export function Sidebar({
             <RailRow
               badge={undefined}
               detail="Deploys, merges, and pipeline failures"
+              detailUnder
               label="Delivery"
               onNavigate={onNavigate}
               selected={location.pathname === "/delivery"}
@@ -330,6 +385,7 @@ export function Sidebar({
             <RailRow
               badge={undefined}
               detail="CI and deploy step timings"
+              detailUnder
               label="Pipeline"
               onNavigate={onNavigate}
               selected={location.pathname === "/pipeline"}

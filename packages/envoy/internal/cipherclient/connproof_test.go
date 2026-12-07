@@ -19,6 +19,7 @@ import (
 // with the server's nonce, the token it was signed beside and the key's thumbprint, and with no
 // other nonce or token.
 func TestConnectionProofIsTheOneTheServiceChecks(t *testing.T) {
+	t.Parallel()
 	key, err := proof.NewKey()
 	require.NoError(t, err)
 	sum, err := (&jose.JSONWebKey{Key: key.Public()}).Thumbprint(crypto.SHA256)
@@ -52,6 +53,7 @@ func TestConnectionProofIsTheOneTheServiceChecks(t *testing.T) {
 // session's credential for it is told that, as ErrNoNonce, which a caller that knows what else it
 // could present tests for.
 func TestConnectionProofNamesAHubWithNoAuthService(t *testing.T) {
+	t.Parallel()
 	key, err := proof.NewKey()
 	require.NoError(t, err)
 	_, err = cipherclient.ConnectionProof(key, "the-access-token", "")

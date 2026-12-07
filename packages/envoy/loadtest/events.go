@@ -50,23 +50,23 @@ var eventKinds = []string{kindComment, kindAnchored, kindReply, kindEdit, kindUp
 // delivery join times. A write can append others (an anchored comment's document snapshot, a
 // reply's comment.reopened); those are counted, not timed.
 var primaryEventType = map[string]string{
-	// internal/dispatch/api/comment_create.go:639 (createCommentFor appends comment.created for
-	// a plain comment, an anchored comment and a reply alike).
+	// writeComment in internal/dispatch/api/comment_create.go appends comment.created for a
+	// plain comment, an anchored comment and a reply alike.
 	kindComment:  evCommentCreated,
 	kindAnchored: evCommentCreated,
 	kindReply:    evCommentCreated,
-	// internal/dispatch/api/artifacts.go:751 (commitArtifactVersionEvent, which editArtifact
-	// calls at :921 for a changed document with a summary).
+	// commitArtifactVersionEvent in internal/dispatch/api/artifacts.go, which editArtifact calls
+	// for a changed document with a summary.
 	kindEdit: evArtifactVersion,
-	// internal/dispatch/api/artifacts.go:493 (storeArtifact: an upload to an existing document is
-	// artifact.version; artifact.created only for a new one).
+	// storeArtifact in internal/dispatch/api/artifacts.go: an upload to an existing document is
+	// artifact.version; artifact.created only for a new one.
 	kindUpload: evArtifactVersion,
-	// internal/dispatch/api/artifacts.go:751 again: an edit of a review page with a summary
-	// writes a named version and commits artifact.version for it.
+	// commitArtifactVersionEvent again: an edit of a review page with a summary writes a named
+	// version and commits artifact.version for it.
 	kindVerdict: evArtifactVersion,
-	// internal/dispatch/api/comment_create.go:856 (the comment.created every created comment
-	// appends). A status change's reply in a resolved thread appends comment.reopened at :829
-	// first, in the same transaction; that one is counted, not timed.
+	// createCommentFor again: the comment.created every created comment appends. A status
+	// change's reply in a resolved thread appends comment.reopened first, in the same
+	// transaction; that one is counted, not timed.
 	kindRequirement: evCommentCreated,
 	kindStatus:      evCommentCreated,
 }
@@ -77,8 +77,8 @@ var primaryEventType = map[string]string{
 //   - a requirement line's body averages 1,205 bytes, the loop's measured per-line mean;
 //   - a status note averages 124 bytes;
 //   - 1.2% of status changes are a reply alone in a resolved thread, which reopens it
-//     (internal/dispatch/api/comment_create.go:737-760 clears resolved in the reply's own
-//     transaction, and :829 and :856 append comment.reopened and comment.created in it).
+//     (createCommentFor in internal/dispatch/api/comment_create.go clears resolved in the
+//     reply's own transaction and appends comment.reopened and then comment.created in it).
 const (
 	loopRequirementMeanBytes = 1_205
 	loopStatusMeanBytes      = 124
@@ -573,10 +573,19 @@ func (w *writer) do(ctx context.Context, p eventPlan) writeRec {
 		defer w.locks[p.issue].Unlock()
 		text, markdown, token := w.specText(ctx, p.issue, id)
 		old, found := currentRevision(markdown)
-		if !found || token == "" {
+		switch {
+		case text.err == nil && (text.status == http.StatusTooManyRequests || text.status == http.StatusServiceUnavailable):
+			// Dispatch refused the read the upload needs, so it refused the upload: a refusal of
+			// the write with the read's code and latency, not a transport error.
+			rec.Sent, rec.Arrival, rec.Response, rec.Status, rec.ConnWait = text.start, text.arrival(), text.end, text.status, text.connWait
+			rec.Code, rec.Conn = text.code, text.conn
+			w.lg.Printf("write %s %s: read %s before upload: %d %s", p.kind, is.Key, specName, text.status, trunc(text.body))
+			return rec
+		case !found || token == "":
 			rec.Sent, rec.Arrival, rec.Response, rec.Status = text.start, text.start, text.end, text.status
 			rec.TransportErr = fmt.Sprintf("read %s before upload: status %d, revision token found %t, document token found %t, %v", specName, text.status, found, token != "", text.err)
-			w.lg.Printf("write %s %s: %s", p.kind, is.Key, rec.TransportErr)
+			rec.ConnFailure, rec.Conn = text.connFailure, text.conn
+			w.lg.Printf("write %s %s: %s on %s", p.kind, is.Key, rec.TransportErr, text.conn)
 			return rec
 		}
 		content := strings.Replace(markdown, revisionToken(old), revisionToken(old+1), 1)
@@ -644,6 +653,7 @@ func (w *writer) do(ctx context.Context, p eventPlan) writeRec {
 	}
 	res := w.a.call(ctx, "POST", path, id, body)
 	rec.Sent, rec.Arrival, rec.Response, rec.Status, rec.ConnWait = res.start, res.arrival(), res.end, res.status, res.connWait
+	rec.Code, rec.ConnFailure, rec.Conn = res.code, res.connFailure, res.conn
 	if res.err != nil {
 		rec.TransportErr = res.err.Error()
 	}
@@ -691,7 +701,7 @@ func (w *writer) do(ctx context.Context, p eventPlan) writeRec {
 		}
 	}
 	if !res.ok() {
-		w.lg.Printf("write %s %s: %d %s %v", p.kind, is.Key, res.status, trunc(res.body), res.err)
+		w.lg.Printf("write %s %s: %d %s %v on %s", p.kind, is.Key, res.status, trunc(res.body), res.err, res.conn)
 	}
 	return rec
 }

@@ -58,7 +58,6 @@ class IdleNats implements ChannelConnection {
 
   async *status(): AsyncGenerator<ChannelConnectionStatus> {}
 
-  /** Never closed for good. */
   closed(): Promise<Error | undefined> {
     return new Promise(() => undefined)
   }
@@ -79,7 +78,6 @@ function interest(): Interest {
   }
 }
 
-/** The listener's answer to a registration: the interest, and this session's own consumer. */
 function registered(): SubscribeResult {
   return {
     ...interest(),
@@ -107,7 +105,7 @@ test("reasserts a restored role after a successful registration heartbeat loses 
     setRole: async (input) => {
       setRoles.push(input)
       if (setRoles.length === 2) reasserted.resolve()
-      return { claimed: true, interest: interest() }
+      return { claimed: true, interest: interest(), warnings: [] }
     },
     getRole: async () => ({ role: "reviewer", holder: "ses_lost", last_seen: 1, state: "live" }),
   }
@@ -154,10 +152,9 @@ test("runs the regain hook once a heartbeat's soft claim takes the held role bac
     unregisterSession: async () => undefined,
     setRole: async () => {
       holder = "ses_current"
-      return { claimed: true, interest: interest() }
+      return { claimed: true, interest: interest(), warnings: [] }
     },
     getRole: async () => {
-      // Healthy ticks see this session; the listener then loses the claim once.
       const answer = { role: "legion-claim", holder, last_seen: 1, state: "live" } as const
       if (holder === "ses_current" && regains.length === 0) holder = "ses_lost"
       return answer
@@ -206,7 +203,7 @@ test("the role read's 404 still means no live holder: the kept lane changed only
     getInterest: async () => interest(),
     unsubscribe: async () => undefined,
     unregisterSession: async () => undefined,
-    setRole: async () => ({ claimed: true, interest: interest() }),
+    setRole: async () => ({ claimed: true, interest: interest(), warnings: [] }),
     getRole: async () => {
       if (!unclaimed) {
         return { role: "legion-claim", holder: "ses_current", last_seen: 1, state: "live" } as const
@@ -329,9 +326,8 @@ test("a refusal naming this session under another process keeps the record, asks
     setRole: async (input) => {
       claims.push(input)
       if (staleClaimLive) return { claimed: false, holder: "ses_current" }
-      return { claimed: true, interest: interest() }
+      return { claimed: true, interest: interest(), warnings: [] }
     },
-    // The lookup names this session, under the process that claimed it: the other `claude`.
     getRole: async () => ({
       role: "legion-claim",
       holder: "ses_current",
@@ -411,7 +407,7 @@ test("a lookup marked handed back makes the heartbeat claim the role again and k
       claims.push(input)
       // The fresh claim clears the mark, as the listener's does.
       handedBack = false
-      return { claimed: true, interest: interest() }
+      return { claimed: true, interest: interest(), warnings: [] }
     },
     // This session and this very process — and the hand-back mark, which is why it is no hold.
     getRole: async () => ({
@@ -505,7 +501,6 @@ test("the age sweep does not reach the record of a process still pressing its re
   try {
     await session.rememberRole("legion-claim")
     await waitFor(async () => claims.length >= 1, "the first refusal")
-    // Aged as a record would be whose role nothing confirmed for thirty days.
     const past = new Date(Date.now() - STATE_FILE_MAX_AGE_MS - 60_000)
     await utimes(roleFile, past, past)
     await waitFor(
@@ -535,7 +530,6 @@ test("a role taken while a heartbeat's refused claim of the old role is still ou
   const stateDirectory = scratchState()
   const OLD = "reviewer"
   const NEW = "legion-claim"
-  // The heartbeat's soft claim of the old role, held until the test answers it.
   const oldClaim = Promise.withResolvers<{ claimed: false; holder: string }>()
   const oldClaimAsked = Promise.withResolvers<void>()
   let interestReads = 0
@@ -548,7 +542,7 @@ test("a role taken while a heartbeat's refused claim of the old role is still ou
     unsubscribe: async () => undefined,
     unregisterSession: async () => undefined,
     setRole: async (input) => {
-      if (input.role !== OLD) return { claimed: true, interest: interest() }
+      if (input.role !== OLD) return { claimed: true, interest: interest(), warnings: [] }
       oldClaimAsked.resolve()
       return oldClaim.promise
     },
@@ -615,6 +609,70 @@ test("a role taken while a heartbeat's refused claim of the old role is still ou
     })
   } finally {
     oldClaim.resolve({ claimed: false, holder: "ses_newer" })
+    await session.shutdown()
+  }
+})
+
+// A heartbeat body is past its stop check, its read of the held role on the wire, when the
+// session's shutdown begins, and the listener then answers that another session holds the role.
+// The body sends no claim after the shutdown began, and the regain hook does not run (R24 of
+// dispatch://INFRA-3589): the DELETE follows, and no heartbeat renews what a claim would take.
+test("a heartbeat body past its stop check when the shutdown begins makes no role write after it", async () => {
+  const stateDirectory = scratchState()
+  let shutdownBegan = false
+  const claimsAfterShutdown: unknown[] = []
+  const readOut = Promise.withResolvers<void>()
+  const readAnswered = Promise.withResolvers<void>()
+  const client: FakeClient = {
+    subscribe: async () => registered(),
+    getInterest: async () => interest(),
+    unsubscribe: async () => undefined,
+    unregisterSession: async () => undefined,
+    setRole: async (input) => {
+      if (shutdownBegan) claimsAfterShutdown.push(input)
+      return { claimed: true, interest: interest(), warnings: [] }
+    },
+    // The listener lost the claim and names another session, so the body would claim it back.
+    // The read is answered only once the test lets it go, after the shutdown began.
+    getRole: async (role) => {
+      readOut.resolve()
+      await readAnswered.promise
+      return { role, holder: "ses_lost", last_seen: 1, state: "live" as const }
+    },
+  }
+  const session = await startChannelSession({
+    identity: new SessionIdentity("ses_current", "/tmp"),
+    connection: new IdleNats(),
+    notifier,
+    capabilities: testCapabilities,
+    client,
+    heartbeatMs: 25,
+    configFile: { path: join(stateDirectory, "envoy.json"), error: null },
+    stateDirectory,
+    clientInstanceID: INSTANCE,
+    pluginName: "@sjawhar/claude-envoy",
+    pluginVersion: "source",
+  })
+  const regains: string[] = []
+  session.onRoleRegained(async (role, reason) => {
+    regains.push(`${role} ${reason}`)
+  })
+
+  try {
+    await session.rememberRole("legion-claim")
+    await readOut.promise
+
+    shutdownBegan = true
+    const stopping = session.shutdown()
+    readAnswered.resolve()
+    // The shutdown waits out the heartbeat body, and a regain hook the body fired has been
+    // called by then: it runs one microtask after it fired, before the body's chain settles.
+    await stopping
+
+    expect(claimsAfterShutdown).toEqual([])
+    expect(regains).toEqual([])
+  } finally {
+    readAnswered.resolve()
     await session.shutdown()
   }
 })

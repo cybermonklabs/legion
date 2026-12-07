@@ -7,7 +7,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -15,9 +14,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The near_copy_checks record: one row for each answer the near-copy gate gives a create, read
@@ -51,7 +53,7 @@ func sha256Hex(text string) string {
 // the text it refused and what it named; each create that went in names its issue.
 func TestNearCopyChecksRecordEveryAnswerOfTheGate(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, _ := newDuplicateTestHandler(t)
 	createDuplicateTestProject(t, handler, "TEST")
 	title := "Astrolabe calibration drifts after a reseat"
 
@@ -99,6 +101,14 @@ func TestNearCopyChecksRecordEveryAnswerOfTheGate(t *testing.T) {
 			t.Fatalf("row %d = %+v, want %+v (all rows %+v)", index, got[index], expected[index], got)
 		}
 	}
+	// Every read answered, so each row, the refusal's too, ends at the score step and holds how
+	// long its read took.
+	for index, check := range page.Checks {
+		if check.ReadMS == nil || *check.ReadMS < 0 || deref(check.ReadStage) != nearCopyStageScore {
+			t.Fatalf("row %d holds read_ms set %t, read_stage %q, want a read time and %q",
+				index, check.ReadMS != nil, deref(check.ReadStage), nearCopyStageScore)
+		}
+	}
 
 	refused := page.Checks[1]
 	if refused.Spec != nil || refused.Title != title {
@@ -108,8 +118,9 @@ func TestNearCopyChecksRecordEveryAnswerOfTheGate(t *testing.T) {
 		t.Fatalf("refused row = %+v", refused)
 	}
 	if one := nearCopyCheckOf(t, handler, refused.ID); one.Spec == nil || *one.Spec != duplicateSpecAstrolabe ||
-		one.ID != refused.ID || one.Outcome != nearCopyRefused {
-		t.Fatalf("refused row read by id = %+v, want it with the spec it refused", one)
+		one.ID != refused.ID || one.Outcome != nearCopyRefused || one.ReadMS == nil ||
+		*one.ReadMS != *refused.ReadMS || deref(one.ReadStage) != nearCopyStageScore {
+		t.Fatalf("refused row read by id = %+v, want it with the spec it refused and the page's read time and step", one)
 	}
 	if one := nearCopyCheckOf(t, handler, page.Checks[3].ID); one.Spec != nil || one.Issue == nil || *one.Issue != plain.Key {
 		t.Fatalf("passed row read by id = %+v, want %s and no spec, which its issue holds", one, plain.Key)
@@ -137,7 +148,7 @@ func TestNearCopyChecksRecordEveryAnswerOfTheGate(t *testing.T) {
 // A nudge is recorded as one, with the closest issue below the refusal bar.
 func TestNearCopyChecksRecordANudge(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, _ := newDuplicateTestHandler(t)
 	fixture := newDuplicateVocabulary(t, handler, "NUDGE", (duplicateNudgeScore+duplicateRefuseScore)/2)
 
 	nudged := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
@@ -158,10 +169,12 @@ func TestNearCopyChecksRecordANudge(t *testing.T) {
 }
 
 // A create whose check did not answer is recorded as not made, with why; a create naming a
-// GitHub issue runs no gate and leaves no row.
+// GitHub issue runs no gate and leaves no row. Only the near-copy read is held: a lock
+// on search_term_stats also stalls the later related-item check, which is not under test.
 func TestNearCopyChecksRecordACheckNotMadeAndNoneForAnExternalCreate(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	fake := clocktest.New(fakeClockEpoch)
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake})
 	createDuplicateTestProject(t, handler, "TEST")
 	requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "title": "Astrolabe calibration drifts after a reseat",
@@ -172,22 +185,19 @@ func TestNearCopyChecksRecordACheckNotMadeAndNoneForAnExternalCreate(t *testing.
 		"spec": duplicateSpecAstrolabe,
 	}))
 
-	served.duplicateBound = 200 * time.Millisecond
-	lockTx, err := database.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatalf("begin the lock transaction: %v", err)
-	}
-	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
-	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
-		t.Fatalf("lock search_term_stats: %v", err)
-	}
-	unchecked := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
+	const bound = 200 * time.Millisecond
+	served.duplicateBound = bound
+	standIn := gateBoundStandIn{began: make(chan context.Context, 1)}
+	served.beforeDuplicateRead = standIn.read
+	deadline := fake.Now().Add(bound)
+	answered := createIssueOnTheSide(t, handler, map[string]any{
 		"project": "TEST", "title": "Astrolabe calibration drifts after a reseat",
 		"spec": duplicateSpecAstrolabe, "force": true,
-	}))
-	if err := lockTx.Rollback(context.Background()); err != nil {
-		t.Fatalf("release search_term_stats: %v", err)
-	}
+	})
+	testwait.Receive(t, "the forced create's gate read to begin", standIn.began)
+	fake.AwaitArmedAt(t, "the forced create's gate bound", deadline)
+	fake.Set(deadline)
+	unchecked := requireCreatedIssue(t, testwait.Receive(t, "the forced create to answer unchecked", answered))
 
 	page := nearCopyChecksOf(t, handler, url.Values{"project": {"TEST"}})
 	if len(page.Checks) != 2 {
@@ -198,16 +208,95 @@ func TestNearCopyChecksRecordACheckNotMadeAndNoneForAnExternalCreate(t *testing.
 		!row.Force || row.Issue == nil || *row.Issue != unchecked.Key || len(row.Candidates) != 0 {
 		t.Fatalf("unchecked row = %+v", row)
 	}
+	// On the fake, the read time is exactly the bound, regardless of the time spent
+	// writing the issue. The stand-in holds the connect step, before any SQL runs.
+	if readMS, stage := row.ReadMS, deref(row.ReadStage); readMS == nil || *readMS != int(bound.Milliseconds()) ||
+		stage != nearCopyStageConnect {
+		t.Fatalf("unchecked row = %+v, want read_stage %q and read_ms %d", row, nearCopyStageConnect, bound.Milliseconds())
+	}
+}
+
+// gateTermReadWaiting is the backend of this test's database whose term pick (relatedTermsSQL)
+// waits for a lock on search_term_stats, or 0 when none does.
+func gateTermReadWaiting(t *testing.T, ctx context.Context, database *store.Store) int {
+	t.Helper()
+	var pid int
+	err := database.Pool.QueryRow(ctx, `
+		select l.pid from pg_locks l join pg_stat_activity a on a.pid = l.pid
+		 where not l.granted and l.relation = 'search_term_stats'::regclass
+		   and l.database = (select oid from pg_database where datname = current_database())
+		   and a.query like '%search_document_text($2::text)%'
+		 limit 1`).Scan(&pid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0
+	}
+	if err != nil {
+		t.Fatalf("read the waiters on search_term_stats: %v", err)
+	}
+	return pid
+}
+
+// A read that does not answer names the step it was waiting at. The server clock is held and
+// the test keeps its long statement_timeout so it can cancel the statement itself.
+// It holds search_term_stats, sees the term pick wait for it, and cancels that statement
+// (SQLSTATE 57014, nearCopyBoundHit). It releases the lock before the related-item check needs it.
+func TestNearCopyChecksRecordTheStepAReadWaitedAt(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{
+		clock: clocktest.Held(), duplicateBound: nearCopyVerdictBound(t),
+	})
+	createDuplicateTestProject(t, handler, "STEP")
+	lockTx, err := database.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin the lock transaction: %v", err)
+	}
+	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
+	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
+		t.Fatalf("lock search_term_stats: %v", err)
+	}
+	answered := createIssueOnTheSide(t, handler, map[string]any{
+		"project": "STEP", "title": "Astrolabe calibration drifts after a reseat", "spec": duplicateSpecAstrolabe,
+	})
+	ctx := testwait.Context(t)
+	reader := testwait.Until(t, "the gate's term pick to wait for search_term_stats", func() (int, bool) {
+		pid := gateTermReadWaiting(t, ctx, database)
+		return pid, pid != 0
+	})
+	var cancelled bool
+	if err := database.Pool.QueryRow(ctx, `select pg_cancel_backend($1)`, reader).Scan(&cancelled); err != nil || !cancelled {
+		t.Fatalf("cancel the gate's term pick on backend %d: cancelled %t, %v", reader, cancelled, err)
+	}
+	// The lock is let go only once the cancelled statement waits no more, so the read cannot take
+	// the lock and answer instead.
+	testwait.Until(t, "the cancelled term pick to stop waiting", func() (int, bool) {
+		pid := gateTermReadWaiting(t, ctx, database)
+		return pid, pid != reader
+	})
+	if err := lockTx.Rollback(context.Background()); err != nil {
+		t.Fatalf("release search_term_stats: %v", err)
+	}
+	created := requireCreatedIssue(t, testwait.Receive(t, "the create's answer", answered))
+
+	page := nearCopyChecksOf(t, handler, url.Values{"project": {"STEP"}})
+	if len(page.Checks) != 1 {
+		t.Fatalf("rows = %+v, want the one create's", page.Checks)
+	}
+	row := page.Checks[0]
+	if row.Outcome != nearCopyNotMade || deref(row.Reason) != nearCopyNotMadeBound || deref(row.Issue) != created.Key ||
+		deref(row.ReadStage) != nearCopyStageTerms || row.ReadMS == nil {
+		t.Fatalf("row = %+v (reason %q, read_stage %q, read_ms set %t), want %s not made, bound, at %q with a read time",
+			row, deref(row.Reason), deref(row.ReadStage), row.ReadMS != nil, created.Key, nearCopyStageTerms)
+	}
 }
 
 // createWaitsForNearCopyChecks reports whether a create's transaction waits for a lock on this
 // test's near_copy_checks: a backend that holds the lock its issue insert took on issues and waits
 // on near_copy_checks. A refusal's write runs outside any create transaction and holds no lock on
 // issues, so it is never this backend.
-func createWaitsForNearCopyChecks(t *testing.T, database *store.Store) bool {
+func createWaitsForNearCopyChecks(t *testing.T, ctx context.Context, database *store.Store) bool {
 	t.Helper()
 	var waiting bool
-	if err := database.Pool.QueryRow(context.Background(), `
+	if err := database.Pool.QueryRow(ctx, `
 		select exists (
 		  select 1 from pg_locks l
 		   where not l.granted and l.relation = 'near_copy_checks'::regclass
@@ -223,10 +312,12 @@ func createWaitsForNearCopyChecks(t *testing.T, database *store.Store) bool {
 // A refusal is answered only once its row is written, so a count of refused rows misses no 409.
 // While near_copy_checks cannot take a row, a near copy that would be refused goes in instead,
 // unchecked: its answer names the issue the refusal would have named, and its row, written in the
-// create's own transaction, waits for the table and commits with the create.
+// create's own transaction, waits for the table and commits with the create. The test moves
+// the server's clock to the refusal write's bound while the write is blocked.
 func TestNearCopyChecksARefusalThatCannotBeRecordedRefusesNothing(t *testing.T) {
 	t.Parallel()
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
+	fake := clocktest.New(fakeClockEpoch)
+	handler, database, _ := newTestServer(t, testServerOptions{clock: fake, duplicateBound: nearCopyVerdictBound(t)})
 	createDuplicateTestProject(t, handler, "TEST")
 	title := "Astrolabe calibration drifts after a reseat"
 	first := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
@@ -241,33 +332,27 @@ func TestNearCopyChecksARefusalThatCannotBeRecordedRefusesNothing(t *testing.T) 
 	if _, err := lockTx.Exec(context.Background(), "lock table near_copy_checks in access exclusive mode"); err != nil {
 		t.Fatalf("lock near_copy_checks: %v", err)
 	}
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- createIssueRequest(t, handler, map[string]any{
-			"project": "TEST", "title": title, "spec": duplicateSpecAstrolabe,
-		})
-	}()
-	// The refusal's write waits for the table until its bound ends it, and only then does the
-	// create's transaction begin; the table is let go once that transaction's write waits, so the
-	// refusal's write cannot have landed and the create's write is the one that lands.
-	deadline := time.Now().Add(30 * time.Second)
-	for !createWaitsForNearCopyChecks(t, database) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the create's transaction did not wait for near_copy_checks in 30 s")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	answered := createIssueOnTheSide(t, handler, map[string]any{
+		"project": "TEST", "title": title, "spec": duplicateSpecAstrolabe,
+	})
+	firstWrite := awaitNearCopyInsert(t, database)
+	end := fake.Now().Add(nearCopyRecordTimeout)
+	fake.AwaitArmedAt(t, "the refusal record's bound", end)
+	fake.Set(end)
+	// Wait for both the cancellation and the create's own write before letting go of the table.
+	awaitNearCopyInsertCancelled(t, database, firstWrite)
+	ctx := testwait.Context(t)
+	testwait.Until(t, "the create's transaction to wait for near_copy_checks", func() (bool, bool) {
+		waiting := createWaitsForNearCopyChecks(t, ctx, database)
+		return waiting, waiting
+	})
 	if err := lockTx.Rollback(context.Background()); err != nil {
 		t.Fatalf("release near_copy_checks: %v", err)
 	}
-	response := <-answered
+	response := testwait.Receive(t, "the create's answer once near_copy_checks is released", answered)
 
 	created := requireCreatedIssue(t, response)
-	suggestions := decodeBody[struct {
-		Advice struct {
-			Suggestions model.Suggestions `json:"suggestions"`
-		} `json:"advice"`
-	}](t, response).Advice.Suggestions
+	suggestions := createdSuggestions(t, response)
 	if suggestions.NearCopyCheck != nearCopyCheckUnrecorded(model.DuplicateCandidate{Key: first.Key, Title: title}) {
 		t.Fatalf("create %s's near_copy_check = %q, want the unrecorded refusal of %s", created.Key,
 			suggestions.NearCopyCheck, first.Key)
@@ -302,7 +387,7 @@ func TestNearCopyChecksARefusalThatCannotBeRecordedRefusesNothing(t *testing.T) 
 // could not read (putUnseenRefusal).
 func TestNearCopyChecksARefusalRowTheServerCannotConfirmGivesWayToTheCreate(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, database, _, served := newRegisteredTestServer(t, nearCopyVerdictOptions(t))
 	createDuplicateTestProject(t, handler, "TEST")
 	title := "Astrolabe calibration drifts after a reseat"
 	first := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
@@ -354,15 +439,13 @@ func putUnseenRefusal(t *testing.T, database *store.Store, id, title string) {
 		duplicateRefuseScore, duplicateNudgeScore); err != nil {
 		t.Fatalf("put the unseen refusal's row in place: %v", err)
 	}
-	for _, statement := range []string{
-		`create function near_copy_checks_lose_refusal() returns trigger language plpgsql as $$
-		begin raise exception 'the refusal''s answer was lost'; end $$`,
-		`create trigger near_copy_checks_lose_refusal before insert on near_copy_checks
-		  for each row when (new.outcome = 'refused') execute function near_copy_checks_lose_refusal()`,
-	} {
-		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
-			t.Fatalf("make the refusal's write err: %v", err)
-		}
+	if _, err := database.Pool.Exec(t.Context(), `
+		create function near_copy_checks_lose_refusal() returns trigger language plpgsql as $$
+		begin raise exception 'the refusal''s answer was lost'; end $$;
+		create trigger near_copy_checks_lose_refusal before insert on near_copy_checks
+		  for each row when (new.outcome = 'refused') execute function near_copy_checks_lose_refusal()
+	`); err != nil {
+		t.Fatalf("make the refusal's write err: %v", err)
 	}
 }
 
@@ -371,7 +454,7 @@ func putUnseenRefusal(t *testing.T, database *store.Store, id, title string) {
 // row stands beside no issue. So the refusal and the issue never both stand.
 func TestNearCopyChecksACreateWhoseRowCannotReplaceTheRefusalIsNotAdmitted(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, database, _, served := newRegisteredTestServer(t, nearCopyVerdictOptions(t))
 	createDuplicateTestProject(t, handler, "TEST")
 	title := "Astrolabe calibration drifts after a reseat"
 	requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
@@ -380,15 +463,13 @@ func TestNearCopyChecksACreateWhoseRowCannotReplaceTheRefusalIsNotAdmitted(t *te
 
 	const id = "7a2b3c4d-5e6f-4a1b-9c2d-3e4f5a6b7c8d"
 	putUnseenRefusal(t, database, id, title)
-	for _, statement := range []string{
-		`create function near_copy_checks_keep_refusal() returns trigger language plpgsql as $$
-		begin raise exception 'the refused row cannot be replaced'; end $$`,
-		`create trigger near_copy_checks_keep_refusal before update on near_copy_checks
-		  for each row execute function near_copy_checks_keep_refusal()`,
-	} {
-		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
-			t.Fatalf("make the refused row's replacement fail: %v", err)
-		}
+	if _, err := database.Pool.Exec(t.Context(), `
+		create function near_copy_checks_keep_refusal() returns trigger language plpgsql as $$
+		begin raise exception 'the refused row cannot be replaced'; end $$;
+		create trigger near_copy_checks_keep_refusal before update on near_copy_checks
+		  for each row execute function near_copy_checks_keep_refusal()
+	`); err != nil {
+		t.Fatalf("make the refused row's replacement fail: %v", err)
 	}
 	served.nearCopyRowID = func() string { return id }
 
@@ -400,18 +481,16 @@ func TestNearCopyChecksACreateWhoseRowCannotReplaceTheRefusalIsNotAdmitted(t *te
 			response.Code, response.Body.String())
 	}
 	var issues int
-	if err := database.Pool.QueryRow(context.Background(),
-		`select count(*) from issues where project_key = 'TEST'`).Scan(&issues); err != nil {
-		t.Fatalf("count TEST's issues: %v", err)
+	var outcome string
+	var issue *string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select (select count(*) from issues where project_key = 'TEST'), outcome, issue_key
+		  from near_copy_checks where id = $1::uuid
+	`, id).Scan(&issues, &outcome, &issue); err != nil {
+		t.Fatalf("read TEST's issue count and the row under %s: %v", id, err)
 	}
 	if issues != 1 {
 		t.Fatalf("TEST holds %d issues, want only the first: the create was admitted", issues)
-	}
-	var outcome string
-	var issue *string
-	if err := database.Pool.QueryRow(context.Background(),
-		`select outcome, issue_key from near_copy_checks where id = $1::uuid`, id).Scan(&outcome, &issue); err != nil {
-		t.Fatalf("read the row under %s: %v", id, err)
 	}
 	if outcome != nearCopyRefused || issue != nil {
 		t.Fatalf("row under %s = %s naming %v, want the refusal, naming no issue", id, outcome, issue)
@@ -421,7 +500,7 @@ func TestNearCopyChecksACreateWhoseRowCannotReplaceTheRefusalIsNotAdmitted(t *te
 // The route pages by id, refuses a cursor that is no row of the project, and needs a project.
 func TestNearCopyChecksPagesAndRefusesBadQueries(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held(), duplicateBound: nearCopyVerdictBound(t)})
 	createDuplicateTestProject(t, handler, "TEST")
 	createDuplicateTestProject(t, handler, "OTHER")
 	for _, title := range []string{"Astrolabe drifts", "Weighbridge loses power", "Orchard crates pile up"} {
@@ -441,7 +520,8 @@ func TestNearCopyChecksPagesAndRefusesBadQueries(t *testing.T) {
 	if len(second.Checks) != 1 || second.Checks[0].ID != all.Checks[2].ID || second.NextAfter != nil {
 		t.Fatalf("second page = %+v", second)
 	}
-	future := nearCopyChecksOf(t, handler, url.Values{"project": {"TEST"}, "from": {time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}})
+	after := databaseNow(t, database.Pool).Add(time.Second).UTC().Format(time.RFC3339)
+	future := nearCopyChecksOf(t, handler, url.Values{"project": {"TEST"}, "from": {after}})
 	if len(future.Checks) != 0 || future.From == nil {
 		t.Fatalf("a window after every row = %+v", future)
 	}
@@ -500,13 +580,58 @@ func nearCopyOutcomesOf(t *testing.T, database *store.Store, issue string) []str
 	return outcomes
 }
 
+// nearCopyInsert identifies one attempt even if a retry reuses its connection.
+type nearCopyInsert struct {
+	pid   int
+	start time.Time
+}
+
+func awaitNearCopyInsert(t *testing.T, database *store.Store) nearCopyInsert {
+	t.Helper()
+	ctx := testwait.Context(t)
+	return testwait.Until(t, "the first near-copy insert waiting for the table lock", func() (nearCopyInsert, bool) {
+		var first nearCopyInsert
+		err := database.Pool.QueryRow(ctx, `
+			select a.pid, a.query_start
+			  from pg_locks l join pg_stat_activity a on a.pid = l.pid
+			 where l.database = (select oid from pg_database where datname = current_database())
+			   and l.relation = 'near_copy_checks'::regclass and not l.granted
+			   and a.query like '%insert into near_copy_checks%'
+			 order by a.query_start limit 1
+		`).Scan(&first.pid, &first.start)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return first, false
+		}
+		if err != nil {
+			t.Fatalf("read the waiting inserts: %v", err)
+		}
+		return first, true
+	})
+}
+
+func awaitNearCopyInsertCancelled(t *testing.T, database *store.Store, first nearCopyInsert) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	testwait.Until(t, "the first near-copy insert to stop after cancellation", func() (bool, bool) {
+		var waiting bool
+		if err := database.Pool.QueryRow(ctx, `
+			select exists (select from pg_stat_activity
+			 where pid = $1 and query_start = $2 and state = 'active')
+		`, first.pid, first.start).Scan(&waiting); err != nil {
+			t.Fatalf("read the first attempt: %v", err)
+		}
+		return waiting, !waiting
+	})
+}
+
 // A create's row held up past its second, here by a lock on near_copy_checks such as a migration
 // takes on a table the insert locks, is tried once more in the background: the create answers at
-// once, and the row is written once the lock is released. The lock is held until the first
-// attempt's insert is cancelled, so the row is the retry's.
+// once, and the row is written once the lock is released. The test moves the server clock to
+// the first attempt's deadline and holds the lock until that insert is cancelled.
 func TestNearCopyChecksARowHeldUpPastItsSecondIsWrittenOnceTheLockIsReleased(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	fake := clocktest.New(fakeClockEpoch)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake, duplicateBound: nearCopyVerdictBound(t)})
 	createDuplicateTestProject(t, handler, "TEST")
 
 	lockTx, err := database.Pool.Begin(context.Background())
@@ -517,62 +642,24 @@ func TestNearCopyChecksARowHeldUpPastItsSecondIsWrittenOnceTheLockIsReleased(t *
 	if _, err := lockTx.Exec(context.Background(), "lock table near_copy_checks in access exclusive mode"); err != nil {
 		t.Fatalf("lock near_copy_checks: %v", err)
 	}
-	poll := func(what string, done func() bool) {
-		t.Helper()
-		deadline := time.Now().Add(10 * time.Second)
-		for !done() {
-			if time.Now().After(deadline) {
-				t.Fatalf("%s: not within 10s", what)
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-	}
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- createIssueRequest(t, handler, map[string]any{
-			"project": "TEST", "title": "Orchard pickers cannot log a crate", "spec": duplicateSpecHarvest,
-		})
-	}()
-	// The first attempt is the backend whose insert waits on the lock before the create answers;
-	// the retry's insert, which may run on the same connection, starts a second after it.
-	var firstPID int
-	var firstStart time.Time
-	poll("the row's first attempt waiting on the lock", func() bool {
-		err := database.Pool.QueryRow(context.Background(), `
-			select pid, query_start from pg_stat_activity
-			 where datname = current_database() and state = 'active' and pid <> pg_backend_pid()
-			   and query like '%insert into near_copy_checks%'
-			 order by query_start limit 1
-		`).Scan(&firstPID, &firstStart)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false
-		}
-		if err != nil {
-			t.Fatalf("read the waiting inserts: %v", err)
-		}
-		return true
+	answered := createIssueOnTheSide(t, handler, map[string]any{
+		"project": "TEST", "title": "Orchard pickers cannot log a crate", "spec": duplicateSpecHarvest,
 	})
-	created := requireCreatedIssue(t, <-answered)
+	firstWrite := awaitNearCopyInsert(t, database)
+	end := fake.Now().Add(nearCopyRecordTimeout)
+	fake.AwaitArmedAt(t, "the first record attempt's bound", end)
+	fake.Set(end)
+	created := requireCreatedIssue(t, testwait.Receive(t, "the create's answer with the record still blocked", answered))
 	if got := served.relatedRecordRetrying.Load(); got != 1 {
 		t.Fatalf("records being retried after the create answered = %d, want 1 (its row's first attempt held up by the lock)", got)
 	}
-	poll("the first attempt's insert cancelled", func() bool {
-		var waiting bool
-		if err := database.Pool.QueryRow(context.Background(), `
-			select exists (select from pg_stat_activity
-			 where pid = $1 and query_start = $2 and state = 'active')
-		`, firstPID, firstStart).Scan(&waiting); err != nil {
-			t.Fatalf("read the first attempt: %v", err)
-		}
-		return !waiting
-	})
+	awaitNearCopyInsertCancelled(t, database, firstWrite)
 	if err := lockTx.Rollback(context.Background()); err != nil {
 		t.Fatalf("release near_copy_checks: %v", err)
 	}
-	var outcomes []string
-	poll("the create's row written after the lock's release", func() bool {
-		outcomes = nearCopyOutcomesOf(t, database, created.Key)
-		return len(outcomes) > 0
+	outcomes := testwait.Until(t, "the create's row written after the lock's release", func() ([]string, bool) {
+		rows := nearCopyOutcomesOf(t, database, created.Key)
+		return rows, len(rows) > 0
 	})
 	if len(outcomes) != 1 || outcomes[0] != nearCopyPassed {
 		t.Fatalf("rows of %s = %v, want one, passed", created.Key, outcomes)
@@ -613,6 +700,7 @@ func TestNearCopyChecksAWriteThatFindsItsOwnRowHasLanded(t *testing.T) {
 // A create's row that cannot be written for a reason no retry cures is logged and dropped: the
 // create still answers 201 and stands, with no row and no retry.
 func TestNearCopyChecksARowThatCannotBeWrittenIsLoggedAndTheCreateStands(t *testing.T) {
+	// Not parallel: it swaps the default logger.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	createDuplicateTestProject(t, handler, "TEST")
 	for _, statement := range []string{
@@ -626,9 +714,7 @@ func TestNearCopyChecksARowThatCannotBeWrittenIsLoggedAndTheCreateStands(t *test
 		}
 	}
 	logs := &storetest.LockedLog{}
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
+	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 
 	created := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "title": "Orchard pickers cannot log a crate", "spec": duplicateSpecHarvest,

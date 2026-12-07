@@ -13,33 +13,36 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 func TestAzureLoginReleaseIsDisabledWithoutConfiguredSecret(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "azure-token")
 	const token = "ey" + "JhbGciOiJSUzI1NiJ9.ey" + "JleHAiOjQxMDI0NDQ4MDB9.c2lnbmF0dXJl"
 	if err := os.WriteFile(file, []byte(token), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	stored := policytest.TypeSecret("AZURE_LOGIN", fixtureOperator, policy.TierHuman, policy.TypeAzureLogin, `{"tenant_id":"tenant","client_id":"client"}`)
-	local := secrets.NewLocal(stored)
+	local := memory.New(stored)
 	set, err := policytest.Loader(local).Load(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	machine := &Machine{
 		Policy:  policytest.Current(t, local),
-		Secrets: policytest.Store(local),
+		Secrets: local,
 		Minters: map[string]Minter{policy.TypeAzureLogin: (secrets.AzureLogin{TokenFile: file}).Mint},
 	}
 	secret := set.Secrets["AZURE_LOGIN"]
-	value, err := machine.release(t.Context(), requestedSecret{name: secret.Name, source: secret.Source, decision: policy.Approval}, secret)
+	value, _, err := machine.release(t.Context(), requestedSecret{name: secret.Name, source: secret.Source, decision: policy.Approval}, secret)
 	if value.Value != "" || !errors.Is(err, ErrMintFailed) || secrets.MintErrorClass(err) != "refused" {
 		t.Fatalf("release returned class %s, value present %t; want refused mint and no token", secrets.MintErrorClass(err), value.Value != "")
 	}
 }
 
 func TestAzureLoginReleaseUsesThePolicySecretNameAndTier(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "azure-token")
 	const token = "ey" + "JhbGciOiJSUzI1NiJ9.ey" + "JleHAiOjQxMDI0NDQ4MDB9.c2lnbmF0dXJl"
 	if err := os.WriteFile(file, []byte(token), 0o600); err != nil {
@@ -62,7 +65,7 @@ func TestAzureLoginReleaseUsesThePolicySecretNameAndTier(t *testing.T) {
 				stored.Tags[policy.TagOwner] = fixtureService
 				stored.Tags[policy.TagTier] = policy.TierAgent
 			}
-			local := secrets.NewLocal(stored)
+			local := memory.New(stored)
 			set, err := policytest.Loader(local, fixtureService).Load(t.Context())
 			if err != nil {
 				t.Fatal(err)
@@ -91,10 +94,10 @@ func TestAzureLoginReleaseUsesThePolicySecretNameAndTier(t *testing.T) {
 			}
 			machine := &Machine{
 				Policy:  policytest.Current(t, local, fixtureService),
-				Secrets: policytest.Store(local),
+				Secrets: local,
 				Minters: map[string]Minter{policy.TypeAzureLogin: (secrets.AzureLogin{TokenFile: file, SecretName: "AZURE_LOGIN"}).Mint},
 			}
-			value, err := machine.release(t.Context(), granted, secret)
+			value, _, err := machine.release(t.Context(), granted, secret)
 			if row.allowed {
 				var got map[string]string
 				if err != nil || json.Unmarshal([]byte(value.Value), &got) != nil || got["federated_token"] != token {
@@ -114,6 +117,7 @@ func TestAzureLoginReleaseUsesThePolicySecretNameAndTier(t *testing.T) {
 // a shape this test made up - while the session's document keeps both in the clear, as az
 // needs them. A value of another kind carries none.
 func TestAnAzureLoginSplitCarriesTheApplicationAndTenantItsDocumentNames(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "azure-token")
 	const token = "ey" + "JhbGciOiJSUzI1NiJ9.ey" + "JleHAiOjQxMDI0NDQ4MDB9.c2lnbmF0dXJl"
 	if err := os.WriteFile(file, []byte(token), 0o600); err != nil {
@@ -125,7 +129,7 @@ func TestAnAzureLoginSplitCarriesTheApplicationAndTenantItsDocumentNames(t *test
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}
-	split, err := airlockSplitOf(proxyrules.KindAzure, policy.TypeAzureLogin, "", minted.Value)
+	split, err := airlockSplitOf(proxyrules.WayExchange, policy.TypeAzureLogin, "", minted.Value)
 	if err != nil {
 		t.Fatalf("airlockSplitOf: %v", err)
 	}
@@ -149,15 +153,15 @@ func TestAnAzureLoginSplitCarriesTheApplicationAndTenantItsDocumentNames(t *test
 	}
 
 	for _, other := range []struct {
-		name      string
-		entryKind string
-		kind      string
-		value     string
+		name  string
+		way   string
+		kind  string
+		value string
 	}{
-		{"a stored value", "", "", "a-stored-value"},
-		{"a stored AWS key pair", proxyrules.KindAWS, "", `{"access_key_id":"AKIAEXAMPLE","secret_access_key":"not-a-secret"}`},
+		{"a stored value", proxyrules.WaySwap, "", "a-stored-value"},
+		{"a stored AWS key pair", proxyrules.WaySign, "", `{"access_key_id":"AKIAEXAMPLE","secret_access_key":"not-a-secret"}`},
 	} {
-		split, err := airlockSplitOf(other.entryKind, other.kind, "", other.value)
+		split, err := airlockSplitOf(other.way, other.kind, "", other.value)
 		if err != nil || split.azure != (secrets.AzureLoginValue{}) {
 			t.Errorf("%s split as %+v, %v; want no application or tenant", other.name, split.azure, err)
 		}
@@ -169,6 +173,7 @@ func TestAnAzureLoginSplitCarriesTheApplicationAndTenantItsDocumentNames(t *test
 // string is a shape refusal, released neither to the session nor to the proxy. The refusal
 // names the field and carries nothing the document holds.
 func TestAnAzureLoginThatNamesNoApplicationOrTenantIsReleasedNowhere(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct{ name, value, field string }{
 		{"no tenant_id", `{"client_id":"the-application","federated_token":"the-federated-token"}`, "tenant_id"},
 		{"an empty tenant_id", `{"tenant_id":"","client_id":"the-application","federated_token":"the-federated-token"}`, "tenant_id"},
@@ -178,7 +183,7 @@ func TestAnAzureLoginThatNamesNoApplicationOrTenantIsReleasedNowhere(t *testing.
 		{"a client_id that is no string", `{"tenant_id":"the-tenant","client_id":["the-application"],"federated_token":"the-federated-token"}`, "client_id"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			_, err := airlockSplitOf(proxyrules.KindAzure, policy.TypeAzureLogin, "", row.value)
+			_, err := airlockSplitOf(proxyrules.WayExchange, policy.TypeAzureLogin, "", row.value)
 			if !errors.Is(err, ErrAirlockValueShape) {
 				t.Fatalf("airlockSplitOf = %v; want ErrAirlockValueShape", err)
 			}

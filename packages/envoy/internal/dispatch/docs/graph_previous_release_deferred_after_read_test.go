@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A version the release before this one writes during a roll and leaves owed an index reaches the
@@ -40,6 +41,7 @@ import (
 // (indexVersionAsThePreviousRelease), and then runs this build's ticks while that release serves
 // and once it has left.
 func TestADeferredVersionThePreviousReleaseIndexesAfterThisBuildsTickReadItReachesTheStore(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 
@@ -82,13 +84,11 @@ func TestADeferredVersionThePreviousReleaseIndexesAfterThisBuildsTickReadItReach
 
 	// This build's tick reads the version's event while the version is still owed an index: the
 	// tick's first step on its own, once the safe horizon has reached the event.
-	horizon, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	if _, err := service.blockIndexHorizon().Await(horizon); err != nil {
+	if _, err := service.blockIndexHorizon().Await(testwait.Context(t)); err != nil {
 		t.Fatalf("await the event log's safe horizon: %v", err)
 	}
 	var tick BlockIndexTick
-	if _, err := service.readEventsAfterCursor(ctx, &tick); err != nil {
+	if _, _, err := service.readEventsAfterCursor(ctx, &tick); err != nil {
 		t.Fatalf("read the events after this build's cursor: %v", err)
 	}
 	t.Logf("the read of the events after this build's cursor read %d event(s), marked %d document(s), another build %t",

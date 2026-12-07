@@ -1,11 +1,19 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { renderWithQueries } from "../../__tests__/query-provider";
 import type { Artifact, Comment } from "../../api/types";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { MarginSheet } from "./MarginSheet";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 const specArtifact: Artifact = {
   created_at: "2026-09-10T00:00:00Z",
@@ -23,7 +31,7 @@ const specArtifact: Artifact = {
 };
 
 test("an issue margin offers Comments and Pinned, Comments first", () => {
-  const view = render(
+  const view = renderWithQueries(
     <MarginSheet
       model={{
         actions: {
@@ -46,6 +54,7 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
         items: {
           actionFailure: undefined,
           answeredAsksPending: false,
+          arriving: false,
           asksPending: false,
           commentsPending: false,
           commentsError: false,
@@ -150,6 +159,7 @@ test("a document owner shows the Comments tab and comment composer only", () => 
           items: {
             actionFailure: undefined,
             answeredAsksPending: false,
+            arriving: false,
             asksPending: false,
             commentsError: false,
             commentsPending: false,
@@ -290,6 +300,7 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
             items: {
               actionFailure: undefined,
               answeredAsksPending: false,
+              arriving: false,
               asksPending: false,
               commentsError: false,
               commentsPending: false,
@@ -446,6 +457,7 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
             items: {
               actionFailure: undefined,
               answeredAsksPending: false,
+              arriving: false,
               asksPending: false,
               commentsError: false,
               commentsPending: false,

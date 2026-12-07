@@ -1,10 +1,11 @@
-import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
+import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { Server, Subprocess } from "bun";
 
@@ -138,6 +139,15 @@ let proxyPort = 0;
 let origin = "";
 /** A home for every child this file starts, so none of them reads the caller's. */
 const childHome = temporaryDirectory("round-robin-proxy-home");
+/** One link, `python3`, to python3 itself, first on the PATH of each run-server.sh run below:
+ *  run-server.sh starts held-port.py with the python3 on PATH, and a mise shim there would read
+ *  `childHome` for its config, refuse the caller's mise config above the checkout as untrusted
+ *  or find no version, and exit 1 before the server starts (`hostTool`). */
+const realPython = temporaryDirectory("round-robin-proxy-python");
+const python3 = hostTool("python3");
+beforeAll(() => {
+  if (python3 !== null) symlinkSync(python3, join(realPython, "python3"));
+});
 
 afterAll(() => {
   a.server.stop(true);
@@ -447,6 +457,102 @@ describe("round-robin proxy", () => {
     expect((await reader.read()).done).toBe(true);
     expect(a.seen).toEqual([]);
   });
+  test("a request pinned to a stopped process goes to the other, and the log names the other", async () => {
+    expect((await Bun.fetch(`${origin}/_proxy/stopped/a`, { method: "POST" })).status).toBe(204);
+    expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "a" })).toBe("b");
+    expect(await answeredBy("/who", { Cookie: "dispatch-e2e-process=a" })).toBe("b");
+    expect(await answeredBy("/assets/index-1.js", { Cookie: "dispatch-e2e-page=a" })).toBe("b");
+    expect(await answeredBy("/api/v1/issues", { Cookie: "dispatch-e2e-api=a" })).toBe("b");
+    expect(await answeredBy("/unpinned")).toBe("b");
+    expect(a.seen).toEqual([]);
+    expect(b.seen.map((seen) => seen.path)).toEqual([
+      "/who",
+      "/who",
+      "/assets/index-1.js",
+      "/api/v1/issues",
+      "/unpinned",
+    ]);
+    expect(await proxyRequests()).toEqual([
+      { method: "GET", path: "/who", upstream: "b" },
+      { method: "GET", path: "/who", upstream: "b" },
+      { method: "GET", path: "/assets/index-1.js", upstream: "b" },
+      { method: "GET", path: "/api/v1/issues", upstream: "b" },
+      { method: "GET", path: "/unpinned", upstream: "b" },
+    ]);
+  });
+
+  test("a websocket upgrade pinned to a stopped process opens on the other", async () => {
+    expect((await Bun.fetch(`${origin}/_proxy/stopped/b`, { method: "POST" })).status).toBe(204);
+    const pinned = openSocket({ Cookie: "dispatch-e2e-process=b" });
+    expect(await pinned.received(1)).toEqual(["opened on a"]);
+    const unpinned = openSocket({});
+    expect(await unpinned.received(1)).toEqual(["opened on a"]);
+    expect(b.seen).toEqual([]);
+    expect((await proxySockets()).map((entry) => entry.upstream)).toEqual(["a", "a"]);
+    pinned.socket.close();
+    unpinned.socket.close();
+    await Promise.all([pinned.closed, unpinned.closed]);
+  });
+
+  test("a /_test/ request while a process is stopped goes to the other alone and answers its status", async () => {
+    expect((await Bun.fetch(`${origin}/_proxy/stopped/a`, { method: "POST" })).status).toBe(204);
+    a.hookStatus = 500;
+    b.hookStatus = 200;
+    const ok = await Bun.fetch(`${origin}/api/v1/live/_test/disconnect`, { method: "POST" });
+    expect([ok.status, await ok.text()]).toEqual([200, "hook on b"]);
+    b.hookStatus = 503;
+    const failed = await Bun.fetch(`${origin}/api/v1/live/_test/disconnect`, { method: "POST" });
+    expect([failed.status, await failed.text()]).toEqual([503, "hook on b"]);
+    expect(a.seen).toEqual([]);
+    expect(await proxyRequests()).toEqual([
+      { method: "POST", path: "/api/v1/live/_test/disconnect", upstream: "b" },
+      { method: "POST", path: "/api/v1/live/_test/disconnect", upstream: "b" },
+    ]);
+  });
+
+  test("a started process takes its pins and its turns again", async () => {
+    expect((await Bun.fetch(`${origin}/_proxy/stopped/a`, { method: "POST" })).status).toBe(204);
+    expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "a" })).toBe("b");
+    expect(await answeredBy("/who")).toBe("b");
+
+    expect((await Bun.fetch(`${origin}/_proxy/started/a`, { method: "POST" })).status).toBe(204);
+    expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "a" })).toBe("a");
+    expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "b" })).toBe("b");
+    const turns = [await answeredBy("/who"), await answeredBy("/who")];
+    expect(turns.sort()).toEqual(["a", "b"]);
+  });
+
+  test("a stop or start that names no process is refused 400, and changes nothing", async () => {
+    expect((await Bun.fetch(`${origin}/_proxy/stopped/b`, { method: "POST" })).status).toBe(204);
+    for (const path of [
+      "/_proxy/stopped/c",
+      "/_proxy/stopped/",
+      "/_proxy/stopped",
+      "/_proxy/stopped/A",
+      "/_proxy/started/c",
+      "/_proxy/started/",
+      "/_proxy/started",
+    ]) {
+      const response = await Bun.fetch(`${origin}${path}`, { method: "POST" });
+      expect(response.status, path).toBe(400);
+      expect(await response.json()).toMatchObject({
+        error: expect.stringContaining('the processes are "a" and "b"'),
+      });
+    }
+    expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "b" })).toBe("a");
+    expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "a" })).toBe("a");
+  });
+
+  test("/_proxy/reset leaves a stopped process stopped", async () => {
+    expect((await Bun.fetch(`${origin}/_proxy/stopped/a`, { method: "POST" })).status).toBe(204);
+    expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "a" })).toBe("b");
+    expect((await Bun.fetch(`${origin}/_proxy/reset`, { method: "POST" })).status).toBe(204);
+    expect(await proxyRequests()).toEqual([]);
+    expect(await proxySockets()).toEqual([]);
+    expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "a" })).toBe("b");
+    expect(await answeredBy("/who")).toBe("b");
+    expect(a.seen).toEqual([]);
+  });
 });
 
 describe("DISPATCH_E2E_PROCESSES", () => {
@@ -454,7 +560,12 @@ describe("DISPATCH_E2E_PROCESSES", () => {
     runBounded({
       argv,
       bound: "short",
-      env: { PATH: process.env.PATH ?? "", HOME: childHome, TMPDIR: tmpdir(), ...env },
+      env: {
+        PATH: `${realPython}${delimiter}${process.env.PATH ?? ""}`,
+        HOME: childHome,
+        TMPDIR: tmpdir(),
+        ...env,
+      },
       from: import.meta.url,
     });
   // A process of its own per import: the refusal is the module's evaluation, which runs once.
@@ -555,8 +666,10 @@ describe("DISPATCH_E2E_PROCESSES", () => {
         // and names its port. A previous release adopts it (legion-envoy-v20.1.0 and later), so a
         // two-build run holds B's port like A's and sets none.
         const { DISPATCH_E2E_PORT: _, ...portless } = environment;
+        if (python3 === null)
+          throw new Error("this host has no python3 on PATH that is no mise shim");
         const held = await run(["bash", runServer], portless);
-        expect(held.code).toBe(0);
+        expect(held.code, held.stderr).toBe(0);
         const port = /DISPATCH_PORT=([1-9][0-9]*) /.exec(held.stdout)?.[1];
         expect(port).toBeDefined();
         expect(held.stdout).toBe(

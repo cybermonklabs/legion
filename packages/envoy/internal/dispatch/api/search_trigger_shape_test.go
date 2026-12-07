@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"iter"
 	"maps"
 	"regexp"
 	"slices"
@@ -22,7 +23,7 @@ var (
 
 // identifierByte reports whether b can continue an identifier, a byte at or above 0x80 among
 // them as Postgres's scanner reads it (ident_cont), so that a name, an E before a quote or a $
-// before a tag is read as part of the identifier it touches.
+// before a tag or a parameter's digits is read as part of the identifier it touches.
 func identifierByte(b byte) bool {
 	return b == '_' || b == '$' || b >= 0x80 || (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
 }
@@ -36,88 +37,136 @@ func standalone(code string, start, end int) bool {
 	return end >= len(code) || !identifierByte(code[end-1]) || !identifierByte(code[end])
 }
 
-// maskSQL answers src as Postgres's lexer reads it, with nothing but code left: each comment (`--`
-// to the line's end, and `/* */`, nested) becomes a space; each string literal (an ordinary one,
-// whose doubled quote is one quote, an E-prefixed one, whose backslash escapes, and a
-// dollar-quoted one of any tag) becomes an empty literal; and a quoted identifier becomes its name
-// where that name is a plain identifier, so "to_tsvector" reads as to_tsvector. Every check below
-// reads the masked text, so a quote inside a comment or a dollar-quoted string hides no code, and
-// text inside a literal is no call.
+// sqlSpanKind is what one span of a SQL text is to Postgres's lexer (sqlSpans).
+type sqlSpanKind int
+
+const (
+	// sqlCodeSpan is text the lexer reads as tokens: names, numbers, operators, parameters and the
+	// white space between them.
+	sqlCodeSpan sqlSpanKind = iota
+	// sqlLineComment runs from `--` to the line's end, its newline left to the code after it.
+	sqlLineComment
+	// sqlBlockComment is `/* */`, nested.
+	sqlBlockComment
+	// sqlString is a string literal: an ordinary one, whose doubled quote is one quote, an
+	// E-prefixed one, its E included, whose backslash escapes, and a dollar-quoted one of any tag.
+	sqlString
+	// sqlQuotedIdentifier is a name in double quotes, whose doubled quote is one quote.
+	sqlQuotedIdentifier
+)
+
+// sqlSpan is one span of a SQL text: a run of code, or one comment, string literal or quoted
+// identifier whole, with its quotes or delimiters. One the text does not close runs to its end.
+type sqlSpan struct {
+	kind sqlSpanKind
+	text string
+}
+
+// sqlSpans yields src as Postgres's lexer reads it, in order: each comment, string literal and
+// quoted identifier whole, and each run of code between them. The spans' texts joined are src.
+// maskSQL masks every span but code, and searchSplitWrittenIn writes values in for the parameters
+// of code alone, so a quote inside a comment or a dollar inside a literal hides or names nothing.
+func sqlSpans(src string) iter.Seq[sqlSpan] {
+	return func(yield func(sqlSpan) bool) {
+		codeFrom := 0 // where the run of code being read begins
+		for i := 0; i < len(src); {
+			start, end := i, i
+			var kind sqlSpanKind
+			switch rest := src[i:]; {
+			case strings.HasPrefix(rest, "--"):
+				kind, end = sqlLineComment, len(src)
+				if newline := strings.IndexByte(rest, '\n'); newline >= 0 {
+					end = i + newline
+				}
+			case strings.HasPrefix(rest, "/*"):
+				kind = sqlBlockComment
+				for depth := 0; end < len(src); {
+					switch {
+					case strings.HasPrefix(src[end:], "/*"):
+						depth, end = depth+1, end+2
+					case strings.HasPrefix(src[end:], "*/"):
+						depth, end = depth-1, end+2
+					default:
+						end++
+					}
+					if depth == 0 {
+						break
+					}
+				}
+			case src[i] == '\'':
+				// An E that no identifier byte precedes opens an escape string with the quote.
+				escapes := i > 0 && (src[i-1] == 'E' || src[i-1] == 'e') && (i == 1 || !identifierByte(src[i-2]))
+				if escapes {
+					start = i - 1
+				}
+				kind, end = sqlString, spanQuotedEnd(src, i, escapes)
+			case src[i] == '"':
+				kind, end = sqlQuotedIdentifier, spanQuotedEnd(src, i, false)
+			case src[i] == '$' && (i == 0 || !identifierByte(src[i-1])) && dollarTag.MatchString(rest):
+				tag := dollarTag.FindString(rest)
+				kind, end = sqlString, len(src)
+				if close := strings.Index(rest[len(tag):], tag); close >= 0 {
+					end = i + len(tag) + close + len(tag)
+				}
+			default:
+				i++
+				continue
+			}
+			if start > codeFrom && !yield(sqlSpan{sqlCodeSpan, src[codeFrom:start]}) {
+				return
+			}
+			if !yield(sqlSpan{kind, src[start:end]}) {
+				return
+			}
+			i, codeFrom = end, end
+		}
+		if codeFrom < len(src) {
+			yield(sqlSpan{sqlCodeSpan, src[codeFrom:]})
+		}
+	}
+}
+
+// spanQuotedEnd answers the index just past the quote that closes the one at open in src, or
+// len(src) when none closes it. A doubled quote is one quote of the text, and where escapes a
+// backslash takes the byte after it.
+func spanQuotedEnd(src string, open int, escapes bool) int {
+	quote := src[open]
+	for i := open + 1; i < len(src); i++ {
+		switch {
+		case escapes && src[i] == '\\':
+			i++
+		case src[i] == quote && i+1 < len(src) && src[i+1] == quote:
+			i++
+		case src[i] == quote:
+			return i + 1
+		}
+	}
+	return len(src)
+}
+
+// maskSQL answers src as Postgres's lexer reads it (sqlSpans), with nothing but code left: a line
+// comment goes, its newline left, and a block comment becomes a space; each string literal
+// becomes an empty literal; and a quoted identifier becomes its name where that name is a plain
+// identifier, so "to_tsvector" reads as to_tsvector. Every check below reads the masked text, so
+// a quote inside a comment or a dollar-quoted string hides no code, and text inside a literal is
+// no call.
 func maskSQL(src string) string {
 	var code strings.Builder
-	for i := 0; i < len(src); {
-		switch rest := src[i:]; {
-		case strings.HasPrefix(rest, "--"):
-			for i < len(src) && src[i] != '\n' {
-				i++
-			}
-		case strings.HasPrefix(rest, "/*"):
-			for depth := 0; i < len(src); {
-				switch {
-				case strings.HasPrefix(src[i:], "/*"):
-					depth, i = depth+1, i+2
-				case strings.HasPrefix(src[i:], "*/"):
-					depth, i = depth-1, i+2
-				default:
-					i++
-				}
-				if depth == 0 {
-					break
-				}
-			}
+	for span := range sqlSpans(src) {
+		switch span.kind {
+		case sqlCodeSpan:
+			code.WriteString(span.text)
+		case sqlLineComment:
+		case sqlBlockComment:
 			code.WriteByte(' ')
-		case src[i] == '\'':
-			escapes := i > 0 && (src[i-1] == 'E' || src[i-1] == 'e') && (i == 1 || !identifierByte(src[i-2]))
-			if escapes {
-				written := code.String()
-				code.Reset()
-				code.WriteString(written[:len(written)-1])
-			}
-			for i++; i < len(src); i++ {
-				if escapes && src[i] == '\\' {
-					i++
-					continue
-				}
-				if src[i] == '\'' {
-					if i+1 < len(src) && src[i+1] == '\'' {
-						i++
-						continue
-					}
-					break
-				}
-			}
-			i++
+		case sqlString:
 			code.WriteString("''")
-		case src[i] == '"':
-			var name strings.Builder
-			for i++; i < len(src); i++ {
-				if src[i] == '"' {
-					if i+1 < len(src) && src[i+1] == '"' {
-						name.WriteByte('"')
-						i++
-						continue
-					}
-					break
-				}
-				name.WriteByte(src[i])
-			}
-			i++
-			if plainIdentifier.MatchString(name.String()) {
-				code.WriteString(name.String())
+		case sqlQuotedIdentifier:
+			if name := strings.ReplaceAll(strings.TrimSuffix(span.text[1:], `"`), `""`, `"`); plainIdentifier.MatchString(name) {
+				code.WriteString(name)
 			} else {
 				code.WriteString("quoted_identifier")
 			}
-		case src[i] == '$' && (i == 0 || !identifierByte(src[i-1])) && dollarTag.MatchString(rest):
-			tag := dollarTag.FindString(rest)
-			if close := strings.Index(rest[len(tag):], tag); close < 0 {
-				i = len(src)
-			} else {
-				i += len(tag) + close + len(tag)
-			}
-			code.WriteString("''")
-		default:
-			code.WriteByte(src[i])
-			i++
 		}
 	}
 	return code.String()
@@ -200,11 +249,45 @@ var (
 	// character past ASCII, and subquery a select in it.
 	callName = regexp.MustCompile(`(?i)((?:[a-z_]|[^\x00-\x7F])(?:[a-z_0-9$]|[^\x00-\x7F])*)\s*\(`)
 	subquery = regexp.MustCompile(`(?i)\bselect\b`)
+	// markdownWord is any mention of a markdown column, and markdownNullTest a null test of one
+	// through a table alias - v.markdown is null, v.markdown is not null - which hands the parser
+	// nothing: it tells a version with text from an image, as the triggers' own `when` does.
+	markdownWord     = regexp.MustCompile(`(?i)\bmarkdown\b`)
+	markdownNullTest = regexp.MustCompile(`(?i)\b[a-z_][a-z_0-9]*\s*\.\s*markdown\s+is\s+(not\s+)?null\b`)
 )
 
 // argumentCalls are the only calls a trigger may make inside the argument of a normaliser or a
 // vector function: none of them parses text.
 var argumentCalls = []string{"coalesce", "ask_search_suffix", "issue_embedding_spec"}
+
+// rowColumnsRead are the columns of `new` a search trigger may read outside the normalising
+// functions: the vector it writes, the artifact_id it looks a row up by, and the number it
+// compares versions by. None is text the parser reads.
+var rowColumnsRead = []string{"new.search", "new.artifact_id", "new.number"}
+
+// markdownOutsideNormaliser reports whether code, as maskSQL leaves it, reads a markdown column
+// other than inside search_document_text or in a null test through an alias (markdownNullTest).
+func markdownOutsideNormaliser(code string) bool {
+	return markdownWord.MatchString(markdownNullTest.ReplaceAllString(withoutCalls(code, "search_document_text"), " "))
+}
+
+// rawRowReads answers each read of the row in code, as maskSQL leaves it, that is not inside a
+// normalising function, a write of the vector, the row's return, or a column of rowColumnsRead.
+func rawRowReads(code string) []string {
+	rest := withoutCalls(code, "search_document_text", "search_text", "issue_search_vector", "title_lexemes", "issue_embedding_spec")
+	rest = returnNew.ReplaceAllString(assignTarget.ReplaceAllString(rest, "assigned :="), "return")
+	var reads []string
+	for _, at := range rowRead.FindAllStringIndex(rest, -1) {
+		if !standalone(rest, at[0], at[0]+len("new")) {
+			continue
+		}
+		read := strings.ToLower(strings.Join(strings.Fields(rest[at[0]:at[1]]), ""))
+		if !slices.Contains(rowColumnsRead, read) {
+			reads = append(reads, rest[at[0]:min(len(rest), at[1]+40)])
+		}
+	}
+	return reads
+}
 
 // callsIn answers the name of each call in code that stands as a whole token, lower case.
 func callsIn(code string) []string {
@@ -233,13 +316,15 @@ func callsIn(code string) []string {
 // merges. In each: no call of an entry point, quoted or qualified; each argument of search_vector
 // a literal or wholly one normalising call; inside the argument of each normaliser and vector
 // function no subquery and no call but coalesce, ask_search_suffix and issue_embedding_spec;
-// markdown only inside search_document_text; and once those calls are removed, no read through
-// `new` - new.x, (new).x, row_to_json(new) - but the vector it writes and the artifact_id it
-// looks a row up by. It reads search_document_text's own body too, which must be one search_text
-// call, and each parameter of the two vector functions those triggers call, which must appear only
-// inside its normaliser. A read of the row through another name, such as a variable assigned from
-// new, is beyond it, and so is text @@ query, an operator; a raw read of new for either still
-// fails here.
+// markdown only inside search_document_text, or in a null test through an alias, which reads no
+// text (markdownOutsideNormaliser); and once those calls are removed, no read through `new` -
+// new.x, (new).x, row_to_json(new) - but the vector it writes, the artifact_id it looks a row up by
+// and the number it compares versions by (rawRowReads). It reads search_document_text's own body
+// too, which must be one search_text call, and each parameter of the two vector functions those
+// triggers call, which must appear only inside its normaliser. A read of the row through another
+// name, such as a variable assigned from new, is beyond it, and so is text @@ query, an operator;
+// a raw read of new for either still fails here. TestTheSearchTriggerShapeReadsTheRowsItAllows
+// holds the two allowances to exactly that.
 func TestEverySearchTriggerHandsTheParserOnlyNormalisedText(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -333,19 +418,45 @@ func TestEverySearchTriggerHandsTheParserOnlyNormalisedText(t *testing.T) {
 				}
 			}
 		}
-		if regexp.MustCompile(`(?i)\bmarkdown\b`).MatchString(withoutCalls(code, "search_document_text")) {
+		if markdownOutsideNormaliser(code) {
 			t.Errorf("%s reads markdown, which holds ask blocks, outside search_document_text:\n%s", name, code)
 		}
-		rest := withoutCalls(code, "search_document_text", "search_text", "issue_search_vector", "title_lexemes", "issue_embedding_spec")
-		rest = returnNew.ReplaceAllString(assignTarget.ReplaceAllString(rest, "assigned :="), "return")
-		for _, at := range rowRead.FindAllStringIndex(rest, -1) {
-			if !standalone(rest, at[0], at[0]+len("new")) {
-				continue
-			}
-			read := strings.ToLower(strings.Join(strings.Fields(rest[at[0]:at[1]]), ""))
-			if read != "new.search" && read != "new.artifact_id" {
-				t.Errorf("%s reads the row raw (%s), outside the normalising functions:\n%s", name, rest[at[0]:min(len(rest), at[1]+40)], code)
-			}
+		for _, read := range rawRowReads(code) {
+			t.Errorf("%s reads the row raw (%s), outside the normalising functions:\n%s", name, read, code)
 		}
+	}
+}
+
+// The two allowances of TestEverySearchTriggerHandsTheParserOnlyNormalisedText's rules are a
+// markdown column's null test through an alias, and new.number. Neither lets the parser see raw
+// text: markdown handed to anything but search_document_text, a bare markdown, and a read of any
+// other column of new still fail.
+func TestTheSearchTriggerShapeReadsTheRowsItAllows(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name            string
+		code            string
+		markdown, reads bool
+	}{
+		{"a null test of an alias's markdown", "if not exists (select 1 from artifact_versions v where v.markdown is not null) then", false, false},
+		{"an is-null test of an alias's markdown", "where v . markdown is null", false, false},
+		{"markdown inside search_document_text", "search_vector('', search_document_text(new.markdown))", false, false},
+		{"a comparison of new.number", "where v.artifact_id = new.artifact_id and v.number > new.number", false, false},
+		{"markdown handed to to_tsvector", "to_tsvector('english', v.markdown)", true, false},
+		{"markdown handed to search_text", "search_vector('', search_text(v.markdown))", true, false},
+		{"markdown compared, not null-tested", "where v.markdown is not distinct from ''", true, false},
+		{"a bare markdown", "select markdown from artifact_versions", true, false},
+		{"new.markdown outside a normaliser", "if new.markdown is not null then", false, true},
+		{"another column of new", "where v.created_at > new.created_at", false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			code := maskSQL(test.code)
+			if got := markdownOutsideNormaliser(code); got != test.markdown {
+				t.Errorf("markdownOutsideNormaliser(%q) = %v, want %v", test.code, got, test.markdown)
+			}
+			if got := len(rawRowReads(code)) > 0; got != test.reads {
+				t.Errorf("rawRowReads(%q) = %v, want a read refused: %v", test.code, rawRowReads(code), test.reads)
+			}
+		})
 	}
 }

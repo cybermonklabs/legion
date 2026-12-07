@@ -24,7 +24,7 @@ const (
 // formula under test would pass for any formula.
 const (
 	measuredPercent          = 9.258112 // used over used plus available
-	measuredPercentOverTotal = 9.255151 // the wrong formula: used over the volume's total blocks
+	measuredPercentOverTotal = 9.255151
 )
 
 // Percent is used over used plus available, the fraction df computes, and the negative control
@@ -34,6 +34,7 @@ const (
 // statfs of this pod's volume, so what the case shows is the wrong formula giving a different
 // answer rather than one number asserted against itself.
 func TestTheVolumesPercentageIsUsedOverUsedPlusAvailable(t *testing.T) {
+	t.Parallel()
 	used := uint64(measuredBlocks-measuredFree) * measuredBlockSize
 	available := uint64(measuredAvailable) * measuredBlockSize
 	total := uint64(measuredBlocks) * measuredBlockSize

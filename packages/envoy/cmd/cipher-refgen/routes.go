@@ -24,8 +24,10 @@ const approvalDir = envoyDir + "/internal/cipher/approval"
 const varies = "(varies)"
 
 // refusalWriters is each API function that answers a refusal, called (w, status, code, message,
-// …), with the type of the body it answers when that body carries more than code and error.
-var refusalWriters = map[string]string{"writeError": "", "writePageRefusal": "pageRefusal"}
+// …), with the type of the body it answers when that body carries more than code and error. The
+// NATS writer hold's routes answer every refusal through writeHoldRefusal, whose body names its
+// code in error, as the operator's client reads it.
+var refusalWriters = map[string]string{"writeError": "", "writePageRefusal": "pageRefusal", "writeHoldRefusal": "holdRefusal"}
 
 // pageAnswerers is each method of another of the broker's packages that answers a request the
 // API package is serving, with the directory of the package declaring it. A table is needed
@@ -81,6 +83,16 @@ func readRoutes(src *source, funcs funcTable) ([]route, error) {
 		if !ok || len(call.Args) == 0 {
 			return nil, fmt.Errorf("%s: a route's handler is adapter((*server).handler) or adapter((*pkg.Type).handler)", src.at(row))
 		}
+		// A route bounded below wire.RequestDeadline wraps its adapter in bounded(bound,
+		// adapter(…)), which sets how long the route may work and nothing else: the adapter inside
+		// is what fixes its authentication and names its handler.
+		if fun, isIdent := call.Fun.(*ast.Ident); isIdent && fun.Name == "bounded" {
+			inner, isCall := call.Args[len(call.Args)-1].(*ast.CallExpr)
+			if len(call.Args) != 2 || !isCall || len(inner.Args) == 0 {
+				return nil, fmt.Errorf("%s: a bounded route's handler is bounded(bound, adapter((*server).handler))", src.at(row))
+			}
+			call = inner
+		}
 		// The handler is the adapter's last argument: the two account adapters take the power
 		// the row declares before it (routes_table.go), and every other adapter takes the
 		// handler alone.
@@ -129,7 +141,8 @@ func handlerDir(file *ast.File, handler *ast.SelectorExpr) (string, bool) {
 }
 
 // authClass is one route adapter: the credential its routes need and the refusals
-// server.authenticate answers for it.
+// server.authenticate answers for it, with those of the adapter's hold step (its routeHandler's
+// hold), which server.handle runs after authenticate.
 type authClass struct {
 	Wrapper, Label, Doc string
 	Refusals            []outcome
@@ -140,16 +153,21 @@ type authClass struct {
 var credentialLabels = map[string]string{
 	"public":           "None",
 	"sessionAuth":      "Session proof",
+	"sessionEndAuth":   "Session proof, a held person's too",
 	"renewAuth":        "Renewal session proof",
 	"launcherAuth":     "Machine credential",
+	"launcherEndAuth":  "Machine credential, a held person's too",
 	"accountAuth":      "Caller ServiceAccount token",
 	"serviceAuth":      "Service login ServiceAccount token",
 	"edgeListenerAuth": "Edge listener identity token",
 	"signInAuth":       "Broker sign-in session",
+	"operatorAuth":     "NATS writer hold operator's platform token",
 }
 
 // readAuthClasses reads each adapter a route uses: its doc comment, the routeAuth constant it
-// builds its routeHandler with, and what authenticate's case for that constant can refuse.
+// builds its routeHandler with, and what authenticate's case for that constant can refuse; and,
+// for an adapter that sets its routeHandler's hold to a method of the server, what that method
+// can refuse.
 func (g *graph) readAuthClasses(routes []route) ([]authClass, error) {
 	authenticate, err := g.funcs.decl("authenticate")
 	switch {
@@ -195,17 +213,36 @@ func (g *graph) readAuthClasses(routes []route) ([]authClass, error) {
 		if !ok {
 			return nil, fmt.Errorf("%s: adapter %s has no reader label in refgen's credentialLabels", r.At, r.Wrapper)
 		}
-		constant := ""
+		constant, holdStep := "", ""
+		var holdErr error
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			if kv, ok := n.(*ast.KeyValueExpr); ok {
-				if key, ok := kv.Key.(*ast.Ident); ok && key.Name == "auth" {
-					if v, ok := kv.Value.(*ast.Ident); ok {
-						constant = v.Name
-					}
-				}
+			kv, ok := n.(*ast.KeyValueExpr)
+			if !ok {
+				return true
 			}
-			return constant == ""
+			switch key, _ := kv.Key.(*ast.Ident); {
+			case key == nil:
+			case key.Name == "auth":
+				if v, ok := kv.Value.(*ast.Ident); ok {
+					constant = v.Name
+				}
+			case key.Name == "hold":
+				method, ok := kv.Value.(*ast.SelectorExpr)
+				dir, server := "", false
+				if ok {
+					dir, server = handlerDir(g.src.fileOf(fn), method)
+				}
+				if !ok || !server || dir != apiDir {
+					holdErr = fmt.Errorf("%s: %s's hold is %s, not a method expression (*server).name", g.src.at(kv), r.Wrapper, g.src.text(kv.Value))
+					return false
+				}
+				holdStep = method.Sel.Name
+			}
+			return false
 		})
+		if holdErr != nil {
+			return nil, holdErr
+		}
 		cc, ok := cases[constant]
 		if !ok {
 			return nil, fmt.Errorf("%s: authenticate has no case for %s, %s's authentication", g.src.at(authenticate), constant, r.Wrapper)
@@ -218,9 +255,32 @@ func (g *graph) readAuthClasses(routes []route) ([]authClass, error) {
 		if err != nil {
 			return nil, err
 		}
+		if holdStep != "" {
+			held, err := g.stepRefusals(holdStep)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %s's hold step: %w", r.At, r.Wrapper, err)
+			}
+			refusals = append(refusals, held...)
+		}
 		out = append(out, authClass{Wrapper: r.Wrapper, Label: label, Doc: prose(fn.Doc), Refusals: refusals})
 	}
 	return out, nil
+}
+
+// stepRefusals is everything the API package's method name can refuse, read as a handler is.
+func (g *graph) stepRefusals(name string) ([]outcome, error) {
+	fn, err := g.funcs.decl(name)
+	switch {
+	case err != nil:
+		return nil, err
+	case fn == nil:
+		return nil, fmt.Errorf("%s declares no %s", apiDir, name)
+	}
+	info, err := g.collect(g.src.fileOf(fn), fn.Body, fn.Type.Params)
+	if err != nil {
+		return nil, err
+	}
+	return g.resolve(info, map[string][]string{}, map[string]bool{name: true})
 }
 
 // graph is one of the broker's packages' functions, read for what each one can answer: the API
@@ -362,12 +422,15 @@ type funcInfo struct {
 	// assigned is every value each local variable is assigned, so a status chosen at run time
 	// (status := http.StatusCreated; if … { status = http.StatusOK }) reads as both.
 	assigned map[string][]ast.Expr
+	// declared is each local variable declared with a type of another package, by name, as
+	// pkg.Type, a pointer to one included (var none *identity.NoAccountError).
+	declared map[string]string
 }
 
 // collect lists the sites in body, a function whose parameters are params, refusing a call of the
 // package's own whose name more than one declaration shares (funcTable.decl).
 func (g *graph) collect(file *ast.File, body ast.Node, params *ast.FieldList) (funcInfo, error) {
-	info := funcInfo{assigned: map[string][]ast.Expr{}}
+	info := funcInfo{assigned: map[string][]ast.Expr{}, declared: map[string]string{}}
 	if params != nil {
 		for _, field := range params.List {
 			for _, n := range field.Names {
@@ -382,6 +445,11 @@ func (g *graph) collect(file *ast.File, body ast.Node, params *ast.FieldList) (f
 			if t, ok := x.Type.(*ast.Ident); ok {
 				for _, name := range x.Names {
 					locals[name.Name] = t.Name
+				}
+			}
+			if t := qualifiedType(x.Type); t != "" {
+				for _, name := range x.Names {
+					info.declared[name.Name] = t
 				}
 			}
 		case *ast.AssignStmt:
@@ -435,7 +503,7 @@ func (g *graph) collect(file *ast.File, body ast.Node, params *ast.FieldList) (f
 				}
 			case g.funcs.declares(fun.Name):
 				s.kind, s.callee = siteCall, fun.Name
-				if (fun.Name == "readJSON" || fun.Name == "readCarriedBody") && len(call.Args) > 2 {
+				if (fun.Name == "readJSON" || fun.Name == "readCarriedBody" || fun.Name == "readHoldBody") && len(call.Args) > 2 {
 					if u, ok := call.Args[2].(*ast.UnaryExpr); ok {
 						if id, ok := u.X.(*ast.Ident); ok {
 							s.bodyType = locals[id.Name]
@@ -641,6 +709,13 @@ func (g *graph) resolve(info funcInfo, params map[string][]string, visiting map[
 				return nil, fmt.Errorf("%s: cannot read this refusal's status and code", s.at)
 			}
 			messages := g.eval(s.call.Args[3], env, s.sentinels)
+			if len(messages) == 0 {
+				reasons, err := g.providerReasons(info, s.call.Args[3])
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", s.at, err)
+				}
+				messages = reasons
+			}
 			if len(messages) == 0 {
 				messages = []string{varies}
 			}

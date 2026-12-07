@@ -70,9 +70,10 @@ planted_owner="lanternfish/harbor-map"
 planted_terms=$(printf '%s\n' "$planted" "$planted_dotted" "$planted_owner")
 export GITHUB_EVENT_NAME=pull_request
 export PRIVATE_NAME_TERMS=$planted_terms
+# gh-read.sh's knob for the waits of its ladder, which check-pr-text.sh also waits by before it
+# reads a list again: no case waits for a read again unless it sets its own.
+export GH_RETRY_SECONDS=0
 
-# names_planted <text>: true/false for check; whether text holds a planted term, or either half of
-# the owner/repository one, in any case.
 names_planted() {
   local term
   for term in "$planted" "$planted_dotted" "$planted_owner" "${planted_owner%%/*}" "${planted_owner#*/}"; do
@@ -84,7 +85,6 @@ names_planted() {
   echo false
 }
 
-# fixture <name>: a clean repository with one tracked file. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -99,7 +99,6 @@ fixture() {
   echo "$root"
 }
 
-# run_check <root> [path...]: sets `out` to the combined output and `status` to the exit code.
 run_check() {
   local root=$1
   shift
@@ -164,10 +163,14 @@ GREP
 # the fixture check-pr-text.sh reads as CI runs it. A pull_request event payload carries the head
 # the run checks (its base and head sha, and its one commit). The stand-in `gh` stands in for
 # GitHub's GraphQL server for the script's two queries (`gh api graphql --input -`: PrText, and
-# ThreadComments for a review thread's comments past its first 20). It answers only the fields a
+# ThreadComments for a review thread's comments past its first 20, or from their first page when
+# it names no cursor, which it answers as PrText answers that page). It answers only the fields a
 # round asks for (each `@include` flag), in GraphQL's own shapes, so the real filters that feed the
 # required check run for real, rather than filters the stub fakes; it refuses a read of another
-# repository or pull request, or one not sent as --input -. The files it answers from keep the
+# repository or pull request, or one not sent as --input -. A pull request other than #7, N, is
+# one it answers when a case lays it out under `$work/pr.N` as `$work` is laid out for #7, and it
+# answers find-pr-payload.sh's QueuedPull read of a pull request with its number and its event's
+# base and head sha: pr-title-check.sh's merge-group case reads two. The files it answers from keep the
 # REST shapes the cases write. The pull request as it is now is `$work/pull` (the event's own
 # unless a case rewrites it): title, body, head.ref, base.ref, created_at, changed_files,
 # additions and deletions. The comparison of the base branch with the head the query names comes
@@ -188,17 +191,21 @@ GREP
 # come with PrText too, 100 a page (`$work/cutoff-commits`, one list, else none, so the rule is
 # inactive). `$work/cut.<list>` (commits, history, comments, reviews, threads, or thread for each
 # thread's comments) holding N makes page N say no more follow while the totalCount still counts
-# every page, as GitHub's comparison does at 1000 commits; `$work/base-gone` answers no base
+# every page, as GitHub's comparison does at 1000 commits; `$work/miscount.<list>` (history,
+# comments, reviews, threads, or thread for each thread's comments) holding N makes the first N
+# answers that carry that list (for thread, PrText's that ask for the threads and every
+# ThreadComments answer) report a totalCount one fewer than the items the list holds across its
+# pages, as GitHub's answer did on #5960 (5 counted, 6 listed); `$work/base-gone` answers no base
 # branch; `$work/compare-not-found` answers the comparison as GitHub answers one it cannot make,
 # null with a NOT_FOUND error at its path, on which gh fails; `$work/graphql-fails` holding N
 # fails the Nth GraphQL call as gh fails on an answer that carries an error; and
 # `$work/graphql-rate-limited` holding `N SECONDS` answers the Nth GraphQL call as GraphQL answers
 # a spent budget (HTTP 200, an error of type RATE_LIMITED, "API rate limit already exceeded", gh
 # failing on it), the budget back SECONDS later, and with `N SECONDS type` the same error with
-# words that name no rate limit, so only its type tells. GET /rate_limit (`gh api rate_limit
-# --jq <filter>`, as gh-read.sh reads it) answers that reset for the graphql budget at 0 until it
-# passes, and both budgets whole otherwise. The REST routes it answers are the ones the script
-# still reads, each from a file a case
+# words that name no rate limit (gh-read.sh reads neither: the rate_limit route decides). GET
+# /rate_limit (`gh api rate_limit --jq <filter>`, as gh-read.sh reads it) answers that reset for
+# the graphql budget at 0 until it passes, and both budgets whole otherwise. The REST routes it
+# answers are the ones the script still reads, each from a file a case
 # writes and otherwise as GitHub answers a repository with no such record: the compare route, for
 # a comparison GraphQL answered short, matched whole for the event's own base...head and refused
 # without --paginate (losing either paging token would pass on a list GitHub cut short at 250
@@ -240,15 +247,32 @@ if [ "$1 $2" = "api graphql" ]; then
       exit 1
     fi
   fi
+  # A read of a pull request other than #7, N, is answered from `$dir/pr.N`, which a case lays out
+  # as it lays out `$dir` for #7 (event.json, pull, compare, pr-commits and the lists); the call is
+  # logged in `$dir/calls` above all the same. A read of any other pull request is refused.
+  number=$(jq -r '.number // empty' <<< "$variables")
+  if [ -n "$number" ] && [ "$number" != 7 ] && [ -d "$dir/pr.$number" ]; then
+    dir="$dir/pr.$number"
+  fi
   if [ -e "$dir/compare-not-found" ] && [ "$operation" = PrText ] && [ "$(jq -r '.commits' <<< "$variables")" = true ]; then
     echo '{"data": {"repository": {"pullRequest": {"baseRef": {"compare": null}}}}, "errors": [{"type": "NOT_FOUND", "path": ["repository", "pullRequest", "baseRef", "compare"], "message": "Could not resolve to a commit."}]}'
     echo 'gh: Could not resolve to a commit.' >&2
     exit 1
   fi
-  if [ "$operation" = PrText ] && [ "$(jq -c '[.owner, .repo, .number]' <<< "$variables")" != '["example","repo",7]' ]; then
+  if { [ "$operation" = PrText ] || [ "$operation" = QueuedPull ]; } &&
+    { [ "$(jq -c '[.owner, .repo]' <<< "$variables")" != '["example","repo"]' ] ||
+      { [ "$number" != 7 ] && [ "$dir" = "$PR_TEXT_TEST_DIR" ]; }; }; then
     echo '{"data": {"repository": null}, "errors": [{"type": "NOT_FOUND", "message": "Could not resolve to a PullRequest."}]}'
     echo 'gh: Could not resolve to a PullRequest.' >&2
     exit 1
+  fi
+  # find-pr-payload.sh's read of a pull request a merge group lands: its number and the base and
+  # head sha of its event.
+  if [ "$operation" = QueuedPull ]; then
+    jq -c --argjson number "$number" \
+      '{data: {repository: {pullRequest: {number: $number, baseRefOid: .pull_request.base.sha,
+        headRefOid: .pull_request.head.sha}}}}' "$dir/event.json"
+    exit
   fi
   # The fixtures go to jq as files: a list of 1000 commits is longer than one argument may be.
   answer_dir=$(mktemp -d)
@@ -263,6 +287,21 @@ if [ "$1 $2" = "api graphql" ]; then
   for list in commits history comments reviews threads thread; do
     if [ -e "$dir/cut.$list" ]; then
       cuts=$(jq -c --arg list "$list" --argjson n "$(< "$dir/cut.$list")" '.[$list] = $n' <<< "$cuts")
+    fi
+  done
+  # The lists whose totals this answer counts one short (miscount.<list>), by the answers that
+  # carry each so far, this one included: the call is logged above before it is answered.
+  miscounts='{}'
+  for list in history comments reviews threads thread; do
+    [ -e "$dir/miscount.$list" ] || continue
+    if [ "$list" = thread ]; then
+      answers=$(grep -c -e '^graphql PrText .*"threads":true' -e '^graphql ThreadComments ' \
+        "$dir/calls")
+    else
+      answers=$(grep -c "^graphql PrText .*\"$list\":true" "$dir/calls")
+    fi
+    if [ "$answers" -le "$(< "$dir/miscount.$list")" ]; then
+      miscounts=$(jq -c --arg list "$list" '.[$list] = true' <<< "$miscounts")
     fi
   done
   if [ "$(jq -r '.head' <<< "$variables")" = "$(jq -r '.pull_request.head.sha' "$dir/event.json")" ]; then
@@ -284,6 +323,7 @@ if [ "$1 $2" = "api graphql" ]; then
     --slurpfile compare "$answer_dir/compare" --slurpfile history "$answer_dir/history" \
     --slurpfile comments "$answer_dir/comments" --slurpfile reviews "$answer_dir/reviews" \
     --slurpfile threads "$answer_dir/review-comments" --argjson cut "$cuts" \
+    --argjson miscount "$miscounts" \
     --argjson first "$(cat "$dir/thread-first" 2> /dev/null || echo 100)" \
     --argjson base_gone "$([ -e "$dir/base-gone" ] && echo true || echo false)" '
     def item: {fullDatabaseId: (.id | if type == "number" then tostring else . end), body,
@@ -307,6 +347,8 @@ if [ "$1 $2" = "api graphql" ]; then
          pageInfo: {hasNextPage: ($n < ($pages | length) and ($cut == null or $n < $cut)), endCursor: "\($n)"},
          nodes: (if ($nodes | type) == "array" then [$nodes[] | f] else $nodes end)};
     def total($pages): [$pages[] | if type == "array" then length else 0 end] | add // 0;
+    # miscounted($list): a total, one fewer where this answer counts that list short.
+    def miscounted($list): if $miscount[$list] then . - 1 else . end;
     # thread_pages: the comments of a thread as GitHub pages them for the script: as many as PrText
     # asks for on its first page ($first), then 100 a page.
     def thread_pages: [.[0:$first]] + [range($first; length; 100) as $i | .[$i:$i + 100]];
@@ -316,13 +358,15 @@ if [ "$1 $2" = "api graphql" ]; then
     | ($threads | to_entries | map((.key + 1) as $n | .value
       | if type == "array" then
           [to_entries[] | .key as $i | .value | thread_comments as $all
-            | {id: "thread-\($n)-\($i)", comments: page($all | thread_pages; null; $cut.thread; $all | length; item)}]
+            | {id: "thread-\($n)-\($i)", comments: page($all | thread_pages; null; $cut.thread;
+                $all | length | miscounted("thread"); item)}]
         else . end)) as $thread_pages
     | if $operation == "ThreadComments" then
         ($v.thread | capture("^thread-(?<n>[0-9]+)-(?<i>[0-9]+)$")? // null) as $t
         | if $t == null then {data: {node: null}} else
             ($threads[($t.n | tonumber) - 1][$t.i | tonumber] | thread_comments) as $all
-            | {data: {node: {comments: page($all | thread_pages; $v.after; $cut.thread; $all | length; item)}}}
+            | {data: {node: {comments: page($all | thread_pages; $v.after; $cut.thread;
+                $all | length | miscounted("thread"); item)}}}
           end
       else
         $pull[0] as $pull
@@ -336,13 +380,16 @@ if [ "$1 $2" = "api graphql" ]; then
                     {commits: page([$compare[] | .commits]; $v.commitsAfter; $cut.commits;
                       $compare[0].total_commits; commit)}} else {} end)
                 + (if $v.history then {target: {history: page($history; $v.historyAfter; $cut.history;
-                    total($history); {oid: .sha})}} else {} end)
+                    total($history) | miscounted("history"); {oid: .sha})}} else {} end)
               end)}
-            + (if $v.comments then {comments: page($comments; $v.commentsAfter; $cut.comments; total($comments); item)}
+            + (if $v.comments then {comments: page($comments; $v.commentsAfter; $cut.comments;
+                total($comments) | miscounted("comments"); item)}
               else {} end)
-            + (if $v.reviews then {reviews: page($reviews; $v.reviewsAfter; $cut.reviews; total($reviews); item)}
+            + (if $v.reviews then {reviews: page($reviews; $v.reviewsAfter; $cut.reviews;
+                total($reviews) | miscounted("reviews"); item)}
               else {} end)
-            + (if $v.threads then {reviewThreads: page($thread_pages; $v.threadsAfter; $cut.threads; total($threads); .)}
+            + (if $v.threads then {reviewThreads: page($thread_pages; $v.threadsAfter; $cut.threads;
+                total($threads) | miscounted("threads"); .)}
               else {} end)
           )}}}
       end'
@@ -406,7 +453,7 @@ write_pr_text() {
   rm -f "$work"/comments.* "$work"/reviews.* "$work"/review-comments.* "$work/cutoff-commits" \
     "$work"/release.* "$work"/commit.* "$work/pr-files" "$work"/cut.* "$work/base-gone" \
     "$work/compare-not-found" "$work/graphql-fails" "$work/compare-rest" "$work/graphql-rate-limited" \
-    "$work/rate-reset"
+    "$work/rate-reset" "$work"/miscount.*
 }
 run_pr_text() {
   if [ $# -gt 0 ]; then write_pr_text "$@"; fi
@@ -441,8 +488,6 @@ run_pr_text_in_job() {
 # app: who posted an item a case writes, unless the case says otherwise: an App installed on the
 # repository, which posts as a Bot, with the association every Legion App's comments carry here.
 app='{"user": {"login": "dev-app[bot]", "type": "Bot"}, "author_association": "CONTRIBUTOR"}'
-# items <id> <body> [<id> <body>...]: one page of a comment route, each item its id, body and
-# author (app) in the route's own JSON shape.
 items() {
   local list='[]'
   while [ $# -gt 0 ]; do
@@ -452,8 +497,6 @@ items() {
   done
   printf '%s\n' "$list"
 }
-# by <login> <type> <association> <page> [index]: rewrites a page's items (only the one at index,
-# when given) as posted by that author.
 by() {
   local filter='map(author)'
   if [ $# -gt 4 ]; then filter=".[$5] |= author"; fi
@@ -463,11 +506,8 @@ by() {
   mv "$4.next" "$4"
 }
 
-# clean_pr: a pull request whose title, body, branch and commit name nothing.
 clean_pr() { write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"; }
 
-# finish_self_log: the last case of a harness. It ends the tee and runs the guard over everything
-# the harness printed, under the placeholder list.
 finish_self_log() {
   local suite_status=0
   echo "case: the suite's own output never names a private thing"

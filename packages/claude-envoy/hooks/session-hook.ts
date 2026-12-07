@@ -20,8 +20,9 @@
 //    in the same file, so every jj commit a Bash command of the session makes carries an
 //    `Omp-Session: <id>` line, then a `Legion-Role: <role>` line for a pane whose `LEGION_ROLE`
 //    names a role, and a `Dispatch: <KEY>` line too for a pane whose environment names an issue
-//    key, scoped to that pane's own workspace — which of the pane's variables say so, and how, is
-//    `paneAttributionOptions` (`exportJjSessionAttribution`, `@legion/pi-shared/jj-attribution`).
+//    key, scoped to the jj repository of that pane's workspace — which of the pane's variables
+//    say so, and how, is `paneAttributionOptions` (`exportJjSessionAttribution`,
+//    `@legion/pi-shared/jj-attribution`).
 //    The hook writes it, not the claim boot: that boot is the MCP server Claude Code spawns as a
 //    child, and a child cannot change its parent's environment. This line replaces an earlier one
 //    rather than joining it: exactly one `export JJ_CONFIG=` stands however many times the hook
@@ -88,6 +89,7 @@
 
 import { appendFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { deviceLoginFile, loginLockHeldBy } from "@legion/cipher-client/device-login-file"
 import { scrubProcessStreams } from "@legion/contracts/held-secrets"
 import { urlForText } from "@legion/contracts/log-text"
 import { formatOpenAsksSummary, linkBaseOf } from "@legion/envoy-client/dispatch-execute"
@@ -95,7 +97,7 @@ import {
   dispatchFirstSkillFile,
   readDispatchFirstContext,
 } from "@legion/envoy-client/dispatch-first"
-import { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { AnswerCut, DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
 import { offWithError } from "@legion/envoy-client/envoy-config"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
@@ -115,17 +117,22 @@ import {
   userConfigChain,
 } from "@legion/pi-shared/jj-attribution"
 import { z } from "zod"
+import { version as packageVersion } from "../package.json" with { type: "json" }
 import { claudeProjectDirectory, configuredValue } from "../src/claude-session"
-import { procStarted } from "../src/codex/codex-session-record"
-import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import { procStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { recordChosenTitle } from "../src/session-state"
+import { endOnceWritten } from "./end-once-written"
 import { parseHookArguments } from "./hook-arguments"
+import { JJ_BASE_CHAIN_TIMEOUT_MS, OPEN_ASKS_TIMEOUT_MS } from "./open-asks-bounds"
 
 // Every line this hook writes, the context Claude Code hands the model on stdout included, passes
 // the scrub of the secrets it holds (`@legion/contracts/held-secrets`).
 scrubProcessStreams()
 
-const OPEN_ASKS_TIMEOUT_MS = 3_000
+/** What a Dispatch request of these hooks names them as: the program and the package's
+ *  release. The MCP server and the `dispatch` command name themselves apart. */
+const HOOKS_USER_AGENT = `claude-envoy-hooks/${packageVersion}`
+
 const OpenAsksInput = z.object({
   session_id: z.string().min(1),
   cwd: z.string().optional(),
@@ -148,8 +155,6 @@ const ANSWERS_BY_MS = SESSION_ANSWERS_DEADLINE_MS
  *  Dispatch answers at once. A read that answers in this time is carried; one that does not costs
  *  the session at most this much past the start-up. */
 const ANSWERS_LEAST_WAIT_MS = 150
-/** How long after the hook's print deadline a read that answered past it may still write
- *  `answers.json` for the next hook before the process exits. */
 const ANSWERS_SETTLE_MS = 50
 /**
  * The host whose envoy.json this hook reads, and its mode and the mode's own arguments, from
@@ -159,11 +164,8 @@ const ANSWERS_SETTLE_MS = 50
  */
 const { host: HOST, mode, modeArguments } = parseHookArguments(process.argv.slice(2))
 
-/** The refresher's lock, holding its pid, and what it read for the hooks, in the session's
- *  Dispatch state directory. */
 const REFRESH_LOCK = "answers-refresh.lock"
 const REFRESH_OUTCOME = "answers-refresh.json"
-/** How often a hook waiting on the refresher looks for what it read. */
 const REFRESH_POLL_MS = 20
 /** How long the refresher waits on its read: past the read's own 10 s timeout, which ends it. */
 const REFRESH_READ_MS = 12_000
@@ -177,7 +179,6 @@ const RefreshOutcome = z.object({
    *  hook compares with, whether or not the token command then failed; null when envoy.json names
    *  none. A hook carries only an outcome read for the URL envoy.json names to it. */
   dispatch_url: z.string().nullable(),
-  /** `readSessionAnswers`' message; null when there was nothing to show. */
   text: z.string().nullable(),
   /** `readSessionAnswers`' notice that the Dispatch has no answers route, which the hook writes to
    *  stderr; null or absent when the read gave none. */
@@ -221,7 +222,6 @@ function armedWait(
   return ms
 }
 
-/** Writes `timing`, `armedWaits` and `startedRefresher` to `ANSWERS_TIMING_FILE` when that is set. */
 function writeAnswersTiming(timing: Record<string, number | null>): void {
   const timingFile = process.env[ANSWERS_TIMING_FILE]
   if (timingFile === undefined) return
@@ -250,12 +250,6 @@ const DISPATCH_HOST_LINE = "export DISPATCH_HOST=claude"
 /** What an overlay export line starts with: the one line of the env file this hook replaces
  *  rather than adds to. */
 const JJ_CONFIG_EXPORT = "export JJ_CONFIG="
-/** The bound on resolving jj's own user config chain for the overlay, inside the 20 s hooks.json
- *  gives this hook: 3 s of jj and then 3 s of the Dispatch read (`OPEN_ASKS_TIMEOUT_MS`) still
- *  leave the session its summary. Not `JJ_CONFIG_PATH_TIMEOUT_MS`, which is the Oh My Pi lane's
- *  bound inside the 30 s that harness gives its session-start handler. A jj that never answers
- *  costs the session the export and nothing else. */
-const JJ_BASE_CHAIN_TIMEOUT_MS = 3_000
 
 /** `value` as a single-quoted shell word: Claude Code sources this file before every bash command
  *  of the session, so a path or a config chain holding a space, a quote or a `$` must reach the
@@ -280,8 +274,6 @@ function envFileText(envFile: string): string {
   }
 }
 
-/** Appends `line` to the env file as a line of its own, `written` being what `envFileText` read:
- *  a file not ending in a newline gets one first, so the line never joins the last one. */
 function appendLine(envFile: string, written: string, line: string): void {
   const separator = written === "" || written.endsWith("\n") ? "" : "\n"
   appendFileSync(envFile, `${separator}${line}\n`)
@@ -319,8 +311,6 @@ function replaceOnce(envFile: string, prefix: string, line: string): void {
 async function openAsks(raw: unknown): Promise<void> {
   const input = OpenAsksInput.parse(raw)
   const envFile = process.env["CLAUDE_ENV_FILE"]
-  // A file location that cannot be worked out hands nothing on: the open-asks summary below says
-  // why Dispatch is unavailable.
   const chosen = sessionConfigFile(HOST, process.env)
   if (envFile) {
     appendOnce(envFile, DISPATCH_HOST_LINE)
@@ -330,8 +320,6 @@ async function openAsks(raw: unknown): Promise<void> {
     const stateDir = process.env["LEGION_STATE_DIR"]
     if (stateDir) {
       try {
-        // The pane's own key, workspace and role, by the rule both harnesses read those three
-        // variables by (`paneAttributionOptions`).
         const chain = await exportJjSessionAttribution(input.session_id, stateDir, {
           ...paneAttributionOptions(process.env),
           resolveBase: () => userConfigChain(JJ_BASE_CHAIN_TIMEOUT_MS),
@@ -373,18 +361,25 @@ async function openAsks(raw: unknown): Promise<void> {
     { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
     input.cwd ?? process.cwd(),
   )
-  const { dispatch, warnings, missing } = sessionDispatchSettings(chosen, process.env, {
+  const { dispatch, warnings, missing } = await sessionDispatchSettings(chosen, process.env, {
     cwd: directory,
     session: input.session_id,
   })
   for (const warning of warnings) process.stdout.write(`envoy: ${warning}\n`)
   if (dispatch.enabled) {
     try {
+      // Under a token that carries a cut (a replayed agent's), Dispatch answers at that cut and
+      // leaves out the person an ask waits on where it rests on a default the records cannot
+      // give: the summary names a person that the answer left out as left out at the cut, as
+      // `dispatch open-asks` does, not as `asked of nobody`, and prints no `Left out at <cut>:`
+      // line.
+      const cut = new AnswerCut()
       const snapshot = await new DispatchClient(dispatch.url, dispatch.credential, fetch, {
         deadlineMs: OPEN_ASKS_TIMEOUT_MS,
-      }).openAsks(input.session_id)
+        userAgent: HOOKS_USER_AGENT,
+      }).openAsks(input.session_id, undefined, cut)
       process.stdout.write(
-        `Dispatch authored-ask summary:\n${formatOpenAsksSummary(snapshot, linkBaseOf(dispatch.publicUrl ?? dispatch.url))}\n`,
+        `Dispatch authored-ask summary:\n${formatOpenAsksSummary(snapshot, linkBaseOf(dispatch.publicUrl ?? dispatch.url), { asOf: cut.cut })}\n`,
       )
     } catch (error) {
       process.stdout.write(`Dispatch authored-ask summary unavailable: ${messageFor(error)}\n`)
@@ -401,14 +396,16 @@ async function openAsks(raw: unknown): Promise<void> {
   }
 }
 
-function dispatchFirst(raw: unknown): void {
+async function dispatchFirst(raw: unknown): Promise<void> {
   const input = DispatchFirstInput.parse(raw)
   const directory = claudeProjectDirectory(
     { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
     input.cwd ?? process.cwd(),
   )
   const chosen = sessionConfigFile(HOST, process.env)
-  if (!sessionDispatchSettings(chosen, process.env, { cwd: directory }).dispatch.enabled) return
+  if (!(await sessionDispatchSettings(chosen, process.env, { cwd: directory })).dispatch.enabled) {
+    return
+  }
   const pluginRoot = configuredValue(process.env["CLAUDE_PLUGIN_ROOT"])
   if (pluginRoot === undefined) {
     throw new Error("CLAUDE_PLUGIN_ROOT is unset; Claude Code sets it for every plugin hook")
@@ -425,8 +422,6 @@ function dispatchFirst(raw: unknown): void {
   )
 }
 
-/** Whether a refresher holds `lock`: it exists, is younger than `REFRESH_LOCK_STALE_MS`, and the
- *  pid in it is alive or not yet written. A lock its refresher died holding is stale at once. */
 function refreshLockHeld(lock: string): boolean {
   let age: number
   let text: string
@@ -448,7 +443,6 @@ function refreshLockHeld(lock: string): boolean {
   }
 }
 
-/** Takes `lock` for this process, replacing a stale one; false when another refresher holds it. */
 function takeRefreshLock(lock: string): boolean {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -463,21 +457,17 @@ function takeRefreshLock(lock: string): boolean {
   return false
 }
 
-/** What the refresher read, when it finished after `since` (epoch ms), whichever Dispatch it read. */
 function refreshOutcome(file: string, since: number): z.infer<typeof RefreshOutcome> | undefined {
   let value: unknown
   try {
     value = JSON.parse(readFileSync(file, "utf8"))
   } catch {
-    // None written yet: nothing to carry from it now.
     return undefined
   }
   const outcome = RefreshOutcome.safeParse(value)
   return outcome.success && outcome.data.finished_at >= since ? outcome.data : undefined
 }
 
-/** What the refresher gave the hook: its message (undefined: nothing to show) and the notice the
- *  hook reports, or why none. */
 type Refreshed =
   | { readonly text: string | undefined; readonly notice: string | undefined }
   | { readonly reason: string }
@@ -539,11 +529,6 @@ async function refreshedAnswers(
   }
 }
 
-/** The answers hook's message for `session`, and the notice it reports on stderr when the Dispatch
- *  has no answers route. Dispatch is read first without running any `!` command; when that is off
- *  with an error, the refresher's message stands, or, when it has not landed by `by`, the last list
- *  read from the Dispatch URL envoy.json names now (resolved without the token), never another's,
- *  or the failure line naming why. */
 async function answersMessage(
   session: string,
   cwd: string,
@@ -551,7 +536,7 @@ async function answersMessage(
   by: number,
 ): Promise<{ readonly text: string | undefined; readonly notice?: string | undefined }> {
   const file = sessionConfigFile(HOST, process.env)
-  let { dispatch } = sessionDispatchSettings(file, process.env, {
+  let { dispatch } = await sessionDispatchSettings(file, process.env, {
     cwd,
     commands: "kept",
     session,
@@ -561,7 +546,7 @@ async function answersMessage(
     // The configured URL alone, no command run. With none (envoy.json unreadable, Dispatch off or
     // no URL), no token command can name one either: the hook starts no refresher and carries the
     // failure line naming why, never a list read for some URL.
-    dispatchUrl = sessionDispatchUrl(file, process.env, { cwd })
+    dispatchUrl = await sessionDispatchUrl(file, process.env, { cwd })
     if (dispatchUrl !== undefined) {
       const refreshed = await refreshedAnswers(session, cwd, dispatchUrl, startedAt, by)
       if ("text" in refreshed) return refreshed
@@ -573,16 +558,14 @@ async function answersMessage(
     dispatch,
     dispatchUrl,
     env: process.env,
+    userAgent: HOOKS_USER_AGENT,
     // The read itself always gets the least wait, so a start-up and a resolution that spent the
     // budget on a loaded host never cost a list Dispatch answers at once.
     deadlineMs: armedWait("read", by, { leastMs: ANSWERS_LEAST_WAIT_MS }),
   })
 }
 
-/** The answers mode: never throws, and ends the process with status 0. */
 async function answers(text: string): Promise<never> {
-  // The print deadline: `ANSWERS_BY_MS` after the process started, or `ANSWERS_LEAST_WAIT_MS`
-  // from now when the start-up already spent that.
   const began = performance.now()
   const by = Math.max(ANSWERS_BY_MS, began + ANSWERS_LEAST_WAIT_MS)
   const startedAt = Date.now() - performance.now()
@@ -641,12 +624,13 @@ async function answersRefresh(session: string, cwd: string): Promise<never> {
       // before any command runs: when envoy.json moved on since the hook started this refresher, no
       // hook carries what it read, and when the token command fails, the hook for the same URL
       // carries this refresher's failure line naming why.
-      const dispatchUrl = sessionDispatchUrl(file, process.env, { cwd }) ?? null
-      const { dispatch } = sessionDispatchSettings(file, process.env, { cwd, session })
+      const dispatchUrl = (await sessionDispatchUrl(file, process.env, { cwd })) ?? null
+      const { dispatch } = await sessionDispatchSettings(file, process.env, { cwd, session })
       const read = await readSessionAnswers({
         session,
         dispatch,
         env: process.env,
+        userAgent: HOOKS_USER_AGENT,
         deadlineMs: REFRESH_READ_MS,
       })
       const outcome: z.infer<typeof RefreshOutcome> = {
@@ -661,6 +645,22 @@ async function answersRefresh(session: string, cwd: string): Promise<never> {
     }
   }
   process.exit(0)
+}
+
+/** Whether this process holds the machine's device-login lock: `<login>.lock`, beside the login at
+ *  the path cipher-client keeps it (`deviceLoginFile`: `AGENT_SECRETS_DEVICE_LOGIN_FILE`, else
+ *  `$HOME/.config/legion/device-login.json`), whose first word is its holder's pid. cipher-client
+ *  reads it, synchronously (`loginLockHeldBy`, as `endOnceWritten` needs): a named pipe or a link
+ *  there is read as no lock, at once, so it cannot hold the hook open. */
+function holdsDeviceLoginLock(): boolean {
+  let login: string
+  try {
+    login = deviceLoginFile(process.env)
+  } catch {
+    // Neither the variable nor HOME names a place: this machine keeps no login, so holds no lock.
+    return false
+  }
+  return loginLockHeldBy(login, process.pid)
 }
 
 if (mode === "answers-refresh") {
@@ -678,5 +678,9 @@ if (mode !== "open-asks" && mode !== "dispatch-first" && mode !== "answers") {
 const text = await Bun.stdin.text()
 if (mode === "answers") await answers(text)
 const input: unknown = JSON.parse(text)
-if (mode === "open-asks") await openAsks(input)
-else dispatchFirst(input)
+if (mode === "open-asks") {
+  await openAsks(input)
+  await endOnceWritten([process.stdout, process.stderr], holdsDeviceLoginLock, (code) =>
+    process.exit(code),
+  )
+} else await dispatchFirst(input)

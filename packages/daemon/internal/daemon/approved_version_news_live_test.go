@@ -13,16 +13,17 @@
 // version through POST /api/v1/artifacts/{id}/reviews, and each tree's architect writes every new
 // version through Dispatch's own edit route and opens its approval request through
 // POST /api/v1/artifacts/{id}/approval-requests, the route `dispatch request-approval` calls. The
-// daemon is the whole daemon (run, the function `legion start` calls, through startDaemonWithin),
+// daemon is the whole daemon (run, the function `legion start` calls, through startDaemonLogging),
 // booted with dispatch_url at that server, on a database of its own on the same PostgreSQL, and it
 // hears every document event Dispatch publishes over JetStream, as it does in production. Each
 // role the proof acts as speaks the daemon's worker stream as `legion worker-shim` speaks it
 // (shimwire frames) and calls the daemon's HTTP routes as the plugin does: registration,
-// readiness, grants, register_gate, handoff_complete and request_backward_move.
+// readiness, turn-end activity (`POST /legion/v1/claims/activity`), grants, register_gate,
+// handoff_complete and request_backward_move.
 //
 // What is stood in for lies outside the approval path. The broker is a native nats-server the
 // script starts and names in LEGION_E2E_NATS_URL. GitHub is the package's repositoriesGitHub,
-// which startDaemonWithin boots the daemon with: each repository with default branch main, and
+// which startDaemonLogging boots the daemon with: each repository with default branch main, and
 // every other request answered 404. Envoy's listener is the package's noticeListener, the two
 // Apps' tokens are workflowTokenRecorder's placeholders, and no agent runs: each claim is launched
 // by the package's fake runtime, which provisions each workspace in its own pod. A merged pull
@@ -97,6 +98,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The steps of part one, in the order they run: A2's approval of a new version is the run's first
@@ -134,7 +136,7 @@ const (
 	versionNewsCheckAgain  = "The read answers 200 with the page it read."
 )
 
-// versionNewsAsk is the decision block the A3 implementing root's spec carries open, whose answer
+// versionNewsAsk is the ask block the A3 implementing root's spec carries open, whose answer
 // alone is the next version's change.
 const versionNewsAsk = ":::ask{#wave urgency=\"med\" multiple=\"false\"}\nHow many regions take the first wave?\n\n" +
 	"- Two: The two with the fewest tenants.\n- Five: Half of them.\n:::\n"
@@ -146,8 +148,8 @@ type versionNewsLive struct {
 	natsURL  string
 	dispatch *scratchDispatch
 	client   *http.Client
-	// repo is the repository the run in hand maps to its project, and rt and built the stand-ins
-	// its daemon was booted with.
+	// repo is the repository each tree's root names as its own, and rt and built are the
+	// stand-ins its daemon was booted with.
 	repo  string
 	rt    *fake.Runtime
 	built *built
@@ -207,6 +209,9 @@ func (tree *versionNewsTree) steps() []record.DesignStep {
 // `root-issues`, and the last against a second daemon, on a configuration and a database of its
 // own, gating nothing.
 func TestAnApprovedVersionReachesItsHolderLive(t *testing.T) {
+	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
+	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
+	// would share, and its steps watch liveSettle's 3 s for what must not happen.
 	r := newVersionNewsLive(t)
 	r.boot("root-issues", config.DesignGateRootIssues.Steps(), liveRepo, r.rootIssuesFixture)
 	r.run(versionNewsA2, r.a2)
@@ -266,10 +271,11 @@ func newVersionNewsLive(t *testing.T) *versionNewsLive {
 }
 
 // boot readies a fresh configuration gating steps, on a database of its own, with a Dispatch
-// project of its own mapped to repo; makes fixture's trees on Dispatch and seeds them into the
-// store through the daemon's start path; boots the whole daemon; brings every claim its starts
-// launch to ready as its pane would, and waits for each to take the task its start queued; and
-// checks in SETUP that each stands at its entry (standAtTheirEntries).
+// project of its own; makes fixture's trees on Dispatch, each root naming repo as its own
+// repository; seeds them into the store through the daemon's start path; boots the whole daemon;
+// brings every claim its starts launch to ready as its pane would, and waits for each to take the
+// task its start queued; and checks in SETUP that
+// each stands at its entry (standAtTheirEntries).
 func (r *versionNewsLive) boot(gates string, steps []record.DesignStep, repo string, fixture func()) {
 	t := r.t
 	t.Helper()
@@ -312,13 +318,12 @@ func (r *versionNewsLive) boot(gates string, steps []record.DesignStep, repo str
 	r.rt, r.built = fake.NewRuntime(), &built{}
 	r.rt.InPod = true
 	r.dispatchAs(versionNewsPerson, http.MethodPost, "/api/v1/projects", map[string]string{"key": cfg.Project, "name": "Approved version news, " + gates}, nil)
-	r.dispatchAs(versionNewsPerson, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository", map[string]any{"repo": repo}, nil)
 	fixture()
 	r.seed()
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
-	r.d = startDaemonWithin(t, cfg, o, r.log(), 2*time.Minute)
-	r.note("daemon booted under gates.design: %s, project %s mapped to %s, dispatch_url %s", gates, cfg.Project, repo, r.dispatch.base)
+	r.d = startDaemonLogging(t, cfg, o, r.log())
+	r.note("daemon booted under gates.design: %s, project %s, each tree's root on repository %s, dispatch_url %s", gates, cfg.Project, repo, r.dispatch.base)
 	// The boot's run of each seeded start is its claim's first launch, so none before it counts.
 	for _, tree := range r.trees {
 		for _, member := range tree.members {
@@ -337,7 +342,12 @@ func (r *versionNewsLive) boot(gates string, steps []record.DesignStep, repo str
 	r.standAtTheirEntries()
 }
 
-// rootIssuesFixture is the first run's trees, each named for the step that drives it.
+// rootIssuesFixture is the first run's trees, each named for the step that drives it. No root
+// stands in planning through accepting while a child of it is open: the first admission pass would
+// move such a root to awaiting_children and stop its worker (dispatch://INFRA-3320 R9), so a step
+// would read a phase the boot left. A root with children stands in a phase that wait does not
+// hold instead: merging (a6), retro (r6), or admitted, where its own first phase waits for its
+// children (a5-child, whose root's checks A5 changes, while a5's own root tests alone).
 func (r *versionNewsLive) rootIssuesFixture() {
 	architect, implementer, tester := claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester
 	reviewer, merger := claim.RoleReviewer, claim.RoleMerger
@@ -346,29 +356,32 @@ func (r *versionNewsLive) rootIssuesFixture() {
 	r.tree("a1", true, false, versionNewsMember{phase.Admitted, []claim.Role{architect}})
 	r.tree("a3-accepting", true, false, versionNewsMember{phase.Accepting, []claim.Role{architect}})
 	r.tree("a3-implementing", true, true, versionNewsMember{phase.Implementing, []claim.Role{architect, implementer}})
-	r.tree("a5", true, false, versionNewsMember{phase.Testing, []claim.Role{architect, tester}},
+	r.tree("a5", true, false, versionNewsMember{phase.Testing, []claim.Role{architect, tester}})
+	r.tree("a5-child", true, false, versionNewsMember{phase.Admitted, []claim.Role{architect}},
 		versionNewsMember{phase.Testing, []claim.Role{tester}})
 	r.tree("a6", false, false, versionNewsMember{phase.Merging, []claim.Role{architect, merger}},
 		versionNewsMember{phase.Reviewing, []claim.Role{reviewer}})
 	r.tree("a7", true, false, versionNewsMember{phase.Retro, []claim.Role{architect, implementer}})
 	r.tree("a7-open", true, false, versionNewsMember{phase.Retro, []claim.Role{architect, implementer}})
-	r.tree("r6", true, false, versionNewsMember{phase.Implementing, []claim.Role{architect, implementer}},
+	r.tree("r6", true, false, versionNewsMember{phase.Retro, []claim.Role{architect, implementer}},
 		versionNewsMember{phase.Implementing, []claim.Role{implementer}}, versionNewsMember{phase.Testing, []claim.Role{tester}})
 }
 
 // offFixture is the second run's trees: one whose holders must hear nothing, and one whose
-// tester's pass is the delivery the same window sees.
+// tester's pass is the delivery the same window sees. The silent tree's root stands in retro, a
+// phase the wait on its open child does not hold (rootIssuesFixture), so nothing but the approved
+// version could send its holders anything.
 func (r *versionNewsLive) offFixture() {
 	architect := claim.RoleArchitect
-	r.tree("off", false, false, versionNewsMember{phase.Implementing, []claim.Role{architect, claim.RoleImplementer}},
+	r.tree("off", false, false, versionNewsMember{phase.Retro, []claim.Role{architect, claim.RoleImplementer}},
 		versionNewsMember{phase.Reviewing, []claim.Role{claim.RoleReviewer}})
 	r.tree("off-control", false, false, versionNewsMember{phase.Testing, []claim.Role{architect, claim.RoleTester}})
 }
 
-// tree makes one tree on Dispatch, its root first and each child under it, each in progress with
-// the legion label as a running daemon leaves them, the root's spec carrying a `## Summary` and a
-// `## Design` (and the open decision block, for decision), and, for verification, the root's
-// Verification document holding one check.
+// tree makes one tree on Dispatch. The root names its own repository, and each child inherits it
+// through its parent. Each member is in progress with the legion label as a running daemon leaves
+// it. The root's spec carries a `## Summary` and a `## Design` (and the open ask block, for
+// decision), and, for verification, the root's Verification document holds one check.
 func (r *versionNewsLive) tree(name string, verification, decision bool, members ...versionNewsMember) {
 	tree := &versionNewsTree{name: name}
 	for i, shape := range members {
@@ -376,6 +389,7 @@ func (r *versionNewsLive) tree(name string, verification, decision bool, members
 		body := map[string]any{"project": r.cfg.Project, "title": title, "force": true}
 		member := &versionNewsIssue{phase: shape.phase, roles: shape.roles}
 		if i == 0 {
+			body["repo"] = r.repo
 			body["spec"] = versionNewsSpec(name, versionNewsDesign, decision)
 		} else {
 			member.parent = tree.root().key
@@ -423,7 +437,7 @@ func (r *versionNewsLive) tree(name string, verification, decision bool, members
 	r.note("tree %s on Dispatch: %s; spec %s, Verification document %q", name, strings.Join(keys, ", "), tree.spec, tree.verification)
 }
 
-// versionNewsSpec is the root spec of tree, its `## Design` reading design, and its open decision
+// versionNewsSpec is the root spec of tree, its `## Design` reading design, and its open ask
 // block in a `## Decisions` section of its own when decision says so.
 func versionNewsSpec(tree, design string, decision bool) string {
 	spec := "# The " + tree + " tree\n\n## Summary\n\nWhat the " + tree + " tree of the approved version news proof builds.\n\n## Design\n\n" + design + "\n"
@@ -519,6 +533,7 @@ func (r *versionNewsLive) launches(token claim.Token, calls []fake.Call) int {
 // connect waits for the daemon to launch role's claim on member once more than the calls before
 // held, and brings it to ready as its pane does: the shim dials the worker stream with the
 // launch's boot token, the session registers, the reader starts, and the session reports ready.
+// The reader uses this daemon run and store to work prompts and report activity at turn end.
 func (r *versionNewsLive) connect(member *versionNewsIssue, role claim.Role, before []fake.Call) *versionNewsClaimant {
 	t := r.t
 	t.Helper()
@@ -540,7 +555,7 @@ func (r *versionNewsLive) connect(member *versionNewsIssue, role claim.Role, bef
 		return state == string(supervise.StateShimConnected), "state " + state
 	})
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl", AgentID: session, PluginContract: api.DaemonAPIVersion,
+		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl", AgentID: session, PluginContract: versionNewsPluginContract(),
 	}, false)
 	if status != http.StatusOK {
 		r.fail("register %s = %d %s, want 200", token, status, body)
@@ -550,7 +565,8 @@ func (r *versionNewsLive) connect(member *versionNewsIssue, role claim.Role, bef
 		r.fail("decode the registration of %s: %v", token, err)
 	}
 	c.secret = registered.Secret
-	go c.serve()
+	d, st := r.d, r.st
+	c.sh.serve(func() { c.serve(d, st) })
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: token, SessionID: session, Secret: registered.Secret, Generation: launch.Generation,
 	}, false); status != http.StatusNoContent {
@@ -563,8 +579,11 @@ func (r *versionNewsLive) connect(member *versionNewsIssue, role claim.Role, bef
 // versionNewsClaimant is one role's claim as its pane reaches the daemon: the shim on the worker
 // stream, the registered session, and a reader that answers what the daemon asks of the shim and
 // keeps every prompt with the moment it arrived. A prompt that reaches it between turns is worked
-// at once, its turn started and ended as Oh My Pi starts and ends one, so it never holds the next
-// task back; the driver opens a turn of the agent's own (startTurn) where a step needs one running.
+// at once, as Oh My Pi works a prompt. The claimant tracks a prompt's turn apart from the step's
+// own turn so the two never overlap. Like a real agent's plugin, it reports activity at every
+// turn's end, before the AgentEnd frame. The daemon holds the issue's next phase task until the
+// report arrives, and this proof's clock never fires the grace timer. The report must already be
+// recorded when AgentEnd wakes the waiting claims.
 type versionNewsClaimant struct {
 	r       *versionNewsLive
 	token   claim.Token
@@ -574,12 +593,14 @@ type versionNewsClaimant struct {
 	session string
 	secret  string
 	sh      *shim
-	// wmu orders the frames the reader and the step write; mu guards turn and prompts.
-	wmu     sync.Mutex
-	mu      sync.Mutex
-	turn    bool
-	prompts []versionNewsPrompt
-	arrived chan struct{}
+	// wmu orders frame writes. mu guards both kinds of turn and the prompt history.
+	wmu        sync.Mutex
+	mu         sync.Mutex
+	turn       bool
+	promptTurn bool
+	promptDone chan struct{} // Closes after the last prompt turn has written its frames.
+	prompts    []versionNewsPrompt
+	arrived    chan struct{}
 }
 
 // versionNewsPrompt is one task the daemon sent a claim: the moment it arrived, the delivery it
@@ -590,12 +611,13 @@ type versionNewsPrompt struct {
 	message  string
 }
 
-// serve reads every frame the daemon sends the shim until the connection closes: it answers the
-// protocol negotiation and the state probe (streaming while the agent's own turn runs), and keeps
-// each prompt, answering it and, between turns, working it as one turn.
-func (c *versionNewsClaimant) serve() {
+// serve reads every frame the daemon sends the shim until the connection closes. It answers
+// protocol negotiation and state probes and keeps every prompt. Between turns it starts work
+// on a prompt separately, so state probes still receive answers while the turn reports activity.
+func (c *versionNewsClaimant) serve(d *daemon, st *store.Store) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	reader := c.sh.lines
-	_ = c.sh.conn.SetReadDeadline(time.Time{})
 	for {
 		line, err := reader.ReadBytes('\n')
 		if err != nil {
@@ -610,14 +632,19 @@ func (c *versionNewsClaimant) serve() {
 			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 		case shimwire.GetState:
 			c.mu.Lock()
-			streaming := c.turn
+			streaming := c.turn || c.promptTurn
 			c.mu.Unlock()
 			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
 		case shimwire.Prompt:
 			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
 			c.mu.Lock()
-			running := c.turn
+			var before, done chan struct{}
+			if !c.turn && !c.promptTurn {
+				before, done = c.promptDone, make(chan struct{})
+				c.promptDone = done
+				c.promptTurn = true
+			}
 			c.prompts = append(c.prompts, versionNewsPrompt{at: time.Now(), delivery: f.DeliveryID, message: f.Message})
 			c.mu.Unlock()
 			select {
@@ -626,19 +653,70 @@ func (c *versionNewsClaimant) serve() {
 			}
 			// A prompt into a running turn is kept and left unworked: the step watching that turn
 			// fails on it, since the daemon sends nothing into a turn.
-			if !running {
-				c.send(shimwire.AgentStart{DeliveryID: f.DeliveryID})
-				c.send(shimwire.AgentEnd{})
-				c.send(shimwire.PromptResult{ID: f.ID, AgentInvoked: true})
+			if done != nil {
+				c.sh.serving.Add(1)
+				go c.workPrompt(ctx, d, st, f, before, done)
 			}
 		}
 	}
 }
 
-// send writes one frame to the daemon; the reader and the step both write. A frame that cannot be
-// written is printed, not failed on: the reader answers frames until its connection closes, which
-// the first daemon's stop does under it, and a frame a step needed shows in what the daemon then
-// does, which the step waits for by name.
+// workPrompt waits for the previous prompt's frames before it starts its turn. It reports
+// activity once the daemon records AgentStart, then writes AgentEnd and PromptResult before
+// releasing the next turn. Closing the shim cancels its waits. A failed wait or report is
+// printed, not failed on.
+func (c *versionNewsClaimant) workPrompt(ctx context.Context, d *daemon, st *store.Store, prompt shimwire.Prompt, before <-chan struct{}, done chan struct{}) {
+	defer c.sh.serving.Done()
+	defer func() {
+		c.mu.Lock()
+		c.promptTurn = false
+		c.mu.Unlock()
+		if ctx.Err() == nil {
+			c.send(shimwire.AgentEnd{})
+			c.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
+		}
+		c.mu.Lock()
+		if c.promptDone == done {
+			c.promptDone = nil
+		}
+		close(done)
+		c.mu.Unlock()
+	}()
+	if before != nil {
+		select {
+		case <-before:
+		case <-ctx.Done():
+			return
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	sentAt := time.Now().UTC()
+	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
+	wait, cancel := context.WithTimeout(ctx, versionNewsWait)
+	started := testwait.Holds(versionNewsWait, 20*time.Millisecond, func() bool {
+		var working bool
+		err := st.Pool().QueryRow(wait, `select exists (
+			select 1 from claims where token = $1 and state = $2 and last_turn_start >= $3
+		)`, string(c.token), string(supervise.StateWorking), sentAt).Scan(&working)
+		return err == nil && working || ctx.Err() != nil
+	})
+	cancel()
+	if ctx.Err() != nil {
+		return
+	}
+	if !started {
+		fmt.Printf("   %s was not recorded working on %s within %s of AgentStart\n", c.name(), prompt.DeliveryID, versionNewsWait)
+	}
+	if err := c.reportActivity(ctx, d); err != nil {
+		fmt.Printf("   %s could not report turn-end activity: %v\n", c.name(), err)
+	}
+}
+
+// send writes one frame to the daemon. The reader, the prompt turn and the step all write.
+// It prints write failures, including when the first daemon closes the connection. The step
+// waits for the effect of any frame it needs on the daemon.
 func (c *versionNewsClaimant) send(frame shimwire.Frame) {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
@@ -647,14 +725,56 @@ func (c *versionNewsClaimant) send(frame shimwire.Frame) {
 	}
 }
 
+// reportActivity posts that no background work remains, after the daemon records the start and
+// before AgentEnd. The request waits only while ctx permits it. It returns any failure so a
+// prompt turn can print it and a step can fail.
+func (c *versionNewsClaimant) reportActivity(ctx context.Context, d *daemon) error {
+	encoded, err := json.Marshal(claim.ActivityRequest{
+		ClaimToken: c.token, SessionID: c.session, Secret: c.secret,
+		Activity: claim.SessionActivity{At: time.Now().UTC(), BackgroundWork: claim.BackgroundWork{}},
+	})
+	if err != nil {
+		return fmt.Errorf("encode the activity report: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.base+"/legion/v1/claims/activity", bytes.NewReader(encoded))
+	if err != nil {
+		return fmt.Errorf("build the activity request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	response, err := d.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		body, _ := io.ReadAll(response.Body)
+		return fmt.Errorf("activity = %d %s, want 204", response.StatusCode, body)
+	}
+	return nil
+}
+
 // name is the claim as a check names it.
 func (c *versionNewsClaimant) name() string { return fmt.Sprintf("the %s of %s", c.role, c.issue) }
 
-// startTurn begins a turn of the agent's own, as a session working on is in one, and returns once
-// the daemon records the claim working.
+// startTurn waits for the prompt turns to finish writing their frames before it starts the
+// agent's own turn. It returns once the daemon records the claim working.
 func (c *versionNewsClaimant) startTurn() {
 	c.r.t.Helper()
 	c.mu.Lock()
+	if c.promptDone != nil {
+		timeout := time.NewTimer(versionNewsWait)
+		defer timeout.Stop()
+		for c.promptDone != nil {
+			done := c.promptDone
+			c.mu.Unlock()
+			select {
+			case <-done:
+			case <-timeout.C:
+				c.r.fail("waited %s for %s to finish its prompt turns; last seen: a prompt turn still open", versionNewsWait, c.name())
+			}
+			c.mu.Lock()
+		}
+	}
 	c.turn = true
 	c.mu.Unlock()
 	c.send(shimwire.AgentStart{})
@@ -664,9 +784,13 @@ func (c *versionNewsClaimant) startTurn() {
 	})
 }
 
-// endTurn ends the agent's own turn, and returns once the daemon records the claim out of it.
+// endTurn reports activity while the agent's own turn is still open, then sends AgentEnd and
+// waits for the daemon to record the claim out of the turn.
 func (c *versionNewsClaimant) endTurn() {
 	c.r.t.Helper()
+	if err := c.reportActivity(context.Background(), c.r.d); err != nil {
+		c.r.fail("%s could not report turn-end activity: %v", c.name(), err)
+	}
 	c.mu.Lock()
 	c.turn = false
 	c.mu.Unlock()
@@ -932,55 +1056,4 @@ func (r *versionNewsLive) stateIssue(key string) api.Issue {
 		r.fail("GET /legion/v1/state records no issue %s", key)
 	}
 	return issue
-}
-
-// dispatchAs sends one request to Dispatch as the person login, through the trusted identity
-// header the scratch server takes, requires a 2xx answer and decodes it into into when it is not
-// nil.
-func (r *versionNewsLive) dispatchAs(login, method, path string, body, into any) {
-	r.t.Helper()
-	r.dispatchCall(method, path, body, 0, into, func(request *http.Request) { request.Header.Set("X-Dispatch-User", login) })
-}
-
-// dispatchAgent sends one request to Dispatch with the agent bearer, as a session or the daemon
-// reaches it, requires want and decodes the answer into into when it is not nil.
-func (r *versionNewsLive) dispatchAgent(method, path string, body any, want int, into any) {
-	r.t.Helper()
-	r.dispatchCall(method, path, body, want, into, func(request *http.Request) { request.Header.Set("Authorization", "Bearer "+r.dispatch.token) })
-}
-
-// dispatchCall is one request to Dispatch: want 0 takes any 2xx answer.
-func (r *versionNewsLive) dispatchCall(method, path string, body any, want int, into any, identify func(*http.Request)) {
-	r.t.Helper()
-	var reader io.Reader
-	if body != nil {
-		encoded, err := json.Marshal(body)
-		if err != nil {
-			r.t.Fatal(err)
-		}
-		reader = bytes.NewReader(encoded)
-	}
-	request, err := http.NewRequest(method, r.dispatch.base+path, reader)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	identify(request)
-	response, err := r.client.Do(request)
-	if err != nil {
-		r.fail("Dispatch %s %s: %v", method, path, err)
-	}
-	defer response.Body.Close()
-	answer, err := io.ReadAll(response.Body)
-	if err != nil {
-		r.fail("read Dispatch's answer to %s %s: %v", method, path, err)
-	}
-	if (want != 0 && response.StatusCode != want) || (want == 0 && response.StatusCode/100 != 2) {
-		r.fail("Dispatch %s %s = %d %s", method, path, response.StatusCode, answer)
-	}
-	if into != nil {
-		if err := json.Unmarshal(answer, into); err != nil {
-			r.fail("decode Dispatch's answer to %s %s (%s): %v", method, path, answer, err)
-		}
-	}
 }

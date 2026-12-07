@@ -133,9 +133,10 @@ func bootKeep(rt runtime.Runtime, stateDir string) renameKeep {
 // moment, so the pass of a close under keep_volume may leave the write to the next boot, which
 // errs toward keeping.
 //
-// The rule does not ask whether the runtime holds the Sandbox (IssueSandbox): the informer's store
-// can still hold a Sandbox that the teardown has just deleted, and a keep on that Sandbox would
-// hold the write of an ordinary release, with keep_volume off, until the next boot.
+// The rule does not ask whether the runtime holds the Sandbox (IssueSandbox). That answers a
+// Sandbox this runtime's own delete took absent at once, but the informer's store can still hold a
+// Sandbox that another hand deleted outright, which it answers present until the watch delivers
+// the deletion, and a keep on that Sandbox would hold the write until the next boot.
 // IssueKeepsVolume reads the same stored Sandbox, but it is true only for one that owns a kept
 // volume, so such a deleted Sandbox keeps nothing. Under tmux, whose tree cleanup does nothing and
 // which suspends no issue, P2's workspace-directory rule decides (workspaceKeep).
@@ -302,7 +303,7 @@ func (p renamePass) candidates(ctx context.Context, from string, keys []string) 
 }
 
 // write writes to over from on issue's rows (record.RenameIssueRepository) in one transaction
-// under the lock every fact applies under (serializedTx), bounded by bootTimeout. The line of a
+// under the lock every fact applies under (serializedTx), bounded by bootTimeout. The line of each
 // pull request row it deleted, and the written hook, are hooks of its commit.
 func (p renamePass) write(ctx context.Context, issue, from, to string) (record.RenameWrite, error) {
 	attempt, cancel := context.WithTimeout(ctx, bootTimeout)
@@ -313,7 +314,7 @@ func (p renamePass) write(ctx context.Context, issue, from, to string) (record.R
 		if written, err = record.RenameIssueRepository(ctx, tx, issue, from, to); err != nil {
 			return err
 		}
-		wrote := written.Deleted != nil
+		wrote := len(written.Deleted) > 0
 		for _, rows := range written.Rows {
 			wrote = wrote || rows > 0
 		}
@@ -322,7 +323,7 @@ func (p renamePass) write(ctx context.Context, issue, from, to string) (record.R
 		}
 		deleted := written.Deleted
 		store.OnCommit(ctx, func() {
-			if deleted != nil {
+			for _, deleted := range deleted {
 				p.log.Warn(renameDeletedLine, "issue", deleted.Issue, "kept", deleted.Holder, "repo", deleted.Repo, "to", deleted.To,
 					"branch", deleted.Branch, "number", deleted.Number)
 			}
@@ -397,7 +398,7 @@ func (w *workflowRuntime) renameTransfer(ctx context.Context, pair ghrepo.Rename
 	}
 	spelled := to.recorded.Name
 	if !strings.EqualFold(spelled.String(), pair.To.String()) {
-		read, why, _ := w.readName(ctx, pair.To)
+		read, why, _ := w.readName(ctx, pair.To, false)
 		switch {
 		case why != "":
 			return ghrepo.Repository{}, why

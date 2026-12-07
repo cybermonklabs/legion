@@ -37,12 +37,16 @@ func capNotices(t *testing.T, pool *pgxpool.Pool, kind record.NoticeKind) int {
 }
 
 // clearsGeneration empties the issue's generation-scoped facts as a re-admission of its tree
-// does (record.Store.ClearGeneration): its rounds, its counts by move and the cap value its row
-// last told go with them.
+// does (Engine.ClearGeneration): its rounds, its counts by move and the cap value its row last
+// told go with them.
 func clearsGeneration(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().ClearGeneration(t.Context(), tx, "LEGION-208", time.Now().UTC())
+		issue, err := record.NewStore().Issue(t.Context(), tx, "LEGION-208")
+		if err != nil {
+			return err
+		}
+		return workBackEngine(3).ClearGeneration(t.Context(), tx, *issue, time.Now().UTC())
 	})
 }
 
@@ -63,6 +67,7 @@ func clearsGeneration(t *testing.T, pool *pgxpool.Pool) {
 // a < would never do, and a generation cleared from the row tells again at that generation's own
 // first crossing.
 func TestTheArchitectIsToldOncePerCapValue(t *testing.T) {
+	t.Parallel()
 	t.Run("seventeen moves back past the cap", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := workBackEngine(3)
@@ -86,7 +91,7 @@ func TestTheArchitectIsToldOncePerCapValue(t *testing.T) {
 			t.Fatalf("the implementer's row counts %d review rounds of which %d conflict rounds, want the %d reviews of the %d moves and no conflict round: no head here is held conflicting, so every round is counted",
 				rounds, conflicts, capReviews, capMoves)
 		}
-		want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted."
+		want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted." + capPromptedOnDefault
 		messages, blocked := capPosts(t, pool)
 		if len(messages) != 1 || messages[0] != want || blocked != 1 {
 			t.Fatalf("over %d moves back the cap posted %q and %d pr-blocked notices, want the one message %q and one notice: the cap is told once for each value it holds",
@@ -161,10 +166,11 @@ func TestTheArchitectIsToldOncePerCapValue(t *testing.T) {
 }
 
 // toldAt is the message the cap posts when a row reaches it: the cap value and the rounds
-// counted against it, with no conflict round among them (recordRound).
+// counted against it, with no conflict round among them, and the agents of the default steps it
+// prompted (recordRound).
 func toldAt(value, counted int) string {
 	return "Issue reached review_round_cap=" + strconv.Itoa(value) + ": " + strconv.Itoa(counted) +
-		" rounds counted, 0 conflict rounds not counted."
+		" rounds counted, 0 conflict rounds not counted." + capPromptedOnDefault
 }
 
 // toldAtThree drives the three review rounds that reach a cap of 3 and holds that the cap was

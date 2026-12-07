@@ -46,8 +46,8 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("set the child mid-run = %s", response.Status)
 	}
-	daemonDispatch := dispatch.New(baseURL, token)
-	before, err := daemonDispatch.GetIssue(context.Background(), issue)
+	daemonDispatch := dispatch.New(baseURL, dispatch.BearerTransport(token, nil))
+	before, err := daemonDispatch.IssueRow(context.Background(), issue)
 	if err != nil {
 		t.Fatalf("read the mid-run child: %v", err)
 	}
@@ -78,7 +78,7 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 		t.Fatalf("outbox rows after the hand-over = %d, want it finished", remaining)
 	}
 
-	after, err := daemonDispatch.GetIssue(context.Background(), issue)
+	after, err := daemonDispatch.IssueRow(context.Background(), issue)
 	if err != nil {
 		t.Fatalf("read the handed-over child: %v", err)
 	}
