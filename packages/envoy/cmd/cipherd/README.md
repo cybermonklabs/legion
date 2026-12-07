@@ -47,7 +47,7 @@ everything the broker depends on, and its generated configuration reference list
 with its default.
 
 `envoy-broker` with no argument serves.
-It takes six subcommands in place of serving; one of them, `envoy-broker versions`, is in the
+It takes seven subcommands in place of serving; one of them, `envoy-broker versions`, is in the
 operate page's "A migration recorded under another file".
 `envoy-broker end-sessions <login>` ends every browser session that login holds on the approval
 page and prints how many it ended;
@@ -242,6 +242,38 @@ A full load describes each source whose listing differs from the head before it 
 On Google that costs two metadata reads per differing source, in addition to the listing.
 While replicas disagree, the head can alternate with each catch-up operation and each flip is audited.
 Google states no maximum convergence time; the driver's six-hour `ListLag` is its chosen anchor window.
+
+`envoy-broker policy-head` reads that head and its revision in one read-only transaction and
+prints the head's identity on one RFC 8785 line, the object a `broker: policy revision` line
+holds as its `identity` field: `identity_version` 1, `revision`, `snapshot_digest`,
+`profile_generation`, `profile_file_digest`, `configuration_digest`, `descriptor_version`, and
+`validated_revision` and `validated_at`, the shared full-validation observation, an RFC 3339 UTC
+time, both null when no observation matches the head.
+`revision`, `profile_generation` and `validated_revision` are base-10 strings, so the whole bigint
+range stays exact.
+It reads no broker setting but `BROKER_DATABASE_URL` (`config.LoadDatabase`) and signs in to the
+database as the broker does, as `revoke-dispatch-signins` does, so it needs no new grant; it binds
+no listener and applies no migration.
+A `BROKER_DATABASE_URL` that reader refuses exits 2 before anything connects; a database error, or
+a database with no head, exits 3, saying which, and names the URL only as `redact.URL` prints it.
+`envoy-broker policy-head --against <identity file>` first holds the file, before any database
+read, to exactly the nine members with their types: a missing, extra or mistyped member, a bigint
+that is not a base-10 string from 0 through 9223372036854775807 with no sign and no leading zero,
+an `identity_version` newer than the binary's own and a file that is not JSON each exit 2 naming
+the fault.
+It compares the content members `snapshot_digest`, `profile_generation`, `profile_file_digest`,
+`configuration_digest` and `descriptor_version`, each as its RFC 8785 value, and exits 0 when they
+are equal and 1 naming each one that differs; exit 1 means only that.
+`revision` and the validation pair are local to a database and to time, so it prints them beside
+the result and does not compare them.
+For exit 0 and exit 1 it prints one RFC 8785 line, `comparison` (`full`), `result` (`equal` or
+`differs`), `differs` (the sorted names of the content members that differ, empty when equal),
+`reference` (the identity file's text, byte for byte, its final newline included) and `head` (the
+database's identity); exits 2 and 3 print an error and no such line.
+A consumer decides by the exit status, or by `result` and `differs`, and defines no digest or
+canonicalizer of its own.
+Run `policy-config` and `policy-head` from the released image the broker ships, never from a build
+of a branch; this repository's tests run them on fixture settings alone.
 
 For a local stack (Postgres in Docker, or one you run named by `DEV_BROKER_POSTGRES_URL`, the
 memory store over a file the script writes, and the clients), run

@@ -1446,18 +1446,20 @@ of the Workspace or out of `BROKER_SIGNIN_DOMAIN` first.
 
 ### Running a subcommand
 
-The broker takes six subcommands, `end-sessions`, `versions` ([A migration recorded under
+The broker takes seven subcommands, `end-sessions`, `versions` ([A migration recorded under
 another file](#a-migration-recorded-under-another-file)), `revoke-dispatch-signins` (step 3 of
 rolling `BROKER_DISPATCH_SIGNIN` back, above), `profiles check`, which reads the
 file `BROKER_PROFILES_FILE` names and needs no setting, `approvals count`, which reads a file of
-log entries, and `policy-config`, which reads a settings file and no setting
-([Ordering a profiles change](#ordering-a-profiles-change)); the removed `airlock-check` is refused
-naming `profiles check`, anything else is refused with a usage line, and `envoy-broker` with no
-argument serves. The first three read the broker's database, sign in to it as the server does,
-and bind no listener. `end-sessions` and `versions` read the broker's settings, so either runs in
-any one-off process of the image that has what the serving broker has, all three items below.
-`revoke-dispatch-signins` reads no broker setting but `BROKER_DATABASE_URL`, so it needs the first
-item alone, signing in by RDS IAM token or by password as that item says:
+log entries, `policy-config`, which reads a settings file and no setting
+([Ordering a profiles change](#ordering-a-profiles-change)), and `policy-head`, which prints the
+committed policy head's identity ([The committed policy head](#the-committed-policy-head)); the
+removed `airlock-check` is refused naming `profiles check`, anything else is refused with a usage
+line, and `envoy-broker` with no argument serves. The first three and `policy-head` read the
+broker's database, sign in to it as the server does, and bind no listener. `end-sessions` and
+`versions` read the broker's settings, so either runs in any one-off process of the image that has
+what the serving broker has, all three items below. `revoke-dispatch-signins` and `policy-head`
+read no broker setting but `BROKER_DATABASE_URL` (`config.LoadDatabase`), so either needs the
+first item alone, signing in by RDS IAM token or by password as that item says:
 
 - a route to the broker's database, such as any proxy the broker's pods reach it through, and the
   serving broker's `BROKER_DATABASE_URL`, with whatever else it signs in to the database with:
@@ -1478,9 +1480,10 @@ Take those from wherever your deployment keeps them, and run the subcommand wher
 run a one-off process of the image: an exec into a broker pod,
 `kubectl -n <namespace> exec <broker pod> -- envoy-broker end-sessions ada@example.com`, or a
 one-off pod, job or container of the image with those settings in its environment. `end-sessions`
-writes through that login, and `revoke-dispatch-signins` through the broker itself; `versions`
-writes nothing. Run `end-sessions` and `revoke-dispatch-signins` with the image that serves now,
-and `versions` with the image you mean to roll out.
+writes through that login, and `revoke-dispatch-signins` through the broker itself; `versions` and
+`policy-head` write nothing. Run `end-sessions` and `revoke-dispatch-signins` with the image that
+serves now, `versions` with the image you mean to roll out, and `policy-head` with a released
+image, never a build of a branch.
 
 ### A broker that signs nobody in
 
@@ -2350,6 +2353,39 @@ fails on it. One of the two flags without the other, or both without `--against`
 
 A broker before this change exports no descriptor: for the first rollout of a broker that does,
 compute the old descriptor with the new image on the old settings file.
+
+### The committed policy head
+
+`envoy-broker policy-head` reads the head the brokers committed and its revision in one read-only
+transaction and prints the head's identity on one RFC 8785 line, the object each
+`broker: policy revision` line holds as its `identity` field: `identity_version` 1, `revision`,
+`snapshot_digest`, `profile_generation`, `profile_file_digest`, `configuration_digest`,
+`descriptor_version`, and `validated_revision` and `validated_at`, the shared full-validation
+observation, an RFC 3339 UTC time, both null when no observation matches the head. `revision`,
+`profile_generation` and `validated_revision` are base-10 strings, so the whole bigint range stays
+exact. It reads no setting but `BROKER_DATABASE_URL` and signs in as `revoke-dispatch-signins` does
+([Running a subcommand](#running-a-subcommand)), so it needs no new grant.
+
+```sh
+envoy-broker policy-head >head.json
+envoy-broker policy-head --against head.json
+```
+
+`--against <identity file>` compares the content members `snapshot_digest`, `profile_generation`,
+`profile_file_digest`, `configuration_digest` and `descriptor_version`, and exits 0 when they are
+equal and 1 naming each one that differs; exit 1 means only that. `revision` and the validation
+pair are local to a database and to time, so it prints them beside the result and does not compare
+them: a database holding the same snapshot under another revision number passes. Before it reads
+the database it holds the file to exactly the nine members with their types, and a missing, extra
+or mistyped member, an `identity_version` newer than the image's own, or a file that is not JSON
+exits 2 naming the fault; so does a `BROKER_DATABASE_URL` the broker refuses. A database error, or a
+database with no head, exits 3, saying which, in words that name the URL only as `redact.URL`
+prints it. For exits 0 and 1 it prints one RFC 8785 line holding `comparison` (`full`), `result`
+(`equal` or `differs`), `differs` (the sorted names of the content members that differ, empty when
+equal), `reference` (the identity from the file, byte for byte) and `head` (the database's
+identity); exits 2 and 3 print an error and no such line. A consumer decides by the exit status,
+or by `result` and `differs`, and defines no digest or canonicalizer of its own. Run it, as
+`policy-config`, from the released image the broker ships, never from a build of a branch.
 
 ## Changing the proxy's hosts
 
