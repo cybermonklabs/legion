@@ -322,8 +322,10 @@ func unreadCause(issue record.Issue, view closeView) string {
 
 // worksOpenChange says whether issue works its open next change (record.OnNextChange). An issue
 // at done works no change (StartRequestedChange): a person's park during the change leaves it
-// there, the change still named open, and nothing judges that change or reads its checks for it
-// until a request starts the next one (R1), so the park stands as the person left it.
+// there, the change still named open, and nothing asks for a read of its checks or judges that
+// change until a request starts the next one (R1). A read queued before the park still lands and
+// judges nothing (judgeOpenChange), so the park stands as the person left it (R2). Unlike
+// runsNextChange, a held issue still works its change: only done stops its judge.
 func worksOpenChange(issue record.Issue) bool {
 	return record.OnNextChange(issue) && issue.Phase != phase.Done
 }

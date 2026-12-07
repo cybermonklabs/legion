@@ -144,7 +144,8 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 // judged (checksJudged), the withdrawal also asks for a read of them now (askCloseRead), whose
 // landing judges the close or the change again (closeChecksRead), and the withdrawal of the last
 // reason waits for no other event. An issue a person parked during its change is at done, which
-// works no change: its withdrawal asks for no read, and judgeOpenChange judges nothing (R2).
+// works no change (worksOpenChange): its withdrawal asks for no read and judges no change, and its
+// stored wait names the withdrawal (waitNamesDefects), so its park stands (R2).
 func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.DefectWithdrawal) (intake.Result, error) {
 	issue, refusal, err := e.defectIssue(ctx, tx, fact.Issue, "this withdrawal changed nothing")
 	if err != nil || refusal != nil {
@@ -253,14 +254,17 @@ func (e *Engine) ownsBySignOff(ctx context.Context, tx pgx.Tx, architect claim.T
 // defects with every other term. Before the merge, in retro or merging or held from either, it
 // replaces the stored wait's defects alone, keeping whatever an earlier entry into verifying left:
 // nothing else of the close is read before the merge. Elsewhere it writes nothing, unless the
-// issue holds a stored wait already, which then stops naming a withdrawn defect.
+// issue holds a stored wait already, which then stops naming a withdrawn defect: an issue a
+// person parked during its change among them, which works no change (worksOpenChange), so its
+// park stands and its close-wait.md still says the withdrawal once.
 func (e *Engine) waitNamesDefects(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
 	if issue.Phase == phase.Verifying {
 		return e.judgeCloseNoting(ctx, tx, issue, withdrawn)
 	}
 	// An open next change ends with no pull request once each reason it carries is resolved, a
-	// reported defect by its withdrawal, so a report or a withdrawal judges the change (D7).
-	if record.OnNextChange(issue) {
+	// reported defect by its withdrawal, so a report or a withdrawal judges the change it works
+	// (D7).
+	if worksOpenChange(issue) {
 		return e.judgeOpenChange(ctx, tx, issue, withdrawn)
 	}
 	if !record.StandsIn(issue, phase.Retro, phase.Merging) && len(issue.CloseWait) == 0 {
