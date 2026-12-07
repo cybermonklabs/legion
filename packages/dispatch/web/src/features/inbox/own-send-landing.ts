@@ -42,7 +42,8 @@ import type { PlacedRow } from "./pane-selection";
 interface InboxOwnSend {
   readonly canLand: (form: HTMLFormElement) => boolean;
   /** Whether `press`, the reader's own Inbox Send, still keeps its pane/form: its write or its
-   *  read of the Inbox has not settled here yet. A later live press keeps its own refusal. */
+   *  read of the Inbox has not settled here yet, or the list does not draw that read yet. A later
+   *  live press keeps its own refusal. */
   readonly settling: (press: AskPress) => boolean;
   readonly onAskSendStart: (press: AskPress) => void;
   readonly onAskSendRefused: (press: AskPress) => void;
@@ -91,10 +92,10 @@ interface InboxSendHold {
  * as every form of the ask in the Inbox reads it; undefined outside an Inbox, where the form's
  * own write holds it. The form is held from the press through the read of the Inbox after an
  * Inbox Send, and through the Inbox's own wait to hand on the selection (`settling`), which ends
- * a little after that read, even where the list row left before the write's response. A later
- * live press keeps the form and refusal instead. It says its busy word only while the write is
- * out, which the Inbox's writes keep by ask, so a form drawn again while the write is out says
- * it too, and nothing after the landing says it again. The read's bound
+ * a little after that read, once the list draws it, even where the list row left before the
+ * write's response. A later live press keeps the form and refusal instead. It says its busy word
+ * only while the write is out, which the Inbox's writes keep by ask, so a form drawn again while
+ * the write is out says it too, and nothing after the landing says it again. The read's bound
  * (`REQUEST_DEADLINE_MS`) ends the hold with the reason the read has not settled.
  */
 export function useInboxSendHold(
@@ -341,12 +342,19 @@ export function useInboxOwnSend({
           const id = form.closest(ROW_SELECTOR)?.getAttribute(ROW_ATTRIBUTE) ?? paneId;
           return id !== undefined && leaving(id);
         },
+        // The form stays until the list draws the read its Send waited on (`readsAdopted`): a
+        // read can settle while a pointer's travel or press over the list still draws the older
+        // one (`useMotionHold`), with the row in it. So the form goes in the commit that takes its
+        // row away, while its press is still live (`useHeldThroughAnswer`), and its hand-off finds
+        // the row gone (`landAfterOwnSend`).
         settling: (press) => {
           if (pendingAsks.current.get(press.ask.id)?.ask.press === press) return true;
-          for (const mark of sentHere.current.values()) {
+          for (const [id, mark] of sentHere.current) {
             if (
               mark.ask?.press === press &&
-              (mark.settledAt === undefined || !noNewerPress(mark.ask))
+              (mark.settledAt === undefined ||
+                !noNewerPress(mark.ask) ||
+                (inInbox(id) && !readsAdopted))
             ) {
               return true;
             }
