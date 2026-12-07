@@ -77,6 +77,7 @@ func isCancelEnv(name string) bool {
 }
 
 func TestDispatchRendersMergeGroupCancelCredentials(t *testing.T) {
+	t.Parallel()
 	render := func(t *testing.T, edits ...func(map[string]property.Value)) *pulumitest.Mocks {
 		t.Helper()
 		inputs := dispatchConstructBaseInputs()
@@ -173,6 +174,7 @@ func TestDispatchRendersMergeGroupCancelCredentials(t *testing.T) {
 }
 
 func TestDispatchRefusesInvalidMergeGroupCancels(t *testing.T) {
+	t.Parallel()
 	type row struct {
 		name, input string
 		edit        func(*gcp.DispatchArgs)
@@ -290,6 +292,7 @@ func TestDispatchRefusesInvalidMergeGroupCancels(t *testing.T) {
 // Dispatch's boot takes each of these (cmd/dispatch's mergeGroupCancels and cancelApp), so the
 // component takes it too.
 func TestDispatchTakesMergeGroupCancelsTheBootTakes(t *testing.T) {
+	t.Parallel()
 	longest := "acme/widgets/" + strings.Repeat("a", 251)
 	entries := func(list ...string) func(*gcp.DispatchArgs) {
 		return func(a *gcp.DispatchArgs) { a.MergeGroupCancels = list }
@@ -331,6 +334,7 @@ func TestDispatchTakesMergeGroupCancelsTheBootTakes(t *testing.T) {
 // An entry's repository is held to the rule mergeWindowRepos is held to, on the lowercased name,
 // over the same table as TestMergeWindowRepositoryRule.
 func TestDispatchMergeGroupCancelRepositoryRule(t *testing.T) {
+	t.Parallel()
 	conflictstest.RepositoryRule(t, func(t *testing.T, repo, want string) {
 		args := dispatchArgs()
 		setMergeGroupCancel(args)
