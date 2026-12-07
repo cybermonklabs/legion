@@ -2351,8 +2351,9 @@ whatever changed; a greater generation passes with the changes listed. Without `
 where it cannot know, it writes an `UNKNOWN` line and exits 3, never 0, so a gate that must know
 fails on it. One of the two flags without the other, or both without `--against`, exits 2.
 
-A broker before this change exports no descriptor: for the first rollout of a broker that does,
-compute the old descriptor with the new image on the old settings file.
+A broker that has no `policy-config descriptor` command exports no descriptor: for the first
+rollout of a broker that has it, compute the old descriptor with the new image on the old settings
+file.
 
 ### The committed policy head
 

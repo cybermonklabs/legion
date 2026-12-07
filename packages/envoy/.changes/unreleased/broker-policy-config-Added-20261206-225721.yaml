@@ -4,4 +4,4 @@ body: |-
     `envoy-broker policy-config settings` prints the settings the broker's policy parse reads, and `envoy-broker policy-config descriptor --settings-json <file>` reads a settings file naming each of them, and nothing else, and prints the policy configuration's RFC 8785 descriptor, its `sha256:` digest and the settings given `""` that took the image's defaults; a key outside the list, a listed setting left out or a value that is not a string exits 2 naming the key and never its value. `profiles check --config <descriptor> --against-config <old descriptor>` recomputes each digest, refuses a newer descriptor version, reports each input that changed, old → new, and fails a changed configuration at an equal generation; without the two at an equal generation it writes an `UNKNOWN` line and exits 3.
 time: 2026-12-06T22:57:21Z
 custom:
-    Issue: broker-policy-config
+    Issue: INFRA-6454

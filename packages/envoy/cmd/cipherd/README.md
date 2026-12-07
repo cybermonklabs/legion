@@ -185,10 +185,12 @@ A wait is a `request.created` line that gives one of its names decision `approva
 request among them; a person decision is a `request.granted` or `request.denied` line whose
 `decided_by` is a person's login, the email address the approval page signed them in with, and
 never the judge's, the broker's own (`broker:policy`, `broker:signin-off`) or a session's.
-It prints the waits and the person decisions in total, by repeat class in a fixed order and by
-secret name in name order (a wait of several names under each), the number of waits whose
-`request.created` line records no target or GitHub narrowing, and each wait it could put in no
-class, with the request it lacks expiry evidence for.
+It prints the waits and the person decisions in total, the number of waits whose
+`request.created` line records no target or GitHub narrowing, the person decisions of requests
+that are no wait of the period (`person decisions on no wait of the period`, which the total
+counts and no class or name does), the waits and person decisions by repeat class in a fixed
+order and by secret name in name order (a wait of several names under each), and each wait it
+could put in no class, with the request it lacks expiry evidence for.
 The package documentation of `internal/cipher/approvalload` defines the eight repeat classes and
 the key a wait is classed by: its enrollment, its names, its target and its GitHub narrowing, which
 every `request.created` line names (`target`, `""` for none, and `github_narrowing`, `null` for

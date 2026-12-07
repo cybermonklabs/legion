@@ -2224,6 +2224,25 @@ k8_settings_json() { # <listed settings>
 	done <"$1" | jq -Rs 'split("\u0000") | .[:-1] as $f | [range(0; $f | length; 2) | {key: $f[.], value: $f[. + 1]}] | from_entries'
 }
 
+# k8_descriptor writes <descriptor file>, the policy configuration's descriptor `envoy-broker
+# policy-config descriptor` makes of <settings json>, and observes its digest. A descriptor command
+# that fails, and one that writes no digest, fail the run naming why and answer 1, which check_k8
+# stops on: every copy's run compares that descriptor, and an empty one would only fail them all.
+# Its status is read here rather than left to set -e, which would end the run before any verdict,
+# and jq of an empty file exits 0, so the digest's absence is read off jq -e.
+k8_descriptor() { # <settings json> <descriptor file>
+	local status=0 said digest=""
+	said="$("$BROKER_BIN" policy-config descriptor --settings-json "$1" 2>&1 >"$2")" || status=$?
+	said="$(printf '%s' "$said" | tail -n 1)"
+	[ "$status" -ne 0 ] || digest="$(jq -er '.digest | strings' "$2" 2>/dev/null)" || digest=""
+	observe "the stack broker's policy configuration, policy-config descriptor's digest of its settings: ${digest:-none}"
+	if [ -n "$digest" ]; then
+		return 0
+	fi
+	fail "the stack broker's settings give the descriptor every copy's run compares — policy-config descriptor exited $status${said:+ saying '$said'}, and its descriptor holds no digest"
+	return 1
+}
+
 # k8_names is what each copy's output must name, beside its exit status: the kind and the value a
 # passing copy adds or removes, and the kind or the field a failing copy is refused for.
 k8_names() { # <label>
@@ -2307,8 +2326,10 @@ check_k8() {
 	"$BROKER_BIN" policy-config settings >"$d/policy-settings.txt"
 	broker_env
 	k8_settings_json "$d/policy-settings.txt" >"$d/policy-settings.json"
-	"$BROKER_BIN" policy-config descriptor --settings-json "$d/policy-settings.json" >"$d/descriptor.json"
-	observe "the stack broker's policy configuration, policy-config descriptor's digest of its settings: $(jq -r '.digest' "$d/descriptor.json" 2>/dev/null || echo none)"
+	k8_descriptor "$d/policy-settings.json" "$d/descriptor.json" || {
+		stop_stack
+		return
+	}
 	local configs=(--config "$d/descriptor.json" --against-config "$d/descriptor.json")
 
 	local label want status out failing=()

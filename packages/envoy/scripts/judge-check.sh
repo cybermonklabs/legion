@@ -659,7 +659,7 @@ page_of() { # <record id>
 	PAGE_NOTE=no
 	if grep -q 'The model judge is deciding this request, so nobody approves or denies it here' "$body"; then PAGE_NOTE=yes; fi
 	PAGE_TOKEN_FIELDS="$(grep -o 'name="\(printed\|token\|expires\|scope_digest\)" value="[^"]*"' "$body" |
-		sed 's/name="\([a-z_]*\)" value="\([^"]*\)"/\1=\2/; s/ /+/g' | paste -sd '&' -)"
+		sed 's/name="\([a-z_]*\)" value="\([^"]*\)"/\1=\2/' | paste -sd '&' -)"
 }
 
 # post_decision POSTs one approve decision of a record from the broker's own origin, with the token

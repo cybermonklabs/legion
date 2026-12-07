@@ -51,8 +51,9 @@ func BoundProfiled(t testing.TB, secrets secretstore.Store, st *store.Store, fil
 	return Bound(t, loader, st, nil)
 }
 
-// BoundMetered wires the same three policy metrics as the broker, before and after its first
-// committed load respectively.
+// BoundMetered wires the broker's four policy metrics: broker_policy_store_reads_total before the
+// first committed load (policy.NewStoreReads), and broker_policy_revision,
+// broker_policy_age_seconds and broker_unservable_secrets after it (policy.NewUnservableSecrets).
 func BoundMetered(t testing.TB, loader policy.Loader, st *store.Store, registry *metrics.Registry, clk clock.Clock) *policy.Current {
 	t.Helper()
 	loader.StoreReads = policy.NewStoreReads(registry)

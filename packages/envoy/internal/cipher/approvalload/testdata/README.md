@@ -56,6 +56,9 @@ AGENT_SECRETS_KEY_DIR=$KEYS "$DEV_BROKER_DIR/bin/agent-secrets" request DEMO_API
   --reason 'Capture approval-count fixtures' --json >"$capture/request.json"
 test "$(jq -r .state "$capture/request.json")" = pending
 request_id=$(jq -er .request_id "$capture/request.json")
+# The week's export, whose first entry's envelope the two lines are put in (week-entries.json):
+d=$(mktemp -d "$TMPDIR/week.XXXXXX")
+dispatch api --path /api/v1/issues/INFRA-6454/artifacts/grant-log-2026-11-24-30-json/versions/1 >"$d/week.json"
 
 # Expire that request alone, in the dev broker's own database, named as dev-broker.sh names it:
 source packages/envoy/scripts/lib/pg-url.sh
@@ -84,8 +87,8 @@ jq -Rnc --arg id "$request_id" --slurpfile envelope "$d/week.json" '
 ' "$DEV_BROKER_DIR/broker.log" >"$capture/new-created-and-expired.json"
 ```
 
-The service was then stopped, which dropped its database, and its work directory and the capture
-directory were removed.
+The service was then stopped, which dropped its database, and its work directory, the capture
+directory and the week's directory were removed.
 The `request.expired` line's time is before the `pending_expires_at` its `request.created` line
 names, since the update above moved the row's deadline and not the line's.
 

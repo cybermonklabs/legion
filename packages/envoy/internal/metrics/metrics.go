@@ -242,7 +242,7 @@ type floatGaugeFunc struct {
 // value no int64 holds: a fraction, or a value that is not a number. It writes every value as the
 // text format writes a float (strconv.FormatFloat's shortest form), so not-a-number is `NaN` and
 // the infinities are `+Inf` and `-Inf`: a reader sees a value no number stands for, never a zero.
-// NewGaugeFunc's int64 gauges write their values as they always have.
+// NewGaugeFunc's int64 gauges write their values as integers.
 func (r *Registry) NewFloatGaugeFunc(name, help string, fn func() float64) {
 	r.mu.Lock()
 	r.floatFuncs = append(r.floatFuncs, &floatGaugeFunc{name: name, help: help, fn: fn})

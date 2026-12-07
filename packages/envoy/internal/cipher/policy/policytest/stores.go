@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
-// ListLag is the five-minute anchor window the existing policy reread fixtures use.
+// ListLag is the five-minute anchor window the policy reread fixtures use.
 const ListLag = 5 * time.Minute
 
 // StaleStore can supply an earlier List and earlier Describe answers independently. Nil Listed
@@ -30,7 +30,7 @@ type StaleStore struct {
 }
 
 // Stale retains the current listing under Prefix, including an empty one, and leaves Describe
-// and Read live. It is the original policy-package stale fixture, shared by revision tests.
+// and Read live. The policy package's revision tests share it.
 func Stale(t testing.TB, store secretstore.Store) *StaleStore {
 	t.Helper()
 	listed, err := store.List(t.Context(), Prefix, secretstore.ReadOptions{})

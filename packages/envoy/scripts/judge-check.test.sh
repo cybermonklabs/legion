@@ -37,7 +37,8 @@ set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/judge-check-test.XXXXXX")"
 stand_in=""
-trap '[[ -z "$stand_in" ]] || kill "$stand_in" 2>/dev/null || true; rm -rf "$work"' EXIT
+page_stand=""
+trap '[[ -z "$stand_in" ]] || kill "$stand_in" 2>/dev/null || true; [[ -z "$page_stand" ]] || kill "$page_stand" 2>/dev/null || true; rm -rf "$work"' EXIT
 failed=0
 check() { # <label> <command>...
   local label="$1"
@@ -388,7 +389,7 @@ echo stale >"$page_dir/mode"
 : >"$page_dir/posts"
 page_of "$record"
 posted="$(post_decision "$record" "$PAGE_TOKEN_FIELDS")"
-stale_seen="$posted:$(cat "$page_dir/policy-stale" 2>/dev/null):$(grep -c '' "$page_dir/posts")"
+stale_seen="$posted:$(cat "$page_dir/policy-stale" 2>/dev/null):$(wc -l <"$page_dir/posts")"
 check "post_decision answers a 503 POLICY_STALE page as 503 POLICY_STALE, records its record for the run's verdict, and posts once" \
   test "$stale_seen" = "503 POLICY_STALE:$record:1"
 [[ "$stale_seen" == "503 POLICY_STALE:$record:1" ]] || printf 'the stale POST answered, recorded and posted: %s\n' "$stale_seen"

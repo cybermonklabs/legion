@@ -3,7 +3,7 @@
 // them, from the broker's grant-log lines (store.LogGrantEvent) as Cloud Logging keeps them: a
 // JSON array of log entries as `gcloud logging read --format=json` writes them, each entry's
 // jsonPayload one line. It reads each entry whose message is store.GrantLogMessage and no other.
-// `cipherd approvals count` prints what Count answers.
+// `envoy-broker approvals count` prints what Count answers.
 //
 // A wait is a request.created line that gives decision approval to at least one of its names: a
 // request that waits for a person, or for the model judge, since a judge-held request is a wait

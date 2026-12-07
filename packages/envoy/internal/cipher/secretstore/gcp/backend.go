@@ -36,7 +36,8 @@ import (
 // A notified peer whose complete reread candidate equals the committed head makes no listing.
 // When another name differs too, its one catch-up additionally lists the whole prefix: one call
 // per page and one version read per listed secret, plus two metadata reads per re-described
-// source. This rarer unequal-candidate path does not change these rate or burst values.
+// source. The rate and burst above are set from the per-name cost alone and leave this rarer path
+// out.
 var RereadBudget = ratelimit.Limit{Every: time.Second, Burst: 10}
 
 // Backend is the GCP store's registry entry.

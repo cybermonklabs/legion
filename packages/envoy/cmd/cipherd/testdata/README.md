@@ -28,7 +28,10 @@ Its entries, in the file's order:
    `github_narrowing` `null`.
 
 It was made by taking those elements of the week, in that order, and the two dev-broker lines into
-one array, scrubbing it, and adding the derived line:
+one array, scrubbing it, and adding the derived line. `$d` is the directory the week's read writes
+`week.json` into, and `$capture` the directory the dev broker's capture writes its two lines into,
+both as `internal/cipher/approvalload/testdata/README.md` makes them; the scrubbed copy of those
+two lines is that package's `testdata/new-created-and-expired.json`:
 
 ```sh
 jq '[.[2274], .[2284], .[15068], .[15069], .[15091], .[15086], .[15099], .[7499]]' "$d/week.json" >week.json

@@ -2421,7 +2421,7 @@ A changed scope leaves that record pending, writes no decision, grant or audit r
 with a `303` redirect naming `refused=<record>:SCOPE_CHANGED`.
 Open the request again to read its current scope before deciding.
 Each record has its own transaction, so an unchanged record in the same form can still commit.
-An edited digest or a page made before this deploy gets `403 PAGE_TOKEN_INVALID` and decides nothing.
+An edited digest, or a form with no `scope_digest`, which a page made by a broker that signs none carries, gets `403 PAGE_TOKEN_INVALID` and decides nothing.
 The judge binds its approval or denial to the scope it read before its model call in the same way.
 A restricted member is refused before the scope check discloses anything about a profile.
 Each decision also commits only under the policy revision the brokers last committed: a pod whose

@@ -31,7 +31,7 @@ type endedRow struct {
 // enrollment's end writes through: it ends the enrollment's pending requests in the caller's
 // transaction and commits nothing. Ended in a transaction that rolls back, every request is still
 // pending, with no audit row and no record event. Ended in one that commits, each of the
-// enrollment's pending requests is cancelled as store.EndPendingRequests cancelled it: decided by
+// enrollment's pending requests is cancelled: decided by
 // the end's actor, with "the requesting enrollment ended: " and the reason as its detail, a
 // request.cancelled audit row giving that detail as its reason, and its record's cancelled event
 // with the same actor and detail. Another enrollment's pending request stays pending, and a second

@@ -522,7 +522,7 @@ approve_stale() { # <approve_record definition> <work dir>: approve_record's exi
 }
 status=0
 output="$(approve_stale "$definition" "$approve_dir/stale")"
-output="$output:$(cat "$approve_dir/stale/approve/policy-stale" 2>/dev/null):$(grep -c '' "$approve_dir/posts")"
+output="$output:$(cat "$approve_dir/stale/approve/policy-stale" 2>/dev/null):$(wc -l <"$approve_dir/posts")"
 label="approve_record answers a 503 POLICY_STALE page 1, naming POLICY_STALE, records its record for the run's verdict, and posts once"
 check test "$output" = "1:airlock-check: the approval of record $stale_record answered 503 POLICY_STALE:$stale_record:1"
 stale_report() { # <work dir>: report's exit status and its FAIL lines, after policy_stale_approvals read the work dir
@@ -831,6 +831,52 @@ BROKER_ENV=('BROKER_SECRETS_PREFIX_OTHER=other/')
 output="$(k8_settings_json "$k8d/policy-settings.txt" | jq -cS .)"
 label="control: an entry whose name only begins with a listed setting's gives that setting no value"
 check test "$output" = '{"BROKER_SECRETS_PREFIX":"","BROKER_SECRETS_STORE":"","BROKER_UPPERCASE_NAMES":""}'
+
+# --- k8's descriptor step, read out of airlock-check.sh and called as check_k8 calls it, under
+# set -euo pipefail, on a stand-in broker: a descriptor with a digest is observed by it and answers
+# 0. A policy-config descriptor that fails, and one that exits 0 and writes no digest, each fail
+# the run naming why and answer 1, which check_k8 stops on, rather than end the run before any
+# verdict or compare an empty descriptor: jq of an empty file exits 0, so a `|| echo none` after it
+# never says none.
+cat >"$k8d/stand-broker" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1 $2 $3" == "policy-config descriptor --settings-json" ]] || { echo "stand-broker: unexpected $*" >&2; exit 9; }
+case "$K8_STAND" in
+  fails) echo 'policy-config descriptor: the settings file names BROKER_UNKNOWN, which is no policy setting' >&2; exit 2 ;;
+  empty) ;;
+  *) printf '{"descriptor": {}, "digest": "sha256:0123"}\n' ;;
+esac
+EOF
+chmod +x "$k8d/stand-broker"
+k8_descriptor_run() { # <stand-in mode>: k8_descriptor's answer, its verdicts and its observations
+  (
+    set -euo pipefail
+    for name in pass fail k8_descriptor; do
+      definition="$(sed -n "/^${name}() {/,/^}/p" "$script_dir/airlock-check.sh")"
+      [[ -n "$definition" ]] || { echo "airlock-check.sh defines no ${name}()"; exit 0; }
+      eval "$definition"
+    done
+    eval "$(grep -m1 '^observe() {' "$script_dir/airlock-check.sh")"
+    # shellcheck disable=SC2034 # pass, fail and observe read each
+    VERDICTS=() OBSERVED=() PASSED=0 TOTAL=0 BROKER_BIN="$k8d/stand-broker"
+    export K8_STAND="$1"
+    answer=0
+    k8_descriptor "$k8d/policy-settings.json" "$k8d/descriptor-$1.json" || answer=$?
+    printf '%s|%s|%s' "$answer" "${VERDICTS[*]-}" "${OBSERVED[*]-}"
+  )
+}
+seen="the stack broker's policy configuration, policy-config descriptor's digest of its settings"
+refused="the stack broker's settings give the descriptor every copy's run compares"
+status=0
+output="$(k8_descriptor_run ok)"
+label="k8_descriptor observes the descriptor's digest, judges nothing and answers 0"
+check test "$output" = "0||$seen: sha256:0123"
+output="$(k8_descriptor_run fails)"
+label="k8_descriptor fails the run for a policy-config descriptor that exited 2, naming what it said, and answers 1"
+check test "$output" = "1|FAIL: $refused — policy-config descriptor exited 2 saying 'policy-config descriptor: the settings file names BROKER_UNKNOWN, which is no policy setting', and its descriptor holds no digest|$seen: none"
+output="$(k8_descriptor_run empty)"
+label="k8_descriptor fails the run for a policy-config descriptor that exited 0 and wrote no digest, and answers 1"
+check test "$output" = "1|FAIL: $refused — policy-config descriptor exited 0, and its descriptor holds no digest|$seen: none"
 
 # --- The verdict: a property this head does not build is no pass, and a run that judged nothing
 # is no pass either.
