@@ -66,10 +66,11 @@ func TestValidateRefusesARoleThatNobodyDefines(t *testing.T) {
 }
 
 // A role the plan defines is never named as a second or later agent of another role
-// (claim.NumberedAgentName), Legion's, the deployment's or the plan's own, and its own such agent
-// is never named as a role of the deployment: an agent of each role would hold one claim. Each
-// cause is refused once, naming the role the plan defines. The control is a plan whose roles only
-// look numbered or hold another role's name, which Validate takes.
+// (claim.NumberedAgentName), Legion's, the deployment's or the plan's own, nor as the agent of a
+// task's sub-owner (SubOwnerAgent), and its own such agent is never named as a role of the
+// deployment: an agent of each role would hold one claim. Each cause is refused once, naming the
+// role the plan defines. The control is a plan whose roles only look numbered, hold another role's
+// name or hold the sub-owner's words in another form, which Validate takes.
 func TestValidateRefusesARoleNamedAsAnotherRolesNumberedAgent(t *testing.T) {
 	t.Parallel()
 	withBlocks := func(blocks ...string) Plan {
@@ -96,6 +97,8 @@ func TestValidateRefusesARoleNamedAsAnotherRolesNumberedAgent(t *testing.T) {
 			"the plan defines the role prober-3, the name Legion gives a second or later agent of the role prober" + held},
 		{"a role of the deployment named as a second agent of the plan's role", withBlocks("prober"), withRole("prober-2", TypeTesting),
 			"the plan defines the role prober, whose second or later agent Legion would name prober-2, the deployment's role" + held},
+		{"a role named as the agent of task f's sub-owner", withBlocks("sub-owner-f"), builtin,
+			"the plan defines the role sub-owner-f, which starts with sub-owner- as the agent of a task's sub-owner is named" + held},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if r, want := Validate(tc.plan, tc.d), []Refusal{{Reason: tc.want}}; !reflect.DeepEqual(r, want) {
@@ -103,7 +106,7 @@ func TestValidateRefusesARoleNamedAsAnotherRolesNumberedAgent(t *testing.T) {
 			}
 		})
 	}
-	control := withBlocks("security-reviewer", "planner2", "code-checker", "checker-1", "planner-02")
+	control := withBlocks("security-reviewer", "planner2", "code-checker", "checker-1", "planner-02", "subowner-f", "f-sub-owner")
 	if r := Validate(control, withRole("checker", TypeTesting)); len(r) != 0 {
 		t.Fatalf("Validate(roles no agent of another role takes) = %+v, want none", r)
 	}

@@ -649,9 +649,11 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	steps := ownSteps(OpenStepsOf(reached), task)
 	var woke, asked []claim.Token
 	for _, role := range roles {
-		tasks := tasksOfRole(steps, role)
+		var tasks []string
 		if role == claim.RoleArchitect {
 			tasks = acceptingTasks(reached, task)
+		} else {
+			tasks = tasksOfRole(steps, role)
 		}
 		for _, of := range tasks {
 			var worker claim.Token
@@ -661,12 +663,10 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 				// (record.OwnerClaim), and every other acceptance's is the issue's own architect,
 				// read at the role level.
 				var owner claim.Token
-				if owner, err = record.OwnerClaim(*issue, stored, of); err == nil {
-					if _, subOwner := record.SubOwnerOf(owner); subOwner {
-						worker = owner
-					} else {
-						worker, err = workers.of(role)
-					}
+				if owner, err = record.OwnerClaim(*issue, stored, of); err == nil && record.IsSubOwnerClaim(owner) {
+					worker = owner
+				} else if err == nil {
+					worker, err = workers.of(role)
 				}
 			case of == "":
 				worker, err = workers.of(role)
@@ -765,11 +765,10 @@ func tasksOfRole(steps []record.RunningStep, role claim.Role) []string {
 }
 
 // taskAtAcceptance says whether a step of task of issue (ownSteps, every step of issue for task "")
-// stands at its owner's acceptance: a running step of issue in accepting (record.Issue.RunningAt),
-// which is the architect's, while neither the issue's hold nor its own task's
-// (record.RunningStep.Held) holds it.
+// stands at its owner's acceptance: a running step of issue in accepting that its own task's hold
+// does not hold (acceptingTasks), while the issue's hold does not hold the issue.
 func taskAtAcceptance(issue record.Issue, task string) bool {
-	return issue.Hold == nil && slices.ContainsFunc(ownSteps(issue.RunningAt(phase.Accepting), task), func(step record.RunningStep) bool { return !step.Held })
+	return issue.Hold == nil && len(acceptingTasks(issue, task)) > 0
 }
 
 // acceptanceHead distinguishes an architect's wake detail, which names the

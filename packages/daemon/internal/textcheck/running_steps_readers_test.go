@@ -247,16 +247,14 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// task's step (ScopeWorker).
 	{file: "internal/workflow/wake.go", fn: "Engine.wakeOnSettlement"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestASettlementOfOneTasksPullRequestWakesThatTaskAlone"}},
-	// The owner's acceptance the settled pull request's task stands at, which a CI settlement wakes its
-	// owner for; any task's, where no one task holds the pull request's branch.
-	{file: "internal/workflow/wake.go", fn: "taskAtAcceptance"}: {calls: 1, tests: []string{
-		"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker", "TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt",
-		"TestASettlementOfOneTasksPullRequestWakesThatTaskAlone"}},
 	// The task of each step of the settled pull request's task that stands at its owner's
 	// acceptance, whose owner the settlement wakes (record.OwnerClaim): the issue's own architect for
-	// a task of the top level, a part's sub-owner otherwise.
+	// a task of the top level, a part's sub-owner otherwise; any task's, where no one task holds the
+	// pull request's branch. Whether a task stands at its owner's acceptance (taskAtAcceptance) reads
+	// it.
 	{file: "internal/workflow/wake.go", fn: "acceptingTasks"}: {calls: 1, tests: []string{
-		"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker", "TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt"}},
+		"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker", "TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt",
+		"TestASettlementOfOneTasksPullRequestWakesThatTaskAlone"}},
 }
 
 // goneRunningReaders is the names of a reader of one role for an issue, by the package that would

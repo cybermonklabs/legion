@@ -159,9 +159,10 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/workflow/standing.go", fn: "reportsBefore"}:           {calls: 1, tests: []string{"TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt"}},
 	{file: "internal/workflow/standing.go", fn: "workingCopyOf"}:           {calls: 1, tests: []string{"TestWorkingCopyNamesTheDirectoryOfThePhasesWorker"}},
 	{file: "internal/workflow/steps.go", fn: "Engine.upgradedStart"}:       {calls: 1, tests: []string{"TestAnIssueAtAdmittedRunsNoStep"}},
-	// Whether a task stands at its owner's acceptance, the running step at accepting alone, which a
-	// CI settlement wakes the owning architect for; never admitted.
-	{file: "internal/workflow/wake.go", fn: "taskAtAcceptance"}: {calls: 1, tests: []string{"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker"}},
+	// The task of each step that stands at its owner's acceptance, the running step at accepting
+	// alone, which a CI settlement wakes the owner for and whether a task stands there reads
+	// (taskAtAcceptance); never admitted.
+	{file: "internal/workflow/wake.go", fn: "acceptingTasks"}:   {calls: 1, tests: []string{"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker"}},
 	{file: "internal/workflow/steps.go", fn: "endOfTransition"}: {calls: 1, tests: []string{"TestAnIssueAtAdmittedRunsNoStep"}},
 	// The retro's role for the issue's own architect at a retro its owner does, read at retro
 	// alone; at admitted it answers the architect's own role, which the workflow refuses.

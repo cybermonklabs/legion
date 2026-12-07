@@ -2262,8 +2262,8 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // notice publishes a notice row to its recipient (noticeRecipient), on that claim's own role
 // topic, and to nothing else: a notice that names the claim it goes to (record.Notice.To) to that
 // claim, a catch-up to the architect of its own issue, whose state it states, and every other
-// notice to the architect that owns its issue. Every notice kind is for an architect's claim
-// (record.NoticeGoesTo), and no claim subscribes to an issue topic
+// notice to the architect that owns its issue. Every notice is for a claim a notice goes to
+// (record.NoticeGoesTo: an architect's or a task's sub-owner's), and no claim subscribes to an issue topic
 // (packages/pi-legion/src/claim-session.ts), so no issue topic carries one. The recipient, the
 // earlier notices it waits behind, and whether its tree lingers are read from one snapshot of the
 // tree (notice_routing.go). A notice waits behind an earlier notice of its tree that is held for

@@ -130,7 +130,7 @@ func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []super
 		if silent {
 			silentIssues = append(silentIssues, c.Issue)
 		}
-		if c.Role == claim.RoleArchitect || c.Role == claim.RoleSubOwner {
+		if workflow.OwnerRole(c.Role) {
 			if silent {
 				owners = append(owners, *c)
 			}

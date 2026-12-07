@@ -350,7 +350,7 @@ func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerS
 	if err != nil {
 		return intake.Result{}, nil
 	}
-	if _, subOwner := record.SubOwnerOf(owner); fact.Claim != owner && (fact.Claim != "" || subOwner) {
+	if fact.Claim != owner && (fact.Claim != "" || record.IsSubOwnerClaim(owner)) {
 		return intake.Result{}, nil
 	}
 	run, err := e.store.RoleRun(ctx, tx, owner, *issue, claim.RoleArchitect)
@@ -504,7 +504,7 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return ownerElsewhere, nil
 	}
-	if _, subOwner := record.SubOwnerOf(owner); subOwner {
+	if record.IsSubOwnerClaim(owner) {
 		return ownerElsewhere, nil
 	}
 	run, err := e.store.RoleRun(ctx, tx, owner, issue, claim.RoleArchitect)

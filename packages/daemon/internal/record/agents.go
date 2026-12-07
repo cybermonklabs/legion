@@ -8,16 +8,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// SubOwnerOf is the agent of token where token is the claim of a task's sub-owner: the agent its
-// token ends in (claim.Token.Cut) is named for one (plan.IsSubOwnerAgent). It is false, with no
-// agent, for a step's claim, an architect's, the controller's and a token that names no agent. It
-// is the one test of "this claim is a task's sub-owner's", which the claims a notice reaches read
-// (NoticeGoesTo).
-func SubOwnerOf(token claim.Token) (claim.Agent, bool) {
-	if _, agent, named := token.Cut(); named && plan.IsSubOwnerAgent(agent) {
-		return agent, true
-	}
-	return "", false
+// IsSubOwnerClaim reports whether token is the claim of a task's sub-owner: the agent its token
+// ends in (claim.Token.Cut) is named for one (plan.IsSubOwnerAgent). It is false for a step's
+// claim, an architect's, the controller's and a token that names no agent. It is the one test of
+// "this claim is a task's sub-owner's", which the claims a notice reaches read (NoticeGoesTo).
+func IsSubOwnerClaim(token claim.Token) bool {
+	_, agent, named := token.Cut()
+	return named && plan.IsSubOwnerAgent(agent)
 }
 
 // NameClaims is what NameAgents keeps of the stored claims of one issue (NameClaimsOf): every

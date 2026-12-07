@@ -794,7 +794,7 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		return err
 	}
 	var recipients []roleRecipient
-	if _, subOwner := record.SubOwnerOf(taskOwner); subOwner {
+	if record.IsSubOwnerClaim(taskOwner) {
 		recipients = []roleRecipient{{issue: issue.Key, role: claim.RoleSubOwner, row: issue.Key, claim: taskOwner}}
 	} else {
 		owner := issue.Key

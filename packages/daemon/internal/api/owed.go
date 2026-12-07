@@ -157,7 +157,7 @@ func (s *server) owningArchitect(ctx context.Context, position completionPositio
 	if err != nil {
 		return "", err
 	}
-	if _, subOwner := record.SubOwnerOf(owner); subOwner {
+	if record.IsSubOwnerClaim(owner) {
 		return owner, nil
 	}
 	err = store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

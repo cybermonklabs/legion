@@ -1466,9 +1466,10 @@ type plan struct {
 	// send to a live reviewer, and every message held for one, is held to (supervise's
 	// Deps.ReviewHead); nil without a workflow.
 	reviewHead func(ctx context.Context, issue string, token claim.Token) (string, error)
-	// owner is the architect that owns a claim on an issue that is not its tree's root, read from
-	// the claims the store records at each launch (workflowRuntime.owningArchitect), which the
-	// launch's addressing names; nil without a workflow.
+	// owner is the claim that owns a claim, as the store records the architect claims of the
+	// issue's tree and the plan of its run at each launch (workflowRuntime.owningArchitect): the
+	// owning architect, or a part's sub-owner, which the launch's addressing names; nil without a
+	// workflow.
 	owner func(ctx context.Context, project string, c supervise.Claim) (claim.Token, error)
 	// repositories is the repository state the workflow fills, empty until its preparations read
 	// GitHub: the rename rule every gh bundle resolves a configured pair against

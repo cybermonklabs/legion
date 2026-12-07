@@ -373,8 +373,7 @@ func (w waits) waitReason(id, need string, cut map[waitEdge]bool, component []in
 // pass's waits are both refused in the second.
 func (w waits) needReasons(inChain, onCycle map[waitEdge]bool) map[waitEdge]func() string {
 	reasons := map[waitEdge]func() string{}
-	first := make(map[waitEdge]bool, len(inChain))
-	maps.Copy(first, inChain)
+	first := maps.Clone(inChain)
 	for _, id := range w.ids {
 		for _, need := range w.task[id].Needs {
 			edge := waitEdge{id, need}

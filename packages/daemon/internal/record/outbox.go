@@ -1163,18 +1163,15 @@ func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
 
 // NoticeGoesTo says whether a notice can go to the claim token names: an architect's, which a
 // notice that names no claim goes to (the daemon's noticeRecipient, by the owner walk), or a task's
-// sub-owner's (SubOwnerOf), the owner of a part (OwnerClaim), which a notice reaches by naming it
+// sub-owner's (IsSubOwnerClaim), the owner of a part (OwnerClaim), which a notice reaches by naming it
 // (Notice.To). It is the one statement of the claims a notice reaches: the validation holds a
 // notice's To to it (validateOutboxPayload), and the daemon reads it where a claim's ready
 // releases the notices waiting for it (its claimReady) and where an earlier listener reports a
 // forward that failed (its exceptionNotice). The controller's claim is none: its notices are
 // controller notices, on a topic of their own.
 func NoticeGoesTo(token claim.Token) bool {
-	if _, agent, named := token.Cut(); named && agent == claim.Agent(claim.RoleArchitect) {
-		return true
-	}
-	_, subOwner := SubOwnerOf(token)
-	return subOwner
+	_, agent, named := token.Cut()
+	return named && (agent == claim.Agent(claim.RoleArchitect) || plan.IsSubOwnerAgent(agent))
 }
 
 // Published is the notice the runner publishes for outbox row id, and the dedupe key it goes under:
@@ -4664,9 +4661,10 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // replaces the phase-finished notice that start would have sent, and carries that notice's summary
 // and verdict.
 //
-// `task-stopped` is a task stopped where it stands, its issue held: by its owner's stop_task
-// (workflow's taskStopped), whose notice names the architect that made the call (StoppedBy) and
-// reaches the issue's architect only when that is another claim (the daemon's deliverNotice);
+// `task-stopped` is a task stopped where it stands, its issue held, told to the owner of the task
+// (OwnerClaim: for a part, its task's sub-owner, which the notice names in To): by its owner's
+// stop_task (workflow's taskStopped), whose notice names the claim that made the call (StoppedBy)
+// and reaches the issue's architect only when that is another claim (the daemon's deliverNotice);
 // or by a failed step that no step before it of the type implementation can take the work back
 // from (workflow's stopUnreturned); or by a step whose role the deployment no longer defines,
 // stopped on a move onto it, at the daemon's boot or kept stopped at a person's todo (workflow's
@@ -4757,8 +4755,9 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // 20261202160500 (legion-v26.92.0 and later), and the way back of migration 20261202160500 deletes
 // them in a rollback to a release before it.
 //
-// `owner-step` is the owner's acceptance (`acceptance:owner`), told to the owner, the issue's own
-// architect (OwnerClaim), and to no architect above it: the step's role, the phase the issue
+// `owner-step` is the owner's acceptance (`acceptance:owner`), told to the owner of the step's task
+// (OwnerClaim: the issue's own architect, and for a part its task's sub-owner, which the notice
+// names in To), and to no architect above it: the step's role, the phase the issue
 // stands in, and the step's task, the text the agent of the step would be given (workflow's
 // tellOwner), with the run it tells (Notice.OwnerStep). The move into accepting tells it, and so
 // does a parent's return from awaiting_children to its acceptance; the daemon tells it again when
@@ -4809,9 +4808,9 @@ var validNoticeKinds = []NoticeKind{
 // (validNoticeKinds says when it is written).
 const PRMergedIntoBaseNotice NoticeKind = "pr-merged-into-base"
 
-// OwnerStepNotice is the notice of the owner's acceptance, told to the owner by rule (OwnerClaim),
-// the issue's own architect, and to no architect above it (validNoticeKinds says when it is
-// written).
+// OwnerStepNotice is the notice of the owner's acceptance, told to the owner of the step's task by
+// rule (OwnerClaim): the issue's own architect, or a part's sub-owner, and no architect above it
+// (validNoticeKinds says when it is written).
 const OwnerStepNotice NoticeKind = "owner-step"
 
 // BaseMergedNotice is the architect's notice that the pull request its issue's open pull request

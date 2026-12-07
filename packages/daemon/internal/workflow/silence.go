@@ -43,11 +43,10 @@ const workerSilentNotice record.NoticeKind = "worker-silent"
 // again. Such a worker's architect is told of the silence by the wait notice instead
 // (workerSilentWaiting), once it is past WaitSilenceBound. Every other refusal spends the fact.
 //
-// A silence of an architect's claim, or of a task's sub-owner's, is an owner's (ownerSilent): no
-// worker is started for it, and what it can owe is the acceptance of the owner's its issue stands
-// in.
+// A silence of an owner's claim (OwnerRole) is an owner's (ownerSilent): no worker is started for
+// it, and what it can owe is the acceptance of the owner's its issue stands in.
 func (e *Engine) workerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerSilent) (intake.Result, error) {
-	if fact.Role == claim.RoleArchitect || fact.Role == claim.RoleSubOwner {
+	if OwnerRole(fact.Role) {
 		return e.ownerSilent(ctx, tx, fact)
 	}
 	read, err := e.phaseWorkerRecord(ctx, tx, fact.Issue, fact.Generation, fact.Role, fact.Claim)
@@ -75,6 +74,14 @@ func (e *Engine) workerSilent(ctx context.Context, tx pgx.Tx, fact intake.Worker
 		return intake.Result{}, e.workerSilentWaiting(ctx, tx, issue, fact, now)
 	}
 	return intake.Result{}, e.repairSilence(ctx, tx, read.scope, read.root, read.run, read.row, fact, now)
+}
+
+// OwnerRole says whether role is the role of an owner's claim, an architect's or a task's
+// sub-owner's, whose silence is an owner's (ownerSilent): the one rule by which the daemon's
+// silence sweep mints a silence as an owner's (its tellSilentPhaseWorkers) and workerSilent routes
+// it.
+func OwnerRole(role claim.Role) bool {
+	return role == claim.RoleArchitect || role == claim.RoleSubOwner
 }
 
 // workerSilentWaiting writes the wait notice of a silent worker whose issue the daemon records as

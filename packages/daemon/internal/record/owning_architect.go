@@ -85,7 +85,7 @@ func RunOwnerClaim(ctx context.Context, store Store, tx pgx.Tx, issue Issue, arc
 	if err != nil {
 		return "", err
 	}
-	if _, subOwner := SubOwnerOf(owner); subOwner {
+	if IsSubOwnerClaim(owner) {
 		return owner, nil
 	}
 	return architect, nil

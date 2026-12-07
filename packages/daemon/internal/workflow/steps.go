@@ -485,7 +485,7 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, s TaskScope, at phas
 	issue := s.issue
 	switch at {
 	case phase.Accepting:
-		return record.OwnerClaim(issue, s.plan, s.Task())
+		return acceptanceOwner(s)
 	case phase.Merging:
 		standing := issue
 		standing.Phase = at

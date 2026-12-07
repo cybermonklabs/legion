@@ -38,24 +38,21 @@ func hashedSlug(id string) string {
 	return hashedPrefix + hex.EncodeToString(sum[:hashedBytes])
 }
 
-// maxAgentName is the longest name of an agent, in bytes: the bound of the agent grammar, which
-// claim.AgentToken holds a name to.
-const maxAgentName = 32
-
 // subOwnerPrefix begins the name of each sub-owner's agent (SubOwnerAgent): the claim role of a
 // sub-owner and a dash. IsSubOwnerAgent tells such a name by it.
 const subOwnerPrefix = string(claim.RoleSubOwner) + "-"
 
 // SubOwnerAgent is the name of the agent of task's sub-owner, the last part of its claim token
 // (claim.AgentToken), whose claim's role is claim.RoleSubOwner: subOwnerPrefix and the task's slug
-// (TaskSlug) where that is at most maxAgentName bytes, a slug of at most 22, else subOwnerPrefix
-// and the slug of the id's hash (hashedSlug), 24 bytes. It is the one statement of the name, so the
+// (TaskSlug) where that is at most MostKeyBytes, the most an agent's name holds, a slug of at most
+// 22, else subOwnerPrefix and the slug of the id's hash (hashedSlug), 24 bytes. It is the one
+// statement of the name, so the
 // sub-owner of one task has one claim token for every version and generation of its issue, and
 // the name is derived from the id, never stored. Two ids give one name only by a collision of the
 // hash, which no slug kept whole can take, since TaskSlug hashes an id of the hash's shape; so
 // Validate refuses two tasks with a sub-owner whose agents take one name.
 func SubOwnerAgent(task string) claim.Agent {
-	if name := subOwnerPrefix + TaskSlug(task); len(name) <= maxAgentName {
+	if name := subOwnerPrefix + TaskSlug(task); len(name) <= MostKeyBytes {
 		return claim.Agent(name)
 	}
 	return claim.Agent(subOwnerPrefix + hashedSlug(task))
@@ -63,9 +60,10 @@ func SubOwnerAgent(task string) claim.Agent {
 
 // IsSubOwnerAgent reports whether agent is the agent of a task's sub-owner (SubOwnerAgent): a name
 // that starts with subOwnerPrefix. A step's agent is named for its role, the role's own name or a
-// numbered one (record.NameAgents, claim.RoleAgentName), and the configuration refuses a role of
-// the deployment named `sub-owner` or starting with subOwnerPrefix, so no step's agent is so named.
-// The record's test of a claim (record.SubOwnerOf) asks it.
+// numbered one (record.NameAgents, claim.RoleAgentName), the configuration refuses a role of the
+// deployment named `sub-owner` or starting with subOwnerPrefix, and Validate refuses such a role of
+// the plan, so no step's agent is so named. The record's test of a claim (record.IsSubOwnerClaim)
+// asks it.
 func IsSubOwnerAgent(agent claim.Agent) bool {
 	return strings.HasPrefix(string(agent), subOwnerPrefix)
 }
