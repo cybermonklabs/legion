@@ -108,8 +108,8 @@ func syncPrompt(path string, body []byte, kind string) error {
 }
 
 // ControllerPromptPaths are the controller's prompt files, in order: its shared role part, then the
-// daemon's part for how it was launched — headless in a pod the daemon supervises (`controller:
-// daemon`), or in the operator's terminal by `legion controller start`.
+// daemon's part for how it was launched — headless in a pod or tmux pane the daemon supervises
+// (`controller: daemon`), or in the operator's terminal by `legion controller start`.
 func (c *Composer) ControllerPromptPaths(headless bool) ([]string, error) {
 	if c == nil {
 		return nil, fmt.Errorf("controller role prompt: nil composer")
@@ -161,16 +161,19 @@ func architectPart(isRoot bool) string {
 	return "architect.md"
 }
 
+const workerCommon = "worker-common.md"
+
 // stepComposition is the composition of one of Legion's step roles: the phase workers' common
 // core, the role's own core, the headless mechanics and the role's own shared part, then this
 // daemon's part of the role and worker-common.md.
 func stepComposition(role claim.Role) composition {
-	name := string(role)
+	name := string(role) + ".md"
+	daemonParts := []string{name, workerCommon}
 	return composition{
 		shared: func(bool) []string {
-			return []string{"core/common.md", filepath.Join("core", name+".md"), "mechanics/headless.md", name + ".md"}
+			return []string{"core/common.md", filepath.Join("core", name), "mechanics/headless.md", name}
 		},
-		daemon: func(bool) []string { return []string{name + ".md", "worker-common.md"} },
+		daemon: func(bool) []string { return daemonParts },
 	}
 }
 
@@ -229,6 +232,30 @@ func (c *Composer) parts(shared, daemonParts []string) Parts {
 	}
 	for _, part := range daemonParts {
 		paths = append(paths, filepath.Join(c.goDir, part))
+	}
+	return Parts{RolePromptPaths: paths}
+}
+
+// ComposeStep is the prompt of a step of a role the deployment defines: the headless mechanics
+// every phase worker is told (shared's mechanics/headless.md), then promptFile, the daemon's copy
+// of the role's own prompt (`roles.<name>.prompt_file`), then this daemon's part every phase worker
+// ends with (worker-common.md, Legion's own words, the SEPARATE-POD line among them). The runtime
+// appends addressing and deployment instructions after these paths, as it does to Compose's.
+func (c *Composer) ComposeStep(promptFile string) Parts {
+	return c.composeStep(promptFile, []string{workerCommon})
+}
+
+// ComposeStepWithPrompt replaces the built-in step role's job text and keeps its daemon parts.
+// The role is one of the four steps that `role_prompt_files` allows.
+func (c *Composer) ComposeStepWithPrompt(role claim.Role, promptFile string) Parts {
+	return c.composeStep(promptFile, compositions[role].daemon(false))
+}
+
+func (c *Composer) composeStep(promptFile string, daemonParts []string) Parts {
+	paths := make([]string, 0, 2+len(daemonParts))
+	paths = append(paths, filepath.Join(c.sharedDir, "mechanics", "headless.md"), promptFile)
+	for _, part := range daemonParts {
+		paths = append(paths, c.Part(part))
 	}
 	return Parts{RolePromptPaths: paths}
 }

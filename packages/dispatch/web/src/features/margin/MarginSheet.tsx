@@ -6,14 +6,16 @@ import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInse
 import {
   activeTabIndicatorBorder,
   activeTabIndicatorText,
+  dragHandleBg,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
   backdrop50,
   borderDefault,
   card,
-  dragHandleBg,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import type { ComposerKind } from "../conversation/composer-model";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import type { AwayDraft } from "../conversation/unsent-drafts";
@@ -298,7 +300,7 @@ export function MarginSheet({
         className={
           drawer
             ? "min-h-0 flex-1 overflow-y-auto px-4 pt-1.5 pb-8"
-            : `fixed inset-x-0 bottom-0 ${sheet.expanded && isCompactViewport ? "z-30" : "z-10"} border-t shadow-[0_-8px_24px_rgba(15,23,42,0.08)] ${card} ${
+            : `fixed inset-x-0 bottom-0 ${sheet.expanded && isCompactViewport ? "z-30" : "z-10"} border-t shadow-[0_-8px_24px_var(--color-sheet-shadow)] ${card} ${
                 owner === undefined
                   ? "hidden"
                   : sheet.expanded
@@ -307,6 +309,7 @@ export function MarginSheet({
               } xl:sticky xl:top-0 xl:block xl:h-dvh xl:max-h-dvh xl:w-full xl:overflow-y-auto xl:border-t-0 xl:border-l xl:p-4 xl:shadow-none`
         }
         data-expanded={sheet.expanded ? "true" : "false"}
+        data-margin-sheet=""
         data-testid="margin-sheet"
         id="review-margin"
         ref={(element) => {

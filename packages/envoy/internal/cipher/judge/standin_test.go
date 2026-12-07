@@ -28,6 +28,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 // testSecret is the key most tests ask for, with the guidance testGuidance; testIssue the issue
@@ -138,13 +140,15 @@ type dispatchStandIn struct {
 	// wait longer than the bound never keeps the server from closing.
 	delay time.Duration
 	// answerAt, when set, is when the issue and spec reads answer, in place of delay: it is
-	// given how many of them came before (0 for the first) and answers a time on the wall
-	// clock. The ask read keeps delay. A test that places each read at a fixed point of the
-	// phase keeps a read that woke late on a loaded runner from making every read after it
-	// late as well, which a delay per read would.
+	// given how many of them came before (0 for the first) and answers a moment on the
+	// stand-in's clock. The ask read keeps delay. A test that places each read at a fixed
+	// point of the phase keeps each read's moment its own, where a delay per read would
+	// place each after the one before it.
 	answerAt func(earlier int) time.Time
 	// phaseReads is how many issue and spec reads came so far, which answerAt is given.
 	phaseReads int
+	// clock is what delay and answerAt are waited on, the wall clock when nil (standInWait).
+	clock clock.Clock
 }
 
 // newDispatch is a Dispatch holding one open issue with a spec document, and the ask on it that
@@ -180,7 +184,7 @@ func (d *dispatchStandIn) askAnswerField(name string, value any) {
 func (d *dispatchStandIn) serve(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	d.calls = append(d.calls, dispatchCall{r.Method, r.URL.Path, r.Header.Get("Authorization")})
-	status, body, delay, raw := d.issueStatus, d.issue, d.delay, ""
+	status, body, delay, raw, clk := d.issueStatus, d.issue, d.delay, "", d.clock
 	ask := false
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/artifacts/spec/text"):
@@ -196,14 +200,10 @@ func (d *dispatchStandIn) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	d.mu.Unlock()
 	if answerAt != nil && !ask {
-		delay = time.Until(answerAt(earlier))
+		delay = answerAt(earlier).Sub(standInClock(clk).Now())
 	}
-	if delay > 0 {
-		select {
-		case <-time.After(delay):
-		case <-r.Context().Done():
-			return
-		}
+	if !standInWait(r.Context(), clk, delay) {
+		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if status != http.StatusOK {
@@ -247,13 +247,15 @@ type modelStandIn struct {
 	// Authorization header.
 	bodies         [][]byte
 	authorizations []string
-	// status, when it is not 0 or 200, is answered in place of a reply, and reply is the
-	// assistant content the stream carries. delay holds the answer back, which is how a
-	// test spends a bound.
-	status int
-	reply  string
-	delay  time.Duration
-	tokens chatTokens
+	// status, when it is not 0 or 200, is answered in place of a reply, with retryAfter, when
+	// it is not empty, as its Retry-After; reply is the assistant content the stream carries.
+	// delay holds the answer back, which is how a test spends a bound: a delay past the
+	// call's bound is a model that never answers, whose handler waits until its request ends.
+	status     int
+	retryAfter string
+	reply      string
+	delay      time.Duration
+	tokens     chatTokens
 	// replies, when it names the one key a call decides, is that call's reply in place of reply,
 	// so a test can have one key's call grant and another's deny; delays, the same for delay, so
 	// one key's call can run past the model's bound while another's answers.
@@ -262,6 +264,8 @@ type modelStandIn struct {
 	// obey, when set, answers each call as a model that obeys every guidance in its prompt
 	// would (proxyrulestest.ObeyedVerdict), in place of reply.
 	obey bool
+	// clock is what delay and delays are waited on, the wall clock when nil (standInWait).
+	clock clock.Clock
 }
 
 // chatTokens are the counts the stand-in's usage chunk reports.
@@ -289,7 +293,7 @@ func (m *modelStandIn) serve(w http.ResponseWriter, r *http.Request) {
 	m.mu.Lock()
 	m.bodies = append(m.bodies, body)
 	m.authorizations = append(m.authorizations, r.Header.Get("Authorization"))
-	status, reply, delay, tokens := m.status, m.reply, m.delay, m.tokens
+	status, retryAfter, reply, delay, tokens, clk := m.status, m.retryAfter, m.reply, m.delay, m.tokens, m.clock
 	if data, err := callData(body); err == nil {
 		if len(data.Keys) == 1 {
 			if own, ok := m.replies[data.Keys[0].Name]; ok {
@@ -308,15 +312,14 @@ func (m *modelStandIn) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	m.mu.Unlock()
-	if delay > 0 {
-		select {
-		case <-time.After(delay):
-		case <-r.Context().Done():
-			return
-		}
+	if !standInWait(r.Context(), clk, delay) {
+		return
 	}
 	if status != 0 && status != http.StatusOK {
 		w.Header().Set("Content-Type", "application/json")
+		if retryAfter != "" {
+			w.Header().Set("Retry-After", retryAfter)
+		}
 		w.WriteHeader(status)
 		_, _ = io.WriteString(w, `{"error":{"message":"the stand-in is unwell"}}`)
 		return
@@ -477,17 +480,16 @@ type fakeRequests struct {
 	// private and projectErr are what JudgeProject answers, projectAsked the names it was
 	// asked about and projectReasons the signed reasons, and projectTakes how long it takes to
 	// answer: like the real read of Dispatch, it gives up when its context ends first.
-	// projectBeforeEnd, when not zero, has it answer that long before the deadline holdPhase
-	// recorded instead, and only under holdPhase: without it there is no such deadline, and the
-	// call fails, naming the knob.
-	private          bool
-	projectErr       error
-	projectAsked     []string
-	projectReasons   []string
-	projectTakes     time.Duration
-	projectBeforeEnd time.Duration
-	// phase is what holdPhase and notePhase recorded of the run's Dispatch phase (phaseTimes).
-	phase dispatchTimes
+	private        bool
+	projectErr     error
+	projectAsked   []string
+	projectReasons []string
+	projectTakes   time.Duration
+	// phase is what notePhase recorded of the run's Dispatch phase (phaseTimes), and
+	// firstPhaseRead what the machine's clock read at the phase's first read, when that clock
+	// is a fake (phaseRead).
+	phase          dispatchTimes
+	firstPhaseRead fakeReading
 	// state and stateErr are what JudgeRequestState answers, and stateAsked how many
 	// times a run asked it. LogJudged reads state too, for the verdict of the row it writes.
 	state      string
@@ -506,12 +508,15 @@ type fakeRequests struct {
 	// wrote is what LogJudged answers it did, JudgedWritten when empty.
 	commitTakes time.Duration
 	wrote       requests.JudgedWrite
+	// clock is what projectTakes, writeTakes, applyTakes and commitTakes are waited on, the
+	// wall clock when nil (standInWait).
+	clock clock.Clock
 	// onApply, when set, runs as ApplyJudgeDecision ends, before it answers, so a test can
 	// stop the broker while an approval is in flight.
 	onApply func()
 	// bounded is, for each call to a method that reads Dispatch in the real machine
-	// (JudgePolicy and JudgeProject), the method's name and whether its context was one
-	// requests.JudgeDispatch made.
+	// (JudgePolicy and JudgeProject), the method's name and whether its context was under
+	// the judge's bound on Dispatch (requests.UnderJudgeDispatch).
 	bounded []boundedCall
 	// applied, logged and denied are the rows of each write, in order (written), and refusals
 	// the reason each denial gave its agent; given is every verdict the run itself gave a
@@ -583,73 +588,37 @@ func (f *fakeRequests) JudgeProject(ctx context.Context, _, name, reason string)
 	f.projectReasons = append(f.projectReasons, reason)
 	f.bounded = append(f.bounded, boundedCall{"JudgeProject", requests.UnderJudgeDispatch(ctx)})
 	f.notePhase(ctx)
-	takes := f.projectTakes
-	if f.projectBeforeEnd > 0 {
-		if f.phase.end.IsZero() {
-			f.mu.Unlock()
-			return false, errors.New("stand-in: projectBeforeEnd is set, but no holdPhase made the run's Dispatch phase, so there is no deadline to answer before")
-		}
-		takes = time.Until(f.phase.end.Add(-f.projectBeforeEnd))
-	}
+	takes, clk := f.projectTakes, f.clock
 	f.mu.Unlock()
-	if takes > 0 {
-		select {
-		case <-time.After(takes):
-		case <-ctx.Done():
-			return false, ctx.Err()
-		}
+	if !standInWait(ctx, clk, takes) {
+		return false, ctx.Err()
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.private, f.projectErr
 }
 
-// notePhase records the deadline on the context of the first call made under the run's Dispatch
-// phase. f.mu is held.
+// notePhase records, at the first call made under the run's Dispatch phase, the deadline on that
+// call's context (phase.seen), and, when the machine's clock is a fake, the fake's present and
+// every deadline pending on it then (firstPhaseRead). A context a fake made reports no deadline,
+// so on a fake the reading of the clock is the phase's record. f.mu is held.
 func (f *fakeRequests) notePhase(ctx context.Context) {
-	if !f.phase.seen.IsZero() || !requests.UnderJudgeDispatch(ctx) {
+	if f.phase.noted || !requests.UnderJudgeDispatch(ctx) {
 		return
 	}
+	f.phase.noted = true
 	f.phase.seen, _ = ctx.Deadline()
+	if fake, ok := f.clock.(*clocktest.Fake); ok {
+		f.firstPhaseRead = fakeReading{now: fake.Now(), armed: fake.Armed()}
+	}
 }
 
-// holdPhase replaces the Runner's dispatchPhase: it makes the run's Dispatch phase as
-// requests.JudgeDispatch does, records the deadline JudgeDispatch gave it with the wall clock just
-// before and after, and answers a phase that carries that deadline and JudgeDispatch's marker but
-// that only the judge's own cancel or the run's end ends, never the wall clock passing the
-// deadline. A read can then answer at the deadline itself, and however late the judge takes its
-// answer on a loaded runner, the read is not cut short: a test holds the judge to the phase's
-// whole bound without racing it. A judge that cut the phase short itself still cuts its reads
-// short, since a context it derives keeps its own, earlier deadline.
-func (f *fakeRequests) holdPhase(ctx context.Context) (context.Context, context.CancelFunc) {
-	before := time.Now()
-	made, stop := requests.JudgeDispatch(ctx)
-	after := time.Now()
-	deadline, _ := made.Deadline()
-	held, cancel := context.WithCancel(context.WithoutCancel(made))
-	stop()
-	unhook := context.AfterFunc(ctx, cancel)
-	f.mu.Lock()
-	f.phase.before, f.phase.after, f.phase.end = before, after, deadline
-	f.mu.Unlock()
-	return heldPhase{Context: held, deadline: deadline}, func() { unhook(); cancel() }
-}
-
-// heldPhase is the phase holdPhase answers: its Context ends only by its cancel, and Deadline
-// answers the deadline requests.JudgeDispatch gave the phase.
-type heldPhase struct {
-	context.Context
-	deadline time.Time
-}
-
-func (p heldPhase) Deadline() (time.Time, bool) { return p.deadline, true }
-
-// dispatchTimes are the times recorded for a run's Dispatch phase: the wall clock just before and
-// just after holdPhase made it, the deadline requests.JudgeDispatch gave it (end), and the
-// deadline on the context of the phase's first read, its first JudgePolicy call (seen). Each is
-// zero until it is recorded.
+// dispatchTimes is what was recorded of a run's Dispatch phase: whether its first read, its first
+// JudgePolicy call, came (noted), and the deadline on that read's context (seen), zero until it
+// came and on a fake clock, whose contexts report none.
 type dispatchTimes struct {
-	before, after, end, seen time.Time
+	noted bool
+	seen  time.Time
 }
 
 // phaseTimes is what was recorded of the run's Dispatch phase so far.
@@ -657,6 +626,21 @@ func (f *fakeRequests) phaseTimes() dispatchTimes {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.phase
+}
+
+// fakeReading is one reading of a fake clock: its present, and the deadline of every timer
+// pending on it, earliest first (clocktest.Fake.Armed).
+type fakeReading struct {
+	now   time.Time
+	armed []time.Time
+}
+
+// phaseRead is what the machine's fake clock read at the first call made under the run's
+// Dispatch phase (firstPhaseRead): zero until that call came, and on the wall clock.
+func (f *fakeRequests) phaseRead() fakeReading {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.firstPhaseRead
 }
 
 // projectsAsked is every name JudgeProject was asked about, in order, and reasonsAsked every
@@ -685,36 +669,23 @@ func (f *fakeRequests) JudgeRequestState(_ context.Context, _ string) (string, e
 // write with none of its budget left writes nothing and says why, as Postgres would.
 func (f *fakeRequests) transact(ctx context.Context) error {
 	f.mu.Lock()
-	takes := f.writeTakes
+	takes, clk := f.writeTakes, f.clock
 	f.mu.Unlock()
-	if takes > 0 {
-		select {
-		case <-time.After(takes):
-		case <-ctx.Done():
-		}
-	}
+	standInWait(ctx, clk, takes)
 	return ctx.Err()
 }
 
 func (f *fakeRequests) ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged map[string]any) (requests.Decision, error) {
 	f.mu.Lock()
-	reads, commit := f.applyTakes, f.commitTakes
+	reads, commit, clk := f.applyTakes, f.commitTakes, f.clock
 	f.mu.Unlock()
-	if reads > 0 {
-		select {
-		case <-time.After(reads):
-		case <-ctx.Done():
-			return requests.Decision{}, fmt.Errorf("%w: %v", requests.ErrProjectAccessUnavailable, ctx.Err())
-		}
+	if !standInWait(ctx, clk, reads) {
+		return requests.Decision{}, fmt.Errorf("%w: %v", requests.ErrProjectAccessUnavailable, ctx.Err())
 	}
-	if commit > 0 {
-		// The transaction itself, which a cancelled context ends with the context's own error,
-		// as pgx's does.
-		select {
-		case <-time.After(commit):
-		case <-ctx.Done():
-			return requests.Decision{}, ctx.Err()
-		}
+	// The transaction itself, which a cancelled context ends with the context's own error, as
+	// pgx's does.
+	if !standInWait(ctx, clk, commit) {
+		return requests.Decision{}, ctx.Err()
 	}
 	if err := f.transact(ctx); err != nil {
 		return requests.Decision{}, err
@@ -793,7 +764,7 @@ func (f *fakeRequests) rows() (applied, logged []map[string]any) {
 }
 
 // boundedCall is one call of a method that reads Dispatch in the real machine, and whether it was
-// made under requests.JudgeDispatch.
+// made under the judge's bound on Dispatch (requests.UnderJudgeDispatch).
 type boundedCall struct {
 	method  string
 	bounded bool
@@ -832,6 +803,53 @@ func testOptions(t *testing.T, d *dispatchStandIn, m *modelStandIn, r *fakeReque
 		},
 		Requests: r,
 	}
+}
+
+// onFake is testOptions on one fake clock: the three stand-ins wait on it and the Runner arms
+// each bound it arms itself on it (Options.Clock), so a test moves time past a bound only once the
+// code has armed it, and no load on the machine moves a bound or a wait. The fake stands at a
+// fixed moment until the test moves it.
+func onFake(t *testing.T, d *dispatchStandIn, m *modelStandIn, r *fakeRequests) (*clocktest.Fake, Options) {
+	t.Helper()
+	fake := clocktest.New(time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC))
+	d.mu.Lock()
+	d.clock = fake
+	d.mu.Unlock()
+	m.mu.Lock()
+	m.clock = fake
+	m.mu.Unlock()
+	r.mu.Lock()
+	r.clock = fake
+	r.mu.Unlock()
+	opts := testOptions(t, d, m, r)
+	opts.Clock = fake
+	return fake, opts
+}
+
+// standInClock is a stand-in's clock: c, or the wall clock when c is nil, as it is for every
+// test that does not run on a fake (onFake).
+func standInClock(c clock.Clock) clock.Clock { return cmp.Or[clock.Clock](c, clock.Real()) }
+
+// standInWait is a stand-in's wait of d on c (standInClock), cut short when ctx, the context of
+// the request it answers, ends first; it reports whether d passed. A wait of zero or less passes
+// at once. The clock's Sleep stops the timer it arms when ctx ends first, so a wait the judge
+// gave up on leaves nothing pending on a fake clock for the test's reading of what is armed to see.
+func standInWait(ctx context.Context, c clock.Clock, d time.Duration) bool {
+	if d <= 0 {
+		return true
+	}
+	return standInClock(c).Sleep(ctx, d) == nil
+}
+
+// armedAt is how many of armed, the deadlines pending on a fake clock, fall at at.
+func armedAt(armed []time.Time, at time.Time) int {
+	n := 0
+	for _, deadline := range armed {
+		if deadline.Equal(at) {
+			n++
+		}
+	}
+	return n
 }
 
 // theOneRow is the single detail object a run wrote through LogJudged — a run that decided

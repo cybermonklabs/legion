@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	cryptorand "crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,8 +18,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // GET /ws/live is a page's one live socket. The page sends subscribe and unsubscribe frames
@@ -39,6 +42,9 @@ import (
 //     with 4001 too once the credential its upgrade carried expires, an Identity-Aware Proxy
 //     assertion (whileCallerResolves, errCredentialExpired), and the reopened socket's fresh one is
 //     judged again;
+//   - 4002 (build retired, contracts.LiveSocketBuildRetiredClose) as it opens, when the page's build
+//     (contracts.LiveSocketWebBuildParam) is retired (retiredBuild): the page stops reconnecting and
+//     offers Reload, which a socket refused before the upgrade could not tell it;
 //   - 1012 (service restart) when Dispatch shuts down (server.lifetime) or the disconnect test hook
 //     asks, and as it opens once the shutdown waits for the open sockets (closeUnserved);
 //   - 1008 (policy violation) once its caller no longer resolves (whileCallerResolves);
@@ -77,6 +83,8 @@ const (
 	// liveSocketCredentialExpiredReason is the reason a 4001 close carries when the credential the
 	// socket's upgrade carried has expired rather than the socket's own age (errCredentialExpired).
 	liveSocketCredentialExpiredReason = "credential expired"
+	// liveSocketBuildRetiredReason is the reason a 4002 close carries (retiredBuild).
+	liveSocketBuildRetiredReason = "build retired"
 )
 
 // liveSocket is one open GET /ws/live socket, the deliveryLiveConn the hub sends to.
@@ -124,6 +132,14 @@ type liveSocket struct {
 	clock    clock.Clock
 	readsEnd clock.Timer
 	readsDue time.Time
+	// These ping measurements share the deadline lock with the reader's pong handler. The
+	// socket keeps only the last ping's nonce and monotonic send time, and its latest RTT.
+	pingTag   [8]byte
+	pingSent  time.Time
+	roundTrip time.Duration
+	// The writer takes the relay wall time from the server clock, not the ping/deadline clocks.
+	relayClock   clock.Clock
+	relayLatency *metrics.Histogram
 	// subs is every subscription the socket holds, by sub. Only the handler's goroutine touches it:
 	// the read loop, then the cleanup once the loop has ended.
 	subs map[string]*liveSub
@@ -223,6 +239,36 @@ func (socket *liveSocket) awaitPong(wait time.Duration) {
 	}
 }
 
+// ping sends one control ping and returns the heartbeat that goes with it. Take the latest
+// completed sample before sending, so the first heartbeat never races its own pong.
+func (socket *liveSocket) ping(pings clock.Clock) (LiveHeartbeat, error) {
+	var tag [8]byte
+	_, _ = cryptorand.Read(tag[:])
+	socket.deadline.Lock()
+	socket.pingTag, socket.pingSent = tag, pings.Now()
+	beat := liveHeartbeat
+	beat.RoundTripMS = float64(socket.roundTrip) / float64(time.Millisecond)
+	socket.deadline.Unlock()
+	return beat, socket.conn.WriteControl(gws.PingMessage, tag[:], time.Now().Add(liveSocketWriteWait))
+}
+
+func (socket *liveSocket) receivePong(payload string, at time.Time, wait time.Duration) {
+	socket.deadline.Lock()
+	defer socket.deadline.Unlock()
+	if socket.closing {
+		return
+	}
+	if !socket.pingSent.IsZero() && payload == string(socket.pingTag[:]) {
+		if elapsed := at.Sub(socket.pingSent); elapsed > 0 {
+			socket.roundTrip = elapsed
+		}
+		socket.pingSent = time.Time{}
+	}
+	// Even an unsolicited pong keeps a healthy connection alive. Only an exact
+	// match measures RTT.
+	socket.endReadsInLocked(wait)
+}
+
 // endReads ends the page's reads within wait: the time its close frame has to arrive once the
 // socket sent its own, or none when the connection failed, or the time the rest of a frame past
 // the read limit has to arrive (serveLiveSocket's drain). Its deadline replaces the pong
@@ -296,16 +342,17 @@ func (socket *liveSocket) close(code int, reason string) {
 	socket.endReads(liveSocketCloseWait)
 }
 
-// closeUnserved ends a socket that opened once Dispatch's shutdown was already waiting for the
-// open ones (liveSocketSet.wait), which it does not serve: it closes with 1012, as every open
-// socket does at shutdown, so the page reconnects to a server that is not stopping. It reads off
+// closeUnserved ends a socket Dispatch accepted and does not serve, closing it with code and reason
+// as it opens: with 1012 once Dispatch's shutdown is already waiting for the open sockets
+// (liveSocketSet.wait), as every open socket closes at shutdown, so the page reconnects to a server
+// that is not stopping; and with 4002 for a page of a retired build (retiredBuild). It reads off
 // whatever the page sent until the page's close arrives or liveSocketCloseWait passes, so the
 // connection ends with a FIN behind the close frame rather than a reset that can overtake it.
-func (socket *liveSocket) closeUnserved() {
+func (socket *liveSocket) closeUnserved(code int, reason string) {
 	defer socket.cancel()
 	defer socket.conn.Close()
 	defer socket.stopReadDeadline()
-	socket.close(gws.CloseServiceRestart, "")
+	socket.close(code, reason)
 	for {
 		if _, _, err := socket.conn.NextReader(); err != nil {
 			return
@@ -315,15 +362,13 @@ func (socket *liveSocket) closeUnserved() {
 
 // write sends the page each queued frame, the hub's queue ahead of the stream, and every heartbeat
 // a ping beside a heartbeat frame (a browser shows the page no ping), until the reader ends,
-// something closes the socket, or the socket reaches its age. No stream frame goes out ahead of a
-// hub frame queued before it: a sub the read loop replaces has every frame the hub sends it queued
-// before the replacement starts (Unsubscribe takes the hub's lock, which the hub sends under), so
-// the replacement's frames follow the replaced view's last answer.
-func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, heartbeat, age time.Duration, readerDone <-chan struct{}) {
-	ticker := time.NewTicker(heartbeat)
+// something closes the socket, or the socket reaches its age, which aged receives. No stream frame
+// goes out ahead of a hub frame queued before it: a sub the read loop replaces has every frame the
+// hub sends it queued before the replacement starts (Unsubscribe takes the hub's lock, which the
+// hub sends under), so the replacement's frames follow the replaced view's last answer.
+func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, heartbeat time.Duration, pings clock.Clock, aged <-chan time.Time, readerDone <-chan struct{}) {
+	ticker := clock.NewTicker(pings, heartbeat, false)
 	defer ticker.Stop()
-	aged := time.NewTimer(age)
-	defer aged.Stop()
 	// taken is a stream frame the pick took while a hub frame waited; its from is nil while it
 	// holds none. It goes out once the hub's queue is empty.
 	var taken liveStreamFrame
@@ -362,7 +407,7 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, h
 		case <-socket.shut:
 			socket.close(socket.shutCode, socket.shutReason)
 			return
-		case <-aged.C:
+		case <-aged:
 			socket.close(contracts.LiveSocketMaxAgeClose, liveSocketMaxAgeReason)
 			return
 		case <-lifetime:
@@ -375,12 +420,18 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, h
 				socket.close(gws.ClosePolicyViolation, "")
 			}
 			return
-		case <-ticker.C:
-			if err := socket.conn.WriteControl(gws.PingMessage, nil, time.Now().Add(liveSocketWriteWait)); err != nil {
+		case <-ticker.C():
+			ticker.Took()
+			beat, err := socket.ping(pings)
+			if err != nil {
 				socket.endReads(0)
 				return
 			}
-			frame = liveHeartbeat
+			if !socket.writeFrame(beat) {
+				return
+			}
+			ticker.Next()
+			continue
 		case frame = <-socket.queue:
 		case queued := <-stream:
 			// The look above found the hub's queue empty, but a hub frame can arrive before the pick,
@@ -404,6 +455,12 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, h
 // writeFrame writes frame to the page, and answers false once the socket is done: a frame that did
 // not encode closes it, and a failed write ends its reads.
 func (socket *liveSocket) writeFrame(frame any) bool {
+	var relayMillis int64
+	var measured bool
+	if agent, ok := frame.(LiveAgentFrame); ok && agent.timing.closing != 0 {
+		agent.Data, relayMillis, measured = agent.timing.relay(agent.Data, socket.relayClock.Now())
+		frame = agent
+	}
 	data, err := json.Marshal(frame)
 	if err != nil {
 		slog.Error("dispatch: live socket closed: a frame did not encode", "frame", fmt.Sprintf("%T", frame), "error", err)
@@ -414,6 +471,9 @@ func (socket *liveSocket) writeFrame(frame any) bool {
 	if err := socket.conn.WriteMessage(gws.TextMessage, data); err != nil {
 		socket.endReads(0)
 		return false
+	}
+	if measured && socket.relayLatency != nil {
+		socket.relayLatency.Observe(float64(relayMillis) / 1000)
 	}
 	return true
 }
@@ -429,16 +489,31 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
+	build := r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
+	live, retired, err := s.retiredBuild(r.Context(), build)
+	if err != nil {
+		// A read that fails retires nothing: the socket is served as it was before pages named a build.
+		slog.Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
+	}
 	upgrader := gws.Upgrader{EnableCompression: true, ReadBufferSize: liveSocketReadBuffer}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return // the upgrader has answered the request
 	}
-	age := s.liveSocketAge()
+	aged := s.clock().NewTimer(s.liveSocketAge())
+	defer aged.Stop()
 	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.deps.LiveSocketClock)
 	socket.beforePick = s.liveWriterBeforePick
+	socket.relayClock, socket.relayLatency = s.clock(), s.agentFrameRelayLatency
+	if retired {
+		// web_build is cut as the request's own line cuts it (accesslog.Clip), so this line's bound
+		// does not rest on retiredBuild's, which retires no value longer than pageBuildMaxBytes.
+		slog.Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.Clip(build))
+		socket.closeUnserved(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
+		return
+	}
 	if !s.liveSockets.add(socket) {
-		socket.closeUnserved()
+		socket.closeUnserved(gws.CloseServiceRestart, "")
 		return
 	}
 	defer s.liveSockets.remove(socket)
@@ -450,8 +525,9 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	pongWait := 2 * s.deps.StreamHeartbeat
 	conn.SetReadLimit(liveSocketReadLimit)
 	socket.awaitPong(pongWait)
-	conn.SetPongHandler(func(string) error {
-		socket.awaitPong(pongWait)
+	pings := cmp.Or[clock.Clock](s.deps.LiveSocketPingClock, clock.Real())
+	conn.SetPongHandler(func(payload string) error {
+		socket.receivePong(payload, pings.Now(), pongWait)
 		return nil
 	})
 	readerDone := make(chan struct{})
@@ -459,7 +535,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer close(writerDone)
 		defer socket.ended()
-		socket.write(r.Context(), s.lifetime.Done(), s.deps.StreamHeartbeat, age, readerDone)
+		socket.write(r.Context(), s.lifetime.Done(), s.deps.StreamHeartbeat, pings, aged.C(), readerDone)
 	}()
 
 	var readErr error
@@ -577,9 +653,10 @@ func (s *server) shutAllLiveSockets(code int, reason string) {
 }
 
 // liveSocketSet is every open GET /ws/live socket: the test hooks close them, and the shutdown
-// (server.waitBackground) waits for every socket's handler, and so every subscription it ran, to
-// return before the database pool closes. http.Server.Shutdown counts no hijacked connection, so an
-// upgrade still in flight at the signal can reach add after that wait has begun. The set takes no
+// (server.waitBackground) waits for every socket's handler to return before the database pool
+// closes. A handler waits for its events subscriptions and, until the exit deadline, its agent
+// subscriptions. http.Server.Shutdown counts no hijacked connection, so an upgrade still in flight
+// at the signal can reach add after that wait has begun. The set takes no
 // socket from then on: its count is a sync.WaitGroup, whose count may not rise from zero beside its
 // Wait, and a socket taken after the wait returned would serve on while the pool closes.
 type liveSocketSet struct {

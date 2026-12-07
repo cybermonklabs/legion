@@ -1,6 +1,6 @@
-// A `CardWake` (`src/card-wake.ts`) on a stand-in host whose branch, idle state, start-turn mark
-// and managed timer a test drives. Two files share it, which is why it is a module of its own:
-// `src/card-wake.test.ts` and the startup hold's rows on the fake clock,
+// A `CardWake` (`src/card-wake.ts`) on a stand-in host whose branch, idle state, start-turn mark,
+// task-turn mark and managed timer a test drives. Two files share it, which is why it is a module
+// of its own: `src/card-wake.test.ts` and the startup hold's rows on the fake clock,
 // `src/card-wake-start-hold.test.ts`.
 import { type EnvoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
@@ -48,7 +48,9 @@ export type CardWakeHarness = ReturnType<typeof cardWakeHarness>;
  * a context without one). The wake starts in its startup phase, and `endStartup` ends it with a
  * startup card a run read. The cards go into `OWN_SESSION`; `markUnsent` and `markSent` set the
  * start-turn mark the wake reads (empty until a test sets it) to name a session, `OWN_SESSION`
- * unless told, with its start unsent or sent at a time, and `startTurn` runs the start turn.
+ * unless told, with its start unsent or sent at a time, and `startTurn` runs the start turn;
+ * `markTaskPending` sets the task-turn mark, `clearTaskPending` clears it, as a refused take
+ * does, and `taskTurn` runs the task's turn, whose `agent_start` clears it.
  */
 export function cardWakeHarness(
   options: {
@@ -60,12 +62,14 @@ export function cardWakeHarness(
   let idle = false;
   const sent: Sent[] = [];
   let mark: EnvoyPluginInterface["startupTurn"];
+  let taskMark: EnvoyPluginInterface["taskTurnPending"];
   const wake = new CardWake({
     now: () => clock,
     sendMessage: (message, sendOptions) => {
       sent.push({ message, options: sendOptions });
     },
     startupTurn: () => mark,
+    taskTurnPending: () => taskMark,
     isOwnSession: (session) => session === OWN_SESSION,
   });
   const branch: unknown[] = [];
@@ -185,6 +189,26 @@ export function cardWakeHarness(
       wake.agentStart();
       mark = undefined;
       message({ role: "user", content: "start" });
+      message(reply());
+      idle = true;
+      wake.agentEnd(context);
+    },
+    /** The task-turn mark names `session`, as the Legion entry's take sets it. */
+    markTaskPending: (session = OWN_SESSION) => {
+      taskMark = { session };
+    },
+    /** The task-turn mark is cleared with no turn, as a refused or dropped take clears it. */
+    clearTaskPending: () => {
+      taskMark = undefined;
+    },
+    /** The task's turn runs: its `agent_start` clears the task-turn mark, as the Legion entry's
+     *  take does, the take's text and the model's reply land in the branch, and its `agent_end`
+     *  comes on an idle host. */
+    taskTurn: () => {
+      idle = false;
+      wake.agentStart();
+      taskMark = undefined;
+      message({ role: "user", content: "the task" });
       message(reply());
       idle = true;
       wake.agentEnd(context);

@@ -21,11 +21,6 @@ import (
 // A write the window after a refusal holds back keeps those acts on the owed mark for the write
 // that makes it, which the window's end makes if no other decision does first (TimerWindowEnd).
 
-// afterRecord is what a decision does outside the machine once its claim write has recorded it:
-// the acts letGo's memory changes leave to the record (letGo), the stop of the process the
-// decision ended, the revocation of an enrollment the write's normalizing detached (stored), the
-// report of a forget the launch made (startFresh), and the notice of a run of provider errors
-// (tellOfProviderErrors). The zero value acts on nothing.
 type afterRecord struct {
 	// stops are the processes the decisions ended, oldest first, each with the locator saved
 	// before letGo cleared it (letGo moves the claim's locator into previous, and Runtime.Release
@@ -46,21 +41,15 @@ type afterRecord struct {
 	// daemon once the claim write that records the forget is made (Deps.SessionLost); nil for
 	// none.
 	lost *lostSession
-	// told is the notice of a run of provider-error turns that reached providerErrorRunTold,
-	// handed to the daemon once the claim write that records the run's count is made
-	// (tellOfProviderErrors, Deps.ProviderErrorRunReached); nil for none.
 	told *providerErrorNotice
 }
 
-// lostSession is a forget of the claim's session held for Deps.SessionLost (afterRecord.lost): the
-// claim at the forget's launch, the forget's cause, and its detail (startFresh).
 type lostSession struct {
 	claim  Claim
 	cause  SessionLoss
 	detail string
 }
 
-// join is a's acts followed by b's.
 func (a afterRecord) join(b afterRecord) afterRecord {
 	a.stops = append(a.stops, b.stops...)
 	a.stopPrevious = a.stopPrevious || b.stopPrevious
@@ -75,7 +64,6 @@ func (a afterRecord) join(b afterRecord) afterRecord {
 	return a
 }
 
-// empty is whether a acts on nothing at all.
 func (a afterRecord) empty() bool {
 	return len(a.stops) == 0 && !a.stopPrevious && len(a.revoke) == 0 && !a.forgetProcess && a.lost == nil && a.told == nil
 }
@@ -99,7 +87,6 @@ type processStop struct {
 	session, sessionFile string
 }
 
-// incarnation is the stopped process's incarnation, for a line, "" for none.
 func (s processStop) incarnation() string {
 	if s.loc == nil {
 		return ""
@@ -113,9 +100,6 @@ func (s processStop) incarnation() string {
 // is the search for every process the daemon let go of and could not stop.
 const stopRefusedLine = "supervise: the runtime refused the suspend or the release of a process whose claim's record is written; the record stands"
 
-// awaitRecord adds after to the acts that wait for the claim's next record (Machine.awaitingRecord):
-// the next claim write that writes the claim as memory holds it acts on them once it has landed or
-// failed owed, and drops them where the store refuses it (recorded).
 func (m *Machine) awaitRecord(after afterRecord) {
 	m.awaitingRecord = m.awaitingRecord.join(after)
 }
@@ -165,8 +149,6 @@ func (m *Machine) holdAfterRecord(after afterRecord) {
 	m.owedWrite.after = m.owedWrite.after.join(after)
 }
 
-// actOnHeld acts on what the owed mark held for its write (owedClaimWrite.after), now that a claim
-// write has tried that write and failed owed with the store's own answer (recorded).
 func (m *Machine) actOnHeld(ctx context.Context) {
 	if w := m.owedWrite; w != nil {
 		held := w.after
@@ -175,11 +157,6 @@ func (m *Machine) actOnHeld(ctx context.Context) {
 	}
 }
 
-// act makes a decision's acts outside the machine, in this order: the runtime's stop of each
-// process still to be stopped, with the clean stop of its Envoy session, the stop of a process a
-// launch let go, the revocation of each enrollment, the stop of the pod-session registration with
-// the marks of the process's hello, and the report of a forgotten session; and last the notice of a
-// run of provider errors.
 func (m *Machine) act(ctx context.Context, a afterRecord) {
 	for _, s := range a.stops {
 		m.stopRecorded(ctx, s)

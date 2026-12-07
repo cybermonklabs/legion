@@ -25,8 +25,6 @@
 # cluster's discovery lists. So the row is two worlds and two runs. ---
 admission_gke=(mutatingwebhookconfigurations validatingwebhookconfigurations validatingadmissionpolicies validatingadmissionpolicybindings)
 admission_mutating=(mutatingadmissionpolicies mutatingadmissionpolicybindings)
-# admission_rights_row RESOURCE...: the admission rights on each RESOURCE, in one world whose two
-# clusters' discovery lists admission_gke's resources and each RESOURCE.
 admission_rights_row() {
   local resource verb cluster operator=() other=()
   base_world
@@ -49,7 +47,6 @@ admission_rights_row() {
 if row bf; then
   admission_rights_row "${admission_gke[@]}"
   admission_rights_row "${admission_mutating[@]}"
-  # Four rights a resource: create, update and patch on the operator's cluster, create on another.
   passed "(bf) each of the $((4 * (${#admission_gke[@]} + ${#admission_mutating[@]}))) admission rights, given on the operator's cluster or another of the pool where its discovery lists the resource to a ServiceAccount that holds nothing else, is a finding naming it, and no finding of that ServiceAccount names another planted account's right or a right of another verb or resource"
 fi
 

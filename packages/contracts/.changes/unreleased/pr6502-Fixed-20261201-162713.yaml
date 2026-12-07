@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The descriptions of `GET /api/v1/issues/{key}/results` in `schemas/dispatch-openapi.json` and of
+  `GET /api/v2/issues/{key}/checks` in `schemas/dispatch-openapi-v2.json` say that `ci`, in a read
+  at a commit (`at`), is the read at the first head that commit is, and that `pass_stands`, not
+  `ci`, is the verdict at that commit. The `/api/v2` description and the `at` help of the
+  `dispatch_results` tool say that a check CI proves of an issue with no open or merged pull
+  request head at all reads `no_head` there, not `not_derived_at`. The `at` help also names the
+  other read of GitHub it makes for a check CI proves: where the issue has no open pull request,
+  the read of a merged one Dispatch holds no time of merge for, which orders the merged heads.
+time: 2026-12-01T16:27:13Z
+custom:
+    Issue: pr6502

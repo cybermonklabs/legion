@@ -21,17 +21,14 @@ import { askTimeOf, pickedRoot, RESERVE_LIST_CUT, RESERVE_TREE_CUT } from "./res
  * holds no verdict.
  */
 
-/** The name of the file a build writes the groups to, in the corpus directory. */
 export const TREES_FILE = "trees.json";
 
-/** The shape `trees.json` is written in; a reader refuses another. */
 export const TREES_VERSION = 1;
 
 /** One ask: its first opening, which item 6 (a) reads, and every actor that opened it, for (d). */
 export interface TreeAsk {
   askId: string;
   issueKey: string;
-  /** The id of the event of its first opening, which a parent change is ordered against. */
   eventId: number;
   openedAt: string;
   /**
@@ -51,7 +48,6 @@ export interface ParentChange {
   actor: string | null;
 }
 
-/** One group: its key (its least issue key), its issues, its asks and its parent changes. */
 export interface TreeGroup {
   key: string;
   issues: string[];
@@ -59,21 +55,15 @@ export interface TreeGroup {
   parentChanges: ParentChange[];
 }
 
-/** What `trees.json` holds. */
 export interface TreesFile {
   version: number;
   throughEventId: number;
   groups: TreeGroup[];
 }
 
-/**
- * Walks the log's events in id order and keeps what item 6 needs: every parent link any
- * whole-issue event recorded, each ask's first opening, and each change of a parent.
- */
 export class TreeLog {
   /** Every parent each issue was ever recorded with, so a group never loses an issue that moved. */
   private readonly links = new Map<string, Set<string>>();
-  /** The parent the latest whole-issue event recorded, which a change is read against. */
   private readonly parents = new Map<string, string | null>();
   private readonly asks = new Map<string, TreeAsk>();
   private readonly changes: ParentChange[] = [];
@@ -84,7 +74,6 @@ export class TreeLog {
       this.noteAsk(event);
       return;
     }
-    // The same events `noteIssueParent` (`reserve.ts`) reads: a whole issue with its `parent`.
     if (!event.type.startsWith("issue.")) return;
     const key = event.payload.key;
     if (typeof key !== "string" || !Object.hasOwn(event.payload, "parent")) return;
@@ -111,7 +100,6 @@ export class TreeLog {
     const actor = event.actor?.id ?? null;
     const known = this.asks.get(askId);
     if (known !== undefined) {
-      // A reopening keeps the first opening's time and issue, and adds its actor for item 6 (d).
       if (actor !== null && !known.actors.includes(actor)) known.actors.push(actor);
       return;
     }
@@ -208,7 +196,6 @@ export class TreeLog {
   }
 }
 
-/** Why a group may or may not give the final test its cases (item 6). */
 export type TreeOutcome =
   /** (a) An ask of anyone opened in it before the cut: it gives no case to any slice. */
   | "ask-before-cut"
@@ -216,12 +203,9 @@ export type TreeOutcome =
   | "not-held-at-opening"
   /** (c) One of its asks is in a scorer's record of what it read. */
   | "read-by-scorer"
-  /** (d) A session of the claim's round opened one of its asks. */
   | "asked-by-round"
-  /** It may give the final test its cases. */
   | "eligible";
 
-/** The outcomes, in the order item 6 checks them and every count of them is printed. */
 export const TREE_OUTCOMES: readonly TreeOutcome[] = [
   "ask-before-cut",
   "not-held-at-opening",
@@ -230,13 +214,9 @@ export const TREE_OUTCOMES: readonly TreeOutcome[] = [
   "eligible",
 ];
 
-/** What the claim's draw checks a group against, beside the group itself. */
 export interface TreeChecks {
-  /** Whether the reserve holds a case (`reserveOf` under the registered read). */
   holds: (row: CaseRow) => boolean;
-  /** Every ask id any scorer's record names (`--scorer-records`). */
   readAskIds: ReadonlySet<string>;
-  /** The ids of the sessions of the round that makes the claim (`--round-sessions`). */
   roundSessions: ReadonlySet<string>;
 }
 
@@ -297,7 +277,6 @@ export function changesAfterAskOf(group: TreeGroup): ParentChange[] {
  */
 export const NEAR_DUPLICATE_JACCARD = 0.9;
 
-/** How many words one shingle of a case's evidence holds: the method's word 5-grams. */
 export const SHINGLE_WORDS = 5;
 
 /**
@@ -326,7 +305,6 @@ export function shinglesOf(text: string): number[] {
   return [...numbers].sort((one, other) => one - other);
 }
 
-/** The Jaccard similarity of two sorted sets of shingles: what they share over what either holds. */
 export function jaccardOf(one: readonly number[], other: readonly number[]): number {
   let shared = 0;
   let at = 0;
@@ -345,7 +323,6 @@ export function jaccardOf(one: readonly number[], other: readonly number[]): num
   return either === 0 ? 0 : shared / either;
 }
 
-/** Two cases whose evidence is near-duplicate, the lesser case id first, and their similarity. */
 export interface NearDuplicatePair {
   cases: [string, string];
   jaccard: number;
@@ -387,23 +364,15 @@ export function nearDuplicatesOf(
   return pairs;
 }
 
-/** A near-duplicate pair that joined two groups: its cases, their groups before it, its similarity. */
 export interface NearDuplicateJoin extends NearDuplicatePair {
   groups: [string, string];
 }
 
-/** How the claim's draw groups the cases, and each group's outcome under item 6. */
 export interface TreeGrouping {
-  /**
-   * The group a case is in: its tree, `tree:<key>`, or `ask:<id>` for a case on no issue, joined
-   * with every group a near-duplicate case links it to; a joined group goes by its least key.
-   */
   groupOf: (row: CaseRow) => string;
   /** Each group's outcome, read over every case of the corpus in it, not only the drawn ones. */
   outcomes: ReadonlyMap<string, TreeOutcome>;
-  /** Each group's issues, asks and parent changes, every tree a join brought in included. */
   groups: ReadonlyMap<string, TreeGroup>;
-  /** Every near-duplicate pair whose cases were in two groups, by case ids. */
   joins: NearDuplicateJoin[];
 }
 

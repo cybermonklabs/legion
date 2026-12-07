@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -35,7 +34,7 @@ var gitCredentialStdin io.Reader = os.Stdin
 // shared clone sets): its first two segments are that repository, and the directory is the one
 // the bundle under LEGION_GH_OWNERS_DIR holds for it (ghroute.DirFor), or, for a fork of a
 // served repository, the one below; it is never a directory outside the bundle. A role's
-// bundle holds one directory per owner the role's App is installed on, and the lease in it
+// bundle holds at most one directory per owner the role's App is installed on, and the lease in it
 // reaches every repository that installation holds, so the owner's own directory answers for
 // every repository of that owner but one a configured rename moved to another owner: that one is
 // answered from the directory of the owner it moved to, which the bundle's pairs file names, and
@@ -64,7 +63,7 @@ var gitCredentialStdin io.Reader = os.Stdin
 // token answer nothing too, exit 1, naming why on stderr, and git, which every shared clone tells
 // credential.interactive=false, then fails rather than prompts. `store` and `erase` change
 // nothing: the daemon is the one writer of the gh files.
-func runGitCredential(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+func runGitCredential(ctx context.Context, args []string, stdout, stderr io.Writer) (status int) {
 	if len(args) == 1 && helpRequested(args[0]) {
 		fmt.Fprintln(stderr, gitCredentialUsage)
 		return 0
@@ -125,14 +124,27 @@ func runGitCredential(ctx context.Context, args []string, stdout, stderr io.Writ
 	var unserved *leakguard.OwnerNotServedError
 	if errors.As(err, &unserved) {
 		if repo, ok := ghroute.ForkRepository(ownersDir, owner, name); ok {
-			dir, route, err = forkUpstreamDir(ctx, ownersDir, repo, err)
+			// A shared clone's !legion helper has no enclosing runGh record. Give its fork
+			// read the same hook and allowance without duplicating a wrapped helper's line.
+			call := ghForkReadRecord(ctx)
+			if call == nil {
+				var err error
+				call, err = newGhCall(environmentOf(ghRoutedEnviron(os.Environ())), stderr)
+				call.kind, call.command = ghKindCredential, "git-credential"
+				defer func() { call.end(status) }()
+				if err != nil {
+					fmt.Fprintln(stderr, "legion git-credential: "+err.Error())
+					return 2
+				}
+			}
+			dir, route, err = forkUpstreamDir(ctx, call, ownersDir, repo, err)
 		}
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "legion git-credential: %v; answering nothing\n", err)
 		return 1
 	}
-	token, err := ghDirToken(dir)
+	token, err := ghconfig.DirToken(dir)
 	if err != nil {
 		if route != "" {
 			err = fmt.Errorf("%s, and %w", route, err)
@@ -159,19 +171,4 @@ func readCredentialRequest(r io.Reader) map[string]string {
 		}
 	}
 	return request
-}
-
-// ghDirToken is the github.com token of the gh directory dir: its hosts.yml read as a regular file
-// and never through a link (ghconfig.ReadRegular), and the token read out of it
-// (ghconfig.TokenFromHosts). A hosts.yml that names no token is an error that names dir.
-func ghDirToken(dir string) (string, error) {
-	hosts, err := ghconfig.ReadRegular(filepath.Join(dir, ghconfig.HostsFile))
-	if err != nil {
-		return "", err
-	}
-	token, err := ghconfig.TokenFromHosts(hosts)
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", dir, err)
-	}
-	return token, nil
 }

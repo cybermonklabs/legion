@@ -1,3 +1,5 @@
+/** @stack real the two grants it reads are written into the fake broker and the page is asserted
+ *  against what the server lists back */
 import type { FakeGrant } from "./fake-broker";
 import { setCredentialGrants } from "./fake-broker-helpers";
 import { expect, test } from "./test";

@@ -21,7 +21,8 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 		return errors.New("conflict notice executor has no claim supervisor")
 	}
 	token := claim.Token(payload.Role)
-	role, _ := token.Role() // DecodeOutboxPayload validates the token.
+	slot, _ := token.Slot() // DecodeOutboxPayload validates the token.
+	role := claim.Role(slot)
 	notice := *payload.Conflict
 	var issue *record.Issue
 	var pr *record.PullRequest

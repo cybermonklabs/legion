@@ -552,7 +552,7 @@ func TestAnEarlierDoneLeavesALaterChildOfTheSamePidHeld(t *testing.T) {
 	const pid = 4242
 	g.mu.Lock()
 	g.hold(pid) // the first child, whose wait has reaped it but not yet called Done
-	g.hold(pid) // the second child, given the same pid
+	g.hold(pid)
 	g.mu.Unlock()
 	g.Done(pid)
 	g.mu.Lock()

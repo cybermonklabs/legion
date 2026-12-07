@@ -59,8 +59,6 @@ const fallbackClaim = time.Minute
 // what reaches the bound is a lane nobody is draining.
 const unnamedForwardBound = 2 * model.DeliveryClaimLapse
 
-// unnamedForwardBoundInterval is unnamedForwardBound as a Postgres interval literal in whole
-// seconds, for the reading that says whether such an attempt is past it (mentionDeliveryQuery).
 var unnamedForwardBoundInterval = fmt.Sprintf("interval '%d seconds'", int64(unnamedForwardBound/time.Second))
 
 // mentionAbandonedError is the error the outbox records on a mention attempt it settles failed
@@ -176,11 +174,6 @@ func (d mentionDeliveries) of(kind mentionKind) (mentionHolds, map[string]string
 	return d.holds(), d.fallbackKeys
 }
 
-// holds is the question every copy of the comment bound for a session asks of that session
-// (mentionHolds): the states of its own attempts, the hold of an attempt that names no session
-// yet whose role it turns out to hold, and the sessions a mention of this comment delivered to,
-// which a role route's forward reads beside those states (deliveredMentions,
-// mentionHolds.keyedByADeliveredMention).
 func (d mentionDeliveries) holds() mentionHolds {
 	return mentionHolds{outcomes: d.sessions, unpinned: d.unpinned, delivered: d.deliveredMentions}
 }
@@ -305,8 +298,6 @@ type mentionComment struct {
 	id    string
 }
 
-// mentionKind is the key a comment's mention attempts are grouped under: the session each counts
-// under (model.MentionSession), or its target as written.
 type mentionKind int
 
 const (
@@ -314,7 +305,6 @@ const (
 	targetMentions
 )
 
-// attemptKey is the SQL expression of a comment_deliveries row's key of this kind.
 func (k mentionKind) attemptKey() string {
 	if k == targetMentions {
 		return "target"
@@ -322,7 +312,6 @@ func (k mentionKind) attemptKey() string {
 	return model.MentionSessionSQL("comment_deliveries")
 }
 
-// fallbackColumn is the comment_fallback_copies column that names a row's key of this kind.
 func (k mentionKind) fallbackColumn() string {
 	if k == targetMentions {
 		return "target"
@@ -344,11 +333,8 @@ const (
 	// one a later attempt overtook, which its sender sends when its lane reaches it, or settles
 	// superseded once a later attempt has delivered the comment.
 	mentionResending
-	// mentionSending: an attempt whose send is live (model.MentionLiveSQL).
 	mentionSending
-	// mentionAbandoned: an attempt whose send was abandoned (model.MentionAbandonedSQL).
 	mentionAbandoned
-	// mentionFailed: every attempt failed, or none was recorded.
 	mentionFailed
 )
 
@@ -398,14 +384,12 @@ func mentionStateOf(sent, resending, sending, abandoned bool) mentionState {
 	return mentionFailed
 }
 
-// mentionOutcomes is what the attempts under each key of one kind came to.
 type mentionOutcomes struct {
 	kind mentionKind
 	// states holds the state of each key with an attempt; a key with none is mentionFailed.
 	states map[string]mentionState
 }
 
-// state is the state of key's attempts.
 func (o mentionOutcomes) state(key string) mentionState {
 	if state, ok := o.states[key]; ok {
 		return state
@@ -498,10 +482,6 @@ type unpinnedRole struct {
 	pastBound      bool
 }
 
-// newUnpinnedRoleMentions is the empty reading, which loadMentionDeliveries fills with the roles
-// and resolveUnpinnedRoleMentions with their holders and with what the roles it could name no
-// holder for came to. A reading whose every role resolved holds neither of those, and decides
-// nothing by them.
 func newUnpinnedRoleMentions() *unpinnedRoleMentions {
 	return &unpinnedRoleMentions{
 		roles:   map[string]unpinnedRole{},
@@ -738,13 +718,6 @@ func (h mentionHolds) named(key string) mentionState {
 	return state
 }
 
-// liveUnnamed reports whether an attempt of the comment that names no session yet, whose role
-// this read could name no holder for, is live (unpinnedRoleMentions.liveUnnamed). In the pass
-// that reads the event the copies bound for a session the owner's own work names read it beside
-// their own key's state, and every other copy reads that attempt only once it is past its
-// lease, through state; in the pass that reads a comment_fallback_copies row every row bound
-// for a session's own topic reads it, that row waiting at no cost to the comment's response
-// (decideFallbackCopy).
 func (h mentionHolds) liveUnnamed() bool {
 	return h.unpinned.liveUnnamed()
 }
@@ -840,16 +813,12 @@ func (h mentionHolds) live(key string) bool {
 	return h.named(key) == mentionSending
 }
 
-// record adds what the attempts of one row of mentionDeliveryQuery came to under key: the first
-// state of those key's rows came to.
 func (o mentionOutcomes) record(key string, state mentionState) {
 	if current, ok := o.states[key]; !ok || state < current {
 		o.states[key] = state
 	}
 }
 
-// copyHold is what the mention rule does with one copy of a new comment bound for a session's
-// own topic (destinations.leftTo).
 type copyHold int
 
 const (
@@ -904,10 +873,6 @@ func (d *destinations) leftToMention(sessionID string) bool {
 	return d.leftTo(d.mentions.holds(), sessionID, contracts.LegacyAgentSubject(sessionID), false) != copyGoes
 }
 
-// workingSessionHold is that same rule asked of a session the owner's own work names - the
-// session its route names and the session that claims it (destinations.addWorkingSession) -
-// which reads what the comment's unpinned attempts whose holder this read could not name hold
-// back beside its own key's attempts.
 func (d *destinations) workingSessionHold(sessionID string) copyHold {
 	return d.leftTo(d.mentions.holds(), sessionID, contracts.LegacyAgentSubject(sessionID), true)
 }
@@ -986,8 +951,6 @@ func (d *destinations) leftTo(holds mentionHolds, key, destination string, unnam
 		return copyWaitsForAnUnnamedMention
 	}
 	if !mentionDecidesTheCopy(state) {
-		// No mention of the comment decides this copy, so the event publishes it, under the
-		// event's own key or a failed mention's (destinations.addSession).
 		return copyGoes
 	}
 	switch state {
@@ -1052,8 +1015,6 @@ func suppressesCurrentRoute(payload any, current *string, d *destinations) bool 
 	return d.leftTo(d.mentions.holds(), sessionID, topic, false) != copyGoes
 }
 
-// routeTopic is the subject addRoute gives route's copy, "" for a route that does not parse or
-// names neither a role nor a session.
 func routeTopic(route string) string {
 	parsed, err := model.ParseRoute(route)
 	if err != nil {
@@ -1460,8 +1421,6 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 				"copies", len(records))
 		}
 	}()
-	// release leaves the row to a later pass, counting no attempt: it is due again once delay has
-	// passed, or at once when delay is none.
 	release := func(held fallbackCopy, delay time.Duration) {
 		records = append(records, fallbackRecord{held: held, delay: delay})
 	}
@@ -1490,12 +1449,8 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 	// keep's failed probe on a connection the client has replaced since is told from NATS lost.
 	changed := deps.Publisher.ConnectionChanged()
 	sender := deps.Publisher.WindowUntil(hold.Deadline)
-	// One record for the pass, as a batch keeps one for its own window of sends (sendChains):
-	// what the handovers behind this pass's keeps have already handed a role's holder.
 	handed := newKeptHandovers()
 	var sent []sentCopy
-	// probeFailed is whether a keep answered that its handover's probe of the window's connection
-	// failed (errHandoverProbeFailed).
 	probeFailed := false
 	for _, held := range copies {
 		if ctx.Err() != nil {
@@ -1543,9 +1498,6 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 	for _, item := range sent {
 		err := awaitAnswer(ctx, item.answer)
 		probeFailed = probeFailed || errors.Is(err, errHandoverProbeFailed)
-		// A send's answer is read, counted and logged by the one rule both passes share
-		// (judgeSend). A role forward its holder's resolution held pending sent nothing at all
-		// and is counted under that holder.
 		verdict := judgeSend(ctx, deps, err, item.out.forward, "fallback copy",
 			"comment_id", item.held.commentID, "destination", item.held.destination)
 		switch verdict.outcome {
@@ -1570,16 +1522,11 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 	return full, false, probeFailed && !(connectionReplaced(changed) && deps.Publisher.Connected())
 }
 
-// fallbackDecision is what a fallback pass does with one row (decideFallbackCopy).
 type fallbackDecision int
 
 const (
-	// fallbackWaits: the key's mention is still being sent or resent; the row waits for a later
-	// pass.
 	fallbackWaits fallbackDecision = iota
-	// fallbackSettles: the key's mention was sent; the row is settled with nothing sent.
 	fallbackSettles
-	// fallbackPublishes: no attempt of the key was sent and none is pending; the copy is published.
 	fallbackPublishes
 	// fallbackWaitsForAnEarlierEvent: the copy would be published, but an earlier event of the
 	// comment's owner still owes a send the copy's session may take (copyHolder, which the send's
@@ -1790,10 +1737,6 @@ func fallbackCopyWithdrawn(ctx context.Context, deps Deps, held fallbackCopy) (b
 	return withdrawn, nil
 }
 
-// fallbackCopyKey is the key of the session a row's copy reaches, as destination.key names it for
-// a batch's own send: the holder's agent subject for a role destination whose holder is known, and
-// otherwise the row's own destination - a session's own topic, or the role's topic for a copy kept
-// for the role's next holder, which reaches no session yet (roleForward).
 func fallbackCopyKey(subject string, forward *roleForward) string {
 	return destination{subject: subject, forward: forward}.key()
 }
@@ -1935,14 +1878,8 @@ func loadFallbackEvents(ctx context.Context, deps Deps, copies []fallbackCopy) (
 	return events, nil
 }
 
-// fallbackRecordQuery is recordFallbackCopies's one statement as a pass that published no copy
-// sends it, named as fallbackClaimQuery is. A pass whose copies delivered something sends the
-// store's arms of those deliveries between its writes and its answer (fallbackRecordWrites,
-// fallbackRecordAnswer).
 const fallbackRecordQuery = fallbackRecordWrites + fallbackRecordAnswer
 
-// fallbackRecordWrites is the part of fallbackRecordQuery before its answer: the publisher hold's
-// read and the rows' writes, after which recordFallbackCopies puts the store's arms.
 const fallbackRecordWrites = `
 		with hold as (
 			select exists (
@@ -1963,7 +1900,6 @@ const fallbackRecordWrites = `
 				and c.next_attempt_at = o.claim and h.mine
 		)`
 
-// fallbackRecordAnswer is the end of fallbackRecordQuery: whether the hold was this process's.
 const fallbackRecordAnswer = `
 		select mine from hold
 	`

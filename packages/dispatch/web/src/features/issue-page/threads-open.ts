@@ -1,6 +1,6 @@
 import { useLocation } from "react-router-dom";
 
-import { parseIssuePath } from "../refs/routes";
+import { parseIssuePath } from "../refs/page-routes";
 import { issueAddress } from "./issue-address";
 
 /**

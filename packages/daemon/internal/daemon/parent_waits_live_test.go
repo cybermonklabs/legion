@@ -161,6 +161,7 @@ func (r *parentWaitsLive) seed() {
 			Issue: r.key, ArtifactID: "spec-" + r.key, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
 		})
 	})
+	r.board.approve("spec-"+r.key, approved, 1)
 	architect := r.token(claim.RoleArchitect)
 	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
 		Token: architect, Project: r.project, Tree: r.key, Issue: r.key, Role: claim.RoleArchitect,

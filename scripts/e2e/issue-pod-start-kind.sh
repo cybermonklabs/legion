@@ -53,8 +53,10 @@
 # arm's cluster is deleted it removes that arm's own subdirectory, which kind delete cluster leaves.
 # .github/e2e-scripts.json marks this proof dispatch_only: e2e.yaml runs it on
 # `gh workflow run e2e.yaml --ref <branch> -f script=issue-pod-start-kind`, whose checkout is the
-# branch's head, for which worker-image.yaml publishes the head's image. Every kubectl call names
-# its arm's kubeconfig and context, so the caller's kubeconfig is never read, and each cluster is
+# branch's head, for which e2e.yaml's head-worker-image job first waits on a worker-image.yaml run
+# dispatched on the branch at that head (dispatching one when none is queued, running or
+# succeeded), which publishes the head's image. Every kubectl call names its arm's kubeconfig and
+# context, so the caller's kubeconfig is never read, and each cluster is
 # deleted on any exit. ISSUE_POD_START_EVIDENCE_DIR (ISSUE_POD_START_SMALL_EVIDENCE_DIR for
 # --small; default a fresh /tmp directory, kept and printed) keeps the transcript and, for each arm,
 # the legion.yaml, the driver's result, the second pod's manifest and its workspace-init log.
@@ -92,7 +94,6 @@ check=setup
 started=$SECONDS
 check_started=$SECONDS
 void_reason=
-# The arm in progress: its cluster, its evidence directory and its volumes' directory.
 cluster=
 arm_evidence=$evidence
 arm_volumes=
@@ -129,8 +130,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# worker_image COMMIT is the image the arm of COMMIT runs (lib/kind-sandbox.sh's
-# kind_sandbox_worker_image), and fails naming the tag where the registry has none.
 worker_image() {
   kind_sandbox_worker_image "$1" ||
     fail "ghcr.io/cybermonklabs/legion-worker has no sha-${1:0:12}, the worker image of $1; run worker-image.yaml on a branch at that commit (gh workflow run worker-image.yaml --repo cybermonklabs/legion --ref <branch>)"
@@ -147,7 +146,6 @@ github_tip() {
   echo "$answer"
 }
 
-# result_value KEY prints the value the driver's result gives KEY (`<key> <value>` lines).
 result_value() {
   awk -v key="$1" '$1 == key { print $2; found = 1 } END { exit !found }' "$result" ||
     fail "the launch driver's result names no $1: $(tr '\n' ' ' <"$result")"
@@ -162,8 +160,6 @@ in_workspace() {
     sh -c 'cd "$1" && shift && exec "$@"' in-workspace "$workspace" "$@" 2>"$arm_work/stderr"
 }
 
-# read_in_workspace COMMAND… is in_workspace's stdout, and fails naming COMMAND and its stderr
-# where COMMAND exits non-zero. Its stderr, where there is any, is noted.
 read_in_workspace() {
   local out
   out=$(in_workspace "$@") || fail "$* in $workspace, as role $role: $(cat "$arm_work/stderr")"
@@ -171,10 +167,6 @@ read_in_workspace() {
   printf '%s' "$out"
 }
 
-# run_arm ARM COMMIT IMAGE makes ARM's cluster, starts its two issue pods on IMAGE, reads its second
-# pod, and deletes the cluster and its volumes. It leaves the second pod's run in arm_run, its
-# creation-to-roles time in arm_create_to_roles, and its workspace-init log in
-# $evidence/ARM/workspace-init.log.
 run_arm() {
   arm=$1
   local commit=$2 image=$3

@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+    A claim records the agent whose session it holds (`claims.session_agent`,
+    `20261203110224_claim_session_agent`): `key:<key>` for the agent of a key,
+    `step:<place>:<task>` for the agent of a step with no key. The migration fills each claim from
+    the agent of its latest kept step start, else of the latest plan row of its name, and the daemon
+    derives the same for a claim that records none and has run nothing when a start brings it back
+    (`store.ClaimAgentFromSteps`). Where a start names another agent than the one the claim records,
+    the machine leaves that session behind once the claim is admitted and starts the new agent in a
+    session of its own, whose first task names the session as another agent's; a start for the
+    recorded agent, or one that names no agent, resumes the session as before, and a refused
+    admission leaves it where it was. A rollback runs the way back in the migration's header first,
+    which takes the key `agent` off each queued `supervise` row
+    (`docs/rollbacks/20261203110224_claim_session_agent.md`).
+time: 2026-12-02T16:49:35Z
+custom:
+    Issue: INFRA-4377

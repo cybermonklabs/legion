@@ -11,7 +11,6 @@ import (
 // alone, exec.CommandContext's own default.
 func Prepare(*exec.Cmd) {}
 
-// Kill kills the child's process, pid, which its caller has not yet waited for.
 func Kill(pid int) {
 	if process, err := os.FindProcess(pid); err == nil {
 		_ = process.Kill()

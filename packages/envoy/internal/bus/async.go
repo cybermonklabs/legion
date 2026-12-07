@@ -172,6 +172,11 @@ type window struct {
 	// request reads the connection's state (observeToSend). It is nil outside tests: a row sets it
 	// to hold a reconnect's handshake at that moment.
 	requestSubscribed atomic.Pointer[func()]
+	// requestDeadlineSet, when set, runs with the deadline a Request's read of the connection's
+	// state takes (observeToSend), as soon as the request sets it. It is nil outside tests: a row
+	// checks when the request answered against that deadline, and not against a clock read of its
+	// own made before the request set it.
+	requestDeadlineSet atomic.Pointer[func(deadline time.Time)]
 	// requestWaitBegins, when set, runs as a Request's wait for its answer begins, with the inbox's
 	// replies, before the wait takes any of them. It is nil outside tests: a row sets it to hold a
 	// reconnect's handshake once the stream's answer is waiting in replies.
@@ -489,6 +494,9 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	}
 	timeout := cmp.Or(opts.Timeout, publishAcknowledgementTimeout)
 	deadline := time.Now().Add(timeout)
+	if set := w.requestDeadlineSet.Load(); set != nil {
+		(*set)(deadline)
+	}
 	before, err := w.observeToSend(deadline)
 	if err != nil {
 		endReplies(inboxSub, false)
@@ -585,8 +593,8 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		// changes its answer; a full stream's reaches the caller as ErrStreamFull, which is how
 		// a window's PublishAsync hands that refusal over too. An acknowledgement at a sequence
 		// answers the request with the copy it asked for, a duplicate's included; one with no
-		// sequence settles nothing, and nats-server 2.15.1, the version the hub runs, gives
-		// none: it records no id for a message its stream refused.
+		// sequence settles nothing, and nats-server 2.15.1, the version the module links and the
+		// VM hub runs, gives none: it records no id for a message its stream refused.
 		outcome := func(reply *nats.Msg) (bool, error) {
 			ack, ok := acknowledgement(reply)
 			if !ok || (ack.Error == nil && ack.Sequence == 0) {
@@ -655,6 +663,9 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		// signal was taken before the message went out, so a violation recorded since closes it,
 		// and it is taken again on each wake before the record is read.
 		for {
+			if sleeping := w.client.beforeRequestWait; sleeping != nil {
+				sleeping(ended)
+			}
 			select {
 			case <-signal:
 				signal = w.client.refusalSignal()
