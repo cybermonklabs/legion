@@ -233,7 +233,14 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 			return err
 		}
 	}
-	return l.execWatched(ctx, conn, migration, signIn)
+	execErr := l.execWatched(ctx, conn, migration, signIn)
+	// execWatched knows the migration and not its statement, so a drop's timed-out wait is marked
+	// here, and LockTimeoutError names its bound as the concurrent drop's.
+	var timedOut *LockTimeoutError
+	if statement.Drop && errors.As(execErr, &timedOut) {
+		timedOut.Drop = true
+	}
+	return execErr
 }
 
 // dropOwnLeftover reads the one relation of the index's name in the target table's schema and

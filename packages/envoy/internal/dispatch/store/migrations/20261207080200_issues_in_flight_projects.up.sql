@@ -10,15 +10,16 @@
 -- prioritySummaryQuery, and the walking and issues forms beside them in
 -- internal/dispatch/api/priority_queries.go) narrow the issues in flight by the projects the
 -- request names, `(cardinality($2) = 0 or i.project_key = any($2))` (priorityProjectFilter). The
--- plan made for a request's own values knows whether $2 is empty, drops the filter where it is, and
--- reads the keys from the index alone. The generic plan that a connection's prepared statement runs
--- cannot drop it, so it tests project_key on each issue in flight, and with only key in the index it
--- read every heap page that holds one. How many pages that is depends on how the table's rows lie,
--- and issues' fillfactor (20261205093459) keeps an updated row on its own page, which spreads the
--- issues in flight over more of them. With project_key in the entry, the summary's generic plan
--- tests it in the index too, and reads the issues in flight by an index-only scan, whatever the
--- heap's layout, as the plan made for its values does. The full read also selects updated_at,
--- which the index does not hold, so both of its plans read the heap tuple of each issue in flight.
+-- summary's plan made for a request's own values knows whether $2 is empty, drops the filter where
+-- it is, and reads the keys from the index alone. The generic plan that a connection's prepared
+-- statement runs cannot drop it, so it tests project_key on each issue in flight, and with only key
+-- in the index it read every heap page that holds one. How many pages that is depends on how the
+-- table's rows lie, and issues' fillfactor (20261205093459) keeps an updated row on its own page,
+-- which spreads the issues in flight over more of them. With project_key in the entry, the
+-- summary's generic plan tests it in the index too, and reads the issues in flight by an index-only
+-- scan, whatever the heap's layout, as its plan made for its values does. The full read also
+-- selects updated_at, which the index does not hold, so both of its plans read the heap tuple of
+-- each issue in flight.
 -- TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan holds the two plans of each form to at most
 -- twice each other's shared buffers, and TestThePrioritiesReadKeepsItsPlansWithAProjectNamed holds
 -- them with a project named. An index-only scan still reads the heap page of an entry whose page

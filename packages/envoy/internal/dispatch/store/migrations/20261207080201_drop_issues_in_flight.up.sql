@@ -23,7 +23,9 @@
 -- a repeat after a failed version record drop nothing. A drop that failed part-way, after Postgres
 -- had marked the index INVALID, leaves the index standing, and the next attempt's drop of it
 -- finishes the work. The census admits it whatever issues has grown to, as a catalog-only drop
--- index (pgmigrate's catalogOnlyDrop) that reads no row of the table and rewrites none, unless
--- an enabled DDL event trigger, or an earlier pending migration that can create or enable one,
--- can run code on it (pgmigrate's Census voids the exemption then).
+-- index (pgmigrate's catalogOnlyDrop) that reads no row of the table and rewrites none. It voids
+-- that exemption, for every pending migration, while the database holds any enabled event trigger
+-- on ddl_command_start, ddl_command_end or sql_drop whose tags are unset or name one of the tags
+-- ddlEventTriggersQuery reads, and after an earlier pending migration that can create or enable an
+-- event trigger.
 drop index concurrently if exists issues_in_flight;

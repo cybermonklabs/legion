@@ -872,6 +872,9 @@ func TestExecNonTransactionalFinishesAConcurrentDropThatTimedOut(t *testing.T) {
 	if waited >= short.Timeout/3 {
 		t.Fatalf("the drop gave up after %v, want well before the Locking's Timeout of %v: it waited under Timeout, not under the IndexBuildTimeout of %v", waited, short.Timeout, short.IndexBuildTimeout)
 	}
+	if want := "(the concurrent drop's 300ms)"; !timedOut.Drop || !strings.Contains(err.Error(), want) {
+		t.Errorf("error %q, Drop %t, does not name the drop's bound as %q", err, timedOut.Drop, want)
+	}
 	left := indexState(t, ctx, conn, "things_kind")
 	if want := (relation{OID: left.OID, Index: true, Table: "things"}); left.OID == 0 || left != want {
 		t.Fatalf("after the timed-out drop things_kind = %+v, want the INVALID index on things it left", left)

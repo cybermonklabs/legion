@@ -862,6 +862,9 @@ func sessionList(sessions []Session) string {
 type LockTimeoutError struct {
 	Migration        string
 	NonTransactional bool
+	// Drop reports that the timed-out statement was a marked migration's concurrent drop of an
+	// index (ExecNonTransactional sets it), not a concurrent build or the drop of a build's leftover.
+	Drop bool
 	// FirstLock reports that the timeout ended the runner's SHARE UPDATE EXCLUSIVE first lock
 	// (FirstLockTimeout) rather than one of the migration's own statements.
 	FirstLock bool
@@ -892,6 +895,8 @@ func (e *LockTimeoutError) Error() string {
 	switch {
 	case e.FirstLock:
 		bound = fmt.Sprintf("the first lock's %s", e.Timeout)
+	case e.NonTransactional && e.Drop:
+		bound = fmt.Sprintf("the concurrent drop's %s", e.Timeout)
 	case e.NonTransactional:
 		bound = fmt.Sprintf("the index build's %s", e.Timeout)
 	}
