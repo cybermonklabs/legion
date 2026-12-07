@@ -572,6 +572,59 @@ test.each(bundledInstructions)(
   },
 )
 
+// Codex 0.154.0 builds every user-role item of a full context into one message too
+// (core/src/session/mod.rs:4134-4138), so a working directory with an AGENTS.md gives one message
+// holding the AGENTS.md instructions and the environment context, each under its own kind.
+test("shows each item of one user context message that bundles AGENTS.md and the environment under its own kind, with its own words", async () => {
+  const frames = await rowsFor([
+    {
+      type: "response_item",
+      payload: {
+        type: "message",
+        id: "bundled-user-context",
+        role: "user",
+        content: [
+          {
+            type: "input_text",
+            text: "# AGENTS.md instructions for the project\n\n<INSTRUCTIONS>\nBUNDLED-AGENTS-WORDS\n</INSTRUCTIONS>",
+          },
+          {
+            type: "input_text",
+            text: "<environment_context>\n  BUNDLED-ENVIRONMENT-WORDS\n</environment_context>",
+          },
+        ],
+        internal_chat_message_metadata_passthrough: {
+          content_item_kinds: ["agents_md.instructions", "environments.environment_context"],
+        },
+      },
+    },
+  ])
+  const rows = frames.flatMap((frame) => {
+    if (frame.kind !== "message") return []
+    const first = frame.message.parts[0]
+    return [
+      {
+        heading: first?.type === "text" ? first.text : "",
+        words: JSON.stringify(frame.message.parts.slice(1)),
+      },
+    ]
+  })
+  const agents = rows.find(
+    (row) => row.heading === `Codex AGENTS.md instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+  )
+  const environment = rows.find(
+    (row) => row.heading === `Codex environment${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+  )
+  if (agents === undefined)
+    throw new Error(`no Codex AGENTS.md instructions row: ${JSON.stringify(rows)}`)
+  if (environment === undefined)
+    throw new Error(`no Codex environment row: ${JSON.stringify(rows)}`)
+  expect(agents.words).toContain("BUNDLED-AGENTS-WORDS")
+  expect(agents.words).not.toContain("BUNDLED-ENVIRONMENT-WORDS")
+  expect(environment.words).toContain("BUNDLED-ENVIRONMENT-WORDS")
+  expect(environment.words).not.toContain("BUNDLED-AGENTS-WORDS")
+})
+
 test("drops a hook Send's expected tag rather than tagging a later identical terminal message", async () => {
   const wrapper = inboxContext([{ content: "repeat", dispatchMessageId: "hook-send" }])
   const frames = await rowsFor(
