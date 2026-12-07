@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -28,37 +27,12 @@ type expression struct {
 }
 
 type actionContext struct {
+	// action is the action.yml this run reads, which a refusal of what it holds names.
+	action string
 	inputs map[string]string
 	steps  map[string]any
 	env    map[string]string
 	failed bool
-}
-
-// githubTokenFile is the environment variable that names the file github.token is read from.
-const githubTokenFile = "CI_COMPOSITE_GITHUB_TOKEN_FILE"
-
-// githubToken is the content of the file githubTokenFile names, without the whitespace around
-// it, read at each call: each time an expression reads github.token, and never before. Off CI, no
-// name or an absent file is the empty token of a run that holds none. A runner always holds a job
-// token, so under GITHUB_ACTIONS a token that is not there fails: CI writes it to that file before
-// Bazel runs the entry's tests. A file that cannot be read fails everywhere. No error holds the
-// file's content.
-func (c *actionContext) githubToken() (string, error) {
-	path, token := c.env[githubTokenFile], ""
-	if path != "" {
-		body, err := os.ReadFile(path)
-		if err != nil && !os.IsNotExist(err) {
-			return "", fmt.Errorf("github.token: %w", err)
-		}
-		token = strings.TrimSpace(string(body))
-	}
-	if token == "" && c.env["GITHUB_ACTIONS"] == "true" {
-		if path == "" {
-			return "", fmt.Errorf("github.token: %s names no file, and under GITHUB_ACTIONS the job token is read from that file alone", githubTokenFile)
-		}
-		return "", fmt.Errorf("github.token: %s holds no job token, and under GITHUB_ACTIONS CI writes the job token there before Bazel runs the entry's tests", path)
-	}
-	return token, nil
 }
 
 func textOf(value any) string {
@@ -256,12 +230,11 @@ func (c *actionContext) lookup(dotted string) (any, error) {
 		value = c.env
 	case "github":
 		github := map[string]any{"job": c.env["GITHUB_JOB"], "ref": c.env["GITHUB_REF"], "repository": c.env["GITHUB_REPOSITORY"], "event": map[string]any{}}
+		// No harness of this repository gives a composite action a job token: the tool fallback
+		// proofs, this program's callers, run no action that reads one. So a step that reads it is
+		// refused before it runs, rather than handed an empty token that reads as a run with none.
 		if len(path) > 1 && path[1] == "token" {
-			token, err := c.githubToken()
-			if err != nil {
-				return nil, err
-			}
-			github["token"] = token
+			return nil, refuse("%s reads github.token, and no harness of this repository gives a composite action a job token", c.action)
 		}
 		value = github
 	case "runner":

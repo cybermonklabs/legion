@@ -3,11 +3,9 @@
 // and refuses expressions, shells and uses steps outside its supported subset.
 // Exit 0 means success, 1 means failure, and 2 means unsupported input.
 //
-// github.token is the content of the file CI_COMPOSITE_GITHUB_TOKEN_FILE names,
-// read when an expression reads it: the Bazel test that runs this command holds
-// the path in its key and the token in no argument, environment value or input.
-// Off CI no file is the empty token. Under GITHUB_ACTIONS a missing or empty
-// token fails, and an unreadable file fails everywhere.
+// No harness of this repository gives a composite action a job token, so an
+// expression that reads github.token is refused as unsupported input, naming the
+// action.yml it is in.
 //
 // Usage: ci-composite <action directory> [<input>=<value>...]
 package main
@@ -165,7 +163,7 @@ func runAction(args, environ []string, stdout, stderr io.Writer) (int, error) {
 		env[name] = value
 	}
 	caller := map[string]string{"GITHUB_ENV": env["GITHUB_ENV"], "GITHUB_PATH": env["GITHUB_PATH"], "GITHUB_OUTPUT": env["GITHUB_OUTPUT"]}
-	context := &actionContext{inputs: inputs, steps: map[string]any{}, env: env}
+	context := &actionContext{action: filepath.Join(directory, "action.yml"), inputs: inputs, steps: map[string]any{}, env: env}
 	scratch, err := os.MkdirTemp(env["RUNNER_TEMP"], "composite-action.")
 	if err != nil {
 		return 0, err

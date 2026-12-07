@@ -5,14 +5,11 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"testing"
 )
 
@@ -128,7 +125,6 @@ runs:
       shell: bash
       env:
         WORD: ${{ inputs.word }}
-        TOKEN: ${{ github.token }}
       run: |
         test "$WORD" = 'override=kept'
         test '${{ inputs.flag }}' = false
@@ -136,7 +132,6 @@ runs:
         test '${{ github.job }}' = fixture
         test '${{ github.ref }}' = refs/heads/fixture
         test '${{ github.repository }}' = example/fixture
-        test "$TOKEN" = ''
         test '${{ github.event.pull_request.head.repo.full_name }}' = ''
         test '${{ runner.os }}' = Linux
         test '${{ runner.temp }}' = "$RUNNER_TEMP"
@@ -416,107 +411,29 @@ runs:
 	f.output("GITHUB_OUTPUT", "answer", "kept")
 }
 
-// The job token reaches a step through github.token alone. The command reads the file
-// CI_COMPOSITE_GITHUB_TOKEN_FILE names when it evaluates the step's expression, and here the
-// action's first step writes that file after the command started. The second step reads a
-// local API as mise reads GitHub's, with the token as its bearer only where it has one, so the
-// server reports what the step authenticated with. No output of the command holds the token.
-func TestCompositeGitHubTokenFileBoundary(t *testing.T) {
-	const token = "fixture-job-token"
-	for _, test := range []struct {
-		// file is "" for no file named, else "absent", "written", "blank" (written, holding only
-		// whitespace) or "directory".
-		name, file string
-		actions    bool
-		status     int
-		// seen is what the API server answered, one word a request.
-		seen, diagnostic string
-	}{
-		{"written-while-running-in-ci", "written", true, 0, "authenticated", ""},
-		{"absent-off-ci", "absent", false, 0, "anonymous", ""},
-		{"absent-in-ci", "absent", true, 1, "", "holds no job token"},
-		{"blank-in-ci", "blank", true, 1, "", "holds no job token"},
-		{"unnamed-in-ci", "", true, 1, "", "CI_COMPOSITE_GITHUB_TOKEN_FILE names no file"},
-		{"unreadable", "directory", false, 1, "", "is a directory"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			var mu sync.Mutex
-			var seen []string
-			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				answer := "anonymous"
-				switch r.Header.Get("Authorization") {
-				case "":
-				case "Bearer " + token:
-					answer = "authenticated"
-				default:
-					answer = "refused"
-					w.WriteHeader(http.StatusUnauthorized)
-				}
-				mu.Lock()
-				seen = append(seen, answer)
-				mu.Unlock()
-			}))
-			defer api.Close()
-			f := newFixture(t, `runs:
+// No harness of this repository gives a composite action a job token, so a step whose expression
+// reads github.token is refused as unsupported input, naming the action.yml it is in, and the
+// step does not run.
+func TestCompositeRefusesGitHubToken(t *testing.T) {
+	f := newFixture(t, `runs:
   using: composite
   steps:
-    - name: Write the job token after the command started
-      shell: bash
-      run: |
-        if [ -e "$GITHUB_WORKSPACE/staged-token" ]; then
-          cp "$GITHUB_WORKSPACE/staged-token" "$CI_COMPOSITE_GITHUB_TOKEN_FILE"
-        fi
-    - name: Read the API as mise does
+    - name: Read the job token
       shell: bash
       env:
-        MISE_GITHUB_TOKEN: ${{ github.token }}
-      run: |
-        if [ -n "$MISE_GITHUB_TOKEN" ]; then
-          printf 'Authorization: Bearer %s\n' "$MISE_GITHUB_TOKEN" | curl -fsS -H @- -o /dev/null "$API_URL"
-        else
-          curl -fsS -o /dev/null "$API_URL"
-        fi
+        TOKEN: ${{ github.token }}
+      run: echo ran >> "$GITHUB_WORKSPACE/events"
 `)
-			path := filepath.Join(f.root, "job", "github-token")
-			if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-				t.Fatal(err)
-			}
-			switch test.file {
-			case "written":
-				f.write("staged-token", token+"\n", 0600)
-			case "blank":
-				f.write("staged-token", " \n", 0600)
-			case "directory":
-				path = filepath.Dir(path)
-			}
-			if test.file != "" {
-				f.env = append(f.env, githubTokenFile+"="+path)
-			}
-			if test.actions {
-				f.env = append(f.env, "GITHUB_ACTIONS=true")
-			}
-			f.env = append(f.env, "API_URL="+api.URL)
-			log := f.run(test.status)
-			mu.Lock()
-			answered := strings.Join(seen, ",")
-			mu.Unlock()
-			if answered != test.seen {
-				t.Fatalf("the API answered %q, want %q:\n%s", answered, test.seen, log)
-			}
-			if !strings.Contains(log, test.diagnostic) || test.status != 0 && test.file != "" && !strings.Contains(log, path) {
-				t.Fatalf("missing diagnostic %q naming %s:\n%s", test.diagnostic, path, log)
-			}
-			held := log
-			for _, name := range runnerFiles {
-				body, err := os.ReadFile(filepath.Join(f.root, name))
-				if err != nil && !os.IsNotExist(err) {
-					t.Fatal(err)
-				}
-				held += string(body)
-			}
-			if strings.Contains(held, token) {
-				t.Fatal("the command's output or a runner file holds the job token")
-			}
-		})
+	log := f.run(2)
+	directory, err := filepath.EvalSymlinks(f.action)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(directory, "action.yml") + " reads github.token, and no harness of this repository gives a composite action a job token"
+	if !strings.Contains(log, want) {
+		t.Fatalf("missing refusal %q:\n%s", want, log)
+	}
+	if _, err := os.Stat(filepath.Join(f.root, "events")); !os.IsNotExist(err) {
+		t.Fatalf("the step that reads github.token ran (%v):\n%s", err, log)
 	}
 }

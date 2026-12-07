@@ -35,7 +35,7 @@ Both harness targets hold the Bazel-built `//tools/cmd/ci-composite` binary in t
 Their CI_COMPOSITE variable is its rootpath, relative to the runfiles copy that bazel/sh/harness.sh runs from.
 No proof compiles or installs its interpreter at runtime.
 The command runs real Bash step bodies and propagates GITHUB_ENV, GITHUB_PATH and GITHUB_OUTPUT.
-Its tests exercise those files, expression precedence and contexts, failure()/always(), continue-on-error, unsupported-input refusals, the job token file, and the Bun ZIP install and cache-hit paths.
+Its tests exercise those files, expression precedence and contexts, failure()/always(), continue-on-error, unsupported-input refusals, the refusal of an expression that reads github.token, since no harness gives a composite action a job token, and the Bun ZIP install and cache-hit paths.
 Each rig server records its own PID before waiting for its port.
 On success or failure, the shell harness signals only those recorded origin/fault PIDs whose current command lines still name this job's rig directory, and waits for them to end.
 The stop-fault verb still clears proxy variables without stopping the servers early.
