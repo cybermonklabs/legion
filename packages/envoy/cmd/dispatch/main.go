@@ -414,6 +414,8 @@ type bootConfig struct {
 	// WebDist is DISPATCH_WEB_DIST: the dashboard directory to serve, or empty to find it from
 	// the binary (defaultWebDistDir).
 	WebDist string
+	// RUM holds the dashboard settings and the server-only intake origin, nil when RUM is off.
+	RUM *routes.RUMConfig
 	// APIV1End is DISPATCH_API_V1_END, the instant /api/v1 ends, which the router holds the
 	// /api/v1 paths to (routes.AppContextOptions.APIV1End); zero, unset, is no end.
 	APIV1End time.Time
@@ -1359,6 +1361,9 @@ func main() {
 		// board rank or issue link changes.
 		mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(api.EventsChannel)}
 	}
+	// The deploy fan-out's wake: a deploy write that owes deploy.recorded events signals it at
+	// its commit, and each process's worker takes the deploys that owe them (delivery.RunDeployFanOut).
+	deployFanOutWake := listenerHub.Wake(delivery.DeployFanOutChannel)
 	// The keyword fill's own wakes (textversions.Run): a commit that wrote an event wakes its
 	// holder's next pass, and a hold's release its standby's next try for the hold. A Wake is a
 	// channel of its own with one buffered signal, which one reader takes, so the fill registers
@@ -1674,6 +1679,9 @@ func main() {
 		reconcile.TickEvery(boot.DeliveryReconcileInterval)
 	}
 	go reconcile.Run(ctx, deliveryReconcileLeases)
+	// Every process announces the recorded deploys on their open issues, in batches after each
+	// deploy's own write commits; the route, the intake and the reconcile write deploys alike.
+	go delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
 	// waitIntakes waits for the three intakes to stop once ctx is cancelled: the two delivery
 	// intakes and the Legion state intake. StartIntakes and legion.StartIntake each return their
 	// stop as a function a second call of which returns once the first has, so a second call of
@@ -2503,7 +2511,78 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		}
 		boot.DevSignIn = true
 	}
+	localRUMFixture := boot.DevSignIn || (boot.IdentityHeader != "" && routes.LoopbackHostPort(boot.ListenAddr))
+	if boot.RUM, err = resolveRUMConfig(env, localRUMFixture); err != nil {
+		return bootConfig{}, err
+	}
 	return boot, nil
+}
+
+// rumIntakeHosts are Datadog's supported production sites and their Browser SDK intake hosts.
+var rumIntakeHosts = map[string]string{
+	"datadoghq.com":     "browser-intake-datadoghq.com",
+	"us3.datadoghq.com": "browser-intake-us3-datadoghq.com",
+	"us5.datadoghq.com": "browser-intake-us5-datadoghq.com",
+	"datadoghq.eu":      "browser-intake-datadoghq.eu",
+	"ddog-gov.com":      "browser-intake-ddog-gov.com",
+	"us2.ddog-gov.com":  "browser-intake-us2-ddog-gov.com",
+	"ap1.datadoghq.com": "browser-intake-ap1-datadoghq.com",
+	"ap2.datadoghq.com": "browser-intake-ap2-datadoghq.com",
+	"uk1.datadoghq.com": "browser-intake-uk1-datadoghq.com",
+}
+
+// resolveRUMConfig refuses unsafe test overrides even when the production settings disable RUM.
+// Neither a refusal nor a warning includes setting values.
+func resolveRUMConfig(env settingValues, localFixture bool) (*routes.RUMConfig, error) {
+	var config routes.RUMConfig
+	const overrideSetting = "DISPATCH_TEST_RUM_INTAKE_ORIGIN"
+	if override := env.get(overrideSetting); override != "" {
+		if !localFixture {
+			return nil, errors.New(overrideSetting + " requires a loopback listener with trusted-header identity or fenced dev sign-in")
+		}
+		origin, err := url.Parse(strings.TrimSpace(override))
+		if err != nil || origin.Scheme != "http" || !routes.LoopbackName(origin.Hostname()) ||
+			origin.User != nil || origin.RawQuery != "" || origin.ForceQuery || strings.Contains(override, "#") ||
+			(origin.EscapedPath() != "" && origin.EscapedPath() != "/") {
+			return nil, errors.New(overrideSetting + " must be a loopback HTTP origin, with no credentials, path other than /, query or fragment")
+		}
+		config.IntakeOrigin = url.URL{Scheme: origin.Scheme, Host: origin.Host}
+	}
+	const siteSetting = "DISPATCH_RUM_SITE"
+	missing := make([]string, 0, 4)
+	for _, setting := range []struct {
+		name   string
+		target *string
+	}{
+		{"DISPATCH_RUM_APPLICATION_ID", &config.ApplicationID},
+		{"DISPATCH_RUM_CLIENT_TOKEN", &config.ClientToken},
+		{siteSetting, &config.Site},
+		{"DISPATCH_RUM_ENV", &config.Env},
+	} {
+		*setting.target = strings.TrimSpace(env.get(setting.name))
+		if *setting.target == "" {
+			missing = append(missing, setting.name)
+		}
+	}
+	if config == (routes.RUMConfig{}) {
+		return nil, nil
+	}
+	host := rumIntakeHosts[config.Site]
+	if len(missing) != 0 || host == "" {
+		attrs := make([]slog.Attr, 0, 2)
+		if len(missing) != 0 {
+			attrs = append(attrs, slog.String("missing", strings.Join(missing, ", ")))
+		}
+		if config.Site != "" && host == "" {
+			attrs = append(attrs, slog.String("unsupported", siteSetting))
+		}
+		slog.LogAttrs(context.Background(), slog.LevelWarn, "dispatch: browser RUM disabled", attrs...)
+		return nil, nil
+	}
+	if config.IntakeOrigin.Host == "" {
+		config.IntakeOrigin = url.URL{Scheme: "https", Host: host}
+	}
+	return &config, nil
 }
 
 // specRootsSetting is DISPATCH_SPEC_ROOTS as the server and the backfill commands read it: the
@@ -2890,6 +2969,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.OutboxPublishes = !boot.NATSDisabled
 	built.DevSignIn = boot.DevSignIn
 	built.APIV1End = boot.APIV1End
+	built.RUM = boot.RUM
 	return built
 }
 
@@ -2960,7 +3040,16 @@ const searchFillDeferredLine = "dispatch: the keyword fill is deferred; this pro
 
 // searchFillTables are the tables the keyword fill writes: search_text_versions, the keyword
 // table, and search_text_versions_fill, its cursor. searchFillTableHoldsRow writes their names into
-// SQL, so they are fixed here and never read from input.
+// SQL, so they are fixed here and never read from input. The fill's process also writes
+// search_text_versions_spec, through the fill's background pass, whose rows the boot line does not
+// report: the line reports whether the keyword table and its cursor hold a row, and a mark says
+// nothing about whether the fill wrote, since a mark can outlive the row it names. A fill of an
+// earlier build, which knows no mark, empties the keyword table of a reset log, writes the cursor
+// row again and leaves the marks. Each mark carries the token of the cursor row it was written
+// under, and the cursor row written again takes a new one, so the keyword relation
+// (store.TextVersions) reads each such mark as none; the first sweep of the next hold of this
+// build's pass deletes them, and the restore (envoy-dispatch keyword-versions-restore) deletes
+// them and writes no row. A reset of this build's fill deletes every mark.
 var searchFillTables = [...]string{"search_text_versions", "search_text_versions_fill"}
 
 // searchFillReadBounds are the three bounds of each read of searchFillTableRows. Each read sets

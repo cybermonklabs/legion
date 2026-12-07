@@ -284,6 +284,13 @@ func markHeadNotStored(err error) error {
 // (ReadThroughCommitPulls). Both statements are `on conflict … do update`, so a write made
 // again writes the same pair and costs nothing.
 //
+// A write with a delivery id in ctx (deliveryIDOf: the intake's) claims its effect (claimEffect,
+// effectPullRequestHead) in the same transaction, before it writes anything, so a delivery seen
+// again writes nothing: not the head, its event, its branch commit, its lifetime or its former
+// head, and so none of the check-state marks those rows' triggers make, and it drops no row of an
+// old name (upsertHeadUnderCanonicalName). A failed write records no claim, so its redelivery
+// writes it all.
+//
 // broker is what the attribution's own events are appended through, and it may be nil: a nil
 // broker writes the row and appends nothing, so a caller that holds none hands over nothing
 // else. The two writers that hold one hand it over — the `pull_request` envelope the intake's
@@ -338,13 +345,21 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 // upsertPullRequestHead is UpsertPullRequestHead's transaction, which answers the exact key the
 // pull request's row is stored under once it commits: head.Repo, or the spelling a row already
 // held (upsertPullRequestHeadInTx). renamedFrom is the name a read was asked under where the
-// heads it answered are keyed by another (CommitPulls.storedUnder), and "" for none.
+// heads it answered are keyed by another (CommitPulls.storedUnder), and "" for none. It claims
+// the delivery ctx carries before the write (claimEffect), and answers "" with no error, having
+// written nothing, where that delivery wrote the head before.
 func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead, renamedFrom string) (string, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return "", fmt.Errorf("%w: open the write of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	if claimed, err := claimEffect(ctx, tx, effectPullRequestHead); err != nil || !claimed {
+		if err != nil {
+			return "", fmt.Errorf("%w: record the delivery of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
+		}
+		return "", nil
+	}
 	written, err := upsertPullRequestHeadInTx(ctx, tx, broker, head, renamedFrom)
 	if err != nil {
 		return "", err
@@ -366,10 +381,11 @@ type headWritten struct {
 }
 
 // upsertPullRequestHeadInTx is UpsertPullRequestHead's write inside tx, which the caller commits:
-// UpsertPullRequestHead's own, and the fold test's oracle, which stores a read-only request's
-// answers as the writer stores them in a transaction it rolls back. It answers the key of the row
-// it wrote, which is the spelling the pull request was already stored under where that differs
-// from head.Repo in letter case alone (storedHeadSpelling).
+// UpsertPullRequestHead's own, which claims the delivery's head effect in tx first
+// (upsertPullRequestHead), and the fold test's oracle, which stores a read-only request's answers
+// as the writer stores them in a transaction it rolls back. It answers the key of the row it
+// wrote, which is the spelling the pull request was already stored under where that differs from
+// head.Repo in letter case alone (storedHeadSpelling).
 func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, renamedFrom string) (headWritten, error) {
 	seedsBranch := head.seedsBranch()
 	records := broker != nil && head.AttributionComplete
@@ -418,6 +434,11 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	written := headWritten{repo: head.Repo}
 	if applied {
 		recordMove := records && !sameText(left, head.IssueKey)
+		if recordMove {
+			if _, err := claimEffect(ctx, tx, effectAttribution); err != nil {
+				return headWritten{}, markHeadNotStored(err)
+			}
+		}
 		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
@@ -839,7 +860,7 @@ const insertHeadForAttribution = `
 
 // The head write and the park use the same transaction advisory lock even when no head or
 // owed row exists. Hash the lowercased repository and number in a namespace reserved for this
-// lock, as lockDeployRepository does for deployments. Read in a statement after taking it.
+// lock, as lockDeployProgram does for deploys. Read in a statement after taking it.
 const headLinkReadLockKey = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
 const lockHeadLinkRead = `select pg_advisory_xact_lock(` + headLinkReadLockKey + `) from (values ($2::bigint)) pr(number)`
 
@@ -959,7 +980,9 @@ func upsertHeadRow(ctx context.Context, db Querier, head PullRequestHead) (bool,
 //
 // The write comes before the drop, so a failure between them leaves two rows rather than
 // none: the next pass is handed the old row's key again and re-keys it again, while losing the
-// row would leave the pull request unknown until another event arrived.
+// row would leave the pull request unknown until another event arrived. A delivery that wrote the
+// head before writes no head and drops no row (upsertPullRequestHead answers no key): the old row
+// stays for those same passes, as after a failed drop.
 func upsertHeadUnderCanonicalName(
 	ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead, storedUnder string,
 ) error {
@@ -967,7 +990,7 @@ func upsertHeadUnderCanonicalName(
 	if err != nil {
 		return err
 	}
-	if storedUnder == survivingRepo {
+	if survivingRepo == "" || storedUnder == survivingRepo {
 		return nil
 	}
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
