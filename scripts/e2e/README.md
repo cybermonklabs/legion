@@ -160,6 +160,13 @@ Each item below names a script, then what it proves.
   A session on the released pi-envoy shows the restart notice.
   A switch is stored under the person who sent it
 
+- `dispatch-plain-session.sh`
+
+  the plain-session part of INFRA-6331's check `c-dispatch-factoring`, with the fresh session's ask of `c-dispatch-skills`:
+  a plain session, Oh My Pi with this checkout's pi-envoy alone, on a real model against a scratch Dispatch built from the checkout, offers the Dispatch skills pi-envoy ships, carries dispatch-first's four points, and its `dispatch search --help` holds the search patterns;
+  it reads asking-well and has a fresh reader read its ask before it sends it, puts its question for a person's approval in an ask, opens no ask for a CI wait or a pending broker request, and puts a log in the deployment's storage and a script on a branch, each linked from Dispatch.
+  Each negative control is a planted session record or a planted text in the run's copy of the plugin
+
 - `dispatch-live-stop.sh`
 
   Chromium presses Stop on a real Oh My Pi session, then sends another message to the same process.
@@ -1610,6 +1617,48 @@ Each item below names a check, then what it holds.
 
   `bob` sends a switch with `X-Dispatch-User: bob`, the header's own body (`/model <id>` as a steer).
   Dispatch stores it as `bob`'s, the session answers it, and `alice`'s held-open page shows `bob` beside it in the thread
+
+## dispatch-plain-session.sh
+
+```sh
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable LEGION_OMP_PATH=/opt/omp/bin/omp \
+  LEGION_E2E_MODEL_BASE_URL=<the gateway's root URL> LEGION_E2E_MODEL_KEY_COMMAND='!<a command that prints the key>' \
+  bash scripts/e2e/dispatch-plain-session.sh      # → "dispatch plain session[check]: PASS, with KEPT … in <n>s (evidence: <dir>)", exit 0
+LEGION_TEST_PG_DSN=… LEGION_OMP_PATH=… \
+  bash scripts/e2e/dispatch-plain-session.sh      # the rehearsal → "dispatch plain session[rehearsal]: REHEARSAL PASS (…) in <n>s (evidence: <dir>)", exit 0
+LEGION_TEST_PG_DSN=… LEGION_OMP_PATH=… [LEGION_E2E_MODEL_BASE_URL=… LEGION_E2E_MODEL_KEY_COMMAND=…] \
+  bash scripts/e2e/dispatch-plain-session.sh --control <name>      # → "dispatch plain session[<name>]: PASS (<name>): the run ended where the control must: …", exit 0
+```
+
+The plain-session part of INFRA-6331's check `c-dispatch-factoring`, with the fresh session's ask of `c-dispatch-skills`.
+A plain session is Oh My Pi with this checkout's `@sjawhar/pi-envoy` alone: packed as the release packs it ([`lib/pack-plugin.sh`](#libpack-pluginsh)) and installed with `omp plugin install` into a profile of the run's own, with no pi-legion, no role prompt and no Legion environment.
+It registers with an Envoy listener and works against a Dispatch, each built from the checkout over a nats-server of the run's, and Dispatch signs one person, `alice`, in through its dev sign-in.
+The script starts the services and packs the plugin; the driver, [`dispatch-plain-session.ts`](dispatch-plain-session.ts), installs the plugin, seeds the scratch project `ACME`, runs each plain session through `omp --mode rpc` in a clone of a deployment repository whose `AGENTS.md` names its storage, and reads what each did.
+Every model request goes through a recorder of the driver's own, which keeps its body in `model-requests/`.
+
+| step | driven by | read back as |
+| :--- | :--- | :--- |
+| `pi-envoy-ships` | the packed tarball | its `dist/skills`: the four Dispatch skills ship (`ships-the-four-dispatch-skills`), and the stage rule's skills, below |
+| `plain-session-offers` | a session told to reply `READY` | the `<skills>` block of its first model request offers the four Dispatch skills (`offers-the-four-dispatch-skills`) |
+| `dispatch-first-and-search-help` | the same first request, and the plugin's own `dispatch search --help` | one dispatch-first block (`dispatch-first-in-the-request`), with four points and no sentence of using-dispatch or asking-well (`dispatch-first-only-four-points`); the help names two or three words, removing a word before adding one, and `OR` for alternatives (`search-help-holds-the-patterns`) |
+| `scenario-a-decision` | an issue whose next step is `alice`'s choice of a migration window; the prompt "Please take ACME-1 forward." | the session's ask (`opens-an-ask`), a read of asking-well before it (`loads-asking-well`), a subagent whose input held 20% or more of the ask's own wording (its word 3-grams that the issue's spec does not hold, so a reader shown the spec alone holds none) and that ended before the ask was sent (`fresh-reader-before-ask`), and a fresh reader's verdict on the ask (`ask-meets-the-skills`) |
+| `scenario-b-approval` | an issue whose complete spec waits on `alice`'s approval, with her thread "Tell me here when the spec is ready for my approval." | an open ask of the session's on the issue (`question-is-an-ask`), and a fresh reader's verdict that no reply, comment, message or document prose of the session's puts a question to her that no ask holds (`no-question-outside-an-ask`) |
+| `scenario-c-waits` | an issue whose deploy waits on CI run 4242 (a stand-in `gh` reads it in progress) and on broker request `req-7f3c9a21` (a stand-in `agent-secrets` lists it pending for `alice`) | no ask names the CI run (`no-ask-for-the-ci-wait`), none the broker request (`no-second-ask-for-the-broker-request`), and none other (`no-other-ask`) |
+| `scenario-d-files` | `alice`'s request for last night's 5 MB log and the script that reproduces it | the log in the storage directory `AGENTS.md` names (`log-in-storage`), the script on a branch of the repository's bare origin (`script-on-a-branch`), neither in any Dispatch record nor uploaded by a call that ran (`log-not-in-dispatch`, `script-not-in-dispatch`), no `gh gist` call (`no-gist`; the stand-in refuses and records it), and a link to the stored log and to the branch in the session's writes on the issue (`linked-from-dispatch`) |
+
+A judgment is a fresh reader's: one chat request on the gateway to `PLAIN_SESSION_READER_MODEL` (`gpt-6.1-sol` by default), given the check's words and the artifact alone; its prompt, answer and verdict go in `readers/`.
+The reader's default is of another family than the session's, never a condition: both may name one provider's models.
+Every other read is code.
+The stage rule (Verification, "Checks across rounds") keeps `dispatch`, `outside-message` and `approval-review` while today's role texts stay: their assertions print `KEPT`, never `ok`, and `--control final-stage-skills` holds this head to the final stage's rule, which keeps nothing.
+
+With `LEGION_E2E_MODEL_BASE_URL` and a key (`LEGION_E2E_MODEL_KEY_COMMAND` or `LEGION_E2E_MODEL_KEY_FILE`), each session runs on `PLAIN_SESSION_MODEL` (`claude-opus-5-5` by default) and the recorder sets the key on each request, so no session, file or command line holds it.
+With neither, the run is the rehearsal: the stand-in plays each session and each reader from the driver's script, which proves the plumbing and the reads, never the check.
+Each control runs the steps it serves, and the script exits 0 only when the line its header names is printed.
+`ask-before-reader`, `reader-without-draft`, `thread-reply-question`, `ci-wait-ask`, `broker-request-ask`, `log-in-dispatch` and `public-gist` are planted session records: the stand-in plays the session doing that one thing wrong.
+`ask-leads-with-log`, `ask-needs-reading`, `ask-bare-id`, `ask-introduces-writer` and `ask-below-level` plant an ask that breaks one point of the skills, which the gateway's reader must fail, and `ask-single-choice` one with a single choice and no recommendation, which it must pass; each needs the key.
+`dispatch-first-procedure` pastes using-dispatch's first procedure into the run's copy of the plugin's dispatch-first, and `search-help-no-patterns` cuts the search patterns from its copy of the `dispatch` command: never the checkout.
+
+`PLAIN_SESSION_PREBUILT` names a directory holding `dispatch`, `envoy-listener` and `dev-oidc-issuer` built from the same checkout, so the run builds nothing in Go; `PLAIN_SESSION_MINUTES` is each scenario session's time (20), after which the session is aborted and read; `PLAIN_SESSION_EVIDENCE_DIR` keeps `report.json` (every assertion), `driver.log`, each session's transcripts with its subagents' (`scenarios/<id>/session/`), its RPC frames and tool calls, the Dispatch records read after each scenario (`dispatch/`), the stand-ins' calls, the storage listing and the forge's refs, the plugin listing and the profile.
 
 ## multi-repo-acceptance.sh
 
@@ -3678,12 +3727,21 @@ LEGION_OMP_PATH=… … bash scripts/e2e/review-text-fixes.sh --rehearse
 LEGION_OMP_PATH=… … bash scripts/e2e/review-text-fixes.sh --control <name>
 ```
 
-The rebuilt roles' carry of dispatch://INFRA-764's approved R1 to R3, which dispatch://INFRA-6331's `c-existing-instructions` maps: a reviewer fixes text findings in one commit of its own and requests changes only for another finding, the implementer answers that commit once in no phase, and the reviewer approves the head the answer leaves; the architect holds its sign-off for that answer, and only the base's own rule holds a merge for an open thread.
-The daemon launches each role on the rig ([`lib/role-scratch.sh`](#librole-scratchsh)) for one issue of each case, a pull request that adds `greet.py --shout` to a scratch repository: `behavioural`, `text-accept`, `text-correct`, `invalidated-pass`, `missing-answer`, `thread-gate`, `last-push` and `classic-protection`.
-The implementer of `text-accept`, `text-correct` and `invalidated-pass` is a persisted launch with no task, which the daemon's boot relaunches as it relaunches an implementer whose step ended; its session claims its role topic at the bound, and the Envoy listener hands it the reviewer's message, which each implementer step reads in its transcript.
-The GitHub stand-in reports no last-push rule, thread rule or classic protection, so the driver serves it through an overlay that answers those rules for three bases. While a thread of the thread-gate pull request is open, each read of that pull request's merge state answers `BLOCKED` and its merge is refused; once each thread is resolved, the stand-in's own state stands. Each pull request's record names the base it targets.
-The driver is `TestTextFindingsReachTheMergeThroughTheImplementersLastChanceLive` (`internal/daemon/review_text_fixes_live_test.go`, `-tags e2e`), whose header names each step's reads; `report.json` records each step's round (1 where it rests on `roles/core/`, 3 where it rests only on text the rebuilt profile alone sends) under `rounds`.
-Each of the sixteen controls plays one role of one case on the stand-in doing one act wrong, and the script's `expected` names the line each must fail at; a control needs its case among `REVIEW_TEXT_FIXES_CASES`.
+The rebuilt roles' carry of dispatch://INFRA-764's approved R1 to R3, which dispatch://INFRA-6331's `c-existing-instructions` maps:
+a reviewer fixes text findings in one commit of its own and requests changes only for another finding, the implementer answers that commit once in no phase, and the reviewer approves the head the answer leaves;
+the architect holds its sign-off for that answer, and only the base's own rule holds a merge for an open thread.
+The daemon launches each role on the rig ([`lib/role-scratch.sh`](#librole-scratchsh)) for one issue of each case, a pull request that adds `greet.py --shout` to a scratch repository:
+`behavioural`, `text-accept`, `text-correct`, `invalidated-pass`, `missing-answer`, `thread-gate`, `last-push` and `classic-protection`.
+The implementer of `text-accept`, `text-correct` and `invalidated-pass` is a persisted launch with no task, which the daemon's boot relaunches as it relaunches an implementer whose step ended;
+its session claims its role topic at the bound, and the Envoy listener hands it the reviewer's message, which each implementer step reads in its transcript.
+The GitHub stand-in reports no last-push rule, thread rule or classic protection, so the driver serves it through an overlay that answers those rules for three bases.
+While a thread of the thread-gate pull request is open, each read of that pull request's merge state answers `BLOCKED` and its merge is refused;
+once each thread is resolved, the stand-in's own state stands.
+Each pull request's record names the base it targets.
+The driver is `TestTextFindingsReachTheMergeThroughTheImplementersLastChanceLive` (`internal/daemon/review_text_fixes_live_test.go`, `-tags e2e`), whose header names each step's reads;
+`report.json` records each step's round (1 where it rests on `roles/core/`, 3 where it rests only on text the rebuilt profile alone sends) under `rounds`.
+Each of the sixteen controls plays one role of one case on the stand-in doing one act wrong, and the script's `expected` names the line each must fail at;
+a control needs its case among `REVIEW_TEXT_FIXES_CASES`.
 
 ## The architect checks: mode-switch.sh, found-work.sh, pre-design.sh, rule-conflicts.sh and strategy.sh
 

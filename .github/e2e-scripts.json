@@ -611,6 +611,10 @@
       "needs": "a model provider key of its own for each of its two models, ANTHROPIC_API_KEY and OPENAI_API_KEY, which this repository holds as no secret and will not: no API key goes into cybermonklabs/legion, and a smoke test which calls a model runs in the deployment repository on workload identity federation"
     },
     {
+      "script": "dispatch-plain-session.sh",
+      "needs": "the Oh My Pi a plain session runs (LEGION_OMP_PATH, else omp on PATH or /opt/omp/bin/omp), a loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN), a nats-server (LEGION_E2E_NATS_BIN, else on PATH), go (or PLAIN_SESSION_PREBUILT), git, jq, curl, psql, tar, sha256sum, python3 and bun with this repository's node_modules, and, for the check and its reader controls, the model gateway LEGION_E2E_MODEL_BASE_URL names with a key (LEGION_E2E_MODEL_KEY_COMMAND or LEGION_E2E_MODEL_KEY_FILE), which no hosted runner holds; its rehearsal and its other controls run every session on the driver's stand-in"
+    },
+    {
       "script": "envoy-session-delivery.sh",
       "needs": "an issue pod and a model provider, so it is run by hand and never in CI: a loopback Postgres with pgvector (LEGION_TEST_PG_DSN), the model gateway key file (/var/run/model-gateway-key/key, or SESSION_DELIVERY_MODEL_KEY_FILE), go, bun and the checkout's node_modules, jq, curl, socat 1.8.0 or later, setsid, psql, git, tar, pgrep, mkfifo and python3"
     },
