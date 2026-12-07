@@ -1,0 +1,705 @@
+package pgmigrate
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	pg_query "github.com/pganalyze/pg_query_go/v6"
+	"google.golang.org/protobuf/reflect/protoreflect"
+)
+
+// RelationReading is the complete conservative relation set, including named views. Reasons
+// records every fallback to all existing tables; an unresolved body never yields a silent subset.
+type RelationReading struct {
+	Relations []string
+	Reasons   []string
+}
+
+// RelationResolver shares the catalog-backed reader between lock analysis and request capture.
+// It retains no catalog snapshot or per-request state, and can be reused for independent calls.
+type RelationResolver struct{ q Querier }
+
+func NewRelationResolver(q Querier) *RelationResolver { return &RelationResolver{q: q} }
+
+func RelationsRead(ctx context.Context, q Querier, sql string) (RelationReading, error) {
+	return NewRelationResolver(q).RelationsRead(ctx, sql)
+}
+
+// RelationsRead includes relations read, written or row-locked by the SQL, and the effects of its
+// views, functions, triggers and foreign keys. It executes catalog queries only, never this SQL.
+func (r *RelationResolver) RelationsRead(ctx context.Context, sql string) (RelationReading, error) {
+	statements, err := r.StatementLocks(ctx, sql, LockTimeout)
+	if err != nil {
+		return RelationReading{}, err
+	}
+	var result RelationReading
+	for _, s := range statements {
+		for _, request := range s.Requests {
+			result.Relations = append(result.Relations, request.Relation)
+		}
+		result.Reasons = append(result.Reasons, s.Reasons...)
+	}
+	slices.Sort(result.Relations)
+	result.Relations = slices.Compact(result.Relations)
+	slices.Sort(result.Reasons)
+	result.Reasons = slices.Compact(result.Reasons)
+	return result, nil
+}
+
+type lockFunction struct {
+	id, name, language, definition, body string
+	config                               []string
+	builtin                              bool
+}
+
+type lockForeignKey struct{ from, to, onDelete, onUpdate string }
+type localLockTrigger struct {
+	call   functionCall
+	events rowWrite
+}
+
+type relationWalk struct {
+	r               *RelationResolver
+	ctx             context.Context
+	created         map[string]bool
+	functions       map[string][]lockFunction
+	triggers        map[string][]localLockTrigger
+	eventTriggers   []functionCall
+	indexes         map[string]string
+	views           map[string]*pg_query.Node
+	activeFunctions map[string]bool
+	activeRelations map[string]bool
+	keys            []lockForeignKey
+	keysRead        bool
+}
+
+func newRelationWalk(r *RelationResolver, ctx context.Context) *relationWalk {
+	return &relationWalk{
+		r: r, ctx: ctx, created: map[string]bool{}, functions: map[string][]lockFunction{},
+		triggers: map[string][]localLockTrigger{}, indexes: map[string]string{},
+		views: map[string]*pg_query.Node{}, activeFunctions: map[string]bool{}, activeRelations: map[string]bool{},
+	}
+}
+
+func (w *relationWalk) statement(s statement, entry *StatementLock, bound *EffectiveLockTimeout, called bool) error {
+	if change, changes := timeoutChange(s); changes {
+		if called {
+			change = unknownLockTimeout("called code: " + firstLine(s.text))
+		}
+		*bound = change
+		return nil
+	}
+	if tag, ddl := statementDDLTag(s); ddl {
+		if err := w.ddlEffects(tag, entry, bound); err != nil {
+			return err
+		}
+	}
+	if function := s.tree.GetCreateFunctionStmt(); function != nil {
+		f := lockFunctionFromStatement(function, s.text)
+		w.functions[f.name] = append(w.functions[f.name], f)
+		return nil
+	}
+	if block := s.tree.GetDoStmt(); block != nil {
+		language, body := functionOptions(block.GetArgs())
+		if language != "" && language != "plpgsql" {
+			return w.fallback(entry, bound, "unresolved DO language "+language)
+		}
+		definition := "create function __lock_body__() returns void language plpgsql as '" + strings.ReplaceAll(body, "'", "''") + "'"
+		return w.plpgsql(definition, entry, bound, "DO block")
+	}
+	raw := rawStatementLocks(s)
+	if raw.unknown != "" {
+		return w.fallback(entry, bound, raw.unknown)
+	}
+	for _, name := range raw.created {
+		exists := false
+		if w.r.q != nil {
+			if err := w.r.q.QueryRow(w.ctx, "select to_regclass($1) is not null", name).Scan(&exists); err != nil {
+				return fmt.Errorf("resolve created relation %s: %w", name, err)
+			}
+		}
+		if !exists {
+			w.created[name] = true
+			entry.CreatedRelations = append(entry.CreatedRelations, name)
+		}
+	}
+	// Evaluate called code first conservatively. SQL does not promise an expression evaluation
+	// order; a function can change the bound before another expression requests a lock.
+	before := *bound
+	for _, call := range raw.calls {
+		if err := w.call(call, entry, bound); err != nil {
+			return err
+		}
+	}
+	if !bound.Known && before != *bound {
+		entry.Timeout = *bound
+	}
+	for _, request := range raw.requests {
+		if err := w.relation(request, entry, bound, ""); err != nil {
+			return err
+		}
+	}
+	if index := s.tree.GetIndexStmt(); index != nil && index.GetIdxname() != "" {
+		name := pgx.Identifier{index.GetIdxname()}
+		if schema := index.GetRelation().GetSchemaname(); schema != "" {
+			name = pgx.Identifier{schema, index.GetIdxname()}
+		}
+		w.indexes[identifierName(name)] = relationName(index.GetRelation())
+	}
+	if view := s.tree.GetViewStmt(); view != nil {
+		w.views[relationName(view.GetView())] = view.GetQuery()
+	}
+	if trigger := s.tree.GetCreateTrigStmt(); trigger != nil {
+		// Register a newly defined trigger for later statements in this same migration.
+		w.triggers[relationName(trigger.GetRelation())] = append(w.triggers[relationName(trigger.GetRelation())], localLockTrigger{call: functionCall{name: names(trigger.GetFuncname()), argc: 0}, events: triggerEvents(int(trigger.GetEvents()))})
+	}
+	if trigger := s.tree.GetCreateEventTrigStmt(); trigger != nil {
+		w.eventTriggers = append(w.eventTriggers, functionCall{name: names(trigger.GetFuncname()), argc: 0})
+	}
+	var from string
+	if create := s.tree.GetCreateStmt(); create != nil {
+		from = relationName(create.GetRelation())
+	}
+	if alter := s.tree.GetAlterTableStmt(); alter != nil {
+		from = relationName(alter.GetRelation())
+	}
+	if from != "" {
+		var added []lockForeignKey
+		walk(s.tree.ProtoReflect(), func(m protoreflect.Message) {
+			if constraint, ok := m.Interface().(*pg_query.Constraint); ok && constraint.GetPktable() != nil {
+				added = append(added, lockForeignKey{from: from, to: relationName(constraint.GetPktable()), onDelete: constraint.GetFkDelAction(), onUpdate: constraint.GetFkUpdAction()})
+			}
+		})
+		if len(added) > 0 {
+			if err := w.readForeignKeys(); err != nil {
+				return err
+			}
+			w.keys = append(w.keys, added...)
+		}
+	}
+	// Reuse the census's discovery for shapes not yet assigned a typed lock mode. Such a
+	// discovered request is unknown, never mislabeled as a plain read with a known bound.
+	if w.r.q != nil && len(raw.requests) == 0 && len(s.names.relations) > 0 {
+		tables, err := CensusTables(w.ctx, w.r.q, s.text)
+		if err != nil {
+			return err
+		}
+		for _, table := range tables {
+			unknown := unknownLockTimeout("unresolved lock mode in " + firstLine(s.text))
+			if err := w.relation(rawRelationRequest{name: table.Name, mode: "AccessExclusiveLock"}, entry, &unknown, table.Through); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func triggerEvents(events int) rowWrite {
+	var result rowWrite
+	if events&4 != 0 {
+		result |= insertsRows
+	}
+	if events&8 != 0 {
+		result |= deletesRows
+	}
+	if events&16 != 0 {
+		result |= updatesRows
+	}
+	if events&32 != 0 {
+		result |= truncatesRows
+	}
+	return result
+}
+
+func statementDDLTag(s statement) (string, bool) {
+	switch s.node {
+	case "CreateFunctionStmt":
+		if s.tree.GetCreateFunctionStmt().GetIsProcedure() {
+			return "CREATE PROCEDURE", true
+		}
+		return "CREATE FUNCTION", true
+	case "CreateStmt":
+		return "CREATE TABLE", true
+	case "ViewStmt":
+		return "CREATE VIEW", true
+	case "IndexStmt":
+		return "CREATE INDEX", true
+	case "CreateTrigStmt":
+		return "CREATE TRIGGER", true
+	case "AlterTableStmt":
+		switch s.tree.GetAlterTableStmt().GetObjtype() {
+		case pg_query.ObjectType_OBJECT_INDEX:
+			return "ALTER INDEX", true
+		case pg_query.ObjectType_OBJECT_VIEW:
+			return "ALTER VIEW", true
+		case pg_query.ObjectType_OBJECT_MATVIEW:
+			return "ALTER MATERIALIZED VIEW", true
+		case pg_query.ObjectType_OBJECT_FOREIGN_TABLE:
+			return "ALTER FOREIGN TABLE", true
+		case pg_query.ObjectType_OBJECT_SEQUENCE:
+			return "ALTER SEQUENCE", true
+		default:
+			return "ALTER TABLE", true
+		}
+	case "RenameStmt":
+		if s.tree.GetRenameStmt().GetRenameType() == pg_query.ObjectType_OBJECT_INDEX {
+			return "ALTER INDEX", true
+		}
+		return "", true
+	case "DropStmt":
+		if s.tree.GetDropStmt().GetRemoveType() == pg_query.ObjectType_OBJECT_MATVIEW {
+			return "DROP MATERIALIZED VIEW", true
+		}
+		return "DROP " + strings.ReplaceAll(strings.TrimPrefix(s.tree.GetDropStmt().GetRemoveType().String(), "OBJECT_"), "_", " "), true
+	case "CreateEventTrigStmt":
+		// PostgreSQL does not fire event triggers on event-trigger definitions themselves.
+		return "", false
+	}
+	return "", strings.HasPrefix(s.node, "Create") || strings.HasPrefix(s.node, "Alter") || strings.HasPrefix(s.node, "Drop")
+}
+
+func (w *relationWalk) ddlEffects(tag string, entry *StatementLock, bound *EffectiveLockTimeout) error {
+	for _, call := range w.eventTriggers {
+		if err := w.call(call, entry, bound); err != nil {
+			return err
+		}
+	}
+	if w.r.q == nil {
+		return nil
+	}
+	// Like the census, include sql_drop code conservatively when reading DDL. Include disabled
+	// definitions too: an earlier statement in this migration can enable one without applying it.
+	rows, err := w.r.q.Query(w.ctx, `select p.oid::text, p.oid::regprocedure::text, l.lanname, pg_get_functiondef(p.oid), p.prosrc, coalesce(p.proconfig, '{}'::text[]), n.nspname = 'pg_catalog'
+		from pg_event_trigger e join pg_proc p on p.oid=e.evtfoid join pg_language l on l.oid=p.prolang join pg_namespace n on n.oid=p.pronamespace
+		where e.evtevent in ('ddl_command_start','ddl_command_end','sql_drop','table_rewrite') and ($1 = '' or e.evttags is null or $1=any(e.evttags)) order by e.oid`, tag)
+	if err != nil {
+		return fmt.Errorf("read DDL event triggers: %w", err)
+	}
+	functions, err := pgx.CollectRows(rows, scanLockFunction)
+	if err != nil {
+		return fmt.Errorf("read DDL event triggers: %w", err)
+	}
+	for _, f := range functions {
+		if err := w.function(f, entry, bound); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock, bound *EffectiveLockTimeout, through string) error {
+	if request.name == "" {
+		return w.fallback(entry, bound, "empty relation name")
+	}
+	name, kind := request.name, ""
+	if request.index {
+		if table := w.indexes[name]; table != "" {
+			name = table
+		} else if w.r.q != nil {
+			table, err := indexTable(w.ctx, w.r.q, name)
+			if err != nil {
+				return err
+			}
+			if table == "" {
+				return w.fallback(entry, bound, "unresolved index "+name)
+			}
+			name = table
+		} else {
+			return w.fallback(entry, bound, "unresolved index "+name)
+		}
+	}
+	if !w.created[name] && w.r.q != nil {
+		err := w.r.q.QueryRow(w.ctx, "select c.oid::regclass::text, c.relkind::text from pg_class c where c.oid = to_regclass($1)", name).Scan(&name, &kind)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return w.fallback(entry, bound, "unresolved relation "+request.name)
+		}
+		if err != nil {
+			return fmt.Errorf("resolve relation %s: %w", request.name, err)
+		}
+		name = strings.TrimPrefix(name, "public.")
+	}
+	entry.Requests = append(entry.Requests, RelationLockRequest{Relation: name, Mode: request.mode, Timeout: *bound, Created: w.created[name], Through: through})
+	if request.read {
+		entry.Reads = append(entry.Reads, name)
+	}
+	if request.write&(insertsRows|updatesRows|deletesRows|truncatesRows) != 0 {
+		entry.Writes = append(entry.Writes, name)
+	}
+	if request.rowLock {
+		entry.RowLocks = append(entry.RowLocks, name)
+	}
+	key := fmt.Sprintf("%s/%d/%s", name, request.write, request.mode)
+	if w.activeRelations[key] {
+		return nil
+	}
+	w.activeRelations[key] = true
+	defer delete(w.activeRelations, key)
+	firstDependency := len(entry.Requests)
+	if view := w.views[name]; view != nil {
+		if err := w.typedBody(view, entry, bound, "view "+name); err != nil {
+			return err
+		}
+	}
+	if (kind == "v" || kind == "m") && w.views[name] == nil {
+		var definition string
+		if err := w.r.q.QueryRow(w.ctx, "select pg_get_viewdef(to_regclass($1), true)", name).Scan(&definition); err != nil {
+			return fmt.Errorf("read view %s: %w", name, err)
+		}
+		if err := w.sqlBody(definition, entry, bound, "view "+name); err != nil {
+			return err
+		}
+	}
+	if (request.write != 0 || request.rowLock) && (kind == "v" || kind == "m" || w.views[name] != nil) {
+		// Auto-updatable views reach their base table. For a more complicated view, keeping
+		// every dependency is conservative, including its INSTEAD OF trigger's possible path.
+		end := len(entry.Requests)
+		for i := firstDependency; i < end; i++ {
+			dependency := entry.Requests[i]
+			if dependency.Relation == name {
+				continue
+			}
+			next := rawRelationRequest{name: dependency.Relation, mode: request.mode, write: request.write, read: request.read, rowLock: request.rowLock}
+			if err := w.relation(next, entry, bound, name); err != nil {
+				return err
+			}
+		}
+	}
+	if request.write == 0 {
+		return nil
+	}
+	if err := w.foreignKeyEffects(name, request.write, entry, bound); err != nil {
+		return err
+	}
+	for _, trigger := range w.triggers[name] {
+		if trigger.events&request.write != 0 {
+			if err := w.call(trigger.call, entry, bound); err != nil {
+				return err
+			}
+		}
+	}
+	if w.r.q == nil {
+		return nil
+	}
+	rows, err := w.r.q.Query(w.ctx, `select p.oid::text, p.oid::regprocedure::text, l.lanname, pg_get_functiondef(p.oid), p.prosrc, coalesce(p.proconfig, '{}'::text[]), n.nspname = 'pg_catalog'
+		from pg_trigger t join pg_proc p on p.oid = t.tgfoid join pg_language l on l.oid = p.prolang join pg_namespace n on n.oid = p.pronamespace
+		where t.tgrelid = to_regclass($1) and not t.tgisinternal and (t.tgtype::int & $2::int) <> 0 order by t.oid`, name, triggerMask(request.write))
+	if err != nil {
+		return fmt.Errorf("read triggers of %s: %w", name, err)
+	}
+	functions, err := pgx.CollectRows(rows, scanLockFunction)
+	if err != nil {
+		return fmt.Errorf("read triggers of %s: %w", name, err)
+	}
+	for _, f := range functions {
+		if err := w.function(f, entry, bound); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func triggerMask(write rowWrite) int {
+	var mask int
+	if write&insertsRows != 0 {
+		mask |= 4
+	}
+	if write&deletesRows != 0 {
+		mask |= 8
+	}
+	if write&updatesRows != 0 {
+		mask |= 16
+	}
+	if write&truncatesRows != 0 {
+		mask |= 32
+	}
+	return mask
+}
+
+func scanLockFunction(row pgx.CollectableRow) (lockFunction, error) {
+	var f lockFunction
+	err := row.Scan(&f.id, &f.name, &f.language, &f.definition, &f.body, &f.config, &f.builtin)
+	return f, err
+}
+
+func (w *relationWalk) call(call functionCall, entry *StatementLock, bound *EffectiveLockTimeout) error {
+	if len(call.name) == 0 {
+		return w.fallback(entry, bound, "unresolved function name")
+	}
+	last := call.name[len(call.name)-1]
+	if last == "set_config" {
+		entry.Functions = append(entry.Functions, identifierName(call.name))
+		*bound = unknownLockTimeout("call to " + call.name.Sanitize())
+		return nil
+	}
+	name := identifierName(call.name)
+	local := w.functions[name]
+	for _, f := range local {
+		if err := w.function(f, entry, bound); err != nil {
+			return err
+		}
+	}
+	if w.r.q == nil {
+		if len(local) > 0 {
+			return nil
+		}
+		return w.fallback(entry, bound, "cannot resolve function "+name+" without a catalog")
+	}
+	var schema *string
+	if len(call.name) > 1 {
+		schema = &call.name[len(call.name)-2]
+	}
+	// Raw trees have no argument types. Follow every visible overload accepting this arity,
+	// including defaults and variadics, rather than guessing one from literal spelling.
+	rows, err := w.r.q.Query(w.ctx, `select p.oid::text, p.oid::regprocedure::text, l.lanname,
+		case when l.lanname in ('sql','plpgsql') then pg_get_functiondef(p.oid) else '' end,
+		p.prosrc, coalesce(p.proconfig, '{}'::text[]), n.nspname = 'pg_catalog'
+		from pg_proc p join pg_namespace n on n.oid = p.pronamespace join pg_language l on l.oid = p.prolang
+		where p.proname = $1 and p.prokind in ('f','p')
+		and (($2::text is null and pg_function_is_visible(p.oid)) or n.nspname = $2)
+		and $3 >= p.pronargs - p.pronargdefaults - case when p.provariadic <> 0 then 1 else 0 end
+		and ($3 <= p.pronargs or p.provariadic <> 0) order by p.oid`, last, schema, call.argc)
+	if err != nil {
+		return fmt.Errorf("resolve function %s: %w", name, err)
+	}
+	functions, err := pgx.CollectRows(rows, scanLockFunction)
+	if err != nil {
+		return fmt.Errorf("resolve function %s: %w", name, err)
+	}
+	if len(functions) == 0 {
+		if len(local) > 0 {
+			return nil
+		}
+		// Aggregates have no executable pg_proc function body, but their argument expressions
+		// were already walked. Built-in aggregates are safe; user aggregates can call code.
+		var builtinAggregate bool
+		if err := w.r.q.QueryRow(w.ctx, `select exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where p.proname=$1 and p.prokind='a' and n.nspname='pg_catalog' and ($2::text is null or n.nspname=$2))`, last, schema).Scan(&builtinAggregate); err != nil {
+			return err
+		}
+		if builtinAggregate {
+			entry.Functions = append(entry.Functions, name)
+			return nil
+		}
+		return w.fallback(entry, bound, "unresolved function "+name)
+	}
+	for _, f := range functions {
+		if err := w.function(f, entry, bound); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *relationWalk) function(f lockFunction, entry *StatementLock, bound *EffectiveLockTimeout) error {
+	entry.Functions = append(entry.Functions, f.name)
+	if w.activeFunctions[f.id] {
+		return nil
+	}
+	w.activeFunctions[f.id] = true
+	defer delete(w.activeFunctions, f.id)
+	for _, setting := range f.config {
+		name, _, _ := strings.Cut(setting, "=")
+		if name == "lock_timeout" {
+			*bound = unknownLockTimeout("function configuration of " + f.name)
+		}
+		if name == "search_path" {
+			return w.fallback(entry, bound, "function search_path of "+f.name+" changes relation resolution")
+		}
+	}
+	if f.builtin && f.language != "sql" && f.language != "plpgsql" {
+		return nil
+	}
+	switch f.language {
+	case "sql":
+		if f.body != "" {
+			return w.sqlBody(f.body, entry, bound, "function "+f.name)
+		}
+		// SQL-standard BEGIN ATOMIC bodies live in prosqlbody, not prosrc. Deparse the
+		// definition and walk its typed sql_body rather than treating empty prosrc as no-op.
+		statements, ok := parseStatements(f.definition)
+		if !ok || len(statements) != 1 {
+			return w.fallback(entry, bound, "unreadable SQL function "+f.name)
+		}
+		body := statements[0].tree.GetCreateFunctionStmt().GetSqlBody()
+		if body == nil {
+			return w.fallback(entry, bound, "missing SQL body of "+f.name)
+		}
+		return w.typedBody(body, entry, bound, f.name)
+	case "plpgsql":
+		return w.plpgsql(f.definition, entry, bound, "function "+f.name)
+	default:
+		return w.fallback(entry, bound, "unresolved language "+f.language+" of function "+f.name)
+	}
+}
+
+func (w *relationWalk) typedBody(body *pg_query.Node, entry *StatementLock, bound *EffectiveLockTimeout, source string) error {
+	// sql_body is a List of statement Nodes. A ReturnStmt holds an expression, which the
+	// ordinary typed walk can read as well. Keep the original function as diagnostic text.
+	if list := body.GetList(); list != nil {
+		for _, item := range list.GetItems() {
+			if err := w.typedBody(item, entry, bound, source); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	kind, _, ok := nodeOf(body)
+	if !ok {
+		return w.fallback(entry, bound, "unreadable SQL body of "+source)
+	}
+	n, namesOK := treeNamesOf(body)
+	return w.statement(statement{node: kind, tree: body, text: source, names: n, namesOK: namesOK}, entry, bound, true)
+}
+
+func (w *relationWalk) sqlBody(sql string, entry *StatementLock, bound *EffectiveLockTimeout, source string) error {
+	statements, ok := parseStatements(sql)
+	if !ok {
+		return w.fallback(entry, bound, "cannot parse "+source)
+	}
+	for _, s := range statements {
+		if _, changes := timeoutChange(s); changes || s.names.setConfig {
+			*bound = unknownLockTimeout("lock_timeout can change in " + source)
+		}
+	}
+	for _, s := range statements {
+		if err := w.statement(s, entry, bound, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *relationWalk) fallback(entry *StatementLock, bound *EffectiveLockTimeout, reason string) error {
+	*bound = unknownLockTimeout(reason)
+	if slices.Contains(entry.Reasons, reason) {
+		return nil
+	}
+	entry.Reasons = append(entry.Reasons, reason)
+	slog.WarnContext(w.ctx, "relation reading selects every existing table", "reason", reason)
+	if w.r.q == nil {
+		return fmt.Errorf("%s: a catalog is required for the conservative all-table fallback", reason)
+	}
+	rows, err := w.r.q.Query(w.ctx, `select c.oid::regclass::text from pg_class c join pg_namespace n on n.oid=c.relnamespace where c.relkind in ('r','p','f') and n.nspname not in ('pg_catalog','information_schema') and n.nspname !~ '^pg_toast' order by 1`)
+	if err != nil {
+		return fmt.Errorf("select all existing tables after %s: %w", reason, err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		name = strings.TrimPrefix(name, "public.")
+		entry.Requests = append(entry.Requests, RelationLockRequest{Relation: name, Mode: "AccessExclusiveLock", Timeout: *bound, Through: reason})
+		entry.Reads = append(entry.Reads, name)
+		entry.Writes = append(entry.Writes, name)
+		entry.RowLocks = append(entry.RowLocks, name)
+	}
+	return nil
+}
+
+func (w *relationWalk) readForeignKeys() error {
+	if !w.keysRead {
+		w.keysRead = true
+		if w.r.q != nil {
+			// The census owns the common key discovery and delete-cascade reach. Read the
+			// update action too: SET NULL/DEFAULT and cascading updates write the child.
+			keys, err := foreignKeys(w.ctx, w.r.q)
+			if err != nil {
+				return err
+			}
+			for _, key := range keys {
+				w.keys = append(w.keys, lockForeignKey{from: key.from, to: key.to, onDelete: key.onDelete})
+			}
+			rows, err := w.r.q.Query(w.ctx, `select conrelid::regclass::text, confrelid::regclass::text, confupdtype::text from pg_constraint where contype='f' order by 1,2,conname`)
+			if err != nil {
+				return err
+			}
+			type updateKey struct{ from, to, action string }
+			updates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (updateKey, error) {
+				var k updateKey
+				err := row.Scan(&k.from, &k.to, &k.action)
+				return k, err
+			})
+			if err != nil {
+				return err
+			}
+			for i, key := range updates {
+				if i < len(w.keys) {
+					w.keys[i].onUpdate = key.action
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (w *relationWalk) foreignKeyEffects(name string, write rowWrite, entry *StatementLock, bound *EffectiveLockTimeout) error {
+	if err := w.readForeignKeys(); err != nil {
+		return err
+	}
+	for _, key := range w.keys {
+		if key.from == name && write&(insertsRows|updatesRows|dropsTable) != 0 {
+			mode := "RowShareLock"
+			if write&dropsTable != 0 {
+				mode = "AccessExclusiveLock"
+			}
+			if err := w.relation(rawRelationRequest{name: key.to, mode: mode, rowLock: write&dropsTable == 0}, entry, bound, name); err != nil {
+				return err
+			}
+		}
+		if key.to != name || write&(updatesRows|deletesRows|truncatesRows) == 0 {
+			continue
+		}
+		action := key.onDelete
+		if write&updatesRows != 0 {
+			action = key.onUpdate
+		}
+		next := rawRelationRequest{name: key.from, mode: "RowShareLock", rowLock: true}
+		if write&truncatesRows != 0 {
+			next.mode, next.write, next.rowLock = "AccessExclusiveLock", truncatesRows, false
+		} else if action == "c" || action == "n" || action == "d" {
+			next.mode, next.write, next.rowLock = "RowExclusiveLock", updatesRows, false
+			if write&deletesRows != 0 && action == "c" {
+				next.write = deletesRows
+			}
+		}
+		if err := w.relation(next, entry, bound, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func functionOptions(options []*pg_query.Node) (language, body string) {
+	for _, option := range options {
+		def := option.GetDefElem()
+		switch def.GetDefname() {
+		case "language":
+			language = def.GetArg().GetString_().GetSval()
+		case "as":
+			items := def.GetArg().GetList().GetItems()
+			if len(items) > 0 {
+				body = items[0].GetString_().GetSval()
+			} else {
+				body = def.GetArg().GetString_().GetSval()
+			}
+		}
+	}
+	return language, body
+}
+
+func lockFunctionFromStatement(node *pg_query.CreateFunctionStmt, text string) lockFunction {
+	language, body := functionOptions(node.GetOptions())
+	name := identifierName(names(node.GetFuncname()))
+	f := lockFunction{id: "local:" + name, name: name, language: language, definition: text, body: body}
+	walk(node.ProtoReflect(), func(m protoreflect.Message) {
+		if v, ok := m.Interface().(*pg_query.VariableSetStmt); ok {
+			f.config = append(f.config, v.GetName()+"=")
+		}
+	})
+	return f
+}

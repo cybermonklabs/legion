@@ -1,0 +1,476 @@
+package pgmigrate
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/wasilibs/go-pgquery"
+	"google.golang.org/protobuf/reflect/protoreflect"
+)
+
+// EffectiveLockTimeout distinguishes an unknown setting from a known zero (no bound).
+// Reason identifies the statement or called code that made a setting unknown.
+type EffectiveLockTimeout struct {
+	Known    bool
+	Duration time.Duration
+	Reason   string
+}
+
+// RelationLockRequest is a possible request, not a claim that a branch ran or a row existed.
+// Mode uses pg_locks spelling. Created relations have no old-build holder.
+type RelationLockRequest struct {
+	Relation string
+	Mode     string
+	Timeout  EffectiveLockTimeout
+	Created  bool
+	Through  string
+}
+
+// StatementLock keeps each statement's source and effects together. Requests retain their own
+// bounds because code called by one statement can request locks under a different setting.
+type StatementLock struct {
+	Text             string
+	Kind             string
+	Requests         []RelationLockRequest
+	Reads            []string
+	Writes           []string
+	RowLocks         []string
+	Functions        []string
+	CreatedRelations []string
+	Timeout          EffectiveLockTimeout
+	Reasons          []string
+}
+
+// StatementLocks reads without executing any migration statement. A zero runnerTimeout means
+// LockTimeout, as in Locking. Use one call per migration transaction.
+func StatementLocks(ctx context.Context, q Querier, sql string, runnerTimeout time.Duration) ([]StatementLock, error) {
+	return NewRelationResolver(q).StatementLocks(ctx, sql, runnerTimeout)
+}
+
+// MatchStatementLock attributes an observed relation AND mode to its first possible request.
+// An unexplained request is explicitly unknown; callers must not borrow another mode's bound.
+func MatchStatementLock(statements []StatementLock, relation, mode string) (StatementLock, RelationLockRequest, bool) {
+	relation = strings.TrimPrefix(relation, "public.")
+	for _, statement := range statements {
+		for _, request := range statement.Requests {
+			if request.Relation == relation && request.Mode == mode {
+				return statement, request, true
+			}
+		}
+	}
+	return StatementLock{}, RelationLockRequest{Relation: relation, Mode: mode, Timeout: unknownLockTimeout("no statement explains " + relation + " " + mode)}, false
+}
+
+func unknownLockTimeout(reason string) EffectiveLockTimeout {
+	return EffectiveLockTimeout{Reason: reason}
+}
+
+func (r *RelationResolver) StatementLocks(ctx context.Context, sql string, runnerTimeout time.Duration) ([]StatementLock, error) {
+	if !pinnable(runnerTimeout) {
+		return nil, errUnpinnableTimeout
+	}
+	statements, ok := parseStatements(sql)
+	if !ok {
+		return nil, fmt.Errorf("read statement locks: cannot parse %q", firstLine(sql))
+	}
+	if runnerTimeout == 0 {
+		runnerTimeout = LockTimeout
+	}
+	state := newRelationWalk(r, ctx)
+	bound := EffectiveLockTimeout{Known: true, Duration: runnerTimeout}
+	result := make([]StatementLock, 0, len(statements))
+	for _, s := range statements {
+		entry := StatementLock{Text: s.text, Kind: s.node, Timeout: bound}
+		if err := state.statement(s, &entry, &bound, false); err != nil {
+			return nil, err
+		}
+		if len(entry.Requests) == 0 || !bound.Known {
+			entry.Timeout = bound
+		}
+		normalizeStatementLock(&entry)
+		result = append(result, entry)
+	}
+	return result, nil
+}
+
+func normalizeStatementLock(s *StatementLock) {
+	for _, list := range []*[]string{&s.Reads, &s.Writes, &s.RowLocks, &s.Functions, &s.CreatedRelations, &s.Reasons} {
+		slices.Sort(*list)
+		*list = slices.Compact(*list)
+	}
+	slices.SortStableFunc(s.Requests, func(a, b RelationLockRequest) int {
+		if n := strings.Compare(a.Relation, b.Relation); n != 0 {
+			return n
+		}
+		return strings.Compare(a.Mode, b.Mode)
+	})
+	// Multiple branches can request the same mode. Keep an unknown or the largest bound,
+	// never a convenient first branch. A known zero is the largest possible bound.
+	out := s.Requests[:0]
+	for _, request := range s.Requests {
+		if len(out) == 0 || out[len(out)-1].Relation != request.Relation || out[len(out)-1].Mode != request.Mode {
+			out = append(out, request)
+			continue
+		}
+		last := &out[len(out)-1]
+		if !request.Timeout.Known || (last.Timeout.Known && last.Timeout.Duration != 0 && (request.Timeout.Duration == 0 || request.Timeout.Duration > last.Timeout.Duration)) {
+			last.Timeout = request.Timeout
+		}
+	}
+	s.Requests = out
+}
+
+// rawLockEffects is entirely typed SQL parsing. Only PL/pgSQL's container format is JSON.
+type rawLockEffects struct {
+	requests []rawRelationRequest
+	calls    []functionCall
+	created  []string
+	unknown  string
+}
+
+type rawRelationRequest struct {
+	name                 string
+	mode                 string
+	write                rowWrite
+	read, rowLock, index bool
+}
+
+type functionCall struct {
+	name pgx.Identifier
+	argc int
+}
+
+func relationName(v *pg_query.RangeVar) string {
+	if v == nil {
+		return ""
+	}
+	if v.GetCatalogname() != "" {
+		return identifierName(pgx.Identifier{v.GetCatalogname(), v.GetSchemaname(), v.GetRelname()})
+	}
+	if v.GetSchemaname() != "" {
+		return identifierName(pgx.Identifier{v.GetSchemaname(), v.GetRelname()})
+	}
+	return identifierName(pgx.Identifier{v.GetRelname()})
+}
+
+func identifierName(parts pgx.Identifier) string {
+	// Keep the parser's decoded components separate: a dot or an escaped quote inside one
+	// component is not a qualifier. Match PostgreSQL's quote_identifier spelling, including
+	// its keyword categories, while pgx owns the quoting and escaping itself.
+	if len(parts) == 2 && parts[0] == "public" {
+		parts = parts[1:]
+	}
+	rendered := make([]string, len(parts))
+	for i, part := range parts {
+		bare := len(part) > 0 && (part[0] >= 'a' && part[0] <= 'z' || part[0] == '_') &&
+			strings.IndexFunc(part, func(c rune) bool {
+				return !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_')
+			}) < 0
+		if bare {
+			// Reuse PostgreSQL's scanner for keyword classification, not a second keyword
+			// list. If classification is unavailable, quoting is always safe.
+			scan, err := pgquery.Scan(part)
+			bare = err == nil && len(scan.GetTokens()) == 1
+			if bare {
+				kind := scan.GetTokens()[0].GetKeywordKind()
+				bare = kind == pg_query.KeywordKind_NO_KEYWORD || kind == pg_query.KeywordKind_UNRESERVED_KEYWORD
+			}
+		}
+		if bare {
+			rendered[i] = part
+		} else {
+			rendered[i] = pgx.Identifier{part}.Sanitize()
+		}
+	}
+	return strings.Join(rendered, ".")
+}
+
+func rawStatementLocks(s statement) rawLockEffects {
+	var out rawLockEffects
+	if !s.namesOK {
+		out.unknown = "unreadable typed tree in " + firstLine(s.text)
+		return out
+	}
+	if s.tree.GetCreateFunctionStmt() != nil || s.tree.GetDoStmt() != nil {
+		return out
+	}
+	_, root, ok := nodeOf(s.tree)
+	if !ok {
+		out.unknown = "unreadable statement " + firstLine(s.text)
+		return out
+	}
+	targets := map[*pg_query.RangeVar]bool{}
+	ctes := cteRangeVars(root)
+	add := func(v *pg_query.RangeVar, mode string, write rowWrite, read, rowLock, index bool) {
+		if v == nil {
+			return
+		}
+		if ctes[v] {
+			return
+		}
+		targets[v] = true
+		out.requests = append(out.requests, rawRelationRequest{name: relationName(v), mode: mode, write: write, read: read, rowLock: rowLock, index: index})
+	}
+	walk(root, func(m protoreflect.Message) {
+		switch n := m.Interface().(type) {
+		case *pg_query.InsertStmt:
+			w := insertsRows
+			if n.GetOnConflictClause().GetAction() == pg_query.OnConflictAction_ONCONFLICT_UPDATE {
+				w |= updatesRows
+			}
+			add(n.GetRelation(), "RowExclusiveLock", w, false, false, false)
+		case *pg_query.UpdateStmt:
+			add(n.GetRelation(), "RowExclusiveLock", updatesRows, false, false, false)
+		case *pg_query.DeleteStmt:
+			add(n.GetRelation(), "RowExclusiveLock", deletesRows, false, false, false)
+		case *pg_query.MergeStmt:
+			add(n.GetRelation(), "RowExclusiveLock", insertsRows|updatesRows|deletesRows, false, false, false)
+		case *pg_query.SelectStmt:
+			if n.GetIntoClause() != nil {
+				out.created = append(out.created, relationName(n.GetIntoClause().GetRel()))
+				add(n.GetIntoClause().GetRel(), "AccessExclusiveLock", 0, false, false, false)
+			}
+			for _, clause := range n.GetLockingClause() {
+				locked := clause.GetLockingClause().GetLockedRels()
+				for _, reference := range locked {
+					targets[reference.GetRangeVar()] = true
+				}
+				for _, from := range n.GetFromClause() {
+					walk(from.ProtoReflect(), func(m protoreflect.Message) {
+						v, ok := m.Interface().(*pg_query.RangeVar)
+						if !ok {
+							return
+						}
+						alias := v.GetAlias().GetAliasname()
+						if alias == "" {
+							alias = v.GetRelname()
+						}
+						if len(locked) == 0 || slices.ContainsFunc(locked, func(p *pg_query.Node) bool { return p.GetRangeVar().GetRelname() == alias }) {
+							add(v, "RowShareLock", 0, true, true, false)
+						}
+					})
+				}
+			}
+		case *pg_query.AlterTableStmt:
+			mode := int32(0)
+			for _, c := range n.GetCmds() {
+				cmd := c.GetAlterTableCmd()
+				required := int32(8)
+				switch cmd.GetSubtype() {
+				case pg_query.AlterTableType_AT_EnableTrig, pg_query.AlterTableType_AT_DisableTrig, pg_query.AlterTableType_AT_EnableAlwaysTrig, pg_query.AlterTableType_AT_EnableReplicaTrig, pg_query.AlterTableType_AT_EnableTrigAll, pg_query.AlterTableType_AT_DisableTrigAll, pg_query.AlterTableType_AT_EnableTrigUser, pg_query.AlterTableType_AT_DisableTrigUser:
+					required = 6
+				case pg_query.AlterTableType_AT_ValidateConstraint:
+					required = 4
+				case pg_query.AlterTableType_AT_AddConstraint:
+					if cmd.GetDef().GetConstraint().GetPktable() != nil {
+						required = 6
+					}
+				}
+				mode = max(mode, required)
+			}
+			if n.GetObjtype() == pg_query.ObjectType_OBJECT_INDEX {
+				mode = 4
+				walk(n.ProtoReflect(), func(m protoreflect.Message) {
+					if option, ok := m.Interface().(*pg_query.DefElem); ok && option.GetDefname() == "fastupdate" {
+						mode = 8
+					}
+				})
+			}
+			add(n.GetRelation(), lockModeName(mode), 0, false, false, n.GetObjtype() == pg_query.ObjectType_OBJECT_INDEX)
+		case *pg_query.IndexStmt:
+			mode := "ShareLock"
+			if n.GetConcurrent() {
+				mode = "ShareUpdateExclusiveLock"
+			}
+			add(n.GetRelation(), mode, 0, true, false, false)
+		case *pg_query.CreateTrigStmt:
+			add(n.GetRelation(), "ShareRowExclusiveLock", 0, false, false, false)
+		case *pg_query.CreateStmt:
+			name := relationName(n.GetRelation())
+			out.created = append(out.created, name)
+			add(n.GetRelation(), "AccessExclusiveLock", 0, false, false, false)
+		case *pg_query.CreateTableAsStmt:
+			out.created = append(out.created, relationName(n.GetInto().GetRel()))
+			add(n.GetInto().GetRel(), "AccessExclusiveLock", 0, false, false, false)
+		case *pg_query.ViewStmt:
+			out.created = append(out.created, relationName(n.GetView()))
+			add(n.GetView(), "AccessExclusiveLock", 0, false, false, false)
+		case *pg_query.TruncateStmt:
+			for _, v := range n.GetRelations() {
+				add(v.GetRangeVar(), "AccessExclusiveLock", truncatesRows, false, false, false)
+			}
+		case *pg_query.LockStmt:
+			for _, v := range n.GetRelations() {
+				add(v.GetRangeVar(), lockModeName(n.GetMode()), 0, false, false, false)
+			}
+		case *pg_query.RenameStmt:
+			mode := "AccessExclusiveLock"
+			if n.GetRenameType() == pg_query.ObjectType_OBJECT_INDEX {
+				mode = "ShareUpdateExclusiveLock"
+			}
+			add(n.GetRelation(), mode, 0, false, false, n.GetRenameType() == pg_query.ObjectType_OBJECT_INDEX)
+		case *pg_query.Constraint:
+			if n.GetPktable() != nil {
+				add(n.GetPktable(), "ShareRowExclusiveLock", 0, false, false, false)
+			}
+		case *pg_query.DropStmt:
+			for _, obj := range n.GetObjects() {
+				parts := obj.GetList().GetItems()
+				switch n.GetRemoveType() {
+				case pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_VIEW, pg_query.ObjectType_OBJECT_MATVIEW, pg_query.ObjectType_OBJECT_SEQUENCE, pg_query.ObjectType_OBJECT_INDEX:
+					mode := "AccessExclusiveLock"
+					if n.GetConcurrent() {
+						mode = "ShareUpdateExclusiveLock"
+					}
+					w := rowWrite(0)
+					if n.GetRemoveType() == pg_query.ObjectType_OBJECT_TABLE {
+						w = dropsTable
+					}
+					out.requests = append(out.requests, rawRelationRequest{name: identifierName(names(parts)), mode: mode, write: w, index: n.GetRemoveType() == pg_query.ObjectType_OBJECT_INDEX})
+				case pg_query.ObjectType_OBJECT_TRIGGER:
+					if len(parts) > 1 {
+						out.requests = append(out.requests, rawRelationRequest{name: identifierName(names(parts[:len(parts)-1])), mode: "AccessExclusiveLock"})
+					}
+				}
+			}
+		case *pg_query.FuncCall:
+			out.calls = append(out.calls, functionCall{name: names(n.GetFuncname()), argc: len(n.GetArgs())})
+		}
+	})
+	walk(root, func(m protoreflect.Message) {
+		v, ok := m.Interface().(*pg_query.RangeVar)
+		if !ok || targets[v] || ctes[v] {
+			return
+		}
+		add(v, "AccessShareLock", 0, true, false, false)
+	})
+	return out
+}
+
+// cteRangeVars marks references to CTEs, not physical relations. Scope matters: the base
+// relation in WITH a AS (SELECT * FROM a) is not the CTE, nor is an outer b hidden by a
+// nested WITH b. walk remains the common traversal for all effect and name extraction.
+func cteRangeVars(root protoreflect.Message) map[*pg_query.RangeVar]bool {
+	found := map[*pg_query.RangeVar]bool{}
+	var visit func(protoreflect.Message, map[string]bool)
+	visit = func(m protoreflect.Message, scope map[string]bool) {
+		if m == nil || !m.IsValid() {
+			return
+		}
+		if relation, ok := m.Interface().(*pg_query.RangeVar); ok {
+			if relation.GetSchemaname() == "" && relation.GetCatalogname() == "" && scope[relation.GetRelname()] {
+				found[relation] = true
+			}
+			return
+		}
+		var with *pg_query.WithClause
+		if owner, ok := m.Interface().(interface{ GetWithClause() *pg_query.WithClause }); ok {
+			with = owner.GetWithClause()
+		}
+		if with != nil {
+			local := make(map[string]bool, len(scope)+len(with.GetCtes()))
+			for name := range scope {
+				local[name] = true
+			}
+			if with.GetRecursive() {
+				for _, node := range with.GetCtes() {
+					local[node.GetCommonTableExpr().GetCtename()] = true
+				}
+			}
+			for _, node := range with.GetCtes() {
+				cte := node.GetCommonTableExpr()
+				visit(cte.GetCtequery().ProtoReflect(), local)
+				local[cte.GetCtename()] = true
+			}
+			scope = local
+		}
+		m.Range(func(fd protoreflect.FieldDescriptor, value protoreflect.Value) bool {
+			if fd.Kind() != protoreflect.MessageKind || (with != nil && fd.Name() == "with_clause") {
+				return true
+			}
+			if fd.IsList() {
+				list := value.List()
+				for i := range list.Len() {
+					visit(list.Get(i).Message(), scope)
+				}
+			} else {
+				visit(value.Message(), scope)
+			}
+			return true
+		})
+	}
+	visit(root, nil)
+	return found
+}
+
+func lockModeName(mode int32) string {
+	modes := [...]string{"", "AccessShareLock", "RowShareLock", "RowExclusiveLock", "ShareUpdateExclusiveLock", "ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"}
+	if mode > 0 && int(mode) < len(modes) {
+		return modes[mode]
+	}
+	return "unknown lock mode " + strconv.Itoa(int(mode))
+}
+
+func timeoutChange(s statement) (EffectiveLockTimeout, bool) {
+	if s.tree.GetDiscardStmt() != nil {
+		return unknownLockTimeout(firstLine(s.text)), true
+	}
+	v := s.tree.GetVariableSetStmt()
+	if v == nil || (v.GetName() != "lock_timeout" && v.GetKind() != pg_query.VariableSetKind_VAR_RESET_ALL) {
+		return EffectiveLockTimeout{}, false
+	}
+	if v.GetKind() != pg_query.VariableSetKind_VAR_SET_VALUE || len(v.GetArgs()) != 1 {
+		return unknownLockTimeout(firstLine(s.text)), true
+	}
+	c := v.GetArgs()[0].GetAConst()
+	var value string
+	switch n := c.GetVal().(type) {
+	case *pg_query.A_Const_Sval:
+		value = n.Sval.GetSval()
+	case *pg_query.A_Const_Ival:
+		value = strconv.FormatInt(int64(n.Ival.GetIval()), 10)
+	case *pg_query.A_Const_Fval:
+		value = n.Fval.GetFval()
+	default:
+		return unknownLockTimeout(firstLine(s.text)), true
+	}
+	duration, err := parseLockDuration(value)
+	if err != nil {
+		return unknownLockTimeout(firstLine(s.text) + ": " + err.Error()), true
+	}
+	return EffectiveLockTimeout{Known: true, Duration: duration}, true
+}
+
+func parseLockDuration(value string) (time.Duration, error) {
+	value = strings.TrimSpace(value)
+	if number, err := strconv.ParseInt(value, 10, 64); err == nil {
+		if number < 0 || number > int64(maxLockTimeout/time.Millisecond) {
+			return 0, fmt.Errorf("invalid lock_timeout %q", value)
+		}
+		return time.Duration(number) * time.Millisecond, nil
+	}
+	value = strings.ReplaceAll(value, " ", "")
+	if strings.HasSuffix(value, "min") {
+		value = strings.TrimSuffix(value, "min") + "m"
+	}
+	multiplier := time.Duration(1)
+	if strings.HasSuffix(value, "d") {
+		value = strings.TrimSuffix(value, "d") + "h"
+		multiplier = 24
+	}
+	d, err := time.ParseDuration(value)
+	if err != nil || d < 0 || d > maxLockTimeout/multiplier {
+		return 0, fmt.Errorf("invalid lock_timeout %q", value)
+	}
+	d *= multiplier
+	if d%time.Millisecond != 0 {
+		return 0, fmt.Errorf("cannot prove the rounded millisecond lock_timeout %q", value)
+	}
+	return d, nil
+}
