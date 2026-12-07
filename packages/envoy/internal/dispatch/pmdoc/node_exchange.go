@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -32,25 +33,26 @@ import (
 //	<the envelope of each of its children, in order>
 //	<N+d colons>
 //
-// The header is canonical JSON of the block's attributes but its id (attrs), its id, its kind
-// (ElementKind: a node of the Proof schema or a typed block), its base revision and its type. The
-// body is the text the block owns (exchangeBodyOf): a paragraph's or a heading's inline content as
-// the canonical rendering writes a paragraph's (the heading's level is its attribute), a code
-// block's or front matter's text exactly, and nothing for every other block, whose content is its
-// children. One line feed after the body frames it: an empty body is one empty line, and a body
-// ending in line feeds keeps each of them. N is the greater of three and one more than the longest
-// run of colons that opens a line of any body, so no line of a body is a delimiter, whatever it
-// holds; a reader takes N from the first block's opening line.
+// The header is canonical JSON of the block's attributes but its id, in the JSON form Node.JSON
+// writes them in (attrs), its id, its kind (ElementKind: a node of the Proof schema or a typed
+// block), its base revision and its type. The body is the text the block owns (exchangeBodyOf): a
+// paragraph's or a heading's inline content as the canonical rendering writes a paragraph's (the
+// heading's level is its attribute), a code block's or front matter's text exactly, and nothing
+// for every other block, whose content is its children. One line feed after the body frames it:
+// an empty body is one empty line, and a body ending in line feeds keeps each of them. N is the
+// greater of three and one more than the longest run of colons that opens a line of any body, so
+// no line of a body is a delimiter, whatever it holds; a reader takes N from the first block's
+// opening line.
 //
-// So an exchange carries every block, its id and every attribute as the tree holds them, and code
-// and front matter byte for byte, but a paragraph's or a heading's inline content only as its
-// canonical inline projection: what the canonical rendering writes of it (asWritten), which is all
-// ParseExchange reads back. Four distinctions inside such a block do not survive it: a hard break
-// marked isInline, written as a space; a line feed inside a text node, written as a hard break, or
-// as nothing where only white space follows it in its block; adjacent text runs under the same
-// marks, written as one run; and the anchor and record marks, which the rendering does not write
-// (renderedMarkTypes). A tree holding any of them reads back as its projection, which is then
-// written again to the same bytes.
+// So an exchange carries every block, its id and every attribute as its typed attributes hold it,
+// a null apart from an attribute left out, and code and front matter byte for byte, but a
+// paragraph's or a heading's inline content only as its canonical inline projection: what the
+// canonical rendering writes of it (asWritten), which is all ParseExchange reads back. Four
+// distinctions inside such a block do not survive it: a hard break marked isInline, written as a
+// space; a line feed inside a text node, written as a hard break, or as nothing where only white
+// space follows it in its block; adjacent text runs under the same marks, written as one run; and
+// the anchor and record marks, which the rendering does not write (renderedMarkTypes). A tree
+// holding any of them reads back as its projection, which is then written again to the same bytes.
 //
 // Canonical JSON writes object keys in byte order and escapes a string as encoding/json does with
 // HTML escaping off. A reader takes a header only in that spelling, so one exchange has one
@@ -101,14 +103,17 @@ type Exchange struct {
 	Revisions map[string]string
 }
 
-// exchangeEnvelopeHeader is an envelope's header, its fields in the byte order of their names, so
-// encoding/json writes its keys in that order.
+// exchangeEnvelopeHeader is an envelope's header, its fields in the byte order of their JSON
+// names, so encoding/json writes its keys in that order. Attributes is the block's attributes but
+// its id in the JSON form Node.JSON writes them in (Attrs.asMap), which decodeNodeAttrs reads back
+// into the same typed attributes; a number that is not finite, which JSON cannot write, is refused
+// rather than written as null.
 type exchangeEnvelopeHeader struct {
-	Attrs    Attrs       `json:"attrs"`
-	ID       string      `json:"id"`
-	Kind     ElementKind `json:"kind"`
-	Revision string      `json:"revision"`
-	Type     string      `json:"type"`
+	Attributes map[string]any `json:"attrs"`
+	ID         string         `json:"id"`
+	Kind       ElementKind    `json:"kind"`
+	Revision   string         `json:"revision"`
+	Type       string         `json:"type"`
 }
 
 // RenderExchange writes doc, a valid tree whose every block holds an id of its own, as the
@@ -195,15 +200,9 @@ func (w *exchangeWriter) collect(block *Node, depth int) error {
 	if !ok {
 		return fmt.Errorf("%w: %q is no block", ErrSchema, block.Type)
 	}
-	id := block.Attrs[BlockIDAttr].(string)
-	attrs := make(Attrs, len(block.Attrs))
-	for name, value := range block.Attrs {
-		if name != BlockIDAttr {
-			attrs[name] = value
-		}
-	}
+	id := block.ID()
 	if kind == NodeElement {
-		if fault := exchangeAttributeFault(block.Type, attrs); fault != "" {
+		if fault := exchangeAttributeFault(block.Type, block.Attrs); fault != "" {
 			return fmt.Errorf("%w: block %q: %s", ErrSchema, id, fault)
 		}
 	}
@@ -211,7 +210,10 @@ func (w *exchangeWriter) collect(block *Node, depth int) error {
 	if exchangeValueFault(revision) {
 		return fmt.Errorf("%w: the revision of block %q holds U+0000 or is not UTF-8", ErrExchange, id)
 	}
-	header, err := exchangeJSON(exchangeEnvelopeHeader{Attrs: attrs, ID: id, Kind: kind, Revision: revision, Type: block.Type})
+	// exchangeTreeError held every block to an id of its own, so the JSON form holds it.
+	attrs := block.Attrs.asMap(block.Type, false)
+	delete(attrs, BlockIDAttr)
+	header, err := exchangeJSON(exchangeEnvelopeHeader{Attributes: attrs, ID: id, Kind: kind, Revision: revision, Type: block.Type})
 	if err != nil {
 		return fmt.Errorf("%w: %s %q: %v", ErrSchema, BlockNoun(block.Type), id, err)
 	}
@@ -499,25 +501,26 @@ func delimits(line string, fence int, rest string) bool {
 
 // exchangeBlockName is how a refusal names block: its type and its id.
 func exchangeBlockName(block *Node) string {
-	return fmt.Sprintf("%s %q", BlockNoun(block.Type), block.Attrs[BlockIDAttr])
+	return fmt.Sprintf("%s %q", BlockNoun(block.Type), block.ID())
 }
 
-// open reads an opening line's header, value, into the block it opens, its attributes those the
-// header names and its id. The header is the block's: its id is no other block's, its type is one
-// of a block the installed manifest declares, its kind is that type's, and a built-in block's
+// open reads an opening line's header, value, into the block it opens: its id, and its attributes
+// those the header names, decoded into their typed fields as their JSON form is
+// (decodeNodeAttrs). The header is the block's: its id is no other block's, its type is one of a
+// block the installed manifest declares, its kind is that type's, and a built-in block's
 // attributes are the ones its writers give it (exchangeBuiltInAttributes).
 func (p *exchangeReader) open(value string) (*Node, error) {
 	var header exchangeEnvelopeHeader
 	if err := decodeExchangeJSON(value, &header); err != nil {
 		return nil, p.refusal("the block's header: %v", err)
 	}
-	if header.Attrs == nil {
+	if header.Attributes == nil {
 		return nil, p.refusal("the block's attrs are null; a block holding none writes {}")
 	}
-	if _, named := header.Attrs[BlockIDAttr]; named {
+	if _, named := header.Attributes[BlockIDAttr]; named {
 		return nil, p.refusal("the block's attrs name %q; a block's id is its header's id", BlockIDAttr)
 	}
-	if exchangeValueFault(header.Attrs) || exchangeValueFault(header.ID) || exchangeValueFault(header.Revision) || exchangeValueFault(header.Type) {
+	if exchangeValueFault(header.Attributes) || exchangeValueFault(header.ID) || exchangeValueFault(header.Revision) || exchangeValueFault(header.Type) {
 		return nil, p.refusal("the block's header holds U+0000, which no document holds")
 	}
 	if header.ID == "" {
@@ -536,15 +539,16 @@ func (p *exchangeReader) open(value string) (*Node, error) {
 	if header.Kind != kind {
 		return nil, p.refusal("a %s is a %s, and its header names kind %q", BlockNoun(header.Type), kind, header.Kind)
 	}
+	block := &Node{Type: header.Type, Attrs: decodeNodeAttrs(header.Type, header.Attributes, false, false)}
 	if kind == NodeElement {
-		if fault := exchangeAttributeFault(header.Type, header.Attrs); fault != "" {
+		if fault := exchangeAttributeFault(header.Type, block.Attrs); fault != "" {
 			return nil, fmt.Errorf("%w: exchange line %d: %s", ErrSchema, p.line, fault)
 		}
 	}
 	p.ids[header.ID] = p.line
 	p.revisions[header.ID] = header.Revision
-	header.Attrs[BlockIDAttr] = header.ID
-	return &Node{Type: header.Type, Attrs: header.Attrs}, nil
+	block.SetID(header.ID)
+	return block, nil
 }
 
 // own gives block the text its envelope's body, starting at line, holds (exchangeBodyOf), and
@@ -719,83 +723,83 @@ func exchangeKind(typeName string) (ElementKind, bool) {
 	return "", false
 }
 
-// exchangeAttribute is the shape of one attribute of a built-in block: holds reports whether a
-// value, as JSON reads it or as a tree holds it (num reads its numbers), has the shape, and want
-// says the shape as a refusal names it.
+// exchangeAttribute is the rule one attribute of a built-in block is held to past the type of its
+// typed field (nodeAttrCodecs), which a value of another type never reaches: the decoder keeps
+// such a value in carried, and the exchange refuses it. null says whether the attribute may be
+// null, holds whether a held value, of its field's type, has the shape (nil where every value its
+// field holds has it), and want says the shape as a refusal names it.
 type exchangeAttribute struct {
+	null  bool
 	holds func(value any) bool
 	want  string
 }
 
+// admits reports whether entry, an attribute as Attrs.appendEntries lists it, has the shape: a
+// value its typed field holds (attrEntry.core), null only where the rule takes null, and a held
+// value that holds takes.
+func (a exchangeAttribute) admits(entry attrEntry) bool {
+	switch {
+	case !entry.core:
+		return false
+	case entry.value == nil:
+		return a.null
+	}
+	return a.holds == nil || a.holds(entry.value)
+}
+
 // exchangeBuiltInAttributes is, by type, each attribute a built-in block holds besides its id, in
 // the shape its two writers give it: the parser (parseBlock, parseList, parseListItem,
-// parseTableRow) and the browser editor, whose schema declares it (displayNodeDefaults) and which
+// parseTableRow) and the browser editor, whose schema declares it (nodeAttrCodecs) and which
 // alone writes some of its values, such as an ordered item's label and type, a heading's slug and
 // a column's width. A built-in block of a type it does not name holds no attribute but its id. The
 // canonical rendering writes several of these values as they are, so each shape is one it writes
-// back as the block alone: a heading's level is the number of its marker's #s, one to six; a code
-// block's language is the first word of its opening fence's info string, so it is a word that
-// fence reads back as written (fenceLanguageReadsBack); and an ordered list's first number is
-// written in the nine digits at most that both parsers read as a list's first number. A cell's
-// colspan and rowspan are the editor's as it stores them, whole numbers of 1 or more, of which the
-// rendering writes at most maxColspan columns and the rows its table has left (tableGrid).
+// back as the block alone: a heading's level is the number of its marker's #s, one to six, and an
+// ordered list's first number is written in the nine digits at most that both parsers read as a
+// list's first number, the values those typed fields' decoders take (coreHeadingLevel,
+// coreListOrder), which a value written to the field in Go is held to as well; and a code block's
+// language is the first word of its opening fence's info string, so it is a word that fence reads
+// back as written (fenceLanguageReadsBack). A cell's colspan and rowspan are the editor's as it
+// stores them, whole numbers of 1 or more, of which the rendering writes at most maxColspan columns
+// and the rows its table has left (tableGrid), and its widths are numbers JSON writes, none of them
+// NaN or an infinity.
 var exchangeBuiltInAttributes = func() map[string]map[string]exchangeAttribute {
-	text := exchangeAttribute{want: "a string", holds: func(value any) bool {
-		_, ok := value.(string)
-		return ok
-	}}
-	flag := exchangeAttribute{want: "true or false", holds: func(value any) bool {
-		_, ok := value.(bool)
-		return ok
-	}}
+	text := exchangeAttribute{want: "a string"}
+	flag := exchangeAttribute{want: "true or false"}
+	decodes := func(decode func(any) (float64, bool)) func(any) bool {
+		return func(value any) bool {
+			_, ok := decode(value)
+			return ok
+		}
+	}
 	span := exchangeAttribute{want: "a whole number of 1 or more", holds: func(value any) bool {
-		return wholeNumberIn(value, 1, math.MaxFloat64)
+		number := value.(float64)
+		return number == math.Trunc(number) && 1 <= number && number <= math.MaxFloat64
 	}}
 	cell := map[string]exchangeAttribute{
-		"alignment": {want: "null or a string", holds: func(value any) bool {
-			_, ok := value.(string)
-			return ok || value == nil
-		}},
-		"colspan": span,
-		"colwidth": {want: "null or a list of numbers", holds: func(value any) bool {
-			widths, ok := value.([]any)
-			if !ok {
-				return value == nil
-			}
-			for _, width := range widths {
-				if math.IsNaN(num(width, math.NaN())) {
-					return false
-				}
-			}
-			return true
+		"alignment": {null: true, want: "null or a string"},
+		"colspan":   span,
+		"colwidth": {null: true, want: "null or a list of numbers", holds: func(value any) bool {
+			return !slices.ContainsFunc(value.([]float64), nonfiniteAttrNumber)
 		}},
 		"rowspan": span,
 	}
 	return map[string]map[string]exchangeAttribute{
 		"heading": {
-			"id": text,
-			"level": {want: "a whole number from 1 to 6", holds: func(value any) bool {
-				return wholeNumberIn(value, 1, 6)
-			}},
+			"id":    text,
+			"level": {want: "a whole number from 1 to 6", holds: decodes(coreHeadingLevel)},
 		},
 		"code_block": {
-			"language": {want: "null or a word its opening fence reads back as written", holds: func(value any) bool {
-				language, ok := value.(string)
-				return ok && fenceLanguageReadsBack(language) || value == nil
+			"language": {null: true, want: "null or a word its opening fence reads back as written", holds: func(value any) bool {
+				return fenceLanguageReadsBack(value.(string))
 			}},
 		},
 		"bullet_list": {"spread": flag},
 		"ordered_list": {
-			"order": {want: "a whole number from 0 to 999999999", holds: func(value any) bool {
-				return wholeNumberIn(value, 0, 999_999_999)
-			}},
+			"order":  {want: "a whole number from 0 to 999999999", holds: decodes(coreListOrder)},
 			"spread": flag,
 		},
 		"list_item": {
-			"checked": {want: "null, true or false", holds: func(value any) bool {
-				_, ok := value.(bool)
-				return ok || value == nil
-			}},
+			"checked":  {null: true, want: "null, true or false"},
 			"label":    text,
 			"listType": text,
 			"spread":   flag,
@@ -804,8 +808,7 @@ var exchangeBuiltInAttributes = func() map[string]map[string]exchangeAttribute {
 		"table_cell":   cell,
 		"footnote_definition": {
 			"label": {want: "a string that is not empty", holds: func(value any) bool {
-				label, ok := value.(string)
-				return ok && label != ""
+				return value != ""
 			}},
 		},
 	}
@@ -829,50 +832,49 @@ func fenceLanguageReadsBack(language string) bool {
 	return language[0] != codeFenceChar(language) && !languageDecodes(language)
 }
 
-// wholeNumberIn reports whether value is a whole number from least to most, a number as JSON
-// reads it or as a tree holds it (num). num reads a value that is no number as NaN, which is no
-// whole number.
-func wholeNumberIn(value any, least, most float64) bool {
-	number := num(value, math.NaN())
-	return number == math.Trunc(number) && least <= number && number <= most
-}
-
-// exchangeAttributeFault says how attrs, a built-in block's attributes but its id, break
-// exchangeBuiltInAttributes: the first of them in byte order, the empty name among them, that a
-// block of type typeName holds no attribute of, or holds in another shape; "" where none does.
+// exchangeAttributeFault says how attrs, a built-in block's, break exchangeBuiltInAttributes: the
+// first attribute but the id in byte order, the empty name among them, that a block of type
+// typeName holds no attribute of, or holds in another shape, a value its typed field does not hold
+// among them; "" where none does.
 func exchangeAttributeFault(typeName string, attrs Attrs) string {
 	declared := exchangeBuiltInAttributes[typeName]
-	var fault string
+	var fault attrEntry
 	found := false
-	for name, value := range attrs {
-		if found && name >= fault {
+	for _, entry := range attrs.appendEntries(nil, typeName, false) {
+		if entry.name == BlockIDAttr || found && entry.name >= fault.name {
 			continue
 		}
-		if attribute, ok := declared[name]; !ok || !attribute.holds(value) {
-			fault, found = name, true
+		if attribute, ok := declared[entry.name]; !ok || !attribute.admits(entry) {
+			fault, found = entry, true
 		}
 	}
 	if !found {
 		return ""
 	}
-	attribute, ok := declared[fault]
+	attribute, ok := declared[fault.name]
 	if !ok {
-		return fmt.Sprintf("%s holds no attribute %q", blockName(typeName), fault)
+		return fmt.Sprintf("%s holds no attribute %q", blockName(typeName), fault.name)
 	}
-	value, _ := exchangeJSON(attrs[fault])
-	return fmt.Sprintf("%s holds %s as its %q, which is %s", blockName(typeName), openingWords(string(value)), fault, attribute.want)
+	value, _ := exchangeJSON(fault.value)
+	return fmt.Sprintf("%s holds %s as its %q, which is %s", blockName(typeName), openingWords(string(value)), fault.name, attribute.want)
 }
 
 // exchangeTreeError refuses doc, a valid tree, where a block has no id of its own or shares one
 // (storedBlockID), or where a text, an attribute or a written mark's attribute holds U+0000 or a
-// string that is not UTF-8 (exchangeValueFault): the exchange writes each as it is.
+// string that is not UTF-8 (exchangeValueFault, exchangeAttributesFault): the exchange writes each
+// as it is.
 func exchangeTreeError(doc *Node) error {
 	seen := make(map[string]struct{})
+	var entries []attrEntry
 	var refusal error
 	Walk(doc, func(node *Node) bool {
-		faulty := exchangeValueFault(node.Text) || exchangeValueFault(node.Attrs)
+		entries = node.Attrs.appendEntries(entries[:0], node.Type, false)
+		faulty := exchangeValueFault(node.Text) || exchangeAttributesFault(entries)
 		for _, mark := range node.Marks {
-			faulty = faulty || renderedMarkTypes[mark.Type] && exchangeValueFault(mark.Attrs)
+			if !faulty && renderedMarkTypes[mark.Type] {
+				entries = mark.Attrs.appendEntries(entries[:0], mark.Type, appendAttrs)
+				faulty = exchangeAttributesFault(entries)
+			}
 		}
 		if faulty {
 			refusal = fmt.Errorf("%w: a %q node holds U+0000 or a string that is not UTF-8, which the exchange writes as it is", ErrSchema, node.Type)
@@ -904,6 +906,18 @@ func exchangeHeaderFault(header ExchangeHeader) bool {
 	return exchangeValueFault(header.Base) || exchangeValueFault(header.Document)
 }
 
+// exchangeAttributesFault reports whether an attribute of entries, as Attrs.appendEntries and
+// MarkAttrs.appendEntries list a node's or a mark's, holds U+0000 or a byte that is not UTF-8 in
+// its name or in a string inside its value (exchangeValueFault).
+func exchangeAttributesFault(entries []attrEntry) bool {
+	for _, entry := range entries {
+		if exchangeValueFault(entry.name) || exchangeValueFault(entry.value) {
+			return true
+		}
+	}
+	return false
+}
+
 // exchangeValueFault reports whether value, or a string, key or item inside it, holds U+0000 or a
 // byte that is not UTF-8 (exchangeTextFault).
 func exchangeValueFault(value any) bool {
@@ -923,8 +937,6 @@ func exchangeValueFault(value any) bool {
 				return true
 			}
 		}
-	case Attrs:
-		return exchangeValueFault(map[string]any(current))
 	case map[string]any:
 		for key, item := range current {
 			if exchangeValueFault(key) || exchangeValueFault(item) {

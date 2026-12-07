@@ -113,29 +113,31 @@ func engineTrees(t *testing.T) []namedTree {
 
 // exchangeDifference is the first way got, an exchange read back, holds a block of want otherwise
 // than want does, or "" where it holds every one as want does: a block of another type or id, an
-// attribute lost, gained or of another value, each by its presence, so a null held is not an
-// attribute left out, another count of blocks, or a textblock whose content differs. The trees are
-// walked in step, so the answer names the block where they part.
+// attribute lost, gained or of another value, each compared in the JSON form of the typed
+// attributes (Attrs.asMap) by its presence, so a null held is not an attribute left out, though
+// Equal reads the two alike, another count of blocks, or a textblock whose content differs. The
+// trees are walked in step, so the answer names the block where they part.
 func exchangeDifference(want, got *Node) string {
+	wantAttrs, gotAttrs := want.Attrs.asMap(want.Type, false), got.Attrs.asMap(got.Type, false)
 	name := "the document"
 	if want.Type != "doc" {
-		name = fmt.Sprintf("%s %q", want.Type, want.Attrs[BlockIDAttr])
+		name = fmt.Sprintf("%s %q", want.Type, wantAttrs[BlockIDAttr])
 	}
-	if got.Type != want.Type || !reflect.DeepEqual(got.Attrs[BlockIDAttr], want.Attrs[BlockIDAttr]) {
-		return fmt.Sprintf("%s reads back as %s %q", name, got.Type, got.Attrs[BlockIDAttr])
+	if got.Type != want.Type || !reflect.DeepEqual(gotAttrs[BlockIDAttr], wantAttrs[BlockIDAttr]) {
+		return fmt.Sprintf("%s reads back as %s %q", name, got.Type, gotAttrs[BlockIDAttr])
 	}
-	for _, key := range slices.Sorted(maps.Keys(want.Attrs)) {
-		held, ok := got.Attrs[key]
+	for _, key := range slices.Sorted(maps.Keys(wantAttrs)) {
+		held, ok := gotAttrs[key]
 		if !ok {
-			return fmt.Sprintf("%s lost attribute %q, %#v", name, key, want.Attrs[key])
+			return fmt.Sprintf("%s lost attribute %q, %#v", name, key, wantAttrs[key])
 		}
-		if !reflect.DeepEqual(normalizeJSON(held), normalizeJSON(want.Attrs[key])) {
-			return fmt.Sprintf("attribute %q of %s is %#v, read back as %#v", key, name, want.Attrs[key], held)
+		if !reflect.DeepEqual(held, wantAttrs[key]) {
+			return fmt.Sprintf("attribute %q of %s is %#v, read back as %#v", key, name, wantAttrs[key], held)
 		}
 	}
-	for _, key := range slices.Sorted(maps.Keys(got.Attrs)) {
-		if _, ok := want.Attrs[key]; !ok {
-			return fmt.Sprintf("%s gained attribute %q, %#v", name, key, got.Attrs[key])
+	for _, key := range slices.Sorted(maps.Keys(gotAttrs)) {
+		if _, ok := wantAttrs[key]; !ok {
+			return fmt.Sprintf("%s gained attribute %q, %#v", name, key, gotAttrs[key])
 		}
 	}
 	wantBlocks, wantContent := splitExchangeContent(want.Children)
@@ -258,7 +260,7 @@ func exchangeHeldValues(t *testing.T, block string, attribute BlockAttribute) []
 // holds, under the name its id carries.
 type exchangeVariant struct {
 	name  string
-	attrs Attrs
+	attrs BlockValues
 }
 
 // exchangeAttributeVariants is the blocks of typ the schema fixture holds: one holding no
@@ -268,8 +270,8 @@ type exchangeVariant struct {
 // each attribute's i-th value, so each value of each attribute stands in one block.
 func exchangeAttributeVariants(t *testing.T, typ BlockTypeSchema) []exchangeVariant {
 	t.Helper()
-	variants := []exchangeVariant{{name: "absent", attrs: Attrs{}}}
-	nulls, defaults := Attrs{}, Attrs{}
+	variants := []exchangeVariant{{name: "absent", attrs: BlockValues{}}}
+	nulls, defaults := BlockValues{}, BlockValues{}
 	held := 0
 	for _, attribute := range typ.Attributes {
 		if nullReadsAbsent(typ, attribute, nil) {
@@ -287,7 +289,7 @@ func exchangeAttributeVariants(t *testing.T, typ BlockTypeSchema) []exchangeVari
 		variants = append(variants, exchangeVariant{name: "default", attrs: defaults})
 	}
 	for index := range held {
-		attrs := Attrs{}
+		attrs := BlockValues{}
 		for _, attribute := range typ.Attributes {
 			values := exchangeHeldValues(t, typ.Name, attribute)
 			attrs[attribute.Name] = values[index%len(values)]
@@ -369,7 +371,7 @@ const exchangeBuiltInMarkdown = "---\n" +
 // variant's attributes, and the shapes only a tree holds added (addExchangeOnlyShapes).
 func exchangeSchemaFixture(t *testing.T) *Node {
 	t.Helper()
-	variants := map[string]Attrs{}
+	variants := map[string]BlockValues{}
 	var markdown strings.Builder
 	markdown.WriteString(exchangeBuiltInMarkdown)
 	for _, typ := range installedSchema(t).Types {
@@ -397,10 +399,9 @@ func exchangeSchemaFixture(t *testing.T) *Node {
 		t.Fatalf("parse the schema fixture: %v\n%s", err, markdown.String())
 	}
 	Walk(doc, func(node *Node) bool {
-		id, _ := node.Attrs[BlockIDAttr].(string)
+		id := node.ID()
 		if attrs, ok := variants[id]; ok {
-			node.Attrs = maps.Clone(attrs)
-			node.Attrs[BlockIDAttr] = id
+			node.Attrs = Attrs{BlockID: Some(id), Block: maps.Clone(attrs)}
 			delete(variants, id)
 		}
 		return true
@@ -422,7 +423,7 @@ func exchangeSchemaFixture(t *testing.T) *Node {
 // of markdown writes. Each block's id is outside ASCII.
 func addExchangeOnlyShapes(t *testing.T, doc *Node) {
 	t.Helper()
-	empty := func(id string) *Node { return &Node{Type: "paragraph", Attrs: Attrs{BlockIDAttr: id}} }
+	empty := func(id string) *Node { return &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some(id)}} }
 	var list, table, quoted *Node
 	Walk(doc, func(node *Node) bool {
 		switch {
@@ -440,25 +441,27 @@ func addExchangeOnlyShapes(t *testing.T, doc *Node) {
 	}
 	list.Children = append(list.Children, &Node{
 		Type:     "list_item",
-		Attrs:    Attrs{BlockIDAttr: "empty-item-∅", "checked": nil, "label": "•", "listType": "bullet", "spread": false},
+		Attrs:    Attrs{BlockID: Some("empty-item-∅"), Core: ListItemAttrs{Checked: Null[bool](), Label: Some("•"), ListType: Some("bullet"), Spread: Some(false)}},
 		Children: []*Node{empty("empty-item-text-∅")},
 	})
 	spanned := table.Children[1].Children[0]
-	spanned.Attrs["colspan"], spanned.Attrs["rowspan"], spanned.Attrs["colwidth"] = 2, 2, []any{120, 80}
-	table.Children = append(table.Children, &Node{Type: "table_row", Attrs: Attrs{BlockIDAttr: "empty-row-∅"}})
+	cell := attrsOf[TableCellAttrs](spanned.Attrs.Core)
+	cell.Colspan, cell.Rowspan, cell.Colwidth = Some(2.0), Some(2.0), Some([]float64{120, 80})
+	spanned.Attrs.Core = cell
+	table.Children = append(table.Children, &Node{Type: "table_row", Attrs: Attrs{BlockID: Some("empty-row-∅")}})
 	quoted.Marks = append(quoted.Marks,
-		Mark{Type: "proofFlagged", Attrs: Attrs{"id": "f1", "by": "user:zoe"}},
-		Mark{Type: "proofApproved", Attrs: Attrs{"id": "p1", "by": "user:zoe"}},
-		Mark{Type: "proofAuthored", Attrs: Attrs{"by": "user:zoe"}},
+		Mark{Type: "proofFlagged", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("f1"), By: Some("user:zoe")}}},
+		Mark{Type: "proofApproved", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("p1"), By: Some("user:zoe")}}},
+		Mark{Type: "proofAuthored", Attrs: MarkAttrs{Core: RecordMarkAttrs{By: Some("user:zoe")}}},
 	)
 	sortMarks(quoted.Marks)
 	doc.Children = slices.Insert(doc.Children, 2,
 		empty("empty-1-∅"), empty("empty-2-∅"),
-		&Node{Type: "blockquote", Attrs: Attrs{BlockIDAttr: "empty-quote-∅"}, Children: []*Node{empty("empty-quote-text-∅")}},
-		&Node{Type: "code_block", Attrs: Attrs{BlockIDAttr: "empty-code-∅", "language": nil}},
-		&Node{Type: "code_block", Attrs: Attrs{BlockIDAttr: "trailing-code-∅", "language": "text"}, Children: []*Node{{Type: "text", Text: "two line feeds end me\n\n"}}},
-		&Node{Type: "heading", Attrs: Attrs{BlockIDAttr: "broken-heading-∅", "level": 3, "id": ""}, Children: []*Node{
-			{Type: "text", Text: "a third level"}, {Type: "hardbreak", Attrs: Attrs{"isInline": false}}, {Type: "text", Text: "on two lines"},
+		&Node{Type: "blockquote", Attrs: Attrs{BlockID: Some("empty-quote-∅")}, Children: []*Node{empty("empty-quote-text-∅")}},
+		&Node{Type: "code_block", Attrs: Attrs{BlockID: Some("empty-code-∅"), Core: CodeBlockAttrs{Language: Null[string]()}}},
+		&Node{Type: "code_block", Attrs: Attrs{BlockID: Some("trailing-code-∅"), Core: CodeBlockAttrs{Language: Some("text")}}, Children: []*Node{{Type: "text", Text: "two line feeds end me\n\n"}}},
+		&Node{Type: "heading", Attrs: Attrs{BlockID: Some("broken-heading-∅"), Core: HeadingAttrs{ID: Some(""), Level: Some(3.0)}}, Children: []*Node{
+			{Type: "text", Text: "a third level"}, {Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}, {Type: "text", Text: "on two lines"},
 		}},
 	)
 }
@@ -499,7 +502,7 @@ func TestExchangeInventoryCoversEverySchemaBlockAndAttribute(t *testing.T) {
 		t.Parallel()
 		fixture := exchangeSchemaFixture(t)
 		types, markTypes := map[string]bool{}, map[string]bool{}
-		typedAttrs := map[string][]Attrs{}
+		typedAttrs := map[string][]BlockValues{}
 		var codeLines []string
 		spans, adjacentEmpty, nestedLists, outsideASCII, trailingLineFeeds := false, false, false, false, false
 		Walk(fixture, func(node *Node) bool {
@@ -508,14 +511,16 @@ func TestExchangeInventoryCoversEverySchemaBlockAndAttribute(t *testing.T) {
 				markTypes[mark.Type] = true
 			}
 			if IsTypedBlock(node.Type) {
-				typedAttrs[node.Type] = append(typedAttrs[node.Type], node.Attrs)
+				typedAttrs[node.Type] = append(typedAttrs[node.Type], node.Attrs.Block)
 			}
-			if id, _ := node.Attrs[BlockIDAttr].(string); strings.ContainsFunc(id, func(char rune) bool { return char >= utf8.RuneSelf }) {
+			if strings.ContainsFunc(node.ID(), func(char rune) bool { return char >= utf8.RuneSelf }) {
 				outsideASCII = true
 			}
 			switch node.Type {
 			case "table_cell", "table_header":
-				spans = spans || num(node.Attrs["colspan"], 1) > 1 && num(node.Attrs["rowspan"], 1) > 1 && node.Attrs["colwidth"] != nil
+				cell := attrsOf[TableCellAttrs](node.Attrs.Core)
+				_, widths := cell.Colwidth.Get()
+				spans = spans || cell.Colspan.Or(1) > 1 && cell.Rowspan.Or(1) > 1 && widths
 			case "code_block", "frontmatter":
 				text := TextContent(node)
 				codeLines = append(codeLines, strings.Split(text, "\n")...)
@@ -559,7 +564,7 @@ func TestExchangeInventoryCoversEverySchemaBlockAndAttribute(t *testing.T) {
 				}
 				equal := func(want any) func(any, bool) bool {
 					return func(value any, present bool) bool {
-						return present && reflect.DeepEqual(normalizeJSON(value), normalizeJSON(want))
+						return present && reflect.DeepEqual(value, want)
 					}
 				}
 				holds("left out", func(_ any, present bool) bool { return !present })
@@ -695,14 +700,14 @@ func TestExchangePreservesAllIdentifiedStructuralNodes(t *testing.T) {
 // smallExchangeLines spells out byte for byte.
 func smallExchangeDoc() *Node {
 	return &Node{Type: "doc", Children: []*Node{
-		{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "p-ü"}, Children: []*Node{{Type: "text", Text: "Grüße, 世界 😀"}}},
-		{Type: "bullet_list", Attrs: Attrs{BlockIDAttr: "l1", "spread": false}, Children: []*Node{
-			{Type: "list_item", Attrs: Attrs{BlockIDAttr: "i1", "checked": nil, "label": "•", "listType": "bullet", "spread": false}, Children: []*Node{
-				{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "p2"}, Children: []*Node{{Type: "text", Text: "item"}}},
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("p-ü")}, Children: []*Node{{Type: "text", Text: "Grüße, 世界 😀"}}},
+		{Type: "bullet_list", Attrs: Attrs{BlockID: Some("l1"), Core: BulletListAttrs{Spread: Some(false)}}, Children: []*Node{
+			{Type: "list_item", Attrs: Attrs{BlockID: Some("i1"), Core: ListItemAttrs{Checked: Null[bool](), Label: Some("•"), ListType: Some("bullet"), Spread: Some(false)}}, Children: []*Node{
+				{Type: "paragraph", Attrs: Attrs{BlockID: Some("p2")}, Children: []*Node{{Type: "text", Text: "item"}}},
 			}},
 		}},
-		{Type: "code_block", Attrs: Attrs{BlockIDAttr: "c1", "language": "go"}, Children: []*Node{{Type: "text", Text: ":::\nx\n"}}},
-		{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "p3"}},
+		{Type: "code_block", Attrs: Attrs{BlockID: Some("c1"), Core: CodeBlockAttrs{Language: Some("go")}}, Children: []*Node{{Type: "text", Text: ":::\nx\n"}}},
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("p3")}},
 	}}
 }
 
@@ -797,7 +802,7 @@ func TestExchangeRenderParseRenderIsByteStable(t *testing.T) {
 			{"dispatch-exchange-v1 {}\n:::::dispatch-node {}\n:::::dispatch-children\n:::::", 7},
 		} {
 			text := row.text
-			code := &Node{Type: "code_block", Attrs: Attrs{BlockIDAttr: "c", "language": nil}}
+			code := &Node{Type: "code_block", Attrs: Attrs{BlockID: Some("c"), Core: CodeBlockAttrs{Language: Null[string]()}}}
 			if text != "" {
 				code.Children = []*Node{{Type: "text", Text: text}}
 			}
@@ -934,9 +939,9 @@ func TestExchangeRenderParseRenderIsByteStable(t *testing.T) {
 		// all of it or only its first lines, which would be lost while the rest read as the
 		// paragraph. The body is the exchange's third line.
 		calling := renderExchangeForTest(t, &Node{Type: "doc", Children: []*Node{
-			{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "p"}, Children: []*Node{{Type: "text", Text: "a"}, {Type: "footnote_reference", Attrs: Attrs{"label": "n"}}}},
-			{Type: "footnote_definition", Attrs: Attrs{BlockIDAttr: "d", "label": "n"}, Children: []*Node{
-				{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "dp"}, Children: []*Node{{Type: "text", Text: "x"}}},
+			{Type: "paragraph", Attrs: Attrs{BlockID: Some("p")}, Children: []*Node{{Type: "text", Text: "a"}, {Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("n")}}}}},
+			{Type: "footnote_definition", Attrs: Attrs{BlockID: Some("d"), Core: FootnoteAttrs{Label: Some("n")}}, Children: []*Node{
+				{Type: "paragraph", Attrs: Attrs{BlockID: Some("dp")}, Children: []*Node{{Type: "text", Text: "x"}}},
 			}},
 		}})
 		indented := strings.Replace(calling, "\na[^n]\n", "\n    a[^n]\n", 1)
@@ -963,7 +968,7 @@ func TestExchangeRenderParseRenderIsByteStable(t *testing.T) {
 		paragraph := func(id, text string) *Node {
 			node := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: text}}}
 			if id != "" {
-				node.Attrs = Attrs{BlockIDAttr: id}
+				node.Attrs = Attrs{BlockID: Some(id)}
 			}
 			return node
 		}
@@ -977,11 +982,11 @@ func TestExchangeRenderParseRenderIsByteStable(t *testing.T) {
 			{"an id on two blocks", &Node{Type: "doc", Children: []*Node{paragraph("p", "a"), paragraph("p", "b")}}, exchangeTestHeader, ErrSchema},
 			{"text holding U+0000", &Node{Type: "doc", Children: []*Node{paragraph("p", "a\x00b")}}, exchangeTestHeader, ErrSchema},
 			{"text that is not UTF-8", &Node{Type: "doc", Children: []*Node{paragraph("p", "a\xffb")}}, exchangeTestHeader, ErrSchema},
-			{"an attribute holding U+0000", &Node{Type: "doc", Children: []*Node{{Type: "code_block", Attrs: Attrs{BlockIDAttr: "c", "language": "go\x00"}}}}, exchangeTestHeader, ErrSchema},
+			{"an attribute holding U+0000", &Node{Type: "doc", Children: []*Node{{Type: "code_block", Attrs: Attrs{BlockID: Some("c"), Core: CodeBlockAttrs{Language: Some("go\x00")}}}}}, exchangeTestHeader, ErrSchema},
 			{"a header naming no document", smallExchangeDoc(), ExchangeHeader{Base: "tx-41"}, ErrExchange},
 			{"a base holding U+0000", smallExchangeDoc(), ExchangeHeader{Base: "tx\x00-41", Document: exchangeTestHeader.Document}, ErrExchange},
 			{"a document holding U+0000", smallExchangeDoc(), ExchangeHeader{Base: exchangeTestHeader.Base, Document: exchangeTestHeader.Document + "\x00"}, ErrExchange},
-			{"a tree outside the schema", &Node{Type: "doc", Children: []*Node{{Type: "bullet_list", Attrs: Attrs{BlockIDAttr: "l"}, Children: []*Node{paragraph("p", "a")}}}}, exchangeTestHeader, ErrSchema},
+			{"a tree outside the schema", &Node{Type: "doc", Children: []*Node{{Type: "bullet_list", Attrs: Attrs{BlockID: Some("l")}, Children: []*Node{paragraph("p", "a")}}}}, exchangeTestHeader, ErrSchema},
 		} {
 			if _, err := RenderExchange(row.doc, row.header, exchangeRevisionOf); !errors.Is(err, row.want) {
 				t.Errorf("%s: RenderExchange = %v, want a refusal that is %v", row.name, err, row.want)
@@ -1057,15 +1062,15 @@ func TestExchangeMetadataIsDataNotAuthority(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		doc.Children[0].Attrs = Attrs{
-			BlockIDAttr: "q1", "urgency": "high", "multiple": false, "state": "answered", "answered_by": "user:zoë",
+		doc.Children[0].Attrs = Attrs{BlockID: Some("q1"), Block: BlockValues{
+			"urgency": "high", "multiple": false, "state": "answered", "answered_by": "user:zoë",
 			"answered_at": "2026-12-07T03:48:11Z", "selected": []string{"REST"}, "answer": "Ship REST.",
 			"invalid": "two option lists", "copied_from": "q0", "copied_from_document": "CORE-1/spec",
-		}
-		doc.Children[1].Attrs = Attrs{
-			BlockIDAttr: "d1", "from_ask": "dispatch://CORE-1/ask/0b6f4c0e-3d1a-4f5e-9a7b-2c8d1e0f3a4b", "replaced": false,
+		}}
+		doc.Children[1].Attrs = Attrs{BlockID: Some("d1"), Block: BlockValues{
+			"from_ask": "dispatch://CORE-1/ask/0b6f4c0e-3d1a-4f5e-9a7b-2c8d1e0f3a4b", "replaced": false,
 			"decided_by": "user:zoë", "kept_by": "user:zoë", "kept_text_sum": "e3b0c44298fc1c149afbf4c8996fb924",
-		}
+		}}
 		if err := doc.Validate(); err != nil {
 			t.Fatal(err)
 		}
@@ -1076,7 +1081,7 @@ func TestExchangeMetadataIsDataNotAuthority(t *testing.T) {
 		}
 		for _, block := range read.Doc.Children {
 			for _, attribute := range ServerAttributes(block.Type) {
-				if _, held := block.Attrs[attribute]; !held {
+				if _, held := block.Attrs.Block[attribute]; !held {
 					t.Errorf("server attribute %q of the %s reads back as left out", attribute, block.Type)
 				}
 			}
@@ -1125,15 +1130,15 @@ func TestExchangeMetadataIsDataNotAuthority(t *testing.T) {
 func TestExchangeSpendsTheWriteBudgetOnceForEachBlockAndInlineNode(t *testing.T) {
 	t.Parallel()
 	block := func(typeName, id string, children ...*Node) *Node {
-		return &Node{Type: typeName, Attrs: Attrs{BlockIDAttr: id}, Children: children}
+		return &Node{Type: typeName, Attrs: Attrs{BlockID: Some(id)}, Children: children}
 	}
 	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
 	cell := func(typeName, id string, children ...*Node) *Node {
-		return &Node{Type: typeName, Attrs: Attrs{BlockIDAttr: id, "colspan": 1, "rowspan": 1, "colwidth": nil, "alignment": nil}, Children: children}
+		return &Node{Type: typeName, Attrs: Attrs{BlockID: Some(id), Core: TableCellAttrs{Colspan: Some(1.0), Rowspan: Some(1.0), Colwidth: Null[[]float64](), Alignment: Null[string]()}}, Children: children}
 	}
-	list := &Node{Type: "bullet_list", Attrs: Attrs{BlockIDAttr: "l", "spread": false}, Children: []*Node{{
+	list := &Node{Type: "bullet_list", Attrs: Attrs{BlockID: Some("l"), Core: BulletListAttrs{Spread: Some(false)}}, Children: []*Node{{
 		Type:     "list_item",
-		Attrs:    Attrs{BlockIDAttr: "i", "checked": nil, "label": "•", "listType": "bullet", "spread": false},
+		Attrs:    Attrs{BlockID: Some("i"), Core: ListItemAttrs{Checked: Null[bool](), Label: Some("•"), ListType: Some("bullet"), Spread: Some(false)}},
 		Children: []*Node{block("paragraph", "p")},
 	}}}
 	emptyTable := block("table", "t",
@@ -1145,8 +1150,8 @@ func TestExchangeSpendsTheWriteBudgetOnceForEachBlockAndInlineNode(t *testing.T)
 		block("table_row", "r", cell("table_cell", "rc", block("paragraph", "rp", text("c")))),
 	)
 	calling := []*Node{
-		block("paragraph", "p", text("a"), &Node{Type: "footnote_reference", Attrs: Attrs{"label": "n"}}),
-		{Type: "footnote_definition", Attrs: Attrs{BlockIDAttr: "d", "label": "n"}, Children: []*Node{block("paragraph", "dp", text("x"))}},
+		block("paragraph", "p", text("a"), &Node{Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("n")}}}),
+		{Type: "footnote_definition", Attrs: Attrs{BlockID: Some("d"), Core: FootnoteAttrs{Label: Some("n")}}, Children: []*Node{block("paragraph", "dp", text("x"))}},
 	}
 	for _, row := range []struct {
 		name   string
@@ -1160,11 +1165,11 @@ func TestExchangeSpendsTheWriteBudgetOnceForEachBlockAndInlineNode(t *testing.T)
 		{"an empty quote", []*Node{block("blockquote", "q", block("paragraph", "p"))}, 2 * blockWeight, true},
 		{"an empty list item", []*Node{list}, 3 * blockWeight, true},
 		{"a callout holding an empty paragraph", []*Node{block("callout", "k", block("paragraph", "p"))}, 2 * blockWeight, true},
-		{"code alone", []*Node{{Type: "code_block", Attrs: Attrs{BlockIDAttr: "c", "language": nil}, Children: []*Node{text(strings.Repeat("a line of code\n", 200))}}}, blockWeight, true},
-		{"front matter and a rule", []*Node{{Type: "frontmatter", Attrs: Attrs{BlockIDAttr: "f"}, Children: []*Node{text("---\ntitle: t\n---")}}, block("hr", "r")}, 2 * blockWeight, false},
+		{"code alone", []*Node{{Type: "code_block", Attrs: Attrs{BlockID: Some("c"), Core: CodeBlockAttrs{Language: Null[string]()}}, Children: []*Node{text(strings.Repeat("a line of code\n", 200))}}}, blockWeight, true},
+		{"front matter and a rule", []*Node{{Type: "frontmatter", Attrs: Attrs{BlockID: Some("f")}, Children: []*Node{text("---\ntitle: t\n---")}}, block("hr", "r")}, 2 * blockWeight, false},
 		{"an empty table", []*Node{emptyTable}, 3*blockWeight + tableCellWeight, false},
 		{"a paragraph of text", []*Node{block("paragraph", "p", text("a"))}, blockWeight + inlineWeight, true},
-		{"a heading of text", []*Node{{Type: "heading", Attrs: Attrs{BlockIDAttr: "h", "level": 1, "id": ""}, Children: []*Node{text("Title")}}}, blockWeight + inlineWeight, true},
+		{"a heading of text", []*Node{{Type: "heading", Attrs: Attrs{BlockID: Some("h"), Core: HeadingAttrs{ID: Some(""), Level: Some(1.0)}}, Children: []*Node{text("Title")}}}, blockWeight + inlineWeight, true},
 		{"a table of text", []*Node{textTable}, 3*blockWeight + 2*(tableCellWeight+inlineWeight), true},
 		{"a paragraph calling a footnote", calling, (blockWeight + inlineWeight + footnoteReferenceWeight) + blockWeight + (blockWeight + inlineWeight), false},
 	} {
@@ -1323,21 +1328,21 @@ func TestCanonicalRenderingIsUnchangedByExchangeSupport(t *testing.T) {
 func TestExchangeReadsInlineContentBackAsItsCanonicalProjection(t *testing.T) {
 	t.Parallel()
 	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
-	comment := Mark{Type: "proofComment", Attrs: Attrs{"id": "c1", "by": "user:zoë"}}
-	authored := Mark{Type: "proofAuthored", Attrs: Attrs{"by": "user:zoë"}}
+	comment := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:zoë")}}}
+	authored := Mark{Type: "proofAuthored", Attrs: MarkAttrs{Core: RecordMarkAttrs{By: Some("user:zoë")}}}
 	for _, row := range []struct {
 		name              string
 		stored, projected []*Node
 	}{
 		{
 			"a hard break marked isInline",
-			[]*Node{text("a"), {Type: "hardbreak", Attrs: Attrs{"isInline": true}}, text("b")},
+			[]*Node{text("a"), {Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(true)}}}, text("b")},
 			[]*Node{text("a b")},
 		},
 		{
 			"a line feed inside a text node",
 			[]*Node{text("a\nb")},
-			[]*Node{text("a"), {Type: "hardbreak", Attrs: Attrs{"isInline": false}}, text("b")},
+			[]*Node{text("a"), {Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}, text("b")},
 		},
 		{
 			"adjacent text runs",
@@ -1353,7 +1358,7 @@ func TestExchangeReadsInlineContentBackAsItsCanonicalProjection(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			paragraph := func(children []*Node) *Node {
-				return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "p"}, Children: children}}}
+				return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Attrs: Attrs{BlockID: Some("p")}, Children: children}}}
 			}
 			stored, projected := paragraph(row.stored), paragraph(row.projected)
 			_, read := roundTripExchange(t, row.name, stored)
@@ -1379,28 +1384,29 @@ func TestExchangeReadsInlineContentBackAsItsCanonicalProjection(t *testing.T) {
 // type, a heading's slug and a column's width, read back as the exchange holds them; every other
 // value is refused (ErrSchema), naming the line of its block's header, before anything renders it.
 // RenderExchange refuses each value in a stored tree too, naming the block, so no export writes an
-// exchange its import refuses. The first two rows are values whose rendering would end the process
-// and write blocks the tree does not hold.
+// exchange its import refuses. The first row is a level a heading's typed field does not hold
+// (coreHeadingLevel), which the tree carries as written and the rendering reads as 1, and the
+// second a value whose rendering would write blocks the tree does not hold.
 func TestExchangeHoldsEachBuiltInBlockAttributeToItsShape(t *testing.T) {
 	t.Parallel()
 	paragraph := func(id, text string) *Node {
-		return &Node{Type: "paragraph", Attrs: Attrs{BlockIDAttr: id}, Children: []*Node{{Type: "text", Text: text}}}
+		return &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some(id)}, Children: []*Node{{Type: "text", Text: text}}}
 	}
 	doc := &Node{Type: "doc", Children: []*Node{
-		{Type: "heading", Attrs: Attrs{BlockIDAttr: "h", "id": "a-title", "level": 2}, Children: []*Node{{Type: "text", Text: "A title"}}},
-		{Type: "code_block", Attrs: Attrs{BlockIDAttr: "c", "language": "go"}, Children: []*Node{{Type: "text", Text: "x := 1"}}},
-		{Type: "ordered_list", Attrs: Attrs{BlockIDAttr: "o", "order": 3, "spread": false}, Children: []*Node{
-			{Type: "list_item", Attrs: Attrs{BlockIDAttr: "i", "checked": nil, "label": "3.", "listType": "ordered", "spread": false}, Children: []*Node{paragraph("ip", "third")}},
+		{Type: "heading", Attrs: Attrs{BlockID: Some("h"), Core: HeadingAttrs{ID: Some("a-title"), Level: Some(2.0)}}, Children: []*Node{{Type: "text", Text: "A title"}}},
+		{Type: "code_block", Attrs: Attrs{BlockID: Some("c"), Core: CodeBlockAttrs{Language: Some("go")}}, Children: []*Node{{Type: "text", Text: "x := 1"}}},
+		{Type: "ordered_list", Attrs: Attrs{BlockID: Some("o"), Core: OrderedListAttrs{Order: Some(3.0), Spread: Some(false)}}, Children: []*Node{
+			{Type: "list_item", Attrs: Attrs{BlockID: Some("i"), Core: ListItemAttrs{Checked: Null[bool](), Label: Some("3."), ListType: Some("ordered"), Spread: Some(false)}}, Children: []*Node{paragraph("ip", "third")}},
 		}},
-		{Type: "table", Attrs: Attrs{BlockIDAttr: "t"}, Children: []*Node{
-			{Type: "table_header_row", Attrs: Attrs{BlockIDAttr: "th-row"}, Children: []*Node{
-				{Type: "table_header", Attrs: Attrs{BlockIDAttr: "th", "alignment": "center", "colspan": 1, "colwidth": []any{120}, "rowspan": 1}, Children: []*Node{paragraph("th-p", "head")}},
+		{Type: "table", Attrs: Attrs{BlockID: Some("t")}, Children: []*Node{
+			{Type: "table_header_row", Attrs: Attrs{BlockID: Some("th-row")}, Children: []*Node{
+				{Type: "table_header", Attrs: Attrs{BlockID: Some("th"), Core: TableCellAttrs{Alignment: Some("center"), Colspan: Some(1.0), Colwidth: Some([]float64{120}), Rowspan: Some(1.0)}}, Children: []*Node{paragraph("th-p", "head")}},
 			}},
-			{Type: "table_row", Attrs: Attrs{BlockIDAttr: "td-row"}, Children: []*Node{
-				{Type: "table_cell", Attrs: Attrs{BlockIDAttr: "td", "alignment": nil, "colspan": 1, "colwidth": nil, "rowspan": 1}, Children: []*Node{paragraph("td-p", "cell")}},
+			{Type: "table_row", Attrs: Attrs{BlockID: Some("td-row")}, Children: []*Node{
+				{Type: "table_cell", Attrs: Attrs{BlockID: Some("td"), Core: TableCellAttrs{Alignment: Null[string](), Colspan: Some(1.0), Colwidth: Null[[]float64](), Rowspan: Some(1.0)}}, Children: []*Node{paragraph("td-p", "cell")}},
 			}},
 		}},
-		{Type: "footnote_definition", Attrs: Attrs{BlockIDAttr: "d", "label": "n"}, Children: []*Node{paragraph("d-p", "note")}},
+		{Type: "footnote_definition", Attrs: Attrs{BlockID: Some("d"), Core: FootnoteAttrs{Label: Some("n")}}, Children: []*Node{paragraph("d-p", "note")}},
 	}}
 	exchange, _ := roundTripExchange(t, "the editor's attribute values", doc)
 	lines := strings.Split(exchange, "\n")
@@ -1454,7 +1460,8 @@ func TestExchangeHoldsEachBuiltInBlockAttributeToItsShape(t *testing.T) {
 		if read.Doc != nil {
 			t.Errorf("%s: a refused exchange returns a tree", row.name)
 		}
-		// The stored tree holding the value: RenderExchange refuses it, naming the block, before it
+		// The stored tree holding the value, as the typed attributes hold it once decoded as a
+		// store's are (decodeNodeAttrs): RenderExchange refuses it, naming the block, before it
 		// writes anything.
 		_, value, _ := strings.Cut(changed[opening], exchangeNodeMarker+" ")
 		var header exchangeEnvelopeHeader
@@ -1463,9 +1470,9 @@ func TestExchangeHoldsEachBuiltInBlockAttributeToItsShape(t *testing.T) {
 		}
 		stored := cloneNode(doc)
 		Walk(stored, func(node *Node) bool {
-			if node.Attrs[BlockIDAttr] == row.id {
-				node.Attrs = header.Attrs
-				node.Attrs[BlockIDAttr] = row.id
+			if node.ID() == row.id {
+				node.Attrs = decodeNodeAttrs(node.Type, header.Attributes, false, false)
+				node.SetID(row.id)
 			}
 			return true
 		})
@@ -1477,22 +1484,25 @@ func TestExchangeHoldsEachBuiltInBlockAttributeToItsShape(t *testing.T) {
 
 // exchangeAttributeFault names the first faulty attribute in byte order, whatever order the map
 // gives the attributes in: the empty name, which sorts first and which no block holds, before any
-// other, and otherwise the least of several faults, of a name or of a shape. Each refusal is held
-// to naming that attribute and no other the block holds, whatever its wording.
+// other, and otherwise the least of several faults, of a name or of a shape. Each row's attributes
+// are decoded into the typed attributes as a store's are (decodeNodeAttrs), which carry a value
+// its typed field does not hold, a level of 7 or an id of 1, as written. Each refusal is held to
+// naming that attribute and no other the block holds, whatever its wording.
 func TestExchangeNamesTheFirstFaultyAttributeInByteOrder(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
-		attrs  Attrs
+		attrs  map[string]any
 		faulty string
 	}{
-		{"an empty name beside other faults", Attrs{"": true, "href": "x", "id": "a", "level": 7.0}, ""},
-		{"three faults", Attrs{"href": "x", "id": "a", "level": 0.0, "zoom": 1.0}, "href"},
-		{"a fault of shape before one of name", Attrs{"id": 1.0, "level": 2.0, "slug": "x"}, "id"},
+		{"an empty name beside other faults", map[string]any{"": true, "href": "x", "id": "a", "level": 7.0}, ""},
+		{"three faults", map[string]any{"href": "x", "id": "a", "level": 0.0, "zoom": 1.0}, "href"},
+		{"a fault of shape before one of name", map[string]any{"id": 1.0, "level": 2.0, "slug": "x"}, "id"},
 	} {
+		attrs := decodeNodeAttrs("heading", row.attrs, false, false)
 		// Go ranges over a map's keys in another order each time, so each row is asked many times.
 		for range 64 {
-			fault := exchangeAttributeFault("heading", row.attrs)
+			fault := exchangeAttributeFault("heading", attrs)
 			for name := range row.attrs {
 				if named := strings.Contains(fault, strconv.Quote(name)); named != (name == row.faulty) {
 					t.Fatalf("%s: exchangeAttributeFault = %q, want it to name attribute %q and no other", row.name, fault, row.faulty)
@@ -1500,7 +1510,7 @@ func TestExchangeNamesTheFirstFaultyAttributeInByteOrder(t *testing.T) {
 			}
 		}
 	}
-	if fault := exchangeAttributeFault("heading", Attrs{"id": "a", "level": 2.0}); fault != "" {
+	if fault := exchangeAttributeFault("heading", Attrs{Core: HeadingAttrs{ID: Some("a"), Level: Some(2.0)}}); fault != "" {
 		t.Errorf("a heading holding its attributes in their shapes: exchangeAttributeFault = %q, want none", fault)
 	}
 }
@@ -1515,32 +1525,32 @@ func TestExchangeTakesOnlyACodeLanguageTheCanonicalMarkdownReadsBack(t *testing.
 	t.Parallel()
 	code := func(language string) *Node {
 		return &Node{Type: "doc", Children: []*Node{
-			{Type: "code_block", Attrs: Attrs{BlockIDAttr: "c", "language": language}, Children: []*Node{{Type: "text", Text: "x"}}},
+			{Type: "code_block", Attrs: Attrs{BlockID: Some("c"), Core: CodeBlockAttrs{Language: Some(language)}}, Children: []*Node{{Type: "text", Text: "x"}}},
 		}}
 	}
-	readBack := func(language string) (any, error) {
+	readBack := func(language string) (Attr[string], error) {
 		markdown, err := Render(code(language))
 		if err != nil {
-			return nil, err
+			return Attr[string]{}, err
 		}
 		doc, err := Parse(markdown)
 		if err != nil {
-			return nil, err
+			return Attr[string]{}, err
 		}
-		return doc.Children[0].Attrs["language"], nil
+		return attrsOf[CodeBlockAttrs](doc.Children[0].Attrs.Core).Language, nil
 	}
 	for _, language := range []string{"go", "c++", `a\qb`, "a&bogus;b", "~x", "a`b", ""} {
 		roundTripExchange(t, fmt.Sprintf("code in %q", language), code(language))
-		want := any(language)
+		want := Some(language)
 		if language == "" {
-			want = nil
+			want = Null[string]()
 		}
 		if got, err := readBack(language); err != nil || got != want {
 			t.Errorf("the canonical Markdown of code in %q reads its language back as %#v (%v), want %#v", language, got, err, want)
 		}
 	}
 	for _, language := range []string{"go extra", `a\*b`, "a&amp;b", " go", "go\t", "~a`b"} {
-		if got, err := readBack(language); err == nil && got == language {
+		if got, err := readBack(language); err == nil && got == Some(language) {
 			t.Errorf("the canonical Markdown of code in %q reads it back as written, which the exchange refuses", language)
 		}
 	}
@@ -1556,51 +1566,48 @@ func TestExchangeTakesOnlyACodeLanguageTheCanonicalMarkdownReadsBack(t *testing.
 // column, made at once, store a colspan of 2 holding one width.
 func TestExchangeCarriesTheSpansTheEditorStores(t *testing.T) {
 	t.Parallel()
-	cell := func(typeName, id string, colspan, rowspan int, colwidth any) *Node {
+	cell := func(typeName, id string, colspan, rowspan float64, colwidth Attr[[]float64]) *Node {
 		return &Node{
 			Type:     typeName,
-			Attrs:    Attrs{BlockIDAttr: id, "alignment": nil, "colspan": colspan, "colwidth": colwidth, "rowspan": rowspan},
-			Children: []*Node{{Type: "paragraph", Attrs: Attrs{BlockIDAttr: id + "-p"}}},
+			Attrs:    Attrs{BlockID: Some(id), Core: TableCellAttrs{Alignment: Null[string](), Colspan: Some(colspan), Colwidth: colwidth, Rowspan: Some(rowspan)}},
+			Children: []*Node{{Type: "paragraph", Attrs: Attrs{BlockID: Some(id + "-p")}}},
 		}
 	}
 	row := func(typeName, id string, cells ...*Node) *Node {
-		return &Node{Type: typeName, Attrs: Attrs{BlockIDAttr: id}, Children: cells}
+		return &Node{Type: typeName, Attrs: Attrs{BlockID: Some(id)}, Children: cells}
 	}
-	widths := make([]any, 2000)
-	for index := range widths {
-		widths[index] = 0
-	}
+	widths := make([]float64, 2000)
 	widths[0] = 120
 	body := make([]*Node, 2000)
 	for index := range body {
-		body[index] = cell("table_cell", fmt.Sprintf("wide-%d", index), 1, 1, nil)
+		body[index] = cell("table_cell", fmt.Sprintf("wide-%d", index), 1, 1, Null[[]float64]())
 	}
-	wide := &Node{Type: "table", Attrs: Attrs{BlockIDAttr: "wide"}, Children: []*Node{
-		row("table_header_row", "wide-head", cell("table_header", "wide-spanning", 2000, 1, widths)),
+	wide := &Node{Type: "table", Attrs: Attrs{BlockID: Some("wide")}, Children: []*Node{
+		row("table_header_row", "wide-head", cell("table_header", "wide-spanning", 2000, 1, Some(widths))),
 		row("table_row", "wide-body", body...),
 	}}
-	tall := &Node{Type: "table", Attrs: Attrs{BlockIDAttr: "tall"}, Children: []*Node{
-		row("table_header_row", "tall-head", cell("table_header", "tall-head-1", 1, 1, nil)),
-		row("table_row", "tall-body", cell("table_cell", "tall-spanning", 1, 65535, nil)),
+	tall := &Node{Type: "table", Attrs: Attrs{BlockID: Some("tall")}, Children: []*Node{
+		row("table_header_row", "tall-head", cell("table_header", "tall-head-1", 1, 1, Null[[]float64]())),
+		row("table_row", "tall-body", cell("table_cell", "tall-spanning", 1, 65535, Null[[]float64]())),
 	}}
 	roundTripExchange(t, "the spans the editor stores", &Node{Type: "doc", Children: []*Node{wide, tall}})
 	for _, stored := range []struct {
 		name     string
 		colspan  int
-		colwidth []any
+		colwidth []float64
 	}{
-		{"column widths fewer than the columns the cell spans", 1, []any{}},
-		{"column widths more than the columns the cell spans", 1, []any{120, 80}},
-		{"a column span its widths do not cover", 2, []any{120}},
+		{"column widths fewer than the columns the cell spans", 1, []float64{}},
+		{"column widths more than the columns the cell spans", 1, []float64{120, 80}},
+		{"a column span its widths do not cover", 2, []float64{120}},
 	} {
 		t.Run(stored.name, func(t *testing.T) {
 			t.Parallel()
 			cells := make([]*Node, stored.colspan)
 			for index := range cells {
-				cells[index] = cell("table_cell", fmt.Sprintf("under-%d", index), 1, 1, nil)
+				cells[index] = cell("table_cell", fmt.Sprintf("under-%d", index), 1, 1, Null[[]float64]())
 			}
-			table := &Node{Type: "table", Attrs: Attrs{BlockIDAttr: "t"}, Children: []*Node{
-				row("table_header_row", "head", cell("table_header", "spanning", stored.colspan, 1, stored.colwidth)),
+			table := &Node{Type: "table", Attrs: Attrs{BlockID: Some("t")}, Children: []*Node{
+				row("table_header_row", "head", cell("table_header", "spanning", float64(stored.colspan), 1, Some(stored.colwidth))),
 				row("table_row", "body", cells...),
 			}}
 			roundTripExchange(t, stored.name, &Node{Type: "doc", Children: []*Node{table}})
