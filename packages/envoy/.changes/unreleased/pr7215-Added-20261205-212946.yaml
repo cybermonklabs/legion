@@ -22,7 +22,14 @@ body: |-
   in decimal, but for each run of eight or more printable ASCII bytes, which is written as text,
   so the text inside a binary array reads as a text value does. Its comparison reads each
   version-4 UUID as `<uuidN>`, numbered by its first appearance in its connection, so random ids
-  compare equal in the same places, and compares every other UUID as it is.
+  compare equal in the same places, and compares every other UUID as it is. Whether a copy passes
+  or fails, `setunset.Run` logs one `setunset diag connection:` line for each connection a proxy
+  accepted: the class of its startup packets and whether each was read whole, the count of each
+  message type each side sent, the authentication status codes, whether AuthenticationOk and a
+  ReadyForQuery came, and how each read, write and close ended, a short or malformed frame among
+  them, with no message body, password or key. These lines are observation only: the comparison
+  does not read them and omits no connection, and a clean line does not prove an empty
+  connection harmless.
 time: 2026-12-05T21:29:46Z
 custom:
   Issue: pr7215

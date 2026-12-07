@@ -206,14 +206,15 @@ func prove(t *testing.T, scenario Scenario) error {
 	if err != nil {
 		return err
 	}
-	t.Logf("setunset: the recorder set gave %d value lines and %d connections that sent statements, the recorder unset %d and %d; the spans recorded: %q; the value lines with the recorder set:\n%s",
+	t.Logf("setunset: the recorder set gave %d value lines and %d accepted proxy connections (including empty sequences), the recorder unset %d and %d; the spans recorded: %q; the value lines with the recorder set:\n%s",
 		len(set.values), len(set.sequences()), len(unset.values), len(unset.sequences()), spans, strings.Join(set.values, "\n"))
 	return compare(set, unset)
 }
 
 // runCopy runs t's test in a copy of the test binary in mode, its database URLs through proxies of
 // its own, and answers what the copy did, and, with the recorder set, each "<kind> <key>" of the
-// spans it recorded, sorted.
+// spans it recorded, sorted. As each proxy closes, whether the copy passed or failed, it logs what
+// that proxy observed of each connection it accepted (logProxyDiagnostics).
 func runCopy(t *testing.T, scenario Scenario, mode string) (run, []string, error) {
 	t.Helper()
 	environment := []string{modeEnv + "=" + mode, testEnv + "=" + t.Name(), "RUNNER_TEMP="}
@@ -278,8 +279,9 @@ func runCopy(t *testing.T, scenario Scenario, mode string) (run, []string, error
 	if command.Process != nil {
 		result.pid = command.Process.Pid
 	}
-	for _, p := range started {
+	for proxyID, p := range started {
 		connections, err := p.close(connectionsBound)
+		logProxyDiagnostics(t, mode, proxyID+1, p)
 		if err != nil {
 			return run{}, nil, fmt.Errorf("with the recorder %s: %w", mode, err)
 		}

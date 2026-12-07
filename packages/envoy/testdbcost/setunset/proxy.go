@@ -44,10 +44,12 @@ type proxy struct {
 }
 
 // connection is what the proxy recorded of one client connection: the work its client asked for, in
-// the order the client sent it (session).
+// the order the client sent it (session), and, apart from it, what the proxy observed of how the
+// connection went (diagnostic), which Run logs and no comparison reads.
 type connection struct {
-	mu      sync.Mutex
-	records []string
+	mu         sync.Mutex
+	records    []string
+	diagnostic connectionDiagnostic
 }
 
 // startProxy starts a proxy to upstream on a port of 127.0.0.1 the system picks.
@@ -74,7 +76,10 @@ func (p *proxy) serve() {
 			return
 		}
 		c := &connection{}
+		c.diagnostic.ClientPort, c.diagnostic.Loopback = diagnosticPort(client.RemoteAddr())
+		c.diagnostic.ProxyPort, _ = diagnosticPort(client.LocalAddr())
 		p.mu.Lock()
+		c.diagnostic.ID = len(p.connections) + 1
 		p.connections = append(p.connections, c)
 		p.mu.Unlock()
 		p.handlers.Add(1)
@@ -132,6 +137,10 @@ func (c *connection) record(record string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.records = append(c.records, record)
+	if diagnosticRecordMalformed(record) {
+		c.diagnostic.MalformedRecords++
+		c.diagnostic.Ends = append(c.diagnostic.Ends, diagnosticEnd{Stage: "frontend-decoded-body", Class: "malformed"})
+	}
 }
 
 // handle serves one client connection until either side closes it: it answers the client's
@@ -139,19 +148,25 @@ func (c *connection) record(record string) {
 // message (or a CancelRequest), forwards that packet, and then copies the server's bytes to the
 // client as they come and the client's messages to the server one whole message at a time,
 // recording the work each asks for. It answers an error only where it could not reach upstream; a
-// side that closes ends the connection, which is how every connection ends.
+// side that closes ends the connection, which is how every connection ends. On the way it notes on
+// c what it observes of the connection's startup, framing and end, which changes no byte it
+// forwards, no record and no answer.
 func (p *proxy) handle(client net.Conn, c *connection) error {
-	defer client.Close()
+	defer c.diagnosticFinish()
+	defer func() {
+		c.diagnosticEnd("client-close", client.Close(), 0, false)
+	}()
 	reader := bufio.NewReader(client)
 	var startup []byte
 	for {
-		packet, err := readStartupPacket(reader)
+		packet, err := readStartupPacket(reader, c)
 		if err != nil {
 			return nil
 		}
 		code := binary.BigEndian.Uint32(packet[4:8])
 		if code == sslRequestCode || code == gssEncRequestCode {
 			if _, err := client.Write([]byte{'N'}); err != nil {
+				c.diagnosticEnd("probe-reply", err, 0, true)
 				return nil
 			}
 			continue
@@ -159,44 +174,66 @@ func (p *proxy) handle(client net.Conn, c *connection) error {
 		startup = packet
 		break
 	}
+	c.mu.Lock()
+	c.diagnostic.UpstreamDial = true
+	c.mu.Unlock()
 	server, err := net.Dial("tcp", p.upstream)
 	if err != nil {
+		c.diagnosticEnd("upstream-dial", err, 0, true)
 		return fmt.Errorf("dial the server the proxy forwards to: %w", err)
 	}
-	defer server.Close()
-	if _, err := server.Write(startup); err != nil {
+	c.mu.Lock()
+	c.diagnostic.UpstreamConnected = true
+	c.mu.Unlock()
+	defer func() {
+		c.diagnosticEnd("server-close", server.Close(), 0, false)
+	}()
+	n, err := server.Write(startup)
+	c.mu.Lock()
+	c.diagnostic.StartupForwarded = err == nil && n == len(startup)
+	c.mu.Unlock()
+	c.diagnosticEnd("startup-forward", err, n, err != nil || n != len(startup))
+	if err != nil {
 		return nil
 	}
 	fromServer := make(chan struct{})
 	go func() {
 		defer close(fromServer)
-		io.Copy(client, server)
+		observed := &diagnosticServerWriter{Writer: client, c: c}
+		_, err := io.Copy(observed, server)
+		observed.finish(err)
 		// The server closed, or the client did: either way the client's reads below end.
-		client.Close()
+		c.diagnosticEnd("server-ended-client-close", client.Close(), 0, false)
 	}()
 	forwardMessages(reader, server, c)
 	// The client closed, or the server did: either way the copy above ends.
-	server.Close()
+	c.diagnosticEnd("frontend-ended-server-close", server.Close(), 0, false)
 	<-fromServer
 	return nil
 }
 
 // readStartupPacket reads one untyped packet: its four-byte length, which counts itself, and the
-// rest. It refuses a length under eight, which holds no code, or past startupPacketLimit.
-func readStartupPacket(reader *bufio.Reader) ([]byte, error) {
+// rest. It refuses a length under eight, which holds no code, or past startupPacketLimit. It notes
+// on c the packet's code and length and how its read ended, never its bytes.
+func readStartupPacket(reader *bufio.Reader, c *connection) ([]byte, error) {
 	var length [4]byte
-	if _, err := io.ReadFull(reader, length[:]); err != nil {
+	if n, err := io.ReadFull(reader, length[:]); err != nil {
+		c.diagnosticEnd("startup-length", err, n, n != 0 || !errors.Is(err, io.EOF))
 		return nil, err
 	}
 	n := binary.BigEndian.Uint32(length[:])
 	if n < 8 || n > startupPacketLimit {
+		c.diagnosticMalformed("startup-length")
 		return nil, errors.New("not a startup packet")
 	}
 	packet := make([]byte, n)
 	copy(packet, length[:])
-	if _, err := io.ReadFull(reader, packet[4:]); err != nil {
+	if count, err := io.ReadFull(reader, packet[4:]); err != nil {
+		c.diagnosticStartup(packet[:4+count], false)
+		c.diagnosticEnd("startup-body", err, count, true)
 		return nil, err
 	}
+	c.diagnosticStartup(packet, true)
 	return packet, nil
 }
 
@@ -207,17 +244,24 @@ func readStartupPacket(reader *bufio.Reader) ([]byte, error) {
 // client sent together go to the server together.
 func forwardMessages(reader *bufio.Reader, server net.Conn, c *connection) {
 	s := newSession(c)
-	defer s.finish()
+	defer c.diagnosticFinishSession(s)
 	writer := bufio.NewWriter(server)
+	flush := func() {
+		if err := writer.Flush(); err != nil {
+			c.diagnosticEnd("frontend-flush", err, 0, true)
+		}
+	}
 	var header [5]byte
 	var body []byte
 	for {
-		if _, err := io.ReadFull(reader, header[:]); err != nil {
-			writer.Flush()
+		if count, err := io.ReadFull(reader, header[:]); err != nil {
+			c.diagnosticEnd("frontend-header", err, count, count != 0)
+			flush()
 			return
 		}
 		n := binary.BigEndian.Uint32(header[1:5])
 		if n < 4 {
+			c.diagnosticMalformed("frontend-length")
 			return
 		}
 		if size := int(n - 4); cap(body) < size {
@@ -225,19 +269,24 @@ func forwardMessages(reader *bufio.Reader, server net.Conn, c *connection) {
 		} else {
 			body = body[:size]
 		}
-		if _, err := io.ReadFull(reader, body); err != nil {
-			writer.Flush()
+		if count, err := io.ReadFull(reader, body); err != nil {
+			c.diagnosticEnd("frontend-body", err, count, true)
+			flush()
 			return
 		}
+		c.diagnosticFrontend(header[0])
 		s.observe(header[0], body)
-		if _, err := writer.Write(header[:]); err != nil {
+		if count, err := writer.Write(header[:]); err != nil {
+			c.diagnosticEnd("frontend-header-write", err, count, true)
 			return
 		}
-		if _, err := writer.Write(body); err != nil {
+		if count, err := writer.Write(body); err != nil {
+			c.diagnosticEnd("frontend-body-write", err, count, true)
 			return
 		}
 		if reader.Buffered() == 0 {
 			if err := writer.Flush(); err != nil {
+				c.diagnosticEnd("frontend-flush", err, 0, true)
 				return
 			}
 		}
