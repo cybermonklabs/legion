@@ -122,7 +122,7 @@ func idleReleaseOverRead(t *testing.T, read readerRead) (*idleRig, readerOutcome
 	read(rig.rt.Runtime, rig.issue.Key, readerPod)
 	rig.w.releaseIdlePods(context.Background())
 	rig.drain(t)
-	if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) != 1 || reads[0].Role != claim.RoleImplementer {
+	if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) != 1 || reads[0].Token != mustClaimToken(t, rig.issue.Key, claim.RoleImplementer) {
 		t.Fatalf("the release read the workspace %+v, want once through its live implementer", reads)
 	}
 	return rig, readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > 0)
@@ -182,7 +182,7 @@ func leftPodCloseOverRead(t *testing.T, read readerRead) (*idleRig, readerOutcom
 	read(rig.rt.Runtime, rig.issue.Key, readerPod)
 	idlePasses(rig)
 	rig.drain(t)
-	if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) != 1 || reads[0].Role != claim.RolePlanner {
+	if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) != 1 || reads[0].Token != mustClaimToken(t, rig.issue.Key, claim.RolePlanner) {
 		t.Fatalf("the close read the workspace %+v, want once through its live planner", reads)
 	}
 	return rig, readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > parked)
@@ -235,9 +235,10 @@ func reviewersRoundOverRead(t *testing.T, read readerRead) readerOutcome {
 	read(rig.rt, podUpdateIssue, podUpdatePod)
 	rig.answerControllersRound(claim.RoleReviewer)
 	rig.roundEnded(claim.RoleReviewer)
+	reviewer := mustClaimToken(t, podUpdateIssue, claim.RoleReviewer)
 	for _, call := range rig.rt.CallsOf("WorkspaceWork") {
-		if call.Role != claim.RoleReviewer {
-			t.Fatalf("the round read the workspace through %s, want the reviewer, the one process of the pod", call.Role)
+		if call.Token != reviewer {
+			t.Fatalf("the round read the workspace through %s, want the reviewer, the one process of the pod", call.Token)
 		}
 	}
 	return readerOutcomeOf(t, rig.pool, rig.st, podUpdateIssue, roundActed(rig))

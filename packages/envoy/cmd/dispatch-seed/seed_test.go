@@ -171,6 +171,11 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the keyword fill reads the seeded log to its newest event", func(t *testing.T) {
 		assertKeywordFillReadsTheLog(t, first)
 	})
+	if !t.Run("the first decisions-step tick leaves every seeded ask as the seed wrote it", func(t *testing.T) {
+		assertTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t, second)
+	}) {
+		t.Fatal("the decisions step's first tick failed on the second database, and its restore may have written there, so the checks that read that database after it do not run")
+	}
 	// These checks change rows of the second database, and each puts back what it changes.
 	t.Run("the settle step refuses an issue whose asks the repair would withdraw or restore", func(t *testing.T) {
 		assertSettleRefusesAnAskTheRepairOwes(t, runs[1])
@@ -943,12 +948,12 @@ func assertSearchTableHoldsEveryItem(t *testing.T, database *store.Store) {
 }
 
 // assertKeywordFillReadsTheLog holds the keyword fill the seed ran over its log (settleKeywordFill,
-// the server's own textversions.FillToHorizon) to reading every event: its cursor stands at the
-// newest event, which the fill reaches only past every event before it, since it stops at the
-// first event whose payload its rules cannot read and the seed fails with its error. Every version
-// it wrote is of an item the database holds, and no issue has two, since the seed writes each
-// issue's title once: a version of an item no row holds, or a second of an issue, would be one the
-// filler events started of nothing that happened to the item.
+// the batches of the server's own fill, textversions.FillToHorizonUnpaced) to reading every event:
+// its cursor stands at the newest event, which the fill reaches only past every event before it,
+// since it stops at the first event whose payload its rules cannot read and the seed fails with its
+// error. Every version it wrote is of an item the database holds, and no issue has two, since the
+// seed writes each issue's title once: a version of an item no row holds, or a second of an issue,
+// would be one the filler events started of nothing that happened to the item.
 //
 // Negative control: with the filler turns' types put back to `issue.created`, `issue.updated`,
 // `comment.created`, `message.created` and `artifact.version.created`, every filler event carrying
@@ -1536,14 +1541,15 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 // graphArmCount guards that the census reads every arm. It is the arm list of
 // 20261109215947_graph_edges_tuples: the 27 arms 20261105014808 restated it with, the comment
 // answers arm among them, and the one arm over the store's current tuples that migration adds.
-// 20261125163554_graph_edges_asks_and_tuple_arm_filter, the last migration to restate
-// graph_edges, keeps that list, with 20261125163553's tests on the asks and ask_followers arms
-// and 20261120122700's filter of the tuple arm. Each of the seven arms over a kind the store now
-// writes - a comment's and an ask's anchored_to and owned_by, an ask follower's followed_by, a
-// block's reference and a document block's part_of - answers only the rows of its table that name
-// no node, and the seed names the node of every row it writes, so those seven answer nothing here
-// (armGatedPerRow).
-const graphArmCount = 28
+// 20261126050007_graph_edges_store_class_last, the last migration to restate graph_edges, keeps
+// that list, with 20261125163553's tests on the asks and ask_followers arms, 20261120122700's
+// filter of the tuple arm and 20261126050002's class `store` in it, and adds 20261126050002's arm
+// over the relations out of a finding of a lens: 29 arms. Each of the seven arms over a kind the
+// store now writes - a comment's and an ask's anchored_to and owned_by, an ask follower's
+// followed_by, a block's reference and a document block's part_of - answers only the rows of its
+// table that name no node, and the seed names the node of every row it writes, so those seven
+// answer nothing here (armGatedPerRow).
+const graphArmCount = 29
 
 var (
 	armKindLiteral   = regexp.MustCompile(`'([a-z_]+)'::text AS kind`)
@@ -1553,6 +1559,11 @@ var (
 // armGatedPerRow matches one of the seven arms over a kind the node and tuple store writes: the
 // test that keeps it to the rows of its own table that name no node.
 var armGatedPerRow = regexp.MustCompile(`node_kind IS NULL`)
+
+// armOfAFinding matches the arm that answers the relations out of a finding of a lens, which it
+// names by the literal from_kind lens_block. The seed writes no lens and so no finding, the work
+// of a person or an agent reasoning about an issue, so that arm holds no row here.
+var armOfAFinding = regexp.MustCompile(`'lens_block'::text AS from_kind`)
 
 // assertEveryGraphArmHoldsRows runs each arm of graph_edges as its own query and holds it to at
 // least one row, and holds each (kind, to_kind) pair the view's literals define to a non-zero
@@ -1566,7 +1577,7 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	ctx := context.Background()
 	arms := graphEdgeArms(t, database)
 	if len(arms) != graphArmCount {
-		t.Fatalf("graph_edges has %d arms, not the %d migration 20261109215947 restates it with; read the view and update the test",
+		t.Fatalf("graph_edges has %d arms, not the %d 20261126050007, the last migration to restate it, states; read the view and update the test",
 			len(arms), graphArmCount)
 	}
 	pairs := map[[2]string]bool{}
@@ -1576,6 +1587,9 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 		case rows > 0:
 		case armGatedPerRow.MatchString(arm):
 			t.Logf("arm %d of graph_edges answers no row: it answers the rows of its table that name no node, and every row the seed writes names one, so the store's own arm answers them:\n%s",
+				index+1, arm)
+		case armOfAFinding.MatchString(arm):
+			t.Logf("arm %d of graph_edges answers no row: it answers the relations out of a finding of a lens, and the seed writes no lens:\n%s",
 				index+1, arm)
 		default:
 			t.Errorf("arm %d of graph_edges holds no row:\n%s", index+1, arm)
