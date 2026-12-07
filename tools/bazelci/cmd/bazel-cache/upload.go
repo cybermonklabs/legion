@@ -852,33 +852,6 @@ func (e *entry) drop(u *uploader, count *atomic.Int64, verb, why string) {
 	u.logf("%s %s of %s (%s): %s", verb, u.scope.namespace.AC(e.digest), e.label, e.mnemonic, why)
 }
 
-// testEntry says why an entry is no test action's, the only entries a scope other than every
-// entry takes (a run of a branch's own code's, a staging run's): its spawn must be a TestRunner
-// spawn and each output it names one of that spawn's outputs under a testlogs directory (test.xml,
-// the undeclared outputs and their manifest; test.log is the entry's standard output).
-//
-// Why both, where the outputs alone would name a test action's entry: the outputs' shape is what
-// Bazel itself checks (it refuses an entry that lacks the action's declared outputs, so a
-// test-shaped entry cannot stand in for a link), and the spawn's mnemonic, from the same
-// invocation's compact log, also keeps out a test-shaped entry planted under a build action's
-// digest, which Bazel would refuse but which the upload need not carry at all.
-func testEntry(s *execlog.Spawn, a *bucket.ActionResult) string {
-	if s.Mnemonic != execlog.TestRunnerMnemonic {
-		return fmt.Sprintf("the run's scope takes the entries of test actions alone, and this is a %s action's", s.Mnemonic)
-	}
-	outputs := map[string]bool{}
-	for _, o := range s.Outputs {
-		outputs[o] = true
-	}
-	for _, p := range a.Paths() {
-		parts := strings.Split(p, "/")
-		if len(parts) < 4 || parts[0] != "bazel-out" || parts[2] != "testlogs" || !outputs[p] {
-			return fmt.Sprintf("the run's scope takes the entries of test actions alone, and the entry's output %s is no test output of its spawn", p)
-		}
-	}
-	return ""
-}
-
 // prepare reads each candidate pass entry of the payloads and the blobs it names, checks each
 // blob the payload holds against its name, and answers the entries, refused ones marked.
 func (u *uploader) prepare(ctx context.Context, invocations []*invocationFacts, failed map[string]*failure) ([]*entry, error) {
@@ -921,9 +894,12 @@ func (u *uploader) prepare(ctx context.Context, invocations []*invocationFacts, 
 				continue
 			}
 			entries = append(entries, e)
+			// A job of a run whose scope takes test entries alone already leaves the other entries
+			// out of its cache artifact (bep.CacheScopeOf); the upload trusts nothing of that and
+			// applies the run's scope, which classify read from GitHub, to whatever it holds.
 			if !u.scope.every {
-				if why := testEntry(s, a); why != "" {
-					e.leaveOut(u, why)
+				if why := bucket.NotTestEntry(s, a); why != "" {
+					e.leaveOut(u, "the run's scope takes the entries of test actions alone, and "+why)
 					continue
 				}
 			}
@@ -938,22 +914,8 @@ func (u *uploader) prepare(ctx context.Context, invocations []*invocationFacts, 
 // blobsOf lists the blobs an entry names, each output directory's files among them, and refuses
 // the entry for a blob it cannot trust.
 func (u *uploader) blobsOf(ctx context.Context, e *entry, a *bucket.ActionResult, p payload, checked map[string]string) error {
-	var digests []bucket.Digest
-	for _, f := range a.Files {
-		if !f.Inline {
-			digests = append(digests, f.Digest)
-		}
-	}
-	for _, d := range []*bucket.Digest{a.StdoutDigest, a.StderrDigest} {
-		if d != nil {
-			digests = append(digests, *d)
-		}
-	}
+	digests := a.Blobs()
 	for _, dir := range a.Directories {
-		digests = append(digests, dir.TreeDigest)
-		if dir.RootDigest != nil {
-			digests = append(digests, *dir.RootDigest)
-		}
 		var tree []byte
 		if file, err := p.path("cas", dir.TreeDigest.Hash); err == nil {
 			if why := verify(file, dir.TreeDigest, checked); why != "" {
@@ -981,9 +943,7 @@ func (u *uploader) blobsOf(ctx context.Context, e *entry, a *bucket.ActionResult
 		digests = append(digests, files...)
 	}
 	for _, d := range digests {
-		// The Remote Execution API takes the empty blob to exist in every CAS: an entry may name
-		// it, and no store need hold it.
-		if d.Hash == execlog.EmptySHA256 && d.SizeBytes == 0 {
+		if bucket.IsEmptyBlob(d) {
 			continue
 		}
 		if d.SizeBytes > maxBlobBytes {

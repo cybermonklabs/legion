@@ -28,8 +28,9 @@ import (
 //     files unchanged; and testlogs/d000001/, testlogs/d000002/, ..., the reports the build events
 //     reference and the testlogs directories that hold them;
 //   - cache: invocation-id.txt, the manifest's Bazel UUID and a newline, and bazel-new/ac/ and
-//     bazel-new/cas/, the job's disk cache. It holds no result metadata and no report; the results
-//     hold no cache blob.
+//     bazel-new/cas/, the job's disk cache in its own layout, whole or, in the scope
+//     CacheTestEntries, the entries of the test actions the invocation executed and the blobs they
+//     name. It holds no result metadata and no report; the results hold no cache blob.
 //
 // Bundle writes one invocation and uploads nothing. Its caller places the two directories at
 // <invocation>/ under the job's two transport roots, which the job uploads as

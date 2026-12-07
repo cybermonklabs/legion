@@ -3,19 +3,24 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/bazelci/bep"
+	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
-// The command line of bep.Bundle writes a pair the uploader reads: a results directory that
-// validates and a cache directory with the results' Bazel UUID and the disk cache's entries. The
-// collector's own behaviour is bep's tests'.
-func TestBundleWritesThePairedArtifacts(t *testing.T) {
+// bundleCold runs bazel-cache bundle over the cold run's build events, each report reference
+// pointed at a copy of its testlogs in a directory of the test's own, its compact log and its disk
+// cache, with the flags extra after the others, and answers the results and cache directories.
+func bundleCold(t *testing.T, extra ...string) (results, cache string) {
+	t.Helper()
 	shape := testdata("bazel", "cold")
 	dir := t.TempDir()
 	copyDir(t, filepath.Join(shape, "testlogs"), filepath.Join(dir, "testlogs"))
@@ -39,17 +44,25 @@ func TestBundleWritesThePairedArtifacts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "bep.json"), data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	results, cache := filepath.Join(dir, "out", "results"), filepath.Join(dir, "out", "cache")
+	results, cache = filepath.Join(dir, "out", "results"), filepath.Join(dir, "out", "cache")
 	var out bytes.Buffer
-	status := execute(context.Background(), []string{
+	status := execute(context.Background(), append([]string{
 		"bundle", "--bep", filepath.Join(dir, "bep.json"), "--exec-log", filepath.Join(shape, "execution-log.binpb.zst"),
 		"--disk-cache", filepath.Join(shape, "disk-cache"), "--results", results, "--cache", cache,
-		"--repository", testRepo, "--head-sha", strings.Repeat("a", 40), "--event", "pull_request", "--run-id", "7", "--attempt", "1",
+		"--repository", testRepo, "--head-sha", strings.Repeat("a", 40), "--run-id", "7", "--attempt", "1",
 		"--job", "shard-x64-0", "--invocation", "ci-0000", "--architecture", "x64", "--command", "test",
-	}, &out, &out)
+	}, extra...), &out, &out)
 	if status != 0 {
 		t.Fatalf("bazel-cache bundle exited %d:\n%s", status, out.String())
 	}
+	return results, cache
+}
+
+// The command line of bep.Bundle writes a pair the uploader reads: a results directory that
+// validates and a cache directory with the results' Bazel UUID. The collector's own behaviour is
+// bep's tests'.
+func TestBundleWritesThePairedArtifacts(t *testing.T) {
+	results, cache := bundleCold(t, "--event", "pull_request", "--ref", "refs/pull/7/merge")
 	a, err := bep.ReadArtifact(results)
 	if err != nil {
 		t.Fatalf("the results directory does not validate: %v", err)
@@ -61,11 +74,68 @@ func TestBundleWritesThePairedArtifacts(t *testing.T) {
 	if err != nil || string(id) != a.Manifest.Origin.BazelUUID+"\n" {
 		t.Errorf("invocation-id.txt holds %q (%v), want the results' UUID %s and a newline", id, err, a.Manifest.Origin.BazelUUID)
 	}
-	if entries, err := os.ReadDir(filepath.Join(cache, "bazel-new", "ac")); err != nil || len(entries) == 0 {
-		t.Errorf("the cache directory holds no bazel-new/ac/ (%v)", err)
+}
+
+// entriesIn are the names of the action-cache entries under the directory dir/ac, sorted; none
+// where it has no ac/.
+func entriesIn(t *testing.T, dir string) []string {
+	t.Helper()
+	var names []string
+	err := filepath.WalkDir(filepath.Join(dir, "ac"), func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			names = append(names, d.Name())
+		}
+		return err
+	})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "bundled invocation "+a.Manifest.Origin.BazelUUID) {
-		t.Errorf("the output names no invocation:\n%s", out.String())
+	slices.Sort(names)
+	return names
+}
+
+// The cache directory takes the scope bep.CacheScopeOf gives the run's --event and --ref, which
+// default to the job's GITHUB_EVENT_NAME and GITHUB_REF, since setup-bazel's bundle steps pass
+// neither: a pull request's run, and a push of a tag named main, take the entries of the test
+// actions the invocation executed alone, and a merge group's run and a push to main the disk
+// cache whole, the Genrule's entry among them.
+func TestBundleTakesTheCacheScopeOfItsRun(t *testing.T) {
+	shape := testdata("bazel", "cold")
+	log, err := execlog.ReadFile(filepath.Join(shape, "execution-log.binpb.zst"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tests []string
+	for i := range log.Spawns {
+		if s := &log.Spawns[i]; !s.CacheHit && s.Mnemonic == execlog.TestRunnerMnemonic && s.Digest != nil {
+			tests = append(tests, s.Digest.Hash)
+		}
+	}
+	slices.Sort(tests)
+	tests = slices.Compact(tests)
+	every := entriesIn(t, filepath.Join(shape, "disk-cache"))
+	if len(every) <= len(tests) {
+		t.Fatalf("the cold disk cache holds the entries %v, and the case needs a build action's beside the tests' %v", every, tests)
+	}
+	for _, c := range []struct {
+		name       string
+		event, ref string
+		flags      []string
+		want       []string
+	}{
+		{"a pull request's run", "", "", []string{"--event", "pull_request", "--ref", "refs/pull/7/merge"}, tests},
+		{"a merge group's run", "", "", []string{"--event", "merge_group", "--ref", "refs/heads/gh-readonly-queue/main/pr-7-0123456789abcdef0123456789abcdef01234567"}, every},
+		{"a push to main, from the job's variables", "push", "refs/heads/main", nil, every},
+		{"a push of a tag named main, from the job's variables", "push", "refs/tags/main", nil, tests},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("GITHUB_EVENT_NAME", c.event)
+			t.Setenv("GITHUB_REF", c.ref)
+			_, cache := bundleCold(t, c.flags...)
+			if got := entriesIn(t, filepath.Join(cache, "bazel-new")); !slices.Equal(got, c.want) {
+				t.Errorf("the cache directory holds the entries\n%v\nwant\n%v", got, c.want)
+			}
+		})
 	}
 }
 

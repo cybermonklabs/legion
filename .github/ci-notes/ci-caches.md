@@ -433,7 +433,7 @@ Every job on a platform resolves its external repositories from the same `MODULE
 A job whose build needs an external repository the shared entry lacks downloads it.
 
 No job's disk cache is restored or filled any more.
-The fill saved one for each job and architecture, `bazel-disk-<os>-<arch>-[<job>]-<sha>`, built with no test by a `bazel` job of 48 legs, and a job restored its own; a job now reads the remote cache instead, and its disk cache, `$RUNNER_TEMP/bazel-new`, starts empty and holds what the job's own actions make, for the upload job to copy to the bucket (`.github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads`).
+The fill saved one for each job and architecture, `bazel-disk-<os>-<arch>-[<job>]-<sha>`, built with no test by a `bazel` job of 48 legs, and a job restored its own; a job now reads the remote cache instead, and its disk cache, `$RUNNER_TEMP/bazel-new`, starts empty and holds what the job's own actions make, of which each invocation's cache artifact keeps what its run's scope takes, for the upload job to copy to the bucket (`.github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads`).
 The `bazel` job left this workflow with the restore, and the `bazel-disk-*` entries a fill saved before then are deleted by hand on each ref once that change has merged.
 
 `bazel-units` runs `bazel/cache-fill.sh platforms` (one `(os, arch, runner)` leg per distinct OS and architecture across the jobs the workflows declare units for and `changes`).

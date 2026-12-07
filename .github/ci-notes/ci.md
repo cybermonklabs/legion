@@ -207,6 +207,10 @@ A group whose command fails leaves the others to run, so one entry reports every
 Each invocation is collected with `bep.Bundle` before the next group runs, after a failure too.
 The job uploads two artifacts, `bazel-results-<job>-<attempt>` and `bazel-cache-<job>-<attempt>`, with hidden files: the results artifact is kept 90 days, and the cache artifact 30 days.
 Each contains one invocation-token subdirectory per invocation, with the existing single-invocation layout and UUID pairing.
+In a run whose upload takes the entries of test actions alone (a pull request's run, the merge bot's staging run of an `automation/merge-bot/*` branch, and any other run of a branch's own code), each invocation's cache directory holds only the entries of the test actions that invocation executed, its tests' own and their `test.xml` generations', and the blobs they name: no build action's entry or output, and nothing an earlier invocation of the job left in the disk cache.
+A merge group's run, a push, scheduled or dispatched run of `refs/heads/main`, and a dispatched run of a `refs/heads/scratch/` branch keep the disk cache whole; a run of a tag named `main` or of a branch `scratch-x` is none of these.
+`tools/bazelci/bep/bundle.go#CacheScopeOf` reads which from the job's `GITHUB_EVENT_NAME` and `GITHUB_REF`, for `bazel-shards run` and for each `bazel-cache bundle` step alike, and the results directory is the same in either scope.
+The smaller artifact grants nothing: the upload job reads each run's scope from GitHub's record of it and applies it to whatever the artifact holds (.github/ci-notes/cache-upload.md#what-the-upload-writes-in-which-order).
 A collection error fails the job but leaves later configuration groups to run.
 In an audit-mode run (the `schedule` event, or a dispatch whose `audit` input is true) every command adds `--config=audit` (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
 The lint job runs more steps: the `--runner-worker` case of `.github/scripts/gh-read.test.sh`, which reads the job's start off the real Runner.Worker, and a Bazel test has none among its parents, and on a pull request the quality report's steps (#the-quality-report-in-the-lint-job).
@@ -2606,7 +2610,7 @@ A step that reads an action's output from `bazel-bin` after its build finds it o
 
 What every job's `~/.bazelrc` holds, whether it reads the remote cache or not:
 
-- `common --disk_cache=$RUNNER_TEMP/bazel-new`: empty at the job's start, it holds what this job's own actions made, the entries the job keeps for the upload job.
+- `common --disk_cache=$RUNNER_TEMP/bazel-new`: empty at the job's start, it holds what this job's own actions made, of which each invocation's cache artifact keeps the entries its run's scope takes for the upload job (#the-shard-browser-and-lint-jobs-run-the-plans-entries).
   No step restores a disk cache from the Actions cache any more, and `.github/workflows/ci-caches.yaml` saves none (`.github/ci-notes/ci-caches.md#the-bazel-caches`).
 
 - `build:ci --build_event_json_file=$RUNNER_TEMP/bazel-invocation/bep.json` and `build:ci --execution_log_compact_file=$RUNNER_TEMP/bazel-invocation/execution-log.binpb.zst`: each build, test and run invocation under `--config=ci` writes its build events and its compact execution log there, and replaces the last invocation's, so the step that runs an invocation reads the two before the next one starts.

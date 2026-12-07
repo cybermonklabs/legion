@@ -183,7 +183,9 @@
 // <keep>/<configuration>-0000/ (bep.json and execution-log.binpb.zst: the invocation token, the
 // group's configuration and its one command's ordinal), so no invocation replaces another's.
 // After each command, including a failure, bep.Bundle collects its native files, report
-// associations and local disk cache into <results>/<token> and <cache>/<token>.
+// associations and local disk cache into <results>/<token> and <cache>/<token>, as much of the
+// disk cache as bep.CacheScopeOf gives the run's GITHUB_EVENT_NAME and GITHUB_REF: the whole of it,
+// or the entries of the test actions the invocation executed and the blobs they name.
 // A job uploads those two parent directories once each. Its S3 request record belongs only at
 // the results root, not in any invocation. A collection error fails the job but leaves later
 // groups to run. Each command's environment holds CI_BASE_SHA=<ci_base_sha>,

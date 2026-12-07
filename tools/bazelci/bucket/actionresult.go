@@ -3,6 +3,8 @@ package bucket
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"google.golang.org/protobuf/encoding/protowire"
 
@@ -61,6 +63,84 @@ func (a *ActionResult) Paths() []string {
 		paths = append(paths, d.Path)
 	}
 	return append(paths, a.Symlinks...)
+}
+
+// Blobs are the blobs the entry names apart from the files of its output directories' trees, which
+// TreeFiles reads from each Tree: each output file's whose bytes the entry does not hold inline, its
+// standard output's and standard error's, and each output directory's Tree and, where the entry
+// names one, its root Directory. A symlink names no blob. The empty blob is among them where the
+// entry names it (IsEmptyBlob).
+func (a *ActionResult) Blobs() []Digest {
+	digests := make([]Digest, 0, len(a.Files)+2+2*len(a.Directories))
+	for _, f := range a.Files {
+		if !f.Inline {
+			digests = append(digests, f.Digest)
+		}
+	}
+	for _, d := range []*Digest{a.StdoutDigest, a.StderrDigest} {
+		if d != nil {
+			digests = append(digests, *d)
+		}
+	}
+	for _, dir := range a.Directories {
+		digests = append(digests, dir.TreeDigest)
+		if dir.RootDigest != nil {
+			digests = append(digests, *dir.RootDigest)
+		}
+	}
+	return digests
+}
+
+// IsEmptyBlob says d is the empty blob, which the Remote Execution API takes to exist in every CAS:
+// an entry may name it, and no store need hold it. A digest of the empty blob's hash and another
+// size is no such blob.
+func IsEmptyBlob(d Digest) bool {
+	return d.Hash == execlog.EmptySHA256 && d.SizeBytes == 0
+}
+
+// NotTestEntry says why a is no test action's entry of the spawn s, and is "" where it is one: s
+// must be a TestRunner spawn (a test's own or its test.xml generation's), and each output a names
+// one of s's outputs under a testlogs directory, bazel-out/<configuration>/testlogs/ (test.xml, the
+// undeclared outputs and their manifest; test.log is the entry's standard output).
+//
+// Why both, where the outputs alone would name a test action's entry: the outputs' shape is what
+// Bazel itself checks (it refuses an entry that lacks the action's declared outputs, so a
+// test-shaped entry cannot stand in for a link), and the spawn's mnemonic, from the same
+// invocation's compact log, also keeps out a test-shaped entry planted under a build action's
+// digest, which Bazel would refuse but which no reader need carry at all.
+func NotTestEntry(s *execlog.Spawn, a *ActionResult) string {
+	if s.Mnemonic != execlog.TestRunnerMnemonic {
+		return fmt.Sprintf("this is a %s action's", s.Mnemonic)
+	}
+	for _, f := range a.Files {
+		if why := notTestOutput(s, f.Path); why != "" {
+			return why
+		}
+	}
+	for _, d := range a.Directories {
+		if why := notTestOutput(s, d.Path); why != "" {
+			return why
+		}
+	}
+	for _, p := range a.Symlinks {
+		if why := notTestOutput(s, p); why != "" {
+			return why
+		}
+	}
+	return ""
+}
+
+// notTestOutput says why the output path p of an entry is no test output of the spawn s, and is ""
+// where it is one: one of s's outputs, under bazel-out/<configuration>/testlogs/.
+func notTestOutput(s *execlog.Spawn, p string) string {
+	rest, ok := strings.CutPrefix(p, "bazel-out/")
+	if ok {
+		_, rest, ok = strings.Cut(rest, "/")
+	}
+	if !ok || !strings.HasPrefix(rest, "testlogs/") || !slices.Contains(s.Outputs, p) {
+		return fmt.Sprintf("the entry's output %s is no test output of its spawn", p)
+	}
+	return ""
 }
 
 // The field numbers of remote_execution.proto that the reader reads.

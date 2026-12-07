@@ -18,9 +18,12 @@ import (
 // --results and --cache give. A job gives results/<invocation> and cache/<invocation>, and after
 // its last invocation uploads results/, which also holds its s3-requests.jsonl, as
 // bazel-results-<job>-<attempt> and cache/ as bazel-cache-<job>-<attempt>; bundle uploads
-// nothing. The origin's GitHub fields default to the job's own variables.
+// nothing. The origin's GitHub fields default to the job's own variables. The cache directory
+// takes the scope bep.CacheScopeOf gives the run's --event and --ref, which default to the job's
+// GITHUB_EVENT_NAME and GITHUB_REF, so each bundle step of a CI job takes its run's scope.
 func newBundle(stdout io.Writer) *cobra.Command {
 	var in bep.BundleInput
+	var ref string
 	// The job's run id and attempt; the attempt is parsed to an int's own size, so no value is cut
 	// short.
 	runID := envNumber("GITHUB_RUN_ID", 64)
@@ -43,6 +46,7 @@ func newBundle(stdout io.Writer) *cobra.Command {
 			if len(missing) > 0 {
 				return usageError{fmt.Errorf("required flag(s) %s not set", strings.Join(missing, ", "))}
 			}
+			in.Scope = bep.CacheScopeOf(in.Origin.Event, ref)
 			m, err := bep.Bundle(in)
 			if err != nil {
 				return err
@@ -51,8 +55,8 @@ func newBundle(stdout io.Writer) *cobra.Command {
 			for _, r := range m.Results {
 				reports += len(r.Reports)
 			}
-			fmt.Fprintf(stdout, "bundled invocation %s (%s %s): %d test results, %d reports in %d directories into %s; cache into %s\n",
-				m.Origin.BazelUUID, m.Origin.Job, m.Origin.Invocation, len(m.Results), reports, len(m.Directories), in.Results, in.Cache)
+			fmt.Fprintf(stdout, "bundled invocation %s (%s %s): %d test results, %d reports in %d directories into %s; cache, %s, into %s\n",
+				m.Origin.BazelUUID, m.Origin.Job, m.Origin.Invocation, len(m.Results), reports, len(m.Directories), in.Results, in.Scope, in.Cache)
 			return nil
 		},
 	}
@@ -65,6 +69,7 @@ func newBundle(stdout io.Writer) *cobra.Command {
 	f.StringVar(&in.Origin.Repository, "repository", os.Getenv("GITHUB_REPOSITORY"), "the repository (owner/name)")
 	f.StringVar(&in.Origin.HeadSHA, "head-sha", os.Getenv("GITHUB_SHA"), "the commit the job tested")
 	f.StringVar(&in.Origin.Event, "event", os.Getenv("GITHUB_EVENT_NAME"), "the run's event")
+	f.StringVar(&ref, "ref", os.Getenv("GITHUB_REF"), "the run's full ref (refs/heads/main, refs/pull/7/merge), which with --event gives the cache directory's scope")
 	f.Int64Var(&in.Origin.RunID, "run-id", runID, "the run's id")
 	f.IntVar(&in.Origin.Attempt, "attempt", attempt, "the run's attempt")
 	f.StringVar(&in.Origin.Job, "job", "", "the producer's artifact token: literal workflow job ID for a nonmatrix job (changes, browser-report), or matrix + '-' + entry for a planned matrix entry (lint-lint, shard-x86-64-1)")
