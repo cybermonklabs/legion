@@ -57,6 +57,7 @@ type connectOpts struct {
 	beforeRequestWait           func(loss <-chan struct{})
 	beforeCoreSendFlush         func()
 	afterCoreSendFlush          func()
+	signalledRecordRead         func(found error)
 	watchWentOn                 func()
 	afterPublishTransport       func(topic string, jetStream bool)
 	requestExpiry               func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
@@ -668,6 +669,17 @@ type Client struct {
 	// session of the connection than the one the send began in.
 	beforeCoreSendFlush func()
 	afterCoreSendFlush  func()
+	// signalledRecordRead, when not nil, runs after each read of the record of refused publishes
+	// that a refusal's signal woke in a send waiting on it (refusedByRecord), with what that read
+	// found: the refusal it took, or nil when the refusal was another send's. refusedByRecord holds
+	// no lock of its own when it calls it, but a reconnect hook's watch (watchRefused) calls
+	// refusedByRecord with rewatchMu held (rewatch), so a signalledRecordRead that waits for its
+	// test stops that run of the reconnect hooks.
+	// It is nil outside tests: a test sets it, through the option export_test.go defines for it, to
+	// know a waiting send read the record after a refusal was recorded and what it took there, so
+	// it can tell a send the refusal's signal answered from one answered only once its own wait ran
+	// out, and a refusal the send left alone from one it has not read yet.
+	signalledRecordRead func(found error)
 	// requestExpiry, when not nil, gives each Request the channel its timeout fires on, in place of
 	// a timer at the request's deadline, or nil to keep that timer, and a func the request calls
 	// once it has settled a flush that returned before its timeout fired, or nil (window.request).
@@ -1138,6 +1150,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		beforeRequestWait:           opts.beforeRequestWait,
 		beforeCoreSendFlush:         opts.beforeCoreSendFlush,
 		afterCoreSendFlush:          opts.afterCoreSendFlush,
+		signalledRecordRead:         opts.signalledRecordRead,
 		watchWentOn:                 opts.watchWentOn,
 		afterPublishTransport:       opts.afterPublishTransport,
 		streamMessageReads:          opts.streamMessageReads,

@@ -27,7 +27,11 @@ import {
 } from "@legion/envoy-client/dispatch-http"
 import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures"
 import { messageFor } from "@legion/envoy-client/errors"
-import { type AcceptedUserTurnDelivery, acceptUserTurn } from "@legion/pi-shared/accept-user-turn"
+import {
+  type AcceptedUserTurnDelivery,
+  acceptUserTurn,
+  type UserTurnAcceptFrame,
+} from "@legion/pi-shared/accept-user-turn"
 import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
 import {
   type AcceptedUserTurn,
@@ -291,6 +295,7 @@ export interface UserTurnRouter {
     rendered: RenderInboundResult,
     checkRecipient: () => void,
     startHandoff: () => void,
+    frame?: UserTurnAcceptFrame,
   ): Promise<PreparedUserTurn | undefined>
   /** Takes one of the mod's events, to recognise the row each delivered message turned out to
    *  be, which tags that row on the live view's frames. */
@@ -361,11 +366,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const accepted = (
     rendered: RenderInboundResult,
     checkRecipient: () => void,
+    frame: UserTurnAcceptFrame | undefined,
   ): Promise<AcceptedUserTurnDelivery | undefined> =>
     acceptUserTurn({
       actorId: options.sessionId(),
       checkRecipient,
       dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+      frame,
       handle: state.handle,
       handled: state.handled,
       rendered,
@@ -599,7 +606,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   return {
-    async prepare(rendered, checkRecipient, startHandoff) {
+    async prepare(rendered, checkRecipient, startHandoff, frame) {
       const btw = rendered.delivery
       if (btw?.mode === "btw") {
         return {
@@ -609,7 +616,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           },
         }
       }
-      const accept = await accepted(rendered, checkRecipient)
+      const accept = await accepted(rendered, checkRecipient, frame)
       if (accept === undefined) return undefined
       const { delivery, turn } = accept
       if (turn.body.startsWith("/")) {
