@@ -4643,6 +4643,46 @@ func issueRoleWorker(ctx context.Context, store record.Store, tx pgx.Tx, issue r
 	return roleWorker(project, issue.Key, role, runs)
 }
 
+// issueRoleLastWorker is the claim of the agent that works role's step of issue now or worked it
+// last: the claim of the run of issue at its generation that role works (record.Run.Role), among
+// the latest run of each place (record.Store.Runs), the open one where one is, else the one whose
+// start came last, where it is a claim of the issue's project (record.Run.ClaimOf); else the role's
+// own claim (claim.NewToken). A retro of no phase is run by the agent that worked its role's step,
+// a step that is over by then, after the close or at the move into merging (retroAgent), so the
+// role's open run alone would miss a keyed agent's claim there; and the readers that compare a
+// role's worker with that retro's agent read the same rule (retroHoldsRole, stopIssueAfterRetro),
+// which answers the retro's own open run, of the same role, while it runs.
+func issueRoleLastWorker(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", err
+	}
+	runs, err := store.Runs(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return "", err
+	}
+	var last record.Run
+	found := false
+	for _, run := range runs {
+		if run.Role != role || run.Ref.Generation() != issue.Generation {
+			continue
+		}
+		if run.Mark == record.RunOpen {
+			last, found = run, true
+			break
+		}
+		if !found || run.StartedAt.After(last.StartedAt) {
+			last, found = run, true
+		}
+	}
+	if found {
+		if token, ours := last.ClaimOf(project); ours {
+			return token, nil
+		}
+	}
+	return claim.NewToken(project, issue.Key, role)
+}
+
 // issueForBranch is the issue whose branch branch is (claim.BranchIssue): the issue's own branch
 // (claim.IssueBranch) and each task's branch (claim.TaskBranch) are the issue's, whether or not a
 // task of its plan holds that branch now, which pullRequestOpened judges. It answers the issue

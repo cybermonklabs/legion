@@ -20,7 +20,8 @@ import (
 )
 
 // stepTypes is the type a plan step of each role these tests seed is stored with.
-var stepTypes = map[claim.Role]plan.Type{claim.RoleImplementer: "implementation", claim.RoleTester: "testing", claim.RoleReviewer: "review"}
+var stepTypes = map[claim.Role]plan.Type{claim.RolePlanner: "planning", claim.RoleImplementer: "implementation", claim.RoleTester: "testing",
+	claim.RoleReviewer: "review"}
 
 // seedStepRun gives key, at generation, a plan of one task a whose steps are line, the task running
 // at the step place, and starts the run of that step under token as the daemon's start writes it

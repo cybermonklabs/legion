@@ -22,7 +22,9 @@ import (
 // implementer and tester, each step its own agent's: task a's steps are of the agents implementer-2
 // and tester, and it stands at its tester's step 2 at pass 3; task b's are of implementer and
 // tester-2, and it stands at its implementer's step 1 at pass 1. The issue stands in implementing,
-// where b works (the first phase of its running tasks in today's order).
+// where b works (the first phase of its running tasks in today's order). Each task's step started,
+// so each runs open under the claim of its step's role, as the start writes it (workflow's
+// startStep, stepClaim).
 func seedTwoTasks(t *testing.T, h *harness, key string) {
 	t.Helper()
 	ctx, records := context.Background(), record.NewStore()
@@ -57,6 +59,17 @@ func seedTwoTasks(t *testing.T, h *harness, key string) {
 		return nil
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
+	}
+	for _, run := range []struct {
+		task  string
+		place int
+		role  claim.Role
+	}{{"a", 2, claim.RoleTester}, {"b", 1, claim.RoleImplementer}} {
+		token, err := claim.NewToken(testProject, key, run.role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ranStep(t, h, key, run.task, run.place, token, true)
 	}
 }
 
@@ -223,10 +236,11 @@ func TestACompletionOfAPlanOfOneTaskNamesItsTask(t *testing.T) {
 	}
 }
 
-// endedRun records a run of task's step at place on key, run by token at generation 1, that ended,
-// as the daemon's start writes it and the move or stop that ended it leaves it (record.Store.EndRun):
-// the run a late completion of token is of (record.Store.RunOfClaim).
-func endedRun(t *testing.T, h *harness, key, task string, place int, token claim.Token) {
+// ranStep records a run of task's step at place on key, run by token at generation 1, as the
+// daemon's start writes it (record.Store.StartRun), open, or else ended as the move or stop that
+// ended it leaves it (record.Store.EndRun): the run a completion of token is of, a late one where
+// it ended (record.Store.RunOfClaim).
+func ranStep(t *testing.T, h *harness, key, task string, place int, token claim.Token, open bool) {
 	t.Helper()
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	stepPlace := record.StepPlace{Task: task, Kind: record.PlaceStep, Place: place}
@@ -236,13 +250,13 @@ func endedRun(t *testing.T, h *harness, key, task string, place int, token claim
 			Record: func(record.StepRef) record.StepRecord {
 				return record.StepRecord{Task: task, Step: place, Kind: record.PlaceStep, Agent: string(token), Generation: 1, StartedAt: &at}
 			}})
-		if err != nil {
+		if err != nil || open {
 			return err
 		}
 		_, _, err = records.EndRun(ctx, tx, run.Ref)
 		return err
 	}); err != nil {
-		t.Fatalf("record the ended run of %s's task %s at step %d under %s: %v", key, task, place, token, err)
+		t.Fatalf("record the run of %s's task %s at step %d under %s: %v", key, task, place, token, err)
 	}
 }
 
@@ -266,9 +280,18 @@ func TestALateCompletionIsOfTheTaskItsPhasesRowNames(t *testing.T) {
 	seedTaskPlan(t, h, one, taskStanding{task: "a", state: record.TaskRunning, place: 1, pass: 2})
 	seedIssueAt(t, h, several, phase.Implementing)
 	seedTwoTasks(t, h, several)
-	// Task a's tester's step ended: a moved back to its implementer's step, which runs.
+	// Task a's tester's step ended: a moved back to its implementer's step, which runs, and the
+	// move ended the run of a's tester's step.
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return records.MoveTask(ctx, tx, several, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
+		if err := records.MoveTask(ctx, tx, several, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+			return err
+		}
+		tested, found, err := records.LatestRun(ctx, tx, several, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2})
+		if err != nil || !found {
+			return fmt.Errorf("read the run of a's tester's step: %v (found %t)", err, found)
+		}
+		_, _, err = records.EndRun(ctx, tx, tested.Ref)
+		return err
 	}); err != nil {
 		t.Fatalf("move task a of %s back to its implementer's step: %v", several, err)
 	}
@@ -284,7 +307,11 @@ func TestALateCompletionIsOfTheTaskItsPhasesRowNames(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed the tester's row of %s: %v", tc.key, err)
 		}
-		endedRun(t, h, tc.key, "a", 2, tester.token)
+		if tc.key == one {
+			// The plan of one task holds no run of a's tester's step yet: its start wrote one,
+			// which the move back ended.
+			ranStep(t, h, tc.key, "a", 2, tester.token, false)
+		}
 		written := tester.writeHandoff("test", 1)
 		completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}))
 		if got, want := completionKeys(t, h, tc.key), fmt.Sprintf(tc.want, written); len(got) != 1 || got[0] != want {
@@ -354,7 +381,7 @@ func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedWhereThatTaskStands(t *tes
 	}); err != nil {
 		t.Fatalf("seed the tester's row of %s and stop task b: %v", key, err)
 	}
-	endedRun(t, h, key, "b", 2, tester.token)
+	ranStep(t, h, key, "b", 2, tester.token, false)
 
 	written := tester.writeHandoff("test", 1)
 	request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}
@@ -418,7 +445,7 @@ func TestACompletionOfADoneTaskWhileItsIssueRunsIsRefusedNamingTheTask(t *testin
 	}); err != nil {
 		t.Fatalf("seed the tester's row of %s: %v", key, err)
 	}
-	endedRun(t, h, key, "a", 2, tester.token)
+	ranStep(t, h, key, "a", 2, tester.token, false)
 
 	refusedSaying(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
 		HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE",
@@ -480,8 +507,8 @@ func TestACompletionOfAPlanOfOneTaskIsKeyedWhereItsIssueStands(t *testing.T) {
 
 // A phase worker's move back is of the task of its own step for a plan of any count of tasks, one
 // among them (taskOfAgent): the tester of LEGION-216, whose plan's one task a stands at the tester's
-// step, moves it back, and the fact names task a. The move of an issue with no plan rows,
-// LEGION-217, names none (the control).
+// step, whose start wrote its run under the tester's claim, moves it back, and the fact names task
+// a. The move of an issue with no plan rows, LEGION-217, names none (the control).
 //
 // The fault it catches is the move of a plan of one task read as no task's, so its fact names none
 // (its control: the route reading no task for a plan of one task).
@@ -492,6 +519,7 @@ func TestAWorkersMoveBackOfAPlanOfOneTaskNamesItsTask(t *testing.T) {
 	seedTaskPlan(t, h, one, taskStanding{task: "a", state: record.TaskRunning, place: 2})
 	seedIssueAt(t, h, none, phase.Testing)
 	testers := map[string]liveClaim{one: newLiveClaim(t, h, one, claim.RoleTester), none: newLiveClaim(t, h, none, claim.RoleTester)}
+	ranStep(t, h, one, "a", 2, testers[one].token, true)
 
 	for _, tc := range []struct{ key, want string }{{one, "a"}, {none, ""}} {
 		moved := h.request(http.MethodPost, "/legion/v1/phase/backward", PhaseBackwardRequest{GrantID: testers[tc.key].grant(t), To: phase.Implementing,

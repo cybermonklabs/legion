@@ -86,6 +86,13 @@ func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key str
 	}
 	task, ok := stored.TaskOf(id)
 	if !ok {
+		if token == "" {
+			// A start that names no claim runs under its role's own token
+			// (record.SuperviseRequest.ClaimOf), so that is the claim the refusal names.
+			if project, err := claim.ProjectToken(claim.ProjectOfKey(key)); err == nil {
+				token, _ = start.ClaimOf(project, key)
+			}
+		}
 		return fmt.Errorf("the start of the %s of %s in %s: claim %s runs no step of the plan (task %q); its branch is unknown",
 			start.Role, key, start.Phase, token, id)
 	}

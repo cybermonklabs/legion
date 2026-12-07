@@ -2210,7 +2210,13 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 				ownerActTaskSeed{id: "a", steps: testingSteps("implementer", "tester"), state: record.TaskRunning, place: 2},
 				ownerActTaskSeed{id: "b", steps: testingSteps("implementer-2", "tester-2"), state: record.TaskRunning, place: 2},
 				ownerActTaskSeed{id: "c", steps: heldSteps("implementer-3", "reviewer-2"), needs: []string{"a", "b"}, state: record.TaskWaiting})
-			return h, facts, newLiveClaim(t, h, key, claim.RoleTester)
+			tester := newLiveClaim(t, h, key, claim.RoleTester)
+			// Each tester's step started, and its start wrote its run under the claim of the step's
+			// role, the tester's (workflow's startStep, stepClaim); a's step names that claim's
+			// agent, tester, and b's names tester-2 (record.Store.RunOfClaim).
+			ranStep(t, h, key, "a", 2, tester.token, true)
+			ranStep(t, h, key, "b", 2, tester.token, true)
+			return h, facts, tester
 		}
 
 		t.Run("worker of a naming b is refused TASK_NOT_GRANTS", func(t *testing.T) {

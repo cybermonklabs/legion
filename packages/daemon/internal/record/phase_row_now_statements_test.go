@@ -35,18 +35,21 @@ func TestEveryStatementOfARolesRowAnswersFromItsRowNow(t *testing.T) {
 	}
 	// Of LEGION-401 the reviewer's row now carries the wait, beside an older row that carries one
 	// too; of RVW-402 only older rows of the reviewer carry one. LEGION-403's implementer's row now
-	// holds its commit beside an older row on the same entry that holds another.
+	// holds its commit beside an older row on the same entry that holds another. Each row's entry
+	// was raised at a moment of its own, so the moment an entry read answers names its row among
+	// rows level on that entry.
 	issues := []Issue{reviewing("LEGION-401", "LEGION"), reviewing("RVW-402", "RVW"), issueFixture("LEGION-403")}
+	raised := func(minutes int) time.Time { return at.Add(-time.Duration(minutes) * time.Minute) }
 	rows := []PhaseRow{
-		{Issue: "LEGION-401", Role: claim.RoleReviewer, Claim: "r401-a-2", StepTask: "a", StepPlace: 2, Entry: 4, CompletedAt: at, Decision: stuck},
-		{Issue: "LEGION-401", Role: claim.RoleReviewer, Claim: "r401-a-5", StepTask: "a", StepPlace: 5, Entry: 4, CompletedAt: at, Decision: stuck},
-		{Issue: "LEGION-401", Role: claim.RoleReviewer, Claim: "r401-a-1", StepTask: "a", StepPlace: 1, Entry: 2, CompletedAt: at},
-		{Issue: "RVW-402", Role: claim.RoleReviewer, Claim: "r402-a-2", StepTask: "a", StepPlace: 2, Entry: 6, CompletedAt: at, Decision: stuck},
-		{Issue: "RVW-402", Role: claim.RoleReviewer, Claim: "r402-a-4", StepTask: "a", StepPlace: 4, Entry: 6, CompletedAt: at},
-		{Issue: "RVW-402", Role: claim.RoleReviewer, Claim: "r402-a-1", StepTask: "a", StepPlace: 1, Entry: 3, CompletedAt: at, Decision: stuck},
-		{Issue: "LEGION-403", Role: claim.RoleImplementer, Claim: "i403-a-1", StepTask: "a", StepPlace: 1, Entry: 5, HandoffCommit: "step-1-head"},
-		{Issue: "LEGION-403", Role: claim.RoleImplementer, Claim: "i403-a-3", StepTask: "a", StepPlace: 3, Entry: 5, HandoffCommit: "step-3-head"},
-		{Issue: "LEGION-403", Role: claim.RoleImplementer, Claim: "i403-a-2", StepTask: "a", StepPlace: 2, Entry: 2},
+		{Issue: "LEGION-401", Role: claim.RoleReviewer, Claim: "r401-a-2", StepTask: "a", StepPlace: 2, Entry: 4, EntryRaisedAt: raised(1), CompletedAt: at, Decision: stuck},
+		{Issue: "LEGION-401", Role: claim.RoleReviewer, Claim: "r401-a-5", StepTask: "a", StepPlace: 5, Entry: 4, EntryRaisedAt: raised(2), CompletedAt: at, Decision: stuck},
+		{Issue: "LEGION-401", Role: claim.RoleReviewer, Claim: "r401-a-1", StepTask: "a", StepPlace: 1, Entry: 2, EntryRaisedAt: raised(3), CompletedAt: at},
+		{Issue: "RVW-402", Role: claim.RoleReviewer, Claim: "r402-a-2", StepTask: "a", StepPlace: 2, Entry: 6, EntryRaisedAt: raised(4), CompletedAt: at, Decision: stuck},
+		{Issue: "RVW-402", Role: claim.RoleReviewer, Claim: "r402-a-4", StepTask: "a", StepPlace: 4, Entry: 6, EntryRaisedAt: raised(5), CompletedAt: at},
+		{Issue: "RVW-402", Role: claim.RoleReviewer, Claim: "r402-a-1", StepTask: "a", StepPlace: 1, Entry: 3, EntryRaisedAt: raised(6), CompletedAt: at, Decision: stuck},
+		{Issue: "LEGION-403", Role: claim.RoleImplementer, Claim: "i403-a-1", StepTask: "a", StepPlace: 1, Entry: 5, EntryRaisedAt: raised(7), HandoffCommit: "step-1-head"},
+		{Issue: "LEGION-403", Role: claim.RoleImplementer, Claim: "i403-a-3", StepTask: "a", StepPlace: 3, Entry: 5, EntryRaisedAt: raised(8), HandoffCommit: "step-3-head"},
+		{Issue: "LEGION-403", Role: claim.RoleImplementer, Claim: "i403-a-2", StepTask: "a", StepPlace: 2, Entry: 2, EntryRaisedAt: raised(9)},
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range issues {
@@ -84,9 +87,11 @@ func TestEveryStatementOfARolesRowAnswersFromItsRowNow(t *testing.T) {
 		if len(entries) != len(now) {
 			t.Fatalf("PhaseEntries = %+v, want one entry for each of %d roles", entries, len(now))
 		}
+		// PhaseEntries answers the entry of the row now and the moment it was raised, which no
+		// other row of the role shares, so the moment names the row.
 		for key, row := range now {
-			if got := entries[key]; got.Claim != row.Claim || got.Entry != row.Entry || got.StepTask != row.StepTask {
-				t.Errorf("PhaseEntries[%s's %s] = %+v, want the row now of %q on entry %d", key.Issue, key.Role, got, row.Claim, row.Entry)
+			if got := entries[key]; got.Entry != row.Entry || !got.RaisedAt.Equal(row.EntryRaisedAt) {
+				t.Errorf("PhaseEntries[%s's %s] = %+v, want the row now of %q on entry %d, raised at %s", key.Issue, key.Role, got, row.Claim, row.Entry, row.EntryRaisedAt)
 			}
 		}
 

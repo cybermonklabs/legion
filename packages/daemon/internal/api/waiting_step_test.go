@@ -19,9 +19,10 @@ import (
 // seedAWaitsForTheTester records key, at generation 1, in testing under an owner's plan where the
 // agent tester runs the step of one task and the step of another waits for it: task a, `tester`,
 // which needs x and comes before m in task id order, stands at its step, which waits for the agent
-// tester and never started; task m, `implementer tester`, stands at its tester's step, which the
-// agent tester runs; x, `implementer`, is done; and z, `reviewer`, needs a and m and waits. The
-// store writes the plan directly, since register_plan refuses a plan of several tasks.
+// tester and never started, so it has no run; task m, `implementer tester`, stands at its tester's
+// step, which the agent tester runs, whose start wrote its run under the tester's claim; x,
+// `implementer`, is done; and z, `reviewer`, needs a and m and waits. The store writes the plan
+// directly, since register_plan refuses a plan of several tasks.
 func seedAWaitsForTheTester(t *testing.T, h *harness, key string) {
 	t.Helper()
 	seedIssueAt(t, h, key, phase.Testing)
@@ -60,6 +61,11 @@ func seedAWaitsForTheTester(t *testing.T, h *harness, key string) {
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
+	token, err := claim.NewToken(testProject, key, claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ranStep(t, h, key, "m", 2, token, true)
 }
 
 // plannedTasks is each task of the plan key runs at generation 1, by its id.

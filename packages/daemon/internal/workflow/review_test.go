@@ -2366,14 +2366,15 @@ func TestARepeatAMoveLetsGoIsWarnedByName(t *testing.T) {
 // reviewer's step: its claim is the tester role's token while it works that step.
 const keyedReviewClaim claim.Token = "legion-legion-legion-208-tester"
 
-// Where the reviewer's phases row names another claim on its step (record.WorkerClaim), the
-// reviewer is that claim, and the round is judged by the session the claims record holds for it
-// (workflow's reviewersClaim), never by the session of the reviewer role's own token. The reviewer
-// role's own token holds a session of its own here too (seedRoundOneRows), as a claim an earlier
-// run of the issue could leave, so a read of the wrong claim finds a session and judges by it: only
-// the review of the claim on the step decides the round and records the head it read, and a
-// review from the session of the reviewer role's own token is set aside, the line naming the
-// session of the claim on the step as the reviewer's.
+// Where the open run of the reviewer's step names another claim (roleWorker), the reviewer is that
+// claim, and the round is judged by the session the claims record holds for it (workflow's
+// reviewersClaim), never by the session of the reviewer role's own token. The reviewer role's own
+// token holds a session of its own here too (seedRoundOneRows), as a claim an earlier run of the
+// issue could leave, so a read of the wrong claim finds a session and judges by it: only the review
+// of the claim on the step decides the round and records the head it read, and a review from the
+// session of the reviewer role's own token is set aside, the line naming the session of the claim
+// on the step as the reviewer's. The issue's plan is today's line as one task, a, standing at the
+// reviewer's step, whose start wrote its run under the claim (seedStepRun) and its row.
 func TestTheClaimOnTheReviewersStepDecidesTheRoundByTheSessionOfItsOwnClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2390,8 +2391,9 @@ func TestTheClaimOnTheReviewersStepDecidesTheRoundByTheSessionOfItsOwnClaim(t *t
 			pool := migratedPool(t)
 			seedReviewOf(t, pool, headOne, "green")
 			row := reviewerRow(t, pool)
-			row.StepTask, row.Claim = "a", keyedReviewClaim
+			row.StepTask, row.StepPlace, row.Claim = "a", 4, keyedReviewClaim
 			seedPhase(t, pool, row)
+			seedStepRun(t, pool, "LEGION-208", 1, []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 4, keyedReviewClaim)
 			seedClaimSession(t, pool, keyedReviewClaim, "ses-key-a")
 			var logs bytes.Buffer
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil))))

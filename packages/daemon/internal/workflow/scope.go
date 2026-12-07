@@ -455,6 +455,8 @@ func claimRunTask(ctx context.Context, store record.Store, tx pgx.Tx, issue reco
 // merging task: the claim of a row raised before the plan, or of a step a later version took off
 // the task's line. A keyed agent's claim that none of them reaches runs no step of the plan, and ok
 // is false: the completion is of no step, and moves no task. A run with no plan rows is its issue.
+// A record key that is no issue key names no claim and keeps no run (recordsSteps, factClaim's ""),
+// so a completion there that names no task is of the running step its role works (Issue.Running).
 func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.HandoffComplete) (TaskScope, bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -465,6 +467,14 @@ func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Is
 	if task == "" {
 		if task, _, err = claimRunTask(ctx, e.store, tx, issue, token); err != nil {
 			return TaskScope{}, false, err
+		}
+	}
+	if task == "" && token == "" {
+		for _, step := range issue.Running {
+			if step.Role == fact.Role {
+				task = step.Task
+				break
+			}
 		}
 	}
 	if task == "" && token != "" {

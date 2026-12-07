@@ -389,10 +389,21 @@ func (s *Postgres) OpenRunOfRole(ctx context.Context, tx pgx.Tx, issue string, r
 // of the run that ended (its task's step moved on, or a stop ended it), at the issue's generation,
 // since a run of an earlier one is no work of the issue as it stands. A claim that runs two open
 // runs, a keyed agent of two tasks, answers the one whose start came last.
+//
+// A run token runs is one that names token (Run.Claim), and also a run of a step whose plan step
+// names token's agent (claim.Token.Cut, PlanStep.AgentName): a start names the claim of its step's
+// role (workflow's stepClaim), and the agent of a key the plan names on that step reports under the
+// claim of its own name, so the plan's name is what ties that claim to the run. Of two runs at the
+// same mark, the one whose step names token's agent comes first, then the latest start.
 func (s *Postgres) RunOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) (Run, bool, error) {
+	var agent string
+	if _, named, ok := token.Cut(); ok {
+		agent = string(named)
+	}
 	run, err := scanRun(tx.QueryRow(ctx, `select `+runColumns+` from step_starts
-		where issue = $1 and claim = $2 and (run = 'open' or generation = $3)
-		order by run = 'open' desc, started_at desc nulls last, starts desc, task, kind, place limit 1`, issue, string(token), int64(generation)))
+		where issue = $1 and (claim = $2 or `+runOfAgent+`) and (run = 'open' or generation = $3)
+		order by run = 'open' desc, `+runOfAgent+` desc, started_at desc nulls last, starts desc, task, kind, place limit 1`,
+		issue, string(token), int64(generation), agent))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Run{}, false, nil
 	}
@@ -401,6 +412,13 @@ func (s *Postgres) RunOfClaim(ctx context.Context, tx pgx.Tx, issue string, gene
 	}
 	return run, true, nil
 }
+
+// runOfAgent is whether the row of step_starts is a run of a step whose plan step at the run's
+// place and generation names the agent $4 (plan_steps.agent, which the key owner's step holds none
+// of: PlanStep.AgentName), for RunOfClaim; false for an empty $4.
+const runOfAgent = `(step_starts.kind = 'step' and $4 <> '' and exists (select 1 from plan_steps agent_step
+	where agent_step.issue = step_starts.issue and agent_step.generation = step_starts.generation and agent_step.task = step_starts.task
+		and agent_step.position = step_starts.place and agent_step.agent_key <> 'owner' and agent_step.agent = $4))`
 
 // queryRuns is every run query answers on args, each read by scanRun; describe names the read in
 // an error.

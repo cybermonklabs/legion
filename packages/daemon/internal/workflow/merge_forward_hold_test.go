@@ -312,8 +312,14 @@ func TestAWorkerRelaunchedWhileTheMergeIsOpenIsHeldAtItsReady(t *testing.T) {
 // fails the test unless those are the two merge-forward messages written.
 func testerHeldWhileTheImplementerMerges(t *testing.T) *pgxpool.Pool {
 	t.Helper()
+	return testerHeldOn(t, seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint")))
+}
+
+// testerHeldOn is testerHeldWhileTheImplementerMerges on pool, where seedConflictIssue left
+// LEGION-208 in testing and the test seeded what else it stands on (its plan and its runs).
+func testerHeldOn(t *testing.T, pool *pgxpool.Pool) *pgxpool.Pool {
+	t.Helper()
 	why := record.ConflictRequiresCurrent
-	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
 	confirmsConflict(t, pool, requiresCurrent)
 	legacyRoundAsk(t, pool, conflictConfirmWait, why)
 	if got, want := mergeForwardMessages(t, pool), []record.MergeForwardMessage{implementerAsked(phase.Testing, why),

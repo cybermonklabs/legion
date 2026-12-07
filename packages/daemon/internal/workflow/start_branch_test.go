@@ -51,6 +51,12 @@ func TestAStartOfATaskNamesItsBranch(t *testing.T) {
 				return err
 			}
 		}
+		return nil
+	})
+	// Each task's step started, and its start wrote the run its worker runs (startStep).
+	seedRun(t, pool, issue.Key, 1, "a", 1, agentClaim(t, issue.Key, "implementer"), true)
+	seedRun(t, pool, issue.Key, 1, "b", 1, agentClaim(t, issue.Key, "reviewer"), true)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
 		for _, tc := range []struct {
 			role  claim.Role
 			phase phase.Phase

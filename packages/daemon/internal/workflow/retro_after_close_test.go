@@ -454,6 +454,18 @@ func runRetrosOf(t *testing.T, pool *pgxpool.Pool, issue string) []runRetroRow {
 	return got
 }
 
+// nameClaimOnRoleRuns names token the claim of every run of key's steps that role works, as the
+// starts of a keyed agent on that role's steps write them (startStep): the role's runs are the runs
+// at the places its plan names it (pods.RunRoleSQL, record.Run.Role).
+func nameClaimOnRoleRuns(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, token string) {
+	t.Helper()
+	tag, err := pool.Exec(t.Context(), `update step_starts set claim = $1 where issue = $2 and kind = 'step' and `+
+		pods.RunRoleSQL("step_starts")+` = $3`, token, key, string(role))
+	if err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("name %s on the runs of %s's %s: %d rows, %v; want the role's runs", token, key, role, tag.RowsAffected(), err)
+	}
+}
+
 // runRetroOf is issue's row of run generation, and whether run_retros holds one.
 func runRetroOf(t *testing.T, pool *pgxpool.Pool, issue string, generation uint64) (runRetroRow, bool) {
 	t.Helper()
@@ -1163,10 +1175,11 @@ func TestTheStartOfARetroAfterACloseNamesNoPhaseAndItsRun(t *testing.T) {
 }
 
 // The retro after a close is run by the claim of the worker on the implementer's step
-// (record.WorkerClaim), the claim the close spares and the run's record names (retroAtClose), as
-// retroHoldsRole reads it: here the implementer's phases row names the planner's claim on its
-// step, an agent that started as the planner, so that claim's is the retro's step start and the
-// run's record. The control is the implementer's row on no step, whose own claim runs the retro.
+// (issueRoleLastWorker: the claim of its latest run, which the close ended), the claim the close
+// spares and the run's record names (retroAtClose), as retroHoldsRole reads it: here the runs of
+// the implementer's step ran under the planner's claim, an agent that started as the planner, so
+// that claim's is the retro's step start and the run's record. The control is the implementer's
+// own claim on those runs, which runs the retro.
 func TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1187,6 +1200,7 @@ func TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 				if _, err := r.pool.Exec(t.Context(), `update phases set claim = $1, step_task = 'a' where issue = 'LEGION-209' and role = 'implementer'`, agent); err != nil {
 					t.Fatalf("name the planner's claim on the implementer's step: %v", err)
 				}
+				nameClaimOnRoleRuns(t, r.pool, "LEGION-209", claim.RoleImplementer, agent)
 			}
 			mark := r.mark(t)
 			r.person(t, "LEGION-209", "done")

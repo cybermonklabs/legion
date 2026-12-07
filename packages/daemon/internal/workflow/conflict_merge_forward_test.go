@@ -15,8 +15,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -118,14 +120,34 @@ func seededClaim(t *testing.T, role claim.Role) claim.Token {
 	return wakeTokenOf(t, "LEGION-208", role)
 }
 
+// onTodaysLine gives LEGION-208, at generation 1, the plan of today's line as its one task,
+// default (seedDefaultPlan), running at the step of at's role, so each run of its steps has the
+// role the plan names there (record.Run.Role). It answers the place on that line of each role's
+// step (config.Project.RunsByDefault).
+func onTodaysLine(t *testing.T, pool *pgxpool.Pool, at phase.Phase) map[claim.Role]int {
+	t.Helper()
+	places := map[claim.Role]int{}
+	defaults := config.Project{}.RunsByDefault()
+	for i, step := range defaults {
+		places[claim.Role(step.Role)] = i + 1
+	}
+	seedDefaultPlan(t, pool, "LEGION-208", 1)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, plan.DefaultTask, stepPlace(places[RoleFor(at)]), record.TaskRunning)
+	})
+	return places
+}
+
 // A merge-forward message is addressed to the claim of the agent that works its role's step, read
-// when the workflow writes the row, and each claim is told once. Where the tester's row names
-// another claim on its step, `…-reviewer`, the hold is still the tester's: its role is the
+// when the workflow writes the row, and each claim is told once. Where the run of the tester's
+// step names another claim, `…-reviewer`, the hold is still the tester's: its role is the
 // recipient's, never the one the claim's token spells. Where one claim works the implementer's
 // and the tester's steps it is told once, by the ask, which covers the hold. The control is the
-// tester's row on no step, whose hold goes to the tester's own claim beside the implementer's ask.
-// No conflict asks a merge in the tester's round (classify.ConflictDefersForRound), so the ask in
-// testing is the one a daemon before this one made (legacyRoundAsk).
+// tester's own claim on its run, whose hold goes to it beside the implementer's ask. Each such
+// claim is one an earlier run could leave on a step's run (as keyedReviewClaim is), on the plan
+// of today's line, whose implementer's step ran under its own claim (onTodaysLine). No conflict
+// asks a merge in the tester's round (classify.ConflictDefersForRound), so the ask in testing is
+// the one a daemon before this one made (legacyRoundAsk).
 func TestAMergeForwardTellsTheWorkerOfEachRolesStepOnce(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictCheckNotGreen
@@ -133,15 +155,22 @@ func TestAMergeForwardTellsTheWorkerOfEachRolesStepOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		row  record.PhaseRow
-		want []record.MergeForwardMessage
+		// tester is the claim of the open run of the tester's step.
+		tester claim.Token
+		want   []record.MergeForwardMessage
 	}{
-		{name: "another claim on the tester's step", row: record.PhaseRow{Claim: seededClaim(t, claim.RoleReviewer), StepTask: "b", StepPlace: 2}, want: both},
+		{name: "another claim on the tester's step", row: record.PhaseRow{Claim: seededClaim(t, claim.RoleReviewer), StepTask: "b", StepPlace: 2},
+			tester: seededClaim(t, claim.RoleReviewer), want: both},
 		{name: "the implementer's claim on the tester's step", row: record.PhaseRow{Claim: seededClaim(t, claim.RoleImplementer), StepTask: "b", StepPlace: 2},
-			want: both[:1]},
-		{name: "the tester's own claim, on no step", row: record.PhaseRow{Claim: seededClaim(t, claim.RoleImplementer)}, want: both},
+			tester: seededClaim(t, claim.RoleImplementer), want: both[:1]},
+		{name: "the tester's own claim, on no step", row: record.PhaseRow{Claim: seededClaim(t, claim.RoleImplementer)},
+			tester: seededClaim(t, claim.RoleTester), want: both},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
+			places := onTodaysLine(t, pool, phase.Testing)
+			seedRun(t, pool, "LEGION-208", 1, plan.DefaultTask, places[claim.RoleImplementer], seededClaim(t, claim.RoleImplementer), false)
+			seedRun(t, pool, "LEGION-208", 1, plan.DefaultTask, places[claim.RoleTester], tc.tester, true)
 			row := tc.row
 			row.Issue, row.Role, row.Entry = "LEGION-208", claim.RoleTester, 1
 			seedPhase(t, pool, row)
@@ -161,6 +190,9 @@ func TestAMergeForwardTellsTheWorkerOfEachRolesStepOnce(t *testing.T) {
 // where one claim works the implementer's and the tester's steps, a launch of it is a launch of
 // the asked role's, and the ready queues the ask again to the implementer at launch 2 and no hold.
 // The control is the tester's own claim, whose ready queues no ask and the tester's hold again.
+// The issue runs the plan of today's line (onTodaysLine), its implementer's step ran under its own
+// claim, and its tester's runs under the tester's own; where one claim works both steps, an
+// earlier run left the implementer's claim on the tester's open run (as keyedReviewClaim is).
 func TestAReadyOfTheClaimThatAlsoWorksTheAskedRolesStepAsksTheMergeAgain(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictRequiresCurrent
@@ -174,12 +206,20 @@ func TestAReadyOfTheClaimThatAlsoWorksTheAskedRolesStepAsksTheMergeAgain(t *test
 		{name: "the tester's own claim", want: []record.MergeForwardMessage{heldIn(claim.RoleTester, phase.Testing, why)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool := testerHeldWhileTheImplementerMerges(t)
+			pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
+			places := onTodaysLine(t, pool, phase.Testing)
+			seedRun(t, pool, "LEGION-208", 1, plan.DefaultTask, places[claim.RoleImplementer], seededClaim(t, claim.RoleImplementer), false)
+			seedRun(t, pool, "LEGION-208", 1, plan.DefaultTask, places[claim.RoleTester], seededClaim(t, claim.RoleTester), true)
+			testerHeldOn(t, pool)
 			asksDelivered(t, pool, 1)
 			if tc.one {
 				if _, err := pool.Exec(t.Context(), `update phases set claim = $1, step_task = 'a' where issue = 'LEGION-208' and role in ('implementer', 'tester')`,
 					string(seededClaim(t, claim.RoleImplementer))); err != nil {
 					t.Fatalf("name one claim on both steps: %v", err)
+				}
+				if tag, err := pool.Exec(t.Context(), `update step_starts set claim = $1 where issue = 'LEGION-208' and run = 'open'`,
+					string(seededClaim(t, claim.RoleImplementer))); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("name the implementer's claim on the tester's open run: %d rows, %v", tag.RowsAffected(), err)
 				}
 			}
 			before := len(mergeForwardMessages(t, pool))
