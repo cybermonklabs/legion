@@ -636,6 +636,12 @@ export function isAgentListRefilling(error: unknown): boolean {
   return error instanceof ApiError && error.status === 503 && error.code === "ENVOY_REFILLING";
 }
 
+export function isAgentHistoryNoAnswer(error: unknown): boolean {
+  return (
+    error instanceof ApiError && error.status === 409 && error.code === "AGENT_HISTORY_NO_ANSWER"
+  );
+}
+
 // The retry policy every query in the app shares: an auth outcome (401), a missing architecture
 // source, a reference to a node that does not exist, an unconfigured credential broker or delivery
 // timeline, a stored document outside Proof's schema, a stored history that cannot load, a
@@ -1075,7 +1081,9 @@ interface SilenceDeadline {
 /**
  * Waits for the browser's budget to let one attempt of a background read start, with the network
  * deadline stopped meanwhile. The attempt calls the returned start's `started` once it hands the
- * request to transport, even if it no longer needs to send.
+ * request to transport, even if it no longer needs to send. The read's owner is told that the
+ * attempt waits (`ReadOwner.held`), as it is told it went once the attempt is handed to transport
+ * (`ReadOwner.composing`).
  *
  * A caller's abort, a query removed from the cache (`ReadOwner.released`), or a fetch TanStack
  * gave up or replaced with a newer one (`ReadOwner.ended`) ends the wait without sending. A
@@ -1093,6 +1101,7 @@ async function admitted(
 ): Promise<Admission | undefined> {
   const owner = read.query;
   deadline?.held();
+  owner?.held?.();
   const ends = [signal, owner?.released, owner?.ended, owner?.promoted].filter(
     (end): end is AbortSignal => end != null
   );
@@ -2067,6 +2076,15 @@ export class DispatchApiClient {
     const route = DISPATCH_TIMING_GET_ROUTES.live;
     const timing = timeInboxRead(route, press);
     return this.read(route, { session_id: sessionID }, undefined, {}, undefined, timing);
+  }
+
+  getAgentStreamHistory(sessionID: string, before: string, signal: AbortSignal) {
+    return this.read(
+      "/api/v1/agents/{session_id}/stream/history",
+      { session_id: sessionID },
+      { before },
+      { signal }
+    );
   }
 
   /** A person's message to many sessions. */

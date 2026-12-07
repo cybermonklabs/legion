@@ -36,7 +36,8 @@ export type ReadOrigin = AdmissionOrigin;
 /**
  * The fetch of a query a read is made for, as `DispatchQueryClient` binds it to its query
  * function (`api/read-purpose.ts`): four signals of what becomes of that fetch while it waits to
- * send, and one call by which the read says that it has begun to compose its answer.
+ * send, one call by which the read says that it has begun to compose its answer, and one by which
+ * the client says that an attempt of it waits for its start.
  *
  * - `promoted` aborts once a person's own read meets this fetch while it is a background read:
  *   from then on its attempts name `interactive` (`attemptReadKind`), and a wait for the
@@ -54,9 +55,15 @@ export type ReadOrigin = AdmissionOrigin;
  *   calls it as it hands an attempt of the fetch to transport. `readingAs` calls it as the
  *   fetch's read is given to fetches of other queries, whose answers the fetch may build on. A
  *   recovery read answers a targeted refresh that reaches it only while this has not been called.
+ * - `held`, where the owner gives it, says that an attempt of a background read waits for the
+ *   background budget to let it start (`admitted` in `api/client.ts`): nothing of that attempt
+ *   is on the network until the client calls `composing` as it hands the attempt to transport.
  *
  * One request that answers the fetches of several queries, the batched read of known sessions
- * (`features/refs/known-sessions.ts`), carries an owner of its own over theirs.
+ * (`features/refs/known-sessions.ts`), carries an owner of its own over theirs. So does the live
+ * agent view's read of a session's history, which no query makes: it gives `held`, so that a
+ * person's read takes the place of the view's own read while that waits for its start
+ * (`features/agent-view/useAgentStream.ts`).
  */
 export interface ReadOwner {
   readonly promoted: AbortSignal;
@@ -64,6 +71,7 @@ export interface ReadOwner {
   readonly ended: AbortSignal;
   readonly targeted: AbortSignal;
   readonly composing: () => void;
+  readonly held?: () => void;
 }
 
 /** The read context a client carries (`DispatchApiClient.reading`): the purpose each read made
