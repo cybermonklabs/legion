@@ -29,7 +29,7 @@
 --
 -- At a rollback, run 20261203182606_release_suspends_claims first, then this way back,
 -- then 20261203131223_step_suspension_and_delivery_agent, where the rollback runs them.
--- Next run release holds, claim start, cap prompt, then the older releases, in that order.
+-- Next run 20261205212853_claim_launch_failure_times, release holds, claim start, cap prompt, then the older releases, in that order.
 -- Newest means the newest to reach main, not the largest migration stamp.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no

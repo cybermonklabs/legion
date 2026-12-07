@@ -34,7 +34,7 @@
 -- releases above it, and before the way back of each older one below it, since a rollback runs
 -- the ways back newest release first, whatever their stamps. Which ways back run depends on the
 -- release the rollback goes to:
--- git ls-tree --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
+-- git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
 -- release's tag, lists the migrations it holds, to compare with the versions the store recorded
 -- (select version from schema_version order by version desc). A rollback runs the way back of each
 -- migration that the store recorded and that release does not hold, newest first, whatever its

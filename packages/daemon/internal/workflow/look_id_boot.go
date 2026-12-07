@@ -23,8 +23,10 @@ import (
 // check's role, the look's number and the check's opening time, the generation the issue holds,
 // the look id and the task checkTask writes now, from the record's last wake (LastWakeKind,
 // LastWakeDetail) and its last mark (Last), with the mark of the new task of an open look
-// (record.SuperviseRequest.LookReissue). The look keeps its number, its wake and its bound: the
-// check_look row its start queued still ends it. The new task takes the place of the old one,
+// (record.SuperviseRequest.LookReissue). Where the issue's newest read of its checks is not
+// usable, the task names why, and a fresh read is asked for before that row, as startLook asks
+// for it (lookChecks). The look keeps its number, its wake and its bound: the check_look row its
+// start queued still ends it. The new task takes the place of the old one,
 // which gives no look id, or one that is not the current look's, and so never holds (supervise's
 // queue and its send), and the old start row finishes at its fence for the same reason (the
 // outbox's checkLookHolds). The start row of a look whose issue runs again finishes there too,
@@ -107,11 +109,11 @@ func (e *Engine) RepairOpenChecks(ctx context.Context, tx pgx.Tx) (looks, genera
 		if !reissue {
 			continue
 		}
-		checks, err := e.lookChecks(ctx, tx, issue.Key)
+		checks, unread, err := e.lookChecks(ctx, tx, *issue)
 		if err != nil {
 			return 0, 0, err
 		}
-		start, err := e.lookStart(ctx, tx, *issue, check, checks)
+		start, err := e.lookStart(ctx, tx, *issue, check, checks, unread)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -120,7 +122,7 @@ func (e *Engine) RepairOpenChecks(ctx context.Context, tx pgx.Tx) (looks, genera
 			return 0, 0, err
 		}
 		e.logOnCommit(ctx, "workflow: the boot gave an open production check look an id of its own and a new task", "issue", issue.Key,
-			"mergeCommit", check.MergeSHA, "look", check.Looks, "role", check.Role, "last", check.Last, "why", why)
+			"mergeCommit", check.MergeSHA, "look", check.Looks, "role", check.Role, "last", check.Last, "why", why, "unread", unread)
 	}
 	return looks, generations, nil
 }

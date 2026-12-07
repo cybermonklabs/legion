@@ -44,7 +44,8 @@
 --
 -- At a rollback, first run 20261203182606_release_suspends_claims, then
 -- 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent,
--- where the rollback runs them. Run this release-holds way back next, before
+-- where the rollback runs them. Next run 20261205212853_claim_launch_failure_times,
+-- then this release-holds way back, before
 -- 20261205154717_claim_starting_since, 20261204085751_cap_prompt and the older releases,
 -- in that order. Newest means the newest to reach main, not the largest migration stamp.
 --

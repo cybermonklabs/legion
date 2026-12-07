@@ -13,15 +13,15 @@
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped and before the earlier image is pinned, in a rollback to a release that does
 -- not hold this migration. Which ways back run depends on the release the rollback goes to:
--- git ls-tree --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
+-- git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
 -- release's tag, lists the migrations it holds, to compare with the versions the store recorded
 -- (select version from schema_version order by version desc). A rollback runs the way back of
 -- each migration that the store recorded and that release does not hold, newest release first,
 -- with the blocks of 20261201223437_done_by_checks where that migration's header runs them.
 -- First run 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim,
 -- then 20261203131223_step_suspension_and_delivery_agent, where the rollback runs them.
--- Next run 20261205174728_release_cyber_policy_holds, 20261205154717_claim_starting_since,
--- then this cap-prompt way back.
+-- Next run 20261205212853_claim_launch_failure_times, 20261205174728_release_cyber_policy_holds,
+-- 20261205154717_claim_starting_since, then this cap-prompt way back.
 -- Run this one before 20261204000500_stacked_merge_snapshots and the older ways back, and so
 -- before 20261203030347_outbox_kinds, which drops outbox_kinds. The three run first because their
 -- release reached main later, not because of their stamps. It deletes the queued cap_prompt rows
