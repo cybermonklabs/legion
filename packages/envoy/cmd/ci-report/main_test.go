@@ -66,6 +66,41 @@ func TestEachTestThatRanWritesOneResult(t *testing.T) {
 		}
 	})
 
+	// --check-run-name and --workflow name the job by its check run: the job the name maps to by
+	// the jobs of the workflow file the job ran (R5, checkrunjob.JobOf), whose checks are planned
+	// and called as --job's are.
+	t.Run("a check run's name and the workflow file its job ran pick the checks of its job", func(t *testing.T) {
+		t.Parallel()
+		dir, commit := checkout(t, probeSpec)
+		workflow := legsWorkflow(t)
+		stub := newStub(t)
+		got := runReporter(t, binary, dir, stub.env("store"), p.checkRunArgs(stub.path, "go-checks (leg 2)", workflow)...)
+		if got.code != 0 {
+			t.Fatalf("exit %d, want 0; stderr:\n%s", got.code, got.stderr)
+		}
+		expectLines(t, got.stdout, p.stored())
+		expectCalls(t, stub, p.wantCalls(t, commit))
+		if want := fmt.Sprintf("ci-report: the check run %q is a run of the job %q, as %s says\n", "go-checks (leg 2)", job, workflow); !strings.Contains(got.stderr, want) {
+			t.Errorf("stderr holds no line %q:\n%s", want, got.stderr)
+		}
+		if want := fmt.Sprintf("ci-report: 8 checks of %s at %s name job %s; 3 results written, 0 calls failed\n", filepath.Join(dir, ".dispatch", "spec"), commit, job); !strings.HasSuffix(got.stderr, want) {
+			t.Errorf("stderr does not end with %q:\n%s", want, got.stderr)
+		}
+	})
+	t.Run("a check run of no job of the workflow file writes no result, says why and exits 0", func(t *testing.T) {
+		t.Parallel()
+		dir, commit := checkout(t, probeSpec)
+		workflow := legsWorkflow(t)
+		stub := newStub(t)
+		got := runReporter(t, binary, dir, stub.env("store"), p.checkRunArgs(stub.path, "lint (leg 2)", workflow)...)
+		want := fmt.Sprintf("ci-report: %s: the check run \"lint (leg 2)\" is a run of no job of this file: no job with no matrix in the workflow file is named \"lint (leg 2)\", and no matrix job of it makes a leg of that name; so no check of %s at %s is its job's, and no result is written\n",
+			workflow, filepath.Join(dir, ".dispatch", "spec"), commit)
+		if got.code != 0 || got.stdout != "" || !strings.HasSuffix(got.stderr, want) {
+			t.Errorf("exit %d, stdout %q, stderr %q; want exit 0, no line and stderr ending %q", got.code, got.stdout, got.stderr, want)
+		}
+		expectCalls(t, stub, nil)
+	})
+
 	// The step reads the check nodes of the files at its commit, through git, and never the files
 	// of the working tree (R12). A step before it that changes the files and commits nothing
 	// changes no line and no call.
@@ -600,6 +635,15 @@ func TestAnInputItCannotReadWritesNoResult(t *testing.T) {
 		}
 	})
 
+	t.Run("a workflow file it cannot read writes no result and exits 2", func(t *testing.T) {
+		t.Parallel()
+		dir, _ := checkout(t, probeSpec)
+		missing := filepath.Join(t.TempDir(), "missing.yaml")
+		stub := newStub(t)
+		got := runReporter(t, binary, dir, stub.env("store"), p.checkRunArgs(stub.path, "go-checks (leg 2)", missing)...)
+		refused(t, got, stub, "ci-report: "+missing+": cannot be read: open "+missing+": no such file or directory\n")
+	})
+
 	t.Run("a checkout with no spec directory has no check, and says so", func(t *testing.T) {
 		t.Parallel()
 		dir, commit := checkout(t, "")
@@ -676,6 +720,26 @@ func TestTheArguments(t *testing.T) {
 				if got.code != 2 || got.stdout != "" || got.stderr != want {
 					t.Errorf("%s %s: exit %d, stdout %q, stderr %q; want exit 2 and stderr %q", form, all[i], got.code, got.stdout, got.stderr, want)
 				}
+			}
+		}
+	})
+
+	// The job is named one way: --job, or --check-run-name with --workflow.
+	t.Run("a check run's name without its workflow file, a workflow file alone, or either with --job exits 2 with the usage", func(t *testing.T) {
+		t.Parallel()
+		rest := []string{"--report", p.report, "--project", "ACME"}
+		for _, row := range []struct {
+			args []string
+			line string
+		}{
+			{[]string{"--dir", ".dispatch/spec", "--check-run-name", "go-checks (leg 2)"}, "--workflow is required with --check-run-name"},
+			{[]string{"--dir", ".dispatch/spec", "--workflow", "ci.yaml"}, "--check-run-name is required with --workflow"},
+			{[]string{"--dir", ".dispatch/spec", "--job", job, "--check-run-name", "go-checks (leg 2)", "--workflow", "ci.yaml"}, "takes --job, or --check-run-name with --workflow, and not both"},
+			{[]string{"--dir", ".dispatch/spec", "--job", job, "--workflow", "ci.yaml"}, "takes --job, or --check-run-name with --workflow, and not both"},
+		} {
+			got := runReporter(t, binary, t.TempDir(), nil, slices.Concat(row.args, rest)...)
+			if want := "ci-report: " + row.line + "\n" + usage + "\n"; got.code != 2 || got.stdout != "" || got.stderr != want {
+				t.Errorf("%q: exit %d, stdout %q, stderr %q; want exit 2 and stderr %q", row.args, got.code, got.stdout, got.stderr, want)
 			}
 		}
 	})

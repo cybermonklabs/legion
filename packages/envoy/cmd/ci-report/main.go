@@ -6,6 +6,13 @@
 // Usage:
 //
 //	ci-report --dir <dir> --job <job> --report <file> --project <key> [--dispatch-cli <argv>]
+//	ci-report --dir <dir> --check-run-name <name> --workflow <file> --report <file> --project <key> [--dispatch-cli <argv>]
+//
+// The job is --job, or the job of the job's check run, named --check-run-name, which
+// specreport.PlanCheckRunReports maps with the jobs of --workflow, the workflow file that the
+// job ran, read from the file system at that path and not through git as the spec files are (R5,
+// checkrunjob.JobOf). A name that maps to no job makes no call and prints no line, with a line on
+// standard error that says why, and exits 0.
 //
 // It reads the commit with `git rev-parse HEAD` in its working directory, the checkout, and never
 // from GITHUB_SHA, which it prints beside it. It reads the check nodes of the spec files in the
@@ -80,15 +87,15 @@
 // the line starts no workflow command of a runner's log. Every other line goes to standard error
 // through runnerlog.Say with the prefix
 // "ci-report: ", ending with "<n> checks of <dir> at <sha> name job <job>; <n> results written,
-// <n> calls failed".
+// <n> calls failed", or, for a check run that maps to no job, with the line that says why.
 //
 // It exits as help names: 0 when each call stored its result, 1 when a call failed or a line could
 // not be written, and 2, with no call, for arguments it does not take, a commit it cannot read, a
-// spec directory or a report it cannot read, and a tree that Judge refuses or that is over
-// notes.CheckSet's or notes.MaxFileSize's bound, which never reaches Judge. A line that cannot be
-// written ends the run: each result stored before it stays stored, and no later check gets a call.
-// For a refused tree it writes each problem with its file and line, the first one first, as
-// Dispatch names that first one when it refuses a result of the tree.
+// spec directory, a report or a workflow file it cannot read, and a tree that Judge refuses or that
+// is over notes.CheckSet's or notes.MaxFileSize's bound, which never reaches Judge. A line that
+// cannot be written ends the run: each result stored before it stays stored, and no later check
+// gets a call. For a refused tree it writes each problem with its file and line, the first one
+// first, as Dispatch names that first one when it refuses a result of the tree.
 package main
 
 import (
@@ -111,18 +118,21 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/checkrunjob"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 	"github.com/sjawhar/envoy/internal/dispatch/specreport"
 	"github.com/sjawhar/envoy/internal/runnerlog"
 )
 
-const usage = `usage: ci-report --dir <dir> --job <job> --report <file> --project <key> [--dispatch-cli <argv>]`
+const usage = `usage: ci-report --dir <dir> --job <job> --report <file> --project <key> [--dispatch-cli <argv>]
+       ci-report --dir <dir> --check-run-name <name> --workflow <file> --report <file> --project <key> [--dispatch-cli <argv>]`
 
 // help is what -h prints after the usage, from a blank line on.
 const help = `
 
 ci-report writes one result to Dispatch, with <argv> result --project, for each check of the
-spec files in <dir> whose job is <job> and whose test ran in the go test -json report <file>.
+spec files in <dir> whose job is <job>, or the job of the check run <name> by the jobs of the
+workflow file <file> that the job ran, and whose test ran in the go test -json report <file>.
 It reads the spec files at the commit of the checkout (git rev-parse HEAD), through git, and
 never the files of the working tree. A second run writes each result again, and Dispatch keeps
 each result and decides the state from all of them.
@@ -130,12 +140,13 @@ At one commit, a pass and a failure of one check make its state unknown,
 and a later pass does not end the report of the failure (R7).
 
 Exit status:
-  0  each call stored its result, or no check of the job had a test that ran
+  0  each call stored its result, or no check of the job had a test that ran, or the check
+     run maps to no job
   1  a call of the dispatch command failed, or a line could not be written on standard
      output: each result stored before it stays stored, and no later check gets a call
-  2  no call was made: an argument it does not take, or a commit, a spec directory, a report
-     or a tree of spec files that it cannot read, that is over a bound of the spec set, or
-     that the graph logic refuses`
+  2  no call was made: an argument it does not take, a workflow file it cannot read, or a
+     commit, a spec directory, a report or a tree of spec files that it cannot read,
+     that is over a bound of the spec set, or that the graph logic refuses`
 
 // prefix is the fixed text that starts every line the command prints but the usage and the JSON
 // lines.
@@ -163,11 +174,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("ci-report", flag.ContinueOnError)
 	dirFlag := flags.String("dir", "", "the directory of spec files")
 	job := flags.String("job", "", "the job whose checks to report")
+	checkRun := flags.String("check-run-name", "", "the name of the job's check run, whose job's checks to report, in place of --job")
+	workflowFlag := flags.String("workflow", "", "the workflow file that the job ran, with --check-run-name")
 	reportFlag := flags.String("report", "", "the job's go test -json report")
 	project := flags.String("project", "", "the key of the Dispatch project the results are for")
 	cliFlag := flags.String("dispatch-cli", "dispatch", "the dispatch command, split at white space")
-	if code, ok := parse(flags, args, stderr, "dir", "job", "report", "project"); !ok {
+	if code, ok := parse(flags, args, stderr, "dir", "report", "project"); !ok {
 		return code
+	}
+	if !oneJob(stderr, *job, *checkRun, *workflowFlag) {
+		return 2
 	}
 	cli := strings.Fields(*cliFlag)
 	if len(cli) == 0 {
@@ -200,7 +216,27 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	planned := specreport.PlanReports(tree, *job, ran)
+	var planned []specreport.Planned
+	if *checkRun == "" {
+		planned = specreport.PlanReports(tree, *job, ran)
+	} else {
+		workflow, err := filepath.Abs(*workflowFlag)
+		if err != nil {
+			say(stderr, "%s: cannot be read: %s", *workflowFlag, err)
+			return 2
+		}
+		content, err := os.ReadFile(workflow)
+		if err != nil {
+			say(stderr, "%s: cannot be read: %s", workflow, err)
+			return 2
+		}
+		*job, planned, err = specreport.PlanCheckRunReports(tree, *checkRun, checkrunjob.ReadJobs(content), ran)
+		if err != nil {
+			say(stderr, "%s: the check run %q is a run of no job of this file: %s; so no check of %s at %s is its job's, and no result is written", workflow, *checkRun, err, dir, commit)
+			return 0
+		}
+		say(stderr, "the check run %q is a run of the job %q, as %s says", *checkRun, *job, workflow)
+	}
 	calls := caller{cli: cli, project: *project, commit: commit, env: callEnv(os.Environ()), bound: callBound, waitDelay: callWaitDelay}
 	written, failed, token := 0, 0, os.Getenv(resultsToken)
 	for _, p := range planned {
@@ -260,6 +296,26 @@ func parse(flags *flag.FlagSet, args []string, stderr io.Writer, required ...str
 	}
 	fmt.Fprintln(stderr, usage)
 	return 2, false
+}
+
+// oneJob reports whether the flags name the job one way: --job, or --check-run-name with
+// --workflow. Where they do not, it writes the line that says why and the usage, as parse does for
+// a required flag left out; a run that names neither way reads as one with no --job.
+func oneJob(stderr io.Writer, job, checkRun, workflow string) bool {
+	switch {
+	case job != "" && (checkRun != "" || workflow != ""):
+		say(stderr, "takes --job, or --check-run-name with --workflow, and not both")
+	case job == "" && checkRun == "" && workflow == "":
+		say(stderr, "--job is required")
+	case checkRun == "" && workflow != "":
+		say(stderr, "--check-run-name is required with --workflow")
+	case checkRun != "" && workflow == "":
+		say(stderr, "--workflow is required with --check-run-name")
+	default:
+		return true
+	}
+	fmt.Fprintln(stderr, usage)
+	return false
 }
 
 // headCommit is the commit `git rev-parse HEAD` names in the working directory.

@@ -28,12 +28,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
-	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
+	"github.com/sjawhar/envoy/internal/dispatch/checkrunjob"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -110,21 +110,12 @@ func CheckRunCommitRefusal(headSHA, checkRun, run, runSHA string) string {
 		headSHA, checkRun, run, runSHA)
 }
 
-// workflowJobs is what a recorder reads of a workflow file at a commit: the name GitHub gives the
-// check runs of each of its jobs, the job's `name:` where it sets one and else its id, among the
-// names of the jobs with a matrix or among those of the jobs with none. A job whose name holds an
-// expression (`${{`) is in neither, since the names of its check runs are known only once a run
-// evaluates it. Problem, when set, is why the file says nothing of its jobs: it is over
-// notes.MaxFileSize, or it does not read as a workflow file.
-type workflowJobs struct {
-	Problem string   `json:"problem,omitempty"`
-	Matrix  []string `json:"matrix,omitempty"`
-	Plain   []string `json:"plain,omitempty"`
-	// Expressions is whether a job of the file is named by something a run evaluates: its name
-	// holds an expression, or is no scalar. The name of a check run such a job makes is known only
-	// to that run, so no name of the file's own says which job made a given check run.
-	Expressions bool `json:"expressions,omitempty"`
-}
+// workflowJobs is what a recorder reads of a workflow file at a commit, the one reading of a
+// workflow file's jobs (checkrunjob.ReadJobs, whose checkrunjob.Jobs says what each field holds),
+// with the rules by which JobOfCheckRun judges a check run of it. Its Problem is set too where
+// the file is over notes.MaxFileSize, or GitHub's answer for it over the response limit
+// (workflowAt).
+type workflowJobs checkrunjob.Jobs
 
 // Reads keeps what a recorder reads of GitHub for the life of the process, since none of it
 // changes: a check run's name and commit, by repository and id, what the spec files hold, by
@@ -329,7 +320,7 @@ func (e *WorkflowReadError) Unwrap() error { return e.Err }
 // branch that calls the default branch's file, the branch's own copy at its commit can hold a job
 // the copy that ran lacks, or lack one it holds. The name is read every way readingsOf reads it.
 // A reading is the job's where its part is the job's name and workflowJobs.whyNotTheJob finds
-// nothing against it, or where legOf reads its part as a leg of the job and
+// nothing against it, or where checkrunjob.LegOf reads its part as a leg of the job and
 // workflowJobs.whyNotALeg finds nothing against it, and no job of the file makes another reading
 // (workflowJobs.otherReading). A name with no reading of either shape is refused before the file
 // is read.
@@ -337,7 +328,7 @@ func (c *Reads) JobOfCheckRun(ctx context.Context, reader *Repository, run oauth
 	readings := readingsOf(checkRun.Name)
 	var shaped []checkRunReading
 	for _, reading := range readings {
-		if _, isLeg := legOf(reading.part, check.Job); isLeg || reading.part == check.Job {
+		if _, isLeg := checkrunjob.LegOf(reading.part, check.Job); isLeg || reading.part == check.Job {
 			shaped = append(shaped, reading)
 		}
 	}
@@ -362,7 +353,7 @@ func (c *Reads) JobOfCheckRun(ctx context.Context, reader *Repository, run oauth
 	var refusal error
 	for _, reading := range shaped {
 		job, leg, why := reading.part, "", ""
-		if readLeg, isLeg := legOf(reading.part, check.Job); isLeg {
+		if readLeg, isLeg := checkrunjob.LegOf(reading.part, check.Job); isLeg {
 			job, leg = check.Job, readLeg
 			if why = jobs.whyNotALeg(reading.part, check.Job, where); why != "" {
 				why = fmt.Sprintf("a leg of %q only where the workflow file the job ran makes %q a matrix job, and %s", check.Job, check.Job, why)
@@ -385,10 +376,6 @@ func (c *Reads) JobOfCheckRun(ctx context.Context, reader *Repository, run oauth
 	return "", "", refusal
 }
 
-// CalledJobSeparator is what GitHub writes between the calling job's name and the called job's in
-// the name of the check run of a job of a called (reusable) workflow.
-const CalledJobSeparator = " / "
-
 // checkRunReading is one way to read a check run's name: part is the name GitHub gives the check
 // run of a job of the workflow file the job ran, and caller the name of the job that called that
 // file, "" where part is the whole name.
@@ -407,12 +394,13 @@ func (r checkRunReading) of(name string) string {
 // it and after it, as GitHub names the check run of a job of a called workflow: the calling job's
 // name, " / ", and the called job's own check run's name. The calling job is written in the
 // calling file, which names it as it likes, and a leg of a called matrix job carries its matrix
-// values, so either can hold " / ", and no one " / " is where the calling job's name ends.
+// values, so either can hold " / ", and no one " / " is where the calling job's name ends
+// (checkrunjob.CalledJobSeparator).
 func readingsOf(name string) []checkRunReading {
 	readings := []checkRunReading{{part: name}}
-	for at := 1; at+len(CalledJobSeparator) < len(name); at++ {
-		if strings.HasPrefix(name[at:], CalledJobSeparator) {
-			readings = append(readings, checkRunReading{caller: name[:at], part: name[at+len(CalledJobSeparator):]})
+	for at := 1; at+len(checkrunjob.CalledJobSeparator) < len(name); at++ {
+		if strings.HasPrefix(name[at:], checkrunjob.CalledJobSeparator) {
+			readings = append(readings, checkRunReading{caller: name[:at], part: name[at+len(checkrunjob.CalledJobSeparator):]})
 		}
 	}
 	return readings
@@ -422,7 +410,7 @@ func readingsOf(name string) []checkRunReading {
 // its commit), show a reading of readings other than taken to be a check run a job of theirs
 // makes, or "" where they show none: such a name reads as two check runs, so it does not say
 // which job ran. A job with no matrix makes the check run of its name, and a matrix job can make
-// one that legOf reads as a leg of it, since Dispatch reads no matrix values.
+// one that checkrunjob.LegOf reads as a leg of it, since Dispatch reads no matrix values.
 func (jobs workflowJobs) otherReading(readings []checkRunReading, taken checkRunReading, where string) string {
 	for _, reading := range readings {
 		if reading == taken {
@@ -436,30 +424,12 @@ func (jobs workflowJobs) otherReading(readings []checkRunReading, taken checkRun
 			return fmt.Sprintf("and it reads too as %q%s, which the job of that name in %s makes, so the name does not say which job ran", reading.part, called, where)
 		}
 		for _, matrixJob := range jobs.Matrix {
-			if leg, ok := legOf(reading.part, matrixJob); ok {
+			if leg, ok := checkrunjob.LegOf(reading.part, matrixJob); ok {
 				return fmt.Sprintf("and it reads too as %q%s, which the matrix job %q in %s can make for its leg %q, so the name does not say which job ran", reading.part, called, matrixJob, where, leg)
 			}
 		}
 	}
 	return ""
-}
-
-// legOf reads name, a check run's name, as GitHub names the check run of one leg of a matrix job
-// called job: the job's name, " (", the leg's matrix values, ")". The leg is all that the
-// parentheses hold, a matrix value that holds parentheses of its own included; ok is false for any
-// other name, and for a job of no name. GitHub writes that shape for a job that is no leg too, one
-// whose own name ends in parentheses, so the shape alone makes no check run a leg: JobOfCheckRun
-// takes the leg only where the workflow file the job ran says so (workflowJobs.whyNotALeg).
-func legOf(name, job string) (leg string, ok bool) {
-	if job == "" {
-		return "", false
-	}
-	rest, ok := strings.CutPrefix(name, job+" (")
-	if !ok {
-		return "", false
-	}
-	leg, ok = strings.CutSuffix(rest, ")")
-	return leg, ok && leg != ""
 }
 
 // whyNotTheJob is why jobs, the jobs of the workflow file the job ran (where names that file at
@@ -468,9 +438,9 @@ func legOf(name, job string) (leg string, ok bool) {
 // matrix job carries its values in its name, so a matrix job named name makes no check run of
 // that name at all. JobOfCheckRun takes a name only where one job of the file has it, so the name
 // is refused where a second job has it, whatever its kind (named counts both). The name is refused
-// too where a matrix job J can make it for a leg (legOf(name, J)), and where a job's name holds
-// an expression. A matrix job's legs are known only once a run expands its matrix, and Dispatch
-// reads no matrix values, so the leg's shape alone refuses the name.
+// too where a matrix job J can make it for a leg (checkrunjob.LegOf(name, J)), and where a job's
+// name holds an expression. A matrix job's legs are known only once a run expands its matrix, and
+// Dispatch reads no matrix values, so the leg's shape alone refuses the name.
 func (jobs workflowJobs) whyNotTheJob(name, where string) string {
 	switch {
 	case jobs.Problem != "":
@@ -486,12 +456,12 @@ func (jobs workflowJobs) whyNotTheJob(name, where string) string {
 }
 
 // whyNotALeg is why jobs, the jobs of the workflow file the job ran (where names that file at
-// its commit), do not show the check run called name, which legOf reads as a leg of job, to be a
-// leg of job, or "" where they show it. They show it where some job named job has a matrix, no
-// job with no matrix is named name, no other matrix job can make the name for a leg of its own,
-// and no job's name holds an expression: such a job, or a name a run evaluates, can make a check
-// run of that very name, so the name would not say which job ran. A file that says nothing of its
-// jobs shows nothing.
+// its commit), do not show the check run called name, which checkrunjob.LegOf reads as a leg of
+// job, to be a leg of job, or "" where they show it. They show it where some job named job has a
+// matrix, no job with no matrix is named name, no other matrix job can make the name for a leg of
+// its own, and no job's name holds an expression: such a job, or a name a run evaluates, can make
+// a check run of that very name, so the name would not say which job ran. A file that says
+// nothing of its jobs shows nothing.
 func (jobs workflowJobs) whyNotALeg(name, job, where string) string {
 	switch {
 	case jobs.Problem != "":
@@ -507,9 +477,9 @@ func (jobs workflowJobs) whyNotALeg(name, job, where string) string {
 }
 
 // otherMatrixJobsLeg is why a matrix job of jobs other than one named own ("" for none) can make
-// a check run called name for a leg of its own (legOf), so the name does not say which job ran, or
-// "" where none can. A second matrix job named own is such another job. Dispatch reads no matrix
-// values, so a job whose legs' names can be name is one that can make it.
+// a check run called name for a leg of its own (checkrunjob.LegOf), so the name does not say which
+// job ran, or "" where none can. A second matrix job named own is such another job. Dispatch reads
+// no matrix values, so a job whose legs' names can be name is one that can make it.
 func (jobs workflowJobs) otherMatrixJobsLeg(name, own, where string) string {
 	skipped := own == ""
 	for _, matrixJob := range jobs.Matrix {
@@ -517,7 +487,7 @@ func (jobs workflowJobs) otherMatrixJobsLeg(name, own, where string) string {
 			skipped = true
 			continue
 		}
-		if leg, ok := legOf(name, matrixJob); ok {
+		if leg, ok := checkrunjob.LegOf(name, matrixJob); ok {
 			return fmt.Sprintf("the matrix job %q in %s can make a check run of that name for its leg %q, so the name does not say which job ran", matrixJob, where, leg)
 		}
 	}
@@ -538,7 +508,7 @@ func (jobs workflowJobs) named(name string) int {
 }
 
 // workflowAt is what the workflow file at path in reader's repository at commit says of its jobs:
-// the process's cached answer, or the file GitHub serves read with readWorkflowJobs. A file over
+// the process's cached answer, or the file GitHub serves read with checkrunjob.ReadJobs. A file over
 // notes.MaxFileSize, or one whose answer is over the response limit Dispatch reads a file within,
 // is a problem of the file and not a GitHub that did not answer: a commit's file never changes, so
 // every read of it answers the same.
@@ -559,60 +529,8 @@ func (c *Reads) workflowAt(ctx context.Context, reader *Repository, commit, path
 		case err != nil:
 			return workflowJobs{}, err
 		}
-		return readWorkflowJobs(content), nil
+		return workflowJobs(checkrunjob.ReadJobs(content)), nil
 	})
-}
-
-// readWorkflowJobs reads the jobs of a workflow file (workflowJobs). A job's name is its `name:`
-// where that is set, else its id, as GitHub names the job's check runs. A job has a matrix where
-// its `strategy.matrix` is a mapping with a key, or an expression, which GitHub expands into legs
-// when the run starts. A file that YAML cannot read into jobs is a problem of the file.
-func readWorkflowJobs(content []byte) workflowJobs {
-	var workflow struct {
-		Jobs map[string]struct {
-			Name     yaml.Node `yaml:"name"`
-			Strategy struct {
-				Matrix yaml.Node `yaml:"matrix"`
-			} `yaml:"strategy"`
-		} `yaml:"jobs"`
-	}
-	if err := yaml.Unmarshal(content, &workflow); err != nil {
-		return workflowJobs{Problem: fmt.Sprintf("it does not read as a workflow file: %v", err)}
-	}
-	var jobs workflowJobs
-	for id, job := range workflow.Jobs {
-		name := id
-		if node := YAMLValue(&job.Name); node.Kind != 0 && node.Tag != "!!null" {
-			if node.Kind != yaml.ScalarNode {
-				jobs.Expressions = true
-				continue
-			}
-			name = node.Value
-		}
-		if strings.Contains(name, "${{") {
-			jobs.Expressions = true
-			continue
-		}
-		matrix := YAMLValue(&job.Strategy.Matrix)
-		if matrix.Kind == yaml.MappingNode && len(matrix.Content) > 0 ||
-			matrix.Kind == yaml.ScalarNode && matrix.Tag != "!!null" && matrix.Value != "" {
-			jobs.Matrix = append(jobs.Matrix, name)
-		} else {
-			jobs.Plain = append(jobs.Plain, name)
-		}
-	}
-	// Sorted, so one file is held as one encoding whatever order the map gives its jobs in.
-	slices.Sort(jobs.Matrix)
-	slices.Sort(jobs.Plain)
-	return jobs
-}
-
-// YAMLValue is the node an alias names, followed to the end, or node itself where it is no alias.
-func YAMLValue(node *yaml.Node) *yaml.Node {
-	for node.Kind == yaml.AliasNode && node.Alias != nil {
-		node = node.Alias
-	}
-	return node
 }
 
 // CutObserved is what a result keeps of what a job observed: the text whole when it is
