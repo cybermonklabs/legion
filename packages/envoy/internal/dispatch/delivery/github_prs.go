@@ -73,6 +73,9 @@ type pullRequestPayload struct {
 	MergeCommitSHA *string       `json:"merge_commit_sha"`
 	Additions      int           `json:"additions"`
 	Deletions      int           `json:"deletions"`
+	// ChangedFiles is how many files the change touches, which a listing of its files that GitHub
+	// cut short holds fewer of (FetchPullRequestEnd).
+	ChangedFiles int `json:"changed_files"`
 	// Locked reports whether GitHub locked the pull request conversation.
 	Locked bool `json:"locked"`
 	Head   struct {

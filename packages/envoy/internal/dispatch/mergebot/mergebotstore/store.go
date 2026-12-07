@@ -256,6 +256,21 @@ func (s *Store) DayQueueReads(ctx context.Context, repo string, day time.Time) (
 	start, end := dayBounds(day)
 	rows, err := s.pool.Query(ctx, `select read_at, groups from merge_bot_queue_reads
 		where repo = $1 and read_at >= $2 and read_at < $3 order by read_at`, repo, start, end)
+	return collectQueueReads(repo, rows, err)
+}
+
+// QueueReadsAfter answers repo's queue reads that began after after, oldest first, at most limit
+// of them, and an empty list where there are none: the merge bot walks the queue on from the read
+// it walked last (mergebot.BotStore). The table's primary key, (repo, read_at), serves its bound
+// and its order.
+func (s *Store) QueueReadsAfter(ctx context.Context, repo string, after time.Time, limit int) ([]mergebot.QueueRead, error) {
+	rows, err := s.pool.Query(ctx, `select read_at, groups from merge_bot_queue_reads
+		where repo = $1 and read_at > $2 order by read_at limit $3`, repo, after, limit)
+	return collectQueueReads(repo, rows, err)
+}
+
+// collectQueueReads reads every row of repo's read_at and groups, and an empty list for none.
+func collectQueueReads(repo string, rows pgx.Rows, err error) ([]mergebot.QueueRead, error) {
 	if err != nil {
 		return nil, err
 	}
