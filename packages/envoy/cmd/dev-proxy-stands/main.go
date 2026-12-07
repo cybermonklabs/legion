@@ -9,10 +9,13 @@
 // the real session token; the three the broker's model judge calls - a model endpoint, a
 // Dispatch holding a few issues, and the Compute Engine metadata server the broker mints its
 // own identity token at; the stand-in of Certificate Authority Service a broker pod asks for its
-// proxy's intermediate; and the three of the anthropic kind - Anthropic's Admin API, a recording
+// proxy's intermediate; the three of the anthropic kind - Anthropic's Admin API, a recording
 // HTTPS service like S, and the two an anthropic-federation secret is minted at, IAM's
-// generateIdToken and Anthropic's token exchange (anthropic.go). Every one of them but the last two
-// is internal/cipher/proxyrules/proxyrulestest's, which is why one implementation answers both.
+// generateIdToken and Anthropic's token exchange (anthropic.go); and the two services a judged
+// grant's target is on beside GitHub and the Resource Manager (R12): google-api, Compute Engine's
+// reads under a project and BigQuery's jobs.insert, and tailscale, a Tailscale device's read.
+// Every one of them but the iam and anthropic-token stands is
+// internal/cipher/proxyrules/proxyrulestest's, which is why one implementation answers both.
 //
 //	dev-airlock-stands [--dir <path>] [--address <stand>=<host:port> ...] [--host <stand>=<name> ...]
 //	                   [--installation <owner>=<installation id> ...]
@@ -37,10 +40,10 @@
 // subcommand it serves the stands, which is what the rest of this comment is about.
 //
 // A stand is named s, t, github, github-tls, google, microsoft, aws, model, dispatch, metadata,
-// ca, anthropic, anthropic-token or iam. Each binds 127.0.0.1 on a port the operating system picks
-// unless --address names one, and each HTTPS stand's certificate names 127.0.0.1 and localhost
-// unless --host adds names of its own - the host a kind binds a credential to, which the command's
-// own TLS verification reads out of the certificate.
+// ca, anthropic, anthropic-token, iam, google-api or tailscale. Each binds 127.0.0.1 on a port
+// the operating system picks unless --address names one, and each HTTPS stand's certificate names
+// 127.0.0.1 and localhost unless --host adds names of its own - the host a kind binds a
+// credential to, which the command's own TLS verification reads out of the certificate.
 //
 // The anthropic-token stand is Anthropic's token exchange, POST /v1/oauth/token: it answers an
 // sk-ant-oat01- token of its own for an assertion the iam stand minted, with the expires_in a
@@ -104,6 +107,18 @@
 // each token request what its body asked for, with metadata at read beside it, as GitHub grants
 // that with every installation token.
 //
+// The GitHub stand also takes a login token of each account --installation names, a person's
+// token that reaches every repository of that account (proxyrulestest.GitHubOptions.Logins): the
+// report names each (github_logins, account to token), made at each start, so a check stores one
+// as a login behind the airlock and tells the airlock's refusal of another repository of the
+// account from GitHub's. Each write the GitHub stand answers as done - a commit status, a review,
+// an invitation of a collaborator, an issue comment, a GraphQL call - leaves a receipt naming the
+// repository it reached, and so does each read the Resource Manager (the microsoft stand), the
+// google-api stand and the tailscale stand answer under the resource a target is of, and
+// BigQuery's jobs.insert, whose receipt names its destinationTable's project too:
+// GET <records URL>/receipts/<stand> answers them, the JSON array of each call's route,
+// resources and status (each such stand's receipts_url).
+//
 // Every stand's requests are read back at the recording route this prints for it, GET
 // <records URL>/records/<stand>, whose answer is the JSON array of what that stand was sent:
 // each record's method, path, query, host, header and body. That is how a shell script asserts
@@ -153,9 +168,10 @@ import (
 
 const exitUsageError = 2
 
-// The stands this command serves. s, t and anthropic are the services a call behind the airlock
-// reaches; github-tls is the GitHub stand as a call behind the airlock reaches it, over TLS
-// under a bound host's name; the other ten stand in for the endpoints the broker itself calls.
+// The stands this command serves. s, t, anthropic, google-api and tailscale are the services a
+// call behind the airlock reaches; github-tls is the GitHub stand as a call behind the airlock
+// reaches it, over TLS under a bound host's name; the other ten stand in for the endpoints the
+// broker itself calls.
 const (
 	standS              = "s"
 	standT              = "t"
@@ -171,12 +187,15 @@ const (
 	standAnthropic      = "anthropic"
 	standAnthropicToken = "anthropic-token"
 	standIAM            = "iam"
+	standGoogleAPI      = "google-api"
+	standTailscale      = "tailscale"
 )
 
 // stands is every stand's name, in the order the JSON lists them.
 var stands = []string{
 	standS, standT, standGitHub, standGitHubTLS, standGoogle, standMicrosoft, standAWS,
 	standModel, standDispatch, standMetadata, standCA, standAnthropic, standAnthropicToken, standIAM,
+	standGoogleAPI, standTailscale,
 }
 
 // plainStands are the eight served over http rather than https. The broker mints a type's value
@@ -466,6 +485,9 @@ type standReport struct {
 	URL     string `json:"url"`
 	// Records is the route the stand's requests are read back at.
 	Records string `json:"records_url"`
+	// Receipts is the route the stand's receipts are read back at, for the stands that keep them
+	// (github, github-tls, microsoft, google-api, tailscale), and empty for every other.
+	Receipts string `json:"receipts_url,omitempty"`
 	// CertFile is the stand's own certificate, written beside the authority's, and empty for
 	// a stand served over plain http.
 	CertFile string `json:"cert_file,omitempty"`
@@ -523,6 +545,10 @@ type report struct {
 	GitHubAppKeyFile string `json:"github_app_key_file"`
 	// GitHubCommitSHA is the one commit every repository of the GitHub stand holds.
 	GitHubCommitSHA string `json:"github_commit_sha"`
+	// GitHubLogins is a login token of each account --installation names, by account, which the
+	// GitHub stand takes on every repository of that account (proxyrulestest.GitHubOptions.Logins);
+	// each is made at this start and opens nothing anywhere else.
+	GitHubLogins map[string]string `json:"github_logins"`
 	// Stands is each stand by name.
 	Stands map[string]standReport `json:"stands"`
 }
@@ -565,10 +591,18 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dev-airlock-stands: %v\n", err)
 		return 1
 	}
+	// A login token of each account the App is installed on, which the GitHub stand takes on every
+	// repository of that account: one of this start's own, as the App key is.
+	logins, loginOf := map[string]string{}, map[string]string{}
+	for _, owner := range slices.Sorted(maps.Keys(o.installations)) {
+		token := "ghl_standin_" + owner + "_" + randomText(16)
+		logins[token], loginOf[owner] = owner, token
+	}
 	out := report{
 		Dir: dir, CACertFile: certFile, CAKeyFile: keyFile,
 		AWSKeyID: o.awsKeyID, AWSSecretKey: o.awsSecretKey,
 		GitHubAppID: standInGitHubAppID, GitHubAppKeyFile: appKeyFile, GitHubCommitSHA: proxyrulestest.GitHubCommitSHA,
+		GitHubLogins:      loginOf,
 		DispatchOpenIssue: standInOpenIssue, DispatchDoneIssue: standInDoneIssue,
 		DispatchAnsweredAsk: standInAnsweredAsk, DispatchAskAnsweredBy: o.askAnsweredBy,
 		Stands: map[string]standReport{},
@@ -598,8 +632,8 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 		out.Stands[name] = entry
 	}
 	// S answers an upgrade on one path of its own and its own body everywhere else, and T and
-	// anthropic their own body and nothing more; the other ten answer as the service they stand in
-	// for. Every one of them records what it was sent, which is what they are all for.
+	// anthropic their own body and nothing more; the other thirteen answer as the service they
+	// stand in for. Every one of them records what it was sent, which is what they are all for.
 	services[standS].AnswerWith(proxyrulestest.NewUpgradeStand(proxyrulestest.UpgradeOptions{Path: upgradePath}).Answer)
 	// The GitHub stand answers each token request what its body asked for, with metadata at read
 	// beside it, until a check sets another answer, so a stack driven with no call to its answer
@@ -607,21 +641,31 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	// (DistinctTokens): the broker revokes a token it minted and hands to nobody, and a stand that
 	// answered one string for a scope would have that revoke end the token the airlock's proxy
 	// holds for the same scope. Each installation holds what --installation-permissions names for
-	// its owner, or the stand-in package's own map. One stand serves both GitHub stands, so a token
-	// minted at the plain one is spent at the TLS one.
+	// its owner, or the stand-in package's own map, and each account's login token reaches every
+	// repository of it. One stand serves both GitHub stands, so a token minted at the plain one is
+	// spent at the TLS one.
 	github := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{
 		Installations: o.installations, Permissions: o.permissions, DistinctTokens: true,
-		AppKey: appKey,
+		AppKey: appKey, Logins: logins,
 	})
 	services[standGitHub].AnswerWith(github.Answer)
 	services[standGitHubTLS].AnswerWith(github.Answer)
 	services[standGoogle].AnswerWith(proxyrulestest.NewGoogleStand(proxyrulestest.GoogleOptions{Lifetime: o.googleLifetime}).Answer)
 	// The Microsoft stand plays both hosts of its one certificate: the authority a federated
 	// token is exchanged at, and the Resource Manager that access token is then spent at.
+	azure := proxyrulestest.NewAzureResourceStand(proxyrulestest.AzureResourceOptions{})
 	services[standMicrosoft].AnswerWith(proxyrulestest.Answers(
 		proxyrulestest.NewMicrosoftStand(proxyrulestest.MicrosoftOptions{}).Answer,
-		proxyrulestest.NewAzureResourceStand(proxyrulestest.AzureResourceOptions{}).Answer,
+		azure.Answer,
 	))
+	googleAPI, tailscale := proxyrulestest.NewGoogleAPIStand(), proxyrulestest.NewTailscaleStand()
+	services[standGoogleAPI].AnswerWith(googleAPI.Answer)
+	services[standTailscale].AnswerWith(tailscale.Answer)
+	// The stands that keep receipts, each read back at its own receipts route.
+	receipted := map[string]func() []proxyrulestest.Receipt{
+		standGitHub: github.Receipts, standGitHubTLS: github.Receipts, standMicrosoft: azure.Receipts,
+		standGoogleAPI: googleAPI.Receipts, standTailscale: tailscale.Receipts,
+	}
 	aws := proxyrulestest.NewAWSStand(proxyrulestest.AWSOptions{
 		KeyID: o.awsKeyID, SecretKey: o.awsSecretKey, SessionToken: o.awsSessionToken,
 	})
@@ -677,7 +721,7 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	records := &http.Server{Handler: recordsHandler(services, model, github, aws, iam, exchange), ReadHeaderTimeout: 30 * time.Second}
+	records := &http.Server{Handler: recordsHandler(services, receipted, model, github, aws, iam, exchange), ReadHeaderTimeout: 30 * time.Second}
 	recordsURL, stopRecords, err := serveRecords(records, o.recordsAddress)
 	if err != nil {
 		fmt.Fprintf(stderr, "dev-airlock-stands: %v\n", err)
@@ -690,6 +734,9 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	out.AnthropicTokensURL, out.IAMTokensURL = recordsURL+anthropicTokensPath, recordsURL+iamTokensPath
 	for name, entry := range out.Stands {
 		entry.Records = recordsURL + "/records/" + name
+		if receipted[name] != nil {
+			entry.Receipts = recordsURL + "/receipts/" + name
+		}
 		out.Stands[name] = entry
 	}
 
@@ -719,11 +766,13 @@ func serveRecords(server *http.Server, addr string) (string, func(), error) {
 
 // recordsHandler is the things the recording server answers: GET /records/<stand>, the JSON array
 // of every request that stand was sent, each record's method, path, query, host, header and body;
-// GET /refusals/aws, the JSON array of why each AWS call it refused did not verify; the model,
-// GitHub and Anthropic stands' answer routes; and the two lists of what the iam and anthropic-token
-// stands minted. They are served here because a check that drives one case after another needs one
-// address to set and read them at and the recording server is the address it already has.
-func recordsHandler(services map[string]*proxyrulestest.Service, model *proxyrulestest.ModelStand, github *proxyrulestest.GitHubStand, aws *proxyrulestest.AWSStand, iam *iamStand, exchange *anthropicExchangeStand) http.Handler {
+// GET /receipts/<stand>, the JSON array of each call a stand of receipted answered as done, its
+// route, resources and status; GET /refusals/aws, the JSON array of why each AWS call it refused
+// did not verify; the model, GitHub and Anthropic stands' answer routes; and the two lists of what
+// the iam and anthropic-token stands minted. They are served here because a check that drives one
+// case after another needs one address to set and read them at and the recording server is the
+// address it already has.
+func recordsHandler(services map[string]*proxyrulestest.Service, receipted map[string]func() []proxyrulestest.Receipt, model *proxyrulestest.ModelStand, github *proxyrulestest.GitHubStand, aws *proxyrulestest.AWSStand, iam *iamStand, exchange *anthropicExchangeStand) http.Handler {
 	mux := http.NewServeMux()
 	for _, name := range slices.Sorted(maps.Keys(services)) {
 		service := services[name]
@@ -732,6 +781,15 @@ func recordsHandler(services map[string]*proxyrulestest.Service, model *proxyrul
 			encoder := json.NewEncoder(w)
 			encoder.SetIndent("", "  ")
 			_ = encoder.Encode(service.Requests())
+		})
+	}
+	for _, name := range slices.Sorted(maps.Keys(receipted)) {
+		read := receipted[name]
+		mux.HandleFunc("GET /receipts/"+name, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			encoder := json.NewEncoder(w)
+			encoder.SetIndent("", "  ")
+			_ = encoder.Encode(read())
 		})
 	}
 	mux.HandleFunc("GET /refusals/"+standAWS, func(w http.ResponseWriter, _ *http.Request) {

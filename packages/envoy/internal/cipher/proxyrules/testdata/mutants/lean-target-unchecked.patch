@@ -1,0 +1,18 @@
+# lean-target-unchecked: the model's check no longer reads the target rule, so a grant with a
+# target carries a call on any resource and route its kind and profile allow. Caught by lake
+# build: check_ok states that the target rule refuses nothing on a request check carries
+# ((targetWhy g r).isSome = false), and that proof no longer holds; T2 reads it from check_ok.
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxyrules/lean/Airlock/Model.lean
++++ b/packages/envoy/internal/cipher/proxyrules/lean/Airlock/Model.lean
+@@ -657,7 +657,8 @@
+         .error "request carries a method override header"
+       else if listed k b g && hasMethodOverrideParameter r.query then
+         .error "request carries a method override parameter"
+-      else if (targetWhy g r).isSome then .error ((targetWhy g r).getD "")
++      -- MUTANT: the target rule is no longer read, so a grant with a target carries a call on
++      -- any resource and any route its kind and its profile allow.
+       else if r.headers.any (fun h => carries value h.2) then
+         .error "request already carries the value"
+       else .ok (b, k)

@@ -5,13 +5,13 @@
 
 --- a/packages/envoy/internal/cipher/proxyrules/lean/Airlock/Model.lean
 +++ b/packages/envoy/internal/cipher/proxyrules/lean/Airlock/Model.lean
-@@ -486,8 +486,7 @@
+@@ -655,8 +655,7 @@
        else if !allowOK b.allow r then .error "not allowed by the profile's rule"
-       else if listed k b && hasMethodOverride r then
+       else if listed k b g && hasMethodOverride r then
          .error "request carries a method override header"
--      else if listed k b && hasMethodOverrideParameter r.query then
+-      else if listed k b g && hasMethodOverrideParameter r.query then
 -        .error "request carries a method override parameter"
 +      -- MUTANT: a `_method` query parameter is no longer refused under an allow list.
+       else if (targetWhy g r).isSome then .error ((targetWhy g r).getD "")
        else if r.headers.any (fun h => carries value h.2) then
          .error "request already carries the value"
-       else .ok (b, k)

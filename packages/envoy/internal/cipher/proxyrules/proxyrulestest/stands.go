@@ -277,12 +277,16 @@ type AzureResourceOptions struct {
 // a signed-in client reads before it does anything - the tenant's subscriptions, and one
 // subscription's resource groups - each answered as the Resource Manager answers them, so a
 // client that reached this stand with a token is a client that signed in and ran a command
-// rather than one that stopped at a body it could not read.
+// rather than one that stopped at a body it could not read; and the reads an
+// azure-resource-group target is held to (R12), GET on /subscriptions/{s}/resourceGroups/{rg} and
+// under it, answered with the group, or with an empty list for anything under it, each leaving a
+// receipt naming the group as {s}/{rg} in lower case, as Azure compares both.
 //
 // It answers those routes alone and leaves every other request to the service's own body,
 // which is what lets one Service play the authority and the Resource Manager at once
 // (Answers).
 type AzureResourceStand struct {
+	receipts
 	options AzureResourceOptions
 }
 
@@ -307,12 +311,12 @@ func (a *AzureResourceStand) Tenant() string {
 	return a.options.Tenant
 }
 
-// Answer is the Resource Manager's answer to those two routes, and false for every other
-// request.
+// Answer is the Resource Manager's answer to those routes, and false for every other request.
 func (a *AzureResourceStand) Answer(w http.ResponseWriter, _ *http.Request, seen Request) bool {
 	if seen.Method != http.MethodGet {
 		return false
 	}
+	segs := strings.Split(seen.Path, "/")
 	var doc map[string]any
 	switch {
 	case seen.Path == "/subscriptions":
@@ -323,8 +327,17 @@ func (a *AzureResourceStand) Answer(w http.ResponseWriter, _ *http.Request, seen
 			"displayName":    "the stand-in subscription",
 			"state":          "Enabled",
 		}}}
+	case len(segs) >= 5 && segs[0] == "" && strings.EqualFold(segs[1], "subscriptions") && segs[2] != "" &&
+		strings.EqualFold(segs[3], "resourceGroups") && segs[4] != "":
+		group := "/subscriptions/" + segs[2] + "/resourceGroups/" + segs[4]
+		doc = map[string]any{"value": []any{}}
+		if len(segs) == 5 {
+			doc = map[string]any{"id": group, "name": segs[4], "location": "westeurope",
+				"properties": map[string]string{"provisioningState": "Succeeded"}}
+		}
+		a.add("resource-group.get", http.StatusOK, strings.ToLower(segs[2]+"/"+segs[4]))
 	case strings.HasPrefix(seen.Path, "/subscriptions/"):
-		// Everything under one subscription - its resource groups, its providers - is empty:
+		// Everything else under one subscription - its resource groups, its providers - is empty:
 		// what a check drives here is the call and the token it carried, never a resource.
 		doc = map[string]any{"value": []any{}}
 	default:

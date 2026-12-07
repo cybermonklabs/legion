@@ -1,0 +1,20 @@
+# go-target-account: the target rule takes any repository of a GitHub target's account for the
+# target's own, so a judged grant for o/a writes on o/b. Caught by the comparison fuzz test: on
+# the seed target-other-repository-of-the-account the model still answers "the path names a
+# resource that is not the target's: o/b". The Go twin of the negative control of
+# TestAJudgedGrantAdmitsOnlyItsTargetsResource. Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxyrules/target.go
++++ b/packages/envoy/internal/cipher/proxyrules/target.go
+@@ -271,6 +271,11 @@
+ 		if folds {
+ 			resource = fold.ASCII(resource)
+ 		}
++		// MUTANT: a GitHub target reaches every repository of its account, so a judged grant for
++		// o/a writes on o/b.
++		if t.Kind == TargetGitHubRepository {
++			return strings.Split(resource, "/")[0] == strings.Split(named[0], "/")[0]
++		}
+ 		return resource == named[0]
+ 	}):
+ 		return ReasonOtherResource + named[0]

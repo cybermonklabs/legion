@@ -912,6 +912,32 @@ type AirlockSecret struct {
 	// the federated token out (azureLoginSplit). Neither is a secret: the session is handed both
 	// in the clear.
 	Azure secrets.AzureLoginValue
+	// Target is what the proxy holds every call of this name to (proxyrules.Grant.Target, R12):
+	// the target its request names, for a grant the model judge decided (airlockTarget), and nil
+	// for every other grant and for a request that names none.
+	Target *proxyrules.Target
+}
+
+// airlockTarget is the target the airlock holds a name's calls to, for a grant decided by
+// decidedBy (the request's decided_by) whose request recorded target for that name
+// (request_secrets, storedTarget): the target as proxyrules reads it - its kind and each resource
+// of it, a GitHub target's repositories as account/name, an Azure resource group as its
+// subscription, "/" and its name, a Google project's or a Tailscale device's id - where the model
+// judge decided the grant (record.JudgeLogin), and nil otherwise: a person's decision of a GitHub
+// target is held to it by the installation token the release cuts to it (gitHubScope), as before
+// R12. A judged GitHub target of the account form names no repository, so its calls reach none.
+func airlockTarget(decidedBy string, target record.Target) *proxyrules.Target {
+	if _, judged := record.JudgeLogin(decidedBy); !judged || target.Kind() == "" {
+		return nil
+	}
+	if target.Resource.Kind == "" {
+		return &proxyrules.Target{Kind: record.TargetGitHubRepository, Resources: nonNil(target.Entries())}
+	}
+	resource := target.Resource.Name
+	if target.Resource.Kind == record.TargetAzureResourceGroup {
+		resource = target.Resource.Subscription + "/" + resource
+	}
+	return &proxyrules.Target{Kind: target.Resource.Kind, Resources: []string{resource}}
 }
 
 // AirlockValues runs the full release checks of Values - the record chain, the policy
@@ -997,6 +1023,11 @@ func (m *Machine) airlockValues(ctx context.Context, set *policy.Set, grantID st
 		value := AirlockSecret{
 			Slots: released.split.values, Expires: expires, Type: released.secretType,
 			GitHubValue: released.gitHubValue, Azure: released.split.azure,
+		}
+		// The target the request recorded for this name, among the granted names readRelease
+		// read it from in the same order.
+		if i := slices.IndexFunc(checked.granted, func(g requestedSecret) bool { return g.name == released.name }); i >= 0 {
+			value.Target = airlockTarget(checked.decidedBy, checked.granted[i].target)
 		}
 		if checked.set.Secrets[released.name].ProjectChannels == policy.ProjectChannelsSlack {
 			if limited {

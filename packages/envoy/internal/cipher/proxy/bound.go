@@ -502,6 +502,11 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNoValue, "the broker released no value for "+chosen.name)
 		return
 	}
+	// The target the release holds this name's calls to (R12): a grant the model judge decided
+	// whose request names one, read with the values (requests.AirlockSecret.Target). The decision
+	// and the swap below read it; a minted capability's admission above has none to read, since
+	// no judge decides one.
+	grant.Target = secret.Target
 	if !slotReleased(secret, chosen.slot) {
 		// The grant holds a placeholder for a slot the broker's read of this name no longer
 		// fills: a github-app whose installation on that owner has gone since the release.
@@ -542,7 +547,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	refused := func() bool {
 		allowed, why := proxyrules.Decide(rules, grant, value, request)
 		if !allowed {
-			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, why)
+			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, notAllowedCode(why), why)
 		}
 		return !allowed
 	}

@@ -1167,7 +1167,9 @@ func basic(payload string) string {
 // value and for no value at all; and a request Admit lets through, Decide lets through with no
 // value, and with the case's value lets through or refuses for that value alone. It needs no
 // model, so it runs in every `go test`. The run must reach each of Admit's seventeen refusals and
-// the value's own, so that each rule is one a disagreement could show on.
+// the value's own, so that each rule is one a disagreement could show on; and the target rule's
+// four, counted by the words each opens with since each goes on to name what it read, and a
+// request carried under a grant with a target.
 func TestAdmitIsTheDecisionBeforeTheValue(t *testing.T) {
 	const carries = "request already carries the value"
 	var cases [][]byte
@@ -1210,6 +1212,14 @@ func TestAdmitIsTheDecisionBeforeTheValue(t *testing.T) {
 		if decided == carries {
 			reached[carries]++
 		}
+		for _, opens := range targetReasons {
+			if strings.HasPrefix(admitted, opens) {
+				reached[opens]++
+			}
+		}
+		if admitted == "" && c.Grant.Target != nil {
+			reached[carriedUnderTarget]++
+		}
 		switch {
 		case (kind == nil) != (admitted != ""):
 			t.Fatalf("Admit answered the kind %v with the reason %q for %x; want a kind exactly when it gives no reason", kind, admitted, data)
@@ -1227,12 +1237,20 @@ func TestAdmitIsTheDecisionBeforeTheValue(t *testing.T) {
 		"path has an encoded slash", "path has a backslash", "path has a parameter on a dot segment",
 		"path has a double-encoded character", "not allowed by rule", "not allowed by the profile's rule",
 		"request carries a method override header", "request carries a method override parameter", carries,
+		ReasonNoResource, ReasonTwoResources, ReasonOtherResource, ReasonNotConfined, carriedUnderTarget,
 	} {
 		if reached[why] == 0 {
 			t.Errorf("no case of the %d reached the answer %q, so a disagreement on its rule could not show", len(cases), why)
 		}
 	}
 }
+
+// targetReasons is the words each of the target rule's refusals opens with.
+var targetReasons = []string{ReasonNoResource, ReasonTwoResources, ReasonOtherResource, ReasonNotConfined}
+
+// carriedUnderTarget is how TestAdmitIsTheDecisionBeforeTheValue counts a request Admit lets
+// through under a grant with a target: a key no reason is.
+const carriedUnderTarget = "(carried under a target)"
 
 func TestRewrite(t *testing.T) {
 	t.Run("the named header, and no other", func(t *testing.T) {

@@ -179,14 +179,18 @@ type Release struct {
 }
 
 // grantRelease is a live grant as checkRelease found it: the enrollment that holds it, the
-// request it came of and the reason that request gave, when it expires, the names it was
-// granted, and the policy snapshot its re-checks were made against, which the reads that follow
-// mint from.
+// request it came of and the reason that request gave, who decided that request, when it
+// expires, the names it was granted, and the policy snapshot its re-checks were made against,
+// which the reads that follow mint from.
 type grantRelease struct {
 	enrollmentID, requestID, reason string
-	expires                         *time.Time
-	granted                         []requestedSecret
-	set                             *policy.Set
+	// decidedBy is the request's decider (requests.decided_by), which no later write changes: a
+	// person's login, record.JudgeActor for the model judge's decision, "" for none. The airlock's
+	// release reads it for each name's target (airlockTarget).
+	decidedBy string
+	expires   *time.Time
+	granted   []requestedSecret
+	set       *policy.Set
 	// facts are what Dispatch answered for this release, kept so the airlock's own reads
 	// (channelLimit) ask it nothing a second time; enr is the enrollment they were read for, so
 	// channelLimit can read them again once they aged past the bound.
@@ -345,10 +349,10 @@ type releaseReads struct {
 	// names, Dispatch's facts and the enrollment they were read for. checkRelease answers it
 	// with the captured set once every check passed.
 	grantRelease
-	// policyVersion, decidedBy and lifetime are the grant's request's rules_version, decider and
-	// lifetime, which no later write changes.
-	policyVersion, decidedBy string
-	lifetime                 *int
+	// policyVersion and lifetime are the grant's request's rules_version and lifetime, which no
+	// later write changes; its decider is grantRelease's decidedBy.
+	policyVersion string
+	lifetime      *int
 	// recordID and chain are what the chain check read (verifyChain): the record the grant rests
 	// on and its refusal, nil when the chain verifies. A refusal asks Dispatch nothing more.
 	recordID string

@@ -111,9 +111,15 @@ type Rules struct {
 	Names []Binding `json:"names"`
 }
 
+// Grant is the grant one request is decided under: the secret the request is handled for, the
+// placeholder the command holds for it, and the target its calls are held to (R12), nil for a
+// grant that is held to none. The proxy port sets Target for a grant the model judge decided whose
+// request names a target (requests.AirlockSecret.Target), and Admit then carries a call only on
+// that target's resource and on a route that confines it (targetRefusal).
 type Grant struct {
-	Secret      string `json:"secret"`
-	Placeholder string `json:"placeholder"`
+	Secret      string  `json:"secret"`
+	Placeholder string  `json:"placeholder"`
+	Target      *Target `json:"target"`
 }
 
 type Request struct {
@@ -652,6 +658,13 @@ func hasDoubleEncoding(path string) bool {
 // which services read them is not something the rules say. With neither list every method is
 // allowed already, so they take nothing away and are not refused. They are read directly below
 // the allow lists, for the same reason the path rules are read directly above them.
+//
+// A grant with a target (Grant.Target) is held to the path rules and the override refusals as a
+// listed one is, whatever lists its kind and its profile have, since the target rule reads the
+// path too and a reader that reads another path than the literal one would read another resource.
+// The target rule (targetRefusal) is read last, below the overrides: under such a grant a request
+// goes through only when the resource its path names is the target's and its route is one of the
+// kind's confinedRoutes.
 func Admit(rules Rules, g Grant, r *Request) (*Kind, string) {
 	if g.Placeholder == "" {
 		return nil, "empty placeholder"
@@ -664,7 +677,7 @@ func Admit(rules Rules, g Grant, r *Request) (*Kind, string) {
 	if k == nil || len(k.Hosts) == 0 {
 		return nil, "secret not behind airlock"
 	}
-	listed := k.Allow != nil || b.Allow != nil
+	listed := k.Allow != nil || b.Allow != nil || g.Target != nil
 	switch {
 	case !HostBound(k.Hosts, r.ConnectHost):
 		return nil, "host not bound"
@@ -694,6 +707,9 @@ func Admit(rules Rules, g Grant, r *Request) (*Kind, string) {
 		return nil, "request carries a method override header"
 	case listed && hasMethodOverrideParameter(r.Query):
 		return nil, "request carries a method override parameter"
+	}
+	if why := targetWhy(g, r); why != "" {
+		return nil, why
 	}
 	return k, ""
 }

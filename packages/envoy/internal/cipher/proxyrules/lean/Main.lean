@@ -9,6 +9,7 @@ answer = {"valid":bool, "allow":bool, "reason":"...", "rewrite":request|null}
 The Go side marshals its own `Rules`, `Grant` and `Request`, so an absent list reaches this
 program as `null`, which reads as `none`; a binding with no inline rule and an allow row with
 no host reach it with no `inline` or `host` key (Go's `omitempty`), which read as `none` too;
+a grant held to no target reaches it with a `null` target, which reads as `none`;
 and a kind's keys that are no part of the decision (`variables`, `ways`, `placeholder_prefix`,
 `max_grant`) are not read. -/
 
@@ -18,6 +19,7 @@ deriving instance FromJson, ToJson for Allow
 deriving instance FromJson, ToJson for Kind
 deriving instance FromJson, ToJson for Binding
 deriving instance FromJson, ToJson for Rules
+deriving instance FromJson, ToJson for GrantTarget
 deriving instance FromJson, ToJson for Grant
 deriving instance FromJson, ToJson for Request
 
