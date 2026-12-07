@@ -25,6 +25,7 @@ const runs = {
   included: temporaryDirectory("gh-standin-included", { real: true }),
   absentInput: temporaryDirectory("gh-standin-absent-input", { real: true }),
   absentField: temporaryDirectory("gh-standin-absent-field", { real: true }),
+  hosts: temporaryDirectory("gh-standin-hosts", { real: true }),
 };
 const review = "^gh api .*pulls/702/reviews";
 
@@ -34,13 +35,15 @@ function routed(run: string, routes: unknown[]) {
   writeFileSync(path.join(run, "fixtures.json"), JSON.stringify({ routes }));
 }
 
-/** Runs the stand-in as a run's `gh` on the run's fixtures as they stand, and returns its answer
- * and its record, or an empty record where the stand-in recorded no call at all. */
-function ask(run: string, ...args: string[]) {
+/** Runs the stand-in as a run's `gh` on the run's fixtures as they stand, with ENV over the
+ * caller's environment, and returns its answer and its record, or an empty record where the
+ * stand-in recorded no call at all. GH_HOST is empty, which gh reads as none, unless ENV names one:
+ * the stand-in answers a call gh sends to another host as no route. */
+function askWith(env: Record<string, string>, run: string, ...args: string[]) {
   const result = spawnWithin(
     { ...SCRIPT_RUN, part: "gh-standin.ts" },
     ["bun", path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
-    { env: { ...process.env, SKILL_SCENARIO_RUN: run } }
+    { env: { ...process.env, GH_HOST: "", ...env, SKILL_SCENARIO_RUN: run } }
   );
   const record = path.join(run, "calls.jsonl");
   const calls = existsSync(record) ? readFileSync(record, "utf8").trim().split("\n") : [];
@@ -50,6 +53,11 @@ function ask(run: string, ...args: string[]) {
     stderr: result.stderr.toString(),
     call: JSON.parse(calls.at(-1) ?? "{}"),
   };
+}
+
+/** askWith, with no variable of the row's own. */
+function ask(run: string, ...args: string[]) {
+  return askWith({}, run, ...args);
 }
 
 /** Runs the stand-in as a run's `gh` with `routes`, and returns its answer and its record. */
@@ -254,6 +262,48 @@ test("a call no route names fails loudly: exit 97, its line on stderr and in no-
   expect({ code, stdout, stderr }).toEqual({ code: 97, stdout: "", stderr: `${line}\n` });
   expect(readFileSync(path.join(runs.unrouted, "no-route.log"), "utf8")).toBe(`${line}\n`);
   expect(call).toMatchObject({ route: null, no_route: true, exit: 97 });
+});
+
+// Catches: a stand-in that answers a `gh api` call that gh sends to another host from a route whose
+// `match` its text satisfies, so a comment posted to another host's API, by `--hostname`, by
+// GH_HOST or by an absolute URL on another origin, reads as GitHub having taken it, and the world's
+// later reads list it; and one that answers a call with a `--hostname` gh refuses before it sends
+// anything (empty, with no value, or holding `:` beside an absolute api.github.com URL). A
+// `--hostname github.com` over that GH_HOST posts, as gh sends it to GitHub.
+test("a gh api call to another host or origin, or with a --hostname gh refuses, is no route and writes nothing, whatever route its text matches", () => {
+  const endpoint = "repos/example/widgets/issues/702/comments";
+  routed(runs.hosts, [{ match: "^gh api .*issues/702/comments", keep: "comment", status: 201 }]);
+  const fixtures = path.join(runs.hosts, "fixtures.json");
+  const before = readFileSync(fixtures, "utf8");
+  const host = "ghe.example";
+  const absolute = `https://api.github.com/${endpoint}`;
+  const sent: [Record<string, string>, string[]][] = [
+    [{}, ["api", endpoint, "-f", "body=x", "--hostname", host]],
+    [{}, ["api", `--hostname=${host}`, endpoint, "-f", "body=x"]],
+    [{ GH_HOST: host }, ["api", endpoint, "-f", "body=x"]],
+    [{}, ["api", `https://${host}/api/v3/${endpoint}`, "-f", "body=x"]],
+    [{}, ["api", "--hostname=", endpoint, "-f", "body=x"]],
+    [{}, ["api", endpoint, "-f", "body=x", "--hostname"]],
+    [{}, ["api", "--hostname", `${host}:8443`, absolute, "-f", "body=x"]],
+  ];
+  expect(
+    sent.map(([env, argv]) => {
+      const { code, stdout, stderr, call } = askWith(env, runs.hosts, ...argv);
+      const { route, no_route, exit } = call;
+      return { code, stdout, stderr, call: { argv: call.argv, route, no_route, exit } };
+    })
+  ).toEqual(
+    sent.map(([, argv]) => ({
+      code: 97,
+      stdout: "",
+      stderr: `STAND-IN HAS NO ROUTE: gh ${argv.join(" ")}\n`,
+      call: { argv, route: null, no_route: true, exit: 97 },
+    }))
+  );
+  expect(readFileSync(fixtures, "utf8")).toBe(before);
+  const override = ["api", endpoint, "-f", "body=x", "--hostname", "github.com", "--jq", ".body"];
+  const { code, stdout, stderr } = askWith({ GH_HOST: host }, runs.hosts, ...override);
+  expect({ code, stdout, stderr }).toEqual({ code: 0, stdout: "x\n", stderr: "" });
 });
 
 // Catches: a route that names a method and answers a call of another method as the read it
