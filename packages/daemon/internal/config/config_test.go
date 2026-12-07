@@ -265,6 +265,7 @@ func defaultsFor(port int) Config {
 		ControllerTurnBound:     90 * time.Minute,
 		ControllerSessionMaxAge: 72 * time.Hour,
 		Hooks:                   DefaultHooks(),
+		PrepushRepositories:     DefaultPrepushRepositories(),
 		// The worker stall-watch numbers this daemon's own environment sets, which noEnv sets
 		// none of: the plugin's own defaults, which the backstop's floor is computed from.
 		StallLimits: StallLimits{CallGrace: StallCallGrace, Step: StallStep},
