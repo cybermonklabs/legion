@@ -49,6 +49,7 @@ go_test(
         "project_pause_way_back_doc_test.go",
         "pull_request_readers_test.go",
         "reclaim_doc_test.go",
+        "request_asker_way_back_doc_test.go",
         "role_for_readers_test.go",
         "rollback_sections_doc_test.go",
         "run_retros_way_back_doc_test.go",
