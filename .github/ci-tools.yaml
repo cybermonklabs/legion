@@ -256,10 +256,16 @@ tools:
   # reads of this release failed every job in the hour the run token's budget was spent.
   # `mirror_from` is the same tarball and `mirror_member` the binary the copy holds.
   # A change of the release or of the binary this row or the -aarch64 row pins verifies the new
-  # archive's attestation for the repository the row names, in the lint job of
-  # .github/workflows/ci.yaml (.github/scripts/jj-pin-attestation.sh), and a release with no
-  # attestation fails that step, for a person to decide. This release carries none
-  # (`gh attestation verify` answers 404): it was pinned before that step existed.
+  # archive's attestation in the lint job of .github/workflows/ci.yaml
+  # (.github/scripts/jj-pin-attestation.sh): for the repository the row names, the workflow its
+  # `signer_workflow` names in that repository, and the ref its `source_ref` names, as
+  # `--cert-identity https://github.com/<owner>/<repo>/<signer_workflow>@<source_ref>` and
+  # `--source-ref <source_ref>`, since an attestation of the repository alone is one any of its
+  # workflows could have made, on any ref. These two are the release workflow of the fork and the
+  # branch it publishes from, as dispatch://INFRA-8426 attests them, and a changed row that names
+  # either not at all fails that step before any read. A release with no attestation fails that
+  # step too, for a person to decide. This release carries none (`gh attestation verify` answers
+  # 404): it was pinned before that step existed.
   # The release is jj 0.46 with the fork's seven changes, and a later pin must carry each of them:
   # - pack mapping: gix-pack maps each pack, index and multi-pack-index in 8 MiB chunks and keeps
   #   the chunks reads mark within 512 MiB (JJ_PACK_MAPPED_LIMIT sets another budget). Under
@@ -289,12 +295,14 @@ tools:
     max_time: 60
     mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261128-120945/jj-v0.46.0-sami.20261128-120945-x86_64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
+    signer_workflow: .github/workflows/sami-build.yml
+    source_ref: refs/heads/sami
 
   # jj for an arm64 runner: the same fork release, its aarch64 musl build, read the way the row
-  # above is. `primary_digest` is the digest GitHub gives that tarball as a release asset, which
-  # equals the sha256 of the tarball downloaded on 2026-12-07, and the binary read out of it is
-  # this row's `digest`; no build of the worker image reads it, since the image builds for
-  # linux/amd64 alone.
+  # above is, and attested by the same workflow on the same ref. `primary_digest` is the digest
+  # GitHub gives that tarball as a release asset, which equals the sha256 of the tarball downloaded
+  # on 2026-12-07, and the binary read out of it is this row's `digest`; no build of the worker
+  # image reads it, since the image builds for linux/amd64 alone.
   - name: jj-aarch64
     version: 0.46.0-sami.20261128-120945
     digest: 9b013d0573e3195b8fc383c38006e8558790ea3908e5cee2222f41c6ec518ad3
@@ -308,6 +316,8 @@ tools:
     max_time: 60
     mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261128-120945/jj-v0.46.0-sami.20261128-120945-aarch64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
+    signer_workflow: .github/workflows/sami-build.yml
+    source_ref: refs/heads/sami
 
   # Oh My Pi, the fork build .github/actions/install-omp installs for the jobs whose tests run it,
   # and the worker image's tools stage ships at /opt/omp (OMP_TOOL, github:<owner>/<repo>@<version>
