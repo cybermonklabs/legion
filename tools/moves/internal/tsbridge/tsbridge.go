@@ -39,12 +39,12 @@ const (
 )
 
 // File is a file the bridge parses: its path, from whose suffix TypeScript takes the file's
-// script kind; its bytes; and At, the places its specifiers will be resolved from, at each of
-// which the bridge gives each specifier its mode (Specifier.Modes).
+// script kind; its bytes; and Keep, whether the bridge keeps the parse (Parsed.Handle) so that
+// Modes gives its specifiers' modes at places named after the parse, from that parse.
 type File struct {
 	Path   string
 	Source []byte
-	At     []Place
+	Keep   bool
 }
 
 // Place is a place a file's specifiers are resolved from: Root is a skeleton's root (Tree.Root),
@@ -59,13 +59,27 @@ type Place struct {
 // The bridge reads the file's text as TypeScript's ts.sys.readFile decodes it: its bytes after a
 // UTF-8 byte order mark where it starts with one, with U+FFFD for each sequence that is not valid
 // UTF-8. A specifier's Start and End still count the file's own bytes, and a literal that holds
-// such a sequence holds U+FFFD in its Text and Value. TooDeep is set for a file nested too deep
-// for TypeScript's parser, which runs out of stack on it: a file it cannot parse to its end, which
-// has no specifier and no diagnostic, while the other files of the call get their answers.
+// such a sequence holds U+FFFD in its Text and Value. Handle names the parse where the bridge
+// keeps it: for a file whose File.Keep is set and that holds a specifier of a module form (any
+// form but new-url), which resolves in a mode; it is 0 for every other file. TooDeep is set for a
+// file nested too deep for TypeScript's parser, which runs out of stack on it: a file it cannot
+// parse to its end, which has no specifier, no diagnostic and no kept parse, while the other
+// files of the call get their answers.
 type Parsed struct {
 	Specifiers  []Specifier  `json:"specifiers"`
 	Diagnostics []Diagnostic `json:"diagnostics"`
+	Handle      Handle       `json:"handle"`
 	TooDeep     bool         `json:"tooDeep"`
+}
+
+// Handle names one parse the bridge keeps (File.Keep), from the answer that gives it until
+// Release drops it; no other parse of the bridge ever has it. 0 names none.
+type Handle int
+
+// ModesAt asks for the modes of the specifiers of the kept parse Handle at each place of At.
+type ModesAt struct {
+	Handle Handle  `json:"handle"`
+	At     []Place `json:"at"`
 }
 
 // Mode is a resolution mode, with the values TypeScript's ResolutionMode takes: the mode
@@ -98,12 +112,7 @@ const (
 // Specifier is a relative specifier (its value is ".", "..", or starts "./" or "../") of one of
 // the eight forms. Start and End are byte offsets into the file, from the literal's opening quote
 // to just past its closing quote; Text is the literal's source text, quotes included; Quote its
-// opening quote (', " or a backtick); and Value the string it stands for, escapes decoded. Modes
-// are its resolution modes, one for each place of its file's At, in order: the mode
-// ts.getModeForUsageLocation gives the literal with the file read at that place's path, under the
-// options of the config that place's tree gives that path, with the module format TypeScript
-// implies for it there (ts.getImpliedNodeFormatForFile). Every specifier has them, a new-url one
-// and each one of a file with diagnostics too.
+// opening quote (', " or a backtick); and Value the string it stands for, escapes decoded.
 type Specifier struct {
 	Start int    `json:"start"`
 	End   int    `json:"end"`
@@ -111,7 +120,6 @@ type Specifier struct {
 	Text  string `json:"text"`
 	Quote string `json:"quote"`
 	Value string `json:"value"`
-	Modes []Mode `json:"modes"`
 }
 
 // Diagnostic is a parse diagnostic: its 1-based line and TypeScript's message.
@@ -124,8 +132,8 @@ type Diagnostic struct {
 // root and the tree-relative slash path of the file that holds the specifier (its path in the
 // tree, which a move may have given it); Specifier the value to resolve, with any "?..." or
 // "#..." suffix of a module specifier already cut; Form its form; and Mode the resolution mode a
-// module specifier resolves in: its mode at that place (Specifier.Modes). A new-url specifier's
-// Mode is ModeNone.
+// module specifier resolves in: its mode at that place (Bridge.Modes). A new-url specifier's Mode
+// is ModeNone.
 type Query struct {
 	Place
 	Specifier string `json:"specifier"`
@@ -416,41 +424,103 @@ func exitText(err error) string {
 	return err.Error()
 }
 
-// Parse reads each file's relative specifiers and parse diagnostics, each specifier with its mode
-// at each place of its file's At: one answer per file, in order. A file nested too deep for
-// TypeScript's parser gets TooDeep, and the other files of the call their answers; any other throw
-// in the bridge's parse of a file fails the call.
+// Parse reads each file's relative specifiers and parse diagnostics, and keeps the parse of each
+// file whose Keep is set and that holds a module specifier (Parsed.Handle): one answer per file,
+// in order. A file nested too deep for TypeScript's parser gets TooDeep, and the other files of
+// the call their answers; any other throw in the bridge's parse of a file fails the call. A call
+// that fails returns no handle, so it releases the parses its answers kept before it returns.
 func (b *Bridge) Parse(ctx context.Context, files []File) ([]Parsed, error) {
 	parsed := make([]Parsed, len(files))
 	err := b.exchange(ctx, len(files), func(i int) error {
 		f := files[i]
-		// JSON writes a nil slice as null, which is no base64 text and no list; an empty one is ""
-		// or [].
+		// JSON writes a nil slice as null, which is no base64 text; an empty one is "".
 		if f.Source == nil {
 			f.Source = []byte{}
 		}
-		if f.At == nil {
-			f.At = []Place{}
-		}
-		return b.enc.Encode(parseRequest{Op: "parse", Path: f.Path, Source: f.Source, At: f.At})
+		return b.enc.Encode(parseRequest{Op: "parse", Path: f.Path, Source: f.Source, Keep: f.Keep})
 	}, func(i int) (string, error) {
 		answer := parseAnswer{Parsed: &parsed[i]}
 		if err := b.dec.Decode(&answer); err != nil {
 			return "", err
-		}
-		for j, sp := range parsed[i].Specifiers {
-			if len(sp.Modes) != len(files[i].At) {
-				return "", fmt.Errorf("the answer to the parse of %s gives its specifier %d %d modes, and it needs %d", files[i].Path, j, len(sp.Modes), len(files[i].At))
-			}
 		}
 		return answer.Error, nil
 	}, func(i int) string {
 		return "parse of " + files[i].Path
 	})
 	if err != nil {
-		return nil, err
+		var kept []Handle
+		for _, p := range parsed {
+			if p.Handle != 0 {
+				kept = append(kept, p.Handle)
+			}
+		}
+		return nil, errors.Join(err, b.Release(kept))
 	}
 	return parsed, nil
+}
+
+// Modes gives the modes of the specifiers of kept parses, one answer per query, in order: for
+// each specifier of the query's parse, in the order of its Parsed.Specifiers, its mode at each
+// place of the query's At, in order. That is the mode ts.getModeForUsageLocation gives the
+// specifier's literal in the kept parse read at that place's path, under the options of the
+// config that place's tree gives that path, with the module format TypeScript implies for it
+// there (ts.getImpliedNodeFormatForFile): no file is parsed again. A handle no kept parse has (0,
+// one no answer gave, or one released) fails the call, and the bridge goes on.
+func (b *Bridge) Modes(ctx context.Context, queries []ModesAt) ([][][]Mode, error) {
+	modes := make([][][]Mode, len(queries))
+	err := b.exchange(ctx, len(queries), func(i int) error {
+		q := queries[i]
+		// JSON writes a nil slice as null, which is no list; an empty one is [].
+		if q.At == nil {
+			q.At = []Place{}
+		}
+		return b.enc.Encode(modesRequest{Op: "modes", ModesAt: q})
+	}, func(i int) (string, error) {
+		var answer modesAnswer
+		if err := b.dec.Decode(&answer); err != nil {
+			return "", err
+		}
+		for j, m := range answer.Modes {
+			if len(m) != len(queries[i].At) {
+				return "", fmt.Errorf("the answer to the modes of parse %d gives its specifier %d %d modes, and it needs %d", queries[i].Handle, j, len(m), len(queries[i].At))
+			}
+		}
+		modes[i] = answer.Modes
+		return answer.Error, nil
+	}, func(i int) string {
+		return fmt.Sprintf("modes of parse %d", queries[i].Handle)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return modes, nil
+}
+
+// Release drops the kept parses that handles names. It is a cleanup, which a caller runs as it
+// returns, so it runs whether or not the context of the calls that kept them ended. A bridge that
+// failed or was stopped, whose process holds no parse any more, releases nothing, and returns no
+// error. A handle no kept parse has fails the call, once the bridge dropped the others.
+func (b *Bridge) Release(handles []Handle) error {
+	if len(handles) == 0 {
+		return nil
+	}
+	b.mu.Lock()
+	ended := b.err != nil
+	b.mu.Unlock()
+	if ended {
+		return nil
+	}
+	return b.exchange(context.Background(), 1, func(int) error {
+		return b.enc.Encode(releaseRequest{Op: "release", Handles: handles})
+	}, func(int) (string, error) {
+		var answer releaseAnswer
+		if err := b.dec.Decode(&answer); err != nil {
+			return "", err
+		}
+		return answer.Error, nil
+	}, func(int) string {
+		return fmt.Sprintf("release of %d kept parses", len(handles))
+	})
 }
 
 // Resolve resolves each query's specifier: one answer per query, in order. Every string of a
@@ -484,15 +554,34 @@ func (b *Bridge) Resolve(ctx context.Context, queries []Query) ([]Resolution, er
 }
 
 type parseRequest struct {
-	Op     string  `json:"op"`
-	Path   string  `json:"path"`
-	Source []byte  `json:"source"`
-	At     []Place `json:"at"`
+	Op     string `json:"op"`
+	Path   string `json:"path"`
+	Source []byte `json:"source"`
+	Keep   bool   `json:"keep"`
 }
 
 type parseAnswer struct {
 	Error string `json:"error"`
 	*Parsed
+}
+
+type modesRequest struct {
+	Op string `json:"op"`
+	ModesAt
+}
+
+type modesAnswer struct {
+	Error string   `json:"error"`
+	Modes [][]Mode `json:"modes"`
+}
+
+type releaseRequest struct {
+	Op      string   `json:"op"`
+	Handles []Handle `json:"handles"`
+}
+
+type releaseAnswer struct {
+	Error string `json:"error"`
 }
 
 type resolveRequest struct {

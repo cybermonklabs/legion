@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -73,14 +72,6 @@ func diff[T any](got, want []T, same func(a, b T) bool) string {
 
 // equal reports whether a and b are equal.
 func equal[T comparable](a, b T) bool { return a == b }
-
-// sameSpecifier reports whether a and b are the same specifier, with the same modes: no mode and
-// an empty list of them are the same.
-func sameSpecifier(a, b Specifier) bool {
-	modes := slices.Equal(a.Modes, b.Modes)
-	a.Modes, b.Modes = nil, nil
-	return modes && reflect.DeepEqual(a, b)
-}
 
 // deep is a statement whose expression is 20,000 "x" + terms: a binary expression 20,000 levels
 // deep, which a walk that recurses once per level cannot read.
@@ -199,8 +190,8 @@ func TestParseForms(t *testing.T) {
 			if len(got.Diagnostics) != 0 {
 				t.Fatalf("Parse(%s) diagnostics %+v, want none", tc.path, got.Diagnostics)
 			}
-			if !slices.EqualFunc(got.Specifiers, tc.want, sameSpecifier) {
-				t.Fatalf("Parse(%s) specifiers differ:\n%s", tc.path, diff(got.Specifiers, tc.want, sameSpecifier))
+			if !slices.Equal(got.Specifiers, tc.want) {
+				t.Fatalf("Parse(%s) specifiers differ:\n%s", tc.path, diff(got.Specifiers, tc.want, equal))
 			}
 		})
 	}
@@ -228,8 +219,8 @@ func TestParseForms(t *testing.T) {
 			t.Fatalf("Parse of %d files gave %d answers", len(files), len(parsed))
 		}
 		for i, tc := range parseCases {
-			if !slices.EqualFunc(parsed[i].Specifiers, tc.want, sameSpecifier) {
-				t.Errorf("answer %d (%s) differs:\n%s", i, tc.path, diff(parsed[i].Specifiers, tc.want, sameSpecifier))
+			if !slices.Equal(parsed[i].Specifiers, tc.want) {
+				t.Errorf("answer %d (%s) differs:\n%s", i, tc.path, diff(parsed[i].Specifiers, tc.want, equal))
 			}
 		}
 	})
@@ -284,8 +275,8 @@ func TestParseFailsAFileTooDeepAlone(t *testing.T) {
 		t.Errorf("the file too deep got TooDeep %t, the specifiers %+v and the diagnostics %+v; want TooDeep and neither", got.TooDeep, got.Specifiers, got.Diagnostics)
 	}
 	want := []Specifier{{Start: 14, End: 19, Form: "import", Text: `"./a"`, Quote: `"`, Value: "./a"}}
-	if got := parsed[1]; got.TooDeep || !slices.EqualFunc(got.Specifiers, want, sameSpecifier) {
-		t.Errorf("the file after it got TooDeep %t and the specifiers:\n%s", got.TooDeep, diff(got.Specifiers, want, sameSpecifier))
+	if got := parsed[1]; got.TooDeep || !slices.Equal(got.Specifiers, want) {
+		t.Errorf("the file after it got TooDeep %t and the specifiers:\n%s", got.TooDeep, diff(got.Specifiers, want, equal))
 	}
 }
 

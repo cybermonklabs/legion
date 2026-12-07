@@ -1511,10 +1511,10 @@ func tsReadStep() []tsRow {
 	}
 }
 
-// A throw in the bridge's parse of a file, other than TypeScript's parser running out of stack on
-// the file itself, is no fault of the file. Here the read of the tsconfig.json that holds the
-// importer throws while the parse gives the importer's specifier its mode: the config nests too
-// deep for TypeScript's JSON parser. Apply fails with an error, and refuses nothing.
+// A throw in the bridge, other than TypeScript's parser running out of stack on the file itself,
+// is no fault of the file. Here the read of the tsconfig.json that holds the importer throws while
+// the bridge takes the importer's specifier's mode at its path in the skeleton: the config nests
+// too deep for TypeScript's JSON parser. Apply fails with an error, and refuses nothing.
 func TestRenameTypeScriptFailsWhereTheBridgeThrows(t *testing.T) {
 	lab := newTSLab(t)
 	tree, _ := lab.plant(t, tsRow{files: map[string]string{
@@ -1526,6 +1526,51 @@ func TestRenameTypeScriptFailsWhereTheBridgeThrows(t *testing.T) {
 	var refusal *refuse.Refusal
 	if err == nil || errors.As(err, &refusal) {
 		t.Fatalf("Apply = %v, want an error that is no refusal", err)
+	}
+}
+
+// The read step's parse of a file is its only parse: the pass takes each specifier's mode at the
+// file's path in the skeleton, and at its new path in the moved skeleton, from that one parse,
+// which the bridge keeps. That matters near the depth at which TypeScript's parser runs out of
+// stack, which falls within one Bun process: with TypeScript 5.9.3, nested arrays overflow it
+// from about 3,700 levels on a bridge's first parse, and from about 2,200 on its third. On a fresh
+// bridge, whose first parse is src/a.ts's, the file's 3,000 nested brackets parse to their end,
+// so it is carried; a later parse of it would run out of stack.
+func TestRenameTypeScriptParsesEachFileOnce(t *testing.T) {
+	lab := newTSLab(t)
+	deep := "export const a = " + strings.Repeat("[", 3000) + strings.Repeat("]", 3000) + ";\n"
+	lab.run(t, tsRow{
+		files: map[string]string{"src/a.ts": deep + `import "./b";` + "\n", "src/b.ts": tsModule("b.ts")},
+		m:     tsSrcMap("src/a.ts", "src/lib/a.ts"),
+		want:  map[string]string{"src/lib/a.ts": deep + `import "../b";` + "\n"},
+	})
+}
+
+// ResolveSpecifiers reads each file with the pass's own read step, which reads no config: a file
+// TypeScript cannot parse gets its diagnostics, as Apply refuses it, though the tree's
+// tsconfig.json nests too deep for TypeScript's JSON parser, which throws on any read of it.
+func TestResolveSpecifiersReadsAsApplyDoes(t *testing.T) {
+	lab := newTSLab(t)
+	tree, _ := lab.plant(t, tsRow{files: map[string]string{
+		"src/a.ts":      `import { foo } from "./ui/foo";` + "\nconst s = \"unterminated\n",
+		"src/ui/foo.ts": tsModule("foo.ts"),
+		"tsconfig.json": `{"a": ` + strings.Repeat("[", 100000) + strings.Repeat("]", 100000) + "}\n",
+	}})
+	m := tsSrcMap("src/ui/foo.ts", "src/lib/foo.ts")
+	_, err := transform.Apply(lab.ctx, lab.r, tree, m)
+	tsRequireRefusal(t, err, m, tsRefusal{kind: "unscanned-module", subject: "src/a.ts", line: 2})
+	files, err := transform.ResolveSpecifiers(lab.ctx, lab.r, tree, func(string) bool { return true })
+	if err != nil {
+		t.Fatalf("ResolveSpecifiers = %v, want src/a.ts with its diagnostics", err)
+	}
+	if len(files) != 2 || files[0].Path != "src/a.ts" || files[1].Path != "src/ui/foo.ts" {
+		t.Fatalf("ResolveSpecifiers gave %+v, want src/a.ts and src/ui/foo.ts", files)
+	}
+	if a := files[0]; len(a.Diagnostics) == 0 || a.Diagnostics[0].Line != 2 || len(a.Specifiers) != 0 {
+		t.Errorf("src/a.ts got the diagnostics %+v and the specifiers %+v, want diagnostics from line 2 and no specifier", a.Diagnostics, a.Specifiers)
+	}
+	if foo := files[1]; len(foo.Diagnostics) != 0 || foo.Refused != "" || len(foo.Specifiers) != 0 {
+		t.Errorf("src/ui/foo.ts got %+v, want no diagnostic, no refusal and no specifier", foo)
 	}
 }
 

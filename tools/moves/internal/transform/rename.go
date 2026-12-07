@@ -50,11 +50,13 @@ type textNeedle struct {
 // refused (occupied-destination) at one of two moments: before the pass, in one refusal, each
 // moved path that a directory needs or that lies under a file, and each path on which entries
 // outside the pass land with another mode or other bytes once the move rewrote them, since the
-// pass's moved skeleton holds only one of them; and after the pass, a path on which a file of the
-// pass lands with another mode or other bytes once the move rewrote it. Entries that land on one
-// path with one mode and the same bytes are the move already made. A tree on which a moved path
-// lands at or under a source is refused (moved-under-source), as are a specifier whose targets the
-// move cannot tell (ambiguous-specifier) and a file the pass's read step refuses
+// pass changes none of their bytes, so the clash is certain whatever it gives (for a .json file,
+// whose content a skeleton holds, the pass would also resolve through the file already there);
+// and after the pass, a path on which a file of the pass lands with another mode or other bytes
+// once the move rewrote it. Entries that land on one path with one mode and the same bytes are the
+// move already made. A tree on which a moved path lands at or under a source is refused
+// (moved-under-source), as are a specifier whose targets the move cannot tell
+// (ambiguous-specifier) and a file the pass's read step refuses
 // (unscanned-module). The specifier pass runs in the bridge tsbridge.Acquire gives ctx, which needs
 // Bun on PATH where the pass has a file.
 func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error) {
