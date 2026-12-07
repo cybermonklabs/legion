@@ -203,7 +203,7 @@ const cutoverOutboxSweep = time.Second
 // at a sequence below the one the record stores (cutoverStoredSeq). A claim's process is
 // cutoverAgent, which says hello on the worker stream with the launch's boot token, registers and
 // says ready over the claim routes as the plugin does, records every task it is given, and ends
-// each prompt's turn at once.
+// each prompt's turn at once, once it has reported the turn's activity as the plugin does.
 //
 // The first boot:
 //
@@ -565,8 +565,8 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	rig.rt = &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured, sandboxName: "legion-" + project + "-cutover"}
 	rig.rt.InPod = true
 	rig.o = fakeRuntime(rig.rt, rig.built)
-	// These stand-ins do not report turn-end activity. Use a clock that fires the daemon's
-	// grace timer so a merger can take its next task when the report never arrives.
+	// A real clock fires the daemon's timers, among them the grace a turn's end gives its activity
+	// report, should a merger's report not come (cutoverAgent.reportTurn).
 	rig.o.clock = supervise.RealClock{}
 	rig.o.workflowTokens = &workflowTokenRecorder{}
 	rig.o.githubAPI = rig.github(t)
@@ -874,7 +874,9 @@ func (r *cutoverRig) notStarted(t *testing.T, token claim.Token, why string) {
 // connect is the process of issue's merger coming up in its latest launch: it says hello with
 // that launch's boot token, and once the machine has the hello it registers in the session the
 // claim recorded and says ready, as the plugin does. The ready is what gives a relaunched merger
-// its task (workflow's readyWorkerTask), and what a task already pending waits for.
+// its task (workflow's readyWorkerTask), and what a task already pending waits for. From the
+// registration on, the process reports each turn's activity under the secret it was issued
+// (cutoverAgent.reportTurn), as the plugin does.
 func (r *cutoverRig) connect(t *testing.T, issue cutoverIssue) {
 	t.Helper()
 	r.await(t, "a launch of "+issue.key+"'s merger", func() bool {
@@ -901,6 +903,10 @@ func (r *cutoverRig) connect(t *testing.T, issue cutoverIssue) {
 	if err := json.Unmarshal(body, &registered); err != nil {
 		t.Fatalf("decode the registration of %s's merger: %v", issue.key, err)
 	}
+	d := r.daemon
+	agent.reportTo(&cutoverReports{logs: r.logs, token: issue.merger, report: func() error {
+		return d.reportActivity(issue.merger, held.Session, registered.Secret, claim.BackgroundWork{})
+	}})
 	if status, body := r.daemon.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{ClaimToken: issue.merger,
 		SessionID: held.Session, Secret: registered.Secret, Generation: registered.Generation}, false); status != http.StatusNoContent {
 		t.Fatalf("ready %s's merger = %d; body %s", issue.key, status, body)
@@ -1031,11 +1037,11 @@ func (r *cutoverRig) bootsApplied(t *testing.T) int {
 // merger stands suspended by `released` and the mark is gone, every backstop that release arms is
 // in the table. The pass takes a pod whose live claims are idle, have reported since their last
 // turn that they run no background work, and have been quiet for the idle period
-// (workflow.IdleRelease). cutoverAgent makes no activity report of its own, so the test writes
-// that report on the issue's claim rows and back-dates the rows past the period, as
-// idle_release_test.go's rig does, and refreshes the listener's ready report, without which the
-// pass releases nothing. It does both at every poll, since a write of the claim's own in between
-// moves the rows forward again.
+// (workflow.IdleRelease). The report cutoverAgent makes at each turn is dated at that turn, inside
+// the period, so the test writes a report on the issue's claim rows and back-dates the rows past
+// the period, as idle_release_test.go's rig does, and refreshes the listener's ready report,
+// without which the pass releases nothing. It does both at every poll, since a write of the
+// claim's own in between moves the rows forward again.
 func (r *cutoverRig) releaseAgain(t *testing.T, issue cutoverIssue) {
 	t.Helper()
 	ctx := context.Background()
@@ -1261,17 +1267,41 @@ func cutoverMethods(calls []fake.Call) []string {
 // Oh My Pi behind it, as far as this test needs them. It says hello with the launch's boot token,
 // answers the protocol negotiation and every question about whether a turn is running, records
 // each task it is given (every prompt but the daemon's own delivery of a relaunch's record), and
-// takes each prompt's turn to its end at once, so a task the daemon gives it is over before the
-// next one could arrive and every task it is ever given is one it recorded. It is the shape of
-// daemon_test.go's shim and wake_wave_refresh_test.go's waveTurn, serving on a goroutine of its
-// own because the daemon prompts it whenever a task reaches its claim.
+// takes each prompt's turn to its end at once, reporting the turn's activity before its end as the
+// plugin does (turn), so a task the daemon gives it is over before the next one could arrive and
+// every task it is ever given is one it recorded. It is the shape of daemon_test.go's shim and
+// wake_wave_refresh_test.go's waveTurn, serving on a goroutine of its own because the daemon
+// prompts it whenever a task reaches its claim.
 type cutoverAgent struct {
 	conn  net.Conn
 	lines *bufio.Reader
-	// mu orders the serving goroutine's writes and its record of tasks against the test's reads.
+	// mu orders the serving goroutine's writes and its record of tasks against the test's reads,
+	// and the turns' own writes and state against the serving goroutine.
 	mu     sync.Mutex
 	writer *shimwire.Writer
 	tasks  []string
+	// reports is what the turn-end report needs, which connect hands the agent once the
+	// registration has issued the session's secret and before the ready that lets the daemon
+	// prompt the process; nil, a turn ends with no report.
+	reports *cutoverReports
+	// streaming is whether a turn has started and not ended, which the agent's answer to the
+	// daemon's question about a running turn says. lastTurn is closed once the latest turn has
+	// ended, nil before the first: each turn waits for the one before it.
+	streaming bool
+	lastTurn  chan struct{}
+	// served is closed once serve has returned: the connection is closed, and a turn still
+	// waiting for the daemon's record of its start reports nothing.
+	served chan struct{}
+}
+
+// cutoverReports is how a cutoverAgent reports a turn's activity as the plugin does: the log of
+// the boot it is connected to, where the daemon records the start of each turn of the claim
+// token, and the post of the claim's report through the daemon's route
+// (daemon.reportActivity), which the session's own secret authenticates.
+type cutoverReports struct {
+	logs   *syncBuffer
+	token  claim.Token
+	report func() error
 }
 
 // dialCutoverAgent connects a process to the worker stream at address and returns once the
@@ -1287,7 +1317,7 @@ func dialCutoverAgent(t *testing.T, address, bootToken string) *cutoverAgent {
 		t.Fatalf("dial the worker stream %s: %v", address, err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	a := &cutoverAgent{conn: conn, lines: bufio.NewReader(conn), writer: shimwire.NewWriter(conn)}
+	a := &cutoverAgent{conn: conn, lines: bufio.NewReader(conn), writer: shimwire.NewWriter(conn), served: make(chan struct{})}
 	a.send(shimwire.Hello2{BootToken: bootToken})
 	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		t.Fatalf("set the read deadline: %v", err)
@@ -1307,9 +1337,18 @@ func dialCutoverAgent(t *testing.T, address, bootToken string) *cutoverAgent {
 	return a
 }
 
+// reportTo has the agent report each turn it takes from now on through reports.
+func (a *cutoverAgent) reportTo(reports *cutoverReports) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.reports = reports
+}
+
 // serve answers the frames the daemon sends until the connection closes: a shutdown is the
-// process's stop, after which it says nothing more.
+// process's stop, after which it says nothing more. Each prompt's turn runs on a goroutine of its
+// own (turn), since its report waits on the daemon, which serve must go on answering meanwhile.
 func (a *cutoverAgent) serve() {
+	defer close(a.served)
 	for {
 		line, err := a.lines.ReadBytes('\n')
 		if err != nil {
@@ -1323,7 +1362,9 @@ func (a *cutoverAgent) serve() {
 		case shimwire.NegotiateProtocol:
 			a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 		case shimwire.GetState:
-			streaming := false
+			a.mu.Lock()
+			streaming := a.streaming
+			a.mu.Unlock()
 			data, err := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 			if err != nil {
 				return
@@ -1338,11 +1379,11 @@ func (a *cutoverAgent) serve() {
 			if !(supervise.Delivery{ID: f.DeliveryID}).Relaunch() {
 				a.tasks = append(a.tasks, f.Message)
 			}
+			before, ended := a.lastTurn, make(chan struct{})
+			a.lastTurn = ended
 			a.mu.Unlock()
 			a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
-			a.send(shimwire.AgentStart{})
-			a.send(shimwire.AgentEnd{})
-			a.send(shimwire.PromptResult{ID: f.ID, AgentInvoked: true})
+			go a.turn(f.ID, before, ended)
 		case shimwire.Shutdown:
 			_ = a.conn.Close()
 			return
@@ -1350,8 +1391,72 @@ func (a *cutoverAgent) serve() {
 	}
 }
 
+// turn is the turn of the prompt id, once the turn before it, which closes before, has ended: its
+// agent_start, the turn's report (reportTurn), its agent_end and the prompt's result. It closes
+// ended when it is over. The turn stops counting as streaming before its agent_end, so a question
+// the daemon asks after reading that frame does not count the ended turn.
+func (a *cutoverAgent) turn(id string, before <-chan struct{}, ended chan<- struct{}) {
+	defer close(ended)
+	if before != nil {
+		<-before
+	}
+	a.mu.Lock()
+	a.streaming = true
+	reports := a.reports
+	a.mu.Unlock()
+	mark := 0
+	if reports != nil {
+		mark = reports.logs.Len()
+	}
+	a.send(shimwire.AgentStart{})
+	if reports != nil {
+		a.reportTurn(reports, mark)
+	}
+	a.mu.Lock()
+	a.streaming = false
+	a.mu.Unlock()
+	a.send(shimwire.AgentEnd{})
+	a.send(shimwire.PromptResult{ID: id, AgentInvoked: true})
+}
+
+// reportTurn posts the turn's report, as the plugin posts one at the end of each turn, once the
+// daemon has dated the turn's start: it logs the start of a turn of the claim after dating it
+// (supervise's startTurn), and a report read before the turn's start says nothing of the turn
+// (claim.ReadSessionWork), so the post waits for that line of the claim's in the boot's log from
+// mark on, where the turn's agent_start was sent. Posted before agent_end, the report is read
+// when the daemon decides the task that waits for the turn's end: without it, a task that adopts
+// the working copy the issue's roles share waits out the grace the daemon gives a missing report
+// (turnEndReportGrace), thirteen seconds a turn. A turn whose start the daemon never records, the
+// connection closing first, or a post that fails, reports nothing, and that task waits out the
+// grace as a host that cannot report has it wait: the assertions that follow read what the
+// daemon did, whichever way.
+func (a *cutoverAgent) reportTurn(reports *cutoverReports, mark int) {
+	started := func() bool {
+		for line := range strings.Lines(reports.logs.String()[mark:]) {
+			var entry struct{ Msg, Claim string }
+			if strings.Contains(line, turnStartedLine()) && json.Unmarshal([]byte(line), &entry) == nil &&
+				entry.Msg == turnStartedLine() && entry.Claim == string(reports.token) {
+				return true
+			}
+		}
+		return false
+	}
+	closed := func() bool {
+		select {
+		case <-a.served:
+			return true
+		default:
+			return false
+		}
+	}
+	if !testwait.Holds(cutoverWait, cutoverPoll, func() bool { return started() || closed() }) || closed() {
+		return
+	}
+	_ = reports.report()
+}
+
 // send writes one frame. A write that fails is left to the assertions that follow it, since this
-// runs on the serving goroutine and the test may already be over.
+// runs on the serving goroutine or a turn's, and the test may already be over.
 func (a *cutoverAgent) send(frame shimwire.Frame) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
