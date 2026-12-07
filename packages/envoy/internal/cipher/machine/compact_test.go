@@ -3,6 +3,7 @@ package machine
 import (
 	"crypto/ecdsa"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -61,4 +62,11 @@ func TestAJSONSerializedEmbeddedJWKIsRefused(t *testing.T) {
 			}
 		})
 	}
+	// The shared table's "bad signature" row: the stored-key reread verifies the signature in
+	// full, so an object whose header, key and claims are as signed is still refused.
+	t.Run("bad signature", func(t *testing.T) {
+		if raw, err := embeddedJWK(jwstest.BadSignature(t, compact)); !errors.Is(err, record.ErrRequestInvalid) || raw != nil {
+			t.Fatalf("stored key of a request whose signature does not verify = %s, %v; want record.ErrRequestInvalid", raw, err)
+		}
+	})
 }

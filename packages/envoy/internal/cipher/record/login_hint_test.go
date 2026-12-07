@@ -52,9 +52,11 @@ func signRawRequest(t *testing.T, key *ecdsa.PrivateKey, audience, members strin
 }
 
 // TestTheGatesLoginHintIsTheOneTheVerifierReads holds the edge's ClaimedLoginHint pre-read to
-// the full request verifier's login_hint. Both verify the shared cryptographic fields.
-// Case-insensitive keys, duplicate keys in either order and a missing hint must agree, so no
-// payload passes the Workspace gate as one person and is served as another.
+// the full request verifier's login_hint. The gate reads the hint with the compact parse alone,
+// without verifying the signature, so its hint authenticates nobody and can only refuse; the
+// device handler spends its buckets and verifies the request object in full. The two decode the
+// claims alike: case-insensitive keys, duplicate keys in either order and a missing hint must
+// agree, so no payload passes the Workspace gate as one person and is served as another.
 //
 // The named revert: decode the gate's hint with a reader of its own that matches the key's case
 // exactly, and the rows whose last key is written in capitals read another person.

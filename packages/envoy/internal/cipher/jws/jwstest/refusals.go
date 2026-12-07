@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"maps"
-	"strings"
 	"testing"
 
 	"github.com/go-jose/go-jose/v4"
@@ -73,12 +72,7 @@ func Refusals(t testing.TB, key *ecdsa.PrivateKey, typ string, payload []byte) m
 		t.Fatal(err)
 	}
 	changeHeader("non-P256 JWK", "jwk", jose.JSONWebKey{Key: &p384.PublicKey})
-	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil {
-		t.Fatal(err)
-	}
-	signature[0] ^= 0x80
-	rows["bad signature"] = strings.Join([]string{parts[0], parts[1], base64.RawURLEncoding.EncodeToString(signature)}, ".")
+	rows["bad signature"] = BadSignature(t, compact)
 	for name, claims := range map[string]string{
 		"malformed claims": `{"jti":`,
 		"array claims":     `[{"jti":"synthetic-id"}]`,
@@ -108,6 +102,20 @@ func Refusals(t testing.TB, key *ecdsa.PrivateKey, typ string, payload []byte) m
 		rows[name] = signHeader(t, key, header, []byte(marshal(t, claims)))
 	}
 	return rows
+}
+
+// BadSignature is compact with the first bit of its signature flipped: the header and payload
+// are as signed, and the signature no longer verifies under any key. It is the "bad signature"
+// row of Refusals, for a reader that takes a whole signed object of its own.
+func BadSignature(t testing.TB, compact string) string {
+	t.Helper()
+	parts := compactParts(t, compact)
+	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	signature[0] ^= 0x80
+	return parts[0] + "." + parts[1] + "." + base64.RawURLEncoding.EncodeToString(signature)
 }
 
 // signHeader builds even headers the normal JOSE signer refuses, such as a private embedded

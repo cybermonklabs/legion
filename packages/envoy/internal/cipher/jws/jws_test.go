@@ -2,6 +2,7 @@ package jws_test
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/base64"
 	"errors"
 	"strings"
@@ -17,7 +18,10 @@ import (
 )
 
 // The seven TestAJSONSerialized<Site>IsRefused tests in their owning packages are the reader
-// inventory. This matrix exercises shared refusals through both complete proof profiles.
+// inventory. This matrix exercises shared refusals through both complete proof profiles, and
+// through the refusal-only login-hint pre-read, which uses the compact parse alone: it reads no
+// hint for a row the parse refuses, and reads the hint for the two rows whose signature alone
+// is wrong.
 func TestEachSharedRefusalRefusesBothProfiles(t *testing.T) {
 	key, err := proof.NewKey()
 	if err != nil {
@@ -102,7 +106,101 @@ func TestEachSharedRefusalRefusesBothProfiles(t *testing.T) {
 			}
 		})
 	}
+	t.Run("login-hint pre-read", func(t *testing.T) {
+		checkTheLoginHintPreReadSkipsOnlyTheSignature(t, key, audience, perCall, now)
+	})
+	t.Run("full verification is the parse and then the signature", checkFullVerificationIsTheParseAndThenTheSignature)
 	t.Run("shared crypto leaves profile and replay policy to callers", checkSharedCryptographyLeavesAudienceTimeAndReplayToCallers)
+}
+
+// signatureRows are the rows of jwstest.Refusals that differ from a valid proof in its
+// signature alone: the compact parse takes them, and full verification refuses them.
+var signatureRows = map[string]bool{"bad signature": true, "different public JWK": true}
+
+// checkTheLoginHintPreReadSkipsOnlyTheSignature runs record.ClaimedLoginHint, the third reader,
+// through the shared table: no hint for each row the compact parse refuses, and the hint for each
+// row of signatureRows, since the pre-read verifies no signature and authenticates nobody.
+func checkTheLoginHintPreReadSkipsOnlyTheSignature(t *testing.T, key *ecdsa.PrivateKey, audience, perCall string, now time.Time) {
+	const hint = "ada@example.com"
+	compact, err := record.Sign(key, audience, []record.AuthorizationDetail{
+		{Type: record.KindLauncherCredential, Identifier: "devbox.example"},
+	}, "log in the example machine", hint, nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := record.ClaimedLoginHint(compact); got != hint {
+		t.Fatalf("valid control's login hint = %q, want %q", got, hint)
+	}
+	if got := record.ClaimedLoginHint(perCall); got != "" {
+		t.Fatalf("cross-profile proof's login hint = %q, want none", got)
+	}
+	parsed, err := jose.ParseSignedCompact(compact, []jose.SignatureAlgorithm{jose.ES256})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := parsed.UnsafePayloadWithoutVerification()
+	for name, text := range jwstest.Refusals(t, key, record.RequestTyp, payload) {
+		t.Run(name, func(t *testing.T) {
+			want := ""
+			if signatureRows[name] {
+				want = hint
+			}
+			if got := record.ClaimedLoginHint(text); got != want {
+				t.Fatalf("login-hint pre-read = %q, want %q", got, want)
+			}
+		})
+	}
+	for name, members := range map[string]string{
+		"uppercase jti":      `,"JTI":"case-insensitive-id"}`,
+		"last duplicate jti": `,"jti":"last-id"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			claims := append(append([]byte(nil), payload[:len(payload)-1]...), members...)
+			if got := record.ClaimedLoginHint(jwstest.Sign(t, key, record.RequestTyp, claims)); got != hint {
+				t.Fatalf("case-insensitive last-member control's login hint = %q, want %q", got, hint)
+			}
+		})
+	}
+}
+
+// checkFullVerificationIsTheParseAndThenTheSignature runs every shared refusal through jws.Parse
+// and jws.Verify. Verify refuses each row the parse refuses with the parse's own error, and the
+// rows of signatureRows pass the parse, with their claims decoded, and fail Verify on the
+// signature.
+func checkFullVerificationIsTheParseAndThenTheSignature(t *testing.T) {
+	key, err := proof.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const typ = "agent-secrets-proof+jwt"
+	payload := []byte(`{"jti":"synthetic-id"}`)
+	type claims struct {
+		JTI string `json:"jti"`
+	}
+	rows := jwstest.Refusals(t, key, typ, payload)
+	rows["valid control"] = jwstest.Sign(t, key, typ, payload)
+	for name, text := range rows {
+		t.Run(name, func(t *testing.T) {
+			var read, verified claims
+			parseErr := jws.Parse(text, typ, &read, &read.JTI)
+			got, verifyErr := jws.Verify(text, typ, &verified, &verified.JTI)
+			switch {
+			case name == "valid control":
+				if parseErr != nil || verifyErr != nil || got == nil || read.JTI != "synthetic-id" || verified.JTI != "synthetic-id" {
+					t.Fatalf("valid control: parse %v, verify %v", parseErr, verifyErr)
+				}
+			case signatureRows[name]:
+				if parseErr != nil || read.JTI != "synthetic-id" {
+					t.Fatalf("parse of a proof whose signature alone is wrong = %v, jti %q; want it read", parseErr, read.JTI)
+				}
+				if verifyErr == nil || verifyErr.Error() != "signature does not verify" {
+					t.Fatalf("full verification of a proof whose signature alone is wrong = %v, want the signature refused", verifyErr)
+				}
+			case parseErr == nil || verifyErr == nil || parseErr.Error() != verifyErr.Error():
+				t.Fatalf("parse refused %v and full verification %v, want the parse's refusal from both", parseErr, verifyErr)
+			}
+		})
+	}
 }
 
 func checkSharedCryptographyLeavesAudienceTimeAndReplayToCallers(t *testing.T) {

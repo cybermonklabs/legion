@@ -388,10 +388,11 @@ func (o RequestObject) Service() string {
 }
 
 // verifiedRequest is a request object's claims and the public key that signed it, once its
-// compact JWS, every unicode space stripped (jws.StripSpaces), verifies through the one verifier
-// (jws.Verify): one ES256 signature, the protected typ RequestTyp, an embedded public P-256 key
-// and a string jti. SignedLocations, ClaimedLoginHint and verifyRequestObject each read the
-// object here, so the three take one grammar and decode its claims alike.
+// compact JWS, every unicode space stripped (jws.StripSpaces), verifies in full (jws.Verify): one
+// ES256 signature, which verifies under the embedded key, the protected typ RequestTyp, an
+// embedded public P-256 key and a string jti. SignedLocations and verifyRequestObject read the
+// object here. ClaimedLoginHint reads it with the same grammar and the same requestClaims
+// decoder through the compact parse alone (jws.Parse), so the three decode its claims alike.
 func verifiedRequest(compact string) (requestClaims, *ecdsa.PublicKey, error) {
 	var c requestClaims
 	key, err := jws.Verify(jws.StripSpaces(compact), RequestTyp, &c, &c.JTI)
@@ -449,13 +450,20 @@ func VerifyRequestObject(compact, audience string, skew time.Duration, now time.
 	return obj, nil
 }
 
-// ClaimedLoginHint returns a compact request object's login_hint after verifying its signature,
-// typ, public key and jti, or "" when those checks fail. It checks no audience, time or replay.
-// It uses the verifier's requestClaims decoder, so both readers preserve case-insensitive
-// field matching and read the last of duplicate fields.
+// ClaimedLoginHint returns the login_hint a compact request object claims, or "" for an object
+// the compact parse refuses (jws.Parse): not one compact ES256 JWS, a protected typ other than
+// RequestTyp, no embedded public P-256 key, or claims without a nonempty string jti. It does not
+// verify the signature, so the hint authenticates nobody: an object whose signature does not
+// verify, or that names another public key, gives its hint all the same. The edge's Workspace
+// gate alone reads it, to refuse a request before any bucket is spent
+// (api.refuseWorkspaceLogin), and nothing that hint names passes to the device handler, which
+// spends its buckets and verifies the request object in full before it opens a login. It checks
+// no audience, time or replay. It strips every space and decodes the verifier's requestClaims,
+// so both readers take one grammar, match field names case-insensitively and read the last of
+// duplicate fields.
 func ClaimedLoginHint(compact string) string {
-	c, _, err := verifiedRequest(compact)
-	if err != nil {
+	var c requestClaims
+	if err := jws.Parse(jws.StripSpaces(compact), RequestTyp, &c, &c.JTI); err != nil {
 		return ""
 	}
 	return c.LoginHint

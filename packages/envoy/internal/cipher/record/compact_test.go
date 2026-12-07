@@ -88,6 +88,13 @@ func TestAJSONSerializedSignedLocationsIsRefused(t *testing.T) {
 			}
 		})
 	}
+	// The shared table's "bad signature" row: the locations pre-read verifies the signature in
+	// full, so an object whose header and claims are as signed is still refused.
+	t.Run("bad signature", func(t *testing.T) {
+		if got, err := SignedLocations(jwstest.BadSignature(t, compact)); !errors.Is(err, ErrRequestInvalid) || got != nil {
+			t.Fatalf("signed locations of a request whose signature does not verify = %v, %v; want ErrRequestInvalid", got, err)
+		}
+	})
 }
 
 func TestAJSONSerializedClaimedLoginHintIsRefused(t *testing.T) {

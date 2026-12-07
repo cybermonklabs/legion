@@ -262,10 +262,12 @@ func edgeGrant(form url.Values) bool {
 }
 
 // refuseWorkspaceLogin writes 400 invalid_request EDGE_WORKSPACE_LOGIN and reports true when the
-// request object's login_hint names no person outside the Workspace (outsidePerson).
-// record.ClaimedLoginHint verifies the compact signature and shared proof fields before reading
-// the hint, without spending replay or any bucket. The handler checks the full request profile.
-// An object this gate cannot read, or one with no login_hint, is the handler's to refuse.
+// request object's login_hint names no person outside the Workspace (outsidePerson). It reads the
+// hint with the compact parse alone (record.ClaimedLoginHint), without verifying the signature
+// and without spending replay or any bucket, so the hint authenticates nobody and can only refuse.
+// A request it does not refuse passes to the handler with nothing the gate read, and the handler
+// spends its buckets and verifies the request object in full before it opens a login. An object
+// this gate cannot read, or one with no login_hint, is the handler's to refuse.
 func refuseWorkspaceLogin(w http.ResponseWriter, compact string, domains []string) bool {
 	login := record.CanonicalLogin(record.ClaimedLoginHint(compact))
 	if login == "" || outsidePerson(login, domains) {
