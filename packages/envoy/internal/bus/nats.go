@@ -3657,7 +3657,7 @@ func (c *Client) PublishStoredAck(ctx context.Context, subject string, item cont
 // anything they do waits - a read of the deployed subjects (undeployedOnFreshRead), the wait for
 // a reconnect, the send - and send the message it built, so the envelope is encoded once: the
 // stored publishes (PublishStoredAck, PublishAckOn), the core one (PublishCoreContext,
-// PublishAckOn) and a forward (StartRequestStoredTo).
+// PublishAckOn), a forward (StartRequestStoredTo) and a publish window's request (window.request).
 func (c *Client) envelopeToSend(subject string, item contracts.Envelope, header nats.Header) (*nats.Msg, error) {
 	if err := checkSubject(subject); err != nil {
 		return nil, err

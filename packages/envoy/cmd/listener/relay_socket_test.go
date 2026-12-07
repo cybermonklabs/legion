@@ -496,17 +496,9 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 
 			// The client subscribes and reads nothing from here on. The gate is shut only after the
 			// dial, whose answer it would hold, and then the socket's write of a frame waits there.
-			var counted *countedConn
-			dialer := &websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: testwait.PastTheRun,
-				NetDialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-					conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
-					if err != nil {
-						return nil, err
-					}
-					counted = &countedConn{Conn: conn}
-					return counted, nil
-				}}
+			dialer, dialed := countingDialer(testwait.PastTheRun)
 			conn, _ := rig.dialSubscribedContext(testwait.Context(t), t, session, token, dialer)
+			counted := dialed()
 			subscribed := counted.read.Load()
 			held.hold(t)
 			if err := publishFlood(t, rig.owner.url, session, 1).FlushWithContext(testnats.Context(t)); err != nil {

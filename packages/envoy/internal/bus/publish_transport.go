@@ -51,7 +51,7 @@ func (c *Client) publishTakesJetStream(ctx context.Context, topic string) bool {
 	if !c.UsesCoreTransport(topic) {
 		return true
 	}
-	if !c.transportReadsSubjects(topic) {
+	if c == nil || subjectsCapture(roleLaneSubjects, topic) {
 		return false
 	}
 	c.rereadForTransport(ctx)

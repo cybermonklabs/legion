@@ -2,7 +2,6 @@ package bus
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -19,13 +18,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// sendSizeMaxPayload is the max payload of the server the size rows start: far under the 1 MiB
-// default, so a body one byte past it is 64 KiB.
-const sendSizeMaxPayload = 64 << 10
 
 // What the size rows send on. The stored topic is one the stream captures, so a publish on it takes
 // JetStream; the core topic is a role lane, which takes core NATS; the handoff subject is a Legion
@@ -36,34 +30,17 @@ const (
 	sendSizeRole        = "size-rows"
 	sendSizeSession     = "ses_size_rows"
 	sendSizeHandoff     = "notifications.legion.size-rows.agents." + sendSizeSession
-	sendSizeDedupeKey   = "dispatch-size-rows"
 )
-
-// sendSizeEnvelope is an envelope on topic carrying payload, of source dispatch, so a publish on its
-// own topic stores it under a message id (DedupeKeyNamesTheUpstreamEvent).
-func sendSizeEnvelope(topic, payload string) contracts.Envelope {
-	return contracts.Envelope{
-		EventID:        "event",
-		Source:         "dispatch",
-		SourceEventID:  "source-event",
-		Topic:          topic,
-		DedupeKey:      sendSizeDedupeKey,
-		IssuedAt:       1_800_000_000_000,
-		PayloadSummary: "a send measured against the max payload",
-		Payload:        payload,
-		TraceID:        "trace",
-	}
-}
 
 // The message ids the size rows' sends store their messages under, each also the Nats-Msg-Id
 // header of its message (msgIDHeader): a kept copy of a role message (KeptMsgID), a forward to
 // the size rows' session (ForwardMsgID) and the handoff's. sendSizeFrameHeader is a relay frame's
 // own header.
 var (
-	sendSizeKeptID      = KeptMsgID(sendSizeDedupeKey, sendSizeRole)
+	sendSizeKeptID      = KeptMsgID(sizeDedupeKey, sendSizeRole)
 	sendSizeHolder      = contracts.LegacyAgentSubject(sendSizeSession)
-	sendSizeForwardID   = ForwardMsgID(sendSizeDedupeKey, sendSizeHolder)
-	sendSizeHandoffID   = sendSizeDedupeKey + ".handoff"
+	sendSizeForwardID   = ForwardMsgID(sizeDedupeKey, sendSizeHolder)
+	sendSizeHandoffID   = sizeDedupeKey + ".handoff"
 	sendSizeFrameHeader = nats.Header{"Envoy-Test-Frame": []string{"1"}}
 )
 
@@ -85,14 +62,15 @@ type sendSizeRig struct {
 	ended     context.Context
 }
 
-// newSendSizeRig starts a server of its own with a max payload of sendSizeMaxPayload, connects the
-// clients and the session consumers' handle to it, pins a window by storing a small envelope
-// through it, and then stops the server. It returns once nats.go has reported the pinned
-// connection lost (lifeEnded) and every connection is reconnecting, which they go on doing for
-// good (MaxReconnect -1) to a server that never comes back.
+// newSendSizeRig starts a server of its own with a max payload of smallMaxPayload
+// (startSmallMaxPayloadServer), connects the clients and the session consumers' handle to it, pins
+// a window by storing a small envelope through it, and then stops the server. It returns once
+// nats.go has reported the pinned connection lost (lifeEnded) and every connection is
+// reconnecting, which they go on doing for good (MaxReconnect -1) to a server that never comes
+// back.
 func newSendSizeRig(t *testing.T) *sendSizeRig {
 	t.Helper()
-	server, url := testnats.StartConfig(t, "max_payload: "+strconv.Itoa(sendSizeMaxPayload)+"\njetstream {}\n", []string{"-js"}, true)
+	server, url := startSmallMaxPayloadServer(t)
 	client, err := ConnectOwningStream([]string{url}, WithName(t.Name()))
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
@@ -107,15 +85,15 @@ func newSendSizeRig(t *testing.T) *sendSizeRig {
 	unbounded := serverClient(t, url, WithName(t.Name()+"-unbounded"), WithClock(fake), WithReconnectWaitTick(func() { fake.Advance(publishBound) }))
 	connections := []*nats.Conn{client.Connection(), consumers.client.Connection(), unbounded.Connection()}
 	for _, conn := range connections {
-		if got := conn.MaxPayload(); got != sendSizeMaxPayload {
-			t.Fatalf("UNKNOWN: a connection to the server reads a max payload of %d, want the configured %d", got, sendSizeMaxPayload)
+		if got := conn.MaxPayload(); got != smallMaxPayload {
+			t.Fatalf("UNKNOWN: a connection to the server reads a max payload of %d, want the configured %d", got, smallMaxPayload)
 		}
 	}
 
 	pinned := client.WindowUntil(nil).(*window)
 	var stored error
 	testwait.Returns(t, "control: the window's first send, a small envelope, to answer", func() {
-		stored = <-pinned.PublishAsync(sendSizeEnvelope(sendSizeStoredTopic, "p"))
+		stored = <-pinned.PublishAsync(sizeEnvelope(sendSizeStoredTopic, "p"))
 	})
 	if stored != nil {
 		t.Fatalf("control: the window's first send of a small envelope: %v, want it stored", stored)
@@ -164,62 +142,52 @@ type sendSizeRow struct {
 	condition error
 }
 
-// dataBytes is the size of the data of the message row's send of body: the envelope's encoding,
-// or body itself.
+// dataBytes is the size of the data of the message row's send of body: the envelope's encoding
+// (encodedSize), or body itself.
 func (row sendSizeRow) dataBytes(t *testing.T, body string) int {
 	t.Helper()
 	if row.envelope == "" {
 		return len(body)
 	}
-	encoded, err := json.Marshal(sendSizeEnvelope(row.envelope, body))
-	if err != nil {
-		t.Fatalf("encode the envelope of a size row: %v", err)
-	}
-	return len(encoded)
+	return encodedSize(t, sizeEnvelope(row.envelope, body))
 }
 
 // bodyOf is the body whose message data row's send makes exactly size bytes: the envelope's
-// payload of 'p', which the encoding writes one byte each beside its fixed fields, or the data
-// itself.
+// payload (sizedPayload), or the data itself.
 func (row sendSizeRow) bodyOf(t *testing.T, size int) string {
 	t.Helper()
-	fixed := 0
 	if row.envelope != "" {
-		fixed = row.dataBytes(t, "p") - 1
+		return sizedPayload(t, row.envelope, size)
 	}
-	if size <= fixed {
-		t.Fatalf("UNKNOWN: %s's message data of %d bytes is smaller than its envelope's fixed fields, %d bytes", row.method, size, fixed)
+	if size <= 0 {
+		t.Fatalf("UNKNOWN: %s's message data of %d bytes holds no byte", row.method, size)
 	}
-	body := strings.Repeat("p", size-fixed)
-	if got := row.dataBytes(t, body); got != size {
-		t.Fatalf("UNKNOWN: %s's body makes %d bytes of message data, want %d", row.method, got, size)
-	}
-	return body
+	return strings.Repeat("p", size)
 }
 
 // sendSizeRows are the sends a caller's payload reaches, one row for each method of the package
 // that carries one, and one for each transport or entry where a method has two.
 var sendSizeRows = []sendSizeRow{
 	{method: "Client.Publish", how: "with no context of its own, its server gone", envelope: sendSizeStoredTopic, header: sendSizeStoredHeader(), condition: ErrReconnecting, send: func(rig *sendSizeRig, body string) error {
-		return rig.unbounded.Publish(sendSizeEnvelope(sendSizeStoredTopic, body))
+		return rig.unbounded.Publish(sizeEnvelope(sendSizeStoredTopic, body))
 	}},
 	{method: "Client.PublishWithin", how: "its context ended, its server gone", envelope: sendSizeStoredTopic, header: sendSizeStoredHeader(), condition: ErrReconnecting, send: func(rig *sendSizeRig, body string) error {
-		return rig.client.PublishWithin(rig.ended, sendSizeEnvelope(sendSizeStoredTopic, body))
+		return rig.client.PublishWithin(rig.ended, sizeEnvelope(sendSizeStoredTopic, body))
 	}},
 	{method: "Client.PublishReportingDuplicate", how: "with no context of its own, its server gone", envelope: sendSizeStoredTopic, header: sendSizeStoredHeader(), condition: ErrReconnecting, send: func(rig *sendSizeRig, body string) error {
-		_, err := rig.unbounded.PublishReportingDuplicate(sendSizeEnvelope(sendSizeStoredTopic, body))
+		_, err := rig.unbounded.PublishReportingDuplicate(sizeEnvelope(sendSizeStoredTopic, body))
 		return err
 	}},
 	{method: "Client.PublishReportingDuplicateWithin", how: "its context ended, its server gone", envelope: sendSizeStoredTopic, header: sendSizeStoredHeader(), condition: ErrReconnecting, send: func(rig *sendSizeRig, body string) error {
-		_, err := rig.client.PublishReportingDuplicateWithin(rig.ended, sendSizeEnvelope(sendSizeStoredTopic, body))
+		_, err := rig.client.PublishReportingDuplicateWithin(rig.ended, sizeEnvelope(sendSizeStoredTopic, body))
 		return err
 	}},
 	{method: "Client.PublishStoredAck", how: "on a role's kept lane, its context ended, its server gone", envelope: sendSizeCoreTopic, header: msgIDHeader(sendSizeKeptID), condition: ErrReconnecting, send: func(rig *sendSizeRig, body string) error {
-		_, err := rig.client.PublishStoredAck(rig.ended, KeptRoleSubject(sendSizeRole), sendSizeEnvelope(sendSizeCoreTopic, body), sendSizeKeptID)
+		_, err := rig.client.PublishStoredAck(rig.ended, KeptRoleSubject(sendSizeRole), sizeEnvelope(sendSizeCoreTopic, body), sendSizeKeptID)
 		return err
 	}},
 	{method: "Client.PublishStoredAs", how: "on a role's kept lane, its context ended, its server gone", envelope: sendSizeCoreTopic, header: msgIDHeader(sendSizeKeptID), condition: ErrReconnecting, send: func(rig *sendSizeRig, body string) error {
-		return rig.client.PublishStoredAs(rig.ended, KeptRoleSubject(sendSizeRole), sendSizeEnvelope(sendSizeCoreTopic, body), sendSizeKeptID)
+		return rig.client.PublishStoredAs(rig.ended, KeptRoleSubject(sendSizeRole), sizeEnvelope(sendSizeCoreTopic, body), sendSizeKeptID)
 	}},
 	{method: "Client.PublishCursorAt", how: "raw data on a role's drain cursor, its context ended, its server gone", header: expectLastSubjectSequence(0), condition: ErrReconnecting, send: func(rig *sendSizeRig, body string) error {
 		_, err := rig.client.PublishCursorAt(rig.ended, KeptRoleCursorSubject(sendSizeRole), []byte(body), 0)
@@ -230,38 +198,38 @@ var sendSizeRows = []sendSizeRow{
 		return err
 	}},
 	{method: "Client.PublishCoreContext", how: "on a role lane, its context ended, its server gone", envelope: sendSizeCoreTopic, condition: ErrReconnecting, send: func(rig *sendSizeRig, body string) error {
-		return rig.client.PublishCoreContext(rig.ended, sendSizeCoreTopic, sendSizeEnvelope(sendSizeCoreTopic, body))
+		return rig.client.PublishCoreContext(rig.ended, sendSizeCoreTopic, sizeEnvelope(sendSizeCoreTopic, body))
 	}},
 	{method: "Client.StartRequestStoredTo", how: "a forward with a window of no time, its server gone", envelope: sendSizeCoreTopic, header: msgIDHeader(sendSizeForwardID), condition: ErrReconnecting, send: func(rig *sendSizeRig, body string) error {
-		forward, err := rig.client.StartRequestStoredTo(sendSizeHolder, sendSizeEnvelope(sendSizeCoreTopic, body), sendSizeForwardID, 0)
+		forward, err := rig.client.StartRequestStoredTo(sendSizeHolder, sizeEnvelope(sendSizeCoreTopic, body), sendSizeForwardID, 0)
 		if err == nil {
 			_, err = forward.Wait()
 		}
 		return err
 	}},
 	{method: "Client.PublishEachWithin", how: "its context ended, its server gone", envelope: sendSizeStoredTopic, header: sendSizeStoredHeader(), condition: ErrReconnecting, send: func(rig *sendSizeRig, body string) error {
-		return rig.client.PublishEachWithin(rig.ended, sendSizeEnvelope(sendSizeStoredTopic, body), nil)
+		return rig.client.PublishEachWithin(rig.ended, sizeEnvelope(sendSizeStoredTopic, body), nil)
 	}},
 	{method: "Client.PublishAckWithin", how: "its context ended, its server gone", envelope: sendSizeStoredTopic, header: sendSizeStoredHeader(), condition: ErrReconnecting, send: func(rig *sendSizeRig, body string) error {
-		_, err := rig.client.PublishAckWithin(rig.ended, sendSizeEnvelope(sendSizeStoredTopic, body))
+		_, err := rig.client.PublishAckWithin(rig.ended, sizeEnvelope(sendSizeStoredTopic, body))
 		return err
 	}},
 	{method: "Client.PublishAckOn", how: "on JetStream, its context ended, its server gone", envelope: sendSizeStoredTopic, header: sendSizeStoredHeader(), condition: ErrReconnecting, send: func(rig *sendSizeRig, body string) error {
-		_, err := rig.client.PublishAckOn(rig.ended, sendSizeEnvelope(sendSizeStoredTopic, body), true)
+		_, err := rig.client.PublishAckOn(rig.ended, sizeEnvelope(sendSizeStoredTopic, body), true)
 		return err
 	}},
 	{method: "Client.PublishAckOn", how: "on core NATS, its context ended, its server gone", envelope: sendSizeCoreTopic, condition: ErrReconnecting, send: func(rig *sendSizeRig, body string) error {
-		_, err := rig.client.PublishAckOn(rig.ended, sendSizeEnvelope(sendSizeCoreTopic, body), false)
+		_, err := rig.client.PublishAckOn(rig.ended, sizeEnvelope(sendSizeCoreTopic, body), false)
 		return err
 	}},
 	{method: "window.send", how: "through PublishAsync, its window's connection lost since its first send", envelope: sendSizeStoredTopic, header: sendSizeStoredHeader(), condition: ErrUnavailable, send: func(rig *sendSizeRig, body string) error {
-		return <-rig.window.PublishAsync(sendSizeEnvelope(sendSizeStoredTopic, body))
+		return <-rig.window.PublishAsync(sizeEnvelope(sendSizeStoredTopic, body))
 	}},
 	{method: "window.send", how: "through PublishStoredAsync, its window's connection lost since its first send", envelope: sendSizeCoreTopic, header: msgIDHeader(sendSizeKeptID), condition: ErrUnavailable, send: func(rig *sendSizeRig, body string) error {
-		return <-rig.window.PublishStoredAsync(KeptRoleSubject(sendSizeRole), sendSizeEnvelope(sendSizeCoreTopic, body), sendSizeKeptID)
+		return <-rig.window.PublishStoredAsync(KeptRoleSubject(sendSizeRole), sizeEnvelope(sendSizeCoreTopic, body), sendSizeKeptID)
 	}},
 	{method: "window.request", how: "through Request, its window's connection lost since its first send", envelope: sendSizeCoreTopic, header: msgIDHeader(sendSizeForwardID), condition: ErrUnavailable, send: func(rig *sendSizeRig, body string) error {
-		return <-rig.window.Request(sendSizeHolder, sendSizeEnvelope(sendSizeCoreTopic, body), RequestOptions{MsgID: sendSizeForwardID})
+		return <-rig.window.Request(sendSizeHolder, sizeEnvelope(sendSizeCoreTopic, body), RequestOptions{MsgID: sendSizeForwardID})
 	}},
 	{method: "SessionConsumers.Publish", how: "a relay frame, its context ended, its server gone", header: sendSizeFrameHeader, condition: ErrReconnecting, send: func(rig *sendSizeRig, body string) error {
 		return rig.consumers.Publish(rig.ended, &nats.Msg{Subject: DeliverSubject(sendSizeSession), Header: sendSizeFrameHeader, Data: []byte(body)})
@@ -271,7 +239,7 @@ var sendSizeRows = []sendSizeRow{
 // sendSizeStoredHeader is the header a publish of a size row's envelope on the stored topic
 // carries: the Nats-Msg-Id the envelope earns on its own topic (storedMsgID).
 func sendSizeStoredHeader() nats.Header {
-	return msgIDHeader(storedMsgID(sendSizeEnvelope(sendSizeStoredTopic, "")))
+	return msgIDHeader(storedMsgID(sizeEnvelope(sendSizeStoredTopic, "")))
 }
 
 // Every send a caller's payload reaches refuses a message past the server's max payload, its
@@ -308,7 +276,7 @@ func sendSizeStoredHeader() nats.Header {
 func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext(t *testing.T) {
 	t.Parallel()
 	rig := newSendSizeRig(t)
-	past := strings.Repeat("p", sendSizeMaxPayload+1)
+	past := strings.Repeat("p", smallMaxPayload+1)
 	// sizeAsk is one body a row's send is asked, and the size its message takes against the max
 	// payload, data and header together.
 	type sizeAsk struct {
@@ -322,12 +290,12 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 			header := messageBytes(&nats.Msg{Header: row.header})
 			asks := []sizeAsk{{"a body past the bound by itself", past, row.dataBytes(t, past) + header}}
 			if header > 0 {
-				asks = append(asks, sizeAsk{"a body within the bound that its header takes past it", row.bodyOf(t, sendSizeMaxPayload+1-header), sendSizeMaxPayload + 1})
+				asks = append(asks, sizeAsk{"a body within the bound that its header takes past it", row.bodyOf(t, smallMaxPayload+1-header), smallMaxPayload + 1})
 			}
 			for _, ask := range asks {
 				var err error
 				testwait.Returns(t, row.method+" of "+ask.name+" to answer", func() { err = row.send(rig, ask.body) })
-				if says := sizeText(ask.size, sendSizeMaxPayload); !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), says) {
+				if says := sizeText(ask.size, smallMaxPayload); !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), says) {
 					t.Errorf("%s of %s, %s: %v, want ErrTooLarge saying %q before the send waits for its connection or reads its context",
 						row.method, ask.name, row.how, err, says)
 				}
@@ -347,12 +315,12 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 			name string
 			send func() error
 		}{
-			{"PublishAsync", func() error { return <-spent.PublishAsync(sendSizeEnvelope(sendSizeStoredTopic, past)) }},
+			{"PublishAsync", func() error { return <-spent.PublishAsync(sizeEnvelope(sendSizeStoredTopic, past)) }},
 			{"PublishStoredAsync", func() error {
-				return <-spent.PublishStoredAsync(KeptRoleSubject(sendSizeRole), sendSizeEnvelope(sendSizeCoreTopic, past), sendSizeKeptID)
+				return <-spent.PublishStoredAsync(KeptRoleSubject(sendSizeRole), sizeEnvelope(sendSizeCoreTopic, past), sendSizeKeptID)
 			}},
 			{"Request", func() error {
-				return <-spent.Request(sendSizeHolder, sendSizeEnvelope(sendSizeCoreTopic, past), RequestOptions{MsgID: sendSizeForwardID})
+				return <-spent.Request(sendSizeHolder, sizeEnvelope(sendSizeCoreTopic, past), RequestOptions{MsgID: sendSizeForwardID})
 			}},
 		} {
 			var err error
@@ -368,15 +336,15 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 // TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext, each with why.
 var sendSizeKept = map[string]string{
 	"Rooms.Publish": "a room body is sealed before it is sent, and Rooms keeps a size check of its own for the sealed body: " +
-		"prepareSend (rooms.go:326) refuses a body past the server's max payload less the seal's overhead (roomOverhead) as ErrTooLarge before anything is sent, " +
+		"rooms.go's prepareSend refuses a body past the server's max payload less the seal's overhead (roomOverhead) as ErrTooLarge before anything is sent, " +
 		"and Publish waits for no connection and takes no context",
 	"Rooms.Request": "a room request's body is sealed as a room publish's is, and the same check of its own, " +
-		"prepareSend (rooms.go:326), refuses a body past the server's max payload less the seal's overhead as ErrTooLarge before the request subscribes its reply or sends anything",
-	"Client.PublishKeptCopyExpiry": "its payload is the listener's own notice, a KeptCopyExpiry of fixed fields it encodes itself (kept_expiry.go:265), never a caller's message",
-	"Client.PublishTakesJetStream": "it sends nothing: it judges which transport a publish of a topic takes (publish_transport.go:38)",
-	"Client.RequestWait":           "it sends nothing: it answers the client's WithRequestWait wait (nats.go:1783)",
+		"rooms.go's prepareSend, refuses a body past the server's max payload less the seal's overhead as ErrTooLarge before the request subscribes its reply or sends anything",
+	"Client.PublishKeptCopyExpiry": "its payload is the listener's own notice, a KeptCopyExpiry of fixed fields it encodes itself (kept_expiry.go's PublishKeptCopyExpiry), never a caller's message",
+	"Client.PublishTakesJetStream": "it sends nothing: it judges which transport a publish of a topic takes (publish_transport.go's PublishTakesJetStream)",
+	"Client.RequestWait":           "it sends nothing: it answers the client's WithRequestWait wait (nats.go's RequestWait)",
 	"Client.RequestCore": "its payload is the client's own: a request with no body, carrying only the header its one caller, " +
-		"the listener's connection probe, builds (stored.go:438; cmd/listener/connection_probe.go's Envoy-Probe header)",
+		"the listener's connection probe, builds (stored.go's RequestCore; cmd/listener/connection_probe.go's Envoy-Probe header)",
 }
 
 // The send methods of the package are every exported method of *Client, *SessionConsumers and

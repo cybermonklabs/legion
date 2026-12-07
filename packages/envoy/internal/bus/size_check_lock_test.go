@@ -3,7 +3,6 @@ package bus
 import (
 	"context"
 	"errors"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -14,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// smallMaxPayload is the max payload of the server this file starts: far under the 1 MiB default,
-// so the message its row measures is about 64 KiB, the bound plus one byte and the envelope's
-// fields. It is kvchunktest.MaxPayload's value, written out because that package imports this one.
-const smallMaxPayload = 64 << 10
 
 // The size checks read the max payload the client keeps (Client.maxPayload) and no state of
 // nats.go's, so they answer while a reconnect attempt holds nats.go's connection lock across its
@@ -35,7 +29,7 @@ const smallMaxPayload = 64 << 10
 // against a call that never answers.
 func TestTheSizeChecksAnswerWhileAReconnectHoldsTheConnectionLock(t *testing.T) {
 	t.Parallel()
-	_, server := testnats.StartConfig(t, "max_payload: "+strconv.Itoa(smallMaxPayload)+"\njetstream {}\n", []string{"-js"}, true)
+	_, server := startSmallMaxPayloadServer(t)
 	hold := testnats.StartHandshakeHold(t, server)
 	client, err := Connect([]string{hold.URL()}, WithName(t.Name()))
 	if err != nil {

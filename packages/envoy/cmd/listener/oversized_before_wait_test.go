@@ -35,8 +35,7 @@ import (
 // on bus work once the size check lets a message through, and the size check answers only the
 // size. TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork holds the routes of the
 // first three rows to sending nothing under a spent deadline; this test adds the role lane, the
-// record, and the control under the same ended context. It is cybermonklabs/legion#5734's test,
-// carried onto the route's own check when that pull request closed unmerged.
+// record, and the control under the same ended context.
 func TestAMessagePastTheMaxPayloadIsAnswered413BeforeAnythingWaits(t *testing.T) {
 	t.Parallel()
 	const live, unknown = "ses_oversized_live_target", "ses_oversized_uncached_target"

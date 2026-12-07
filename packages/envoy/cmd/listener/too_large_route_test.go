@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -139,7 +140,7 @@ func bandText(t *testing.T, size func(text string) int, want int) string {
 // context deadline exceeded" with Retry-After: 1, though the bus was never asked. Under the live
 // one the refusal came only after the route's own bus work for the message.
 //
-// The rows: a topic publish; a publish on a topic main sends over core NATS, one no stream subject
+// The rows: a topic publish; a publish on a topic sent over core NATS, one no stream subject
 // captures, which the route answered 400 after its read of the deployed subjects under a live
 // deadline; a send to a live session in consumer delivery, which the route probes; a send to a
 // stopped session only its known-session record names, whose entry the route reads from the bucket
@@ -220,16 +221,22 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 		rig.mux.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(encoded)))
 		return recorder
 	}
-	// refused asks that the route answered 413 naming the max payload, with no Retry-After, sent
-	// nothing about the message, and raised no wake report.
-	refused := func(name string, recorder *httptest.ResponseRecorder) {
+	// tooLarge asks that the route answered 413 naming the server's max payload, with no
+	// Retry-After.
+	tooLarge := func(name string, recorder *httptest.ResponseRecorder) {
 		t.Helper()
-		if recorder.Code != http.StatusRequestEntityTooLarge || !strings.Contains(recorder.Body.String(), "max payload of 1048576 bytes") {
+		if recorder.Code != http.StatusRequestEntityTooLarge || !strings.Contains(recorder.Body.String(), fmt.Sprintf("max payload of %d bytes", maxPayload)) {
 			t.Errorf("%s: status = %d, want 413 naming the server's max payload; body = %.300s", name, recorder.Code, recorder.Body.String())
 		}
 		if retry := recorder.Header().Get("Retry-After"); retry != "" {
 			t.Errorf("%s carries Retry-After %q: the same message is refused however often it is sent", name, retry)
 		}
+	}
+	// refused asks that the route answered 413 naming the max payload, with no Retry-After
+	// (tooLarge), sent nothing about the message, and raised no wake report.
+	refused := func(name string, recorder *httptest.ResponseRecorder) {
+		t.Helper()
+		tooLarge(name, recorder)
 		// A wake report takes its slot before the route goes on and gives it back once the bus
 		// has it (wakeReporter.report), so a report this route raised is in flight here or
 		// published, and the watch below sees a published one.
@@ -268,7 +275,7 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 			body map[string]string
 		}{
 			{"a topic publish", "/v1/messages/publish", map[string]string{"topic": topic, "message": oversized}},
-			{"a publish on a topic main sends over core NATS", "/v1/messages/publish", map[string]string{"topic": coreTopic, "message": oversized}},
+			{"a publish on a topic sent over core NATS", "/v1/messages/publish", map[string]string{"topic": coreTopic, "message": oversized}},
 			{"a send to a live session", "/v1/messages/send", map[string]string{"target_session": live, "message": oversized}},
 			{"a send to a stopped session", "/v1/messages/send", map[string]string{"target_session": stopped, "message": oversized}},
 			{"a send to a session neither store knows", "/v1/messages/send", map[string]string{"target_session": unknown, "message": oversized}},
@@ -351,12 +358,7 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 	recorder := request(context.Background(), "/v1/messages/send", map[string]string{
 		"target_session": stopped, "message": sendBand, "source_session": live, "idempotency_key": sendKey,
 	})
-	if recorder.Code != http.StatusRequestEntityTooLarge || !strings.Contains(recorder.Body.String(), "max payload of 1048576 bytes") {
-		t.Errorf("%s: status = %d, want 413 naming the server's max payload; body = %.300s", sendBandName, recorder.Code, recorder.Body.String())
-	}
-	if retry := recorder.Header().Get("Retry-After"); retry != "" {
-		t.Errorf("%s carries Retry-After %q", sendBandName, retry)
-	}
+	tooLarge(sendBandName, recorder)
 	// The wake report this send raised is published once its slot is given back
 	// (wakeReporter.report), so the watch below sees it.
 	testwait.Eventually(t, "the band send's wake report to be published", func() bool { return len(rig.deps.wakes.slots) == 0 })

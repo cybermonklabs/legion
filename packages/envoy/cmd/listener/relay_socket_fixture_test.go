@@ -755,16 +755,14 @@ func (c *countedConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// dialCounted opens session's socket with token on a client that counts what it reads
-// (countedConn), subscribes the session's relay subject as sid 1 (dialSubscribed), and answers the
-// client's connection, its countedConn and the replica's socket once the replica holds its
-// subscription.
-func (rig *relaySocketRig) dialCounted(t *testing.T, session, token string) (*websocket.Conn, *countedConn, *relaySocket) {
-	t.Helper()
+// countingDialer is a client of the relay subprotocol whose upgrade may take handshake, and the
+// connection it dialed last, which counts what the client reads (countedConn), for a row to read
+// once its dial has returned.
+func countingDialer(handshake time.Duration) (*websocket.Dialer, func() *countedConn) {
 	var counted *countedConn
 	dialer := &websocket.Dialer{
 		Subprotocols:     []string{relaySubprotocol},
-		HandshakeTimeout: 5 * time.Second,
+		HandshakeTimeout: handshake,
 		NetDialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
 			if err != nil {
@@ -774,8 +772,18 @@ func (rig *relaySocketRig) dialCounted(t *testing.T, session, token string) (*we
 			return counted, nil
 		},
 	}
+	return dialer, func() *countedConn { return counted }
+}
+
+// dialCounted opens session's socket with token on a client that counts what it reads
+// (countingDialer), subscribes the session's relay subject as sid 1 (dialSubscribed), and answers
+// the client's connection, its countedConn and the replica's socket once the replica holds its
+// subscription.
+func (rig *relaySocketRig) dialCounted(t *testing.T, session, token string) (*websocket.Conn, *countedConn, *relaySocket) {
+	t.Helper()
+	dialer, counted := countingDialer(5 * time.Second)
 	conn, socket := rig.dialSubscribed(t, session, token, dialer)
-	return conn, counted, socket
+	return conn, counted(), socket
 }
 
 // heldWrites wraps the socket replica's listener (withHeldWrites) so a row can hold a socket's

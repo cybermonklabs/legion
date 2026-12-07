@@ -466,17 +466,10 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	if opts.MsgID == "" {
 		return nil, fmt.Errorf("%w: to %q", ErrNoForwardMsgID, subject)
 	}
-	if err := checkSubject(subject); err != nil {
-		return nil, err
-	}
-	data, err := json.Marshal(item)
+	// The message is built and checked where WindowUntil puts the size check (envelopeToSend): a
+	// request carries an envelope its caller built.
+	msg, err := w.client.envelopeToSend(subject, item, msgIDHeader(opts.MsgID))
 	if err != nil {
-		return nil, err
-	}
-	msg := &nats.Msg{Subject: subject, Data: data, Header: msgIDHeader(opts.MsgID)}
-	// The size check comes where WindowUntil puts it: a request carries an envelope its caller
-	// built.
-	if err := w.client.checkSend(msg); err != nil {
 		return nil, err
 	}
 	if err := w.pinToSend(); err != nil {

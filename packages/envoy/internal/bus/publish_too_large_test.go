@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -105,6 +106,23 @@ func newSizeRig(t *testing.T) sizeRig {
 	return sizeRig{client: client, url: url, maxPayload: int(client.Conn.MaxPayload())}
 }
 
+// smallMaxPayload is the max payload of the server startSmallMaxPayloadServer starts, which the
+// size rows and the lock rows send to: far under the 1 MiB default, so a message one byte past it
+// is about 64 KiB. It is kvchunktest.MaxPayload's value, written out because that package imports
+// this one.
+const smallMaxPayload = 64 << 10
+
+// startSmallMaxPayloadServer starts a server of the test's own, with JetStream, whose max payload
+// is smallMaxPayload, and returns it and its URL.
+func startSmallMaxPayloadServer(t *testing.T) (*testnats.Server, string) {
+	t.Helper()
+	return testnats.StartConfig(t, "max_payload: "+strconv.Itoa(smallMaxPayload)+"\njetstream {}\n", []string{"-js"}, true)
+}
+
+// sizeDedupeKey is the dedupe key of every envelope the size tests measure (sizeEnvelope), and of
+// the message ids they store those envelopes under.
+const sizeDedupeKey = "dispatch-size"
+
 // sizeEnvelope is an envelope on topic carrying payload, of source dispatch, so its publish stores
 // it under a message id (storedMsgID) whose Nats-Msg-Id header counts against the max payload.
 // Every other field has a fixed width, so its encoding grows by one byte for each byte of a payload
@@ -115,7 +133,7 @@ func sizeEnvelope(topic, payload string) contracts.Envelope {
 		Source:         "dispatch",
 		SourceEventID:  "source-event",
 		Topic:          topic,
-		DedupeKey:      "dispatch-size",
+		DedupeKey:      sizeDedupeKey,
 		IssuedAt:       1_800_000_000_000,
 		PayloadSummary: "a message measured against the max payload",
 		Payload:        payload,
@@ -141,7 +159,11 @@ func sizedPayload(t *testing.T, topic string, size int) string {
 	if size <= fixed {
 		t.Fatalf("UNKNOWN: an envelope of %d bytes is smaller than its fixed fields, %d bytes", size, fixed)
 	}
-	return strings.Repeat("p", size-fixed)
+	payload := strings.Repeat("p", size-fixed)
+	if got := encodedSize(t, sizeEnvelope(topic, payload)); got != size {
+		t.Fatalf("UNKNOWN: the payload makes an envelope of %d bytes, want %d", got, size)
+	}
+	return payload
 }
 
 // sizeText is the text every size refusal of a message of size bytes, headers included, against
@@ -218,7 +240,7 @@ func TestARefusalNatsGoMakesIsTheSameErrTooLargeHeadersIncluded(t *testing.T) {
 	rig := newSizeRig(t)
 	const topic = contracts.RoleTopicPrefix + "unread"
 	holder := contracts.LegacyAgentSubject("ses_size_unread")
-	msgID := ForwardMsgID("dispatch-size", holder)
+	msgID := ForwardMsgID(sizeDedupeKey, holder)
 	header := messageBytes(&nats.Msg{Header: msgIDHeader(msgID)})
 	item := sizeEnvelope(topic, sizedPayload(t, topic, rig.maxPayload+1-header))
 	unbound := fmt.Sprintf("a message of %d bytes, its headers included, exceeds the server's max payload", rig.maxPayload+1)
@@ -241,9 +263,7 @@ func TestARefusalNatsGoMakesIsTheSameErrTooLargeHeadersIncluded(t *testing.T) {
 // measuring it (!nc.initc). So the size checks refuse nothing on it, whatever the message's size:
 // a publish of a body twice any server's default bound is answered by the wait for that
 // connection, here a deadline already past, and never as too large. A max payload of 0 refuses
-// nothing at any size, so 2 MiB proves the row. The row is cybermonklabs/legion#5734's
-// TestABoundOfZeroRefusesNothingForItsSize (the Envoy flakes peer's builder), which closed in
-// favour of this pull request.
+// nothing at any size, so 2 MiB proves the row.
 func TestAClientThatHasNotConnectedRefusesNoMessageForItsSize(t *testing.T) {
 	t.Parallel()
 	client, err := Connect([]string{"nats://127.0.0.1:1"}, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())
