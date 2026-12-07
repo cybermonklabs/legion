@@ -187,10 +187,12 @@ func loadSourceIDs(ctx context.Context, pool Pool, query string) ([]string, erro
 }
 
 // goneSourceOwed is the condition of the orphan sweep's delete from each forms queue (sweepOrphans),
-// written after the delete's own `delete from <queue> o`: the row's source, by its kind and id, is
-// no artifact, ask, comment or issue message that stands.
+// written after the delete's own `delete from <queue> o where`: the row's source, by its kind and
+// id, is no artifact, ask, comment or issue message that stands. The `where` stays in each
+// statement's own text, so api's TestNoProjectionRowIsWrittenWithoutTheStore reads the loop's
+// delete, whose table is built at runtime, as a delete (runtimeTableSites).
 const goneSourceOwed = `
-		where not exists (
+		not exists (
 			select 1 from artifacts a where o.kind = 'artifact' and a.id = o.id
 			union all
 			select 1 from asks k where o.kind = 'ask' and k.id = o.id
@@ -238,23 +240,23 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 	}
 	for _, queue := range DrainedQueues {
 		if _, err := tx.Exec(ctx, `
-			delete from `+queue.table+` o`+goneSourceOwed); err != nil {
+			delete from `+queue.table+` o where`+goneSourceOwed); err != nil {
 			return 0, fmt.Errorf("settle the %s index owed by the sources the orphan sweep found gone: %w", queue.Name(), err)
 		}
 	}
 	// kept for one release: store-forms-ref-repair
 	if _, err := tx.Exec(ctx, `
-		delete from refs_store_forms_owed o`+goneSourceOwed); err != nil {
+		delete from refs_store_forms_owed o where`+goneSourceOwed); err != nil {
 		return 0, fmt.Errorf("settle the store forms index owed by the sources the orphan sweep found gone: %w", err)
 	}
 	// kept for one release: decisions-ref-repair
 	if _, err := tx.Exec(ctx, `
-		delete from refs_decisions_forms_owed o`+goneSourceOwed); err != nil {
+		delete from refs_decisions_forms_owed o where`+goneSourceOwed); err != nil {
 		return 0, fmt.Errorf("settle the decisions index owed by the sources the orphan sweep found gone: %w", err)
 	}
 	// kept for one release: decisions-ref-repair
 	if _, err := tx.Exec(ctx, `
-		delete from refs_decisions_forms_seed_owed o`+goneSourceOwed); err != nil {
+		delete from refs_decisions_forms_seed_owed o where`+goneSourceOwed); err != nil {
 		return 0, fmt.Errorf("settle the bootstrap decisions index owed by the sources the orphan sweep found gone: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
