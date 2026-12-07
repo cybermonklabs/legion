@@ -103,14 +103,31 @@ test.skipIf(commandLines() === undefined)(
     // command line holds it is one of this row's: each `bash` and each `sleep`. It is this row's
     // own limit, so a sleep that survives is still listed at every read the row makes.
     const seconds = `${rowLimit("short", "short", "short") / 1000}.${randomInt(10_000_000, 100_000_000)}`;
-    const row =
-      `import { test } from "bun:test";\n` +
-      `import { rowLimit, runBounded } from ${JSON.stringify(boundedModule)};\n` +
-      `test("waits for a bounded child that never ends by itself", async () => {\n` +
-      `  await runBounded({ argv: ["bash", "-c", "sleep ${seconds} & wait"], bound: "short", from: import.meta.url });\n` +
-      `}, rowLimit("short"));\n`;
     const directory = mkdtempSync(join(tmpdir(), "bounded-subprocess-"));
     const log = join(directory, "runner.log");
+    // Written right after this row's SIGINT: the moment each inner row's bound counts from.
+    const interrupted = join(directory, "interrupted");
+    // Each inner row's short bound guards this row's interrupt, so it counts from that interrupt
+    // (`armedBy`), not from the child's spawn: however long this process is held between reading
+    // both sleeps and sending the SIGINT, no inner bound passes first. The inner row reads, every
+    // 25 ms as `whether` does, for `interrupted` or for the end of this process, after which no
+    // interrupt comes and the bound counts from that end; a pid the system has given to another
+    // process by then only keeps the pair running until its sleep ends. Its limit is the
+    // interrupt, which this row sends inside its first wait, then the child's own short bound.
+    const row =
+      `import { test } from "bun:test";\n` +
+      `import { existsSync } from "node:fs";\n` +
+      `import { rowLimit, runBounded } from ${JSON.stringify(boundedModule)};\n` +
+      `const driverRuns = () => {\n` +
+      `  try { process.kill(${process.pid}, 0); return true; }\n` +
+      `  catch (error) { return (error as { code?: string }).code !== "ESRCH"; }\n` +
+      `};\n` +
+      `async function interrupt() {\n` +
+      `  while (!existsSync(${JSON.stringify(interrupted)}) && driverRuns()) await Bun.sleep(25);\n` +
+      `}\n` +
+      `test("waits for a bounded child that never ends by itself", async () => {\n` +
+      `  await runBounded({ argv: ["bash", "-c", "sleep ${seconds} & wait"], armedBy: interrupt(), bound: "short", from: import.meta.url });\n` +
+      `}, rowLimit("short", "short"));\n`;
     let runner: Subprocess | undefined;
     try {
       writeFileSync(join(directory, "a.test.ts"), row);
@@ -119,8 +136,8 @@ test.skipIf(commandLines() === undefined)(
       // own, as the runner does when a terminal starts it, and that group is what SIGINT is sent to.
       // So an interrupt of the outer run reaches neither the runner nor its workers, and where it
       // ends this run before the `finally` below, they and their `bash` and `sleep` pairs run on
-      // until the inner rows' short bound kills each pair, about 60 s after it started, and the
-      // runner then exits by itself.
+      // until the inner rows' short bound kills each pair, about 60 s after this process ended,
+      // and the runner then exits by itself.
       runner = Bun.spawn(["bun", "test", "--parallel=2", "./a.test.ts", "./b.test.ts"], {
         cwd: directory,
         detached: true,
@@ -140,14 +157,17 @@ test.skipIf(commandLines() === undefined)(
       ).toBe(true);
 
       kill(-runner.pid, "SIGINT");
+      writeFileSync(interrupted, "");
       expect(
         await whether(exited),
         `the runner did not exit inside the short bound of ${bounds.short} ms after SIGINT:\n${runnerLog()}`
       ).toBe(true);
       // A worker's `runBounded` writes its cost line to the runner's log when its child ends,
-      // with `bound passed` when the child's own short bound ended it. That bound ends about when
-      // the wait above does, so were SIGINT to reach no worker, the bound would kill the sleeps
-      // and the runner would exit after it, inside that wait; the cost line says which ended them.
+      // with `bound passed` when the child's own short bound ended it. That bound counts from the
+      // file written just after the SIGINT, so it passes only where SIGINT reached no worker, and
+      // then about when the wait above ends: the bound kills the sleeps and the runner exits after
+      // it, inside that wait, and the cost line here says which ended them, or after that wait,
+      // which fails above.
       expect(runnerLog(), "a bound, not SIGINT, ended a child").not.toContain("bound passed");
 
       // A killed process can take a moment to leave the process table; a survivor stays, since
