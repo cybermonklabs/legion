@@ -3082,13 +3082,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               owner.pendingInputs.set(held, reserved);
               return reserved;
             };
+            const delivery = rendered.delivery;
             const refuseAtBound = async (): Promise<void> => {
               owner.waitingHandoffs.delete(held);
               held.release();
               relayed.release();
               await underWay(session, () =>
                 postDispatchReply(
-                  rendered.delivery,
+                  delivery,
                   {
                     error: `This session already holds ${AGENT_STREAM_LIMITS.withdrawnMessages} pending Dispatch messages. Please resend later.`,
                   },
