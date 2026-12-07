@@ -223,13 +223,16 @@ func (j *firstCreateUnanswered) AddStream(cfg *nats.StreamConfig, opts ...nats.J
 // A create the server refuses is an answer, not a member that has not caught up, so the start
 // returns it and waits nothing out: a bucket asking for more copies than the cluster has members
 // is refused ("replicas > clusters size"), named with the setting that asked for them
-// (refusedSettings). The start's hang guard and read limits run on the client's clock, a fake the
-// row never moves, so a start that waited the refusal out as a member not caught up would never
-// return, and the row's wait for its answer (testwait) fails. The row also requires one answered
-// create, and that answer must be a refusal. No verdict reads how long the answer took.
+// (refusedSettings). The start's hang guard and read limits run on the client's clock, a fake held
+// until the test's give-up (movedAtTheGiveUp), so a start that waited the refusal out as a member
+// not caught up would not return before the give-up, and the row's wait for its answer (testwait)
+// fails there. The start ends then too: its context (t.Context) ends as the row ends, the row's
+// cleanup closes the client, and movedAtTheGiveUp, unless that cleanup stops it first, fails the
+// test and moves the client's clock past the start's hang guard. The row also requires one
+// answered create, and that answer must be a refusal. No verdict reads how long the answer took.
 func checkRefusedCreateFailsAtOnce(t *testing.T, cluster *testnats.Cluster) {
 	const bucket = catchupBucket + "_refused"
-	fake := clocktest.New(time.Unix(0, 0))
+	fake := movedAtTheGiveUp(t, clocktest.New(time.Unix(0, 0)))
 	conn, js := clockedJetStream(t, cluster.Servers[0].URL(), fake)
 	member := &behindMember{JetStreamContext: js}
 	ended := runCall(func() (KeyValue, error) {
@@ -538,14 +541,18 @@ func checkRaiseWhoseCopiesNeverCatchUpFailsTheStart(t *testing.T, cluster *testn
 // A raise whose copies never report current fails at the start's hang guard when the caller's
 // context does not end. The error names the bucket's stream and the guard. The start's guard runs
 // on the clock its context carries (withWaitClock), the row's fake, which the row moves to the
-// guard's deadline only after the start reads a copy as behind.
+// guard's deadline only after the start reads a copy as behind. The fake is held until the test's
+// give-up (movedAtTheGiveUp): a start that never reads a copy as behind runs on
+// context.Background, and at the give-up movedAtTheGiveUp fails the test and moves the fake past
+// the start's hang guard, which ends the start with the guard's error, unless the row's cleanup
+// stops the move first.
 func checkRaiseThatNeverSettlesEndsAtHangGuard(t *testing.T, cluster *testnats.Cluster) {
 	const bucket = catchupBucket + "_guard"
 	setUp, setUpJS := memberJetStream(t, cluster, 0)
 	if _, err := EnsureKeyValue(t.Context(), setUp, setUpJS, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
-	fake := clocktest.New(time.Unix(0, 0))
+	fake := movedAtTheGiveUp(t, clocktest.New(time.Unix(0, 0)))
 	conn, js := clockedJetStream(t, cluster.Servers[0].URL(), fake)
 	lagged := make(chan struct{})
 	signalLagged := sync.OnceFunc(func() { close(lagged) })
