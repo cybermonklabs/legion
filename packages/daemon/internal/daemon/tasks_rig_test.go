@@ -11,7 +11,9 @@
 // time the daemon starts a reviewer's process again on its session at a new head
 // (reviewerRestart): that agent goes on in its session in the new launch's pane, and every other
 // launch again of an agent the rig plays fails the walk (attach). The rig of an issue the release
-// before left mid-walk (tasks_release_rig_test.go) is this rig over a store that release wrote.
+// before left mid-walk (tasks_release_rig_test.go) is this rig over a store that release wrote. A
+// restart (restart) stops the daemon and boots it again on the same store, the pod and each pane
+// outliving it, as a deployment's restart leaves them.
 //
 // tasksPod is the fake runtime grown the issue's pod: every launch of an issue goes into the pod
 // of that issue's Sandbox, which the first launch creates, as the Sandbox runtime finds an issue's
@@ -101,6 +103,10 @@ type tasksRig struct {
 	pod *tasksPod
 	// conflicting has tasks a and c each change the one line of x.txt main holds.
 	conflicting bool
+	// dropsMerge, where a test sets it before the boot, names each merge of head into base that
+	// the fake GitHub answers as GitHub answers a base that holds its head already (204, nothing
+	// merged), merging nothing (serveGitHub): a join that leaves one need out.
+	dropsMerge func(base, head string) bool
 
 	// githubMu guards what serveGitHub writes: merged and unserved.
 	githubMu sync.Mutex
@@ -253,7 +259,9 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 // (stepRecordsRig.boot), over tasksPod and the rig's GitHub. The machines read the wall clock: the
 // pod's start gate (supervise.PodStarts, which a Kubernetes daemon runs) ends a role's session load
 // on a timer of that clock, and the next role of the pod starts only then. The outbox sweeps its
-// lanes every second, as the idle rig's does.
+// lanes every second, as the idle rig's does. The first boot makes the pod; a boot after a restart
+// (reboot) keeps it, so each issue's pod, its disk and the runtime's record of each launch outlive
+// the daemon, as a deployment's restart leaves them.
 func (r *tasksRig) boot() {
 	r.t.Helper()
 	if r.logs == nil {
@@ -273,6 +281,29 @@ func (r *tasksRig) boot() {
 	o.totalsClock = r.readClock
 	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
+}
+
+// restart is the step records rig's restart (stepRecordsRig.restart) on the tasks rig: the daemon
+// stops and boots again on the same store, the same Dispatch and the same broker, its durable
+// consumers and outbox rows replayed by that boot (reboot). Its reboot is the step records rig's
+// with the tasks rig's boot, which Go's embedding cannot hand that rig's own restart.
+func (r *tasksRig) restart() {
+	r.t.Helper()
+	r.d.stop()
+	r.reboot()
+}
+
+// reboot boots the stopped daemon again (boot, which keeps the pod), on ports held anew, and has
+// each pane the rig plays connect to it with the boot token it has held since its launch, in its
+// turn and its session as they were, as stepRecordsRig.reboot does: each pane outlives the daemon,
+// and the new daemon re-observes each live claim rather than launching it again.
+func (r *tasksRig) reboot() {
+	r.t.Helper()
+	rebindHeldPorts(r.t, &r.cfg)
+	r.boot()
+	for _, c := range r.claims {
+		c.reconnect()
+	}
 }
 
 // planText is the plan.md of p, each task's needs as references to the blocks of the issue's own
@@ -555,8 +586,9 @@ func (r *tasksRig) podLaunches() ([]podLaunch, []string) {
 // serveGitHub is GitHub's API as the daemon and the rig's agents call it: the repository's own
 // routes (githubtest.GitRepo), a pull request answered with its merge state (pullAnswers), the
 // person of the reviews with write access, no review of the reviewer's own, and a GraphQL root
-// that knows no pull request, as the step records' GitHub answers them. Every other request is
-// a 404, noted for diagnose.
+// that knows no pull request, as the step records' GitHub answers them, and a merge a test drops
+// (dropsMerge) answered 204 with nothing merged (mergeDropped). Every other request is a 404,
+// noted for diagnose.
 func (r *tasksRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
 	r.githubMu.Lock()
 	oldPassControl := r.attestationCompareControl != "" && req.URL.Path == r.attestationCompareControl
@@ -577,6 +609,8 @@ func (r *tasksRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
 		_, _ = io.WriteString(w, `[]`)
 	case req.Method == http.MethodGet && ofRepo && (rest == "/pulls" || (strings.HasPrefix(rest, "/pulls/") && numbered == nil)):
 		r.pullAnswers(w, req)
+	case req.Method == http.MethodPost && ofRepo && rest == "/merges" && r.mergeDropped(req):
+		w.WriteHeader(http.StatusNoContent)
 	case r.repo.Handler(w, req):
 	default:
 		r.githubMu.Lock()
@@ -632,6 +666,29 @@ func (r *tasksRig) pullAnswers(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	_, _ = w.Write(body)
+}
+
+// mergeDropped says whether req, a merge of one branch into another, is one the test drops
+// (dropsMerge), by the base and the head its body names, and gives req its body back for the
+// repository to read where it is not.
+func (r *tasksRig) mergeDropped(req *http.Request) bool {
+	if r.dropsMerge == nil {
+		return false
+	}
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		r.t.Errorf("read the merge %s: %v", req.URL, err)
+		return false
+	}
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	var merge struct {
+		Base string `json:"base"`
+		Head string `json:"head"`
+	}
+	if err := json.Unmarshal(body, &merge); err != nil {
+		return false
+	}
+	return r.dropsMerge(merge.Base, merge.Head)
 }
 
 // hub sends one request to the fake GitHub as the agent of task, its bearer naming it, requires
@@ -851,7 +908,7 @@ func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
 		session = resumed
 	}
 	r.keepSessionFile(spec.Issue, session)
-	c := &stepClaimant{r: r.stepRecordsRig, token: spec.Claim, issue: spec.Issue, tree: r.key, role: spec.Role,
+	c := &stepClaimant{r: r.stepRecordsRig, token: spec.Claim, issue: spec.Issue, tree: spec.Tree, role: spec.Role,
 		session: session, model: stepRecordsModel, setModel: stepRecordsModel,
 		bootToken: spec.BootToken, sh: dialCountingShim(t, address, spec.BootToken), prompts: make(chan shimwire.Prompt, 8)}
 	c.walksSteps.Store(spec.Role == claim.RoleArchitect)
