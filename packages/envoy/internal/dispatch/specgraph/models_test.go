@@ -131,7 +131,7 @@ func modelCheck(id string, procedure Procedure, runner, selector string) Check {
 // Each property of the manifest of a repository's standard layout needs a program check whose
 // models selector names it. testdata/models/repo's manifest lists fixture mutex and lockAgrees and
 // another-model otherProperty: with no program check whose models selector is "fixture
-// lockAgrees", Validate gives one problem, at line 10 of the manifest, which lists lockAgrees, by
+// lockAgrees", Validate gives one problem, at line 8 of the manifest, which lists lockAgrees, by
 // the manifest's path from the spec directory. A go check, a malformed models selector or a check
 // that no program runs names no property.
 func TestValidateRefusesAManifestPropertyThatNoProgramCheckNames(t *testing.T) {
@@ -139,7 +139,7 @@ func TestValidateRefusesAManifestPropertyThatNoProgramCheckNames(t *testing.T) {
 	at := parseDir(t, "testdata/trees/program-check-test-part").Checks[0].Pos
 	mutex := modelCheck("mutex-check", ProcedureProgram, "models", "fixture mutex")
 	other := modelCheck("other-check", ProcedureProgram, "models", "another-model otherProperty")
-	lockAgrees := Problem{Pos: Position{File: "../../tests/models/manifest.json", Line: 10}, Node: "-", Rule: "unchecked-model-property",
+	lockAgrees := Problem{Pos: Position{File: "../../tests/models/manifest.json", Line: 8}, Node: "-", Rule: "unchecked-model-property",
 		Detail: fmt.Sprintf(ruleKinds[ruleUncheckedModelProperty], "fixture lockAgrees")}
 	badSelector := func(runner, form string) Problem {
 		return Problem{Pos: at, Node: "lock-check", Rule: "bad-selector", Detail: fmt.Sprintf(ruleKinds[ruleBadSelector], runner, form)}

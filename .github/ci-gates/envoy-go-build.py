@@ -141,9 +141,9 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     (".github/scripts/fetch-depth-if-shallow.sh",
      f"{at('envoy-go-build', EDITED_MIGRATIONS_STEP)}: "
      "edited-migrations-base.sh fetches the base through it"),
-    # The step judges the action's default path, .dispatch/spec, which holds no file on main;
-    # the read names .dispatch whole because a read that matches no file is refused, and the
-    # envoy_go_build filter names .dispatch whole too.
+    # The step judges the action's default path, .dispatch/spec, which holds models.yaml; the
+    # read names .dispatch whole, as the envoy_go_build filter does, so it still matches a file
+    # where .dispatch/spec holds none, since a read that matches no file is refused.
     (".dispatch/**",
      f"{at('envoy-go-build', './.github/actions/spec-check')} judges the action's default path "
      "(`.github/actions/spec-check/action.yml#default: .dispatch/spec`), which `.github/actions/spec-check/check.sh#run()` "

@@ -824,9 +824,9 @@ against the proof editor's committed upstream declarations, which its filter inc
 ## envoy_go_build: Those two steps judge the files at the actions' default paths,
 
 Those two steps judge the files at the actions' default paths,
-.dispatch/architecture and .dispatch/spec. The pattern names .dispatch whole:
-main holds no spec file yet, and check-ci-filters.sh refuses a pattern that
-matches no file (its rule 9).
+.dispatch/architecture and .dispatch/spec. The pattern names .dispatch whole,
+so it still matches a file where .dispatch/spec holds none: check-ci-filters.sh
+refuses a pattern that matches no file (its rule 9).
 
 ## envoy_go_checks: envoy's script tests (envoy-go-checks) and the scripts they drive
 

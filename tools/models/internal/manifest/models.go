@@ -181,7 +181,7 @@ type Search struct {
 	Timeouts map[string]string
 }
 
-// FaultModule is a depth's Quint fault module (decision 25): one simulator call over Main's Module
+// FaultModule is a depth's Quint fault module: one simulator call over Main's Module
 // decides each planted fault by its FaultWitness, with the depth's simulate seed.
 type FaultModule struct {
 	Main, Module   string

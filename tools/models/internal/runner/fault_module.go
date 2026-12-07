@@ -10,7 +10,7 @@ import (
 )
 
 // faultModule decides a depth's planted faults in one simulator call over the module that declares
-// each fault's witness (decision 25), in place of a patched tree and a call for each fault.
+// each fault's witness, in place of a patched tree and a call for each fault.
 type faultModule struct {
 	*search                  // The module's main file and module, its bounds and the depth's seed.
 	faults  []manifest.Fault // In manifest order.

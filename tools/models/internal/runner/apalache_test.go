@@ -224,7 +224,8 @@ func TestTranspileWhoseServerGoesAwayIsNoResultNamingTheServer(t *testing.T) {
 	}
 }
 
-// A transpile that fails while its server serves is the model's own failure, as before.
+// A transpile that fails while its server serves is the model's own failure: its row gives Quint's
+// error, not a NORESULT that names the server, and the server is not stopped.
 func TestTranspileThatFailsOnALiveServerKeepsQuintsError(t *testing.T) {
 	s, m, servers, _ := twoTranspiles(t)
 	m.Faults = nil
@@ -787,7 +788,7 @@ func TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The command the runner ran before it kept a server: quint finds none on the port and
+		// A transpile with a server of its own: quint finds no server on the port it is given and
 		// starts one of its own, which it stops when it exits.
 		out := checker.Capture(ctx, checker.Command{Args: []string{env["QUINT"], "compile", "--target=tlaplus", "--main", e.q.module,
 			"--invariant", "true", "--apalache-version", s.apalache, fmt.Sprintf("--server-endpoint=localhost:%d", port), "--verbosity=0", e.file},

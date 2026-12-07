@@ -28,7 +28,8 @@ func legged() manifest.Model {
 }
 
 // Each leg of the depth is a matrix leg of its own, with an ID that names it and the tools and
-// services its own stages need; a depth without legs is one leg, as before.
+// services its own stages need; a depth without legs is one leg, with the model's ID and what
+// every stage of the depth needs.
 func TestMatrixEmitsOneLegPerLegOfTheDepth(t *testing.T) {
 	models := []manifest.Model{legged()}
 	for _, tc := range []struct {

@@ -100,9 +100,9 @@ jobs:
       # The spec-file action, run over this repository's own .dispatch/spec (its default path) for
       # the reasons and in the place the architecture-note action above runs: every part of it is
       # exercised here, and it runs before this job's own setup-go. Its own setup-go adds the `go`
-      # matcher again and it removes it again. Main holds no spec file yet, so the directory does
-      # not exist and allow-empty reads it as the empty tree; a pull request that adds a spec file
-      # is judged by every rule. A refused tree fails the job before its other checks run.
+      # matcher again and it removes it again. The directory holds models.yaml, and each spec file
+      # in it is judged by every rule; allow-empty reads a directory that does not exist or holds no
+      # spec file as the empty tree. A refused tree fails the job before its other checks run.
       - id: spec-files
         name: Check this repository's spec files with the composite action
         uses: ./.github/actions/spec-check

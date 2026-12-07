@@ -318,7 +318,7 @@ func (v validator) depths(value any, facts modelFacts) error {
 	return nil
 }
 
-// faultModule checks decision 25's fault module: a Quint module that declares the witness
+// faultModule checks a depth's fault module: a Quint module that declares the witness
 // FaultWitness(f) of each planted fault f that this depth checks, so one simulator call decides them.
 // A fault of a Go property keeps its patch, since a Quint module cannot plant a change to Go code.
 // A fault the module decides keeps its patch, which deep runs, so deep must check that fault's property.
