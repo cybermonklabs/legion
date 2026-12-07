@@ -24,7 +24,7 @@ var resourceFamilyProperties = []struct {
 	family     string
 	properties []string
 }{
-	{"fixtures", []string{"container-isolation", "native-piece-bound", "rss-delta", "replay-reference-bytes", "rewind-same-portal", "one-selection-per-fill", "continuity-check", "no-source-during-output", "deep-malformed-refused", "archive-v1-immutable", "verifier-process-bound", "ordinary-releases-continue", "native-source-contract", "seed-fault-observed"}},
+	{"fixtures", []string{"container-isolation", "native-piece-bound", "rss-delta", "replay-reference-bytes", "rewind-same-portal", "one-selection-per-row", "continuity-check", "no-source-during-output", "deep-malformed-refused", "archive-v1-immutable", "verifier-process-bound", "ordinary-releases-continue", "native-source-contract", "seed-fault-observed"}},
 	{"source-failures", []string{"source-error-no-progress", "uncertain-connection-discarded", "native-cancellation-observed"}},
 	{"orphans", []string{"idle-orphan-bounded", "orphan-cleanup", "orphan-no-eligibility-delay"}},
 	{"connections", []string{"work-connection-release", "work-pool-no-fallback", "admitted-burst"}},
@@ -400,7 +400,7 @@ func TestAuditResourceGroupsRunOneFamilyEach(t *testing.T) {
 		family     string
 		properties []string
 	}{
-		{"fixtures", append([]string{"container-isolation", "native-piece-bound", "rss-delta", "replay-reference-bytes", "rewind-same-portal", "one-selection-per-fill", "continuity-check", "no-source-during-output", "deep-malformed-refused", "backend-resource-observations", "archive-v1-immutable", "verifier-process-bound", "ordinary-releases-continue", "native-source-contract"}, cross...)},
+		{"fixtures", append([]string{"container-isolation", "native-piece-bound", "rss-delta", "replay-reference-bytes", "rewind-same-portal", "one-selection-per-row", "continuity-check", "no-source-during-output", "deep-malformed-refused", "backend-resource-observations", "archive-v1-immutable", "verifier-process-bound", "ordinary-releases-continue", "native-source-contract"}, cross...)},
 		{"source-failures", append([]string{"source-error-no-progress", "uncertain-connection-discarded", "native-cancellation-observed"}, cross...)},
 		{"orphans", append([]string{"idle-orphan-bounded", "orphan-cleanup", "orphan-no-eligibility-delay", "backend-resource-observations"}, cross...)},
 		{"connections", append([]string{"work-connection-release", "work-pool-no-fallback", "admitted-burst"}, cross...)},

@@ -132,12 +132,33 @@ func (m *backendMonitor) Probes() []time.Time {
 }
 func (m *backendMonitor) Err() error { m.mu.Lock(); defer m.mu.Unlock(); return m.err }
 func sourceSQL(sql string) string    { return strings.ToLower(strings.Join(strings.Fields(sql), " ")) }
+
+// The two portals export projection work declares: a per-row fill's (the store's
+// auditProjectionCursor) and a run's (auditProjectionRunCursor). Neither name contains the other.
+const (
+	auditFillCursor = "audit_projection_v1"
+	auditRunCursor  = "audit_projection_run_v1"
+)
+
+// auditProjectionSQL reports whether a statement is export projection work, a per-row fill's or
+// a run's: it names one of their two portals.
+func auditProjectionSQL(sql string) bool {
+	q := sourceSQL(sql)
+	return strings.Contains(q, auditFillCursor) || strings.Contains(q, auditRunCursor)
+}
+
+// sourceKindOf names the export source transaction tx is, from its statements: a per-row fill
+// ("fill") or a run ("run") by the portal it declares first, else an export discovery or the lag
+// sampler by its reads; "" for none of the four.
 func sourceKindOf(tx pgrelay.Transaction) string {
 	kind := ""
 	for _, s := range tx.Statements {
 		q := sourceSQL(s.SQL)
-		if strings.HasPrefix(q, "declare audit_projection_v1 ") {
+		if strings.HasPrefix(q, "declare "+auditFillCursor+" ") {
 			return "fill"
+		}
+		if strings.HasPrefix(q, "declare "+auditRunCursor+" ") {
+			return "run"
 		}
 		if strings.Contains(q, "from audit_generations g join audit_export_cursor") {
 			kind = "discovery"
@@ -148,6 +169,15 @@ func sourceKindOf(tx pgrelay.Transaction) string {
 	}
 	return kind
 }
+
+// checkSourcePremise holds every export source transaction of txs that excluded does not leave
+// out to the one live-client premise, whatever its kind: it is READ ONLY, its statements are its
+// kind's closed list with one transaction-local idle bound, no statement or 100-ms backend_xid
+// sample shows a transaction ID, and it ends within ten seconds of its BEGIN. A per-row fill and
+// a run are READ COMMITTED, a discovery and the sampler REPEATABLE READ. A fill declares its
+// SCROLL portal once and reads it with MOVE and FETCH; a run declares its NO SCROLL portal once
+// and reads it with FETCH FORWARD alone, with no MOVE. It answers how many of each kind it
+// checked and every violation.
 func checkSourcePremise(txs []pgrelay.Transaction, samples []backendSample, excluded func(pgrelay.Transaction) bool) (map[string]int, []premiseViolation) {
 	checked := map[string]int{}
 	var violations []premiseViolation
@@ -173,10 +203,11 @@ func checkSourcePremise(txs []pgrelay.Transaction, samples []backendSample, excl
 		if !strings.HasPrefix(begin, "begin ") || !strings.HasSuffix(begin, " read only") {
 			bad("read-only", "BEGIN lacks READ ONLY")
 		}
-		if kind == "fill" && !strings.Contains(begin, "read committed") {
-			bad("read-only", "fill is not READ COMMITTED")
+		projection := kind == "fill" || kind == "run"
+		if projection && !strings.Contains(begin, "read committed") {
+			bad("read-only", kind+" is not READ COMMITTED")
 		}
-		if kind != "fill" && !strings.Contains(begin, "repeatable read") {
+		if !projection && !strings.Contains(begin, "repeatable read") {
 			bad("read-only", "discovery/sampler is not REPEATABLE READ")
 		}
 		bounds, declares := 0, 0
@@ -196,7 +227,13 @@ func checkSourcePremise(txs []pgrelay.Transaction, samples []backendSample, excl
 				}
 				allowed = idle && (kind == "sampler" || !strings.Contains(q, "statement_timeout")) || kind == "sampler" && stmt
 			case kind == "fill":
-				allowed = strings.HasPrefix(q, "declare audit_projection_v1 scroll cursor without hold for with selected as materialized (") || strings.HasPrefix(q, "move absolute ") && strings.HasSuffix(q, " in audit_projection_v1") || strings.HasPrefix(q, "fetch ") && strings.HasSuffix(q, " from audit_projection_v1") || q == "close audit_projection_v1"
+				allowed = strings.HasPrefix(q, "declare "+auditFillCursor+" scroll cursor without hold for with selected as materialized (") || strings.HasPrefix(q, "move absolute ") && strings.HasSuffix(q, " in "+auditFillCursor) || strings.HasPrefix(q, "fetch ") && strings.HasSuffix(q, " from "+auditFillCursor) || q == "close "+auditFillCursor
+				if strings.HasPrefix(q, "declare ") {
+					declares++
+				}
+			case kind == "run":
+				_, forward := exportAbsolute(q, "fetch forward ", " from "+auditRunCursor)
+				allowed = strings.HasPrefix(q, "declare "+auditRunCursor+" no scroll cursor without hold for with selected as materialized (") || forward || q == "close "+auditRunCursor
 				if strings.HasPrefix(q, "declare ") {
 					declares++
 				}
@@ -217,6 +254,9 @@ func checkSourcePremise(txs []pgrelay.Transaction, samples []backendSample, excl
 		}
 		if kind == "fill" && declares != 1 {
 			bad("statement-list", fmt.Sprintf("%d row selections per fill", declares))
+		}
+		if kind == "run" && declares != 1 {
+			bad("statement-list", fmt.Sprintf("%d DECLAREs in a run, want its one NO SCROLL portal", declares))
 		}
 		for _, s := range samples {
 			if s.PID == tx.PID && !s.At.Before(tx.Begin) && (tx.End.IsZero() || !s.At.After(tx.End)) && s.BackendXID != nil {

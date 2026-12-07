@@ -22,8 +22,10 @@ import (
 // auditBurst is a deterministic admitted load, not a new production concurrency limit. Three
 // real closed-period grant-log reads occupy each broker's work connections. The relay stops
 // reading their answers before their bodies so the actual backends block in ClientWrite. A
-// bounded, real exporter FETCH uses the fourth connection. AwaitFourActive reads the actual
-// backend states; failure to observe all eight active is a failed proof, never an assumption.
+// bounded, real exporter FETCH uses the fourth connection: the per-row fill of the burst's own
+// 8-MiB fixture row, which is above the run bound and so leaves its run for that fill.
+// AwaitFourActive reads the actual backend states, a run's FETCH counting as export work too;
+// failure to observe all eight active is a failed proof, never an assumption.
 type auditBurst struct {
 	t            *testing.T
 	ctx          context.Context
@@ -114,7 +116,7 @@ func (b *auditBurst) awaitFourActive() (bool, error) {
 					pids = append(pids, int32(c.PID))
 				}
 			}
-			if e := b.db.QueryRow(b.ctx, `select count(*) from pg_stat_activity where pid=any($1) and state='active' and (query like '%left join enrollments e on e.id = a.enrollment_id%' or query like 'fetch %audit_projection_v1%')`, pids).Scan(&b.Active[slot]); e != nil {
+			if e := b.db.QueryRow(b.ctx, `select count(*) from pg_stat_activity where pid=any($1) and state='active' and (query like '%left join enrollments e on e.id = a.enrollment_id%' or query like 'fetch %audit_projection_v1%' or query like 'fetch %audit_projection_run_v1%')`, pids).Scan(&b.Active[slot]); e != nil {
 				err = e
 				return true
 			}

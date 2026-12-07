@@ -67,10 +67,12 @@ func startBackendResources(t *testing.T, ctx context.Context, dsn string, relay 
 	}
 	r.stop = relay.Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
 		q := sourceSQL(s.SQL)
-		if strings.HasPrefix(q, "declare audit_projection_v1 ") {
+		// Each source operation is a per-row fill's portal or a run's, from its DECLARE to its
+		// CLOSE or ROLLBACK.
+		if strings.HasPrefix(q, "declare "+auditFillCursor+" ") || strings.HasPrefix(q, "declare "+auditRunCursor+" ") {
 			r.begin(s.PID)
 		}
-		if q == "close audit_projection_v1" || q == "rollback" {
+		if q == "close "+auditFillCursor || q == "close "+auditRunCursor || q == "rollback" {
 			r.end(ctx, s.PID)
 		}
 		return pgrelay.Steering{}

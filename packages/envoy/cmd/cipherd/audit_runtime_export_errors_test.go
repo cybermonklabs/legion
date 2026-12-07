@@ -16,7 +16,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
 )
 
-var exportErrorSites = []string{"first-fetch", "mid-scalar-fetch", "rewind-move-absolute", "post-rewind-fetch", "header-fetch"}
+// exportErrorSites are the matrix's source error sites: five of the per-row fill, each after a
+// confirmed fragment of its row, and the run site, a run's FETCH FORWARD after an earlier row of
+// that run was projected (exportRunErrorCell).
+var exportErrorSites = []string{"first-fetch", "mid-scalar-fetch", "rewind-move-absolute", "post-rewind-fetch", "header-fetch", exportRunErrorSite}
+
+// exportRunErrorSite is the matrix's run site.
+const exportRunErrorSite = "run-fetch-forward"
 
 // exportCandidateRow is a native row holding a state element's payload piece that lies wholly
 // inside the element's candidate.
@@ -217,11 +223,19 @@ const exportCachedBounds = "audit/streamredact.go:167-190 findKnown confirms the
 	"block's mark; audit/projection.go:609-646 read plain bytes before matches.start from the lookahead and then the " +
 	"outputReader, whose non-sequential row is a MOVE ABSOLUTE (store/audit_projection.go:388-399)"
 
+// exportRunBuffer is the source by which a run's native error meets its current row before any of
+// that row's output exists.
+const exportRunBuffer = "store/audit_projection_run.go: AuditProjectionRun.take reads each native row of the run's current row " +
+	"into that row's buffer (runRow.keep), and AuditProjectionRunRow.Window makes none of the row's output before prepare has " +
+	"read it whole; abort fails the run for good with the source's error and drops every row it had not read whole"
+
 // exportObservedState names the state a cell's error meets, with its source: a live scan that has
-// consumed candidate bytes, the candidate's cached confirmed match bounds, or fixture coordinates
-// and continuation alone.
+// consumed candidate bytes, the candidate's cached confirmed match bounds, fixture coordinates
+// and continuation alone, or, at the run site, the run's buffer of the candidate row.
 func exportObservedState(state, site string, cached bool) (string, string) {
 	switch {
+	case site == exportRunErrorSite:
+		return "run-row-buffer", exportRunBuffer
 	case site == "mid-scalar-fetch":
 		return "live-scan", ""
 	case cached:
@@ -244,10 +258,15 @@ func exportPrefixTrace(l exportErrorLayout, descriptors [][3]int64) (map[int64]b
 	return prefix, d[0] + 1, d[0] + (d[1]+d[2]-1)/d[2]
 }
 
-// exportNativeErrorCell runs one matrix cell. confirmedBlock selects an unterminated block whose
-// confirmed bounds are cached at the site: at the header FETCH, the block's own mark crosses that
-// fill; at the other sites, the error meets a read of the plain prefix before the block.
+// exportNativeErrorCell runs one matrix cell; the run site's is exportRunErrorCell. confirmedBlock
+// selects an unterminated block whose confirmed bounds are cached at the site: at the header
+// FETCH, the block's own mark crosses that fill; at the other sites, the error meets a read of the
+// plain prefix before the block.
 func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, confirmedBlock bool) {
+	if site == exportRunErrorSite {
+		exportRunErrorCell(t, x, state)
+		return
+	}
 	caseName := state + "/" + site
 	if confirmedBlock {
 		caseName += "/confirmed-block"
@@ -444,6 +463,246 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, confi
 	}
 	occurrences := exportOccurrences(exportRecords(t, r.storage), p.Cursor)
 	x.judge("source-error-not-eof", caseName+"/byte-identical-retry", done && equal && reused && occurrences == 1, "retry starts from the same immutable source, reuses byte-identical parts and completes once without a spool", map[string]any{"delivered": done, "failed_round_classes": r.failedRoundClasses(), "full_reference_equal": equal, "preconfirmed_objects_reused": reused, "occurrences": occurrences})
+}
+
+// exportRunPad is how many booleans come before the run cell's candidate string in its row: that
+// many native rows, at least a run's FETCH FORWARD of them, so the FETCH that reaches the
+// candidate begins after every native row of the run's earlier row, and the row stays far below
+// the run bound.
+const exportRunPad = 1024
+
+// exportRunCandidate is state's candidate string for a row a run serves: one native payload piece,
+// far below the run bound.
+func exportRunCandidate(state string) []auditFixturePart {
+	switch state {
+	case "unfinished-pem-header":
+		return []auditFixturePart{{"-----BEGIN ", 1}, {"A ", 8 << 10}, {"x", 1}}
+	case "aws-token-candidate":
+		return []auditFixturePart{{"AKIA", 1}, {"A", 16 << 10}, {" stop", 1}}
+	case "unterminated-pem-block":
+		return []auditFixturePart{{exportPEMHeader, 1}, {"A ", 8 << 10}}
+	}
+	panic("unknown matrix state " + state)
+}
+
+// exportRunSiteTarget follows one relay's run statements, run by run, and decides where the run
+// site's error lands: the first FETCH FORWARD of a run whose answer reaches the candidate's payload
+// piece and begins after every native row of the run's earlier row, which the run therefore read
+// whole and projected before that FETCH. The error replaces the candidate's piece: the native rows
+// before it arrive, the candidate's bytes never. It records each run's statements, which a retry
+// compares.
+type exportRunSiteTarget struct {
+	// earlier counts the native rows of the run's rows before the candidate row, candidate the
+	// native row of the candidate's piece, both from the run's first, 1.
+	earlier, candidate int64
+	runs               int
+	conns              map[int]*exportRunCursor
+	statements         map[[2]int]string
+	fired              bool
+	run, at            int
+	sql                string
+	first, last        int64
+}
+
+// exportRunCursor is where one connection's run stands: its run, its statement ordinal and the
+// native row its cursor stands on.
+type exportRunCursor struct {
+	run, ordinal int
+	position     int64
+}
+
+func newExportRunSiteTarget(earlier, candidate int64) *exportRunSiteTarget {
+	return &exportRunSiteTarget{earlier: earlier, candidate: candidate, conns: map[int]*exportRunCursor{}, statements: map[[2]int]string{}}
+}
+
+// step observes one normalized run statement on conn and answers whether to fail it, and after
+// how many native rows. Only a target that has not fired fails a statement.
+func (s *exportRunSiteTarget) step(conn int, sql string) (bool, int) {
+	if strings.HasPrefix(sql, "declare "+auditRunCursor+" ") {
+		s.runs++
+		s.conns[conn] = &exportRunCursor{run: s.runs}
+	}
+	c := s.conns[conn]
+	if c == nil {
+		return false, 0
+	}
+	c.ordinal++
+	s.statements[[2]int{c.run, c.ordinal}] = sql
+	n, ok := exportAbsolute(sql, "fetch forward ", " from "+auditRunCursor)
+	if !ok {
+		return false, 0
+	}
+	first, last := c.position+1, c.position+n
+	c.position = last
+	if s.fired || first <= s.earlier || s.candidate < first || s.candidate > last {
+		return false, 0
+	}
+	s.fired, s.run, s.at, s.sql, s.first, s.last = true, c.run, c.ordinal, sql, first, last
+	return true, int(s.candidate - first)
+}
+
+// exportRunNatives reads, through the native helper, the run cell's two rows as a run's cursor
+// orders them: how many native rows the earlier row has, and the native row of the candidate
+// row's one string payload piece, both from the run's first, 1.
+func exportRunNatives(t *testing.T, r *exportRig, earlier, candidate auditPublished) (int64, int64) {
+	t.Helper()
+	var count, piece int64
+	if err := r.db.QueryRow(r.ctx, `with natives as (
+		select row_number() over (order by a.id, p.record_kind, p.segment, p.ordinal) as native_row, a.id, p.segment, p.span_kind, p.piece
+		from audit a cross join lateral audit_projection_spans_v1(a.xact_id,a.kind,a.enrollment_id,a.request_id,a.grant_id,a.actor,a.detail,a.facts) p
+		where a.source_generation=$1::uuid and a.id = any($2::bigint[]))
+	select (select count(*) from natives where id=$3), (select native_row from natives where id=$4 and segment=6 and span_kind=5 and piece=0)`,
+		earlier.Cursor.Generation.String(), []int64{earlier.Identity.AuditID, candidate.Identity.AuditID}, earlier.Identity.AuditID, candidate.Identity.AuditID).Scan(&count, &piece); err != nil {
+		t.Fatal("observe the run cell's native coordinates: ", err)
+	}
+	return count, piece
+}
+
+// exportRunErrorCell is the run site of state: an earlier ordinary row and a candidate row below
+// the run bound, committed together, so one run serves both; the relay fails the run's FETCH
+// FORWARD whose answer reaches the candidate string's payload piece, after the earlier row was
+// projected. The run path, not the per-row fill, must report the injected error, with no object,
+// manifest or cursor advance, and its retry archives both rows byte for byte.
+func exportRunErrorCell(t *testing.T, x *exportRun, state string) {
+	caseName := state + "/" + exportRunErrorSite
+	r := newExportRig(t, x, "")
+	generation := r.generation()
+	earlierFixture := auditFixture{Name: "run-error-earlier-" + state, Kind: "audit.resource.fixture", Detail: fixtureObject(fixtureMember("note", fixtureText("an earlier row of the run")))}
+	fixture := auditFixture{Name: "run-error-" + state, Kind: "audit.resource.fixture", Detail: fixtureObject(
+		fixtureMember("a", fixtureArray(exportRunPad, fixtureBool(true))), fixtureMember("b", fixtureString(exportRunCandidate(state)...)))}
+	tx, err := r.db.Begin(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(r.ctx)
+	stageAuditFixtures(t, r.ctx, tx.Conn(), earlierFixture, fixture)
+	earlier := publishAuditFixture(t, r.ctx, tx.Conn(), earlierFixture.Name)
+	p := publishAuditFixture(t, r.ctx, tx.Conn(), fixture.Name)
+	if err := tx.Commit(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	var others int
+	if err := r.db.QueryRow(r.ctx, "select count(*) from audit where source_generation=$1 and id<>all($2::bigint[])", generation.String(), []int64{earlier.Identity.AuditID, p.Identity.AuditID}).Scan(&others); err != nil || others != 0 {
+		t.Fatalf("the run cell's two rows must be their generation's only rows, so its runs count from them: %d others (%v)", others, err)
+	}
+	initial := r.cursor(p.Cursor.Generation)
+	earlierRows, candidateRow := exportRunNatives(t, r, earlier, p)
+	decoded, err := exportDecodedRunBytes(r.ctx, r.db, p.Cursor.Generation.String(), p.Identity.AuditID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reference, earlierReference bytes.Buffer
+	if err := fixture.writeReference(&reference, p); err != nil {
+		panic(err)
+	}
+	if err := earlierFixture.writeReference(&earlierReference, earlier); err != nil {
+		panic(err)
+	}
+	target := newExportRunSiteTarget(earlierRows, candidateRow)
+	marker := "audit-relay-injected-" + state + "-" + exportRunErrorSite
+	var mu sync.Mutex
+	fired := make(chan struct{}, 1)
+	stop := r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
+		sql := sourceSQL(s.SQL)
+		if !strings.Contains(sql, auditRunCursor) {
+			return pgrelay.Steering{}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		inject, rows := target.step(s.Conn, sql)
+		if !inject {
+			return pgrelay.Steering{}
+		}
+		fired <- struct{}{}
+		return pgrelay.Steering{Fail: &pgrelay.Fault{Rows: rows, Code: pgrelay.FaultCode, Message: marker}}
+	})
+	r.start(0, true, false)
+	attempted := auditWait(120*time.Second, func() bool {
+		select {
+		case <-fired:
+			return true
+		default:
+		}
+		return r.cursor(p.Cursor.Generation) != initial || len(recordsWith(r.brokers[0].p.Log(), auditRoundFailed, nil)) > 0
+	})
+	mu.Lock()
+	hit := target.fired
+	placement := map[string]any{"fired": hit, "run": target.run, "statement": target.at, "first_row": target.first, "last_row": target.last,
+		"earlier_rows": earlierRows, "candidate_row": candidateRow, "candidate_decoded_run_bytes": decoded, "run_bound_bytes": exportRunRowBytes}
+	mu.Unlock()
+	settled := false
+	if hit {
+		settled = auditWait(20*time.Second, func() bool {
+			return r.cursor(p.Cursor.Generation) != initial || len(recordsWith(r.brokers[0].p.Log(), auditRoundFailed, nil)) > 0
+		})
+	}
+	log := r.brokers[0].p.Log()
+	native := strings.Contains(log, marker) && strings.Contains(log, pgrelay.FaultCode)
+	wireError := false
+	for _, statement := range r.relays[0].Steered() {
+		if statement.Steered == pgrelay.ActionFail && statement.Code == pgrelay.FaultCode && !statement.End.IsZero() {
+			wireError = true
+		}
+	}
+	substitute := false
+	for _, bad := range []string{"25P02", "header counts", "native row for segment", "native row is missing", "coverage conflict", "sha256 in", "json in", "the run's cursor", "a run's native row"} {
+		substitute = substitute || strings.Contains(log, bad)
+	}
+	// The failed run had projected the earlier row: its line counts that row served, from it.
+	projected := false
+	for _, line := range recordsWith(log, "audit projection run", map[string]any{"first_audit_id": int(earlier.Identity.AuditID), "success": false}) {
+		n, _ := line["rows"].(float64)
+		projected = projected || n >= 1
+	}
+	perRow, _ := resourceRowPerRowServed(log, p.Identity.AuditID)
+	below := decoded <= exportRunRowBytes
+	empty := len(r.storage.inventory()) == 0
+	old := r.cursor(p.Cursor.Generation) == initial
+	clean := exportNoSourceTransaction(r, 0)
+	if x.seed != "" && wireError && projected {
+		x.e.record("seed-fault-observed", caseName, auditPass, x.seed, map[string]any{"site": exportRunErrorSite, "state": state, "sqlstate": pgrelay.FaultCode, "earlier_row_projected": projected})
+	}
+	r.stop(0, false)
+	stop()
+	// The retry reads the same immutable rows through the same run: the statement that failed
+	// recurs at its place, and the run serves both rows.
+	replay := newExportRunSiteTarget(earlierRows, candidateRow)
+	stopReplay := r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
+		if sql := sourceSQL(s.SQL); strings.Contains(sql, auditRunCursor) {
+			mu.Lock()
+			replay.step(s.Conn, sql)
+			mu.Unlock()
+		}
+		return pgrelay.Steering{}
+	})
+	r.start(0, true, false)
+	done := r.await(p.Cursor)
+	stopReplay()
+	mu.Lock()
+	replayed := hit && replay.statements[[2]int{target.run, target.at}] == target.sql
+	mu.Unlock()
+	placement["replayed_same_statement"] = replayed
+	observed, reason := exportObservedState(state, exportRunErrorSite, false)
+	placement["observed_state"], placement["state_source"] = observed, reason
+	x.judge("source-error-not-eof", caseName, attempted && hit && replayed && projected && below && perRow == 0 && wireError && native && !substitute && empty && old && clean,
+		"after a run projected an earlier row, the exact injected native error at its FETCH FORWARD inside the candidate row is reported by the run path, with no object, manifest or progress",
+		map[string]any{"site": exportRunErrorSite, "state": state, "injection_fired": hit, "round_settled": settled, "failed_round_classes": auditFailedRoundClasses(log, 0), "placement": placement,
+			"wire_error_observed": wireError, "earlier_row_projected": projected, "candidate_below_run_bound": below, "candidate_per_row_fills": perRow, "exact_native_error": native,
+			"substitute_error": substitute, "no_object": empty, "cursor_unchanged": old, "source_closed": clean})
+	records := exportRecords(t, r.storage)
+	equal, earlierEqual := false, false
+	if row, found := exportFind(records, p.Cursor); found {
+		equal = exportCompareBytes(r.storage, row, reference.Bytes())
+	}
+	if row, found := exportFind(records, earlier.Cursor); found {
+		earlierEqual = exportCompareBytes(r.storage, row, earlierReference.Bytes())
+	}
+	retryLog := r.brokers[0].p.Log()
+	retryPerRow, left := resourceRowPerRowServed(retryLog, p.Identity.AuditID)
+	once := exportOccurrences(records, p.Cursor) == 1 && exportOccurrences(records, earlier.Cursor) == 1
+	x.judge("source-error-not-eof", caseName+"/byte-identical-retry", done && equal && earlierEqual && once && retryPerRow == 0 && !left,
+		"the retry reads the same immutable rows through a run and archives both once, byte for byte their independent references",
+		map[string]any{"delivered": done, "failed_round_classes": r.failedRoundClasses(), "full_reference_equal": equal, "earlier_reference_equal": earlierEqual, "once": once, "candidate_per_row_fills": retryPerRow, "candidate_left_a_run": left})
 }
 
 // exportConfirmedPrefix reports whether p's stored parts, in order, are a prefix of its
@@ -684,19 +943,51 @@ func TestAuditExportErrorSiteMatching(t *testing.T) {
 		}
 	}
 	// Every cell names the state its error meets: the fifteen coordinate cells point the
-	// confirmed block's non-scan sites at their cached cells, and the cached cells cite the source
-	// that keeps the bounds.
+	// confirmed block's non-scan sites at their cached cells, the cached cells cite the source
+	// that keeps the bounds, and the run site cites the run's buffer of its row.
 	for _, state := range exportErrorStates {
 		for _, site := range exportErrorSites {
 			observed, reason := exportObservedState(state, site, false)
-			want := "fixture-coordinates"
-			if site == "mid-scalar-fetch" {
+			want, cited := "fixture-coordinates", state == "unterminated-pem-block" && site != "mid-scalar-fetch"
+			switch site {
+			case "mid-scalar-fetch":
 				want = "live-scan"
+			case exportRunErrorSite:
+				want, cited = "run-row-buffer", true
 			}
-			cited := state == "unterminated-pem-block" && site != "mid-scalar-fetch"
 			if observed != want || (reason != "") != cited {
 				t.Errorf("%s/%s observes %q with reason %q, want %q with a reason %t", state, site, observed, reason, want, cited)
 			}
+		}
+	}
+	// The run site fires once, at the first run FETCH FORWARD whose answer reaches the candidate's
+	// piece and begins after the earlier row's native rows, forwarding the rows before the piece.
+	// A FETCH that still carries an earlier row's native rows, or one before the piece, does not.
+	const runDeclare = "declare audit_projection_run_v1 no scroll cursor without hold for select 1"
+	for _, want := range []struct {
+		name               string
+		earlier, candidate int64
+		sequence           []string
+		fires              bool
+		run, at, rows      int
+	}{
+		{"the piece in a later FETCH", 25, 1074, []string{runDeclare, "fetch forward 256 from audit_projection_run_v1", "fetch forward 256 from audit_projection_run_v1",
+			"fetch forward 256 from audit_projection_run_v1", "fetch forward 256 from audit_projection_run_v1", "fetch forward 256 from audit_projection_run_v1"}, true, 1, 6, 49},
+		{"the piece in the FETCH that ends the earlier row", 300, 310, []string{runDeclare, "fetch forward 256 from audit_projection_run_v1", "fetch forward 256 from audit_projection_run_v1"}, false, 0, 0, 0},
+		{"a second run reaching the piece", 25, 300, []string{runDeclare, "fetch forward 256 from audit_projection_run_v1", runDeclare, "fetch forward 256 from audit_projection_run_v1", "fetch forward 256 from audit_projection_run_v1"}, true, 2, 3, 43},
+	} {
+		target := newExportRunSiteTarget(want.earlier, want.candidate)
+		fires, rows := 0, -1
+		for _, sql := range want.sequence {
+			if inject, n := target.step(4, sql); inject {
+				fires, rows = fires+1, n
+			}
+		}
+		if want.fires && (fires != 1 || target.run != want.run || target.at != want.at || rows != want.rows || target.statements[[2]int{target.run, target.at}] != target.sql) {
+			t.Errorf("%s: fired %d times at run %d statement %d forwarding %d rows, want once at run %d statement %d forwarding %d", want.name, fires, target.run, target.at, rows, want.run, want.at, want.rows)
+		}
+		if !want.fires && fires != 0 {
+			t.Errorf("%s: fired %d times, want none", want.name, fires)
 		}
 	}
 	for _, site := range []string{"first-fetch", "rewind-move-absolute", "post-rewind-fetch", "header-fetch"} {

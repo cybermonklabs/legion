@@ -1,5 +1,5 @@
 # check: c-reader-resources
-# must fail: one-selection-per-fill
+# must fail: one-selection-per-row
 --- a/packages/envoy/internal/cipher/store/audit_projection.go
 +++ b/packages/envoy/internal/cipher/store/audit_projection.go
 @@ -377,6 +377,11 @@

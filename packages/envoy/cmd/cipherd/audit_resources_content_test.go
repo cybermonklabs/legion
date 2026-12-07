@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
 func resourceRehashInline(body []byte, metadata map[string]string, position string) ([]byte, map[string]string, error) {
@@ -119,6 +121,184 @@ func relayDiscoveredAuditID(r *pgrelay.Relay, id int64) bool {
 		}
 	}
 	return false
+}
+
+// resourceNativeKey is one native row a source query answered: its audit row, its record kind,
+// and its segment and ordinal, -1 on the header.
+type resourceNativeKey struct {
+	id      int64
+	kind    int16
+	segment int16
+	ordinal int64
+}
+
+// resourceNativeKeyOf decodes a kept native DataRow head's identity and coordinates, never its
+// payload.
+func resourceNativeKeyOf(head []byte) (resourceNativeKey, bool) {
+	c, _ := projectionPrefixColumns(head)
+	if len(c) < 6 || len(c[2]) != 8 || len(c[3]) != 2 {
+		return resourceNativeKey{}, false
+	}
+	k := resourceNativeKey{id: int64(binary.BigEndian.Uint64(c[2])), kind: int16(binary.BigEndian.Uint16(c[3])), segment: -1, ordinal: -1}
+	switch {
+	case c[4] == nil && c[5] == nil:
+	case len(c[4]) == 2 && len(c[5]) == 8:
+		k.segment, k.ordinal = int16(binary.BigEndian.Uint16(c[4])), int64(binary.BigEndian.Uint64(c[5]))
+	default:
+		return resourceNativeKey{}, false
+	}
+	return k, true
+}
+
+// resourceRunRead is what one relay's run transactions show of their selections: the DECLAREs
+// beyond each one's first, MOVEs, statements outside a run's closed list, and the native rows
+// their FETCHes answered, those answered again in the same transaction and those whose kept head
+// was missing or did not decode. It holds counts only.
+type resourceRunRead struct {
+	Runs          int `json:"run_transactions"`
+	ExtraDeclares int `json:"declares_beyond_one"`
+	Moves         int `json:"moves"`
+	Others        int `json:"other_statements"`
+	Natives       int `json:"native_rows"`
+	Repeats       int `json:"native_rows_answered_again"`
+	Unread        int `json:"native_rows_not_decoded"`
+}
+
+// ok reports whether every run selected each of its rows once: runs were read, each declared one
+// portal, none moved it or sent another statement, and every native row was decoded and answered
+// once.
+func (r resourceRunRead) ok() bool {
+	return r.Runs > 0 && r.Natives > 0 && r.ExtraDeclares == 0 && r.Moves == 0 && r.Others == 0 && r.Repeats == 0 && r.Unread == 0
+}
+
+// resourceRunReads reads every run transaction of txs (resourceRunRead). A run's closed list is
+// BEGIN, the transaction-local idle bound, its DECLARE, FETCH FORWARD of its own portal, its CLOSE
+// and COMMIT or ROLLBACK.
+func resourceRunReads(txs []pgrelay.Transaction) resourceRunRead {
+	var out resourceRunRead
+	for _, tx := range txs {
+		if sourceKindOf(tx) != "run" {
+			continue
+		}
+		out.Runs++
+		declares := 0
+		seen := map[resourceNativeKey]bool{}
+		for _, s := range tx.Statements {
+			q := sourceSQL(s.SQL)
+			_, forward := exportAbsolute(q, "fetch forward ", " from "+auditRunCursor)
+			switch {
+			case strings.HasPrefix(q, "declare "):
+				declares++
+			case strings.HasPrefix(q, "move "):
+				out.Moves++
+			case forward:
+				out.Natives += s.Rows
+				out.Unread += max(0, s.Rows-len(s.Heads))
+				for _, h := range s.Heads {
+					k, ok := resourceNativeKeyOf(h)
+					switch {
+					case !ok:
+						out.Unread++
+					case seen[k]:
+						out.Repeats++
+					default:
+						seen[k] = true
+					}
+				}
+			case strings.HasPrefix(q, "begin ") || q == "commit" || q == "rollback" || q == "close "+auditRunCursor ||
+				q == "select set_config('idle_in_transaction_session_timeout', '30s', true)":
+			default:
+				out.Others++
+			}
+		}
+		out.ExtraDeclares += max(0, declares-1)
+	}
+	return out
+}
+
+// resourceRunServedOpen reports whether a run transaction of txs answered audit row id's header,
+// and whether that transaction then sent a FETCH after the last one that answered a native row of
+// id: its cursor was reading later rows, its transaction still open, while id's projection ran.
+func resourceRunServedOpen(txs []pgrelay.Transaction, id int64) (served, open bool) {
+	for _, tx := range txs {
+		if sourceKindOf(tx) != "run" {
+			continue
+		}
+		last, header := -1, false
+		var fetches []int
+		for i, s := range tx.Statements {
+			if _, forward := exportAbsolute(s.SQL, "fetch forward ", " from "+auditRunCursor); !forward {
+				continue
+			}
+			fetches = append(fetches, i)
+			for _, h := range s.Heads {
+				if k, ok := resourceNativeKeyOf(h); ok && k.id == id {
+					last = i
+					header = header || k.segment == -1
+				}
+			}
+		}
+		if !header {
+			continue
+		}
+		served = true
+		open = open || len(fetches) > 0 && fetches[len(fetches)-1] > last
+	}
+	return served, open
+}
+
+// resourceFillMovesBack counts, over a relay's statements, each per-row portal's MOVE ABSOLUTE
+// and those that move it below the highest native row that portal had already answered: a replay.
+func resourceFillMovesBack(statements []pgrelay.Statement) (moves, back int) {
+	position, highest := map[int]int64{}, map[int]int64{}
+	for _, s := range statements {
+		q := sourceSQL(s.SQL)
+		switch {
+		case strings.HasPrefix(q, "declare "+auditFillCursor+" "):
+			position[s.Conn], highest[s.Conn] = 0, 0
+		case q == "fetch absolute 1 from "+auditFillCursor:
+			position[s.Conn], highest[s.Conn] = 1, max(highest[s.Conn], 1)
+		case strings.HasPrefix(q, "fetch forward ") && strings.HasSuffix(q, " from "+auditFillCursor):
+			position[s.Conn] += int64(s.Rows)
+			highest[s.Conn] = max(highest[s.Conn], position[s.Conn])
+		default:
+			to, ok := exportAbsolute(q, "move absolute ", " in "+auditFillCursor)
+			if !ok {
+				continue
+			}
+			moves++
+			if to < highest[s.Conn] {
+				back++
+			}
+			position[s.Conn] = to
+		}
+	}
+	return moves, back
+}
+
+// resourceRowReplays projects p's row once through the per-row path on the scenario database,
+// through a relay of the driver's own, and reports whether that fill moved its portal back: the
+// row's pure projection replays, as it does when a run serves the row from its buffer. The driver
+// is the head's, whatever broker the run tests; the evidence keeps MOVE counts only.
+func resourceRowReplays(t *testing.T, r *resourceRig, p auditPublished) (bool, map[string]any) {
+	t.Helper()
+	u, err := url.Parse(r.dsn)
+	if err != nil {
+		t.Fatal("scenario URL does not parse")
+	}
+	relay := pgrelay.Start(t, u.Host)
+	through, err := relay.URL(r.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(r.ctx, through)
+	if err != nil {
+		t.Fatal("open the scenario database for the replay oracle: ", err)
+	}
+	defer st.Close()
+	exportPerRowProjection(t, r.ctx, st, p.Identity, make([]byte, 8<<20))
+	moves, back := resourceFillMovesBack(relay.Statements())
+	return back > 0, map[string]any{"per_row_moves": moves, "backward_moves": back}
 }
 func resourceObservedRewind(txs []pgrelay.Transaction) (int64, int64, time.Duration) {
 	var largest, traversed int64
@@ -235,5 +415,5 @@ func runResourceJudgedProof(t *testing.T, in auditInputs, e *auditEvidence, sele
 	e.judge("judged-large-reference", "two-complete-source-reads", all, "both complete reads confirm the committed row and equal its independent reference", map[string]any{"both_complete": all, "failed_round_classes": r.failedRoundClasses()})
 	r.stop(0, false)
 	r.stop(1, false)
-	r.assertPremise("resource-judged-all-source-transactions", started, nil)
+	r.assertPremise("resource-judged-all-source-transactions", started, nil, "fill", "run", "discovery", "sampler")
 }

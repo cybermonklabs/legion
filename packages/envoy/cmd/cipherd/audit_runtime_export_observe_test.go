@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -15,6 +16,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/gcstest"
@@ -320,39 +324,167 @@ func exportSeedIndex(s *exportStorage, key string, o gcstest.StoredObject, seed 
 	s.seed(key, gcstest.Seed{ContentType: o.ContentType, Body: body, Metadata: metadata})
 }
 
-func exportBatchOperations(t *testing.T, x *exportRun, r *exportRig, name string) {
+// exportDrainCounts is what one drain's source work shows, path by path: the confirmed batches'
+// own counters, summed (caller fills, pure Window calls, discovery keyset reads, runs, the rows
+// runs served and the rows that left them, and per-row fill selections); the runs' own lines and
+// the rows that left them; the per-row fills of the rows named above the run bound; and the
+// DECLAREs every relay saw of each portal, one selection each. It holds counts only.
+type exportDrainCounts struct {
+	Batches   int  `json:"batches"`
+	Fills     int  `json:"source_fills"`
+	Windows   int  `json:"window_calls"`
+	Discovery int  `json:"discovery_reads"`
+	Runs      int  `json:"runs"`
+	RunRows   int  `json:"run_rows"`
+	RunLeft   int  `json:"run_rows_left"`
+	PerRow    int  `json:"per_row_selections"`
+	Observed  bool `json:"counters_observed"`
+	RunLines  int  `json:"run_lines"`
+	// LeftRows is how many distinct rows left a run, LeftBelowBound how many of them decode to at
+	// most the run bound, which no row that leaves a run may.
+	LeftRows       int `json:"rows_that_left_a_run"`
+	LeftBelowBound int `json:"rows_that_left_within_the_bound"`
+	AboveLeft      int `json:"named_above_bound_rows_that_left"`
+	AbovePerRow    int `json:"named_above_bound_rows_per_row_filled"`
+	RunDeclares    int `json:"run_declares"`
+	PerRowDeclares int `json:"per_row_declares"`
+}
+
+// exportRunRowBytes is the run bound, the store's auditProjectionRunRowBytes: a row whose decoded
+// source, a span record of exportRunSpanBytes for each span and every payload byte, is above it
+// leaves its run for the per-row fill.
+const exportRunRowBytes = 256 << 10
+
+// exportRunSpanBytes is what one buffered span's record costs a run (auditProjectionRunSpanBytes).
+var exportRunSpanBytes = int64(unsafe.Sizeof(audit.ProjectionSpan{}))
+
+// exportDecodedRunBytes is the decoded source of the audit row at generation and id as a run
+// bounds it, read from the native helper: a span record for each span row and every payload byte.
+func exportDecodedRunBytes(ctx context.Context, db *pgx.Conn, generation string, id int64) (int64, error) {
+	var spans, payload int64
+	err := db.QueryRow(ctx, `select count(*), coalesce(sum(octet_length(p.data)), 0)::bigint
+		from audit a cross join lateral audit_projection_spans_v1(a.xact_id, a.kind, a.enrollment_id, a.request_id, a.grant_id, a.actor, a.detail, a.facts) p
+		where a.source_generation = $1::uuid and a.id = $2 and p.record_kind = 1`, generation, id).Scan(&spans, &payload)
+	return spans*exportRunSpanBytes + payload, err
+}
+
+// exportDrainOperations counts a drain from its brokers' batch-confirmed lines, their "audit
+// projection run" and "audit projection fill" lines, and the SQL of every statement its relays
+// saw. above names the audit ids of rows above the run bound, each of which must leave a run for
+// the per-row fill; decoded answers the decoded run bytes of a row that left a run. Observed is
+// true only when every batch line carried each counter and an observed pure Window count.
+func exportDrainOperations(batches, runs, fills []map[string]any, statements []string, above map[int64]bool, decoded func(generation string, id int64) int64) exportDrainCounts {
+	c := exportDrainCounts{Batches: len(batches), Observed: len(batches) > 0, RunLines: len(runs)}
+	for _, line := range batches {
+		observed, _ := line["window_calls_observed"].(bool)
+		c.Observed = c.Observed && observed
+		for _, field := range []struct {
+			name string
+			sum  *int
+		}{{"source_fills", &c.Fills}, {"window_calls", &c.Windows}, {"discovery_reads", &c.Discovery}, {"runs", &c.Runs}, {"run_rows", &c.RunRows}, {"run_rows_left", &c.RunLeft}, {"per_row_selections", &c.PerRow}} {
+			n, ok := line[field.name].(float64)
+			c.Observed = c.Observed && ok
+			*field.sum += int(n)
+		}
+	}
+	// A run ends at the first row that leaves it, and its line names that row last.
+	left, filled := map[int64]bool{}, map[int64]bool{}
+	for _, line := range runs {
+		n, _ := line["rows_left"].(float64)
+		id, _ := line["last_audit_id"].(float64)
+		generation, _ := line["generation"].(string)
+		if n == 0 || left[int64(id)] {
+			continue
+		}
+		left[int64(id)] = true
+		if decoded(generation, int64(id)) <= exportRunRowBytes {
+			c.LeftBelowBound++
+		}
+		if above[int64(id)] {
+			c.AboveLeft++
+		}
+	}
+	c.LeftRows = len(left)
+	for _, line := range fills {
+		id, _ := line["audit_id"].(float64)
+		if line["success"] == true && above[int64(id)] && !filled[int64(id)] {
+			filled[int64(id)] = true
+			c.AbovePerRow++
+		}
+	}
+	for _, sql := range statements {
+		q := sourceSQL(sql)
+		switch {
+		case strings.HasPrefix(q, "declare "+auditRunCursor+" "):
+			c.RunDeclares++
+		case strings.HasPrefix(q, "declare "+auditFillCursor+" "):
+			c.PerRowDeclares++
+		}
+	}
+	return c
+}
+
+// operations reports whether the counters agree with what the relays saw: batches and discovery
+// reads were counted, every caller fill made a pure Window call, runs served rows, and the relays
+// saw at least one DECLARE for each run and each per-row fill the batches counted, rounds that
+// confirmed nothing adding theirs.
+func (c exportDrainCounts) operations() bool {
+	return c.Batches > 0 && c.Discovery > 0 && c.Windows >= c.Fills && c.Runs > 0 && c.RunRows > 0 &&
+		c.RunDeclares >= c.Runs && c.PerRowDeclares >= c.PerRow
+}
+
+// paths reports whether ordinary rows went through runs and rows above the bound through the
+// per-row fill: the confirmed batches' runs served at least ordinary rows, every row that left a
+// run decodes above the run bound, and each of the above rows named left a run and took a
+// successful per-row fill.
+func (c exportDrainCounts) paths(ordinary, above int) bool {
+	return c.RunRows >= ordinary && c.LeftBelowBound == 0 && c.AboveLeft == above && c.AbovePerRow == above
+}
+
+// exportBatchOperations records each confirmed batch's counters and judges drain-operations for
+// the drain name: its counters against the relays' DECLAREs, and its paths. ordinary rows must
+// come through runs; the rows above, above the run bound, must leave their runs for the per-row
+// fill.
+func exportBatchOperations(t *testing.T, x *exportRun, r *exportRig, name string, ordinary int, above ...int64) {
 	t.Helper()
-	var fills, windows, discovery int
-	known := true
-	batches := 0
+	var batches, runs, fills []map[string]any
 	for slot, b := range r.brokers {
 		if b == nil {
 			continue
 		}
-		for _, line := range recordsWith(b.p.Log(), "audit export batch confirmed", nil) {
-			batches++
-			f, fok := line["source_fills"].(float64)
-			d, dok := line["discovery_reads"].(float64)
-			w, wok := line["window_calls"].(float64)
-			observed, _ := line["window_calls_observed"].(bool)
-			known = known && fok && dok && wok && observed
-			fills += int(f)
-			discovery += int(d)
-			windows += int(w)
-			x.e.record("", "batch-operations", auditPass, "observed production counters, discovery and fills separate", map[string]any{"case": name, "broker": slot, "source_fills": int(f), "window_calls": int(w), "window_calls_observed": observed, "discovery_reads": int(d), "rows": line["rows"], "index": line["index"]})
+		log := b.p.Log()
+		for _, line := range recordsWith(log, "audit export batch confirmed", nil) {
+			batches = append(batches, line)
+			counters := map[string]any{"case": name, "broker": slot, "rows": line["rows"], "index": line["index"]}
+			for _, field := range []string{"source_fills", "window_calls", "window_calls_observed", "discovery_reads", "runs", "run_rows", "run_rows_left", "per_row_selections"} {
+				counters[field] = line[field]
+			}
+			x.e.record("", "batch-operations", auditPass, "observed production counters per batch: discovery reads, caller fills and pure Windows, runs and the rows they served or that left them, and per-row fill selections", counters)
 		}
+		runs = append(runs, recordsWith(log, "audit projection run", nil)...)
+		fills = append(fills, recordsWith(log, "audit projection fill", nil)...)
 	}
-	selects := 0
+	var statements []string
 	for _, relay := range r.relays {
 		for _, statement := range relay.Statements() {
-			if strings.HasPrefix(sourceSQL(statement.SQL), "declare audit_projection_v1 ") {
-				selects++
-			}
+			statements = append(statements, statement.SQL)
 		}
 	}
-	if !known {
-		x.unknown("drain-operations", name, "the tested binary did not expose an observed pure Window count")
+	bound := map[int64]bool{}
+	for _, id := range above {
+		bound[id] = true
+	}
+	c := exportDrainOperations(batches, runs, fills, statements, bound, func(generation string, id int64) int64 {
+		n, err := exportDecodedRunBytes(r.ctx, r.db, generation, id)
+		if err != nil {
+			t.Fatal("measure the decoded source of a row that left a run: ", err)
+		}
+		return n
+	})
+	if !c.Observed {
+		x.unknown("drain-operations", name, "the tested binary did not expose an observed pure Window count and its run and per-row counters on every confirmed batch")
 		return
 	}
-	x.judge("drain-operations", name, batches > 0 && discovery > 0 && windows >= fills && selects >= fills, "caller fills, pure Windows and actual indexed selections are counted; discovery is separate", map[string]any{"batches": batches, "fills": fills, "windows": windows, "discovery_reads": discovery, "projection_selections": selects})
+	x.judge("drain-operations", name, c.operations(), "discovery, caller fills, pure Windows, runs and per-row fills are counted apart, and the relays saw a DECLARE for each run and per-row fill counted", c)
+	x.judge("drain-operations", name+"-paths", c.paths(ordinary, len(bound)), "ordinary rows go through runs; only rows above the run bound leave one, each for a per-row fill", map[string]any{"counts": c, "ordinary_rows": ordinary, "named_above_bound_rows": len(bound)})
 }

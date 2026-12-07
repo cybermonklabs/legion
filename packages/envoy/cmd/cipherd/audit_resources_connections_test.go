@@ -230,8 +230,9 @@ func runResourceWorkConnections(t *testing.T, in auditInputs, e *auditEvidence, 
 	for _, s := range r.relays[0].Statements()[before:] {
 		q := sourceSQL(s.SQL)
 		// Every export source transaction is READ ONLY; the ordinary release's own read-write
-		// BEGIN on the request pool is no fallback.
-		if strings.HasPrefix(q, "begin isolation level") && strings.Contains(q, " read only") || strings.Contains(q, "audit_projection_v1") || strings.Contains(q, "from audit_generations ") {
+		// BEGIN on the request pool is no fallback. A per-row fill's or a run's statement is export
+		// projection work.
+		if strings.HasPrefix(q, "begin isolation level") && strings.Contains(q, " read only") || auditProjectionSQL(q) || strings.Contains(q, "from audit_generations ") {
 			escaped++
 		}
 	}

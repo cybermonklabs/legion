@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var resourceProperties = []string{"container-isolation", "native-piece-bound", "rss-delta", "replay-reference-bytes", "rewind-same-portal", "one-selection-per-fill", "continuity-check", "no-source-during-output", "deep-malformed-refused", "source-error-no-progress", "uncertain-connection-discarded", "idle-orphan-bounded", "orphan-cleanup", "orphan-no-eligibility-delay", "backend-resource-observations", "source-xact-within-premise", "source-xact-no-xid", "work-connection-release", "work-pool-no-fallback", "admitted-burst", "archive-v1-immutable", "verifier-process-bound", "ordinary-releases-continue", "judged-large-reference", "native-source-contract", "native-cancellation-observed", "seed-fault-observed"}
+var resourceProperties = []string{"container-isolation", "native-piece-bound", "rss-delta", "replay-reference-bytes", "rewind-same-portal", "one-selection-per-row", "continuity-check", "no-source-during-output", "deep-malformed-refused", "source-error-no-progress", "uncertain-connection-discarded", "idle-orphan-bounded", "orphan-cleanup", "orphan-no-eligibility-delay", "backend-resource-observations", "source-xact-within-premise", "source-xact-no-xid", "work-connection-release", "work-pool-no-fallback", "admitted-burst", "archive-v1-immutable", "verifier-process-bound", "ordinary-releases-continue", "judged-large-reference", "native-source-contract", "native-cancellation-observed", "seed-fault-observed"}
 
 func TestAuditRuntimeReaderResources(t *testing.T) {
 	// Not parallel: RSS, 500m CPU and source-transaction timing limits are this test's subject.
@@ -120,6 +121,7 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 	r := newResourceRig(t, in, e, suite)
 	fs := []auditFixture{auditFixtureRewind(), auditFixtureDeep(10001)}
 	heavy := selected["rss-delta"] || selected["native-piece-bound"]
+	compressible := -1
 	if heavy {
 		fs = append(fs, auditFixtureLegacy128())
 		if in.label == "head" {
@@ -127,11 +129,30 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 		}
 		// An 8-MiB row, the admitted record budget, exported with the large rows.
 		fs = append(fs, auditFixture{Name: "admitted-page", Kind: "audit.resource.fixture", Detail: fixtureObject(fixtureMember("wide", fixtureString(auditFixturePart{"w", 8 << 20})))})
+		// A row small when stored and far above the run bound decoded: a run deciding by stored
+		// size would buffer it whole.
+		compressible = len(fs)
+		fs = append(fs, auditFixtureCompressible())
 	}
 	if selected["archive-v1-immutable"] {
 		fs = append(fs, auditFixture{Name: "backfill-independent", Kind: "audit.resource.fixture", Detail: fixtureObject(fixtureMember("payload", fixtureText("immutable inline source")))})
 	}
-	stageAuditFixtures(t, r.ctx, r.admin, fs...)
+	// Rows a run serves, one of them replaying, for the run half of one-selection-per-row.
+	candidate := -1
+	if selected["one-selection-per-row"] {
+		candidate = len(fs)
+		fs = append(fs, resourceRunReplayFixtures()...)
+	}
+	// The compressible row is staged under lz4 TOAST compression; publishing copies its stored
+	// value as it is.
+	staged := fs
+	if compressible >= 0 {
+		staged = slices.Delete(slices.Clone(fs), compressible, compressible+1)
+	}
+	stageAuditFixtures(t, r.ctx, r.admin, staged...)
+	if compressible >= 0 {
+		stageCompressedAuditFixture(t, r.ctx, r.admin, fs[compressible])
+	}
 	r.start()
 	r.warm()
 	if in.label == "head" || heavy {
@@ -316,12 +337,13 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 			awaitLogCaughtUp(t, b.brokerProcess)
 		}
 	}
-	// Each observed result row is the complete native DataRow, not just its bytea field.
+	// Each observed result row is the complete native DataRow, not just its bytea field, of a
+	// per-row fill's FETCH or a run's.
 	maxRow := int64(0)
 	pieces := 0
 	for _, relay := range r.relays {
 		for _, s := range relay.Statements() {
-			if strings.HasPrefix(sourceSQL(s.SQL), "fetch ") && strings.Contains(s.SQL, "audit_projection_v1") {
+			if q := sourceSQL(s.SQL); strings.HasPrefix(q, "fetch ") && auditProjectionSQL(q) {
 				maxRow = max(maxRow, s.MaxRow)
 				pieces += s.Rows
 			}
@@ -334,6 +356,12 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 		peak, _ := b.Status(t)
 		status, why := resourceRSSVerdict(resourceRSS{ResetOK: resetOK[i], Baseline: baseline[i], Peak: peak, OOM: isolations[i].OOMKilled, Viable: drain.Complete && drain.Served})
 		resourceRecord(e, selected, "rss-delta", "reader-"+strconv.Itoa(i), status, why, "peak VmHWM minus warmed post-reset idle VmRSS <=65536 KiB through a complete export with every ordinary request served", map[string]any{"reset": resetOK[i], "baseline_kib": baseline[i].VmRSS, "peak_kib": peak.VmHWM, "delta_kib": peak.VmHWM - baseline[i].VmRSS, "oom": isolations[i].OOMKilled, "drain": drain})
+	}
+	// The compressible row tests a run's bound only when it is small when stored and far above the
+	// bound decoded, as read once the measured window is over.
+	if compressible >= 0 {
+		status, why, observed := resourceCompressibleRow(t, r, published[compressible])
+		resourceRecord(e, selected, "rss-delta", "compressible-row-small-when-stored", status, why, "the seeded compressible row is stored below the run bound and decodes to at least 60 MiB, which a run deciding by stored size would buffer whole", observed)
 	}
 	// Assertion-fail seed: only a rewritten header count that reached the broker's fill and that
 	// the head refuses for continuity fails the property. No injection, or a substitute error, is
@@ -433,7 +461,19 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 		}
 		oneSelect = oneSelect && n == 1
 	}
-	resourceJudge(e, selected, "one-selection-per-fill", "caller-fill-boundary", fillLogOK && operations > 0 && nativeFills == operations && oneSelect, "one selected row and portal for each actual caller fill across every pure Window", map[string]any{"caller_fills": operations, "pure_windows": windows, "native_fill_transactions": nativeFills, "observed_logs": fillLogOK})
+	resourceJudge(e, selected, "one-selection-per-row", "caller-fill-boundary", fillLogOK && operations > 0 && nativeFills == operations && oneSelect, "one selected row and portal for each actual caller fill across every pure Window", map[string]any{"caller_fills": operations, "pure_windows": windows, "native_fill_transactions": nativeFills, "observed_logs": fillLogOK})
+	// A run selects each of its rows once: one DECLARE, FETCH FORWARD alone and each native row
+	// once. It is judged only once a run was seen serving a row whose projection replays, its
+	// transaction still open while that projection ran, so that a replay could have reselected.
+	if candidate >= 0 {
+		reads := resourceRunReads(txs)
+		served, open := resourceRunServedOpen(txs, published[candidate].Identity.AuditID)
+		replays, replay := resourceRowReplays(t, r, published[candidate])
+		perRow, left := resourceRowPerRowServed(r.brokers[0].Log(), published[candidate].Identity.AuditID)
+		observed := map[string]any{"runs": reads, "candidate_served_by_a_run": served, "run_open_through_its_projection": open, "candidate_replays": replay, "candidate_per_row_fills": perRow, "candidate_left_a_run": left}
+		status, why := resourceGate(served && open && replays && perRow == 0 && !left, "no run was seen serving the replaying candidate row with its transaction open while the row's projection ran", reads.ok())
+		resourceRecord(e, selected, "one-selection-per-row", "run-rows", status, why, "each run transaction declares its NO SCROLL portal once, sends FETCH FORWARD alone and no other selection, and its FETCHes answer each row's header and spans once, through the replays of a run-served row", observed)
+	}
 	rewind, traversed, latency := resourceObservedRewind(txs)
 	resourceJudge(e, selected, "rewind-same-portal", "measured-8388641-byte-scalar", rewind > 8192, "backward native reposition inside one fill exceeds 8192 bytes", map[string]any{"max_backward_payload_bytes": rewind, "native_move_rows_traversed": traversed, "first_fetch_ns": latency.Nanoseconds(), "scalar_bytes": 8388641, "redacted_interval": []int{11, 31}})
 	resourceJudge(e, selected, "continuity-check", "native-header-and-absolute", complete, "all header/count and coordinate checks passed through full EOF", map[string]any{"rows": pieces, "complete": complete})
@@ -471,11 +511,14 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 		resourceNativeSourceContract(t, r, e, published[0])
 	}
 }
+
+// resourceOpenSources counts the export source transactions of txs still open: per-row fills,
+// runs and discoveries. The lag sampler runs beside an upload by design.
 func resourceOpenSources(txs []pgrelay.Transaction) int {
 	n := 0
 	for _, tx := range txs {
 		kind := sourceKindOf(tx)
-		if (kind == "fill" || kind == "discovery") && tx.End.IsZero() {
+		if (kind == "fill" || kind == "run" || kind == "discovery") && tx.End.IsZero() {
 			n++
 		}
 	}
@@ -497,9 +540,48 @@ func resourceFillObservations(b *containedBroker) (int, int, bool) {
 	}
 	return ops, windows, len(rows) > 0
 }
+
+// resourceRowPerRowServed is, from a reader's log, how many per-row fills read audit row id and
+// whether a run ended because that row left it.
+func resourceRowPerRowServed(log string, id int64) (fills int, left bool) {
+	for _, line := range recordsWith(log, "audit projection fill", map[string]any{"audit_id": int(id)}) {
+		if line["success"] == true {
+			fills++
+		}
+	}
+	for _, line := range recordsWith(log, "audit projection run", map[string]any{"last_audit_id": int(id)}) {
+		if n, _ := line["rows_left"].(float64); n > 0 {
+			left = true
+		}
+	}
+	return fills, left
+}
+
+// resourceCompressibleRow reads the seeded compressible row as stored and decoded, once the
+// measured window is over. It is PASS when the row is stored below the run bound and decodes to at
+// least auditCompressibleBytes, so that a run deciding by stored size would buffer it whole, and
+// UNKNOWN when the server stored it larger, as without lz4 TOAST compression. It keeps sizes and
+// the compression method's name.
+func resourceCompressibleRow(t *testing.T, r *resourceRig, p auditPublished) (auditStatus, string, map[string]any) {
+	t.Helper()
+	var stored int64
+	var method *string
+	if err := r.admin.QueryRow(r.ctx, `select pg_column_size(detail), pg_column_compression(detail) from audit where source_generation=$1::uuid and id=$2`, p.Cursor.Generation.String(), p.Identity.AuditID).Scan(&stored, &method); err != nil {
+		t.Fatal("read the compressible row's stored size: ", err)
+	}
+	decoded, err := exportDecodedRunBytes(r.ctx, r.admin, p.Cursor.Generation.String(), p.Identity.AuditID)
+	if err != nil {
+		t.Fatal("read the compressible row's decoded size: ", err)
+	}
+	observed := map[string]any{"stored_bytes": stored, "compression": method, "decoded_run_bytes": decoded, "run_bound_bytes": exportRunRowBytes}
+	status, why := resourceGate(stored < exportRunRowBytes, "the compressible row is not stored below the run bound, so a run deciding by stored size would not keep it", decoded >= auditCompressibleBytes)
+	return status, why, observed
+}
 func installResourceReplayRewrite(relay *pgrelay.Relay, changed *resourceSeedRewrite) {
 	// Each portal is tracked alone. A replay is a FETCH after a MOVE back below the highest native
-	// row that same portal already fetched; a new fill's DECLARE resets that record.
+	// row that same portal already fetched; a new fill's DECLARE resets that record. Only a per-row
+	// fill replays on the wire: a run answers its replays from its buffer, and its FETCH FORWARD
+	// statements are no fill's.
 	var mu sync.Mutex
 	pos := map[int]int64{}
 	seen := map[int]int64{}
@@ -514,11 +596,11 @@ func installResourceReplayRewrite(relay *pgrelay.Relay, changed *resourceSeedRew
 		case q == "fetch absolute 1 from audit_projection_v1":
 			pos[s.Conn] = 1
 			seen[s.Conn] = max(seen[s.Conn], 1)
-		case strings.HasPrefix(q, "move absolute "):
+		case strings.HasPrefix(q, "move absolute ") && strings.HasSuffix(q, " in "+auditFillCursor):
 			v, _ := strconv.ParseInt(strings.Fields(q)[2], 10, 64)
 			replay[s.Conn] = v < seen[s.Conn]
 			pos[s.Conn] = v
-		case strings.HasPrefix(q, "fetch forward "):
+		case strings.HasPrefix(q, "fetch forward ") && strings.HasSuffix(q, " from "+auditFillCursor):
 			k, _ := strconv.ParseInt(strings.Fields(q)[2], 10, 64)
 			isReplay := replay[s.Conn]
 			replay[s.Conn] = false

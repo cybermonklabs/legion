@@ -71,7 +71,8 @@ func runResourceSourceFailures(t *testing.T, in auditInputs, e *auditEvidence, s
 	}
 	if selected["source-error-no-progress"] {
 		// More than the classification buffer remains after the first confirmed fragments. The native
-		// error lands in a subsequent fill, while the logical row is unfinished.
+		// error lands in a subsequent fill of the per-row portal, while the logical row is
+		// unfinished: the huge row left its run before any of its fragments.
 		f := auditFixture{Name: "source-failure", Kind: "audit.resource.fixture", Detail: fixtureObject(fixtureMember("huge", fixtureString(auditFixturePart{"z", 20 << 20})), fixtureMember("candidate", auditRewindValue()))}
 		stageAuditFixtures(t, r.ctx, r.admin, f)
 		p := publishAuditFixture(t, r.ctx, r.admin, f.Name)
@@ -80,7 +81,7 @@ func runResourceSourceFailures(t *testing.T, in auditInputs, e *auditEvidence, s
 		var injected atomic.Bool
 		var badPID atomic.Uint32
 		stop := r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
-			if strings.HasPrefix(sourceSQL(s.SQL), "fetch ") && resourceHasRow(r.stands[0], p, "part-0") && !injected.Swap(true) {
+			if q := sourceSQL(s.SQL); strings.HasPrefix(q, "fetch ") && strings.HasSuffix(q, " from "+auditFillCursor) && resourceHasRow(r.stands[0], p, "part-0") && !injected.Swap(true) {
 				badPID.Store(s.PID)
 				return pgrelay.Steering{Fail: &pgrelay.Fault{Code: pgrelay.FaultCode, Message: "audit resource source fault"}}
 			}
@@ -290,7 +291,10 @@ func runResourceOrphans(t *testing.T, in auditInputs, e *auditEvidence, selected
 			large := q == "fetch forward 16 from audit_projection_v1"
 			// A live loss hits a FETCH of 16 full pieces once its answer streams. Between FETCHes, the
 			// same open portal has already answered at least one such batch, so its backend is idle.
-			fire := !fired && (row.loss == pgrelay.LoseAfterSend && large || row.loss != pgrelay.LoseAfterSend && spans[s.Conn] > 0 && (strings.HasPrefix(q, "fetch forward ") || strings.HasPrefix(q, "move absolute ")))
+			// Only the per-row fill's own portal counts: the huge row leaves its run for that fill, and
+			// a later run on the same connection is no orphan point of it.
+			between := strings.HasPrefix(q, "fetch forward ") && strings.HasSuffix(q, " from "+auditFillCursor) || strings.HasPrefix(q, "move absolute ") && strings.HasSuffix(q, " in "+auditFillCursor)
+			fire := !fired && (row.loss == pgrelay.LoseAfterSend && large || row.loss != pgrelay.LoseAfterSend && spans[s.Conn] > 0 && between)
 			if large {
 				spans[s.Conn]++
 			}

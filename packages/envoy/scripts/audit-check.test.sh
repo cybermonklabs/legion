@@ -110,6 +110,12 @@ check 'FAIL in any listing group wins over UNKNOWN' test "$(aggregate_status UNK
 check 'a missing listing group leaves the property UNKNOWN' test "$(aggregate_status PASS "$(head_property_status "$work/group-missing.jsonl" unknown shared)")" = UNKNOWN
 check 'a listing group pass without its scenario-complete leaves the property UNKNOWN' test "$(aggregate_status PASS "$(head_property_status "$work/group-unfinished.jsonl" pass shared)")" = UNKNOWN
 check 'a property no group judged is UNKNOWN' test "$(aggregate_status)" = UNKNOWN
+# reader-resources' head properties are the union of its groups' (scenario_mode), so a renamed
+# property is renamed in both.
+mode_block() { sed -n "/^\t$1) check=/,/;;\$/p" "$script_dir/audit-check.sh"; }
+listed="$(mode_block reader-resources | sed -n 's/^\t\tproperties=\([a-z0-9,-]*\) ;;$/\1/p' | tr ',' '\n' | sort)"
+grouped="$(mode_block reader-resources | sed -n 's/^\t\t\t[a-z-]*=\([a-z0-9,-]*\)$/\1/p' | tr ',' '\n' | sort -u)"
+check "reader-resources' properties are the union of its groups'" test "${listed:-none listed}" = "$grouped"
 # A failed test's failure sites keep its own output lines' file:line and none of their text.
 cat >"$work/failed-setup.jsonl" <<'EOF'
 {"Action":"run","Test":"TestParent/setup"}

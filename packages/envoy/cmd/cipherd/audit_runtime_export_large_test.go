@@ -71,7 +71,7 @@ func TestAuditRuntimeExportLarge(t *testing.T) {
 	if x.wants("source-error-not-eof") {
 		// The export-large-source-error seed is the source error inside a scalar: its run drives
 		// the mid-scalar cells alone. Every other run, the replay-matrix seed's included, drives
-		// all nineteen.
+		// all twenty-two: the five per-row sites' fifteen, the four below and the run site's three.
 		insideScalar := x.seed == "export-large-source-error"
 		for _, state := range exportErrorStates {
 			for _, site := range exportErrorSites {
@@ -155,7 +155,9 @@ func exportLargeJudged(t *testing.T, x *exportRun) {
 		witnessed := exportWitnessMatches(out, row, auditReference{Bytes: reference.Bytes, SHA256: reference.SHA256})
 		x.judge("judged-over-8m", "limited-real-verifier", code == 0 && witnessed, "the real read-only CLI witnesses reconstructed judged content under the 1GiB process limit", map[string]any{"exit": code, "witness_matches": witnessed})
 	}
-	exportBatchOperations(t, x, r, "new-max-key-judged")
+	// The judged row and the admitted burst's fixture row, both above the run bound, leave their
+	// runs for the per-row fill; no ordinary row is claimed here.
+	exportBatchOperations(t, x, r, "new-max-key-judged", 0, published.Identity.AuditID, burst.Fixture.Identity.AuditID)
 	for slot := range 2 {
 		active := exportFourActive(r.relays[slot], r.monitor.Samples(), began)
 		x.judge("large-two-minute-delivery", "admitted-work-burst-"+strconv.Itoa(slot), active, "each broker has four observed active work backends during the admitted page burst", map[string]any{"broker": slot, "four_active_seen": active})
@@ -174,7 +176,7 @@ func exportLargeJudged(t *testing.T, x *exportRun) {
 		}
 		return true
 	})
-	r.assertPremise("new-max-key-judged", began, nil)
+	r.assertPremise("new-max-key-judged", began, nil, "fill", "run", "discovery", "sampler")
 	// This synthetic direct insert is explicitly outside the delivery claim.
 	// Its encoded body is at least twice the supported writer's actual size.
 	f := auditFixture{Name: "twice-supported-informational", Kind: "audit.resource.fixture", Detail: fixtureObject(fixtureMember("note", fixtureString(auditFixturePart{Text: "i", Count: int(reference.Bytes * 2)})))}

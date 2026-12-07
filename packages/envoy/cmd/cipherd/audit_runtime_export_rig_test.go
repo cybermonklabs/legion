@@ -122,6 +122,8 @@ type exportRig struct {
 	routePrepared [2]bool
 	monitor       *backendMonitor
 	session       requesterSession
+	// started is each slot a broker was started in, so whose relay carried its source work.
+	started [2]bool
 }
 
 func newExportRig(t *testing.T, x *exportRun, suppliedDSN string) *exportRig {
@@ -221,7 +223,7 @@ func (r *exportRig) start(slot int, enabled, contained bool, extra ...string) *e
 	} else {
 		b.p = startBroker(r.t, brokerOptions{Binary: r.x.in.broker, Env: env})
 	}
-	r.brokers[slot] = b
+	r.brokers[slot], r.started[slot] = b, true
 	if slot == 0 {
 		r.front.route(r.t, b.p)
 	}
@@ -463,7 +465,12 @@ func (l *exportLoad) stop() (int, int) {
 	return l.ok, l.bad
 }
 
-func (r *exportRig) assertPremise(name string, after time.Time, held func(pgrelay.Transaction) bool) {
+// assertPremise judges, on the relay of each slot this rig started a broker in, every source
+// transaction that began at or after after, held leaving out the ones a case holds on purpose,
+// under the one live-client premise (checkSourcePremise). kinds are the source kinds the case
+// must have observed on each such relay: a relay that carried none of one of them fails both
+// properties, its observation incomplete.
+func (r *exportRig) assertPremise(name string, after time.Time, held func(pgrelay.Transaction) bool, kinds ...string) {
 	r.monitor.Stop()
 	if err := r.monitor.Err(); err != nil {
 		r.x.unknown("source-xact-no-xid", name, "the actual 100-ms backend sampler failed")
@@ -474,6 +481,9 @@ func (r *exportRig) assertPremise(name string, after time.Time, held func(pgrela
 		return
 	}
 	for slot, relay := range r.relays {
+		if !r.started[slot] {
+			continue
+		}
 		var txs []pgrelay.Transaction
 		for _, tx := range relay.Transactions() {
 			if !tx.Begin.Before(after) {
@@ -481,27 +491,41 @@ func (r *exportRig) assertPremise(name string, after time.Time, held func(pgrela
 			}
 		}
 		checked, violations := checkSourcePremise(txs, r.monitor.Samples(), held)
-		var duration, xid []premiseViolation
-		for _, v := range violations {
-			if v.Rule == "xid" || v.Rule == "read-only" || v.Rule == "statement-list" {
-				xid = append(xid, v)
-			}
-			if v.Rule == "duration" || v.Rule == "open" {
-				duration = append(duration, v)
-			}
-		}
-		observed := map[string]any{"broker": slot, "checked": checked, "violations": violations}
-		present := checked["fill"] > 0 && checked["discovery"] > 0 && checked["sampler"] > 0
-		r.x.judge("source-xact-within-premise", name, present && len(duration) == 0, "every live-client fill, discovery and sampler ends within ten seconds", observed)
-		r.x.judge("source-xact-no-xid", name, present && len(xid) == 0, "each source transaction is READ ONLY, has the allowed statement list and no backend_xid", observed)
+		duration, xid := premiseRules(violations)
+		observed := map[string]any{"broker": slot, "checked": checked, "violations": violations, "kinds_required": kinds}
+		present := premisePresent(checked, kinds)
+		r.x.judge("source-xact-within-premise", name, present && len(duration) == 0, "every live-client fill, run, discovery and sampler ends within ten seconds", observed)
+		r.x.judge("source-xact-no-xid", name, present && len(xid) == 0, "each source transaction is READ ONLY, has its kind's closed statement list and no backend_xid", observed)
 	}
+}
+
+// premiseRules splits premise violations by the property each fails: an open or overlong
+// transaction source-xact-within-premise, a write mode, a statement outside its kind's list or a
+// transaction ID source-xact-no-xid.
+func premiseRules(violations []premiseViolation) (duration, xid []premiseViolation) {
+	for _, v := range violations {
+		if v.Rule == "xid" || v.Rule == "read-only" || v.Rule == "statement-list" {
+			xid = append(xid, v)
+		}
+		if v.Rule == "duration" || v.Rule == "open" {
+			duration = append(duration, v)
+		}
+	}
+	return duration, xid
+}
+
+// premisePresent reports whether checked counts at least one transaction of each of kinds.
+func premisePresent(checked map[string]int, kinds []string) bool {
+	for _, kind := range kinds {
+		if checked[kind] == 0 {
+			return false
+		}
+	}
+	return len(kinds) > 0
 }
 
 func exportDigest(data []byte) string { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
 func exportFresh() string             { return uuid.NewString() }
-func exportSQLIsFill(sql string) bool {
-	return strings.Contains(sourceSQL(sql), "audit_projection_v1")
-}
 func exportSQLIsCAS(sql string) bool {
 	return strings.HasPrefix(sourceSQL(sql), "update audit_export_cursor")
 }

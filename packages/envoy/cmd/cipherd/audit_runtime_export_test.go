@@ -26,6 +26,7 @@ var exportProperties = []string{
 	"batch-bounds", "backlog-drain", "actual-winner-fresh-snapshot", "rotation-fence",
 	"no-source-during-output", "work-pool-release", "release-availability", "metrics-enabled",
 	"two-minute-delivery", "drain-operations", "open-fill-horizon", "archive-only-rows",
+	"run-bytes-identical",
 }
 
 func TestAuditRuntimeExport(t *testing.T) {
@@ -45,6 +46,12 @@ func TestAuditRuntimeExport(t *testing.T) {
 	}
 	if x.wants("backlog-drain", "source-xact-within-premise", "source-xact-no-xid", "two-minute-delivery", "drain-operations") {
 		x.subcase(t, "normal-scheduling-25000-and-new-ordinary", func(t *testing.T) { exportBacklogDelivery(t, x) })
+	}
+	if x.wants("source-xact-within-premise", "source-xact-no-xid") {
+		x.subcase(t, "slowed-runs-end-within-the-premise", func(t *testing.T) { exportLongRuns(t, x) })
+	}
+	if x.wants("run-bytes-identical") {
+		x.subcase(t, "ordinary-rows-through-runs-and-per-row", func(t *testing.T) { exportRunBytes(t, x) })
 	}
 	if x.wants("replay-reconciles", "no-source-during-output", "release-availability", "work-pool-release") {
 		x.subcase(t, "storage-failure-crash-replay-and-capacity", func(t *testing.T) { exportNetwork(t, x) })
@@ -250,7 +257,9 @@ func exportBacklogDelivery(t *testing.T, x *exportRun) {
 		isolation := r.brokers[slot].container.Isolation(t)
 		x.judge("two-minute-delivery", "timed-container-isolation-"+strconv.Itoa(slot), isolation.Valid, "effective500m CPU,1GiB memory, read-only non-root process", isolation)
 	}
-	exportBatchOperations(t, x, r, "25000-and-ordinary")
+	// The 25,000 rows go through runs; the admitted burst's 8-MiB fixture row, above the run bound,
+	// leaves its run for the per-row fill.
+	exportBatchOperations(t, x, r, "25000-and-ordinary", len(expected), burst.Fixture.Identity.AuditID)
 	// No held/steered source transaction is excluded from this timed run.
 	auditWait(10*time.Second, func() bool {
 		for _, relay := range r.relays {
@@ -262,16 +271,20 @@ func exportBacklogDelivery(t *testing.T, x *exportRun) {
 		}
 		return true
 	})
-	r.assertPremise("25000-and-ordinary", start, nil)
+	r.assertPremise("25000-and-ordinary", start, nil, "fill", "run", "discovery", "sampler")
 	for slot := range 2 {
 		active := exportFourActive(r.relays[slot], r.monitor.Samples(), start)
 		x.judge("two-minute-delivery", "observed-work-burst-"+strconv.Itoa(slot), active, "100-ms samples show all four admitted work backends active in each broker", map[string]any{"broker": slot, "four_active_seen": active})
 	}
 }
+
+// exportFourActive reports whether, in one 100-ms tick from since on, the samples show four
+// backends active at once that the relay saw doing export projection work (a per-row fill or a
+// run) or a grant-log page.
 func exportFourActive(relay *pgrelay.Relay, samples []backendSample, since time.Time) bool {
 	work := map[uint32]bool{}
 	for _, s := range relay.Statements() {
-		if exportSQLIsFill(s.SQL) || resourceLogSQL(s.SQL) {
+		if auditProjectionSQL(s.SQL) || resourceLogSQL(s.SQL) {
 			work[s.PID] = true
 		}
 	}
@@ -423,10 +436,14 @@ func exportRewoundCursor(t *testing.T, x *exportRun, r *exportRig, start audit.C
 	archived := exportRecords(t, r.storage)
 	x.judge("replay-reconciles", "rewound-committed-cursor", injected && reconciled && recorded >= 2 && foreign == 0 && contiguous && lastEnd == last.Position() && reused && createdAfter == createdBefore && exportAllOnce(archived, rows), "a cursor rewound behind existing indexes reconciles each recorded index and sets its recorded end, with no new object", map[string]any{"before": committed.Position(), "after": rewound.Position(), "reconciled": reconciled, "failed_round_classes": r.failedRoundClasses(), "batches_confirmed": recorded, "existing_indexes": len(indexes), "other_indexes_confirmed": foreign, "contiguous_from_rewound": contiguous, "last_end": lastEnd, "objects_unchanged": reused, "creates_before": createdBefore, "creates_after": createdAfter, "once": exportAllOnce(archived, rows)})
 }
+
+// exportNoSourceTransaction reports whether slot's relay shows no export source transaction open,
+// a per-row fill, a run or a discovery, and no backend of its connections sits in a transaction
+// whose last statement was one of theirs.
 func exportNoSourceTransaction(r *exportRig, slot int) bool {
 	for _, tx := range r.relays[slot].Transactions() {
 		kind := sourceKindOf(tx)
-		if (kind == "fill" || kind == "discovery") && tx.End.IsZero() {
+		if (kind == "fill" || kind == "run" || kind == "discovery") && tx.End.IsZero() {
 			return false
 		}
 	}
@@ -441,7 +458,7 @@ func exportNoSourceTransaction(r *exportRig, slot int) bool {
 	var n int
 	if err := r.db.QueryRow(r.ctx, `select count(*) from pg_stat_activity
 		where pid=any($1::int4[]) and xact_start is not null
-		and (query like '%audit_projection_v1%' or query like '%from audit_generations g join audit_export_cursor%')`, pids).Scan(&n); err != nil {
+		and (query like '%audit_projection_v1%' or query like '%audit_projection_run_v1%' or query like '%from audit_generations g join audit_export_cursor%')`, pids).Scan(&n); err != nil {
 		r.t.Fatal(err)
 	}
 	return n == 0

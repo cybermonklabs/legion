@@ -110,6 +110,50 @@ func auditFixtureDeep(depth int) auditFixture {
 	return auditFixture{Name: "deep-" + strconv.Itoa(depth), Kind: "audit.resource.fixture", Detail: fixtureObject(fixtureMember("deep", fixtureDeep(depth, fixtureNumber("0"))))}
 }
 
+// auditCompressibleBytes is the decoded length of the compressible fixture's one string: far
+// above the run bound, and so near 64 MiB that a run holding it whole, its buffer grown by
+// doubling, passes the 64-MiB RSS delta.
+const auditCompressibleBytes = 60 << 20
+
+// auditFixtureCompressible is a row small when stored and far above the run bound decoded: one
+// string of auditCompressibleBytes of one byte, which lz4 TOAST compression stores in under
+// 256 KiB (stageCompressedAuditFixture).
+func auditFixtureCompressible() auditFixture {
+	return auditFixture{Name: "compressible-60m", Kind: "audit.resource.fixture", Detail: fixtureObject(fixtureMember("huge", fixtureString(auditFixturePart{"q", auditCompressibleBytes})))}
+}
+
+// stageCompressedAuditFixture stages f under the session's lz4 TOAST compression, which
+// publishAuditFixture's INSERT ... SELECT keeps, the stored value copied as it is. A server
+// without lz4 refuses the setting; f is then staged under its default, and the compressible row's
+// precondition (resourceCompressibleRow) finds it stored too large.
+func stageCompressedAuditFixture(t *testing.T, ctx context.Context, admin *pgx.Conn, f auditFixture) {
+	t.Helper()
+	_, setErr := admin.Exec(ctx, "set default_toast_compression = lz4")
+	stageAuditFixtures(t, ctx, admin, f)
+	if setErr == nil {
+		if _, err := admin.Exec(ctx, "reset default_toast_compression"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// resourceRunTailRows is how many small rows follow the run-served replay candidate: enough
+// native rows that a run's cursor is still reading them, its transaction open, while the
+// candidate's projection runs.
+const resourceRunTailRows = 24
+
+// resourceRunReplayFixtures are rows a run serves, the first of which replays: an unfinished PEM
+// header candidate of 24 KiB, far below the run bound, which the pure projection's lookahead reads
+// past and replays, and then resourceRunTailRows small rows.
+func resourceRunReplayFixtures() []auditFixture {
+	fs := []auditFixture{{Name: "run-replay-candidate", Kind: "audit.resource.fixture", Detail: fixtureObject(fixtureMember("candidate",
+		fixtureString(auditFixturePart{"-----BEGIN ", 1}, auditFixturePart{"A ", 12 << 10}, auditFixturePart{"x", 1})))}}
+	for i := range resourceRunTailRows {
+		fs = append(fs, auditFixture{Name: "run-replay-tail-" + strconv.Itoa(i), Kind: "audit.resource.fixture", Detail: fixtureObject(fixtureMember("text", fixtureText("run tail row")))})
+	}
+	return fs
+}
+
 type fixtureSQL struct{ args []any }
 
 func (s *fixtureSQL) arg(v any) string {
