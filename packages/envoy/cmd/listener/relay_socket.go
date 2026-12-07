@@ -90,8 +90,8 @@ const (
 	relaySubprotocol = "envoy-relay.v1"
 	// relaySocketCheckDefault is how often an open socket pings its client and asks the broker
 	// about its token: inside the 120 s backend timeout of the edge's load balancer, and the 20 s
-	// of a revoke's 25 s bound (the broker's answer is kept for at most its validity more,
-	// oauthwire.MaxValidFor from the send of the introspection that produced it).
+	// of a revoke's 28 s bound (the broker's answer is kept for at most its validity more,
+	// oauthwire.MaxValidFor, 8 s, from the send of the introspection that produced it).
 	relaySocketCheckDefault = 20 * time.Second
 	// relaySocketReadLimit is the largest frame a client may send; a larger one closes the socket
 	// 1009, which gorilla/websocket writes.

@@ -289,35 +289,54 @@ func TestSetRatesAtMovesTheSharedBucketAndItsRefusal(t *testing.T) {
 	}
 }
 
-// TestPerSecondKeepsAnExactRate exercises a rate no whole nanosecond interval can represent.
-// The shared bucket and a rate change use the same exact rate as a new keyed bucket.
+// TestPerSecondKeepsAnExactRate exercises a rate no whole nanosecond interval can represent, 2,800
+// a second: refilled at its rounded-down Every, 357,142 ns, a bucket gains about 1.1 requests more
+// over the 500 seconds here and allows one request past a second's count. A new keyed bucket, the
+// shared bucket, and a rate change of each (SetRatesAt) keep the exact rate. A request passes
+// only when both buckets allow it, so a row holds one bucket to the rate with the other unlimited,
+// and is the one that fails when that bucket gains the extra request: the keyed bucket alone, the
+// shared bucket alone, and both. Key a's bucket exists before a change, so the change itself
+// moves that bucket's rate rather than a bucket made after it.
+//
+// Controls: SetRatesAt moving key a's bucket to every(address.Every), and the keyed row's change
+// fails; moving the shared bucket to every(sharedLimit.Every), and the shared row's change fails.
 func TestPerSecondKeepsAnExactRate(t *testing.T) {
-	limit := PerSecond(2800, 22400)
-	for _, changed := range []bool{false, true} {
-		t.Run(fmt.Sprintf("changed=%t", changed), func(t *testing.T) {
-			initial := limit
-			if changed {
-				initial = Limit{Every: time.Second, Burst: limit.Burst}
-			}
-			keyed, shared := NewKeyed(initial), NewBucket(initial)
-			if changed {
-				keyed.SetRatesAt(t0, limit, shared, limit)
-			}
-			take := func(at time.Time, count int) {
-				t.Helper()
-				for i := range count {
-					if _, ok := keyed.AllowBothAt("a", shared, at); !ok {
-						t.Fatalf("request %d of %d at %s refused", i+1, count, at.Sub(t0))
+	limit, unlimited := PerSecond(2800, 22400), PerSecond(0, 22400)
+	for _, row := range []struct {
+		name          string
+		keyed, shared Limit
+	}{
+		{"both buckets", limit, limit},
+		{"the keyed bucket", limit, unlimited},
+		{"the shared bucket", unlimited, limit},
+	} {
+		for _, changed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s changed=%t", row.name, changed), func(t *testing.T) {
+				keyed, shared := NewKeyed(row.keyed), NewBucket(row.shared)
+				if changed {
+					slow := Limit{Every: time.Second, Burst: limit.Burst}
+					keyed, shared = NewKeyed(slow), NewBucket(slow)
+					keyed.mu.Lock()
+					keyed.bucket("a", t0)
+					keyed.mu.Unlock()
+					keyed.SetRatesAt(t0, row.keyed, shared, row.shared)
+				}
+				take := func(at time.Time, count int) {
+					t.Helper()
+					for i := range count {
+						if _, ok := keyed.AllowBothAt("a", shared, at); !ok {
+							t.Fatalf("request %d of %d at %s refused", i+1, count, at.Sub(t0))
+						}
+					}
+					if _, ok := keyed.AllowBothAt("a", shared, at); ok {
+						t.Fatalf("request %d at %s allowed", count+1, at.Sub(t0))
 					}
 				}
-				if _, ok := keyed.AllowBothAt("a", shared, at); ok {
-					t.Fatalf("request %d at %s allowed", count+1, at.Sub(t0))
+				take(t0, 22400)
+				for second := 1; second <= 500; second++ {
+					take(t0.Add(time.Duration(second)*time.Second), 2800)
 				}
-			}
-			take(t0, 22400)
-			for second := 1; second <= 500; second++ {
-				take(t0.Add(time.Duration(second)*time.Second), 2800)
-			}
-		})
+			})
+		}
 	}
 }

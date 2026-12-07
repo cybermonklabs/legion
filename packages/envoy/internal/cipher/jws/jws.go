@@ -18,12 +18,13 @@ import (
 // field. One encoding/json decode fills both, preserving case-insensitive and last-member
 // matching. Errors never include input, key or payload bytes.
 //
-// Verify does not normalize compact. Callers retain their existing whitespace grammar:
-// go-jose readers use StripSpaces, while the OAuth reread trims outer whitespace only.
+// Verify does not normalize compact: each caller applies its own reader's whitespace grammar
+// first. The readers of a session proof and of a request object strip every space
+// (StripSpaces), and the token endpoint's reread of a DPoP proof trims only the ends.
 // It checks no audience, time, identity, enrollment or replay policy.
 func Verify(compact, typ string, claims any, jti *string) (*jose.JSONWebKey, error) {
 	signed, err := jose.ParseSignedCompact(compact, []jose.SignatureAlgorithm{jose.ES256})
-	if err != nil || len(signed.Signatures) != 1 {
+	if err != nil {
 		return nil, errors.New("not a single compact ES256 JWS")
 	}
 	header := signed.Signatures[0].Protected
@@ -35,7 +36,7 @@ func Verify(compact, typ string, claims any, jti *string) (*jose.JSONWebKey, err
 		return nil, errors.New("no embedded public key")
 	}
 	pub, ok := key.Key.(*ecdsa.PublicKey)
-	if !ok || pub.Curve.Params().Name != "P-256" || !key.IsPublic() {
+	if !ok || pub.Curve.Params().Name != "P-256" {
 		return nil, errors.New("key is not public EC P-256")
 	}
 	payload, err := signed.Verify(pub)
@@ -49,9 +50,9 @@ func Verify(compact, typ string, claims any, jti *string) (*jose.JSONWebKey, err
 	return key, nil
 }
 
-// StripSpaces removes every unicode.IsSpace rune, as go-jose's ParseSigned did for compact
-// inputs. Call it only at readers that already accepted that grammar. The original token
-// remains the caller's stored or content-addressed text. An input without spaces is not copied.
+// StripSpaces removes every unicode.IsSpace rune from raw, for a reader whose grammar takes such a
+// rune anywhere in a compact JWS. The original token remains the caller's stored or
+// content-addressed text. An input without spaces is not copied.
 func StripSpaces(raw string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsSpace(r) {

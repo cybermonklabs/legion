@@ -3,9 +3,9 @@ package oauth
 import (
 	"context"
 	"errors"
-	"sync"
 
 	"authelia.com/provider/oauth2"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -54,7 +54,10 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string) ([]Intr
 	if err != nil {
 		return nil, err
 	}
+	// people is each live token's person as its answer spells it, and slot that person's place in
+	// distinct, which holds each canonical person once.
 	people := make([]string, len(tokens))
+	slot := make([]int, len(tokens))
 	personIndex := make(map[string]int)
 	var distinct []string
 	for i, row := range rows {
@@ -84,33 +87,31 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string) ([]Intr
 		people[at] = person
 		if person != "" {
 			canonical := record.CanonicalLogin(person)
-			if _, found := personIndex[canonical]; !found {
-				personIndex[canonical] = len(distinct)
+			index, found := personIndex[canonical]
+			if !found {
+				index = len(distinct)
+				personIndex[canonical] = index
 				distinct = append(distinct, person)
 			}
+			slot[at] = index
 		}
 	}
-	// Token rows are closed before asking the gate. Four workers bound concurrent Dispatch
-	// calls and standing reads without serializing thousands of independent people. Every
-	// Decide inherits the request deadline, so the gate keeps its existing read reserve.
+	// Token rows are closed before asking the gate. Four Decide calls at a time bound concurrent
+	// Dispatch calls and standing reads without serializing thousands of independent people.
+	// Every Decide inherits the request deadline, so the gate keeps its existing read reserve.
 	verdicts := make([]hold.Verdict, len(distinct))
-	jobs := make(chan int)
-	var workers sync.WaitGroup
-	for range min(4, len(distinct)) {
-		workers.Go(func() {
-			for i := range jobs {
-				verdicts[i] = p.exchange.Hold.Decide(ctx, distinct[i])
-			}
+	var deciding errgroup.Group
+	deciding.SetLimit(4)
+	for i, person := range distinct {
+		deciding.Go(func() error {
+			verdicts[i] = p.exchange.Hold.Decide(ctx, person)
+			return nil
 		})
 	}
-	for i := range distinct {
-		jobs <- i
-	}
-	close(jobs)
-	workers.Wait()
+	_ = deciding.Wait()
 	for i := range results {
 		if people[i] != "" {
-			verdict := verdicts[personIndex[record.CanonicalLogin(people[i])]]
+			verdict := verdicts[slot[i]]
 			// Decide canonicalizes the lookup but retains its caller's spelling in Words.
 			// Reuse the decision while keeping each scalar refusal's original spelling.
 			verdict.Person = people[i]

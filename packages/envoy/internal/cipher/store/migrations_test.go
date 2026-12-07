@@ -31,14 +31,11 @@ func TestProofTablesAreLoggedAndNoTableIsUnlogged(t *testing.T) {
 				t.Fatal(err)
 			}
 			for name, existed := range seen {
-				persistence, exists := tables[name]
+				_, exists := tables[name]
 				if existed && !exists {
 					t.Fatalf("migration removed replay table %s", name)
 				}
 				if exists {
-					if persistence != "p" {
-						t.Fatalf("replay table %s has relpersistence %q, want logged", name, persistence)
-					}
 					seen[name] = true
 				}
 			}

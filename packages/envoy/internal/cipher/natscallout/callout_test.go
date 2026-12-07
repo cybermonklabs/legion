@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -267,22 +268,6 @@ func (w *authWire) exchange(serverID string, clientID uint64) (request *jwt.Auth
 		return nil, "", nil, heard
 	}
 	return request, serverXKey, w.answers[reply], heard
-}
-
-// decisionClock is a test's Deps.Now: the moment set last gave it, moved on by add. A test that
-// sets it before each client connects controls the moment every decision reads.
-type decisionClock struct{ at atomic.Int64 }
-
-func (c *decisionClock) set(at time.Time) {
-	c.at.Store(at.UnixNano())
-}
-
-func (c *decisionClock) add(d time.Duration) {
-	c.at.Add(int64(d))
-}
-
-func (c *decisionClock) now() time.Time {
-	return time.Unix(0, c.at.Load())
 }
 
 // Through the service, a session's connection receives on its own delivery channel, and its
@@ -723,13 +708,15 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 		tokens[row.name] = row.token
 	}
 
-	clock := &decisionClock{}
+	// The decision's clock, set before each client connects, so the test controls the moment
+	// every decision reads.
+	clock := clocktest.New(issued)
 	settings := serviceSettings(t, url, keys)
 	settings.Services = append(slices.Clone(holdServices), edge...)
 	introspect := introspector(hour, job, short, deadline)
-	startServiceWith(t, settings, Deps{Introspect: introspect, ServiceToken: serviceTokens(tokens), Now: clock.now}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+	startServiceWith(t, settings, Deps{Introspect: introspect, ServiceToken: serviceTokens(tokens), Now: clock.Now}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		decision, err := Decide(ctx, deps, services, req)
-		clock.add(late)
+		clock.Advance(late)
 		return decision, err
 	})
 
@@ -760,7 +747,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	for _, row := range admissions {
 		t.Run(row.name, func(t *testing.T) {
 			decided := time.Now().Truncate(time.Second)
-			clock.set(decided)
+			clock.Set(decided)
 			nc, err := row.connect(t)
 			require.NoError(t, err, "the hub did not admit %s", row.name)
 			user := wire.admitted(t, nc)

@@ -15,8 +15,9 @@ body: |-
   it, and a revoke ends its tokens at once. Reuse of a rotated refresh token is detected from its
   stored row, so the sweep retires the key and deletes its secret once nothing it signed can be
   presented. A device code the replaced key signed is still approved and redeemed, for tokens the
-  new key signs. A broker reads the ring every 30 s, uses no snapshot 60 s past the start of its
-  read, and answers an unreadable ring 503, never an inactive token. Activate only once every
+  new key signs. A request that finds its broker's copy of the ring 30 s old starts a new read,
+  no request uses a copy 60 s past the start of its read, and an idle broker reads nothing; an
+  unreadable ring is answered 503, never an inactive token. Activate only once every
   serving broker runs this build, and roll back only to a build that reads the ring.
 time: 2026-12-06T23:30:39Z
 custom:

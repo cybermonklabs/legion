@@ -351,8 +351,8 @@ func SecretDetails(names, locations []string) []AuthorizationDetail {
 // It serves a signer's check of another process's signed object. Audience, time, detail policy
 // and replay remain the broker's checks.
 func SignedLocations(compact string) ([]string, error) {
-	var c requestClaims
-	if _, err := jws.Verify(jws.StripSpaces(compact), RequestTyp, &c, &c.JTI); err != nil {
+	c, _, err := verifiedRequest(compact)
+	if err != nil {
 		return nil, fmt.Errorf("%w: %s", ErrRequestInvalid, err)
 	}
 	if len(c.AuthorizationDetails) != 1 {
@@ -385,6 +385,20 @@ func (o RequestObject) Service() string {
 		return o.Details[0].Service
 	}
 	return ""
+}
+
+// verifiedRequest is a request object's claims and the public key that signed it, once its
+// compact JWS, every unicode space stripped (jws.StripSpaces), verifies through the one verifier
+// (jws.Verify): one ES256 signature, the protected typ RequestTyp, an embedded public P-256 key
+// and a string jti. SignedLocations, ClaimedLoginHint and verifyRequestObject each read the
+// object here, so the three take one grammar and decode its claims alike.
+func verifiedRequest(compact string) (requestClaims, *ecdsa.PublicKey, error) {
+	var c requestClaims
+	key, err := jws.Verify(jws.StripSpaces(compact), RequestTyp, &c, &c.JTI)
+	if err != nil {
+		return requestClaims{}, nil, err
+	}
+	return c, key.Key.(*ecdsa.PublicKey), nil
 }
 
 // requestClaims is the JSON payload of a credential-request object (RFC 9101 §4 shape, RAR
@@ -440,8 +454,8 @@ func VerifyRequestObject(compact, audience string, skew time.Duration, now time.
 // It uses the verifier's requestClaims decoder, so both readers preserve case-insensitive
 // field matching and read the last of duplicate fields.
 func ClaimedLoginHint(compact string) string {
-	var c requestClaims
-	if _, err := jws.Verify(jws.StripSpaces(compact), RequestTyp, &c, &c.JTI); err != nil {
+	c, _, err := verifiedRequest(compact)
+	if err != nil {
 		return ""
 	}
 	return c.LoginHint
@@ -453,12 +467,11 @@ func ClaimedLoginHint(compact string) string {
 // VerifyRequestObject holds aud to one address exactly; VerifyStoredRequestObject to the origin
 // of one of the broker's two, the edge's for a machine login alone.
 func verifyRequestObject(compact string, ours func(aud string, details []AuthorizationDetail) bool, skew time.Duration, now time.Time) (RequestObject, error) {
-	var c requestClaims
-	key, err := jws.Verify(jws.StripSpaces(compact), RequestTyp, &c, &c.JTI)
+	c, key, err := verifiedRequest(compact)
 	if err != nil {
 		return RequestObject{}, fmt.Errorf("%w: %s", ErrRequestInvalid, err)
 	}
-	thumbprint, err := proof.Thumbprint(key.Key.(*ecdsa.PublicKey))
+	thumbprint, err := proof.Thumbprint(key)
 	if err != nil || c.Issuer == "" || c.Issuer != thumbprint {
 		return RequestObject{}, fmt.Errorf("%w: iss is not the embedded key's thumbprint", ErrRequestInvalid)
 	}

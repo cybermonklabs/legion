@@ -26,12 +26,17 @@ const initialIssuerKey = "initial"
 const issuerRefreshInterval = 30 * time.Second
 
 // issuerMaxAge is the snapshot age at which no request uses the snapshot: the request waits for a
-// new read instead, or is answered *IssuerUnavailableError. It is below the two minutes a staged
-// key waits before it may be activated, so a broker that keeps serving holds a staged key as a
-// verification key before a peer signs with it. That is the usual case only: a paused broker
-// resumes with an over-age snapshot, and the generation fence, not this timer, keeps it from
-// storing a credential signed by a superseded key.
+// new read instead, or is answered *IssuerUnavailableError. It is below IssuerActivationDelay, so
+// a broker that keeps serving holds a staged key as a verification key before a peer signs with
+// it. That is the usual case only: a paused broker resumes with an over-age snapshot, and the
+// generation fence, not this timer, keeps it from storing a credential signed by a superseded
+// key.
 const issuerMaxAge = 60 * time.Second
+
+// IssuerActivationDelay is how long after it was added a staged key may first be activated
+// (AddIssuerKey, ActivateIssuerKey): 2 minutes, past issuerMaxAge, so a broker that keeps serving
+// has read the key into its ring before a peer signs with it.
+const IssuerActivationDelay = 2 * time.Minute
 
 // issuerRetryInterval spaces the background reloads of a snapshot that is still usable, so a
 // failing primary costs one ring read in each interval and not one for each request.
@@ -47,7 +52,8 @@ type IssuerUnavailableError struct {
 }
 
 func (e *IssuerUnavailableError) Error() string {
-	return "oauthstore: no snapshot of the issuer key ring younger than 60 s could be read from the primary: " + e.Cause.Error()
+	return fmt.Sprintf("oauthstore: no snapshot of the issuer key ring younger than %d s could be read from the primary: %s",
+		issuerMaxAge/time.Second, e.Cause)
 }
 
 func (e *IssuerUnavailableError) Unwrap() error { return e.Cause }
@@ -110,8 +116,9 @@ type issuerSnapshot struct {
 	readAt     time.Time
 }
 
-// issuerRing is a store's copy of the committed ring. mu guards every field, and no one holds it
-// across a database read.
+// issuerRing is a store's copy of the committed ring. mu guards snapshot, reading and tried, and
+// no one holds it across a database read. now and read are set before the ring's first read and
+// never change after it, so they are read without mu.
 type issuerRing struct {
 	mu sync.Mutex
 	// snapshot is the last snapshot a read made, nil before the first and after this store
@@ -453,9 +460,9 @@ type IssuerKeyInfo struct {
 	VerifyUntil pgtype.Timestamptz
 }
 
-// AddIssuerKey adds a staged key of 32 random bytes, eligible for activation 2 minutes from now,
-// and answers its id. A staged key verifies at once, in every broker's next ring read, and signs
-// nothing until ActivateIssuerKey makes it the signer.
+// AddIssuerKey adds a staged key of 32 random bytes, eligible for activation IssuerActivationDelay
+// from now, and answers its id. A staged key verifies at once, in every broker's next ring read,
+// and signs nothing until ActivateIssuerKey makes it the signer.
 func (s *Store) AddIssuerKey(ctx context.Context) (string, error) {
 	secret := make([]byte, 32)
 	if _, err := rand.Read(secret); err != nil {
@@ -463,7 +470,7 @@ func (s *Store) AddIssuerKey(ctx context.Context) (string, error) {
 	}
 	id := uuid.NewString()
 	if _, err := s.pool.Exec(ctx, `insert into oauth_issuer_keys (id, secret, state, eligible_at)
-		values ($1, $2, 'staged', clock_timestamp() + interval '2 minutes')`, id, secret); err != nil {
+		values ($1, $2, 'staged', clock_timestamp() + make_interval(secs => $3))`, id, secret, IssuerActivationDelay.Seconds()); err != nil {
 		return "", fmt.Errorf("add an issuer key: %w", err)
 	}
 	return id, nil
@@ -554,7 +561,7 @@ func (s *Store) ActivateIssuerKey(ctx context.Context, id string) error {
 	case state != "staged":
 		return fmt.Errorf("oauthstore: issuer key %s is %s, and only a staged key can be activated", id, state)
 	case !eligible:
-		return fmt.Errorf("oauthstore: issuer key %s is not eligible yet: a key can be activated no sooner than 2 minutes after it was added", id)
+		return fmt.Errorf("oauthstore: issuer key %s is not eligible yet: a key can be activated no sooner than %d minutes after it was added", id, IssuerActivationDelay/time.Minute)
 	}
 	until, err := issuerUsage(ctx, tx, old)
 	if err != nil {

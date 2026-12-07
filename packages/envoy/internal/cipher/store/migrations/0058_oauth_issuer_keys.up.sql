@@ -63,4 +63,4 @@ alter table oauth_refresh_tokens add column signer_key_id text not null default 
 create index oauth_device_codes_signer on oauth_device_codes (signer_key_id, expires_at);
 create index oauth_access_tokens_signer on oauth_access_tokens (signer_key_id, expires_at) where active;
 create index oauth_narrowed_access_tokens_signer on oauth_narrowed_access_tokens (signer_key_id, expires_at) where active;
-create index oauth_refresh_tokens_signer on oauth_refresh_tokens (signer_key_id, request_id);
+create index oauth_refresh_tokens_signer on oauth_refresh_tokens (signer_key_id, expires_at) where active;

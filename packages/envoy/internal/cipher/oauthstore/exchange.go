@@ -210,10 +210,7 @@ func (s *ExchangeSession) SetClaimActor(act map[string]any) {
 	if err != nil {
 		return
 	}
-	claims.Act, err = oauthwire.ActorFrom(act)
-	if err != nil {
-		claims.Act = nil
-	}
+	claims.Act, _ = oauthwire.ActorFrom(act)
 	s.SetClaims(claims)
 }
 

@@ -34,7 +34,7 @@ func Refusals(t testing.TB, key *ecdsa.PrivateKey, typ string, payload []byte) m
 	rows["malformed compact"] = parts[0] + ".not-base64%." + parts[2]
 	rows["too few segments"] = parts[0] + "." + parts[1]
 	rows["too many segments"] = compact + ".extra"
-	rows["multiple signatures"] = marshal(t, map[string]any{
+	rows["general JSON with two signatures"] = marshal(t, map[string]any{
 		"payload": parts[1],
 		"signatures": []map[string]string{
 			{"protected": parts[0], "signature": parts[2]},
@@ -55,7 +55,7 @@ func Refusals(t testing.TB, key *ecdsa.PrivateKey, typ string, payload []byte) m
 	changeHeader("missing typ", "typ", nil)
 	changeHeader("nonstring typ", "typ", 17)
 	untyped := compactParts(t, rows["missing typ"])
-	rows["unprotected typ"] = marshal(t, map[string]any{
+	rows["flattened JSON with an unprotected typ"] = marshal(t, map[string]any{
 		"protected": untyped[0], "payload": untyped[1], "signature": untyped[2],
 		"header": map[string]string{"typ": typ},
 	})

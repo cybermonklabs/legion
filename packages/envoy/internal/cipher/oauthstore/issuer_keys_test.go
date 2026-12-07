@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"os"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	brokerstore "github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -584,15 +584,6 @@ func TestANonexpiringRefreshKeepsItsKey(t *testing.T) {
 	}
 }
 
-// issuerClock is a clock the test moves by hand, which the store's background reads read too.
-type issuerClock struct {
-	at atomic.Int64
-}
-
-func (c *issuerClock) now() time.Time { return time.Unix(0, c.at.Load()) }
-
-func (c *issuerClock) set(at time.Time) { c.at.Store(at.UnixNano()) }
-
 // heldReads is a read hook that tells the test each ring read that starts and, while paused,
 // holds each one until release, as a primary that has stopped answering does. A failing one fails
 // each read it lets through.
@@ -680,17 +671,18 @@ func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 	if _, err := s.Secret(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	clock := &issuerClock{}
+	t0 := time.Unix(1_000_000_000, 0)
+	// The store's clock, which the test moves by hand and the store's background reads read too.
+	clock := clocktest.New(t0)
 	reads := &heldReads{started: make(chan struct{}, 16)}
-	oauthstore.SetIssuerClock(s, clock.now)
+	oauthstore.SetIssuerClock(s, clock.Now)
 	oauthstore.SetIssuerReadHook(s, reads.hook)
 	t.Cleanup(reads.release)
-	t0 := time.Unix(1_000_000_000, 0)
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 	pin := func(t *testing.T, at time.Duration, ctx context.Context) pinnedRing {
 		t.Helper()
-		clock.set(t0.Add(at))
+		clock.Set(t0.Add(at))
 		return testwait.Receive(t, fmt.Sprintf("PinIssuer at %s", at), pinRing(s, ctx))
 	}
 	usable := func(t *testing.T, got pinnedRing, at, readAt time.Duration) {
@@ -735,7 +727,7 @@ func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 	unavailable(t, pin(t, 60*time.Second, canceled), 60*time.Second)
 	// A pin at 60 s whose context lasts gets the held read's snapshot once the primary answers:
 	// its age counts from 30 s, when the read started.
-	clock.set(t0.Add(60 * time.Second))
+	clock.Set(t0.Add(60 * time.Second))
 	waiting := pinRing(s, t.Context())
 	reads.release()
 	usable(t, testwait.Receive(t, "the pin at 60 s that waited for the held read", waiting), 60*time.Second, 30*time.Second)
@@ -754,14 +746,14 @@ func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 	reads.pause()
 	usable(t, pin(t, 119*time.Second, t.Context()), 119*time.Second, 89*time.Second)
 	started(t, "the reload at 119 s")
-	clock.set(t0.Add(179 * time.Second))
+	clock.Set(t0.Add(179 * time.Second))
 	reads.release()
 	settled(t)
 	reads.pause()
 	unavailable(t, pin(t, 179*time.Second, canceled), 179*time.Second)
 	started(t, "the read at 179 s, since the held read made no usable snapshot")
 	// That read is held for just under 60 s and kept: its snapshot ages from 179 s.
-	clock.set(t0.Add(239*time.Second - time.Millisecond))
+	clock.Set(t0.Add(239*time.Second - time.Millisecond))
 	reads.release()
 	settled(t)
 	usable(t, pin(t, 239*time.Second-time.Millisecond, t.Context()), 239*time.Second-time.Millisecond, 179*time.Second)
@@ -803,7 +795,7 @@ func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 	if n := countRows(t, pool, "oauth_access_tokens"); n != 0 {
 		t.Fatalf("the refused write left %d access tokens", n)
 	}
-	clock.set(t0.Add(300 * time.Second))
+	clock.Set(t0.Add(300 * time.Second))
 	resumed := pinRing(s, t.Context())
 	reads.release()
 	got := testwait.Receive(t, "the resumed broker's pin at 300 s", resumed)

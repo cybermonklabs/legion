@@ -134,9 +134,10 @@ func TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds(t *testing.T) 
 	metricsAddr := r.broker.MetricsAddr(t)
 	carried := func() [2]float64 {
 		t.Helper()
+		scrape := metricsScrape(t, metricsAddr)
 		return [2]float64{
-			scrapeMetric(t, metricsAddr, "broker_airlock_carried_calls")[""],
-			scrapeMetric(t, metricsAddr, "broker_airlock_carried_grants")[""],
+			metricSamples(t, metricsAddr, scrape, "broker_airlock_carried_calls")[""],
+			metricSamples(t, metricsAddr, scrape, "broker_airlock_carried_grants")[""],
 		}
 	}
 	token := r.grant("AIRLOCK_TOKEN")

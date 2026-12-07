@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
-	"os"
-	"os/exec"
 	"strings"
 	"testing"
 
@@ -14,17 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// runIssuerKeysWords runs the broker binary's issuer-keys with words, with BROKER_DATABASE_URL and
-// PATH as its whole environment, requires the exit code wantExit, and answers everything it printed.
+// runIssuerKeysWords runs the broker binary's issuer-keys with words (runWithDatabase), requires
+// the exit code wantExit, and answers everything it printed.
 func runIssuerKeysWords(t *testing.T, binary, databaseURL string, wantExit int, words ...string) string {
 	t.Helper()
-	cmd := exec.Command(binary, append([]string{issuerKeysCommand}, words...)...)
-	cmd.Env = []string{"BROKER_DATABASE_URL=" + databaseURL, "PATH=" + os.Getenv("PATH")}
-	out, err := cmd.CombinedOutput()
-	if exit := exitCodeOf(t, err); exit != wantExit {
-		t.Fatalf("broker %s %q exited %d, want %d:\n%s", issuerKeysCommand, words, exit, wantExit, out)
-	}
-	return string(out)
+	return runWithDatabase(t, binary, databaseURL, wantExit, append([]string{issuerKeysCommand}, words...)...)
 }
 
 // TestTheBinaryRoutesTheIssuerKeysWords drives the built binary's issuer-keys on a migrated
@@ -81,6 +73,7 @@ func TestTheBinaryRoutesTheIssuerKeysWords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var secret []byte
 		if err := rows.Scan(&secret); err != nil {
@@ -92,7 +85,6 @@ func TestTheBinaryRoutesTheIssuerKeysWords(t *testing.T) {
 			}
 		}
 	}
-	rows.Close()
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
@@ -119,14 +111,24 @@ func TestTheBinaryRoutesTheIssuerKeysWords(t *testing.T) {
 
 // TestIssuerKeysDoesNotMigrateTheDatabase: issuer-keys works on the schema the servers applied and
 // brings none up to date itself, as end-sessions does, so on an unmigrated database each word with
-// a database to read is an error, exit 1, that names the missing table, and it leaves the database
-// with no table. With no BROKER_DATABASE_URL it reads nothing and exits 1 naming the setting.
+// a database to read (list, add and activate <id>) is an error, exit 1, that names the table it
+// reads or writes first, and it leaves the database with no table. With no BROKER_DATABASE_URL it
+// reads nothing and exits 1 naming the setting.
 func TestIssuerKeysDoesNotMigrateTheDatabase(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
 	databaseURL := storetest.DatabaseURL(t)
-	if out := runIssuerKeysWords(t, binary, databaseURL, 1, "list"); !strings.Contains(out, "oauth_issuer_keys") {
-		t.Fatalf("broker %s list on an unmigrated database printed %q, want the refusal to name oauth_issuer_keys", issuerKeysCommand, out)
+	for _, row := range []struct {
+		words []string
+		table string
+	}{
+		{[]string{"list"}, "oauth_issuer_keys"},
+		{[]string{"add"}, "oauth_issuer_keys"},
+		{[]string{"activate", "no-such-key"}, "oauth_issuer_generation"},
+	} {
+		if out := runIssuerKeysWords(t, binary, databaseURL, 1, row.words...); !strings.Contains(out, row.table) {
+			t.Errorf("broker %s %q on an unmigrated database printed %q, want the refusal to name %s", issuerKeysCommand, row.words, out, row.table)
+		}
 	}
 	st, err := store.Open(context.Background(), databaseURL)
 	if err != nil {

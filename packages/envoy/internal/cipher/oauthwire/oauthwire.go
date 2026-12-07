@@ -8,8 +8,7 @@
 // introspection answer says it holds (MaxValidFor), the body, answer and bounds of a batch
 // introspection (IntrospectionBatch), the one grammar of a token's list of projects, and a token
 // session's claims, typed, with the one writer and the one reader of their stored form (Claims,
-// ReadClaims). It
-// imports nothing of the broker — only the standard library and the project-key
+// ReadClaims). It imports nothing of the broker — only the standard library and the project-key
 // rule internal/contracts generates — so the agent-secrets helper reads it without the broker's
 // storage.
 package oauthwire

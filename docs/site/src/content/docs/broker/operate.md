@@ -2597,7 +2597,7 @@ every request would leave no line at all.
 | `POST /v1/grants/{id}/values`, `POST /v1/secrets/{name}/reread` | 25 seconds | 30 seconds: `agent-secrets`, `agent-secrets-helper` and the broker's other Go clients |
 | `GET /v1/pending`, `POST /v1/grants/{id}/revoke-by-approver` | 4 seconds | 5 seconds: Dispatch, their one caller |
 | `POST /v1/oauth/device_authorization`, `POST /v1/oauth/token`, `POST /v1/oauth/revoke` | 8 seconds | 10 seconds for Dispatch's sign-in to a broker that is its issuer, the shortest; 15 seconds and more for the TypeScript client; 30 seconds for the Go clients |
-| The airlock's grant reads and hold check: those of each request on its proxy port, and those of each check of a call it carries | 25 seconds | The commands an agent runs through the airlock, whose timeouts are their own, or none |
+| The airlock's grant reads and hold check: those of each request on its proxy port, and those of each watch read of a grant that carried calls depend on ([The watch of carried calls](#the-watch-of-carried-calls)) | 25 seconds | The commands an agent runs through the airlock, whose timeouts are their own, or none |
 
 A route's bound covers its authentication, its hold check and its handler, on the edge as on the
 API port. The reread a call with no proof is answered `202` for runs after that answer, under its
@@ -2639,8 +2639,9 @@ limits the Slack token to no channel, as during an outage of Dispatch.
 The airlock's proxy port has no request bound of its own, since a call it carries to a service, a
 streamed answer or a tunnel, runs for as long as the service answers. Its grant reads and its hold
 check take the release route's bound, since what the proxy reads is that same release: those of
-one request end 25 seconds after its handler starts, and those of each check of a call it carries
-25 seconds after the check starts. Two reads of a request take 25 seconds of their own from their
+one request end 25 seconds after its handler starts, and those of each watch read of a grant that
+carried calls depend on ([The watch of carried calls](#the-watch-of-carried-calls)) 25 seconds
+after the read starts. Two reads of a request take 25 seconds of their own from their
 own start, since each comes after the proxy has read the command's body or called an upstream,
 which takes as long as the command or the upstream does: the read of the grant a leftover
 placeholder was minted for, and the read of an access token's placeholder after an Azure
@@ -3688,7 +3689,8 @@ Rotate a key in this order, with the image that serves now ([Running a subcomman
 
 2. Stage a key: `envoy-broker issuer-keys add`.
    It prints the new key's id.
-   Each serving broker reads the ring at least every 30 seconds and verifies with the staged key from its next read.
+   A request that finds its broker's copy of the ring 30 seconds old starts a new read of it, no request uses a copy 60 seconds old, and an idle broker reads nothing.
+   Each serving broker verifies with the staged key from its next read.
    The key can be activated 2 minutes after it was added.
 
 3. Activate it: `envoy-broker issuer-keys activate <id>`.

@@ -13,10 +13,10 @@
 // *oauth2.DefaultSession or the *ExchangeSession an exchanged token runs on. Every machine
 // login's token row names the launcher credential its session's credential_id claim carries
 // (oauthwire.Claims.CredentialID), so EndCredential ends a revoked credential's tokens in the
-// revoke's own transaction. A token
-// exchanged for a machine access token names the same credential, because the library reads the
-// subject token's session into the session the new token is issued on; one exchanged for a pod's
-// or a workflow run's token follows no login and its row names none.
+// revoke's own transaction. A token exchanged for a machine access token names the same
+// credential, because the library reads the subject token's session into the session the new
+// token is issued on; one exchanged for a pod's or a workflow run's token follows no login and its
+// row names none.
 //
 // Every method runs in the transaction the context carries (WithTx, or BeginTX), and on the pool
 // when it carries none.
@@ -448,7 +448,7 @@ func (s *Store) hydrate(ctx context.Context, raw []byte, session oauth2.Session,
 // login's tokens are issued only after an approval, which names the credential, so a session of
 // that client naming none, or naming it as anything but a string, is still an error: its row would
 // hold no credential a revoke could end it by. Any other claim that does not read is its reader's
-// to refuse (oauth.Provider.Introspect), as it always was.
+// to refuse (oauth.Provider.Introspect).
 func credentialOf(request oauth2.Requester, session *oauth2.DefaultSession) (string, error) {
 	claims, err := oauthwire.ReadClaims(session.Extra)
 	if claims.CredentialID != "" {
@@ -832,9 +832,11 @@ func (s *Store) clampNarrowed(ctx context.Context, exchanged *ExchangeSession, s
 // revoke both end the credential, a revoke of the login's token deactivates that token, and a
 // retire deletes it, on every broker build, so each of them ends the narrowed token too.
 //
-// It is the one text of that rule. Introspection reads it (accessTokenRow, which
-// GetAccessTokenSession and GetAccessTokenSessions share), and so does the count of the tokens a
-// sign-in revoke ends (store.RevokePersonSignInTx), so a change to it changes all of them alike.
+// Introspection reads it (accessTokenRow, which GetAccessTokenSession and GetAccessTokenSessions
+// share), and so does the count of the tokens a sign-in revoke ends (store.RevokePersonSignInTx),
+// so a change to it changes all of them alike. The issuer ring's count of what a key still
+// verifies (outstandingIssuerUsage) spells out a looser copy of the rule, which ends no token at
+// its launcher credential's expiry: a change that lets a narrowed token live longer changes both.
 const NarrowedLive = `n.active and n.expires_at > now()
 	and (n.credential_id is null or exists (select 1 from launcher_credentials c
 		where c.id = n.credential_id and c.revoked_at is null and c.expires_at > now()))

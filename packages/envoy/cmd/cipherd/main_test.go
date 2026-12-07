@@ -868,8 +868,16 @@ func scrapeMetric(t *testing.T, addr, metric string) map[string]float64 {
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET http://%s/metrics = %d, %v; want 200:\n%s", addr, resp.StatusCode, err, body)
 	}
+	return metricSamples(t, addr, string(body), metric)
+}
+
+// metricSamples is each sample of metric in scrape, the body of a GET /metrics at addr, by the
+// label text between its braces, as scrapeMetric answers them, so one scrape serves every series
+// a caller reads from it.
+func metricSamples(t *testing.T, addr, scrape, metric string) map[string]float64 {
+	t.Helper()
 	samples := map[string]float64{}
-	for line := range strings.Lines(string(body)) {
+	for line := range strings.Lines(scrape) {
 		line = strings.TrimSuffix(line, "\n")
 		// The value is the line's last field: a label value may hold a space, never a line's end.
 		cut := strings.LastIndexByte(line, ' ')

@@ -20,7 +20,7 @@ import (
 const issuerKeysCommand = "issuer-keys"
 
 // issuerKeysUsage is the line each malformed issuer-keys command is refused with, exit 2.
-const issuerKeysUsage = "broker: usage: broker issuer-keys add | activate <id> | list"
+const issuerKeysUsage = "broker: usage: broker " + issuerKeysCommand + " add | activate <id> | list"
 
 // runIssuerKeys runs issuer-keys with args, the words after it, and answers its exit code: 0 once
 // the word has done what it says; 1 when it could not, such as with no BROKER_DATABASE_URL, a
@@ -28,8 +28,9 @@ const issuerKeysUsage = "broker: usage: broker issuer-keys add | activate <id> |
 // it reads anything, for words of no form it takes.
 //
 //   - add stages a new random 32-byte key and prints its id. Each serving broker verifies with it
-//     from its next read of the ring, at most 60 s later, and it can be activated 2 minutes after
-//     it was added (oauthstore.Store.AddIssuerKey).
+//     from its next read of the ring, which it makes before a request would use a copy 60 s old,
+//     and it can be activated oauthstore.IssuerActivationDelay (2 minutes) after it was added
+//     (oauthstore.Store.AddIssuerKey).
 //   - activate <id> makes that staged key the signer behind the generation fence, and keeps the
 //     key it replaces for verification until the last credential that key signed has ended
 //     (oauthstore.Store.ActivateIssuerKey). Activate only once every serving broker runs a build
@@ -67,7 +68,7 @@ func runIssuerKeys(ctx context.Context, args []string, stdout, stderr io.Writer)
 		if err != nil {
 			return failed(err)
 		}
-		fmt.Fprintf(stdout, "%s: staged key %s, which can be activated 2 minutes from now\n", issuerKeysCommand, id)
+		fmt.Fprintf(stdout, "%s: staged key %s, which can be activated %d minutes from now\n", issuerKeysCommand, id, oauthstore.IssuerActivationDelay/time.Minute)
 	case "activate":
 		if err := keys.ActivateIssuerKey(ctx, args[1]); err != nil {
 			return failed(err)

@@ -716,11 +716,10 @@ func (s *Service) readServiceDenier(ctx context.Context, recordID, login string)
 // and, for a Dispatch sign-in, the scopes its person approved (scopes, non-nil;
 // oauthwire.Claims.DispatchScopes), which every token the login is issued then carries, so its
 // refresh and its trade read them from the token through the one reader (oauthwire.ReadClaims). A
-// record
-// with no device code (oauth2.ErrNotFound: one an earlier broker's POST /v1/launcher-credentials
-// opened, still pending at the deploy) has nothing to record; a device code past its lifetime
-// (oauth2.ErrInvalidGrant) is ErrLoginExpired, and the decision rolls back. A broker with no OAuth
-// provider records nothing.
+// record with no device code (oauth2.ErrNotFound: one an earlier broker's
+// POST /v1/launcher-credentials opened, still pending at the deploy) has nothing to record; a
+// device code past its lifetime (oauth2.ErrInvalidGrant) is ErrLoginExpired, and the decision
+// rolls back. A broker with no OAuth provider records nothing.
 func (s *Service) decideDevice(ctx context.Context, tx pgx.Tx, code string, approve bool, recordID string, credID *string, scopes *[]string, login, host string) error {
 	if s.OAuth == nil {
 		return nil

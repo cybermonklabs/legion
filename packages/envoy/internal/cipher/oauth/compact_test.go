@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/jws/jwstest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/dpopproof"
 )
 
@@ -43,10 +44,10 @@ func TestAJSONSerializedProofKeyIsRefused(t *testing.T) {
 	}
 	controls := jwstest.CompactControls(t, compact)
 	refusals := jwstest.Refusals(t, key, "dpop+jwt", parsed.UnsafePayloadWithoutVerification())
-	for _, typ := range []string{"agent-secrets-proof+jwt", "agent-secrets-request+jwt"} {
+	for _, typ := range []string{"agent-secrets-proof+jwt", record.RequestTyp} {
 		refusals["cross-profile "+typ] = jwstest.Sign(t, key, typ, parsed.UnsafePayloadWithoutVerification())
 	}
-	// Authelia's prior reader accepts outer whitespace, not an internal space or tab.
+	// proofKey trims only the ends, so an internal space or tab is refused.
 	for _, name := range []string{"compact with payload space", "compact with signature tab"} {
 		refusals[name] = controls[name]
 		delete(controls, name)

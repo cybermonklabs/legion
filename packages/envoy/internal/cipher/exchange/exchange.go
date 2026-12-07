@@ -114,8 +114,9 @@ const (
 // for it is minted on a check that read the broker's earlier answer that they see the project, at
 // most projectaccess.CacheTTL (30 s) after the removal, and since its lifetime counts from that
 // check's return and not from its mint (oauthstore.ExchangeSession.StartAccessLifetime), it ends
-// at most 30 + 270 = 300 seconds after the removal; the edge listener's live check closes its
-// socket within 25 seconds more, so the person keeps nothing of the project past 325 seconds
+// at most 30 + 270 = 300 seconds after the removal; the edge listener's live check, every 20
+// seconds against an answer it keeps for at most oauthwire.MaxValidFor (8 seconds), closes its
+// socket within 28 seconds more, so the person keeps nothing of the project past 328 seconds
 // (TestARestrictedTokenEndsWithinTheBound holds the sum). Dispatch's revocation of the member's
 // machine logins, which it pays after the removal commits, ends their refresh and their tokens
 // sooner, never later.

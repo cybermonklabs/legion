@@ -133,23 +133,28 @@ const policyRefresh = 5 * time.Minute
 const rereadListenWait = 5 * time.Second
 
 // oauthSecretTimeout bounds oauthstore.Store.Secret, one of the boot calls that run after the
-// bind: an insert ... on conflict do nothing and a select on a one-row table. It needs a bound
-// of its own because it runs on serving, which no signal cancels - a pod the load balancer may
-// already be sending requests to has to drain rather than die mid-request - and a hang there is
-// a pod holding a bound listening socket with no srv.Serve behind it until the kubelet's SIGKILL
-// at the end of the grace period. Ten seconds is far above any contention two statements against
-// a one-row table ever meet, and far below the 60-second shutdownTimeout the grace period
+// bind: a select of the issuer ring's signer (the one-row oauth_issuer_generation joined to its
+// key in oauth_issuer_keys), and on a fresh database, whose ring has no signer yet, an insert ...
+// on conflict do nothing into the one-row oauth_provider_secret, whose trigger writes the ring's
+// first key and generation (migration 0058), and the same select again. It needs a bound of its
+// own because it runs on serving, which no signal cancels - a pod the load balancer may already
+// be sending requests to has to drain rather than die mid-request - and a hang there is a pod
+// holding a bound listening socket with no srv.Serve behind it until the kubelet's SIGKILL at the
+// end of the grace period. Ten seconds is far above any contention those statements, each on a
+// table of a row or a few, ever meet, and far below the 60-second shutdownTimeout the grace period
 // already has to cover, so it can only fire on a database that has stopped answering.
 //
-// The headroom is measured, not assumed. Two sessions running these two statements at the same
-// moment against a fresh database - the contention a cold two-pod boot makes on
-// oauth_provider_secret, where both pods insert the row and one of them loses - take 2.7-6.3 ms
-// for the session that waits and 0.8-1.5 ms for the one that does not, over five runs: three
-// orders of magnitude inside this bound. The caveat belongs with the figure. That was measured
-// with psql against a one-row table of the same shape rather than through the broker's own pgx
-// call on the migrated schema, so it is the order of magnitude of the contention and not the
-// whole cost of the call. oauth_secret_timeout_test.go measures the call itself, and asserts a
-// margin rather than a duration.
+// The headroom is measured, not assumed, though for the call as it stood before the ring: an
+// insert ... on conflict do nothing and a select on oauth_provider_secret. Two sessions running
+// those two statements at the same moment against a fresh database - the contention a cold
+// two-pod boot makes on oauth_provider_secret, where both pods insert the row and one of them
+// loses - take 2.7-6.3 ms for the session that waits and 0.8-1.5 ms for the one that does not,
+// over five runs: three orders of magnitude inside this bound. The caveat belongs with the
+// figures. They measured only those two statements, not the ring's select or the insert's
+// trigger, and with psql against a one-row table of the same shape rather than through the
+// broker's own pgx call on the migrated schema, so they are the order of magnitude of the
+// contention and not the whole cost of the call. oauth_secret_timeout_test.go measures the call
+// itself, and asserts a margin rather than a duration.
 const oauthSecretTimeout = 10 * time.Second
 
 // clientCheckInterval is how often the broker asks its sign-in provider whether that provider

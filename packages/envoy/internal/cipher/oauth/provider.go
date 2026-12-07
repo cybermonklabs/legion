@@ -166,10 +166,18 @@ func (p *Provider) GrantTypes() []string { return slices.Clone(p.grantTypes) }
 // what this deployment accepts rather than what the broker could accept.
 func (p *Provider) SubjectTokenTypes() []string { return slices.Clone(p.subjectTokenTypes) }
 
-// DPoPSigningAlgorithms is every asymmetric algorithm a DPoP proof presented to this provider
-// may be signed with (RFC 9449's dpop_signing_alg_values_supported), read from the composed
-// configuration, so a client told one of these is told what the proof check will actually take.
+// DPoPSigningAlgorithms is every algorithm a DPoP proof presented to this provider may be signed
+// with (RFC 9449's dpop_signing_alg_values_supported), ES256 alone (dpopAlgorithm), read from the
+// composed configuration, so a client told one of these is told what the proof check will
+// actually take.
 func (p *Provider) DPoPSigningAlgorithms() []string { return slices.Clone(p.dpopAlgorithms) }
+
+// dpopAlgorithm is the one algorithm a DPoP proof, and a DPoP-Holder proof (holderKey), may be
+// signed with: ES256, which both Cipher clients sign with alone, and the one the broker's reread
+// of a trade's proof verifies (proofKey, jws.Verify). The library takes every asymmetric algorithm
+// unless told otherwise, so a proof of another one would pass its check and then fail that reread,
+// a server error; held to this one, the library refuses it 400 invalid_dpop_proof.
+const dpopAlgorithm = "ES256"
 
 // ErrLoginEnded is the TokenHooks.Before error (wrapped or not) that refuses a token request
 // invalid_grant: the machine login has ended, so its client stops using it. Any other Before error
@@ -317,6 +325,7 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		// that window the broker's own.
 		DPoPClockSkew:             c.ProofSkew,
 		DPoPProofLifespan:         time.Second,
+		DPoPAllowedJWSAlgorithms:  []string{dpopAlgorithm},
 		RFC8693TokenTypes:         c.Exchange.tokenTypes(context.Background()),
 		DefaultRequestedTokenType: tokenTypeAccessToken,
 	}
@@ -454,18 +463,18 @@ func requestedDeviceScope(request oauth2.DeviceAuthorizeRequester) (string, erro
 // NormalizeUserCode applies), in the transaction ctx carries when it carries one. An approval
 // grants the requested device scope and gives the login's session claims, written through the one
 // writer (oauthwire.Claims.WriteExtra), whose Operator is its subject and which every token the
-// login is issued carries. A code no device login waits on
-// (none was issued, or its machine already holds its tokens) is oauth2.ErrNotFound; one already
-// decided or expired is oauth2.ErrInvalidGrant.
+// login is issued carries. A code no device login waits on (none was issued, or its machine
+// already holds its tokens) is oauth2.ErrNotFound; one already decided or expired is
+// oauth2.ErrInvalidGrant.
 //
 // It pins the issuer ring first, and answers an unreadable ring as
 // *oauthstore.IssuerUnavailableError before any lookup. The typed code is matched under every key
-// of the ring at once
-// (oauthstore.Store.MatchUserCodeSignature), so a code issued under a key that a rotation has
-// since replaced is still found. That one match is what both lookups read: the preliminary one
-// here and the library's user authorization after it (codeStrategy.RFC8628UserCodeSignature). A
-// code that matches two live authorizations approves neither. The matched key does not sign the
-// login's tokens: the token request that redeems the code pins its own signer.
+// of the ring at once (oauthstore.Store.MatchUserCodeSignature), so a code issued under a key that
+// a rotation has since replaced is still found. That one match is what both lookups read: the
+// preliminary one here and the library's user authorization after it
+// (codeStrategy.RFC8628UserCodeSignature). A code that matches two live authorizations approves
+// neither. The matched key does not sign the login's tokens: the token request that redeems the
+// code pins its own signer.
 func (p *Provider) ApproveDevice(ctx context.Context, userCode string, approved bool, claims oauthwire.Claims) error {
 	ctx, err := p.pinIssuer(ctx)
 	if err != nil {

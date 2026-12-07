@@ -85,9 +85,9 @@ func (p *Provider) grantApprove(ctx context.Context, session *oauthstore.Exchang
 	if err != nil {
 		return nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
-	claims, err := session.Claims()
+	claims, err := decidedClaims(session)
 	if err != nil {
-		return nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+		return nil, err
 	}
 	// The grant holds no projects: its token approves, and a person's approval names none.
 	claims.Projects = nil

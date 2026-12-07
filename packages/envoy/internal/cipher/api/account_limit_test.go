@@ -363,8 +363,8 @@ func TestAFloodedPageAnswersThePagesOwn429AndNamesNoToken(t *testing.T) {
 		}
 		requirePageLimitHeaders(t, headers)
 		text := string(body)
-		if !strings.Contains(text, "<html") {
-			t.Errorf("GET %s past the bucket answered:\n%s\nwant HTML", path, text)
+		if !strings.Contains(text, "<html") || !strings.Contains(text, "Too many requests") {
+			t.Errorf("GET %s past the bucket answered:\n%s\nwant the page's own refusal page", path, text)
 		}
 		for _, word := range []string{"serviceaccount", "token"} {
 			if strings.Contains(strings.ToLower(text), word) {

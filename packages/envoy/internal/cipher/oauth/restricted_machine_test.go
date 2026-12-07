@@ -18,19 +18,22 @@ import (
 )
 
 // edgeLiveCheck is how long after a token ends the edge listener closes a socket it opened: its
-// 20 s check of the token plus the 5 s its verifier keeps an answer (the relay socket's contract).
-const edgeLiveCheck = 25 * time.Second
+// check of the token every 20 s (cmd/listener's relaySocketCheckDefault, which this package cannot
+// import) plus the longest its verifier keeps the broker's answer, the answer's validity
+// (oauthwire.MaxValidFor) from the send of the introspection that produced it.
+const edgeLiveCheck = 20*time.Second + oauthwire.MaxValidFor
 
 // TestARestrictedTokenEndsWithinTheBound holds the arithmetic of the bound on a removal from an
 // access list: the broker's cache of Dispatch's answer that a person sees the project, then the
-// restricted token's lifetime, then the edge listener's live check, end at most 325 seconds after
+// restricted token's lifetime, then the edge listener's live check, end at most 328 seconds after
 // the removal. It holds with no revoke at all, since every trade is checked against Dispatch; the
 // revocation Dispatch pays after the removal commits only ends the person's tokens sooner.
 //
-// Control: RestrictedLifetime at five minutes, and the sum is 5m55s and the row fails naming it.
+// Controls: RestrictedLifetime at five minutes, and the sum is 5m58s and the row fails naming it;
+// oauthwire.MaxValidFor at nine seconds, and the sum is 5m29s and the row fails naming it.
 func TestARestrictedTokenEndsWithinTheBound(t *testing.T) {
-	if sum := projectaccess.CacheTTL + exchange.RestrictedLifetime + edgeLiveCheck; sum > 325*time.Second {
-		t.Fatalf("the cache (%s), the restricted lifetime (%s) and the edge's check (%s) sum to %s, want at most 5m25s",
+	if sum := projectaccess.CacheTTL + exchange.RestrictedLifetime + edgeLiveCheck; sum > 328*time.Second {
+		t.Fatalf("the cache (%s), the restricted lifetime (%s) and the edge's check (%s) sum to %s, want at most 5m28s",
 			projectaccess.CacheTTL, exchange.RestrictedLifetime, edgeLiveCheck, sum)
 	}
 }

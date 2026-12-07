@@ -146,8 +146,8 @@ func ActorFrom(act map[string]any) (*Actor, error) {
 	return readActor(act)
 }
 
-// claim is a as the claim map the library writes and reads: sub, client_id and the nested act,
-// each only when set.
+// claim is a written as the claim map the library writes and reads: sub, client_id and the nested
+// act, each only when set.
 func (a *Actor) claim() map[string]any {
 	out := map[string]any{}
 	if a.Subject != "" {

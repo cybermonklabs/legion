@@ -232,8 +232,8 @@ func TestForgedSignatureFails(t *testing.T) {
 	forged := base64.RawURLEncoding.EncodeToString(forgedProtected) + "." + parts[1] + "." + parts[2]
 
 	_, err = v.Verify(context.Background(), forged, "POST", "https://secrets.test/v1/requests", now)
-	if !errors.Is(err, ErrInvalid) {
-		t.Fatalf("forged signature (embedded key not the actual signer) must be rejected with ErrInvalid, got %v", err)
+	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "signature does not verify") {
+		t.Fatalf("forged signature (embedded key not the actual signer) must be rejected with ErrInvalid saying the signature does not verify, got %v", err)
 	}
 }
 

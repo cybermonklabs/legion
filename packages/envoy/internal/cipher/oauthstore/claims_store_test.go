@@ -166,18 +166,8 @@ func claimsStores(s *oauthstore.Store, pool *pgxpool.Pool, credential string) []
 	}, {
 		name: "a device code",
 		write: func(t *testing.T, ctx context.Context, id string, claims oauthwire.Claims) (oauthwire.Claims, map[string]any) {
-			client, err := s.GetClient(ctx, oauthwire.ClientID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			request := oauth2.NewDeviceAuthorizeRequest()
-			request.Client = client
-			request.SetDeviceCodeSignature(id)
-			request.SetUserCodeSignature(id + "-user")
-			session := &oauth2.DefaultSession{Extra: claims.Extra()}
-			session.SetExpiresAt(oauth2.DeviceCode, time.Now().Add(time.Hour))
-			session.SetExpiresAt(oauth2.UserCode, time.Now().Add(time.Hour))
-			request.SetSession(session)
+			request := deviceRequest(t, s, id, time.Now().Add(time.Hour))
+			request.GetSession().(*oauth2.DefaultSession).Extra = claims.Extra()
 			if err := s.CreateDeviceCodeSession(ctx, id, request); err != nil {
 				t.Fatalf("CreateDeviceCodeSession: %v", err)
 			}

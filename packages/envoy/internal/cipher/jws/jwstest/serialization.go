@@ -32,8 +32,9 @@ func JSONSerializations(t testing.TB, compact string) map[string]string {
 	}
 }
 
-// CompactControls includes internal/oidc's whiteSpaced cases: every whitespace form the old
-// ParseSigned reader accepted must still work when only JSON serialization is refused.
+// CompactControls is compact and its whitespace forms, internal/oidc's whiteSpaced cases: a reader
+// that strips every space (jws.StripSpaces) takes each of them and refuses only a JSON
+// serialization.
 func CompactControls(t testing.TB, compact string) map[string]string {
 	t.Helper()
 	parts := compactParts(t, compact)
