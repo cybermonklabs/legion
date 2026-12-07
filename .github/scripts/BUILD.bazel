@@ -358,7 +358,9 @@ harness_test(
 # if:, the deep job's call and its model legs' group in ci-job-formal-models.yaml, beside
 # tests-closed.yaml's group, large-pr-lanes.yaml's call and the draft/ready jobs (Decision 47);
 # and dispatch-browser-nightly.yaml's group and jobs, its guard's step run through bash, and the
-# ci.yaml request its warning names, whose job configurations.json holds to a source job.
+# ci.yaml request its warning names, whose job configurations.json holds to a source job; and the
+# shard job's row lists (Decision 49): its steps run in order, identity-out.sh and the listing
+# step through bash and each upload by a stand-in, over Bazel's own captured cold invocation.
 # .github/scripts is in no workspace, so the run installs from the root manifest alone, whose
 # devDependencies hold @actions/expressions and yaml.
 bun_test(
@@ -366,12 +368,14 @@ bun_test(
     srcs = ["ci-run-expressions.test.ts"],
     bun_args = ["./.github/scripts/ci-run-expressions.test.ts"],
     data = [
+        "identity-out.sh",
         "//:.github/ci/configurations.json",
         "//:.github/workflows/ci-job-formal-models.yaml",
         "//:.github/workflows/ci.yaml",
         "//:.github/workflows/dispatch-browser-nightly.yaml",
         "//:.github/workflows/large-pr-lanes.yaml",
         "//:.github/workflows/tests-closed.yaml",
+        "//tools/bazelci:browser_report_fixtures",
     ],
     directory = "",
     script = None,

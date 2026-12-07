@@ -2852,7 +2852,7 @@ Anyone signed in to GitHub can download a public repository's artifacts as soon 
 - The step's `env:` names each upload's paths in `UPLOADS`, one `<key> <path>` line each, and the step writes each key's paths as its output `<key>`, which that upload's `path:` reads, so the check and the upload read one list.
 
 - On a hit it prints the file, the name of the variable and a count of lines, never a value, and fails.
-  Each upload of the job runs only where the check's outcome is `success`, so a job with a hit uploads nothing.
+  Each upload runs only where the check whose outputs it reads its paths from passed, so no upload takes a file with a hit.
 
 - Each value comes from a repository secret, or from the sign-in's outputs, which `aws-actions/configure-aws-credentials` masks, so the job's log shows `***` in place of each with no `::add-mask::` step.
   That the log shows `***` for an echoed dummy is the runner's behavior: the control of the real run shows it, and no harness can.
@@ -2862,7 +2862,12 @@ A job holds such a value when it passes a cache input to setup-bazel or signs in
 `.github/workflows/cache-upload.yaml#upload` is the one job that holds the writer role, with the bucket and the writer's session.
 A job that runs the check and holds no value passes it, so the rule names no list of jobs, and no list has to follow the workflows.
 In `changes`, the shard plan's upload follows the planner invocation's collection and the check, so the check reads the files of all three uploads, and the plan is still uploaded wherever the plan step passed.
+In `shard`, the row lists' upload comes before the row comparison, which downloads it, and the comparison's one Bazel invocation reads the remote cache, so both come before the reader stops and the job's check after it (.github/ci-notes/dispatch-browser.md#why-each-shard-entry-compares-the-full-lane-shard-targets-row-ids).
+So the row lists have a check of their own just before their upload, "Check that no row list holds a value of the cache's identity", over exactly those files: the step before it names each row list, one `rows <path>` line each, since the check expands no glob, and the upload's `path:` reads that check's output `rows`.
+An entry whose results hold no row list runs neither that check nor that upload.
+The job's check still reads the results, which hold the row lists and the comparison's invocation, and the cache, before their uploads, so a value in a row list fails both checks and the job uploads nothing.
 On the step "Check that no file this job uploads holds a value of the cache's identity", in each job that runs it:
-Every upload of the job reads its paths from this step's outputs, and runs only where it passed.
+Every upload of the job reads its paths from this step's outputs, and runs only where it passed, but for the row lists' upload in `shard`, which reads its paths from its own check and runs only where that check passed.
 
 `.github/scripts/identity-out.test.sh` holds the cases, with dummy values, over Bazel's own captured cold invocation of `tools/bazelci/testdata` (its `bep.json` with the `--client_env` entries Bazel writes, its compact execution log, its test logs and its disk cache's blobs).
+The shard job's cases are `.github/scripts/ci-run-expressions.test.ts`'s (Decision 49): they run the shard job of ci.yaml, each step in its order with its `if:` and its expressions evaluated by GitHub's own library, with the real check and a stand-in upload that keeps each file it would send: a value planted in a row list fails the check before the lists' upload, and the job uploads nothing; clean lists reach `browser-rows-<entry>-<attempt>`, each once; and an entry with no row list uploads none.

@@ -474,14 +474,35 @@ jobs:
           "$RUNNER_TEMP/bazel-ci-bin/bazel-cache" daily --events "$RUNNER_TEMP/bazel-results"
           --bucket "$LEGION_CACHE_BUCKET" --region "$LEGION_CACHE_REGION"
           --request-record "$RUNNER_TEMP/bazel-s3-requests"
-      # The full-lane shard targets' row lists, from the native results' testlogs/dNNNNNN/test.outputs/rows.
+      # The full-lane shard targets' row lists, from the native results' testlogs/dNNNNNN/test.outputs/rows,
+      # one path a line for their own check, which expands no glob and whose output their upload reads.
       # why: .github/ci-notes/dispatch-browser.md#why-each-shard-entry-compares-the-full-lane-shard-targets-row-ids
-      - name: Keep this entry's browser row lists
+      - name: List this entry's browser row lists
+        id: row-lists
         if: always()
+        run: |
+          shopt -s nullglob
+          lists=("$RUNNER_TEMP"/bazel-results/*-0000/testlogs/*/test.outputs/rows/shard-*.jsonl)
+          [ "${#lists[@]}" -gt 0 ] || exit 0
+          { echo 'uploads<<row-lists'; printf 'rows %s\n' "${lists[@]}"; echo row-lists; } >> "$GITHUB_OUTPUT"
+      # why: .github/ci-notes/ci.md#no-upload-holds-a-value-of-the-caches-identity
+      - name: Check that no row list holds a value of the cache's identity
+        id: identity-rows
+        if: ${{ always() && steps.row-lists.outputs.uploads }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ steps.bazel.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.bazel.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.bazel.outputs.aws-session-token }}
+          LEGION_CACHE_BUCKET: ${{ secrets.LEGION_CACHE_BUCKET }}
+          LEGION_CACHE_READER_ROLE: ${{ secrets.LEGION_CACHE_READER_ROLE }}
+          UPLOADS: ${{ steps.row-lists.outputs.uploads }}
+        run: .github/scripts/identity-out.sh
+      - name: Keep this entry's browser row lists
+        if: ${{ always() && steps.identity-rows.outcome == 'success' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: browser-rows-${{ matrix.entry.entry }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/bazel-results/*-0000/testlogs/*/test.outputs/rows/shard-*.jsonl
+          path: ${{ steps.identity-rows.outputs.rows }}
           if-no-files-found: ignore
       # The rule each entry acts by: .github/scripts/shard-owed.sh's header.
       - name: Compare the full-lane shard targets' row ids

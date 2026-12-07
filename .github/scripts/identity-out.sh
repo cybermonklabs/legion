@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The check that no file a job uploads holds a value of the cache's identity (R22): the step just
-# before the job's first actions/upload-artifact. On any hit it fails, and each upload of the job
-# runs only where it passed, so nothing is uploaded.
+# before the job's first actions/upload-artifact, and again before a later upload of files it did
+# not read. On any hit it fails, and each upload that reads its paths from it runs only where it
+# passed, so no file with a hit is uploaded.
 # why: .github/ci-notes/ci.md#no-upload-holds-a-value-of-the-caches-identity
 #
 # The step's env holds:

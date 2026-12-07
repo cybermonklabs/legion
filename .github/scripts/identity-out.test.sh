@@ -5,6 +5,9 @@
 # (its bep.json with the --client_env entries Bazel writes, its compact execution log, its test
 # logs and its disk cache's blobs), the files setup-bazel's --config=ci lines have a job keep.
 #
+# The shard job's row-list cases, which run ci.yaml's shard job with this check and a stand-in
+# upload, are .github/scripts/ci-run-expressions.test.ts's (Decision 49).
+#
 # That the runner's log shows *** for a masked value is GitHub's runner's behavior, which no
 # harness can show: the real run's control step that echoes the dummy token shows it.
 #
