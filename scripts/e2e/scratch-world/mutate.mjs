@@ -103,7 +103,9 @@ let source = readFileSync(path, "utf8");
 for (const edit of mutation.edits) {
   const found = source.split(edit.find).length - 1;
   if (found !== 1) {
-    console.error(`mutate: ${mutation.file} holds the line to mutate ${found} times, not once: ${JSON.stringify(edit.find)}`);
+    console.error(
+      `mutate: ${mutation.file} holds the line to mutate ${found} times, not once: ${JSON.stringify(edit.find)}`
+    );
     process.exit(1);
   }
   source = source.replace(edit.find, edit.with);
