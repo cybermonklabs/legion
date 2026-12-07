@@ -196,7 +196,7 @@ func TestWindowRanksIssuesOfAnyProjectsInOneOrder(t *testing.T) {
 		{"a board place above, across projects", issueAt("OTHER", 40), issueAt("ACME", 50), "OTHER-40 at board rank 0040"},
 		// L, at place 90, is an unfinished prerequisite of OTHER-10, at place 10; K is at place 50.
 		{"a start prerequisite at the rank of the issue that waits on it", inherits(issueAt("ACME", 90), issueAt("OTHER", 10)), issueAt("ACME", 50),
-			"ACME-90 at board rank 0090, inheriting the rank of OTHER-10 at board rank 0010, which waits on it"},
+			"ACME-90 at board rank 0090, inheriting the rank of OTHER-10 at board rank 0010, which waits on it through blocked_by"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := window(pull(1, row.high), pull(2, row.low))

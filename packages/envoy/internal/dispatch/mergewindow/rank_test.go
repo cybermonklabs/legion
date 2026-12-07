@@ -134,7 +134,7 @@ func TestTheEvaluatorRanksByTheLoadersEffectiveRank(t *testing.T) {
 	h.Pass()
 	posted := w.require(t, "L at the rank of OTHER-10, which waits on it", create(l, "success", freeTitle(1)), create(k, "failure", "Held by #1"))
 	for _, p := range posted {
-		if p.Head == k && !strings.Contains(p.Summary, "#1 (ACME-90 at board rank 0090, inheriting the rank of OTHER-10 at board rank 0010, which waits on it;") {
+		if p.Head == k && !strings.Contains(p.Summary, "#1 (ACME-90 at board rank 0090, inheriting the rank of OTHER-10 at board rank 0010, which waits on it through blocked_by;") {
 			t.Fatalf("K's summary %q does not name the rank L inherits", p.Summary)
 		}
 	}
@@ -145,4 +145,98 @@ func TestTheEvaluatorRanksByTheLoadersEffectiveRank(t *testing.T) {
 	h.Pass()
 	unread := "Not judged: the delivery rank of ACME-50, the Dispatch issue of #2 (the dependency closure exceeds the delivery rank issue limit)"
 	w.require(t, "K's rank past the loader's bound", create(l, "failure", unread), create(k, "failure", unread))
+}
+
+// The check run GitHub shows every reader of the repository names nothing of an issue of a
+// private project (dispatch://INFRA-6648/spec R4). L (ACME-90, #1) is an unfinished start
+// prerequisite of PRIV-10, of the private project PRIV, at board rank R0010, and the unrelated K
+// (ACME-50, #2) conflicts with it: L takes PRIV-10's rank, so it holds K, and each run says that
+// L inherits a higher rank, while no title or summary names PRIV-10, its project or its board
+// rank. Once PRIV is public, each run's summary is patched to name PRIV-10 at its board rank.
+// Board ranks start with R, which no commit's hexadecimal name holds, so a summary holds R0010
+// only where it names that rank.
+func TestTheCheckRunNamesNoRankSourceOfAPrivateProject(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	w := &writes{h: h}
+	h.Exec(`insert into projects (key, name, default_assignee, visibility) values ('PRIV', 'PRIV', 'alice', 'private')`)
+	h.Issue("PRIV-10", "PRIV", -1, "R0010")
+	h.Issue("ACME-90", "ACME", -1, "R0090")
+	h.Issue("ACME-50", "ACME", -1, "R0050")
+	h.BlockedBy("PRIV-10", "ACME-90")
+	base := h.Origin.SHA("main")
+	l := h.Commit(base, "l edits s", map[string]string{"s.txt": "l\n"})
+	k := h.Commit(base, "k edits s", map[string]string{"s.txt": "k\n"})
+	for n, head := range map[int]string{1: l, 2: k} {
+		h.Open(n, map[int]string{1: "ACME-90", 2: "ACME-50"}[n], head, fmt.Sprintf("b%d", n), "main")
+		h.Approve(n, head)
+		h.Settle(n, head)
+	}
+	h.Pass()
+	unnamed := "#1 (ACME-90 at board rank R0090, inheriting a higher rank from an unfinished issue that waits on it through blocked_by;"
+	for _, p := range w.require(t, "L at the rank of the private PRIV-10", create(l, "success", freeTitle(1)), create(k, "failure", "Held by #1")) {
+		for _, private := range []string{"PRIV", "R0010"} {
+			if strings.Contains(p.Title, private) || strings.Contains(p.Summary, private) {
+				t.Fatalf("the run at %s, %q, reads %q: it names %s of the private PRIV-10", p.Head, p.Title, p.Summary, private)
+			}
+		}
+		if !strings.Contains(p.Summary, unnamed) {
+			t.Fatalf("the run at %s reads %q; want L's rank inherited from an issue it does not name", p.Head, p.Summary)
+		}
+	}
+	h.Exec(`update projects set visibility = 'public' where key = 'PRIV'`)
+	h.Pass()
+	named := "#1 (ACME-90 at board rank R0090, inheriting the rank of PRIV-10 at board rank R0010, which waits on it through blocked_by;"
+	for _, p := range w.require(t, "PRIV public", patch(l), patch(k)) {
+		if !strings.Contains(p.Summary, named) {
+			t.Fatalf("the run at %s reads %q; want L's rank inherited from PRIV-10, named at its board rank", p.Head, p.Summary)
+		}
+	}
+}
+
+// The check run names a pull request's own issue of a private project by its key alone, which the
+// pull request's branch and body name already, and never by its board rank
+// (dispatch://INFRA-6648/spec R4). P (#1) is of PRIV-20, of the private project PRIV, at board
+// rank R0020, an unfinished start prerequisite of ACME-10, at R0010, and the unrelated K (ACME-50,
+// #2) conflicts with it: P takes ACME-10's rank, so it holds K, and each run names PRIV-20 and the
+// rank it inherits, while no title or summary holds R0020. Once PRIV is public, each run's summary
+// is patched to name PRIV-20 at its board rank. Board ranks start with R, which no commit's
+// hexadecimal name holds.
+func TestTheCheckRunNamesNoBoardRankOfAPrivateOwnIssue(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	w := &writes{h: h}
+	h.Exec(`insert into projects (key, name, default_assignee, visibility) values ('PRIV', 'PRIV', 'alice', 'private')`)
+	h.Issue("PRIV-20", "PRIV", -1, "R0020")
+	h.Issue("ACME-10", "ACME", -1, "R0010")
+	h.Issue("ACME-50", "ACME", -1, "R0050")
+	h.BlockedBy("ACME-10", "PRIV-20")
+	base := h.Origin.SHA("main")
+	own := h.Commit(base, "p edits s", map[string]string{"s.txt": "p\n"})
+	k := h.Commit(base, "k edits s", map[string]string{"s.txt": "k\n"})
+	for n, head := range map[int]string{1: own, 2: k} {
+		h.Open(n, map[int]string{1: "PRIV-20", 2: "ACME-50"}[n], head, fmt.Sprintf("b%d", n), "main")
+		h.Approve(n, head)
+		h.Settle(n, head)
+	}
+	h.Pass()
+	keyAlone := "#1 (PRIV-20, inheriting the rank of ACME-10 at board rank R0010, which waits on it through blocked_by;"
+	for _, p := range w.require(t, "P of the private PRIV-20", create(own, "success", freeTitle(1)), create(k, "failure", "Held by #1")) {
+		if strings.Contains(p.Title, "R0020") || strings.Contains(p.Summary, "R0020") {
+			t.Fatalf("the run at %s, %q, reads %q: it names R0020, the board rank of the private PRIV-20", p.Head, p.Title, p.Summary)
+		}
+		if !strings.Contains(p.Summary, keyAlone) {
+			t.Fatalf("the run at %s reads %q; want P's issue PRIV-20 by its key alone, at the rank it inherits from ACME-10", p.Head, p.Summary)
+		}
+	}
+	h.Exec(`update projects set visibility = 'public' where key = 'PRIV'`)
+	h.Pass()
+	named := "#1 (PRIV-20 at board rank R0020, inheriting the rank of ACME-10 at board rank R0010, which waits on it through blocked_by;"
+	for _, p := range w.require(t, "PRIV public", patch(own), patch(k)) {
+		if !strings.Contains(p.Summary, named) {
+			t.Fatalf("the run at %s reads %q; want PRIV-20 named at its board rank", p.Head, p.Summary)
+		}
+	}
 }

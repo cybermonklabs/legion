@@ -64,8 +64,13 @@ func TestLoad(t *testing.T) {
 			if err != nil || loaded.Unread != nil {
 				t.Fatalf("Load: unread = %+v, error = %v", loaded.Unread, err)
 			}
-			if got := loaded.ranked[tc.key]; got.Own.Issue != tc.key || got.Effective.Issue != tc.source {
+			got := loaded.ranked[tc.key]
+			if got.Own.Issue != tc.key || got.Effective.Issue != tc.source {
 				t.Fatalf("%s ranks %+v, want its own rank and the effective rank of %s", tc.key, got, tc.source)
+			}
+			// Only PRIV is private here, and the load marks each rank of it so, whoever reads.
+			if got.Own.Private || got.Effective.Private != strings.HasPrefix(tc.source, "PRIV-") {
+				t.Fatalf("%s ranks %+v, want only a rank of PRIV marked private", tc.key, got)
 			}
 			answer := BuildAnswer("CORE", nil, starting, nil, nil, loaded)
 			if !reflect.DeepEqual(answer.Bands, []BandEntries{{All, []string{}, starting}}) {

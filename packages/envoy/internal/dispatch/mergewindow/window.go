@@ -139,9 +139,10 @@ type Evaluation struct {
 // it in its stack, NotJudged where the cap could not judge it or its head's check is Not judged,
 // and Held where its head's check is held by another pull request at it; a pull request at a head
 // kept as published (HeadVerdict.Kept) has none. Reason says why, in the words of its line. Rank
-// is its effective rank, each rank it counts at with its board rank; Readiness is its readiness
-// as its line says it; Since is when it became ready (zero where no time is recorded). The pass's
-// log carries all of it (admissionLog).
+// is its effective rank, each rank it counts at with its board rank, naming an issue of a private
+// project too, so only operators read it (admissionRank); Readiness is its readiness as its line
+// says it; Since is when it became ready (zero where no time is recorded). The pass's log carries
+// all of it (admissionLog).
 type Admission struct {
 	Number          int
 	Head            string

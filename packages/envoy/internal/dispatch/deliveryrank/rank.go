@@ -15,11 +15,14 @@ type Setting string
 // BoardRankAlone is the one rule of delivery rank: board rank, then creation time, then key.
 const BoardRankAlone Setting = "board_rank_alone"
 
-// Base is one issue's own rank: its place in the one board order across all projects.
+// Base is one issue's own rank: its place in the one board order across all projects. Private
+// says the issue's project is private, as every load reads it. No ordering rule reads it
+// (Compare): it tells a text that shows the rank where anyone reads it to name nothing of the issue.
 type Base struct {
 	Issue, Project string
 	Board          string // The board rank. The smaller in byte order is higher.
 	CreatedAt      time.Time
+	Private        bool
 }
 
 // Order is the relation between two ranks. The order is total, so there is no "none".

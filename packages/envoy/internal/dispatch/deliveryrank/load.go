@@ -295,9 +295,9 @@ func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, readable R
 	return closure, nil, nil
 }
 
-// rankInputs reads each subject of a project readable covers: its own rank, its sequences and its
-// project's, and, for an unfinished subject, the subjects it is blocked by. Its arguments are
-// Readable's (Readable.args), then the subjects' keys.
+// rankInputs reads each subject of a project readable covers: its own rank, whether its project is
+// private, its sequences and its project's, and, for an unfinished subject, the subjects it is
+// blocked by. Its arguments are Readable's (Readable.args), then the subjects' keys.
 const rankInputs = `
 	with ` + readableProjects + `,
 	subjects as (
@@ -325,10 +325,9 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, re
 	links := make(map[string][]string)
 	for rows.Next() {
 		var input rankInput
-		var private bool
 		var projectSeq, issueSeq int64
 		var prerequisites []string
-		if err := rows.Scan(&input.base.Issue, &input.base.Project, &private, &projectSeq,
+		if err := rows.Scan(&input.base.Issue, &input.base.Project, &input.base.Private, &projectSeq,
 			&input.base.Board, &input.base.CreatedAt, &input.status, &issueSeq, &prerequisites); err != nil {
 			return nil, readFailure(ctx, "scan delivery rank inputs", err)
 		}
@@ -337,7 +336,7 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, re
 			links[input.base.Issue] = prerequisites
 		}
 		// A load that answers no read set (loadEach) holds no maps to record one in.
-		if data.sees(input.base.Project, private, visible) && data.readSet.Issues != nil {
+		if data.sees(input.base.Project, input.base.Private, visible) && data.readSet.Issues != nil {
 			data.readSet.Issues[input.base.Issue] = issueSeq
 			data.readSet.Projects[input.base.Project] = projectSeq
 		}

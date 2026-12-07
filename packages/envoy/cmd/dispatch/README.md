@@ -1113,7 +1113,9 @@ After a complete read stores a `read_at` within the bound, the window judges eve
 A hold that applies then stands again, a new entry waits for a place while the queue is at its cap, and no queued entry is removed.
 The Legion merger merges on that success (`packages/daemon/internal/prompts/roles/merger.md`, step 1).
 The summary has one line for each pull request at the head, with its rank and readiness.
-A rank reads `<KEY> at board rank <rank>`, then, where the issue inherits a higher rank, `, inheriting the rank of <KEY> at board rank <rank>, which waits on it`, and, for a layer that counts at the rank of a ready layer above it, `, at the rank of #<n> above it`.
+A rank reads `<KEY> at board rank <rank>`, then, where the issue inherits a higher rank, `, inheriting the rank of <KEY> at board rank <rank>, which waits on it through blocked_by`, and, for a layer that counts at the rank of a ready layer above it, `, at the rank of #<n> above it`.
+GitHub shows the run to every reader of the repository, so where the pull request's own issue is of a private project the rank names its key alone, `<KEY>`, which the pull request's branch and body name already, and not its board rank; and where the issue a rank is inherited from is of a private project the line names neither that issue nor its board rank: `, inheriting a higher rank from an unfinished issue that waits on it through blocked_by`.
+The pass's log line, which only operators read, names each issue and its board rank either way.
 Ready forms are `approved at <sha7>` or `queued`.
 Unread readiness says `<fact> not read`.
 Otherwise it says `not ready`, with the refusal reason when one exists.

@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
@@ -42,24 +41,15 @@ type deliveryRankRequest struct {
 // deliveryRankRule is how both delivery rank routes describe the rank they order by.
 const deliveryRankRule = "An issue's own rank is its board rank in byte order, then its creation time, then its key; no priority and no project orders it. Its rank is the highest of its own and the rank of each issue that it blocks through unfinished blocked_by links of any project, and two issues of one rank order by their own ranks."
 
-// deliveryRankReadable is the rule both delivery rank routes read an input by: a caller whose
-// credential names one project reads each public project and each private project
-// access.CredentialCovers covers, as the write checks decide it, and every other caller every
-// project. The route across projects takes no input this rule does not cover (LoadAcross); this
-// route reads every input, and one the rule does not cover still affects rank (Load).
+// deliveryRankReadable is the rule both delivery rank routes read an input by: a credential that
+// names one project reads every public project and that project, and every other caller reads
+// every project. The route across projects takes no input this rule does not cover (LoadAcross);
+// this route reads every input, and one the rule does not cover still affects rank (Load).
 func deliveryRankReadable(caller string, scoped bool) deliveryrank.Readable {
 	if !scoped {
 		return deliveryrank.Readable{Every: true}
 	}
-	credential := access.Credential{Listed: []string{caller}}
-	readable := deliveryrank.Readable{Private: []string{}}
-	// Such a credential covers every public project, and a private project only where it lists it.
-	for _, project := range credential.Listed {
-		if access.CredentialCovers(credential, project, true) {
-			readable.Private = append(readable.Private, project)
-		}
-	}
-	return readable
+	return deliveryrank.Readable{Private: []string{caller}}
 }
 
 type deliveryRankDecision struct {
