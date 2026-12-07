@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
@@ -400,21 +401,21 @@ func staleRig(t *testing.T) (r *rig, view *policytest.StaleStore, ahead *policy.
 // moveHead puts changed into the rig's store and runs ahead's load, which commits the revision it
 // makes and so moves the head past the one the page's process publishes, and answers that head. It
 // fails nothing itself, for a hook that runs on the page's own goroutine.
-func moveHead(ctx context.Context, r *rig, ahead *policy.Current, changed memory.Secret) (store.PolicyHead, error) {
+func moveHead(ctx context.Context, r *rig, ahead *policy.Current, changed memory.Secret) (policyrev.Head, error) {
 	before, err := store.ReadPolicyIdentity(ctx, r.st.Pool)
 	if err != nil {
-		return store.PolicyHead{}, err
+		return policyrev.Head{}, err
 	}
 	r.machine.Secrets.(*memory.Store).Put(changed)
 	if err := ahead.Refresh(ctx); err != nil {
-		return store.PolicyHead{}, err
+		return policyrev.Head{}, err
 	}
 	head, err := store.ReadPolicyIdentity(ctx, r.st.Pool)
 	if err != nil {
-		return store.PolicyHead{}, err
+		return policyrev.Head{}, err
 	}
 	if head.Revision <= before.Revision {
-		return store.PolicyHead{}, errors.New("the other replica's load committed no new revision")
+		return policyrev.Head{}, errors.New("the other replica's load committed no new revision")
 	}
 	return head, nil
 }

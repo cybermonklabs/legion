@@ -6,33 +6,34 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-func revisionCandidate(t *testing.T, base int64, digest string, full bool, start time.Time, names map[string]store.PolicyFields) store.PolicyCandidate {
+func revisionCandidate(t *testing.T, base int64, digest string, full bool, start time.Time, names map[string]policyrev.Fields) policyrev.Candidate {
 	t.Helper()
 	snapshot, err := json.Marshal(struct {
-		Audited map[string]store.PolicyFields `json:"audited"`
+		Audited map[string]policyrev.Fields `json:"audited"`
 	}{names})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return store.PolicyCandidate{Base: base, SnapshotDigest: digest, ConfigurationDigest: "configuration", DescriptorVersion: 1, Snapshot: snapshot, Full: full, Started: start}
+	return policyrev.Candidate{Base: base, SnapshotDigest: digest, ConfigurationDigest: "configuration", DescriptorVersion: 1, Snapshot: snapshot, Full: full, Started: start}
 }
 
 func TestPolicyChangedReadsThroughTheGrantLog(t *testing.T) {
 	t.Parallel()
 	st := storetest.Open(t)
 	start := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
-	old := store.PolicyFields{Owner: "ada@example.com", Tier: "agent", MaxGrant: "1h"}
-	first, err := st.CommitPolicyRevision(t.Context(), revisionCandidate(t, 0, "first", true, start, map[string]store.PolicyFields{"KEY": old}))
+	old := policyrev.Fields{Owner: "ada@example.com", Tier: "agent", MaxGrant: "1h"}
+	first, err := st.CommitPolicyRevision(t.Context(), revisionCandidate(t, 0, "first", true, start, map[string]policyrev.Fields{"KEY": old}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	changed := old
 	changed.Owner, changed.Tier, changed.MaxGrant = "bob@example.com", "human", "30m"
-	head, err := st.CommitPolicyRevision(t.Context(), revisionCandidate(t, first.Revision, "second", true, start.Add(time.Minute), map[string]store.PolicyFields{"KEY": changed}))
+	head, err := st.CommitPolicyRevision(t.Context(), revisionCandidate(t, first.Revision, "second", true, start.Add(time.Minute), map[string]policyrev.Fields{"KEY": changed}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,20 +79,20 @@ func TestPolicyRevisionTransactionHoldsItsInvariants(t *testing.T) {
 			switch name {
 			case "head_moved":
 				candidate.Base = 0
-				want = store.ErrPolicyHeadMoved
+				want = policyrev.ErrHeadMoved
 			case "generation_decreased":
 				candidate.ProfileGeneration--
-				want = store.ErrPolicyConfiguration
+				want = policyrev.ErrConfiguration
 			case "file_conflict":
 				candidate.ProfileFileDigest = "another"
-				want = store.ErrPolicyConfiguration
+				want = policyrev.ErrConfiguration
 			case "configuration_conflict":
 				candidate.ConfigurationDigest = "another"
-				want = store.ErrPolicyConfiguration
+				want = policyrev.ErrConfiguration
 			case "partial_generation":
 				candidate.ProfileGeneration++
 				candidate.Full = false
-				want = store.ErrPolicyIncomplete
+				want = policyrev.ErrIncomplete
 			case "unchanged":
 				candidate.SnapshotDigest = first.SnapshotDigest
 			case "failed_insert":

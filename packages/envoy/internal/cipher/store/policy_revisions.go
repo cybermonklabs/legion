@@ -3,66 +3,15 @@ package store
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 )
-
-var (
-	ErrPolicyHeadMoved     = errors.New("the policy head moved while the load was running")
-	ErrPolicyConfiguration = errors.New("the policy generation or configuration conflicts with the committed head")
-	ErrPolicyIncomplete    = errors.New("only a complete full policy load can activate a higher profile generation")
-)
-
-// PolicyHead is the stored identity and snapshot, not a reconstruction using this binary's
-// defaults. Revision zero means that no head exists. The validation pair may describe an earlier
-// revision after a partial reread; it is usable only when ValidatedRevision equals Revision.
-// A head read never refreshes that observation.
-type PolicyHead struct {
-	Revision            int64
-	SnapshotDigest      string
-	ProfileGeneration   int64
-	ProfileFileDigest   string
-	ConfigurationDigest string
-	DescriptorVersion   int
-	ValidatedRevision   int64
-	ValidatedAt         time.Time
-	Snapshot            json.RawMessage
-}
-
-// RevisionString is the exact base-10 revision used in JSON audit fields.
-func (h PolicyHead) RevisionString() string { return strconv.FormatInt(h.Revision, 10) }
-
-// PolicyFields are the five effective authorization fields audited for a served name. They are
-// stored inside the snapshot's audited member, so an older head is never reinterpreted with a
-// later binary's profiles. MaxGrant is a Go duration, with 0s meaning no cap; Judge is seconds.
-type PolicyFields struct {
-	Owner      string `json:"owner"`
-	Tier       string `json:"tier"`
-	Requesters string `json:"requesters"`
-	MaxGrant   string `json:"max-grant"`
-	Judge      uint32 `json:"judge"`
-}
-
-// PolicyCandidate is one complete configured observation. Base is the head read before listing
-// for a full load, or the published revision on which a partial reread was built. Started belongs
-// only to Full: the instant immediately before that load began listing, never its completion.
-type PolicyCandidate struct {
-	Base                int64
-	SnapshotDigest      string
-	ProfileGeneration   int64
-	ProfileFileDigest   string
-	ConfigurationDigest string
-	DescriptorVersion   int
-	Snapshot            json.RawMessage
-	Full                bool
-	Started             time.Time
-}
 
 // PolicyQueryer permits the same head read on a pool, a read-only transaction, or a transaction
 // that already holds the head lock. A caller adds no lock unless its own operation requires one.
@@ -70,16 +19,27 @@ type PolicyQueryer interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
+// PolicyHead is ReadPolicyHead on the store's pool: the head read of policy.Revisions.
+func (s *Store) PolicyHead(ctx context.Context) (policyrev.Head, error) {
+	return ReadPolicyHead(ctx, s.Pool)
+}
+
+// PolicyIdentity is ReadPolicyIdentity on the store's pool: the identity read of
+// policy.Revisions.
+func (s *Store) PolicyIdentity(ctx context.Context) (policyrev.Head, error) {
+	return ReadPolicyIdentity(ctx, s.Pool)
+}
+
 // ReadPolicyHead reads the head and its stored identity in one statement. A database whose first
 // complete load has not committed answers Revision zero, not an invented identity.
-func ReadPolicyHead(ctx context.Context, q PolicyQueryer) (PolicyHead, error) {
+func ReadPolicyHead(ctx context.Context, q PolicyQueryer) (policyrev.Head, error) {
 	return readPolicyHead(ctx, q, true, "")
 }
 
 // ReadPolicyIdentity is ReadPolicyHead without the stored snapshot: the identity and the
 // validation pair alone, for a reader that compares the head rather than rebuilds it (the
 // broker_policy_age_seconds scrape).
-func ReadPolicyIdentity(ctx context.Context, q PolicyQueryer) (PolicyHead, error) {
+func ReadPolicyIdentity(ctx context.Context, q PolicyQueryer) (policyrev.Head, error) {
 	return readPolicyHead(ctx, q, false, "")
 }
 
@@ -88,14 +48,14 @@ func ReadPolicyIdentity(ctx context.Context, q PolicyQueryer) (PolicyHead, error
 // operations run beside each other and makes CommitPolicyRevision, which locks the row for
 // update, wait until each of them has committed or rolled back; it holds until q's transaction
 // ends.
-func SharePolicyHead(ctx context.Context, q PolicyQueryer) (PolicyHead, error) {
+func SharePolicyHead(ctx context.Context, q PolicyQueryer) (policyrev.Head, error) {
 	return readPolicyHead(ctx, q, false, " for share of h")
 }
 
 // readPolicyHead is the one statement the three head reads make: the identity, the validation
 // pair and, with snapshot, the stored snapshot, followed by lock (empty for none).
-func readPolicyHead(ctx context.Context, q PolicyQueryer, snapshot bool, lock string) (PolicyHead, error) {
-	var h PolicyHead
+func readPolicyHead(ctx context.Context, q PolicyQueryer, snapshot bool, lock string) (policyrev.Head, error) {
+	var h policyrev.Head
 	var revision, validated *int64
 	var at *time.Time
 	columns := ""
@@ -109,7 +69,7 @@ func readPolicyHead(ctx context.Context, q PolicyQueryer, snapshot bool, lock st
 		h.validated_revision, h.validated_at`+columns+`
 		from policy_head h left join policy_revisions r on r.revision=h.revision where h.singleton`+lock).Scan(dest...)
 	if err != nil {
-		return PolicyHead{}, err
+		return policyrev.Head{}, err
 	}
 	if revision != nil {
 		h.Revision = *revision
@@ -123,15 +83,16 @@ func readPolicyHead(ctx context.Context, q PolicyQueryer, snapshot bool, lock st
 	return h, nil
 }
 
-// CommitPolicyRevision serializes complete observed snapshots, not provider writes. It locks the
-// singleton even for the first revision, checks immutable activation identity and Base, inserts
-// any new revision and its per-name policy.changed rows, and stamps only this full load's own
-// observation. Any error rolls back all of them. Equal identity creates neither revision nor row.
-func (s *Store) CommitPolicyRevision(ctx context.Context, candidate PolicyCandidate) (PolicyHead, error) {
+// CommitPolicyRevision serializes complete observed snapshots, not provider writes: the commit of
+// policy.Revisions. It locks the singleton even for the first revision, checks immutable
+// activation identity and Base, inserts any new revision and its per-name policy.changed rows,
+// and stamps only this full load's own observation. Any error rolls back all of them. Equal
+// identity creates neither revision nor row.
+func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Candidate) (policyrev.Head, error) {
 	// PostgreSQL stores timestamptz at microsecond precision. Return the same observation the
 	// head reader will see, including in the adoption identity emitted immediately after commit.
 	candidate.Started = candidate.Started.UTC().Truncate(time.Microsecond)
-	var committed PolicyHead
+	var committed policyrev.Head
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		var locked *int64
 		if err := tx.QueryRow(ctx, `select revision from policy_head where singleton for update`).Scan(&locked); err != nil {
@@ -145,17 +106,17 @@ func (s *Store) CommitPolicyRevision(ctx context.Context, candidate PolicyCandid
 			if candidate.ProfileGeneration < head.ProfileGeneration || candidate.ProfileGeneration == head.ProfileGeneration &&
 				(candidate.ProfileFileDigest != head.ProfileFileDigest || candidate.ConfigurationDigest != head.ConfigurationDigest) {
 				return fmt.Errorf("%w: candidate generation=%d file=%s configuration=%s; head revision=%d generation=%d file=%s configuration=%s",
-					ErrPolicyConfiguration, candidate.ProfileGeneration, candidate.ProfileFileDigest, candidate.ConfigurationDigest,
+					policyrev.ErrConfiguration, candidate.ProfileGeneration, candidate.ProfileFileDigest, candidate.ConfigurationDigest,
 					head.Revision, head.ProfileGeneration, head.ProfileFileDigest, head.ConfigurationDigest)
 			}
 			if candidate.ProfileGeneration > head.ProfileGeneration && !candidate.Full {
-				return ErrPolicyIncomplete
+				return policyrev.ErrIncomplete
 			}
 		} else if !candidate.Full {
-			return ErrPolicyIncomplete
+			return policyrev.ErrIncomplete
 		}
 		if candidate.Base != head.Revision {
-			return ErrPolicyHeadMoved
+			return policyrev.ErrHeadMoved
 		}
 		if candidate.SnapshotDigest != head.SnapshotDigest || head.Revision == 0 {
 			previous := head
@@ -189,7 +150,7 @@ func (s *Store) CommitPolicyRevision(ctx context.Context, candidate PolicyCandid
 		return nil
 	})
 	if err != nil {
-		return PolicyHead{}, err
+		return policyrev.Head{}, err
 	}
 	return committed, nil
 }
@@ -199,9 +160,9 @@ type policyFieldChange struct {
 	New any `json:"new"`
 }
 
-func writePolicyChanges(ctx context.Context, tx pgx.Tx, previous json.RawMessage, head PolicyHead) error {
+func writePolicyChanges(ctx context.Context, tx pgx.Tx, previous json.RawMessage, head policyrev.Head) error {
 	var before, after struct {
-		Audited map[string]PolicyFields `json:"audited"`
+		Audited map[string]policyrev.Fields `json:"audited"`
 	}
 	if err := json.Unmarshal(previous, &before); err != nil {
 		return err

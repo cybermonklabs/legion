@@ -152,7 +152,11 @@ func newProfiledTestServer(t *testing.T, file string, adjust func(*api.Deps), pr
 // newTestServerOf is newProfiledTestServer on clk: the clock the answer recorder reads each
 // request's arrival on (answer.MiddlewareOn) and the server counts a held read's wait on
 // (api.Deps.Clock), nil for clock.Real(). A test of the hold hands it a clocktest.Fake
-// (newHoldServer). providerOptions configure its OAuth provider, as newProfiledTestServer's do.
+// (newHoldServer). The policy and the request machine keep the real clock, so the 600-second
+// fence (requests.PolicyAgeLimit) reads the policy's validation on the clock its loads stamp it
+// with, and the policy's reload ticker is no timer of clk's, whose armed timers a hold or a
+// route-bound test reads as the server's own. providerOptions configure its OAuth provider, as
+// newProfiledTestServer's do.
 func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*api.Deps), providerOptions ...ciphertest.ProviderOption) *testServer {
 	t.Helper()
 	st := storetest.Open(t)
@@ -166,7 +170,7 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 	if file != "" {
 		loader.Profiles = policytest.Profiles(t, file)
 	}
-	cur := policytest.Bound(t, loader, st, clk)
+	cur := policytest.Bound(t, loader, st, nil)
 
 	mux := http.NewServeMux()
 	// Behind the answer recorder (answer.Middleware), which cmd/cipherd wraps the mux in, inside

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
-	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -354,9 +353,10 @@ func ValidGroupOwner(owner string) bool {
 // its owner and tier tags, whether it is on the agent-secrets key, and whether it has a current
 // value.
 type Loader struct {
-	// Revisions binds publication to the database head before the first load. Nil is reserved
-	// for parser/policy-only fixtures. Configuration is the boot's shared resolved descriptor.
-	Revisions     *store.Store
+	// Revisions binds publication to the database head before the first load: the broker's
+	// store (internal/cipher/store). Nil is reserved for parser/policy-only fixtures.
+	// Configuration is the boot's shared resolved descriptor.
+	Revisions     Revisions
 	Configuration Configuration
 	// Store lists, describes and reads the secrets: the store the registry opened for
 	// BROKER_SECRETS_STORE (secretstore/backends), the memory store in local runs and tests. Its

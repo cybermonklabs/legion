@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -100,7 +101,7 @@ func rebind(t *testing.T, m *Machine, loader policy.Loader) {
 }
 
 // headOf is the committed head as m's database holds it.
-func headOf(t *testing.T, m *Machine) store.PolicyHead {
+func headOf(t *testing.T, m *Machine) policyrev.Head {
 	t.Helper()
 	head, err := store.ReadPolicyIdentity(t.Context(), m.Store.Pool)
 	if err != nil {
@@ -112,27 +113,27 @@ func headOf(t *testing.T, m *Machine) store.PolicyHead {
 // commitThrough runs change, an edit of the store, and ahead's full load, which commits the
 // revision it makes and so moves the head, and answers that head. It fails nothing itself, for a
 // hook that runs off the test's goroutine; moveHead is the test's own.
-func commitThrough(ctx context.Context, m *Machine, ahead *policy.Current, change func()) (store.PolicyHead, error) {
+func commitThrough(ctx context.Context, m *Machine, ahead *policy.Current, change func()) (policyrev.Head, error) {
 	before, err := store.ReadPolicyIdentity(ctx, m.Store.Pool)
 	if err != nil {
-		return store.PolicyHead{}, err
+		return policyrev.Head{}, err
 	}
 	change()
 	if err := ahead.Refresh(ctx); err != nil {
-		return store.PolicyHead{}, err
+		return policyrev.Head{}, err
 	}
 	head, err := store.ReadPolicyIdentity(ctx, m.Store.Pool)
 	if err != nil {
-		return store.PolicyHead{}, err
+		return policyrev.Head{}, err
 	}
 	if head.Revision <= before.Revision {
-		return store.PolicyHead{}, errors.New("the other replica's load committed no new revision")
+		return policyrev.Head{}, errors.New("the other replica's load committed no new revision")
 	}
 	return head, nil
 }
 
 // moveHead is commitThrough on the test's goroutine, failing t when no revision commits.
-func moveHead(t *testing.T, m *Machine, ahead *policy.Current, change func()) store.PolicyHead {
+func moveHead(t *testing.T, m *Machine, ahead *policy.Current, change func()) policyrev.Head {
 	t.Helper()
 	head, err := commitThrough(t.Context(), m, ahead, change)
 	if err != nil {
@@ -207,7 +208,7 @@ func requireUndecided(t *testing.T, m *Machine, requestID string) {
 }
 
 // requireReleasedUnder holds grantID to one grant.used row, recording revision.
-func requireReleasedUnder(t *testing.T, m *Machine, grantID string, revision store.PolicyHead) {
+func requireReleasedUnder(t *testing.T, m *Machine, grantID string, revision policyrev.Head) {
 	t.Helper()
 	used := grantUsedDetails(t, m, grantID)
 	if len(used) != 1 || used[0]["policy_revision"] != revision.RevisionString() {
@@ -239,8 +240,8 @@ type behindScene struct {
 	local   *memory.Store
 	narrow  func(t *testing.T)
 	act     func(t *testing.T) error
-	allowed func(t *testing.T, head store.PolicyHead, err error)
-	refused func(t *testing.T, head store.PolicyHead, err error)
+	allowed func(t *testing.T, head policyrev.Head, err error)
+	refused func(t *testing.T, head policyrev.Head, err error)
 }
 
 // newBehindScene is a behindScene of m, whose fixture loads file (fenceLoader), before its path.
@@ -309,13 +310,13 @@ func behindRows() []behindRow {
 				dec, err = m.ApplyDecision(t.Context(), *req.RecordID, true, approver)
 				return err
 			}
-			s.allowed = func(t *testing.T, head store.PolicyHead, err error) {
+			s.allowed = func(t *testing.T, head policyrev.Head, err error) {
 				if err != nil || dec.State != "granted" || dec.GrantID == "" {
 					t.Fatalf("the approval = %+v, %v; want it granted", dec, err)
 				}
 				requireRevision(t, m, req.ID, head.Revision)
 			}
-			s.refused = func(t *testing.T, _ store.PolicyHead, err error) {
+			s.refused = func(t *testing.T, _ policyrev.Head, err error) {
 				if !errors.Is(err, record.ErrNotApprover) {
 					t.Fatalf("the approval = %+v, %v; want the new owner's refusal, record.ErrNotApprover", dec, err)
 				}
@@ -337,13 +338,13 @@ func behindRows() []behindRow {
 				dec, err = m.ApplyDecision(t.Context(), *req.RecordID, false, approver)
 				return err
 			}
-			s.allowed = func(t *testing.T, head store.PolicyHead, err error) {
+			s.allowed = func(t *testing.T, head policyrev.Head, err error) {
 				if err != nil || dec.State != "denied" {
 					t.Fatalf("the denial = %+v, %v; want it denied", dec, err)
 				}
 				requireRevision(t, m, req.ID, head.Revision)
 			}
-			s.refused = func(t *testing.T, _ store.PolicyHead, err error) {
+			s.refused = func(t *testing.T, _ policyrev.Head, err error) {
 				if !errors.Is(err, ErrScopeChanged) {
 					t.Fatalf("the denial = %+v, %v; want ErrScopeChanged under the new revision", dec, err)
 				}
@@ -362,13 +363,13 @@ func behindRows() []behindRow {
 				dec, err = m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
 				return err
 			}
-			s.allowed = func(t *testing.T, head store.PolicyHead, err error) {
+			s.allowed = func(t *testing.T, head policyrev.Head, err error) {
 				if err != nil || dec.State != "granted" || dec.GrantID == "" {
 					t.Fatalf("the judge's approval = %+v, %v; want it granted", dec, err)
 				}
 				requireRevision(t, m, req.ID, head.Revision)
 			}
-			s.refused = func(t *testing.T, _ store.PolicyHead, err error) {
+			s.refused = func(t *testing.T, _ policyrev.Head, err error) {
 				if !errors.As(err, new(record.JudgeTagRefusal)) {
 					t.Fatalf("the judge's approval = %+v, %v; want the new judge tag's refusal, record.JudgeTagRefusal", dec, err)
 				}
@@ -386,13 +387,13 @@ func behindRows() []behindRow {
 				dec, err = m.DenyJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny"}, "the reason names no approved post", m.scopeForDecision(t.Context(), *req.RecordID))
 				return err
 			}
-			s.allowed = func(t *testing.T, head store.PolicyHead, err error) {
+			s.allowed = func(t *testing.T, head policyrev.Head, err error) {
 				if err != nil || dec.State != "denied" {
 					t.Fatalf("the judge's denial = %+v, %v; want it denied", dec, err)
 				}
 				requireRevision(t, m, req.ID, head.Revision)
 			}
-			s.refused = func(t *testing.T, _ store.PolicyHead, err error) {
+			s.refused = func(t *testing.T, _ policyrev.Head, err error) {
 				if !errors.Is(err, ErrScopeChanged) {
 					t.Fatalf("the judge's denial = %+v, %v; want ErrScopeChanged under the new revision", dec, err)
 				}
@@ -410,13 +411,13 @@ func behindRows() []behindRow {
 				req, err = m.Create(t.Context(), enr, compact, "")
 				return err
 			}
-			s.allowed = func(t *testing.T, head store.PolicyHead, err error) {
+			s.allowed = func(t *testing.T, head policyrev.Head, err error) {
 				if err != nil || req.State != "granted" || req.GrantID == nil {
 					t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want a grant at once", req, err)
 				}
 				requireRevision(t, m, req.ID, head.Revision)
 			}
-			s.refused = func(t *testing.T, head store.PolicyHead, err error) {
+			s.refused = func(t *testing.T, head policyrev.Head, err error) {
 				if err != nil || req.State != "denied" || req.GrantID != nil {
 					t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want the new requesters list's denial", req, err)
 				}
@@ -436,14 +437,14 @@ func behindRows() []behindRow {
 				req, err = m.Create(t.Context(), enr, compact, "")
 				return err
 			}
-			s.allowed = func(t *testing.T, _ store.PolicyHead, err error) {
+			s.allowed = func(t *testing.T, _ policyrev.Head, err error) {
 				if err != nil || req.ID != granted || req.GrantID == nil || *req.GrantID != grantID {
 					t.Fatalf("Create(AUTO_TOKEN) again = %+v, %v; want request %s's live grant %s back", req, err, granted, grantID)
 				}
 				requireGrantLive(t, m, grantID)
 				requireRevision(t, m, granted, original)
 			}
-			s.refused = func(t *testing.T, _ store.PolicyHead, err error) {
+			s.refused = func(t *testing.T, _ policyrev.Head, err error) {
 				if err != nil || req.ID == granted || req.State != "denied" {
 					t.Fatalf("Create(AUTO_TOKEN) again = %+v, %v; want a new request the new requesters list denies, not the live grant", req, err)
 				}
@@ -461,13 +462,13 @@ func behindRows() []behindRow {
 				release, err = m.Values(t.Context(), grantID, enr, ReleaseCall{})
 				return err
 			}
-			s.allowed = func(t *testing.T, head store.PolicyHead, err error) {
+			s.allowed = func(t *testing.T, head policyrev.Head, err error) {
 				if err != nil || release.Values["AUTO_TOKEN"] != "auto-v1" {
 					t.Fatalf("Values = %+v, %v; want AUTO_TOKEN released", release, err)
 				}
 				requireReleasedUnder(t, m, grantID, head)
 			}
-			s.refused = func(t *testing.T, _ store.PolicyHead, err error) {
+			s.refused = func(t *testing.T, _ policyrev.Head, err error) {
 				if !errors.Is(err, ErrGrantNotLive) || !errors.Is(err, errRequesterNotListed) || release.Values != nil {
 					t.Fatalf("Values = %+v, %v; want the new requesters list's end of the grant, ErrGrantNotLive", release, err)
 				}
@@ -485,13 +486,13 @@ func behindRows() []behindRow {
 				values, _, err = m.AirlockValues(t.Context(), grantID)
 				return err
 			}
-			s.allowed = func(t *testing.T, head store.PolicyHead, err error) {
+			s.allowed = func(t *testing.T, head policyrev.Head, err error) {
 				if err != nil || len(values["AUTO_TOKEN"].Slots) == 0 {
 					t.Fatalf("AirlockValues = %+v, %v; want AUTO_TOKEN's slots", values, err)
 				}
 				requireReleasedUnder(t, m, grantID, head)
 			}
-			s.refused = func(t *testing.T, _ store.PolicyHead, err error) {
+			s.refused = func(t *testing.T, _ policyrev.Head, err error) {
 				if !errors.Is(err, ErrGrantNotLive) || values != nil {
 					t.Fatalf("AirlockValues = %+v, %v; want the new requesters list's end of the grant, ErrGrantNotLive", values, err)
 				}
@@ -508,13 +509,13 @@ func behindRows() []behindRow {
 				req, err = m.CreateNarrowed(t.Context(), enr, compact, "", *narrowing)
 				return err
 			}
-			s.allowed = func(t *testing.T, head store.PolicyHead, err error) {
+			s.allowed = func(t *testing.T, head policyrev.Head, err error) {
 				if err != nil || req.State != "granted" || req.GrantID == nil {
 					t.Fatalf("CreateNarrowed(APP_KEY) = %+v, %v; want a grant at once", req, err)
 				}
 				requireRevision(t, m, req.ID, head.Revision)
 			}
-			s.refused = func(t *testing.T, _ store.PolicyHead, err error) {
+			s.refused = func(t *testing.T, _ policyrev.Head, err error) {
 				if !errors.Is(err, ErrGitHubAppFieldRefused) || req.ID != "" {
 					t.Fatalf("CreateNarrowed(APP_KEY) = %+v, %v; want the new requesters list's refusal of the field", req, err)
 				}
@@ -535,13 +536,13 @@ func behindRows() []behindRow {
 				req, err = m.CreateNarrowed(t.Context(), enr, compact, "", *narrowing)
 				return err
 			}
-			s.allowed = func(t *testing.T, _ store.PolicyHead, err error) {
+			s.allowed = func(t *testing.T, _ policyrev.Head, err error) {
 				if err != nil || req.ID != first.ID || req.GrantID == nil || *req.GrantID != *first.GrantID {
 					t.Fatalf("CreateNarrowed(APP_KEY) again = %+v, %v; want request %s's live grant back", req, err, first.ID)
 				}
 				requireRevision(t, m, first.ID, original)
 			}
-			s.refused = func(t *testing.T, _ store.PolicyHead, err error) {
+			s.refused = func(t *testing.T, _ policyrev.Head, err error) {
 				// The new revision's choice of a profile refuses the field before any live grant is
 				// looked for, so it ends nothing either.
 				if !errors.Is(err, ErrGitHubAppFieldRefused) || req.ID != "" {
@@ -565,13 +566,13 @@ func behindRows() []behindRow {
 				release, err = m.ValuesNarrowed(t.Context(), grantID, enr, ReleaseCall{}, *narrowing)
 				return err
 			}
-			s.allowed = func(t *testing.T, head store.PolicyHead, err error) {
+			s.allowed = func(t *testing.T, head policyrev.Head, err error) {
 				if err != nil || release.Values["APP_KEY"] == "" {
 					t.Fatalf("ValuesNarrowed = %+v, %v; want APP_KEY's token", release, err)
 				}
 				requireReleasedUnder(t, m, grantID, head)
 			}
-			s.refused = func(t *testing.T, _ store.PolicyHead, err error) {
+			s.refused = func(t *testing.T, _ policyrev.Head, err error) {
 				if !errors.Is(err, ErrGrantNotLive) || release.Values != nil {
 					t.Fatalf("ValuesNarrowed = %+v, %v; want the new requesters list's end of the grant, ErrGrantNotLive", release, err)
 				}

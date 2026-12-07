@@ -10,21 +10,34 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
-	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
-// ErrHeadMoved is a refused publication, not a metadata-store failure. No candidate state or
-// validation stamp was committed. ErrPolicyStale is a process that cannot use the committed head:
-// a partial reread that cannot adopt it after the operation's one catch-up (OneCatchUp), or whose
-// immutable configuration cannot match it; a catch-up that could not reach it (CatchUp); and, in
-// requests, a decision or release whose fence still finds it behind after that catch-up, or whose
-// shared full validation is 600 seconds old. The broker answers it 503 POLICY_STALE.
-var (
-	ErrHeadMoved   = store.ErrPolicyHeadMoved
-	ErrPolicyStale = errors.New("the policy is behind the committed head")
-)
+// Revisions is the committed policy revision store a bound Current reads and commits through:
+// in the broker, internal/cipher/store's Store on its Postgres pool. Each read and the commit
+// take a pool connection of their own and hold none past their return.
+type Revisions interface {
+	// PolicyHead reads the committed head and its stored snapshot in one statement; a database
+	// whose first complete load has not committed answers Revision zero.
+	PolicyHead(context.Context) (policyrev.Head, error)
+	// PolicyIdentity is PolicyHead without the stored snapshot: the identity and the
+	// validation pair alone.
+	PolicyIdentity(context.Context) (policyrev.Head, error)
+	// CommitPolicyRevision commits candidate over the head it names as Base, or refuses it
+	// (policyrev.ErrHeadMoved, ErrConfiguration, ErrIncomplete), and answers the head it left.
+	CommitPolicyRevision(context.Context, policyrev.Candidate) (policyrev.Head, error)
+}
+
+// ErrPolicyStale is a process that cannot use the committed head: a partial reread that cannot
+// adopt it after the operation's one catch-up (OneCatchUp), or whose immutable configuration
+// cannot match it; a catch-up that could not reach it (CatchUp); and, in requests, a decision or
+// release whose fence still finds it behind after that catch-up, or whose shared full validation
+// is 600 seconds old. The broker answers it 503 POLICY_STALE. A load whose commit finds its start
+// head moved, or that would publish a head older than the one this process published, answers
+// policyrev.ErrHeadMoved: a refused publication, not a metadata-store failure.
+var ErrPolicyStale = errors.New("the policy is behind the committed head")
 
 // sourceMetadata retains the raw metadata read by policy, including the lazy key-check result.
 // OnKey is null when a preceding rule refused the source. Value version, value bytes, callbacks,
@@ -59,16 +72,16 @@ func observeSource(ls secretstore.Listing) (secretstore.Listing, *sourceMetadata
 }
 
 type revisionSnapshot struct {
-	Sources    map[string]*sourceMetadata    `json:"sources"`
-	Descriptor json.RawMessage               `json:"descriptor"`
-	Kinds      []proxyrules.Kind             `json:"kinds"`
-	Secrets    map[string]Secret             `json:"secrets"`
-	Refused    map[string]Refusal            `json:"refused"`
-	Pending    map[string]Pending            `json:"pending"`
-	Audited    map[string]store.PolicyFields `json:"audited"`
+	Sources    map[string]*sourceMetadata  `json:"sources"`
+	Descriptor json.RawMessage             `json:"descriptor"`
+	Kinds      []proxyrules.Kind           `json:"kinds"`
+	Secrets    map[string]Secret           `json:"secrets"`
+	Refused    map[string]Refusal          `json:"refused"`
+	Pending    map[string]Pending          `json:"pending"`
+	Audited    map[string]policyrev.Fields `json:"audited"`
 }
 
-func revisionCandidate(loader Loader, set *Set, descriptor []byte, configurationDigest string) (store.PolicyCandidate, error) {
+func revisionCandidate(loader Loader, set *Set, descriptor []byte, configurationDigest string) (policyrev.Candidate, error) {
 	_, digest, err := CanonicalDigest(struct {
 		Generation    string                     `json:"profile_generation"`
 		File          string                     `json:"profile_file_digest"`
@@ -76,12 +89,12 @@ func revisionCandidate(loader Loader, set *Set, descriptor []byte, configuration
 		Sources       map[string]*sourceMetadata `json:"sources"`
 	}{strconv.FormatInt(loader.Profiles.Generation(), 10), loader.Profiles.FileDigest(), configurationDigest, set.observed})
 	if err != nil {
-		return store.PolicyCandidate{}, err
+		return policyrev.Candidate{}, err
 	}
 	effective := loader.Profiles.apply(set, loader.Prefix, loader.UppercaseNamesOff)
-	fields := make(map[string]store.PolicyFields, len(effective.Secrets))
+	fields := make(map[string]policyrev.Fields, len(effective.Secrets))
 	for name, secret := range effective.Secrets {
-		fields[name] = store.PolicyFields{Owner: secret.Owner, Tier: secret.Tier, Requesters: secret.Requesters, MaxGrant: secret.MaxGrant.String(), Judge: secret.Judge}
+		fields[name] = policyrev.Fields{Owner: secret.Owner, Tier: secret.Tier, Requesters: secret.Requesters, MaxGrant: secret.MaxGrant.String(), Judge: secret.Judge}
 	}
 	kinds := make([]proxyrules.Kind, len(effective.Kinds()))
 	for i, kind := range effective.Kinds() {
@@ -98,12 +111,12 @@ func revisionCandidate(loader Loader, set *Set, descriptor []byte, configuration
 	})
 	snapshot, err := json.Marshal(revisionSnapshot{Sources: set.observed, Descriptor: descriptor, Kinds: kinds, Secrets: effective.Secrets, Refused: effective.Refused, Pending: effective.Pending, Audited: fields})
 	if err != nil {
-		return store.PolicyCandidate{}, err
+		return policyrev.Candidate{}, err
 	}
-	return store.PolicyCandidate{SnapshotDigest: digest, ProfileGeneration: loader.Profiles.Generation(), ProfileFileDigest: loader.Profiles.FileDigest(), ConfigurationDigest: configurationDigest, DescriptorVersion: DescriptorVersion, Snapshot: snapshot}, nil
+	return policyrev.Candidate{SnapshotDigest: digest, ProfileGeneration: loader.Profiles.Generation(), ProfileFileDigest: loader.Profiles.FileDigest(), ConfigurationDigest: configurationDigest, DescriptorVersion: DescriptorVersion, Snapshot: snapshot}, nil
 }
 
-func sourcesIn(head store.PolicyHead) (map[string]*sourceMetadata, error) {
+func sourcesIn(head policyrev.Head) (map[string]*sourceMetadata, error) {
 	if head.Revision == 0 {
 		return nil, nil
 	}
@@ -116,7 +129,7 @@ func sourcesIn(head store.PolicyHead) (map[string]*sourceMetadata, error) {
 
 func sameSource(a, b *sourceMetadata) bool { return reflect.DeepEqual(a, b) }
 
-func (c *Current) sameConfiguration(head store.PolicyHead) bool {
+func (c *Current) sameConfiguration(head policyrev.Head) bool {
 	return c.loader.Profiles.Generation() == head.ProfileGeneration && c.loader.Profiles.FileDigest() == head.ProfileFileDigest && c.configurationDigest == head.ConfigurationDigest
 }
 
@@ -124,8 +137,8 @@ func (c *Current) sameConfiguration(head store.PolicyHead) bool {
 // head, a head of a lower generation, which this process's complete load activates, or a head of
 // this process's own generation, profile file and configuration. A head of a higher generation,
 // or of the same generation with another file or configuration digest, is one no load of this
-// process's immutable profile file and configuration reaches (store.ErrPolicyConfiguration).
-func (c *Current) reaches(head store.PolicyHead) bool {
+// process's immutable profile file and configuration reaches (policyrev.ErrConfiguration).
+func (c *Current) reaches(head policyrev.Head) bool {
 	return head.Revision == 0 || c.loader.Profiles.Generation() > head.ProfileGeneration || c.sameConfiguration(head)
 }
 
@@ -135,14 +148,14 @@ func (c *Current) reaches(head store.PolicyHead) bool {
 // which requests' fences and its chain check read, never moves to an older revision. Revisions
 // only grow, so only a head row put back by hand, as in a restored database, is older than a set
 // this process published.
-func (c *Current) older(head store.PolicyHead) bool {
+func (c *Current) older(head policyrev.Head) bool {
 	return c.base != nil && head.Revision < c.base.Head.Revision
 }
 
-func (c *Current) commit(ctx context.Context, set *Set, base int64, full bool, start time.Time) (store.PolicyHead, error) {
+func (c *Current) commit(ctx context.Context, set *Set, base int64, full bool, start time.Time) (policyrev.Head, error) {
 	candidate, err := revisionCandidate(c.loader, set, c.descriptor, c.configurationDigest)
 	if err != nil {
-		return store.PolicyHead{}, err
+		return policyrev.Head{}, err
 	}
 	candidate.Base, candidate.Full, candidate.Started = base, full, start
 	return c.loader.Revisions.CommitPolicyRevision(ctx, candidate)

@@ -5,7 +5,6 @@ import (
 	"math"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -74,7 +73,7 @@ func NewUnservableSecrets(r *metrics.Registry, c *Current) {
 const policyAgeRead = 2 * time.Second
 
 // policyAge is broker_policy_age_seconds at one scrape: how long ago, by c's clock, the shared
-// full-validation observation began its listing (store.PolicyHead.ValidatedAt), read from the head
+// full-validation observation began its listing (policyrev.Head.ValidatedAt), read from the head
 // at the scrape within policyAgeRead, where that observation is of the revision c has adopted
 // (Set.Head). NaN, never a fresh zero, where freshness is unknown: an unbound Current, a process
 // that has adopted no revision, an observation of another revision (a partial reread's new
@@ -88,7 +87,7 @@ func (c *Current) policyAge() float64 {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), policyAgeRead)
 	defer cancel()
-	head, err := store.ReadPolicyIdentity(ctx, c.loader.Revisions.Pool)
+	head, err := c.loader.Revisions.PolicyIdentity(ctx)
 	if err != nil || head.ValidatedRevision != adopted {
 		return math.NaN()
 	}

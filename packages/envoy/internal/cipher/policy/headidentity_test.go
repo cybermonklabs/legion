@@ -7,13 +7,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 )
 
 func TestTheHeadIdentityHasExactlyNineCanonicalMembers(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 6, 12, 0, 0, 0, time.FixedZone("offset", 3600))
-	head := store.PolicyHead{Revision: 9223372036854775807, ProfileGeneration: 9223372036854775807, SnapshotDigest: "snapshot", ProfileFileDigest: "file", ConfigurationDigest: "configuration", DescriptorVersion: 1, ValidatedRevision: 9223372036854775807, ValidatedAt: at}
+	head := policyrev.Head{Revision: 9223372036854775807, ProfileGeneration: 9223372036854775807, SnapshotDigest: "snapshot", ProfileFileDigest: "file", ConfigurationDigest: "configuration", DescriptorVersion: 1, ValidatedRevision: 9223372036854775807, ValidatedAt: at}
 	for _, matching := range []bool{true, false} {
 		if !matching {
 			head.ValidatedRevision--

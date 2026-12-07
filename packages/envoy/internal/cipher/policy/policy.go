@@ -52,10 +52,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -872,7 +872,7 @@ func (secret Secret) approver() string {
 type Set struct {
 	// Head is the committed complete identity. Revision zero means this set has no committed
 	// revision and cannot be used by a serving request machine.
-	Head store.PolicyHead
+	Head policyrev.Head
 	// observed is every source's raw metadata, including refused and pending sources. It
 	// excludes value versions and local value-read outcomes.
 	observed map[string]*sourceMetadata

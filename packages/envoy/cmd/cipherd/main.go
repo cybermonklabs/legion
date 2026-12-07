@@ -58,6 +58,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -1693,7 +1694,7 @@ func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader 
 	groupReader.Start(serving)
 	current, err := policy.NewCurrent(serving, loader, policyRefresh)
 	if err != nil {
-		if errors.Is(err, policy.ErrHeadMoved) {
+		if errors.Is(err, policyrev.ErrHeadMoved) {
 			return nil, fmt.Errorf("broker: the policy head moved on all three initial loads; startup refused: %w", err)
 		}
 		return nil, err

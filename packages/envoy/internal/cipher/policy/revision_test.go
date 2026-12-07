@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -67,7 +68,7 @@ func (r *revisionRig) current() *policy.Current {
 	}
 	return c
 }
-func (r *revisionRig) head() store.PolicyHead {
+func (r *revisionRig) head() policyrev.Head {
 	r.t.Helper()
 	h, err := store.ReadPolicyHead(r.t.Context(), r.st.Pool)
 	if err != nil {
@@ -326,7 +327,7 @@ func TestTwoPodsThatLoadOneChangeWriteOneRevisionAndOneRowPerSecret(t *testing.T
 				testwait.Receive(t, "A's overlapping changed listing", entered)
 				mustRefresh(t, b)
 				close(release)
-				if err := testwait.Receive(t, "A's refused same-change commit", done); !errors.Is(err, policy.ErrHeadMoved) {
+				if err := testwait.Receive(t, "A's refused same-change commit", done); !errors.Is(err, policyrev.ErrHeadMoved) {
 					t.Fatalf("overlapping load = %v", err)
 				}
 				mustRefresh(t, a)
@@ -374,7 +375,7 @@ func TestALoadCommitsOnlyOverTheHeadItStartedFrom(t *testing.T) {
 	mustRefresh(t, b)
 	head := r.head()
 	close(release)
-	if err := testwait.Receive(t, "conflicting full load", answer); !errors.Is(err, policy.ErrHeadMoved) {
+	if err := testwait.Receive(t, "conflicting full load", answer); !errors.Is(err, policyrev.ErrHeadMoved) {
 		t.Fatalf("conflicting load = %v", err)
 	}
 	after := r.head()
@@ -495,10 +496,10 @@ func TestProfileGenerationsCannotMoveBackwards(t *testing.T) {
 			if head.ProfileGeneration != 2 || highPod.current.Get().Head.Revision != head.Revision {
 				t.Fatalf("activation ended at generation %d revision %d, its pod at revision %d; want generation 2 at the head", head.ProfileGeneration, head.Revision, highPod.current.Get().Head.Revision)
 			}
-			if row == "higher_commits_first" && !errors.Is(lowPod.err, store.ErrPolicyConfiguration) {
+			if row == "higher_commits_first" && !errors.Is(lowPod.err, policyrev.ErrConfiguration) {
 				t.Fatalf("generation 1 after generation 2 = %v, want a configuration conflict", lowPod.err)
 			}
-			if _, err := r.start(low); !errors.Is(err, store.ErrPolicyConfiguration) {
+			if _, err := r.start(low); !errors.Is(err, policyrev.ErrConfiguration) {
 				t.Fatalf("a later load at the lower generation = %v", err)
 			}
 			if r.head().Revision != head.Revision {
@@ -514,7 +515,7 @@ func TestOneGenerationCannotNameDifferentFiles(t *testing.T) {
 	r.current()
 	other := r.loader
 	other.Profiles = policytest.Profiles(t, `{"generation":1, "profiles":[]}`)
-	if _, err := r.start(other); !errors.Is(err, store.ErrPolicyConfiguration) {
+	if _, err := r.start(other); !errors.Is(err, policyrev.ErrConfiguration) {
 		t.Fatalf("different bytes started: %v", err)
 	}
 	requireCounts(t, r, 1, 0)
@@ -614,11 +615,11 @@ func TestAFirstLoadWhoseStartHeadMovedLoadsAgain(t *testing.T) {
 					t.Fatalf("startup = %v, listings=%d", err, calls.Load())
 				}
 			case "conflict":
-				if !errors.Is(err, store.ErrPolicyConfiguration) {
+				if !errors.Is(err, policyrev.ErrConfiguration) {
 					t.Fatalf("conflicting startup = %v", err)
 				}
 			case "three_moved_heads":
-				if !errors.Is(err, policy.ErrHeadMoved) || calls.Load() != 3 {
+				if !errors.Is(err, policyrev.ErrHeadMoved) || calls.Load() != 3 {
 					t.Fatalf("startup = %v, listings=%d", err, calls.Load())
 				}
 			}
@@ -650,8 +651,8 @@ func TestOnlyAFullyLoadedProfileGenerationCanActivate(t *testing.T) {
 				}
 			}
 			if row == "partial_reread" {
-				candidate := store.PolicyCandidate{Base: head.Revision, SnapshotDigest: "new", ProfileGeneration: 1, ConfigurationDigest: head.ConfigurationDigest}
-				if _, err := r.st.CommitPolicyRevision(t.Context(), candidate); !errors.Is(err, store.ErrPolicyIncomplete) {
+				candidate := policyrev.Candidate{Base: head.Revision, SnapshotDigest: "new", ProfileGeneration: 1, ConfigurationDigest: head.ConfigurationDigest}
+				if _, err := r.st.CommitPolicyRevision(t.Context(), candidate); !errors.Is(err, policyrev.ErrIncomplete) {
 					t.Fatalf("partial activation = %v", err)
 				}
 			} else if c, err := r.start(next); err == nil {
@@ -672,7 +673,7 @@ func TestOnlyAFullyLoadedProfileGenerationCanActivate(t *testing.T) {
 // as the broker reads it (config.LoadPolicyInputs) and boots the process cmd/cipherd builds from it
 // (configurationRig.deploy and machine); the fixture stores and the profiles file's entries stay as
 // the row arranged them. That process at the head's generation is refused
-// (store.ErrPolicyConfiguration); at the next generation it activates, and the row's outcome then
+// (policyrev.ErrConfiguration); at the next generation it activates, and the row's outcome then
 // shows the changed policy: the outcome under the row's first process differs from the one under
 // the activated process, which records its revision on each request. The excluded runtime rows
 // after them keep the configured identity.
@@ -691,7 +692,7 @@ func TestOneGenerationCannotNameDifferentPolicyConfigs(t *testing.T) {
 				t.Fatalf("under the first process the outcome is %q, want %q", got, c.old)
 			}
 			settings = with(settings, c.change)
-			if _, err := r.start(r.deploy(settings, generation(t, gen, c.profiles)).loader); !errors.Is(err, store.ErrPolicyConfiguration) {
+			if _, err := r.start(r.deploy(settings, generation(t, gen, c.profiles)).loader); !errors.Is(err, policyrev.ErrConfiguration) {
 				t.Fatalf("configuration conflict started: %v", err)
 			}
 			changed := r.deploy(settings, generation(t, gen+1, c.profiles))
@@ -1136,7 +1137,7 @@ func TestTheObservationNeverMovesBack(t *testing.T) {
 			r := newRevisionRig(t)
 			c := r.current()
 			head := r.head()
-			candidate := store.PolicyCandidate{Base: head.Revision, SnapshotDigest: head.SnapshotDigest, ProfileGeneration: head.ProfileGeneration, ProfileFileDigest: head.ProfileFileDigest, ConfigurationDigest: head.ConfigurationDigest, DescriptorVersion: head.DescriptorVersion, Snapshot: head.Snapshot, Full: true, Started: head.ValidatedAt.Add(time.Minute)}
+			candidate := policyrev.Candidate{Base: head.Revision, SnapshotDigest: head.SnapshotDigest, ProfileGeneration: head.ProfileGeneration, ProfileFileDigest: head.ProfileFileDigest, ConfigurationDigest: head.ConfigurationDigest, DescriptorVersion: head.DescriptorVersion, Snapshot: head.Snapshot, Full: true, Started: head.ValidatedAt.Add(time.Minute)}
 			if row == "unchanged_reverse_completion" {
 				if _, err := r.st.CommitPolicyRevision(t.Context(), candidate); err != nil {
 					t.Fatal(err)

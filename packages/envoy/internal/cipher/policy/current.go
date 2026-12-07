@@ -11,8 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
-	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
@@ -152,7 +152,7 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 		if err == nil {
 			break
 		}
-		if !errors.Is(err, ErrHeadMoved) || attempt == 2 {
+		if !errors.Is(err, policyrev.ErrHeadMoved) || attempt == 2 {
 			return nil, err
 		}
 	}
@@ -171,7 +171,7 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 				cancel()
 				switch {
 				case ctx.Err() != nil:
-				case errors.Is(err, ErrHeadMoved):
+				case errors.Is(err, policyrev.ErrHeadMoved):
 					slog.Info("broker: policy head moved during load", "error", err)
 				case err != nil && !failing:
 					slog.Error(LoadFailedMessage, "error", err)
@@ -239,9 +239,9 @@ func (c *Current) reload(ctx context.Context) (reads []valueRead, first bool, er
 // reloadUnlocked is the full-load body shared by Refresh and the one catch-up a reread may run.
 // The caller already holds the writer lock. All bookkeeping is staged until commit succeeds.
 func (c *Current) reloadUnlocked(ctx context.Context) (reads []valueRead, first bool, err error) {
-	var head store.PolicyHead
+	var head policyrev.Head
 	if c.loader.Revisions != nil {
-		head, err = store.ReadPolicyHead(ctx, c.loader.Revisions.Pool)
+		head, err = c.loader.Revisions.PolicyHead(ctx)
 		if err != nil {
 			return nil, false, err
 		}
@@ -250,9 +250,9 @@ func (c *Current) reloadUnlocked(ctx context.Context) (reads []valueRead, first 
 }
 
 // reloadFrom is reloadUnlocked from head, the committed head it read before it starts listing:
-// the head its commit must still find (store.PolicyCandidate.Base), and whose sources it describes
+// the head its commit must still find (policyrev.Candidate.Base), and whose sources it describes
 // where its own listing differs from them.
-func (c *Current) reloadFrom(ctx context.Context, head store.PolicyHead) (reads []valueRead, first bool, err error) {
+func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []valueRead, first bool, err error) {
 	now := c.now()
 	set, err := c.loader.Load(ctx)
 	if err != nil {
@@ -305,7 +305,7 @@ func (c *Current) reloadFrom(ctx context.Context, head store.PolicyHead) (reads 
 			return nil, false, err
 		}
 		if c.older(set.Head) {
-			return nil, false, fmt.Errorf("%w: the committed head, revision %d, is older than revision %d, which this process has published", ErrHeadMoved, set.Head.Revision, c.base.Head.Revision)
+			return nil, false, fmt.Errorf("%w: the committed head, revision %d, is older than revision %d, which this process has published", policyrev.ErrHeadMoved, set.Head.Revision, c.base.Head.Revision)
 		}
 	}
 	first = c.base == nil
@@ -359,10 +359,10 @@ func catchUpBudget(ctx context.Context) *atomic.Bool {
 // configuration digest, which this process's immutable profile file and configuration neither
 // commit over nor adopt. Otherwise it is Refresh from that head: the full load commits over it, or
 // confirms and validates it, publishes the set, and reads the values that set calls for. A load
-// whose start head moved meanwhile (ErrHeadMoved), and one that failed, answer ErrPolicyStale
-// wrapping that error, since the operation still cannot use the head; a ctx that ended answers its
-// own error. It writes no LoadFailedMessage line: the operation's refusal reports it. An unbound
-// Current has no head to reach and answers ErrPolicyStale.
+// whose start head moved meanwhile (policyrev.ErrHeadMoved), and one that failed, answer
+// ErrPolicyStale wrapping that error, since the operation still cannot use the head; a ctx that
+// ended answers its own error. It writes no LoadFailedMessage line: the operation's refusal
+// reports it. An unbound Current has no head to reach and answers ErrPolicyStale.
 func (c *Current) CatchUp(ctx context.Context) error {
 	if !catchUpBudget(ctx).CompareAndSwap(false, true) {
 		return fmt.Errorf("%w: this operation has already taken its one catch-up load", ErrPolicyStale)
@@ -391,7 +391,7 @@ func (c *Current) catchUp(ctx context.Context) ([]valueRead, bool, error) {
 		return nil, false, err
 	}
 	defer c.unlock()
-	head, err := store.ReadPolicyHead(ctx, c.loader.Revisions.Pool)
+	head, err := c.loader.Revisions.PolicyHead(ctx)
 	if err != nil {
 		return nil, false, err
 	}
@@ -657,7 +657,7 @@ func (c *Current) reread(ctx context.Context, name string, budget *atomic.Bool) 
 		set = c.rebuild(set)
 	}
 	if c.loader.Revisions != nil {
-		head, err := store.ReadPolicyHead(ctx, c.loader.Revisions.Pool)
+		head, err := c.loader.Revisions.PolicyHead(ctx)
 		if err != nil {
 			return Lookup{}, nil, err
 		}
@@ -673,12 +673,12 @@ func (c *Current) reread(ctx context.Context, name string, budget *atomic.Bool) 
 		if head.Revision == c.base.Head.Revision {
 			head, err = c.loader.Revisions.CommitPolicyRevision(ctx, candidate)
 		}
-		if errors.Is(err, store.ErrPolicyConfiguration) || errors.Is(err, store.ErrPolicyIncomplete) {
+		if errors.Is(err, policyrev.ErrConfiguration) || errors.Is(err, policyrev.ErrIncomplete) {
 			c.recent = recent
 			return Lookup{}, nil, ErrPolicyStale
 		}
-		if errors.Is(err, ErrHeadMoved) {
-			head, err = store.ReadPolicyHead(ctx, c.loader.Revisions.Pool)
+		if errors.Is(err, policyrev.ErrHeadMoved) {
+			head, err = c.loader.Revisions.PolicyHead(ctx)
 		}
 		if err != nil {
 			return Lookup{}, nil, err
@@ -695,7 +695,7 @@ func (c *Current) reread(ctx context.Context, name string, budget *atomic.Bool) 
 			beforeRecent := c.recent
 			c.recent = recent
 			reads, _, err := c.reloadUnlocked(ctx)
-			if errors.Is(err, ErrHeadMoved) {
+			if errors.Is(err, policyrev.ErrHeadMoved) {
 				err = ErrPolicyStale
 			}
 			if err != nil && !errors.Is(err, ErrPolicyStale) {

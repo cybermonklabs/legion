@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -164,20 +165,20 @@ func runPolicyHead(ctx context.Context, args []string, stdout, stderr io.Writer)
 // readCommittedHead opens the database cfg names as the broker does (openStore) and reads the
 // head and its revision in one read-only transaction (store.ReadPolicyHead), which can neither
 // write nor refresh the validation pair: a head with no revision answers Revision zero.
-func readCommittedHead(ctx context.Context, cfg config.Config) (store.PolicyHead, error) {
+func readCommittedHead(ctx context.Context, cfg config.Config) (policyrev.Head, error) {
 	st, err := openStore(ctx, cfg)
 	if err != nil {
-		return store.PolicyHead{}, err
+		return policyrev.Head{}, err
 	}
 	defer st.Close()
-	var head store.PolicyHead
+	var head policyrev.Head
 	err = pgx.BeginTxFunc(ctx, st.Pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
 		head, err = store.ReadPolicyHead(ctx, tx)
 		return err
 	})
 	if err != nil {
-		return store.PolicyHead{}, fmt.Errorf("read the policy head: %w", err)
+		return policyrev.Head{}, fmt.Errorf("read the policy head: %w", err)
 	}
 	return head, nil
 }

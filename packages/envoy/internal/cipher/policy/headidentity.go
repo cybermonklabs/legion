@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 )
 
 // HeadIdentityVersion is the identity_version this binary writes, and the newest it reads.
@@ -38,7 +38,7 @@ var headIdentityMembers = []string{"identity_version", "revision", "snapshot_dig
 
 // NewHeadIdentity copies the stored identity, freezing the validation pair at this read. A later
 // validation of the same revision must not rewrite an adoption line.
-func NewHeadIdentity(head store.PolicyHead) HeadIdentity {
+func NewHeadIdentity(head policyrev.Head) HeadIdentity {
 	identity := HeadIdentity{IdentityVersion: HeadIdentityVersion, Revision: head.RevisionString(), SnapshotDigest: head.SnapshotDigest,
 		ProfileGeneration: strconv.FormatInt(head.ProfileGeneration, 10), ProfileFileDigest: head.ProfileFileDigest,
 		ConfigurationDigest: head.ConfigurationDigest, DescriptorVersion: head.DescriptorVersion}

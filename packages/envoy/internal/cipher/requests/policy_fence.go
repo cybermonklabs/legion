@@ -27,7 +27,7 @@ func (m *Machine) factsHeld(facts projectFacts) error {
 }
 
 // PolicyAgeLimit is how old the shared full-validation observation of the committed head may be
-// (store.PolicyHead.ValidatedAt, by Machine.Clock, the clock source Current's loads stamp it from
+// (policyrev.Head.ValidatedAt, by Machine.Clock, the clock source Current's loads stamp it from
 // in cmd/cipherd) before approvals and releases refuse POLICY_STALE: 600 seconds, two of the
 // broker's five-minute refresh periods. Create, reuse and denials are exempt from it, and from it
 // alone: every revision, generation, configuration and scope check still holds for them.

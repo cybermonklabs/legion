@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -49,20 +50,20 @@ func printedHead(t *testing.T, bin, databaseURL string) string {
 
 // fixtureRevision is a complete full load's observation of a fixture policy at generation: one
 // served name, owned by owner, with the digests of fixture bytes, started at started.
-func fixtureRevision(generation int64, owner string, started time.Time) store.PolicyCandidate {
+func fixtureRevision(generation int64, owner string, started time.Time) policyrev.Candidate {
 	snapshot := fmt.Sprintf(`{"audited":{"FIXTURE_KEY":{"owner":%q,"tier":"agent","requesters":"","max-grant":"0s","judge":0}}}`, owner)
 	digest := func(text string) string {
 		sum := sha256.Sum256([]byte(text))
 		return "sha256:" + hex.EncodeToString(sum[:])
 	}
-	return store.PolicyCandidate{SnapshotDigest: digest(snapshot), ProfileGeneration: generation, ProfileFileDigest: digest("fixture profiles file"),
+	return policyrev.Candidate{SnapshotDigest: digest(snapshot), ProfileGeneration: generation, ProfileFileDigest: digest("fixture profiles file"),
 		ConfigurationDigest: digest("fixture configuration"), DescriptorVersion: 1, Snapshot: json.RawMessage(snapshot), Full: true, Started: started}
 }
 
 // seedHead is a database of t's own (storetest.URL) whose policy revisions are numbered from
 // first, as a database that committed first-1 revisions before them would number them, with each
 // of candidates committed on the head before it.
-func seedHead(t *testing.T, first int64, candidates ...store.PolicyCandidate) string {
+func seedHead(t *testing.T, first int64, candidates ...policyrev.Candidate) string {
 	t.Helper()
 	databaseURL := storetest.URL(t)
 	if first != 1 {
@@ -77,7 +78,7 @@ func seedHead(t *testing.T, first int64, candidates ...store.PolicyCandidate) st
 
 // commitRevisions commits each of candidates to the database at databaseURL in turn, each on the
 // head the one before it left (store.CommitPolicyRevision).
-func commitRevisions(t *testing.T, databaseURL string, candidates ...store.PolicyCandidate) {
+func commitRevisions(t *testing.T, databaseURL string, candidates ...policyrev.Candidate) {
 	t.Helper()
 	st := openHeadStore(t, databaseURL)
 	head, err := store.ReadPolicyHead(context.Background(), st.Pool)

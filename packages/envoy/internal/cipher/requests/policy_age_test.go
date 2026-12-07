@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -473,7 +474,7 @@ func TestOneFailedReloadCausesNoRefusal(t *testing.T) {
 
 // TestAConflictingLoadRecordsNoValidation: replicas A and B match the head. After a change to the
 // store, B's full load starts listing, then, 30 seconds later, A's; B commits the change, then A
-// completes and finds its start head moved (policy.ErrHeadMoved). The observation keeps B's
+// completes and finds its start head moved (policyrev.ErrHeadMoved). The observation keeps B's
 // revision and B's listing start, never A's later one. So 600 seconds after B's listing start,
 // which is 570 after A's, an approval on B refuses policy.ErrPolicyStale with no listing, and an
 // approval on A, which the conflict left behind the head, takes one catch-up load, whose own listing
@@ -511,8 +512,8 @@ func TestAConflictingLoadRecordsNoValidation(t *testing.T) {
 	if got := headOf(t, m); got.Revision != committed.Revision || got.ValidatedRevision != committed.Revision || !got.ValidatedAt.Equal(bStart) {
 		t.Fatalf("observation = %d validated %d at %s; want B's %d at its listing start %s", got.Revision, got.ValidatedRevision, got.ValidatedAt, committed.Revision, bStart)
 	}
-	if !errors.Is(aErr, policy.ErrHeadMoved) {
-		t.Fatalf("A's completion = %v; want policy.ErrHeadMoved", aErr)
+	if !errors.Is(aErr, policyrev.ErrHeadMoved) {
+		t.Fatalf("A's completion = %v; want policyrev.ErrHeadMoved", aErr)
 	}
 	fake.Advance(specAge - 30*time.Second)
 	lists := viewB.ListCount.Load()
