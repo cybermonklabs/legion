@@ -36,6 +36,7 @@ import (
 // handed-over child that opens no check of its carried merge. Under either the merge of #42 is
 // never checked.
 func TestAHandedOverChildsHeldCheckStartsItsFirstLookAtItsClose(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
