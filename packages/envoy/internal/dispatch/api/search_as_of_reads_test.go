@@ -58,12 +58,6 @@ var cutReadsCounts = asOfSyntheticCounts{
 	messageWindows: 1_800, askWindows: 1_800,
 }
 
-// cutReadsBound is how many times the shared buffers of a read at the present the same read at
-// the cut may take, where a test holds the one to the other:
-// TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent holds keyword legs to it,
-// and TestASearchAtACutReadsWithinThePresentBoundWhenNearestItemsFail holds whole meaning arms.
-const cutReadsBound = 1.5
-
 // cutReadsPerWindow is the blocks each meaning arm at the cut may read beyond its walk (everything
 // but the scan of embeddings) for each window its test checks. The bound is the arm's own reads
 // and not a ratio with the same arm at the present, whose blocks measure its plan and the corpus.

@@ -881,10 +881,11 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, window
 // probe reads about 4 blocks for each window tested, and an arm at the cut tests more windows than
 // its walk at the present does, since it also tests each window whose item changed after the cut
 // and then drops it. With that probe in the issue, comment and document arms, the comment arm
-// reads 1.75 to 1.95 times the blocks the same arm reads at the present on the corpus of
-// TestASearchAtACutReadsWithinThePresentBoundWhenNearestItemsFail, over the bound of 1.5
-// (cutReadsBound) that test holds it to. A set costs the hidden nodes of its kind, read once,
-// however many windows an arm tests.
+// reads 1.75 to 1.95 times the blocks the same arm reads at the present on the corpus
+// cutReadsCounts, and each of those arms would read more beyond its walk for each window than
+// cutReadsPerWindow allows. TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent holds each arm
+// at the cut to that bound, which counts no block of graph_nodes for each window. A set costs the
+// hidden nodes of its kind, read once, however many windows an arm tests.
 func searchAsOfVisibleItem(kind, id string, seen int) string {
 	return id + ` not in (
                    select item_node.id from graph_nodes item_node

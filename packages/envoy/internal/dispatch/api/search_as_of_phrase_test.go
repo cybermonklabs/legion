@@ -230,6 +230,11 @@ func phraseBoundText(random *rand.Rand, chars int, holds phraseBoundHolds) strin
 	return text.String()
 }
 
+// cutReadsBound is how many times the shared buffers the keyword legs of a phrase search read at
+// the present the same legs may read at the cut, which
+// TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent holds them to.
+const cutReadsBound = 1.5
+
 // TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent holds a phrase search's
 // keyword legs at a cut, less the leg of the documents whose present version is after the cut, to
 // reading at most cutReadsBound times the shared buffers the same search's keyword legs read at
