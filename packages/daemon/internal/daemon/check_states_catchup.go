@@ -128,17 +128,56 @@ func (w *workflowRuntime) catchUpCheckStates(ctx context.Context) error {
 // passes over the issue, or with the error that fails the boot's attempt, progress then holding
 // the page the retry reads next.
 func (w *workflowRuntime) catchUpIssueStates(ctx context.Context, key string, progress *checkStatesProgress) error {
-	for {
-		more := false
-		skipped, err := w.readWithRetries(ctx, key, "the check states of an issue", func(attempt context.Context) error {
-			var err error
-			more, err = w.catchUpStatesPage(attempt, key, progress)
-			return err
-		})
-		if err != nil || skipped || !more {
-			return err
+	// Planted fault 3 of v-boot-reads-missed-events-ci: the whole log under one budget, as at #7022
+	// eae7e0d7, the cursor raised only once all of it is read and applied.
+	_, err := w.readWithRetries(ctx, key, "the check states of an issue", func(attempt context.Context) error {
+		events, err := w.dispatch.EventsAfter(attempt, key, progress.after)
+		if err != nil {
+			return fmt.Errorf("read the events of %s after %d: %w", key, progress.after, err)
 		}
-	}
+		var read, failed int64
+		for _, event := range events {
+			var header struct {
+				Seq  int64  `json:"seq"`
+				Type string `json:"type"`
+			}
+			if err := json.Unmarshal(event, &header); err != nil {
+				return fmt.Errorf("read the events of %s: %w", key, err)
+			}
+			read = max(read, header.Seq)
+			if header.Type != "check.state_changed" {
+				continue
+			}
+			fact, unread, err := intake.DecodeDispatchEvent(w.dispatchProject, key, event)
+			if err != nil {
+				w.log.Warn("boot catch-up passed over a state event it could not read", "issue", key, "seq", header.Seq, "error", err)
+				continue
+			}
+			if len(unread) > 0 {
+				w.log.Warn("boot catch-up read a state event with fields it took as unknown", "issue", key, "seq", header.Seq, "unread", unread)
+			}
+			if err := w.applyCheckStateCatchUp(attempt, key, header.Seq, fact); err != nil {
+				if attempt.Err() != nil {
+					return err
+				}
+				w.log.Error("boot catch-up failed to apply a state event, and reads it again at the next boot", "issue", key, "seq", header.Seq, "error", err)
+				if failed == 0 || header.Seq < failed {
+					failed = header.Seq
+				}
+			}
+		}
+		through := read
+		if failed > 0 {
+			through = failed - 1
+		}
+		if through <= progress.after {
+			return nil
+		}
+		return store.TransactWith(attempt, w.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+			return w.records.SetCheckStatesSeq(ctx, tx, key, through)
+		})
+	})
+	return err
 }
 
 // catchUpStatesPage reads the page of key's event log after progress.after, applies every
