@@ -78,6 +78,10 @@ const tables = [
   "issue_filings",
   "refs",
   "messages",
+  // The request key of each direct Send (migration 20261204090404), a table of its own that no
+  // foreign key reaches, so the closure below does not find it: a key a row stored would answer
+  // the next row's Send of the same message id.
+  "message_send_request_keys",
   "broadcasts",
   "comment_fallback_copies",
   "comments",
