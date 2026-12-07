@@ -49,6 +49,12 @@ func markedID(n int) string {
 	return fmt.Sprintf("00000000-0000-4000-8000-%012x", n)
 }
 
+// cutRow is the mention row of target a fixture writes stamped at version: its block b-target and
+// the text "the cut of target".
+func cutRow(version int, target string) excerptRow {
+	return excerptRow{target, stampedExcerpt{version: version, block: "b-" + target, text: "the cut of " + target}}
+}
+
 // createMarkingProject commits project CORE and its issue CORE-50, which the fixture's issue
 // documents belong to.
 func createMarkingProject(t *testing.T, database *store.Store) {
@@ -195,24 +201,21 @@ func TestTheMarkingOwesWhatMainOwesAndReadsNoRefsScan(t *testing.T) {
 	t.Parallel()
 	ours, twin := storetest.Open(t), storetest.Open(t)
 	ctx := context.Background()
-	cut := func(version int, target string) excerptRow {
-		return excerptRow{target, stampedExcerpt{version: version, block: "b-" + target, text: "the cut of " + target}}
-	}
 	owedRow := func(target string) excerptRow {
 		return excerptRow{target, stampedExcerpt{block: "b-" + target, text: "the payload an owe kept"}}
 	}
 	const cited = "CORE-9"
 	var (
-		citingOne   = markedDocument{id: markedID(1), state: excerptState{latest: 2, rows: []excerptRow{cut(1, cited)}}}
-		citingTwo   = markedDocument{id: markedID(2), issue: "CORE-50", state: excerptState{latest: 2, rows: []excerptRow{cut(1, cited)}}}
-		behind      = markedDocument{id: markedID(3), state: excerptState{latest: 2, rows: []excerptRow{cut(1, "CORE-1"), cut(1, "CORE-2")}}}
-		partly      = markedDocument{id: markedID(4), issue: "CORE-50", state: excerptState{latest: 3, rows: []excerptRow{cut(3, "CORE-1"), cut(2, "CORE-2")}}}
-		owedAmong   = markedDocument{id: markedID(5), state: excerptState{latest: 2, rows: []excerptRow{cut(2, "CORE-1"), owedRow("CORE-2"), cut(2, "CORE-3")}}}
-		mainWrote   = markedDocument{id: markedID(6), state: excerptState{latest: 3, freshness: 2, rows: []excerptRow{cut(3, "CORE-1"), cut(3, "CORE-2")}}}
-		unrecorded  = markedDocument{id: markedID(7), state: excerptState{latest: 2, freshness: 1, rows: []excerptRow{cut(1, "CORE-1"), cut(1, "CORE-2")}}}
-		citingThree = markedDocument{id: markedID(8), state: excerptState{latest: 2, rows: []excerptRow{cut(1, cited)}}}
-		pastFirst   = markedDocument{id: markedID(9), state: excerptState{latest: 2, rows: []excerptRow{cut(1, "CORE-1")}}}
-		gone        = markedDocument{id: markedID(10), gone: true, state: excerptState{rows: []excerptRow{cut(1, "CORE-1")}}}
+		citingOne   = markedDocument{id: markedID(1), state: excerptState{latest: 2, rows: []excerptRow{cutRow(1, cited)}}}
+		citingTwo   = markedDocument{id: markedID(2), issue: "CORE-50", state: excerptState{latest: 2, rows: []excerptRow{cutRow(1, cited)}}}
+		behind      = markedDocument{id: markedID(3), state: excerptState{latest: 2, rows: []excerptRow{cutRow(1, "CORE-1"), cutRow(1, "CORE-2")}}}
+		partly      = markedDocument{id: markedID(4), issue: "CORE-50", state: excerptState{latest: 3, rows: []excerptRow{cutRow(3, "CORE-1"), cutRow(2, "CORE-2")}}}
+		owedAmong   = markedDocument{id: markedID(5), state: excerptState{latest: 2, rows: []excerptRow{cutRow(2, "CORE-1"), owedRow("CORE-2"), cutRow(2, "CORE-3")}}}
+		mainWrote   = markedDocument{id: markedID(6), state: excerptState{latest: 3, freshness: 2, rows: []excerptRow{cutRow(3, "CORE-1"), cutRow(3, "CORE-2")}}}
+		unrecorded  = markedDocument{id: markedID(7), state: excerptState{latest: 2, freshness: 1, rows: []excerptRow{cutRow(1, "CORE-1"), cutRow(1, "CORE-2")}}}
+		citingThree = markedDocument{id: markedID(8), state: excerptState{latest: 2, rows: []excerptRow{cutRow(1, cited)}}}
+		pastFirst   = markedDocument{id: markedID(9), state: excerptState{latest: 2, rows: []excerptRow{cutRow(1, "CORE-1")}}}
+		gone        = markedDocument{id: markedID(10), gone: true, state: excerptState{rows: []excerptRow{cutRow(1, "CORE-1")}}}
 	)
 	documents := []markedDocument{citingOne, citingTwo, behind, partly, owedAmong, mainWrote, unrecorded, citingThree, pastFirst, gone}
 	citing := []string{citingOne.id, citingTwo.id, citingThree.id}
@@ -333,7 +336,7 @@ func TestTheMarkingOwesWhatMainOwesAndReadsNoRefsScan(t *testing.T) {
 	}
 
 	// A document this build recorded, whose unchanged row keeps an older stamp, then a second call.
-	recorded := markedDocument{id: markedID(11), state: excerptState{latest: 3, freshness: 3, rows: []excerptRow{cut(1, "CORE-1"), cut(3, "CORE-2")}}}
+	recorded := markedDocument{id: markedID(11), state: excerptState{latest: 3, freshness: 3, rows: []excerptRow{cutRow(1, "CORE-1"), cutRow(3, "CORE-2")}}}
 	for _, database := range []*store.Store{ours, twin} {
 		writeMarkedDocuments(t, database, recorded)
 	}
