@@ -204,6 +204,13 @@ budget_of() {
   take_budget "$r" "$l"
 }
 
+# budget_or_unknown <the call> <what came of it>: budget_of the last answer ($work/answer); where
+# that carries no budget, the sweep stops UNKNOWN, naming the call and what came of it.
+budget_or_unknown() {
+  budget_of "$work/answer" ||
+    unknown "$1 answered no X-RateLimit-Remaining or X-RateLimit-Limit, so the budget left is unknown and $2"
+}
+
 # body_of <answer of gh api --include>: its JSON body, the lines after the headers.
 body_of() { tr -d '\r' < "$1" | awk 'body; /^$/ { body = 1 }'; }
 
@@ -372,8 +379,7 @@ if [ ${#candidates[@]} -gt 0 ]; then
     refused "$work/error" "the read of main's tip"
     unknown "main's tip could not be read ($(head -n 1 "$work/error")), so no base was changed"
   fi
-  budget_of "$work/answer" ||
-    unknown "the read of main's tip answered no X-RateLimit-Remaining or X-RateLimit-Limit, so the budget left is unknown and no base was changed"
+  budget_or_unknown "the read of main's tip" "no base was changed"
   tip=$(body_of "$work/answer" | jq -r '.object.sha // empty' 2> /dev/null || true)
   [[ $tip =~ ^[0-9a-f]{40}$ ]] || unknown "the read of main's tip named no commit, so no base was changed"
   room 3 || stop "before it made $temp_base" "making it, one change of base and its restoration"
@@ -386,8 +392,7 @@ if [ ${#candidates[@]} -gt 0 ]; then
   fi
   temp_made=yes
   echo "private-names-sweep: made $temp_base at main's tip $tip"
-  budget_of "$work/answer" ||
-    unknown "the making of $temp_base answered no X-RateLimit-Remaining or X-RateLimit-Limit, so the budget left is unknown and no base was changed"
+  budget_or_unknown "the making of $temp_base" "no base was changed"
 
   for ((i = 0; i < ${#candidates[@]}; i++)); do
     pending=${numbers[*]:i}
@@ -466,8 +471,7 @@ if [ ${#candidates[@]} -gt 0 ]; then
     if [ "$away" = no ]; then
       echo "::error::private-names-sweep: #$number's change of base to $temp_base failed ($(head -n 1 "$work/away-error")), and its base was set back to main; whether its head $sha took the $CHECK check is unknown, so run the sweep again" >&2
       failed+=("#$number")
-      budget_of "$work/answer" ||
-        unknown "#$number's change of base answered no X-RateLimit-Remaining or X-RateLimit-Limit, so the budget left is unknown and the sweep stopped"
+      budget_or_unknown "#$number's change of base" "the sweep stopped"
       continue
     fi
     swept=$((swept + 1))
@@ -476,8 +480,7 @@ if [ ${#candidates[@]} -gt 0 ]; then
     head=${head:-$sha}
     echo "private-names-sweep: moved #$number to $temp_base and back to main, which starts $CHECK on head $head"
     [ "$head" = "$sha" ] || echo "private-names-sweep: #$number's head moved from $sha to $head after its read; the return to main scans $head"
-    budget_of "$work/answer" ||
-      unknown "#$number's change of base answered no X-RateLimit-Remaining or X-RateLimit-Limit, so the budget left is unknown and the sweep stopped"
+    budget_or_unknown "#$number's change of base" "the sweep stopped"
   done
   pending=''
 fi

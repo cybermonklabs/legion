@@ -99,6 +99,12 @@
 # ci-ok-reconcile.sh, and the check-run and annotation reads of runner-shutdown.sh. GitHub
 # refuses a call now and then (a 502), and ci-ok, the check main's ruleset requires, is posted
 # from what one call answered.
+#
+# gh_read_to <file> <command>...: gh_read for a command whose stdout is binary, an artifact's zip:
+# gh_read hands stdout on through a shell variable, which drops NUL bytes, so each attempt writes
+# the command's stdout to <file> itself, and the next attempt writes it again from its start. It
+# returns gh_read's status, and <file> holds the whole download only where that is 0. Its callers:
+# the artifact downloads of ci-replacement.sh, ci-replacement-family.sh and shard-owed.sh.
 
 # Seconds the deadline must leave after the reset: the repeated call and what the step does after
 # it run in that time. A gh call takes about a second and a paginated read a few.
@@ -215,6 +221,13 @@ gh_read() {
   done
   [ "$status" -ne 75 ] || return 75
   return 1
+}
+
+gh_read_to() {
+  local file=$1
+  shift
+  # shellcheck disable=SC2016
+  gh_read bash -c 'out=$1; shift; "$@" > "$out"' bash "$file" "$@"
 }
 
 # _gh_read_shim <dir>: writes <dir>/bin/gh, the gh the commands of one gh_wait_reset meet first

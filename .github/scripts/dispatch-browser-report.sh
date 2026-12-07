@@ -79,6 +79,7 @@ declare -A taken_run=()   # target -> the run of that attempt: 0 outside a famil
 declare -A taken_dir=()   # target -> the blob-report directory of that attempt
 declare -A passed_over=() # target -> the other attempts, in the order they were read
 declare -A validated=()   # invocation -> its manifest/report associations passed the native reader
+declare -A origin_of=()   # invocation -> its origin's run, head and repository, tab-separated
 older=()                  # the blob-report directories of other runs a target passed over
 older_names=()            # the target and run of each
 self_run='' family_head='' family_repository=''
@@ -87,6 +88,23 @@ for downloads in "$@"; do inputs+=("=$downloads"); done
 inputs+=("${sources[@]}")
 listing=$(mktemp)
 trap 'rm -f "$listing"' EXIT
+# attempt_label <attempt> <run>: the attempt as a line names it, with its run once a --source is given.
+attempt_label() {
+  if [ "${#sources[@]}" -eq 0 ]; then
+    printf '%s' "$1"
+  else
+    printf '%s of run %s' "$1" "$2"
+  fi
+}
+# copy_archives <dest> <blob-report dir>: copies each zip of the directory into <dest>, numbered on
+# from archive_index, which it advances.
+copy_archives() {
+  local archive
+  for archive in "$2"/*.zip; do
+    archive_index=$((archive_index + 1))
+    cp -- "$archive" "$1/$(printf '%06d' "$archive_index").zip"
+  done
+}
 for input in "${inputs[@]}"; do
   declared=${input%%=*}
   downloads=$(from "${input#*=}")
@@ -110,7 +128,9 @@ for input in "${inputs[@]}"; do
         | if length == 1 then .[0] else error("blob report has no unique target association") end
       ' "$invocation/manifest.json")
       if [ "${#sources[@]}" -gt 0 ]; then
-        IFS=$'\t' read -r run origin_head origin_repository < <(jq -r '.origin | [.run_id, .head_sha, .repository] | @tsv' "$invocation/manifest.json")
+        [ -n "${origin_of[$invocation]:-}" ] ||
+          origin_of[$invocation]=$(jq -r '.origin | [.run_id, .head_sha, .repository] | @tsv' "$invocation/manifest.json")
+        IFS=$'\t' read -r run origin_head origin_repository <<<"${origin_of[$invocation]}"
         if [ -z "$declared" ]; then
           [ -n "$self_run" ] || self_run=$run
           named=''
@@ -142,8 +162,7 @@ for input in "${inputs[@]}"; do
     attempt=${top##*[!0-9]}
     # Base 10 explicitly: an attempt written 08 is eight, and `$((08))` is a refusal.
     number=$((10#${attempt:-0}))
-    label=$number
-    [ "${#sources[@]}" -eq 0 ] || label="$number of run $run"
+    label=$(attempt_label "$number" "$run")
     if [ -z "${taken[$target]:-}" ]; then
       taken[$target]=$number
       taken_run[$target]=$run
@@ -152,8 +171,7 @@ for input in "${inputs[@]}"; do
       echo "::error::$target has two blob reports at attempt $label: ${taken_dir[$target]} and $blobs" >&2
       exit 1
     elif [ "$run" -gt "${taken_run[$target]}" ] || { [ "$run" -eq "${taken_run[$target]}" ] && [ "$number" -gt "${taken[$target]}" ]; }; then
-      previous=${taken[$target]}
-      [ "${#sources[@]}" -eq 0 ] || previous="$previous of run ${taken_run[$target]}"
+      previous=$(attempt_label "${taken[$target]}" "${taken_run[$target]}")
       if [ "$run" -ne "${taken_run[$target]}" ]; then
         older+=("${taken_dir[$target]}")
         older_names+=("$target (run ${taken_run[$target]})")
@@ -179,12 +197,8 @@ if [ "${#taken[@]}" -eq 0 ]; then
 fi
 archive_index=0
 while IFS= read -r target; do
-  for archive in "${taken_dir[$target]}"/*.zip; do
-    archive_index=$((archive_index + 1))
-    cp -- "$archive" "$out/blob-report/$(printf '%06d' "$archive_index").zip"
-  done
-  taken_label=${taken[$target]}
-  [ "${#sources[@]}" -eq 0 ] || taken_label="$taken_label of run ${taken_run[$target]}"
+  copy_archives "$out/blob-report" "${taken_dir[$target]}"
+  taken_label=$(attempt_label "${taken[$target]}" "${taken_run[$target]}")
   if [ -n "${passed_over[$target]:-}" ]; then
     echo "$target: attempt $taken_label, passing over attempt(s) ${passed_over[$target]}"
   else
@@ -199,10 +213,7 @@ if [ "${#older[@]}" -gt 0 ]; then
   mkdir -p "$out/older-blob-report"
   archive_index=0
   for blobs in "${older[@]}"; do
-    for archive in "$blobs"/*.zip; do
-      archive_index=$((archive_index + 1))
-      cp -- "$archive" "$out/older-blob-report/$(printf '%06d' "$archive_index").zip"
-    done
+    copy_archives "$out/older-blob-report" "$blobs"
   done
   (cd "$root/packages/dispatch" &&
     PLAYWRIGHT_JSON_OUTPUT_FILE="$out/older-report.json" \

@@ -212,15 +212,22 @@ fi
 # text. Every job is printed in NEEDS order, after each judged or held job NEEDS lacks. $always is
 # the jobs held to success: ALWAYS_RUN, and SAME_HEAD's too but on a skip run, where $held is
 # SAME_HEAD's, each held to a skip. $planned is PLANNED: each held by its gate, which `changes`
-# wrote, after a `changes` that succeeded. A job $shutdown names ended `failure` only because its
-# runner was shut down, so `result` reads it as cancelled. `cut_off` is why a job that did not
-# succeed failed: the causes those results carry are not one fault. After a `changes` that did not
-# succeed, the skip of every other job is that failure's, and names nothing more.
+# wrote, after a `changes` that succeeded; $gated is those whose gate is 'true' there. A job
+# $shutdown names ended `failure` only because its runner was shut down, so `result` reads it as
+# cancelled. `cut_off` is why a job that did not succeed failed: the causes those results carry are
+# not one fault. After a `changes` that did not succeed, the skip of every other job is that
+# failure's, and names nothing more.
 read -r -d '' program <<'JQ' || true
 def killed($job): $shutdown | any(. == $job);
 def result($job; $result):
   if $result == "failure" and killed($job) then "cancelled" else $result end;
 def gate($job): $changes.outputs[$planned[$job]] // "";
+# The rows of a job the skip term holds back on this skip run: a job of SAME_HEAD, or a planned
+# job whose gate is not 'true' there.
+def held_back($job; $result):
+  ["info", "\($job): \($result) (held back on this skip run)"],
+  (select($result != "skipped")
+   | ["error", "\($job) ended \($result) on this skip run, whose changes job found run \($same_head_run) doing or done with this head's work; the skip term of its if: holds it back there, so it runs on every run but a skip run and must have been skipped"]);
 # The entries of a job that did not succeed, as its error names them: NEEDS', else this run's read.
 def named($job; $given):
   ($given // (if $entries == null then null else $entries[$job] // [] end)) as $named
@@ -251,26 +258,23 @@ def rows($job; $raw; $given):
       ["info", "\($job): \($result) (changes ended \($changes.result), so it did not start)"]
     elif ($planned | has($job)) then
       if $changes.result != "success" then
-        ["info", "\($job): \($result) (changes ended \($changes.result), so it did not start)"],
-        (select($result != "skipped")
-         | ["error", "\($job) ended \($result)\($in), where changes ended \($changes.result) and planned nothing: a job its gate starts runs only after a changes that succeeded"])
+        # $result is no skip here: the first arm took every skipped planned job, and PLANNED holds no
+        # `changes`. So the job started, whatever changes ended.
+        ["info", "\($job): \($result)"],
+        ["error", "\($job) ended \($result)\($in), where changes ended \($changes.result) and planned nothing: a job its gate starts runs only after a changes that succeeded"]
       elif gate($job) == "true" then
         ["info", "\($job): \($result)"],
         (select($result != "success")
          | ["error", "\($job) ended \($result)\($in); changes planned it (\($planned[$job]) is true), so ci-ok passes only when it succeeded, and \(cut_off($job; $result))"])
       elif $same_head_run != "" then
-        ["info", "\($job): \($result) (held back on this skip run)"],
-        (select($result != "skipped")
-         | ["error", "\($job) ended \($result) on this skip run, whose changes job found run \($same_head_run) doing or done with this head's work; the skip term of its if: holds it back there, so it runs on every run but a skip run and must have been skipped"])
+        held_back($job; $result)
       else
         ["info", "\($job): \($result) (changes did not plan it)"],
         (select($result != "skipped")
          | ["error", "\($job) ended \($result)\($in), where changes did not plan it (\($planned[$job]) is \(gate($job) | if . == "" then "unset" else "'\(.)'" end)): its gate starts it only where the plan holds its work, so this is work the plan did not ask for"])
       end
     elif ($held | any(. == $job)) then
-      ["info", "\($job): \($result) (held back on this skip run)"],
-      (select($result != "skipped")
-       | ["error", "\($job) ended \($result) on this skip run, whose changes job found run \($same_head_run) doing or done with this head's work; the skip term of its if: holds it back there, so it runs on every run but a skip run and must have been skipped"])
+      held_back($job; $result)
     elif ($always | any(. == $job)) then
       ["info", "\($job): \($result)"],
       (select($result != "success")
@@ -287,14 +291,17 @@ def rows($job; $raw; $given):
 | ($changes.outputs.refusal // "") as $refusal
 | (select($refusal != "")
    | ["error", "changes refused this dispatch, so it runs no work and ci-ok fails it: \($refusal)"]),
-  ($always[], $held[], ($planned | keys_unsorted[] | select(gate(.) == "true" and $changes.result == "success"))
+  ($always[], $held[], $gated[]
    | select(. as $job | $needs | has($job) | not) | rows(.; "absent"; null)),
   ($needs | to_entries[] | rows(.key; .value.result // "absent"; .value.entries))
 | @tsv
 JQ
+gated=$(jq -c --argjson planned "$PLANNED" 'if .changes.result == "success" then .changes.outputs as $outputs
+  | [$planned | to_entries[] | select(($outputs // {})[.value] == "true") | .key] else [] end' <<<"$NEEDS")
 rows=$(jq -r --arg event "$EVENT" --argjson always "$judged" --argjson held "$held" \
   --argjson skipped "$SKIPPED" --arg same_head_run "$same_head_run" --argjson shutdown "$shutdown" \
-  --argjson planned "$PLANNED" --argjson changes "$(jq -c '.changes // {result: "absent"}' <<<"$NEEDS")" \
+  --argjson planned "$PLANNED" --argjson gated "$gated" \
+  --argjson changes "$(jq -c '.changes // {result: "absent"}' <<<"$NEEDS")" \
   --argjson entries "$entries" "$program" <<<"$NEEDS")
 
 errors=()
@@ -316,8 +323,6 @@ fi
 # order, "a, b and c", the jobs `changes` planned among them; on a skip run, the jobs it held back
 # and the run whose verdict it took too.
 said() { jq -r 'if length > 1 then (.[:-1] | join(", ")) + " and " + .[-1] else .[0] // "no job" end' <<<"$1"; }
-gated=$(jq -c --argjson planned "$PLANNED" '.changes.outputs as $outputs
-  | [$planned | to_entries[] | select(($outputs // {})[.value] == "true") | .key]' <<<"$NEEDS")
 succeeded=$(jq -c --argjson gated "$gated" '. + $gated' <<<"$judged")
 if [ -n "$same_head_run" ]; then
   held_back=$(jq -c --argjson planned "$PLANNED" --argjson gated "$gated" \

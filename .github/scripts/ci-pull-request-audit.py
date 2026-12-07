@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """The read-only audit of a window of pull_request runs of ci.yaml: the cancel of a pull request's
 older heads and the same-head skip, judged by the pair, attempt and head-history rules of
-INFRA-7843's check c-7844-production (plan #same-head; .github/ci-notes/ci.md#the-cancel-of-a-pull-requests-older-heads
-and .github/ci-notes/ci.md#the-same-head-read-and-the-skip-run say what the two steps do).
+INFRA-7843's check c-7844-production (plan task dispatch://INFRA-7843/artifact/plan-md#b-same-head;
+.github/ci-notes/ci.md#the-cancel-of-a-pull-requests-older-heads and
+.github/ci-notes/ci.md#the-same-head-read-and-the-skip-run say what the two steps do).
 
 Modes, one a run:
   --repo OWNER/REPO --start TIME --end TIME --out DIR
@@ -12,8 +13,8 @@ Modes, one a run:
   --recount RAW --out DIR
       judges the answers kept under RAW and writes DIR/report.json and DIR/report.md. No API call.
   --self-test
-      judges the built-in cases (CASES below), one or more for each production negative of
-      #same-head, each against its expected outcome. No API call.
+      judges the built-in cases (CASES below), one or more for each production negative that plan
+      task lists, each against its expected outcome. No API call.
 Exit status: 0 when every comparison passed; 1 when one failed or is unresolved (or, for
 --self-test, when a case did not get its expected outcome); 2 on a usage error or, in the live
 mode, a read GitHub refused that leaves the window's own list unknown.
@@ -76,20 +77,19 @@ from urllib.parse import quote
 
 CANCEL_STEP = "Cancel the runs of this pull request's older heads"
 SAME_HEAD_STEP = "Read whether another run at this head does or did its work"
-# The jobs a skip run still starts; every other job of ci.yaml is a work job (c-same-head).
+# The jobs a skip run still starts; every other job of ci.yaml is a work job (INFRA-7843's check
+# c-same-head).
 SKIP_RUN_JOBS = {"changes", "ci-ok", "pr-title", "changelog-fragments"}
 REFUSED_WARNING = "::warning title=same-head read refused::"
 ZERO = "0" * 40
 # The spared reasons of ci-pull-request-runs.sh that c-7844-production permits: a fork, head reads
-# that did not all name S's head (a late event or a stale read among them), a later-created run,
-# or a re-run.
+# that did not all name S's head (a late event or a stale read among them), and a later-created run.
 PERMITTED = (
     "this run's own read was refused",
     "a head read was refused",
     "the head reads disagree",
     "the head reads give ",
     "created after this run",
-    "re-run",
 )
 FORK_ANSWER = "refused, a fork's read-only token"
 
@@ -627,17 +627,24 @@ def read_live(repo, start, end, out):
             return 2
         runs += found
         day = until
-    pulls = {}
+    pulls = set()
+    # The pull requests of each `owner:branch` whose runs name none (a fork's, or a closed one's),
+    # listed once for all those runs; a list GitHub refused is asked again for the next run.
+    branch_pulls = {}
     for run in runs:
         numbers = [pull["number"] for pull in run["pull_requests"]]
         if not numbers:
             owner = run["head_repository"]["full_name"].split("/")[0]
-            listed = reader.api(f"repos/{repo}/pulls?state=all&head={quote(owner + ':' + run['head_branch'], safe='')}&per_page=100",
-                                jq=".[] | {number, created_at, closed_at}", paginate=True) or []
-            numbers = [pull["number"] for pull in listed if pull["created_at"] <= run["created_at"]
+            head = owner + ':' + run['head_branch']
+            listed = branch_pulls.get(head)
+            if listed is None:
+                listed = reader.api(f"repos/{repo}/pulls?state=all&head={quote(head, safe='')}&per_page=100",
+                                    jq=".[] | {number, created_at, closed_at}", paginate=True)
+                if listed is not None:
+                    branch_pulls[head] = listed
+            numbers = [pull["number"] for pull in listed or [] if pull["created_at"] <= run["created_at"]
                        and (pull["closed_at"] is None or run["created_at"] <= pull["closed_at"])]
-        for number in numbers:
-            pulls.setdefault(number, None)
+        pulls.update(numbers)
     for number in sorted(pulls):
         pull = reader.api(f"repos/{repo}/pulls/{number}",
                           jq="{number, state, created_at, closed_at, merged_at, head: {ref: .head.ref, sha: .head.sha, "
@@ -657,10 +664,10 @@ def read_live(repo, start, end, out):
         # pair (the judge passes over it by its updated_at); it is read only when it is at the head
         # of a run of the window, for the same-head rule.
         window_heads = {run["head_sha"] for run in pull_runs or [] if begin <= parse_time(run["created_at"]) < finish}
-        heads = {}
+        seen = set()
         for run in sorted(pull_runs or [], key=lambda r: (r["created_at"], r["id"])):
-            later = run["head_sha"] in heads
-            heads[run["head_sha"]] = True
+            later = run["head_sha"] in seen
+            seen.add(run["head_sha"])
             if parse_time(run["updated_at"]) < begin and run["head_sha"] not in window_heads:
                 continue
             for k in range(1, int(run["run_attempt"]) + 1):
@@ -679,8 +686,8 @@ def read_live(repo, start, end, out):
 
 
 # ---------------------------------------------------------------------------------------------------
-# The self-test: one case for each production negative of #same-head, each built from the shapes
-# of the captures, and judged with no API call.
+# The self-test: one case for each production negative the module docstring's plan task lists,
+# each built from the shapes of the captures, and judged with no API call.
 
 T0 = 1_796_083_200  # 2026-12-01T00:00:00Z
 REPO = "cybermonklabs/legion"
@@ -952,7 +959,8 @@ def finding(report, check, verdict, **fields):
                for entry in report["failures"] + report["unresolved"])
 
 
-# Each case: (name, the production negative of #same-head it holds, its fixture, what its report must show).
+# Each case: (name, the production negative of the module docstring's plan task it holds, its
+# fixture, what its report must show).
 CASES = [
     ("a cancel of a live older run that GitHub accepted and that ended cancelled passes", "baseline",
      case_clean_cancel, lambda r: r["verdict"] == "pass" and r["counts"]["pairs passed by an accepted request"] == 1 and r["requests"][0]["verdict"] == "pass"),

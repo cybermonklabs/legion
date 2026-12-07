@@ -210,19 +210,16 @@ fi
 jq -s '.' "$work/artifacts.lines" > "$work/artifacts.json"
 
 # download <artifact name> <zip>: the zip of the one unexpired artifact of that name the run lists,
-# written to <zip>; refuses where the run lists none, or more than one, or the read fails. The zip
-# passes through gh_read as base64 text, since gh_read hands on its command's stdout as text.
+# written to <zip> by gh_read_to; refuses where the run lists none, or more than one, or the read
+# fails.
 download() {
-  local name=$1 found url text
+  local name=$1 found url
   found=$(jq -c --arg name "$name" '[.[] | select(.name == $name and (.expired | not))]' "$work/artifacts.json")
   [ "$(jq length <<<"$found")" = 1 ] ||
     refuse "run $run lists $(jq length <<<"$found") unexpired artifacts $name, and a replacement reads exactly one"
   url=$(jq -r '.[0].archive_download_url // ""' <<<"$found")
   [ -n "$url" ] || refuse "run $run's artifact $name names no archive_download_url"
-  if ! text=$(gh_read bash -o pipefail -c 'gh api "$1" | base64 -w0' zip "$url"); then
-    refuse "the read of run $run's artifact $name failed"
-  fi
-  base64 -d <<<"$text" > "$2"
+  gh_read_to "$2" gh api "$url" || refuse "the read of run $run's artifact $name failed"
 }
 
 download merge-group-work "$work/merge-group-work.zip"

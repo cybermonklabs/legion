@@ -190,9 +190,10 @@ read_commit_heads() {
   at_commit=$(jq -s -c --arg sha "$GITHUB_SHA" \
     '[.[][] | select(.state == "open" and .head.sha == $sha) | .number]' <<<"$pulls")
   [ "$at_commit" = '[]' ] || return 0
-  pulls=$(gh_read gh api --paginate -X GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f per_page=100) ||
+  pulls=$(gh_read gh api --paginate -X GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f per_page=100 \
+    --jq '.[] | {number, sha: .head.sha}') ||
     refuse "the read of the open pull requests, for those whose head is commit $GITHUB_SHA, failed"
-  at_commit=$(jq -s -c --arg sha "$GITHUB_SHA" '[.[][] | select(.head.sha == $sha) | .number]' <<<"$pulls")
+  at_commit=$(jq -s -c --arg sha "$GITHUB_SHA" '[.[] | select(.sha == $sha) | .number]' <<<"$pulls")
 }
 
 deep=''

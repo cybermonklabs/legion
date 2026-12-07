@@ -86,6 +86,13 @@ run_fields() {
   jq -r '[.path, .event, .head_branch, .head_sha, .actor.login, .triggering_actor.login] | map(. // "" | tostring) | join("\u001f")' <<<"$1"
 }
 
+# list_artifacts <run id>: every artifact the run lists, one JSON object a line, into
+# $work/artifacts-<run id>.lines; fails where the read does.
+list_artifacts() {
+  gh_read gh api --paginate -X GET "repos/$repo/actions/runs/$1/artifacts" -f per_page=100 \
+    --jq '.artifacts[]' > "$work/artifacts-$1.lines"
+}
+
 if ! object=$(gh_read gh api "repos/$repo/actions/runs/$replaced"); then
   fail "the read of run $replaced, which this run replaces, failed"
 fi
@@ -117,8 +124,7 @@ while IFS=$'\t' read -r id title; do
     echo "::notice title=ci replacement family::run $id is a $event run of $path on $run_branch at $run_head by $actor (triggered by $triggering), not a replacement's: not a source"
     continue
   fi
-  if ! gh_read gh api --paginate -X GET "repos/$repo/actions/runs/$id/artifacts" -f per_page=100 \
-    --jq '.artifacts[]' > "$work/artifacts-$id.lines"; then
+  if ! list_artifacts "$id"; then
     fail "the read of the artifacts of run $id, a candidate replacement of run $replaced, failed"
   fi
   url=$(jq -rs '[.[] | select(.name == "shard-plan" and (.expired | not))] | if length == 1 then .[0].archive_download_url else "" end' \
@@ -127,10 +133,9 @@ while IFS=$'\t' read -r id title; do
     echo "::notice title=ci replacement family::run $id lists no one unexpired shard-plan, which a replacement that changes accepted uploads: not a source"
     continue
   fi
-  if ! text=$(gh_read bash -o pipefail -c 'gh api "$1" | base64 -w0' zip "$url"); then
+  if ! gh_read_to "$work/plan-$id.zip" gh api "$url"; then
     fail "the read of run $id's shard-plan failed"
   fi
-  base64 -d <<<"$text" > "$work/plan-$id.zip"
   if ! record=$(unzip -p "$work/plan-$id.zip" shard-plan.json 2> /dev/null) ||
     ! jq -e --arg head "$head" --arg base "$base" --arg registry "$registry" \
       '.head == $head and .ci_base_sha == $base and .registry_mode == $registry' <<<"$record" > /dev/null 2>&1; then
@@ -144,19 +149,20 @@ done < <(jq -r '[.id, .display_title] | @tsv' "$work/runs.lines")
 for id in "${sources[@]}"; do
   dir=$out/$id
   mkdir -p "$dir"
-  if [ ! -f "$work/artifacts-$id.lines" ] &&
-    ! gh_read gh api --paginate -X GET "repos/$repo/actions/runs/$id/artifacts" -f per_page=100 \
-      --jq '.artifacts[]' > "$work/artifacts-$id.lines"; then
+  if [ ! -f "$work/artifacts-$id.lines" ] && ! list_artifacts "$id"; then
     fail "the read of the artifacts of run $id failed"
   fi
   while IFS=$'\t' read -r artifact url; do
     [ -n "$artifact" ] || continue
-    if ! text=$(gh_read bash -o pipefail -c 'gh api "$1" | base64 -w0' zip "$url"); then
+    zip=$work/artifact.zip
+    if [ "$artifact" = shard-plan ] && [ -f "$work/plan-$id.zip" ]; then
+      # A replacement's one unexpired shard-plan is the zip its validation above downloaded.
+      zip=$work/plan-$id.zip
+    elif ! gh_read_to "$zip" gh api "$url"; then
       fail "the read of run $id's artifact $artifact failed"
     fi
-    base64 -d <<<"$text" > "$work/artifact.zip"
     mkdir "$dir/$artifact"
-    unzip -q "$work/artifact.zip" -d "$dir/$artifact" || fail "run $id's artifact $artifact is no zip this step can read"
+    unzip -q "$zip" -d "$dir/$artifact" || fail "run $id's artifact $artifact is no zip this step can read"
   done < <(jq -r --arg artifacts "$artifacts" 'select((.expired | not) and (.name | test($artifacts))) | [.name, .archive_download_url] | @tsv' \
     "$work/artifacts-$id.lines")
   printf '%s=%s\n' "$id" "$dir" >> "$out/sources"

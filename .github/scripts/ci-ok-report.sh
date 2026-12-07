@@ -240,12 +240,14 @@ fi
 always_run=$(jq -c .always_run <<<"$classes")
 same_head=$(jq -c .same_head <<<"$classes")
 planned=$(jq -c '.planned // {}' <<<"$classes")
-judged=$(jq -c --argjson same "$same_head" --argjson planned "$planned" '. + $same + ($planned | keys_unsorted)' <<<"$always_run")
+accounted=$(jq -c --argjson same "$same_head" --argjson planned "$planned" '. + $same + ($planned | keys_unsorted)' <<<"$always_run")
 
 # A job's own check runs: its own name, a matrix's `<job> (<entry>)` and a called workflow's
 # `<job> / <its job>`. A job that ended otherwise than success or skipped carries its entries that
 # did, `<job> (<entry>)`, so the verdict names the failed leg; the reporting job's own entry is the
-# one still running on this step's runner (RUNNER_NAME), whose result is JOB_STATUS.
+# one still running on this step's runner (RUNNER_NAME), whose result is JOB_STATUS. `changes`
+# keeps the result CHANGES gives it and carries its entries off the same read, so ci-ok.sh reads
+# this run's jobs no second time for them.
 read -r -d '' program <<'JQ' || true
 def mine($job): [$jobs[] | select(.name == $job or (.name | startswith($job + " (")) or (.name | startswith($job + " / ")))];
 def ended($job):
@@ -263,19 +265,19 @@ def entries($job):
    | select((.status == "completed" and .conclusion != "success" and .conclusion != "skipped")
             or ($job == $self and $status != "success" and .status != "completed" and .runner_name == $runner))
    | .name];
-{changes: $changes}
-  + ([$always[] | select(. != "changes") | {key: ., value: {result: (ended(.) // live(.)), entries: entries(.)}}] | from_entries)
+{changes: ($changes + {entries: entries("changes")})}
+  + ([$accounted[] | select(. != "changes") | {key: ., value: {result: (ended(.) // live(.)), entries: entries(.)}}] | from_entries)
 JQ
 if jobs=$(gh_read gh api --paginate \
   "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=30" \
   --jq '.jobs[] | {name, status, conclusion, runner_name}'); then
   needs=$(jq -n --argjson jobs "$(jq -s . <<<"$jobs")" --argjson changes "$CHANGES" \
-    --argjson always "$judged" --arg self "$JOB" --arg status "$JOB_STATUS" --arg runner "${RUNNER_NAME:-}" "$program")
+    --argjson accounted "$accounted" --arg self "$JOB" --arg status "$JOB_STATUS" --arg runner "${RUNNER_NAME:-}" "$program")
 else
   echo "::warning::GitHub refused this run's job list at every attempt gh-read.sh made, and this merge-group run is already decided: every other job is read as unread, because this run's verdict is failing whatever those jobs go on to do and a group with no ci-ok at all holds the queue for 180 minutes"
-  needs=$(jq -n --argjson changes "$CHANGES" --argjson always "$judged" \
+  needs=$(jq -n --argjson changes "$CHANGES" --argjson accounted "$accounted" \
     '{changes: $changes}
-     + ([$always[] | select(. != "changes") | {key: ., value: {result: "unread"}}] | from_entries)')
+     + ([$accounted[] | select(. != "changes") | {key: ., value: {result: "unread"}}] | from_entries)')
 fi
 # This job's own result, which the jobs route cannot give while this step is running.
 needs=$(jq --arg job "$JOB" --arg status "$JOB_STATUS" '.[$job].result = $status' <<<"$needs")

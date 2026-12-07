@@ -329,7 +329,7 @@ if [ "$mode" = rows ]; then
   done
   mapfile -t numbers < <(printf '%s\n' "${numbers[@]}" | sort -n)
 else
-  prefix=skip-count
+  prefix='skip-count'
 fi
 
 # read_list <what> <route> <filter> <name>: every page of the route, each through the filter,
@@ -372,11 +372,7 @@ download() {
   id=$(jq -r .id <<<"$1")
   zip="$scratch/zips/$id.zip"
   mkdir -p "$scratch/zips"
-  # gh_read hands on the command's stdout through a shell variable, which drops a zip's NUL bytes,
-  # so the command writes the zip itself.
-  # shellcheck disable=SC2016
-  if ! gh_read bash -c 'timeout 120 gh api "$1" > "$2"' bash \
-    "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" "$zip"; then
+  if ! gh_read_to "$zip" timeout 120 gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip"; then
     download_failure="GitHub refused the download of $name (id $id) at every attempt gh-read.sh made"
     return 1
   fi

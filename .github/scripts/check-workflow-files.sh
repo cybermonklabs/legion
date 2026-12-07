@@ -132,9 +132,10 @@
 #
 # Rules 12 to 20 and 30 are .github/scripts/ci_workflow_rules.py's, whose functions say each in
 # full, and whose harness is .github/scripts/ci-workflow-rules.test.sh. None reads which files a
-# change touched. Rules 12, 13, 14 and 16 hold the router: ci.yaml where it holds its `changes` job,
-# and every workflow its jobs call. A ci.yaml without that job (a fixture of another rule) is held
-# to none of them. Rule 17, the browser binaries fill's texts, left with the job it held.
+# change touched. Rules 12, 13, 14, 16 and 30 hold the router: ci.yaml where it holds its
+# `changes` job, and every workflow its jobs call. A ci.yaml without that job (a fixture of
+# another rule) is held to none of them. Rule 17, the browser binaries fill's texts, left with the
+# job it held.
 #  12. a job or step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event or on
 #      github.ref being a branch ref: ci.yaml runs on no push; on a pull request and in the queue
 #      github.ref is never the branch a comparison names; and on a dispatch and the daily run, the
@@ -186,9 +187,9 @@ set -euo pipefail
 # The repeated-key test is workflow_paths.repeated_keys, the same one every workflow check reads
 # the workflows with, imported from beside this script's own file: a test fixture links only this
 # script in, and the link leads back to the module CI runs. Rule 7 is postgres_service_steps.py,
-# rule 10 is bun_test_steps.py and rules 12 to 20 are ci_workflow_rules.py, all imported from there
-# the same way, and rule 7 reads its command line from the postgres-service-settings.sh beside
-# this file. Resolved before the cd, which would leave a relative $0 naming nothing.
+# rule 10 is bun_test_steps.py and rules 12 to 20 and 30 are ci_workflow_rules.py, all imported
+# from there the same way, and rule 7 reads its command line from the postgres-service-settings.sh
+# beside this file. Resolved before the cd, which would leave a relative $0 naming nothing.
 # PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree.
 scripts=$(dirname "$(readlink -f "$0")")
 
@@ -238,8 +239,8 @@ def escape_message(value: str) -> str:
     """A workflow command's message, escaped: `%`, CR and LF, and the legacy `##[` command, which
     the runner recognises anywhere in a line. A message can hold YAML text (a repeated key, a
     `uses:` value), and the runner reads each line of a step's output as a command of its own, so
-    a key holding a newline would start one. Rules 12 to 20's refusals are printed through it
-    too."""
+    a key holding a newline would start one. The refusals of rules 12 to 20 and 30 are printed
+    through it too."""
     return (
         value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace("##[", "%23%23%5B")
     )
@@ -919,9 +920,9 @@ for path in actions:
 if census.jobs:
     check_upload_action(problem)
 
-# Rules 12 to 20, ci_workflow_rules.py's, over the tree at the working directory: each refusal
-# names the file it is about, as every refusal above does. Reuse the already-parsed workflow
-# documents when every workflow file parsed cleanly with no repeated keys.
+# Rules 12 to 20 and 30, ci_workflow_rules.py's, over the tree at the working directory: each
+# refusal names the file it is about, as every refusal above does. Reuse the already-parsed
+# workflow documents when every workflow file parsed cleanly with no repeated keys.
 preloaded = (
     {path.as_posix(): documents.get(path) for path in targets}
     if not bad_workflow_yaml

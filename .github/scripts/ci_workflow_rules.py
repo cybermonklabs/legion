@@ -1523,7 +1523,7 @@ REF_STEP_ID = "ref"
 REF_STEP_NAME = "Read whether this run's ref is exactly refs/heads/main"
 REF_STEP_RUN = ('if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi '
                 '>> "$GITHUB_OUTPUT"')
-PR_TITLE_NEEDS = "changes"
+PR_TITLE_NEEDS = ROUTER_JOB
 PR_TITLE_IF = ("${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'workflow_dispatch' "
                "|| (needs.changes.result == 'success' && needs.changes.outputs.pr_title_planned == 'true')) }}")
 
@@ -1559,6 +1559,11 @@ HOLD_TERM = "steps.verdict.outcome == 'failure' && github.event_name == 'merge_g
 # alone. The marker term of rule 30 is read in one form only, beside the merge group's own test.
 SKIP_TERM = "!needs.changes.outputs.same_head_run"
 MERGE_GROUP_MARKER_FORM = "github.event_name == 'merge_group' || needs.changes.outputs.merge_group_base != ''"
+
+
+def own_gate(job_id: str) -> str:
+    """The job's own start gate, the one test of an output of changes that selects a job (Decision 39)."""
+    return f"needs.changes.outputs.{job_id.replace('-', '_')}_planned == 'true'"
 
 
 def reconcile_condition(limited: str) -> str:
@@ -1636,12 +1641,12 @@ def check_ci_ok(documents: dict, problems: list) -> None:
         return
     unclassified = read.get("unclassified") or {}
     for job_id, outputs in sorted(unclassified.items()):
-        own_gate = f"needs.changes.outputs.{job_id.replace('-', '_')}_planned == 'true'"
         problems.append(error(WORKFLOW, f"job {job_id}'s if: tests output{'s' if len(outputs) > 1 else ''} "
                                         f"{', '.join(outputs)} of changes, and no output of changes selects a job but "
-                                        f"through the job's own start gate, `{own_gate}`, as a conjunct of the whole "
-                                        f"condition, on one of the five jobs bazel-shards plan writes a gate for "
-                                        f"(Decision 39): a gate inside a `||`, under a negation, in another comparison, "
+                                        f"through the job's own start gate, `{own_gate(job_id)}`, as a conjunct of the "
+                                        f"whole condition, on one of the five jobs whose start gate ci-ok-classes.jq "
+                                        f"reads (gated_jobs, Decision 39; pr-title's gate is its own `if:`): a gate "
+                                        f"inside a `||`, under a negation, in another comparison, "
                                         f"on another job or of another job's output can start a job where the plan did "
                                         f"not plan it, and ci-ok.sh fails a job in no class; besides that gate, the one "
                                         f"term an if: may hold is `{SKIP_TERM}`, as a conjunct of the whole condition, "
@@ -1657,7 +1662,7 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                 or "needs.changes.outputs." not in json.dumps(matrix, default=str)):
             continue
         problems.append(error(WORKFLOW, f"job {job_id}'s matrix expands an output of changes, and its if: holds no gate "
-                                        f"of its own, `needs.changes.outputs.{job_id.replace('-', '_')}_planned == 'true'`, "
+                                        f"of its own, `{own_gate(job_id)}`, "
                                         f"as a conjunct of the whole condition: on a run whose plan holds no entry of "
                                         f"{job_id} the matrix is empty, and GitHub fails a job whose matrix has no entry; "
                                         f"only the job's own gate skips it before the matrix expands"))
@@ -1876,17 +1881,6 @@ def _expressions(text: str) -> list:
     return found if found else [text]
 
 
-def _strings(value) -> list:
-    """Every string a step or a job's value holds, at any depth."""
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, dict):
-        return [s for item in value.values() for s in _strings(item)]
-    if isinstance(value, list):
-        return [s for item in value for s in _strings(item)]
-    return []
-
-
 def _group_term_problems(file: str, where: str, holder: dict, term: str, problems: list) -> None:
     """Rule 30 for one job or step `holder` of `file`: its own condition, and every read of the
     group's base in it, its steps aside."""
@@ -1896,7 +1890,8 @@ def _group_term_problems(file: str, where: str, holder: dict, term: str, problem
                                     f"its condition holds no term for the merge queue's replacement run: add "
                                     f"`|| {term} != ''` beside the merge-group test, so the replacement of the "
                                     f"group's lost work runs it as the group's run would (rule 30)"))
-    for value in [condition] + _strings({k: v for k, v in holder.items() if k not in ("if", "steps")}):
+    held = {k: v for k, v in holder.items() if k not in ("if", "steps")}
+    for value in [condition] + [text for _, text in strings_of(held)]:
         for expression in _expressions(value):
             if GROUP_BASE_READ.search(expression) and term.lower() not in expression.lower():
                 problems.append(error(file, f"{where} reads github.event.merge_group.base_sha with no fallback to the "

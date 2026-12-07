@@ -75,8 +75,9 @@ def conjuncts:
        else .parts[-1] += $c | .prev = $c end)
   | if .or then null else [.parts[] | sub("^\\s+"; "") | sub("\\s+$"; "")] end;
 
-# Whether the `if:` holds the skip term as one of its conjuncts.
-def holds_skip_term: (conjuncts // []) | any(. == skip_term);
+# Whether the `if:` holds the skip term as one of its conjuncts (.conjuncts, which the main program
+# sets from conjuncts once per job).
+def holds_skip_term: (.conjuncts // []) | any(. == skip_term);
 
 # The five jobs a start gate starts: those whose `<id>_planned` output `bazel-shards plan` writes
 # (tools/bazelci/cmd/bazel-shards/outputs.go, plannedJobs), pr-title's aside, which CI_OK_EXEMPT
@@ -85,16 +86,17 @@ def gated_jobs: ["shard", "browser", "lint", "browser-report", "priority-conflic
 
 # The job's own start gate, by its id (.id, which the main program sets), and whether the `if:`
 # holds it, exactly so, as one of its conjuncts, on one of the five.
-def own_gate: "needs.changes.outputs.\((.id // "") | gsub("-"; "_"))_planned == 'true'";
+def gate_output: "\((.id // "") | gsub("-"; "_"))_planned";
+def own_gate: "needs.changes.outputs.\(gate_output) == 'true'";
 def holds_own_gate: (.id // "") as $id | own_gate as $gate
-  | (gated_jobs | index($id) != null) and ((conjuncts // []) | any(. == $gate));
+  | (gated_jobs | index($id) != null) and ((.conjuncts // []) | any(. == $gate));
 
 # The outputs of `changes` the `if:` tests, its skip-term and own-gate conjuncts and the marker
 # term beside the merge group's test left out.
 def tested_outputs:
   holds_skip_term as $skip | holds_own_gate as $gated | own_gate as $gate
   | (if $skip or $gated
-     then conjuncts | map(select(. as $c | ($skip and $c == skip_term) or ($gated and $c == $gate) | not)) | join(" && ")
+     then .conjuncts | map(select(. as $c | ($skip and $c == skip_term) or ($gated and $c == $gate) | not)) | join(" && ")
      else (.if // "") | tostring end)
   | gsub(marker_form; "github.event_name == 'merge_group'")
   | [match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+)"; "g") | .captures[0].string]
@@ -112,8 +114,9 @@ def deep_form:
 exempt as $exempt
 | [(.jobs // {}) | to_entries[] | select(.key as $job | $exempt | index($job) | not)
    | ((.value // {}) + {id: .key}) as $job
+   | ($job + {conjuncts: ($job | conjuncts)}) as $job
    | {job: .key, outputs: ($job | tested_outputs), skip: ($job | holds_skip_term), form: ($job | deep_form),
-      gate: (if $job | holds_own_gate then "\(.key | gsub("-"; "_"))_planned" else null end)}]
+      gate: (if $job | holds_own_gate then $job | gate_output else null end)}]
 | map(select(.outputs | length == 0)) as $classed
 | ($classed | map(select(.gate == null))) as $ungated
 | {planned: ($classed | map(select(.gate != null) | {key: .job, value: .gate}) | from_entries),
