@@ -1185,6 +1185,8 @@ bash scripts/e2e/role-profile-tmux.sh --control unread-controller-skills     # m
 bash scripts/e2e/role-profile-tmux.sh --control skill-without-reference      # must fail rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference
 bash scripts/e2e/role-profile-tmux.sh --control legion-role-file-omitted     # must fail rebuilt-legion-role-files-each-role-takes-its-repository-guidance-from-its-legion-file
 bash scripts/e2e/role-profile-tmux.sh --control guidance-in-generic-prompt   # must fail rebuilt-legion-role-files-each-role-takes-its-repository-guidance-from-its-legion-file
+bash scripts/e2e/role-profile-tmux.sh --control unfiltered-community-skills  # must fail rebuilt-each-role-lists-its-selected-skills
+bash scripts/e2e/role-profile-tmux.sh --control community-agent-package-omitted  # must fail rebuilt-each-role-offers-its-selected-task-agents
 ```
 
 The proof reads, for every role the daemon starts, the first model request that role's agent sends, and holds its prompt, its skills, its task agents and its tools to what its project's `role_profile` selects.
@@ -1246,8 +1248,13 @@ Each workspace is git's own clone of the public repository, which holds none of 
 | `rebuilt-overlay-each-launch-is-the-launch-with-no-front-matter` | each request of `rebuilt-overlay` holds the daemon's text of the same launch of `rebuilt`, its project spelled as its own, and offers the same tools and lists the same skills |
 | `every-other-source-gives-each-launch-the-same-skills` | the skills of every other source (pi-envoy's, a workspace's, a harness's own; the controller's skills of its default repository are kept apart) are one list for every launch of one harness |
 | `no-deployment-file-or-setting-names-the-repository-role-files` | no leg's `legion.yaml`, no copy of the deployment's instructions, no environment of the daemon or the driver, and under tmux no Oh My Pi profile file or Claude Code settings file (under kubernetes, the pods' model route and providers' Secret) names `.legion/roles`, and a planted copy of the instructions that names it is reported |
-| `legions-own-role-files-map-kinds-of-issue-to-skills-and-send-to-no-other-file` | each of this checkout's `.legion/roles/*.md` holds a `\| Kind of issue \| Invoke \|` table each of whose rows names a skill (`skill://<name>`) that Legion or a package pi-legion bundles ships, and a rule of the repository's own (`- **<rule>**`) after it, and sends the role to no other file (no `@path` import, no link to a file, no sentence telling it to read, see or follow a Markdown or text file); planted copies with such a sentence and with no table are refused, and `TestLegionsOwnRoleFilesMapKindsOfIssueToSkills` (`-tags e2e`, after `bun install`) runs the same read alone |
+| `legions-own-role-files-map-kinds-of-issue-to-skills-and-send-to-no-other-file` | each role file maps issue kinds to shipped skills in a Markdown table, states repository rules and has no file pointers |
 | `the-start-text-and-ask-reads-see-what-a-control-holds` | an ordinary Oh My Pi session loading superpowers' own extension holds its start text, and one with Oh My Pi's default tools in a terminal offers `ask`, so both absences above are reads that can see |
+
+`TestLegionsOwnRoleFilesMapKindsOfIssueToSkills` (`-tags e2e`, after `bun install`) runs that role-file check without launching roles.
+The check accepts any table heading words.
+The pointer read checks imports, local file links and concrete Markdown or text paths, not instruction verbs.
+Missing tables and file pointers fail on planted copies.
 
 `--control hidden-skill` removes `thermonuclear-code-quality` from the catalog the reviewer reads, so its load fails;
 `--control skill-without-reference` serves each repository skill's `SKILL.md` with no `references/marker.md`, so the controller's read of it fails;
@@ -1272,7 +1279,20 @@ Every other control builds the driver from a scratch copy of the checkout with o
 
 - `guidance-in-generic-prompt`: the shipped implementer role text (`internal/prompts/roles/implementer.md`) ends with the CI-lane rule of Legion's own files, so the layer check finds it in Legion's role text.
 
+- `unfiltered-community-skills`: the driver's `prepareTmux` installs the plugins from a scratch source tree instead of the checkout.
+  In that tree alone, pi-legion's `resources_discover` hook returns the complete `skills/` directories of the pinned `superpowers` and `compound-engineering` packages for rebuilt launches, without their role-specific rows.
+  Legion's own selected skills, the controller's repository skills, legacy launches and main's plugins stay unchanged; neither community extension is loaded.
+  `checkSkills` still reads its expected rows from the unchanged checkout and must print `FAIL rebuilt-each-role-lists-its-selected-skills: ` when the real first requests expose the extra community skills.
+
+- `community-agent-package-omitted`: Oh My Pi's launcher (`internal/runtime/tmux/launcher.go`) omits the `--extension` that loads pi-legion's `profiles/rebuilt` package.
+  This is the existing `@legion/rebuilt-agents` package, named by `packages/pi-legion/profiles/rebuilt/package.json`, whose `agents/` supplies `spec-reviewer` and the rebuilt `plan-reviewer`.
+  The ordinary pi-legion plugin still loads, but the real rebuilt launch no longer discovers that package's agents.
+  `checkAgents` still reads the unchanged checkout's definitions and must print `FAIL rebuilt-each-role-offers-its-selected-task-agents: ` for the missing `spec-reviewer` and rebuilt `plan-reviewer`.
+
 Each must end the driver's run with that check's `FAIL` line, or the script fails.
+The two controls above run the same full driver, including its comparison with main.
+They require an immutable comparison commit whose tree this checkout's git store can archive; set `LEGION_E2E_MAIN_COMMIT` to its full 40-character hash where the default fork point is not the intended comparison.
+They do not replace that fixture, the offered-skill rows or the task-agent definitions to make a run pass.
 
 To compile the Go binaries in an off-pod build Job, set `LIVE_RIG_PREBUILT` to a bundle directory built from the same checkout, including any working-copy edits, for Linux amd64.
 The bundle uses the names of `lib/live-rig.sh` where they serve the same purpose, but this proof needs the checkout's listener, not the production-pinned listener, and no `grants.json`.
@@ -1309,7 +1329,8 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 tree=$(mktemp -d "${TMPDIR:?}/role-profile-tmux-controls.XXXXXXXX") || exit 1
 copy_control_tree "$root" "$tree"
 for control in unread-setting unread-role-file role-file-first precedence-reversed replace-keeps-role-text \
-  replace-drops-working-with-legion overlay-differs unread-controller-skills guidance-in-generic-prompt; do
+  replace-drops-working-with-legion overlay-differs unread-controller-skills guidance-in-generic-prompt \
+  unfiltered-community-skills community-agent-package-omitted; do
   build_control_driver "$root" "$tree" "$control" "$bundle/driver-$control"
 done
 rm -rf "$tree"
@@ -1323,6 +1344,8 @@ export LIVE_RIG_PREBUILT=/absolute/path/to/role-profile-tmux-bundle
 bash scripts/e2e/role-profile-tmux.sh
 bash scripts/e2e/role-profile-tmux.sh --control hidden-skill
 bash scripts/e2e/role-profile-tmux.sh --control <control>   # each control above, with its driver-<control> where it builds one
+bash scripts/e2e/role-profile-tmux.sh --control unfiltered-community-skills
+bash scripts/e2e/role-profile-tmux.sh --control community-agent-package-omitted
 ```
 
 It runs on an amd64 (x86_64) Linux host with `go`, `git`, `jj` 0.38 or later, `bun`, `npm`, `jq`, `awk`, `tar`, `python3` and `tmux`, which `lib/build-tmux.sh` builds under `TMPDIR` where none is on `PATH`, and a loopback PostgreSQL (`LEGION_TEST_PG_DSN`).
@@ -7328,12 +7351,17 @@ the script sources it, and so does its bundle recipe, which builds every such dr
 . "$root/scripts/e2e/lib/role-profile-controls.sh"     # sourced, never run
 control_mutation CONTROL                       # sets mutation_file, mutation_sed, mutation_mark and mutation_count
 copy_control_tree ROOT TREE                    # the checkout's Go workspace into TREE
+copy_unfiltered_skill_tree ROOT TREE           # scratch plugin source with no rebuilt community skill filter
 build_control_driver ROOT TREE CONTROL OUT     # CONTROL's driver into OUT
 ```
 
 The caller defines `note` and `fail`, which exits.
 `control_mutation CONTROL` sets the one change `CONTROL`'s driver is built with, and fails for a control that runs the proof's own driver: the `sed` script `mutation_sed` rewrites `mutation_file`, below the checkout, after which `mutation_count` of its lines hold `mutation_mark`.
 `copy_control_tree ROOT TREE` copies `go.work`, `go.work.sum`, `packages/daemon` and `packages/envoy` of the checkout `ROOT` into `TREE`, an empty directory, with no `node_modules`.
+`copy_unfiltered_skill_tree ROOT TREE` stages pi-legion's source and the scripts that pack it, linking its `node_modules` and the other workspace entries as `pack-plugin.sh` does.
+It changes only the scratch copy's `resources_discover` contribution: rebuilt launches receive both complete community `skills/` roots instead of their role-specific community rows.
+The entry script names that tree in `LEGION_E2E_ROLE_PROFILE_PLUGIN_TREE`, and the control driver's one Go change makes `prepareTmux` use it only for plugin installation.
+The driver's checkout root and every expected row and agent definition remain unchanged.
 `build_control_driver ROOT TREE CONTROL OUT` makes `CONTROL`'s change to `TREE`'s copy of its file and notes it, fails where other than `mutation_count` lines then hold `mutation_mark`, builds the daemon package's `-tags e2e` test binary from `TREE` into `OUT`, and puts `ROOT`'s file back.
 So every control's build reads one `TREE`, and Go's build cache, whose key holds each package's directory for a build without `-trimpath`, gives each build after the first every package its change does not reach.
 

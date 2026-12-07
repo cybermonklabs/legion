@@ -852,18 +852,14 @@ func (r *roleProfileRun) noDeploymentPointer(c *roleProfileCheck, legs []*rolePr
 
 // ---- Legion's own role files ---------------------------------------------------------------------------
 
-// The read of one of Legion's own role files (readLegionRoleFile): the table that maps kinds of
-// issue to the skills to invoke, one rule item, a skill's address, and the ways a line sends the
-// role to another file: an `@path` import, a Markdown link to a file, or a sentence whose verb
-// tells it to read, see or follow a Markdown or text file.
 var (
-	legionRoleTableHeader = regexp.MustCompile(`^\|\s*Kind of issue\s*\|\s*Invoke\s*\|\s*$`)
-	legionRoleTableRule   = regexp.MustCompile(`^\|[\s:|-]+\|\s*$`)
-	legionRoleSkillURL    = regexp.MustCompile("skill://([a-z0-9][a-z0-9-]*)[^\\s`|)]*")
-	legionRoleRuleItem    = regexp.MustCompile(`^- \*\*[^*]+\*\*`)
-	legionRoleImport      = regexp.MustCompile(`(?:^|\s)@(?:[\w.-]*/[\w./-]*|[\w./-]+\.md\b)`)
-	legionRoleLink        = regexp.MustCompile(`\]\(([^)\s]+)\)`)
-	legionRoleRead        = regexp.MustCompile(`(?i)\b(?:read|see|follow|consult|study|load|open)\b[^.!?]*?\b[\w./-]*\w\.(?:md|markdown|txt)\b`)
+	legionRoleTableRow  = regexp.MustCompile(`^\|(?:[^|]*\|){2,}\s*$`)
+	legionRoleTableRule = regexp.MustCompile(`^\|[\s:|-]+\|\s*$`)
+	legionRoleSkillURL  = regexp.MustCompile("skill://([a-z0-9][a-z0-9-]*)[^\\s`|)]*")
+	legionRoleRuleItem  = regexp.MustCompile(`^- \*\*[^*]+\*\*`)
+	legionRoleImport    = regexp.MustCompile(`(?:^|\s)@(?:[\w.-]*/[\w./-]*|[\w./-]+\.md\b)`)
+	legionRoleLink      = regexp.MustCompile(`\]\(([^)\s]+)\)`)
+	legionRolePath      = regexp.MustCompile("(?i)(?:^|[\\s`'\"(\\[])((?:[\\w.-]*/)+[\\w.-]*\\w\\.(?:md|markdown|txt))\\b")
 )
 
 // roleProfileRoleFileMap is what the read of one of Legion's own role files found: the kinds of
@@ -874,12 +870,6 @@ type roleProfileRoleFileMap struct {
 	problems     []string
 }
 
-// readLegionRoleFile reads text, one of Legion's own role files, as a launch composes it
-// (prompts.ParseRepositoryRole): a table whose header is `| Kind of issue | Invoke |`, each row of
-// which names at least one skill (`skill://<name>`) that ships (ships); after it at least one rule
-// of the repository's own (a `- **<rule>**` item); and no line that sends the role to another file
-// to learn its job (an `@path` import, a Markdown link to a file, or a sentence that tells it to
-// read, see or follow a Markdown or text file; a skill's address is no file).
 func readLegionRoleFile(text string, ships func(string) bool) roleProfileRoleFileMap {
 	var m roleProfileRoleFileMap
 	role, err := prompts.ParseRepositoryRole(text)
@@ -888,10 +878,10 @@ func readLegionRoleFile(text string, ships func(string) bool) roleProfileRoleFil
 		return m
 	}
 	lines := strings.Split(role.Text, "\n")
-	header := slices.IndexFunc(lines, legionRoleTableHeader.MatchString)
+	header := slices.IndexFunc(lines, legionRoleTableRow.MatchString)
 	end := 0
 	if header < 0 || header+1 >= len(lines) || !legionRoleTableRule.MatchString(lines[header+1]) {
-		m.problems = append(m.problems, "it holds no table that maps each kind of issue to the skill to invoke (`| Kind of issue | Invoke |`)")
+		m.problems = append(m.problems, "it holds no table that maps each kind of issue to the skill to invoke (a header row of two or more cells, then its delimiter row)")
 	} else {
 		for end = header + 2; end < len(lines) && strings.HasPrefix(lines[end], "|"); end++ {
 			cells := strings.Split(strings.Trim(strings.TrimSpace(lines[end]), "|"), "|")
@@ -927,8 +917,11 @@ func readLegionRoleFile(text string, ships func(string) bool) roleProfileRoleFil
 				m.problems = append(m.problems, fmt.Sprintf("line %d links %q, another file", i+1, link[1]))
 			}
 		}
-		if found := legionRoleRead.FindString(bare); found != "" {
-			m.problems = append(m.problems, fmt.Sprintf("line %d sends the role to another file: %q", i+1, found))
+		// A Markdown or text file named by its path sends the role to that file. A file's bare name,
+		// such as each package's `ARCHITECTURE.md`, names a kind of file, and a path with a
+		// placeholder, such as `.dispatch/architecture/<id>.md`, names many files: neither is matched.
+		if found := legionRolePath.FindStringSubmatch(bare); found != nil {
+			m.problems = append(m.problems, fmt.Sprintf("line %d sends the role to another file: %q", i+1, found[1]))
 		}
 	}
 	if m.rules == 0 {

@@ -77,9 +77,15 @@
 #   (rebuilt-overlay-each-launch-is-the-launch-with-no-front-matter); unread-controller-skills
 #   gives the controller none of its repository's skills
 #   (rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference);
-#   and guidance-in-generic-prompt puts the CI-lane rule of Legion's own files into the shipped
+#   guidance-in-generic-prompt puts the CI-lane rule of Legion's own files into the shipped
 #   implementer role text, so the layer check fails
-#   (rebuilt-legion-role-files-each-role-takes-its-repository-guidance-from-its-legion-file).
+#   (rebuilt-legion-role-files-each-role-takes-its-repository-guidance-from-its-legion-file);
+#   unfiltered-community-skills installs a scratch-built pi-legion whose rebuilt discovery returns
+#   both community packages' complete skills/ roots instead of their role rows
+#   (rebuilt-each-role-lists-its-selected-skills); and community-agent-package-omitted drops the
+#   --extension of pi-legion/profiles/rebuilt, the existing @legion/rebuilt-agents package that
+#   supplies spec-reviewer and the rebuilt plan-reviewer, from the actual Oh My Pi launch
+#   (rebuilt-each-role-offers-its-selected-task-agents). Both keep the positive comparisons intact.
 # Every directory the run makes is under TMPDIR and removed on any exit, and every process carrying
 # the run's mark (LEGION_E2E_RUN) is killed then, a tmux server a timed-out driver left among them.
 set -euo pipefail
@@ -87,7 +93,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 test_name=TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive
 
-controls='hidden-skill skill-without-reference legion-role-file-omitted unread-setting unread-role-file role-file-first precedence-reversed replace-keeps-role-text replace-drops-working-with-legion overlay-differs unread-controller-skills guidance-in-generic-prompt'
+controls='hidden-skill skill-without-reference legion-role-file-omitted unread-setting unread-role-file role-file-first precedence-reversed replace-keeps-role-text replace-drops-working-with-legion overlay-differs unread-controller-skills guidance-in-generic-prompt unfiltered-community-skills community-agent-package-omitted'
 control=''
 expected_failure=''
 while [ $# -gt 0 ]; do
@@ -106,6 +112,8 @@ done
 case $control in
   '') ;;
   hidden-skill) expected_failure=omitted-the-reviewer-loads-the-structure-audit-through-its-own-tool ;;
+  unfiltered-community-skills) expected_failure=rebuilt-each-role-lists-its-selected-skills ;;
+  community-agent-package-omitted) expected_failure=rebuilt-each-role-offers-its-selected-task-agents ;;
   unread-setting) expected_failure=rebuilt-each-prompt-is-the-selected-composition ;;
   unread-role-file | role-file-first) expected_failure=rebuilt-each-role-holds-its-repository-role-file-as-its-setting-says ;;
   precedence-reversed) expected_failure=rebuilt-each-repository-role-file-follows-the-precedence-line ;;
@@ -216,6 +224,11 @@ pass
 begin build
 (cd "$root" && bun install --frozen-lockfile) >"$evidence/logs/bun-install.log" 2>&1 ||
   fail "bun install failed; see $evidence/logs/bun-install.log"
+if [ "$control" = unfiltered-community-skills ]; then
+  mkdir "$prep/unfiltered-plugin-tree"
+  copy_unfiltered_skill_tree "$root" "$prep/unfiltered-plugin-tree"
+  export LEGION_E2E_ROLE_PROFILE_PLUGIN_TREE=$prep/unfiltered-plugin-tree
+fi
 export LEGION_E2E_REPO_ROOT=$root
 mkdir -p "$prep/bin" "$prep/claude-code" "$prep/npm-cache"
 if [ -n "$prebuilt" ]; then
