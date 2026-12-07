@@ -52,7 +52,7 @@ func TestWorkspaceWorkAsksTheRoleOfTheRunningPod(t *testing.T) {
 			if refusal.register {
 				g.conns.Register(workerToken, conn)
 			}
-			got, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester)
+			got, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester, nil)
 			if err == nil || !strings.Contains(err.Error(), refusal.says) {
 				t.Fatalf("WorkspaceWork = %+v, %v; want a refusal saying %q", got, err, refusal.says)
 			}
@@ -64,7 +64,7 @@ func TestWorkspaceWorkAsksTheRoleOfTheRunningPod(t *testing.T) {
 
 	stored(&loc)
 	g.conns.Register(workerToken, conn)
-	got, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester)
+	got, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestAReadThroughTheReviewerIsItsPodLauncherReadOfTheIssueWorkspace(t *testi
 	g.conns.Register(otherToken, clone)
 	g.conns.Register(workerToken, shared)
 
-	work, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleReviewer)
+	work, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleReviewer, nil)
 	if err != nil {
 		t.Fatalf("the read through the reviewer: %v", err)
 	}
@@ -121,7 +121,7 @@ func TestAReadThroughTheReviewerIsItsPodLauncherReadOfTheIssueWorkspace(t *testi
 		t.Fatalf("the reviewer's shim, which reads only its own clone, was asked %+v", reads)
 	}
 
-	work, err = g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester)
+	work, err = g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester, nil)
 	if err != nil || !work.Changed || work.Head != issueHead {
 		t.Fatalf("control: the read through the tester = %+v, %v; want its shim's reading of the change at %s", work, err, issueHead)
 	}
@@ -172,8 +172,8 @@ func launcherReads(g *rig, token claim.Token) []shimwire.WorkspaceWork {
 
 // A shim built before the workspace read cannot make it (runtime.ErrShimCannotReadWorkspace), and
 // the read of its role goes to a launcher of the same pod whose hello said it reads a workspace
-// (INFRA-6764). The shim is asked once, the launcher once with the ordinary scope, and the answer
-// is the launcher's reading, which names the role's pod.
+// (INFRA-6764). The shim is asked once, the launcher once with the ordinary scope and the merged
+// heads the shim was sent, and the answer is the launcher's reading, which names the role's pod.
 func TestAShimThatCannotReadFallsBackToItsPodsReadingLauncher(t *testing.T) {
 	t.Parallel()
 	head := strings.Repeat("e", 40)
@@ -183,16 +183,17 @@ func TestAShimThatCannotReadFallsBackToItsPodsReadingLauncher(t *testing.T) {
 	conn := fake.NewConn()
 	conn.FailWorkspaceWork(cannotRead{unknownCommand})
 	g.conns.Register(workerToken, conn)
+	heads := []string{strings.Repeat("b", 40), strings.Repeat("c", 40)}
 
-	work, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester)
+	work, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester, heads)
 	if err != nil || work.Head != head || !work.Changed || work.PodUID != tester.Sandbox.PodUID {
 		t.Fatalf("the read through the tester = %+v, %v; want the launcher's reading of the change at %s in pod %s", work, err, head, tester.Sandbox.PodUID)
 	}
-	if reads := conn.WorkspaceWorkReads(); len(reads) != 1 {
-		t.Fatalf("the tester's shim was asked %+v, want one read", reads)
+	if reads := conn.WorkspaceWorkReads(); len(reads) != 1 || !slices.Equal(reads[0].MergedHeads, heads) {
+		t.Fatalf("the tester's shim was asked %+v, want one read that carries the merged heads %q", reads, heads)
 	}
-	if reads := launcherReads(g, workerToken); len(reads) != 1 || reads[0].Issue != testTree || reads[0].AllHeads {
-		t.Fatalf("the pod's launcher was sent %+v, want one read of %s with the ordinary scope", reads, testTree)
+	if reads := launcherReads(g, workerToken); len(reads) != 1 || reads[0].Issue != testTree || reads[0].AllHeads || !slices.Equal(reads[0].MergedHeads, heads) {
+		t.Fatalf("the pod's launcher was sent %+v, want one read of %s with the ordinary scope and the merged heads %q", reads, testTree, heads)
 	}
 }
 
@@ -219,7 +220,7 @@ func TestAPodWithNoReaderIsANoWorkspaceReaderError(t *testing.T) {
 		shims[token] = conn
 	}
 
-	work, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester)
+	work, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester, nil)
 	if work.HoldsWork() || work.PodUID != pod {
 		t.Fatalf("the read = %+v, want no work, in pod %s", work, pod)
 	}
@@ -275,7 +276,7 @@ func TestAnUnknownLauncherStateIsAnOrdinaryFailedRead(t *testing.T) {
 		{"no answer in time", fmt.Errorf("worker-stream: legion-legion-legion-208-tester workspace-work: %w", runtime.ErrNoAnswer)},
 	} {
 		conn.FailWorkspaceWork(failed.err)
-		work, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester)
+		work, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester, nil)
 		if !errors.Is(err, failed.err) || errors.Is(err, runtime.ErrNoWorkspaceReader) || work.HoldsWork() {
 			t.Fatalf("%s: the read = %+v, %v; want the shim's failed read, not ErrNoWorkspaceReader", failed.name, work, err)
 		}
@@ -286,7 +287,7 @@ func TestAnUnknownLauncherStateIsAnOrdinaryFailedRead(t *testing.T) {
 
 	conn.FailWorkspaceWork(cannotRead{unknownCommand})
 	launcherSessionOf(g, workerToken).close()
-	work, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester)
+	work, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester, nil)
 	if err == nil || errors.Is(err, runtime.ErrNoWorkspaceReader) || !strings.Contains(err.Error(), "cannot tell yet") ||
 		!strings.Contains(err.Error(), unknownCommand) || work.HoldsWork() || work.PodUID != tester.Sandbox.PodUID {
 		t.Fatalf("the read with no launcher of the pod connected = %+v, %v; want an ordinary error that names the shim's refusal and pod %s",
@@ -309,7 +310,7 @@ func TestAFallbackReadCannotUseAnotherPodsLauncher(t *testing.T) {
 	g.conns.Register(workerToken, conn)
 	other := readingLauncher(t, g, rootToken, "uid-another-pod")
 
-	_, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester)
+	_, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester, nil)
 	var noReader *runtime.NoWorkspaceReaderError
 	if !errors.As(err, &noReader) || noReader.PodUID != pod {
 		t.Fatalf("the read = %v, want a NoWorkspaceReaderError of pod %s", err, pod)
@@ -319,7 +320,7 @@ func TestAFallbackReadCannotUseAnotherPodsLauncher(t *testing.T) {
 	}
 
 	launcherSessionOf(g, workerToken).close()
-	_, err = g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester)
+	_, err = g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester, nil)
 	if err == nil || errors.Is(err, runtime.ErrNoWorkspaceReader) || !strings.Contains(err.Error(), "cannot tell yet") {
 		t.Fatalf("the read with no launcher of pod %s connected = %v, want an ordinary error", pod, err)
 	}
@@ -330,7 +331,8 @@ func TestAFallbackReadCannotUseAnotherPodsLauncher(t *testing.T) {
 
 // The reviewer's shim reads its own clone, so a read through the reviewer never asks it. Where no
 // launcher of the pod reads a workspace, here a pod whose launchers said nothing of it, the shim of
-// another role in the pod reads the issue workspace, and its answer names the pod.
+// another role in the pod reads the issue workspace, with the merged heads the read was given, and
+// its answer names the pod.
 func TestTheReviewerFallsBackToAnotherRolesShimNotItsClone(t *testing.T) {
 	t.Parallel()
 	issueHead, cloneHead := strings.Repeat("a", 40), strings.Repeat("c", 40)
@@ -347,7 +349,8 @@ func TestTheReviewerFallsBackToAnotherRolesShimNotItsClone(t *testing.T) {
 	g.conns.Register(otherToken, clone)
 	g.conns.Register(workerToken, shared)
 
-	work, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleReviewer)
+	heads := []string{strings.Repeat("b", 40)}
+	work, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleReviewer, heads)
 	if err != nil || work.Head != issueHead || !work.Changed || work.PodUID != reviewer.Sandbox.PodUID {
 		t.Fatalf("the read through the reviewer = %+v, %v; want the tester's shim's reading of the change at %s in pod %s",
 			work, err, issueHead, reviewer.Sandbox.PodUID)
@@ -355,8 +358,9 @@ func TestTheReviewerFallsBackToAnotherRolesShimNotItsClone(t *testing.T) {
 	if reads := clone.WorkspaceWorkReads(); len(reads) != 0 {
 		t.Fatalf("the reviewer's shim, which reads only its own clone, was asked %+v", reads)
 	}
-	if reads := shared.WorkspaceWorkReads(); len(reads) != 1 || reads[0].Issue != testTree || reads[0].Timeout != testSlowCommandTimeout {
-		t.Fatalf("the tester's shim was asked %+v, want one read of %s within %v", reads, testTree, testSlowCommandTimeout)
+	if reads := shared.WorkspaceWorkReads(); len(reads) != 1 || reads[0].Issue != testTree || reads[0].Timeout != testSlowCommandTimeout ||
+		!slices.Equal(reads[0].MergedHeads, heads) {
+		t.Fatalf("the tester's shim was asked %+v, want one read of %s within %v that carries the merged heads %q", reads, testTree, testSlowCommandTimeout, heads)
 	}
 	for _, token := range []claim.Token{workerToken, otherToken} {
 		if reads := launcherReads(g, token); len(reads) != 0 {
@@ -391,7 +395,7 @@ func TestAReviewerReadWithAnUnaskableRoleIsNotANoReader(t *testing.T) {
 	g.conns.Remove(implementerToken)
 
 	recordClaims(t, g, tester, implementer, reviewer)
-	work, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleReviewer)
+	work, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleReviewer, nil)
 	if err == nil || errors.Is(err, runtime.ErrNoWorkspaceReader) || !strings.Contains(err.Error(), "could not be asked") ||
 		!strings.Contains(err.Error(), string(workerToken)) || !strings.Contains(err.Error(), string(implementerToken)) ||
 		work.HoldsWork() || work.PodUID != pod {
@@ -402,18 +406,69 @@ func TestAReviewerReadWithAnUnaskableRoleIsNotANoReader(t *testing.T) {
 	refusing := fake.NewConn()
 	refusing.FailWorkspaceWork(cannotRead{unknownCommand})
 	g.conns.Register(workerToken, refusing)
-	_, err = g.r.WorkspaceWork(g.ctx, testTree, claim.RoleReviewer)
+	_, err = g.r.WorkspaceWork(g.ctx, testTree, claim.RoleReviewer, nil)
 	var noReader *runtime.NoWorkspaceReaderError
 	if !errors.As(err, &noReader) || noReader.PodUID != pod || !strings.Contains(strings.Join(noReader.Evidence, "\n"), "shim of "+string(workerToken)) {
 		t.Fatalf("the read after the tester's shim refused by its frame = %v, want a NoWorkspaceReaderError of pod %s that names that shim", err, pod)
 	}
 
 	recordClaims(t, g, reviewer)
-	_, err = g.r.WorkspaceWork(g.ctx, testTree, claim.RoleReviewer)
+	_, err = g.r.WorkspaceWork(g.ctx, testTree, claim.RoleReviewer, nil)
 	if !errors.As(err, &noReader) || noReader.PodUID != pod || strings.Contains(strings.Join(noReader.Evidence, "\n"), "shim of") {
 		t.Fatalf("the read with no other role's process in the pod = %v, want a NoWorkspaceReaderError of pod %s whose evidence is its launchers", err, pod)
 	}
 	if reads := clone.WorkspaceWorkReads(); len(reads) != 0 {
 		t.Fatalf("the reviewer's shim, which reads only its own clone, was asked %+v", reads)
+	}
+}
+
+// A read through a role sends the merged heads it is given, which the reader leaves out with
+// their ancestors: through the tester, in the frame its own shim is sent (fake.WorkspaceWorkRead,
+// the stream's frame), and through the reviewer, in the frame the launcher of the reviewer's pod is
+// sent (launcherWorkspaceWork). More heads than shimwire.MaxWorkspaceWorkMergedHeads is the read's
+// error, the frame's own refusal, through either role, and neither the shim nor the launcher is
+// sent a frame. Dropping the heads on either path fails this test.
+func TestAReadThroughARoleSendsTheMergedHeadsItIsGiven(t *testing.T) {
+	t.Parallel()
+	issueHead := strings.Repeat("a", 40)
+	g := newRig(t, nil, withWorkspaceRead(shimwire.WorkspaceWorkResult{OK: true, Head: issueHead, Changed: true}))
+	tester := g.spawn(workerSpec(t))
+	reviewer := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
+	g.store.mu.Lock()
+	g.store.claims = []supervise.Claim{
+		{Token: workerToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleTester, Locator: &tester},
+		{Token: otherToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleReviewer, Locator: &reviewer},
+	}
+	g.store.mu.Unlock()
+	shim := fake.NewConn()
+	shim.SetWorkspaceWork(runtime.WorkspaceWork{Head: issueHead, Changed: true})
+	g.conns.Register(workerToken, shim)
+	g.conns.Register(otherToken, fake.NewConn())
+	heads := []string{strings.Repeat("b", 40), strings.Repeat("c", 40)}
+
+	work, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester, heads)
+	if err != nil || !work.Changed {
+		t.Fatalf("the read through the tester = %+v, %v; want its shim's change", work, err)
+	}
+	if reads := shim.WorkspaceWorkReads(); len(reads) != 1 || !slices.Equal(reads[0].MergedHeads, heads) {
+		t.Fatalf("the tester's shim was asked %+v, want one read that carries the merged heads %q", reads, heads)
+	}
+
+	work, err = g.r.WorkspaceWork(g.ctx, testTree, claim.RoleReviewer, heads)
+	if err != nil || !work.Changed || work.PodUID != reviewer.Sandbox.PodUID {
+		t.Fatalf("the read through the reviewer = %+v, %v; want its pod's launcher's reading", work, err)
+	}
+	if sent := g.workspaceReadsSent(); len(sent) != 1 || !slices.Equal(sent[0].MergedHeads, heads) {
+		t.Fatalf("the reviewer's pod's launcher was sent %+v, want one read that carries the merged heads %q", sent, heads)
+	}
+
+	over := headsOverTheBound()
+	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
+		if work, err := g.r.WorkspaceWork(g.ctx, testTree, role, over); !errors.Is(err, shimwire.ErrMalformedFrame) || work.HoldsWork() {
+			t.Fatalf("a read through the %s with %d merged heads = %+v, %v; want the frame's own refusal and no work", role, len(over), work, err)
+		}
+	}
+	if reads, sent := shim.WorkspaceWorkReads(), g.workspaceReadsSent(); len(reads) != 1 || len(sent) != 1 {
+		t.Fatalf("after the reads over the bound the shim was asked %d reads and the launcher sent %d, want the one each before", len(reads), len(sent))
 	}
 }

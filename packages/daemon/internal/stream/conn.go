@@ -482,8 +482,11 @@ func (c *Conn) StartAtBranch(ctx context.Context, at runtime.StartAt, timeout ti
 }
 
 // WorkspaceWork asks the shim whether the workspace it runs in holds work that no branch or tag on
-// origin holds. The shim runs its two jj reads within timeout; the answer is awaited for that plus
-// the RPC timeout, the round trip.
+// origin holds, leaving out mergedHeads, the final heads of the issue's merged pull requests, and
+// their ancestors (shimwire.WorkspaceWork.MergedHeads). The shim runs its jj reads within timeout;
+// the answer is awaited for that plus the RPC timeout, the round trip. A frame the wire refuses,
+// more heads than shimwire.MaxWorkspaceWorkMergedHeads or a head that is not a commit id among
+// them, is the read's error and is not sent. A shim built before the heads ignores them.
 //
 // A shim that knows the read and cannot make it answers `ok: false` in its own result frame: a
 // *RefusedError with the shim's words, a read that could not be made, which the next call asks
@@ -493,7 +496,7 @@ func (c *Conn) StartAtBranch(ctx context.Context, at runtime.StartAt, timeout ti
 // and wraps a *RefusedError with OMP's words (runtime.RefusalReason). The connection keeps that
 // answer, so each later call returns the same error at once and writes no frame. A new connection
 // of the claim is a new Conn, which asks again once.
-func (c *Conn) WorkspaceWork(ctx context.Context, issue string, timeout time.Duration) (runtime.WorkspaceWork, error) {
+func (c *Conn) WorkspaceWork(ctx context.Context, issue string, timeout time.Duration, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	c.mu.Lock()
 	unread := c.workspaceUnread
 	c.mu.Unlock()
@@ -501,7 +504,7 @@ func (c *Conn) WorkspaceWork(ctx context.Context, issue string, timeout time.Dur
 		return runtime.WorkspaceWork{}, unread
 	}
 	id := rand.Text()
-	frame := shimwire.WorkspaceWork{ID: id, Issue: issue, TimeoutMs: int(timeout.Milliseconds())}
+	frame := shimwire.WorkspaceWork{ID: id, Issue: issue, TimeoutMs: int(timeout.Milliseconds()), MergedHeads: mergedHeads}
 	if err := frame.Validate(); err != nil {
 		return runtime.WorkspaceWork{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 	}

@@ -307,10 +307,11 @@ type outboxNotices interface {
 }
 
 // outboxTrees is the store's tree barrier (store.Store) as the outbox runs it: an issue close's
-// suspension, an idle release's own two decisions, the check of its workspace and the decline
-// that check can record, the read and the use of a person's confirmation that the workspace of a
-// pod no path can read may go, a finished issue's drop of the record of its pods' disks, a stop's
-// wait for a stored claim's machine, a workflow tree close's cleanup, the reopen of a tree past its
+// suspension, an idle release's own two decisions, the check of its workspace, the merged heads
+// that check's read is sent (readIssueWorkspace) and the decline that check can record, the read
+// and the use of a person's confirmation that the workspace of a pod no path can read may go, a
+// finished issue's drop of the record of its pods' disks, a stop's wait for a stored claim's
+// machine, a workflow tree close's cleanup, the reopen of a tree past its
 // linger for a retro after a close, a delivery wake and the open resume that refuses one, a
 // project pause's stop of a role and which pause stopped a role, and the end of a pause's hold of
 // a pod a deletion took. The delivery wake's take waits for any release of the issue that still
@@ -331,6 +332,7 @@ type outboxTrees interface {
 	DeclineIssueRelease(ctx context.Context, project, issue string, decline store.IdleReleaseDecline, woken store.ReleaseWokenRow,
 		outOfWorkflow func(status string) bool, paused store.ReleaseCancelPause) (store.ReleaseCancelled, error)
 	ForgetIdleDecline(ctx context.Context, project, issue string) error
+	MergedHeads(ctx context.Context, project, issue string) ([]string, error)
 	DeclineLeftPodClose(ctx context.Context, project, issue string, decline store.IdleReleaseDecline) (bool, error)
 	LeftPodTurned(ctx context.Context, project, issue string, turnStart time.Time) (bool, error)
 	PodReleaseConfirmationNow(ctx context.Context, project, issue, pod string) (store.PodReleaseConfirmation, bool, error)

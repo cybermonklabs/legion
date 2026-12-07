@@ -90,6 +90,7 @@ type Runtime struct {
 	streamURL, daemonURL, envoyURL string
 	dispatchURL                    string
 	dispatch                       DispatchCredential
+	listenerBroker                 bool
 	natsURLs                       []string
 	tools                          Tools
 	pod                            Pod
@@ -455,6 +456,10 @@ func configureProber(opts Options) (*Runtime, error) {
 		return refuse("Dispatch.Transition is given without Dispatch.Broker: it is the shared token a launch into a pod built before the broker carries, which only Dispatch.Broker hands out")
 	case opts.Dispatch.Broker && (opts.AgentSecrets == nil || opts.AgentSecrets.ExchangeAudience == ""):
 		return refuse("Dispatch.Broker is set but AgentSecrets names no exchange audience: under the broker a launch carries no Dispatch token and its role trades its pod's exchange identity, which no pod carries without one")
+	case opts.ListenerBroker && (opts.AgentSecrets == nil || opts.AgentSecrets.ExchangeAudience == ""):
+		return refuse("ListenerBroker is set but AgentSecrets names no exchange audience: with no Envoy bearer a role reaches the listener only by trading its pod's exchange identity, which no pod carries without one")
+	case opts.ListenerBroker && slices.Contains(opts.LaunchSecrets, envoyTokenKey):
+		return refuse("ListenerBroker is set but LaunchSecrets names %s: a daemon that holds no Envoy bearer hands no launch one", envoyTokenKey)
 	case poolSet:
 		return refuse("scheduling node selector sets %s=%q: Legion's pods share the cluster's general nodes, and the retired Legion pool's label would set them apart on nodes of their own",
 			poolKey, pool)
@@ -546,7 +551,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		namespace: opts.Namespace, project: opts.Project, image: opts.Image, storageClass: opts.StorageClass,
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
-		dispatch: opts.Dispatch, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
+		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
 		pod: opts.Pod, issueRoles: issueRoles, deploymentApps: opts.DeploymentApps,
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
@@ -1321,7 +1326,9 @@ var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 
 // WorkspaceWork has role's shim read whether the issue workspace every role of the issue shares
 // holds work that no branch or tag on origin holds, over that claim's connection, within
-// Options.SlowCommandTimeout. The role named must be one whose process runs in the issue's own
+// Options.SlowCommandTimeout, leaving out mergedHeads, the final heads of the issue's merged pull
+// requests, and their ancestors (runtime.WorkspaceWorkReader), which the frame carries
+// (runtime.Conn.WorkspaceWork). The role named must be one whose process runs in the issue's own
 // running pod (runningRoleConn), since its shim reads the workspace it already works in, so a claim
 // with no locator, one whose pod is not the recorded one, and one with no connection are each a
 // refusal rather than an answer of no work. The answer names the pod the role's claim records
@@ -1331,21 +1338,21 @@ var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 // reviewer is the one role whose shim does not work in the issue workspace: its
 // LEGION_WORKSPACE is its own clone of the issue (workspace.ReviewLocation), which holds none of
 // the other roles' working copy or local commits. For each of the two, the read goes to another
-// reader of the same pod (podWorkspaceWork). Every other error of the role's shim is the answer,
-// and the caller asks again later.
-func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, role claim.Role) (runtime.WorkspaceWork, error) {
+// reader of the same pod (podWorkspaceWork), with the same mergedHeads. Every other error of the
+// role's shim is the answer, and the caller asks again later.
+func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, role claim.Role, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	conn, loc, err := r.runningRoleConn(ctx, issue, role)
 	if err != nil {
 		return runtime.WorkspaceWork{}, err
 	}
 	pod := loc.Sandbox.PodUID
 	if role == claim.RoleReviewer {
-		return r.podWorkspaceWork(ctx, issue, pod, role, nil)
+		return r.podWorkspaceWork(ctx, issue, pod, role, mergedHeads, nil)
 	}
-	work, err := conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout)
+	work, err := conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout, mergedHeads)
 	switch {
 	case errors.Is(err, runtime.ErrShimCannotReadWorkspace):
-		return r.podWorkspaceWork(ctx, issue, pod, role, []string{shimCannotRead(loc.Claim, err)})
+		return r.podWorkspaceWork(ctx, issue, pod, role, mergedHeads, []string{shimCannotRead(loc.Claim, err)})
 	case err != nil:
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, loc.Claim, err)
 	}
@@ -1354,9 +1361,10 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, role claim.Ro
 }
 
 // podWorkspaceWork is WorkspaceWork's read of the issue workspace in pod, the pod that the claim of
-// role asked records, through a reader other than the shim of asked. shims is the evidence of each
-// shim that refused the read by its frame so far. The readers are asked in this order, and the
-// first that answers decides:
+// role asked records, through a reader other than the shim of asked. Each reader is sent
+// mergedHeads, the heads the read through asked was sent, so each leaves out the same merged heads.
+// shims is the evidence of each shim that refused the read by its frame so far. The readers are
+// asked in this order, and the first that answers decides:
 //
 //   - a launcher of pod whose hello said it reads a workspace (launchers.workspaceReader), with
 //     the ordinary scope;
@@ -1372,7 +1380,7 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, role claim.Ro
 //     not connected again yet.
 //
 // Every answer, an error's included, names pod. No reader of another pod is asked or counted.
-func (r *Runtime) podWorkspaceWork(ctx context.Context, issue, pod string, asked claim.Role, shims []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) podWorkspaceWork(ctx context.Context, issue, pod string, asked claim.Role, mergedHeads, shims []string) (runtime.WorkspaceWork, error) {
 	none := runtime.WorkspaceWork{PodUID: pod}
 	var unasked []claim.Token
 	if r.launchers.workspaceReader(issue, pod) == nil {
@@ -1383,7 +1391,7 @@ func (r *Runtime) podWorkspaceWork(ctx context.Context, issue, pod string, asked
 			return none, err
 		}
 		for _, other := range conns {
-			work, err := other.conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout)
+			work, err := other.conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout, mergedHeads)
 			switch {
 			case errors.Is(err, runtime.ErrShimCannotReadWorkspace):
 				shims = append(shims, shimCannotRead(other.token, err))
@@ -1395,7 +1403,7 @@ func (r *Runtime) podWorkspaceWork(ctx context.Context, issue, pod string, asked
 			return work, nil
 		}
 	}
-	return r.launcherRead(ctx, issue, pod, false, shims, unasked)
+	return r.launcherRead(ctx, issue, pod, false, mergedHeads, shims, unasked)
 }
 
 // shimCannotRead is the sentence of evidence of token's shim, whose read failed with err, an error
