@@ -179,7 +179,7 @@ func awaitARepeatStoredOnceForgotten(t *testing.T, rig *senderLimitRig, sender, 
 	// the stream reports then. A repeat not yet stored as a new copy, refused or answered as a
 	// duplicate, long after the window is either a window that is not the one the row set or a
 	// server that has not pruned its duplicate table, and the two read differently here.
-	last := forgottenIdRepeat{js: rig.harness.client.JS(), cutAt: time.Now()}
+	last := forgottenIdRepeat{js: testJetStream(t, rig.harness.client.Conn), cutAt: time.Now()}
 	fresh := testwait.Until(t, fmt.Sprintf("a repeat stored as a new copy once the stream forgets the id, after the duplicate window was cut to %s", forgottenIdWindow), func() (forgottenIdRepeat, bool) {
 		last.answer = held(t, rig.publishFrom(t, sender, subject, key))
 		return last, last.answer.status == http.StatusOK && !last.answer.Duplicate
@@ -191,7 +191,8 @@ func awaitARepeatStoredOnceForgotten(t *testing.T, rig *senderLimitRig, sender, 
 }
 
 // forgottenIdRepeat is one reading of awaitARepeatStoredOnceForgotten's wait: the repeat's answer,
-// and what its failure reads beside it.
+// and what its failure reads beside it, through a JetStream context whose requests wait until the
+// test binary's shared give-up (testJetStream).
 type forgottenIdRepeat struct {
 	js     natsgo.JetStreamContext
 	cutAt  time.Time
