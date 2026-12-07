@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -41,6 +42,19 @@ import (
 // deletes the pod's disk: nothing on it is lost, since all of it is on origin. A read that finds
 // work declines the release, and so does a read that fails, since it cannot show that the
 // workspace holds nothing (declineRelease). The daemon pushes nothing on a role's behalf.
+//
+// A read that finds no path of the pod that can read the workspace (runtime.ErrNoWorkspaceReader,
+// noReaderOf) declines the release too, under hold workspace_no_reader, and tells the issue's
+// architect and the project's controller once for the pod (noReaderDecline); no timer reads such a
+// pod again (pods.DeclineUnreadRetry is for an ordinary failed read alone). Where a person's
+// confirmation that the workspace of that very pod can go holds (store.Store.ConfirmPodRelease,
+// pods.ReleaseConfirmation.Holds), the release goes on as after a clean read, authorized by that
+// confirmation and recorded as its use (declineRelease). The teardown takes the pod the release
+// was marked over or nothing (record.IssueRelease.PodUID).
+//
+// A read made in another pod than the one the release was marked over (readOtherPod), a fallback
+// read through the pod's launcher or a read that found no reader among them, is evidence of that
+// pod alone, and cancels the release before it decides anything.
 //
 // A check of a release that is over does nothing. One that finds the project paused cancels the
 // release as before, and so does one that finds the pod given work since the release's mark — a
@@ -79,12 +93,13 @@ func (r *outbox) checkIssueWorkspace(ctx context.Context, row record.OutboxRow, 
 	// after the decline it may record (pods.IdleDecline.Stands).
 	readAt := r.now().UTC()
 	work, failed := r.readIssueWorkspace(ctx, row.Issue, payload)
-	if readOtherPod(payload, work) {
-		// The launcher read a pod that took the place of the one the release was marked over: its
-		// answer is evidence of that pod alone, which no pass decided, so it declines nothing and
-		// lets nothing through, and the release is cancelled for the next pass to decide afresh.
-		r.log.Info("outbox: the launcher read another pod than the one the release of a pod no claim owns was marked over; the read is discarded and the release cancelled",
-			"issue", row.Issue, "markedPod", payload.PodUID, "readPod", work.PodUID)
+	if readOtherPod(payload, work, failed) {
+		// The read was made in a pod that took the place of the one the release was marked over:
+		// its answer is evidence of that pod alone, which no pass decided, so it declines nothing
+		// and lets nothing through, and the release is cancelled for the next pass to decide
+		// afresh.
+		r.log.Info("outbox: the release's check read another pod than the one the release was marked over; the read is discarded and the release cancelled",
+			"issue", row.Issue, "role", payload.Role, "launcher", payload.Launcher, "markedPod", payload.PodUID, "readPod", readPodOf(work, failed))
 		hold, why := releaseHold(store.ReleaseCauseOvertaken)
 		return r.cancelRelease(ctx, row.Issue, payload.Tree, hold, why)
 	}
@@ -123,29 +138,86 @@ func (r *outbox) readIssueWorkspace(ctx context.Context, issue string, payload r
 	return reader.WorkspaceWork(ctx, issue, payload.Role)
 }
 
-// readOtherPod is whether a launcher's read of the check (payload.Launcher) was made in another pod
-// than the one the pass queued the check over (record.IssueWorkspaceCheck.PodUID): a pod took its
-// place, and the read is evidence of that pod alone (R6 of #5285, Sol's point 2).
-// A check or a read that names no pod is no such read.
-func readOtherPod(payload record.IssueWorkspaceCheck, work runtime.WorkspaceWork) bool {
-	return payload.Launcher && payload.PodUID != "" && work.PodUID != "" && work.PodUID != payload.PodUID
+// noReaderOf is the *runtime.NoWorkspaceReaderError a failed read is or wraps, and nil for every
+// other read: a read that found no path of its pod that can read the workspace
+// (runtime.ErrNoWorkspaceReader), which names that pod and the evidence. One that names no pod is
+// an ordinary failed read, since no decline of a pod nobody named can be told or confirmed.
+func noReaderOf(failed error) *runtime.NoWorkspaceReaderError {
+	var noReader *runtime.NoWorkspaceReaderError
+	if errors.As(failed, &noReader) && noReader.PodUID != "" {
+		return noReader
+	}
+	return nil
 }
 
-// readPod is the pod a launcher's clean read lets a teardown take: the pod it read, else the pod
-// the check was queued over. A role's read binds none ("").
-func readPod(payload record.IssueWorkspaceCheck, work runtime.WorkspaceWork) string {
-	switch {
-	case !payload.Launcher:
-		return ""
-	case work.PodUID != "":
-		return work.PodUID
+// readPodOf is the pod a read was made in: the pod a read that found no reader names
+// (noReaderOf), else the pod its answer names (runtime.WorkspaceWork.PodUID), a role's read and a
+// fallback read through the pod's launcher included, and "" where neither names one.
+func readPodOf(work runtime.WorkspaceWork, failed error) string {
+	if noReader := noReaderOf(failed); noReader != nil {
+		return noReader.PodUID
+	}
+	return work.PodUID
+}
+
+// readOtherPod is whether the check's read was made in another pod than the one the pass queued
+// the check over (record.IssueWorkspaceCheck.PodUID): a pod took its place, and the read is
+// evidence of that pod alone (R6 of #5285, Sol's point 2). It holds for a launcher's read, a
+// role's read, the fallback read a role's shim that cannot read leads to, and a read that found no
+// reader (readPodOf), alike. A check or a read that names no pod is no such read.
+func readOtherPod(payload record.IssueWorkspaceCheck, work runtime.WorkspaceWork, failed error) bool {
+	read := readPodOf(work, failed)
+	return payload.PodUID != "" && read != "" && read != payload.PodUID
+}
+
+// readPod is the pod a check's clean read, or a person's confirmation over a read that found no
+// reader, lets a teardown or a suspension take: the pod the read names (readPodOf), else the pod
+// the check was queued over, and "" where neither is named, which binds none.
+func readPod(payload record.IssueWorkspaceCheck, work runtime.WorkspaceWork, failed error) string {
+	if pod := readPodOf(work, failed); pod != "" {
+		return pod
 	}
 	return payload.PodUID
 }
 
-// holdsPod is whether the runtime holds pod as issue's pod, read by a teardown that a launcher's
-// clean read of pod let through (releaseIssue, suspendIssue) under the runtime's pod lock, which
-// orders it after any launch that replaced the pod. A runtime that cannot say holds it.
+// releaseConfirmationNow is the confirmation that lets an act over issue's pod pod go on where the
+// check's read found no path of that pod that can read the workspace, and whether one does: the
+// newest confirmation of pod that holds against the issue's claims now
+// (store.Store.PodReleaseConfirmationNow, pods.ReleaseConfirmation.Holds), read in ctx's
+// transaction, which holds the lifecycle serializer. Only a check that names the pod it was queued
+// over, the pod the read names, can go on by one: a confirmation over a pod the pass could not name
+// may let the act take another pod's disk (pods.IdleDecline.Confirmed reads it so too).
+func (r *outbox) releaseConfirmationNow(ctx context.Context, issue string, payload record.IssueWorkspaceCheck, pod string) (store.PodReleaseConfirmation, bool, error) {
+	if payload.PodUID == "" || payload.PodUID != pod {
+		return store.PodReleaseConfirmation{}, false, nil
+	}
+	return r.trees.PodReleaseConfirmationNow(ctx, r.project, issue, pod)
+}
+
+// useReleaseConfirmation records that act went on over issue's pod pod under confirmed, in ctx's
+// transaction (store.Store.UsePodReleaseConfirmation), which is the transaction the act decides
+// in: a confirmation that no longer holds there fails that transaction, so the act writes nothing.
+func (r *outbox) useReleaseConfirmation(ctx context.Context, issue, pod string, confirmed store.PodReleaseConfirmation, act store.PodReleaseAct) error {
+	used, err := r.trees.UsePodReleaseConfirmation(ctx, r.project, issue, pod, confirmed.ID, act, r.now().UTC())
+	if err != nil {
+		return err
+	}
+	if !used {
+		return fmt.Errorf("the confirmation %d of the release of %s's pod %s no longer holds for the %s", confirmed.ID, issue, pod, act)
+	}
+	return nil
+}
+
+// confirmationAttrs is what a line of an act a person's confirmation authorized names of it.
+func confirmationAttrs(confirmed store.PodReleaseConfirmation) []any {
+	return []any{"confirmation", confirmed.ID, "confirmedBy", confirmed.ConfirmedBy, "source", confirmed.Source,
+		"confirmedAt", confirmed.ConfirmedAt}
+}
+
+// holdsPod is whether the runtime holds pod as issue's pod, read by a teardown or a suspension
+// bound to the pod its check was queued over or read (releaseIssue, suspendIssue) under the
+// runtime's pod lock, which orders it after any launch that replaced the pod. A runtime that
+// cannot say holds it.
 func (r *outbox) holdsPod(issue, pod string) bool {
 	pods, ok := r.supervisor.deps.Runtime.(issuePods)
 	if !ok {
@@ -172,7 +244,16 @@ func (r *outbox) holdsPod(issue, pod string) bool {
 // (workflow.LeftPodCloseAfterCheck), so a role that started a turn since the pass that queued the
 // check (payload.TurnStart) — one that ended while the read ran too — or that is in one or was
 // given work now, is not stopped; the next pass decides that pod again. A clean read also forgets
-// the decline on record, whose work it found gone, in that same transaction.
+// the decline on record, whose work it found gone, in that same transaction. The suspension takes
+// the pod the read named, else the pod the check was queued over, or nothing (readPod,
+// record.IssueSuspend.PodUID).
+//
+// A read that finds no path of the pod that can read the workspace (noReaderOf) declines the close
+// under hold workspace_no_reader, or unowned_workspace_no_reader for a launcher's check, and tells
+// the issue's architect and the project's controller once for the pod (noReaderDecline). Where a
+// person's confirmation that the workspace of that pod can go holds, read in the check's own
+// transaction (releaseConfirmationNow), the close goes on as after a clean read, over that pod
+// alone, and the confirmation records its use there (useReleaseConfirmation).
 //
 // The check takes the lifecycle serializer (treelifecycle.Serialize) before it touches a row of the
 // issue, as every writer of the issue's lifecycle does: a clean read that deleted the decline row
@@ -191,15 +272,16 @@ func (r *outbox) holdsPod(issue, pod string) bool {
 func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow, payload record.IssueWorkspaceCheck) error {
 	readAt := r.now().UTC()
 	work, failed := r.readIssueWorkspace(ctx, row.Issue, payload)
-	if readOtherPod(payload, work) {
-		// The launcher read a pod that took the place of the one the close was queued over: its
-		// answer is evidence of that pod alone. The close marked nothing, so the check finishes
-		// without acting and the next pass decides the pod that is there.
-		r.log.Info("outbox: the launcher read another pod than the one the close of a left pod was queued over; the read is discarded",
-			"issue", row.Issue, "queuedPod", payload.PodUID, "readPod", work.PodUID)
+	if readOtherPod(payload, work, failed) {
+		// The read was made in a pod that took the place of the one the close was queued over:
+		// its answer is evidence of that pod alone. The close marked nothing, so the check
+		// finishes without acting and the next pass decides the pod that is there.
+		r.log.Info("outbox: the close's check read another pod than the one the close of a left pod was queued over; the read is discarded",
+			"issue", row.Issue, "role", payload.Role, "launcher", payload.Launcher, "queuedPod", payload.PodUID, "readPod", readPodOf(work, failed))
 		return nil
 	}
 	now := r.now().UTC()
+	noReader := noReaderOf(failed)
 	declines := failed != nil || work.HoldsWork()
 	var decline store.IdleReleaseDecline
 	var hold workflow.IdleHold
@@ -214,7 +296,17 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
 		}
-		if declines {
+		// A read that found no reader goes on as a clean read where a person's confirmation of
+		// that very pod holds now, read under the serializer this transaction holds.
+		var confirmed store.PodReleaseConfirmation
+		var byConfirmation bool
+		if noReader != nil {
+			var err error
+			if confirmed, byConfirmation, err = r.releaseConfirmationNow(ctx, row.Issue, payload, noReader.PodUID); err != nil {
+				return err
+			}
+		}
+		if declines && !byConfirmation {
 			// A turn that ran beside the read can have pushed the work the read found: a decline
 			// from it would hold the pod as holding that work until another turn, and for good
 			// once the claims stop (pods.IdleDecline.HoldsUnpushedWork). The read is discarded,
@@ -240,18 +332,33 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 				return err
 			}
 			store.OnCommit(ctx, func() {
-				r.log.Info("outbox: the close of the pod of an issue that left the workflow is declined, and the pod stays with its workspace",
-					"issue", row.Issue, "hold", hold.String(), "reason", why, "role", payload.Role, "launcher", payload.Launcher, "told", told)
+				line := "outbox: the close of the pod of an issue that left the workflow is declined, and the pod stays with its workspace"
+				if decline.NoReader != nil {
+					line = "outbox: the close of the pod of an issue that left the workflow is declined: no path of the pod can read its workspace, so the pod stays with its workspace and no timer reads it again"
+				}
+				r.log.Info(line, "issue", row.Issue, "hold", hold.String(), "reason", why, "pod", decline.PodUID, "role", payload.Role,
+					"launcher", payload.Launcher, "told", told)
 			})
 		} else {
 			if err := r.trees.ForgetIdleDecline(ctx, r.project, row.Issue); err != nil {
 				return err
 			}
-			closed, err := r.trees.ReleaseIdleIssue(ctx, r.project, row.Issue, leftPodStopsAfterCheck(now, payload.TurnStart, readPod(payload, work)))
+			closed, err := r.trees.ReleaseIdleIssue(ctx, r.project, row.Issue, leftPodStopsAfterCheck(now, payload.TurnStart, readPod(payload, work, failed)))
 			if err != nil {
 				return err
 			}
+			if byConfirmation && closed {
+				if err := r.useReleaseConfirmation(ctx, row.Issue, noReader.PodUID, confirmed, store.PodReleaseLeftPodClose); err != nil {
+					return err
+				}
+			}
 			store.OnCommit(ctx, func() {
+				if byConfirmation {
+					r.log.Info("outbox: no path of the pod can read the workspace of an issue that left the workflow, and a person confirmed that the workspace can go; the close goes on, authorized by that confirmation",
+						append([]any{"issue", row.Issue, "pod", noReader.PodUID, "role", payload.Role, "launcher", payload.Launcher, "closing", closed},
+							confirmationAttrs(confirmed)...)...)
+					return
+				}
 				r.log.Info("outbox: the close of the pod of an issue that left the workflow read its workspace and found nothing that no branch or tag on origin holds",
 					"issue", row.Issue, "role", payload.Role, "launcher", payload.Launcher, "head", work.Head, "closing", closed)
 			})
@@ -266,12 +373,25 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 
 // declineFor is the decline a workspace check records for what its read found (work, failed nil)
 // or for a read that failed (failed), and the hold and the sentence it is recorded under: the
-// silent decline of the read of every head of an unused post-pause pod's disk (silentKeptDecline,
-// under the unowned_ names) where payload.AllHeads, the pod's launcher's (keptDecline) where
-// payload.Launcher, else the role's (roleDecline).
+// decline of a pod no path can read (noReaderDecline) where the read found no reader, whichever
+// path made it; the silent decline of the read of every head of an unused post-pause pod's disk
+// (silentKeptDecline, under the unowned_ names) where payload.AllHeads, the pod's launcher's
+// (keptDecline) where payload.Launcher, else the role's (roleDecline).
 func (r *outbox) declineFor(ctx context.Context, issue string, payload record.IssueWorkspaceCheck, readAt time.Time, work runtime.WorkspaceWork, failed error) (store.IdleReleaseDecline, workflow.IdleHold, string, error) {
+	if noReader := noReaderOf(failed); noReader != nil {
+		act, role := store.PodReleaseIdleRelease, payload.Role
+		if payload.LeftPodClose() {
+			act = store.PodReleaseLeftPodClose
+		}
+		if payload.Launcher || role == "" {
+			role = claim.RoleArchitect
+		}
+		decline, err := noReaderDecline(issue, role, act, readAt, noReader)
+		hold, why := declineHold(payload.Launcher, work, failed)
+		return decline, hold, why, err
+	}
 	if payload.AllHeads {
-		decline := silentKeptDecline(readPod(payload, work), readAt, work, failed)
+		decline := silentKeptDecline(readPod(payload, work, failed), readAt, work, failed)
 		hold, why := declineHold(true, work, failed)
 		return decline, hold, why, nil
 	}
@@ -308,12 +428,18 @@ func declineOf(role claim.Role, pod string, readAt time.Time, work runtime.Works
 }
 
 // declineHold is the hold a declined check keeps its pod under, and the sentence the hold record
-// and the log line carry: what the read found (declineReason), or that it failed and why. A pod a
-// live role runs in is held under the idle release's names, whose spelling is the decline's reason
-// (workflow's idleHoldNames), and a pod no role runs in, whose launcher read it (unowned,
-// keptDecline), under the unowned_ names, so a reader of the records can tell the two apart.
+// and the log line carry: what the read found (declineReason), that it found no path of the pod
+// that can read the workspace (noReaderReason), or that it failed and why. A pod a live role runs
+// in is held under the idle release's names, whose spelling is the decline's reason (workflow's
+// idleHoldNames), and a pod no role runs in, whose launcher read it (unowned, keptDecline), under
+// the unowned_ names, so a reader of the records can tell the two apart.
 func declineHold(unowned bool, work runtime.WorkspaceWork, failed error) (workflow.IdleHold, string) {
+	noReader := noReaderOf(failed)
 	switch {
+	case noReader != nil && unowned:
+		return workflow.IdleHoldUnownedWorkspaceNoReader, noReaderReason(noReader)
+	case noReader != nil:
+		return workflow.IdleHoldWorkspaceNoReader, noReaderReason(noReader)
 	case failed != nil && unowned:
 		return workflow.IdleHoldUnownedWorkspaceUnread, unreadReason(failed)
 	case failed != nil:
@@ -322,6 +448,105 @@ func declineHold(unowned bool, work runtime.WorkspaceWork, failed error) (workfl
 		return workflow.IdleHoldUnownedUnpushedWork, declineReason(work)
 	}
 	return workflow.IdleHoldUnpushedWork, declineReason(work)
+}
+
+// noReaderReason is what the hold record and the log line say of a read that found no path of
+// its pod that can read the workspace: the pod, and each sentence of the evidence as data
+// (quotedEvidence).
+func noReaderReason(noReader *runtime.NoWorkspaceReaderError) string {
+	return fmt.Sprintf("no path of pod %s can read the workspace: %s", noReader.PodUID, quotedEvidence(noReader.Evidence))
+}
+
+// quotedEvidence is the evidence of a read that found no reader (runtime.NoWorkspaceReaderError's
+// Evidence), one sentence for each reader the runtime could not use, each kept as a failed read's
+// error is kept (readError's bound and quotes): the sentences carry a shim's words from the pod,
+// and a notice carries them to the controller, which publishes its reason.
+func quotedEvidence(evidence []string) string {
+	if len(evidence) == 0 {
+		return "the runtime named no reader"
+	}
+	quoted := make([]string, len(evidence))
+	for i, line := range evidence {
+		quoted[i] = strconv.Quote(storetext.FarSideErrorEnds(line))
+	}
+	return strings.Join(quoted, ", ")
+}
+
+// noReaderDecline is the decline of a read of issue's pod, made at readAt for act, that found no
+// path of the pod that can read the workspace (noReader): reason pods.DeclineWorkspaceNoReader, the
+// pod the error names, no work and no message of its own, and the record of that read with its two
+// notices (store.WorkspaceNoReader), one to the issue's owning architect and one to the project's
+// controller, both of kind record.WorkspaceNoReaderNotice and both in noReaderNotice's words, with
+// facts said before what ends the keep. The store writes the record and queues the two notices
+// once for each pod (store's recordNoReader), so a second read of the same pod tells nobody. role
+// is the role the decline row names: the role read through, else the issue's architect.
+func noReaderDecline(issue string, role claim.Role, act store.PodReleaseAct, readAt time.Time, noReader *runtime.NoWorkspaceReaderError,
+	facts ...string) (store.IdleReleaseDecline, error) {
+	reason := noReaderNotice(issue, noReader.PodUID, act, noReader.Evidence, facts...)
+	architect, err := record.NewOutboxRow(issue, record.Notice{Kind: record.WorkspaceNoReaderNotice, Role: claim.RoleArchitect, Reason: reason}, readAt)
+	if err != nil {
+		return store.IdleReleaseDecline{}, fmt.Errorf("encode the architect's notice of %s's pod that no path can read: %w", issue, err)
+	}
+	controller, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: reason}, readAt)
+	if err != nil {
+		return store.IdleReleaseDecline{}, fmt.Errorf("encode the controller's notice of %s's pod that no path can read: %w", issue, err)
+	}
+	return store.IdleReleaseDecline{At: readAt, Role: role, Reason: pods.DeclineWorkspaceNoReader, PodUID: noReader.PodUID,
+		NoReader: &store.WorkspaceNoReader{Operation: act, Evidence: slices.Clone(noReader.Evidence),
+			Architect:  store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
+			Controller: store.IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}}}, nil
+}
+
+// noReaderNotice is the reason of both notices of a pod no path can read
+// (record.WorkspaceNoReaderNotice, noReaderDecline): the issue, the pod and the act that read it;
+// the readers the read tried, as data (quotedEvidence); facts, which the act adds, such as the
+// launches that wait on a round; that the daemon reads the pod on no timer, and what makes it read
+// the pod again; that the pod stays until a person confirms that its workspace can go, that a
+// confirmation can lose work nobody can trace, and that a confirmation ends at the next start or
+// turn of a role of the issue, so a person confirms once the pod is idle; where the rescue runbook
+// is; and how the controller and an operator confirm (store.Store.ConfirmPodRelease). The issue's
+// architect and the project's controller read it and tell a person, so it follows ASD-STE100.
+func noReaderNotice(issue, pod string, act store.PodReleaseAct, evidence []string, facts ...string) string {
+	parts := []string{
+		fmt.Sprintf("The daemon did not delete pod %s of %s. Before %s deletes the disk of the pod, the daemon reads the issue workspace on that disk. "+
+			"No path in this pod can read the workspace: no role shim of the pod answers the read, and no launcher of the pod makes it.",
+			pod, issue, podReleaseActWords(act)),
+		"The readers that the daemon tried, each in quotes, are: " + quotedEvidence(evidence) + ".",
+		"So the daemon cannot show that the workspace holds nothing that no branch or tag on origin holds.",
+	}
+	parts = append(parts, facts...)
+	return strings.Join(append(parts,
+		"The daemon does not read this pod again on a timer, because the same read of the same pod gets the same answer. "+
+			fmt.Sprintf("The pod and its disk stay until a person confirms that the workspace can go. The daemon reads the workspace again after a role of %s starts or runs a turn, and it reads another pod of %s as a new pod.", issue, issue),
+		"A confirmation lets the daemon delete the disk. Work on the disk that nobody pushed is then lost, and nobody can find it again. "+
+			"To keep that work first, do the steps of “Carrying unpushed work out of an issue's pod” in docs/kubernetes.md.",
+		fmt.Sprintf("To confirm, the project's controller calls confirm_pod_release with the issue %s, the pod UID %s, the person who confirmed, and the reference to the answer of that person, for example an answered Dispatch ask. "+
+			"An operator runs: legion issue confirm-pod-release %s --pod-uid %s --confirmed-by PERSON --source REFERENCE --reason TEXT.", issue, pod, issue, pod),
+		fmt.Sprintf("After the confirmation, the next %s of this pod goes on. A confirmation ends at the next start or turn of a role of %s, so confirm once the pod is idle.",
+			podReleaseActNoun(act), issue),
+		"The daemon tells the issue's architect and the project's controller this once for this pod."), " ")
+}
+
+// podReleaseActWords is act as noReaderNotice's first sentence names what deletes the disk.
+func podReleaseActWords(act store.PodReleaseAct) string {
+	switch act {
+	case store.PodReleaseLeftPodClose:
+		return "the close of the pod of an issue that left the workflow"
+	case store.PodReleaseUpdateRound:
+		return "an update round that replaces the pod"
+	}
+	return "the idle release of the pod"
+}
+
+// podReleaseActNoun is act as noReaderNotice names the act that a confirmation lets go on.
+func podReleaseActNoun(act store.PodReleaseAct) string {
+	switch act {
+	case store.PodReleaseLeftPodClose:
+		return "close"
+	case store.PodReleaseUpdateRound:
+		return "update round"
+	}
+	return "idle release"
 }
 
 // unreadReason is what the hold record and the log line say of a read that failed (readError).
@@ -423,12 +648,44 @@ func keptNoticeDecline(issue, pod string, readAt time.Time, work runtime.Workspa
 // it, holds the pod and arms the open phase's worker's backstop as a cancel does, by the same rule
 // (pausedCancel, outbox.getsBackstop). Its hold carries the read's sentence as its detail, where a
 // cancel's carries none, and is otherwise recorded as a cancel's is (cancelRelease), as is its line.
+//
+// A read that found no path of the pod that can read the workspace (noReaderOf) is decided in that
+// transaction first, under the lifecycle serializer: where a person's confirmation of that pod
+// holds (releaseConfirmationNow), the release goes on as after a clean read, the decline on record
+// is forgotten and the confirmation records its use by the idle release (useReleaseConfirmation),
+// and the line says the release goes on by that confirmation. Otherwise the decline is recorded
+// with the read's record and its two notices (noReaderDecline), and the role is told nothing.
 func (r *outbox) declineRelease(ctx context.Context, issue string, payload record.IssueWorkspaceCheck, readAt time.Time, work runtime.WorkspaceWork, failed error) error {
 	decline, hold, why, err := r.declineFor(ctx, issue, payload, readAt, work, failed)
 	if err != nil {
 		return err
 	}
 	return store.Transact(ctx, r.trees.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if decline.NoReader != nil {
+			// The serializer comes before the decline row is touched, as in every writer of the
+			// issue's lifecycle (checkLeftPodWorkspace says why).
+			if err := treelifecycle.Serialize(ctx, tx); err != nil {
+				return err
+			}
+			confirmed, ok, err := r.releaseConfirmationNow(ctx, issue, payload, decline.PodUID)
+			if err != nil {
+				return err
+			}
+			if ok {
+				if err := r.trees.ForgetIdleDecline(ctx, r.project, issue); err != nil {
+					return err
+				}
+				if err := r.useReleaseConfirmation(ctx, issue, decline.PodUID, confirmed, store.PodReleaseIdleRelease); err != nil {
+					return err
+				}
+				store.OnCommit(ctx, func() {
+					r.log.Info("outbox: no path of the pod can read the issue's workspace, and a person confirmed that the workspace can go; the release goes on, authorized by that confirmation",
+						append([]any{"issue", issue, "pod", decline.PodUID, "role", payload.Role, "launcher", payload.Launcher},
+							confirmationAttrs(confirmed)...)...)
+				})
+				return nil
+			}
+		}
 		declined, err := r.trees.DeclineIssueRelease(ctx, r.project, issue, decline, r.releaseResume(issue, payload.Tree), record.OutOfWorkflow,
 			r.pausedCancel())
 		if err != nil {
@@ -448,9 +705,15 @@ func (r *outbox) declineRelease(ctx context.Context, issue string, payload recor
 		store.OnCommit(ctx, func() {
 			// A launcher's decline (payload.Launcher) is of the release of a pod no claim owns,
 			// told to the issue's architect once for the pod; a role's tells that role, and no
-			// release is asked again until a role of the issue starts a turn.
-			r.log.Info("outbox: the release of an issue's pod is declined, and the pod stays with its workspace",
-				"issue", issue, "hold", hold.String(), "reason", why, "role", payload.Role, "launcher", payload.Launcher, "told", declined.Told)
+			// release is asked again until a role of the issue starts a turn. A decline of a pod
+			// no path can read tells the issue's architect and the project's controller once for
+			// the pod, and no timer asks again.
+			line := "outbox: the release of an issue's pod is declined, and the pod stays with its workspace"
+			if decline.NoReader != nil {
+				line = "outbox: the release of an issue's pod is declined: no path of the pod can read its workspace, so the pod stays with its workspace and no timer reads it again"
+			}
+			r.log.Info(line, "issue", issue, "hold", hold.String(), "reason", why, "pod", decline.PodUID, "role", payload.Role,
+				"launcher", payload.Launcher, "told", declined.Told)
 		})
 		return nil
 	})

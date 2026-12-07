@@ -2015,12 +2015,14 @@ func (LingerClose) OutboxKind() OutboxKind { return OutboxKindLingerClose }
 // carries it (DisallowUnknownFields), so a rollback waits for such rows to run
 // (docs/kubernetes.md, "Rolling back the release that keeps no saved workspace").
 //
-// PodUID, on the suspension a left pod's close queues after its launcher's clean read, is the pod
-// that read found clean (IssueWorkspaceCheck.PodUID): the suspension takes that pod or nothing,
-// read under the runtime's pod lock (internal/daemon's suspendIssue). "" binds no pod. A release
-// before this field refuses a row that carries it (DisallowUnknownFields), so a rollback waits for
-// such rows to run too (docs/kubernetes.md, "Rolling back the release that keeps no saved
-// workspace").
+// PodUID, on the suspension a left pod's close queues after its check, is the pod that check's
+// read named, else the pod the check was queued over (IssueWorkspaceCheck.PodUID): the pod a clean
+// read, through a live role or the pod's launcher, found clean, or the pod a person's confirmation
+// let go where no path of it could read the workspace (internal/daemon's checkLeftPodWorkspace).
+// The suspension takes that pod or nothing, read under the runtime's pod lock (internal/daemon's
+// suspendIssue). "" binds no pod. A release before this field refuses a row that carries it
+// (DisallowUnknownFields), so a rollback waits for such rows to run too (docs/kubernetes.md,
+// "Rolling back the release that keeps no saved workspace").
 type IssueSuspend struct {
 	Tree           string     `json:"tree"`
 	Generation     uint64     `json:"generation"`
@@ -2071,11 +2073,13 @@ func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 // a rollback waits for such rows to run (docs/kubernetes.md, "Rolling back the release that keeps
 // no saved workspace").
 //
-// PodUID, on a launcher's row, is the pod the pass read the runtime holding when it queued the
-// check (pods.IdleView.PodUID), "" where it could not say: a read the launcher made of another pod
-// is evidence of that pod alone, and is discarded (internal/daemon's checkIssueWorkspace and
-// checkLeftPodWorkspace), and the teardown and the suspension that a clean read lets through take
-// that pod or nothing (IssueRelease.PodUID, IssueSuspend.PodUID).
+// PodUID, on a launcher's row and on a role's row alike, is the pod the pass read the runtime
+// holding when it queued the check (pods.IdleView.PodUID), "" where it could not say: a read made
+// in another pod, through the launcher, through a role's shim or the fallback reader of a shim that
+// cannot read, is evidence of that pod alone, and is discarded (internal/daemon's
+// checkIssueWorkspace and checkLeftPodWorkspace), and the teardown and the suspension that a clean
+// read or a person's confirmation lets through take that pod or nothing (IssueRelease.PodUID,
+// IssueSuspend.PodUID).
 type IssueWorkspaceCheck struct {
 	Tree           string       `json:"tree"`
 	Generation     uint64       `json:"generation"`
@@ -2116,13 +2120,14 @@ func (IssueWorkspaceCheck) OutboxKind() OutboxKind { return OutboxKindIssueBundl
 // workspace held nothing that was not pushed. A new pod of a kept Sandbox mounts the volume the
 // last pod used.
 //
-// PodUID, on the teardown of a release whose launcher reads the workspace first, is the pod that
-// check reads (IssueWorkspaceCheck.PodUID): the teardown takes that pod or nothing, read under the
-// runtime's pod lock, and a pod that took its place since cancels the release (internal/daemon's
-// releaseIssue). "" binds no pod. A release before this field refuses a row that carries it
-// (DisallowUnknownFields), so a rollback waits for such rows to run, an issue_release row behind
-// its check among them (docs/kubernetes.md, "Rolling back the release that keeps no saved
-// workspace").
+// PodUID, on the teardown of a release whose check reads the workspace first, through a live role
+// or the pod's launcher, is the pod that check was queued over (IssueWorkspaceCheck.PodUID): the
+// teardown takes that pod or nothing, read under the runtime's pod lock, whether a clean read or a
+// person's confirmation of a pod no path can read let it through, and a pod that took its place
+// since cancels the release (internal/daemon's releaseIssue). "" binds no pod. A release before
+// this field refuses a row that carries it (DisallowUnknownFields), so a rollback waits for such
+// rows to run, an issue_release row behind its check among them (docs/kubernetes.md, "Rolling back
+// the release that keeps no saved workspace").
 type IssueRelease struct {
 	Tree           string `json:"tree"`
 	Generation     uint64 `json:"generation"`

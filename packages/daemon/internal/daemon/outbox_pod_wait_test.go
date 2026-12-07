@@ -702,6 +702,13 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 	failed := func(at time.Time) store.IdleReleaseDecline {
 		return declineOf(claim.RoleImplementer, "pod-1", at, runtime.WorkspaceWork{}, unread)
 	}
+	noReader := func(at time.Time) store.IdleReleaseDecline {
+		decline, err := noReaderDecline("LEGION-208", claim.RoleArchitect, store.PodReleaseUpdateRound, at, noReaderRead("LEGION-208", "pod-1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return decline
+	}
 	for _, tc := range []struct {
 		name string
 		// declines are the reads recorded of the pod, oldest first.
@@ -725,6 +732,11 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 			says: []string{"The last read of its workspace failed.", "one hour after that read"}},
 		{name: "a read that failed inside the hour, a kept volume", declines: []store.IdleReleaseDecline{failed(now.Add(-10 * time.Minute))},
 			keptVolume: true},
+		// A pod no path can read is held whatever time passed, and the wait is told in words of
+		// its own: a person's confirmation ends it, not a turn of a role that cannot read it either.
+		{name: "a read that found no path of the pod over an hour ago", declines: []store.IdleReleaseDecline{noReader(now.Add(-2 * time.Hour))},
+			says:  []string{"No path in the pod can read its workspace", "confirms that the workspace of pod pod-1 can go", "workspace-no-reader"},
+			never: "found work that no branch or tag on origin holds"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
