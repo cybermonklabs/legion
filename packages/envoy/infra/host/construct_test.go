@@ -45,7 +45,6 @@ func plainInputs() map[string]property.Value {
 }
 
 func TestConstructTakesNatsUrlsAndSeedFromAnotherResource(t *testing.T) {
-	t.Parallel()
 	inputs := plainInputs()
 	inputs["natsUrls"] = property.New(property.NewArray([]property.Value{
 		property.New("nats://hub.internal.example:4222"),
@@ -64,7 +63,6 @@ func TestConstructTakesNatsUrlsAndSeedFromAnotherResource(t *testing.T) {
 }
 
 func TestConstructTakesUnknownNatsUrlsAndSeedUnderPreview(t *testing.T) {
-	t.Parallel()
 	inputs := plainInputs()
 	inputs["natsUrls"] = property.New(property.Computed).WithDependencies([]resource.URN{upstream})
 	inputs["seed"] = property.New(property.Computed).WithSecret(true).WithDependencies([]resource.URN{upstream})
@@ -81,7 +79,6 @@ func TestConstructTakesUnknownNatsUrlsAndSeedUnderPreview(t *testing.T) {
 // the listener registers anything. This is the path the two tests above prove natsUrls and seed
 // stay clear of.
 func TestConstructRefusesAPlainFieldFromAnotherResource(t *testing.T) {
-	t.Parallel()
 	inputs := plainInputs()
 	inputs["machineId"] = property.New("example-host-a").WithDependencies([]resource.URN{upstream})
 	inputs["natsUrls"] = property.New(property.NewArray([]property.Value{
@@ -151,7 +148,6 @@ func carriedText(inputs resource.PropertyMap) string {
 // natsUrls are refused by core, the rest by the listener. Each row's clean value, in the same
 // place, constructs the listener. seed is the one input that is a seed, and is accepted.
 func TestConstructRefusesASeedInEveryInputButSeed(t *testing.T) {
-	t.Parallel()
 	const url = "nats://hub.internal.example:4222"
 	// split cuts v in two DNS labels; joined is text in either case with '.', '-', '_' and
 	// whitespace removed, as a reader joins a seed split over them.
@@ -257,7 +253,6 @@ func TestConstructRefusesASeedInEveryInputButSeed(t *testing.T) {
 // seed is the one input that is a seed: it is accepted, and goes into the container's environment
 // as a secret.
 func TestConstructAcceptsASeedAsSeed(t *testing.T) {
-	t.Parallel()
 	inputs := plainInputs()
 	inputs["natsUrls"] = property.New(property.NewArray([]property.Value{property.New("nats://hub.internal.example:4222")}))
 	inputs["seed"] = property.New(seedValue).WithSecret(true)
