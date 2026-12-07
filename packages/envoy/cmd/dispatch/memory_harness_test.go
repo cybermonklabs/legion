@@ -864,8 +864,9 @@ func (p *memoryServer) tryPeakAboveIdle(during func() error, onClose func()) (in
 }
 
 // refuseWriter answers an error where the server is a writer (startWriter), which a measured
-// window refuses: every measured server collects at GOGC=25 (launch), and a writer runs at Go's
-// default, so a reading of it would not be one the bounds were set against.
+// window refuses: every measured server collects at GOGC=25 (launch), or at GOGC=5 in a live-heap
+// window (liveHeapServerEnv), and a writer runs at Go's default, so a reading of it would not be
+// one the bounds were set against.
 func (p *memoryServer) refuseWriter() error {
 	if !p.writer {
 		return nil
