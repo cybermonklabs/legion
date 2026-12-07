@@ -219,19 +219,25 @@ const passFiling PassKind = "filing"
 
 // kindOrder is the place of each kind of pass in the order the loop takes two facts of one
 // instant in (PassKinds), passLeave's that of the segment it ends, passFiling's that of an
-// arrival, passCapacity's after the ready marks and before the merge queue's own facts, and
-// passTurn's after them all, then passMeasure's and passPod's.
+// arrival, a capacity run's three after the ready marks and before the merge queue's own facts —
+// first its recorded facts (passCapacity), then the job model's wakes (passJobs), the work's own
+// ends and check reports, then its groups' check deadlines (passCheckDeadline), so a check that
+// concludes at a deadline's instant is read before the deadline decides — and passTurn's after
+// them all, then passMeasure's and passPod's. The kinds of PassKinds stand four places apart so
+// the three fit between two of them.
 var kindOrder = func() map[PassKind]int {
-	order := make(map[PassKind]int, len(PassKinds)+6)
+	order := make(map[PassKind]int, len(PassKinds)+8)
 	for place, kind := range PassKinds {
-		order[kind] = 2 * place
+		order[kind] = 4 * place
 	}
 	order[passLeave] = order[PassSegment]
 	order[passFiling] = order[PassArrival]
-	order[passCapacity] = order[PassMerge] - 1
-	order[passTurn] = 2 * len(PassKinds)
-	order[passMeasure] = 2*len(PassKinds) + 1
-	order[passPod] = 2*len(PassKinds) + 2
+	order[passCapacity] = order[PassMerge] - 3
+	order[passJobs] = order[PassMerge] - 2
+	order[passCheckDeadline] = order[PassMerge] - 1
+	order[passTurn] = 4 * len(PassKinds)
+	order[passMeasure] = 4*len(PassKinds) + 1
+	order[passPod] = 4*len(PassKinds) + 2
 	return order
 }()
 
@@ -1089,7 +1095,7 @@ func (r *run) loop() {
 		switch ev.kind {
 		case passLeave:
 			ev.kind = PassSegment
-		case passCapacity:
+		case passCapacity, passJobs, passCheckDeadline:
 			ev.kind = PassMerge
 		case passFiling:
 			ev.kind = PassArrival
@@ -1106,12 +1112,14 @@ func (r *run) loop() {
 // for a tree root's re-admission while the project is paused, which gives back its tree's slots
 // under a rule that says so (releaseReadmittedTree). The start or the end of a turn, and the end
 // of the idle period of a pod, change nothing a rule reads, so no pass follows them, and neither
-// does a step of a capacity run's queue that moved no entry of a pull request: a copy touches no
-// issue. A filing a parent's work made brings its child into being (fileChild); the child's
-// arrival, which no later work of the parent takes back, only wakes the pass.
+// does a step of a capacity run's queue that moved no entry of a pull request, nor a job model's
+// wake or a group's check deadline that moved none: a copy touches no issue, and a job's or a
+// check's events make no admission pass. A filing a parent's work made brings its child into
+// being (fileChild); the child's arrival, which no later work of the parent takes back, only
+// wakes the pass.
 func (r *run) apply(ev event) bool {
 	switch ev.kind {
-	case passCapacity:
+	case passCapacity, passJobs, passCheckDeadline:
 		return r.applyCapacity(ev)
 	case passMeasure:
 		r.record()

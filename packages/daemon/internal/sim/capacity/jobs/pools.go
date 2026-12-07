@@ -1,0 +1,119 @@
+package jobs
+
+import (
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/sim"
+	"github.com/sjawhar/legion/daemon/internal/sim/capacity"
+)
+
+// pool is one declared runner pool as the model runs it: its declaration, which of its slots are
+// taken and how many are free, its ready jobs in the order they take free slots (ready time, then
+// identity), and the competing repositories' recorded jobs that hold its slots.
+type pool struct {
+	decl     capacity.PoolDeclaration
+	busy     []bool
+	free     int
+	ready    []*waiter
+	occupied []Occupied
+}
+
+// waiter is one job waiting for a slot of a pool: the moment it became ready, its identity, and the
+// job instance or competing recorded job it is.
+type waiter struct {
+	ready    time.Time
+	id       string
+	instance *instance
+	occupant *occupant
+}
+
+// wait puts a ready job in its place among the pool's ready jobs.
+func (p *pool) wait(w *waiter) {
+	at, _ := slices.BinarySearchFunc(p.ready, w, compareWaiters)
+	p.ready = slices.Insert(p.ready, at, w)
+}
+
+// take gives the lowest free slot of the pool.
+func (p *pool) take() int {
+	slot := slices.Index(p.busy, false)
+	p.busy[slot] = true
+	p.free--
+	return slot
+}
+
+// release frees a slot at its holder's effective end.
+func (p *pool) release(slot int) {
+	p.busy[slot] = false
+	p.free++
+}
+
+// slotID is the runner slot's identity: its pool's and its number, from 1.
+func (p *pool) slotID(slot int) string {
+	return p.decl.PoolID + "/" + strconv.Itoa(slot+1)
+}
+
+// dispatch starts, in each pool in turn, each ready job a free slot is there for, in the pool's
+// order: never more running than the pool has slots.
+func (m *Model) dispatch() {
+	for _, p := range m.pools {
+		for p.free > 0 && len(p.ready) > 0 {
+			w := p.ready[0]
+			p.ready = p.ready[1:]
+			slot := p.take()
+			if w.instance != nil {
+				m.start(w.instance, slot)
+				continue
+			}
+			m.occupantStart(w.occupant, slot)
+		}
+	}
+}
+
+// occupant is one competing recorded job as the model runs it: its record, its pool, the moment it
+// asks for a slot (its recorded start, or the run's start for one running already there), and the
+// slot it holds and the moment it took it, once it has one.
+type occupant struct {
+	o       *Occupied
+	pool    *pool
+	asks    time.Time
+	slot    int
+	started time.Time
+}
+
+// id is the competing job's identity among a pool's jobs.
+func (o *occupant) id() string {
+	return "occupancy|" + o.o.Repository + "|" + strconv.FormatInt(o.o.JobID, 10)
+}
+
+// occupantStart puts a competing job on its slot now, to its recorded end, later by as long as it
+// waited for the slot.
+func (m *Model) occupantStart(o *occupant, slot int) {
+	o.slot, o.started = slot, m.clock.Now()
+	m.emitOccupant(sim.EventJobStarted, o, time.Time{})
+	m.push(&action{at: o.o.End.Add(o.started.Sub(o.asks)), kind: actOccupantEnd, occupant: o})
+}
+
+// occupantEnd frees a competing job's slot at its end.
+func (m *Model) occupantEnd(o *occupant) {
+	o.pool.release(o.slot)
+	m.emitOccupant(sim.EventJobEnded, o, m.clock.Now())
+}
+
+// emitOccupant records a competing job's readiness, at its recorded start, and its start and end
+// on a slot: a recorded job, its own record its source.
+func (m *Model) emitOccupant(kind sim.CapacityEventKind, o *occupant, ended time.Time) {
+	record := &sim.JobRecord{
+		Instance: o.id(), Name: o.o.Name, Pool: o.pool.decl.PoolID, ReadyAt: o.o.Start, EndedAt: ended,
+		SlotReleased: kind == sim.EventJobEnded, Source: &sim.JobSource{RunID: o.o.RunID, RunAttempt: o.o.RunAttempt, JobID: o.o.JobID},
+	}
+	recorded := o.o.Start
+	switch kind {
+	case sim.EventJobStarted:
+		record.Slot, record.StartedAt = o.pool.slotID(o.slot), o.started
+	case sim.EventJobEnded:
+		record.Slot, record.StartedAt, recorded = o.pool.slotID(o.slot), o.started, o.o.End
+	}
+	m.clock.Emit(sim.CapacityEvent{Kind: kind, RecordedAt: recorded, Provenance: sim.ProvenanceRecorded, Repo: o.o.Repository, Job: record})
+}

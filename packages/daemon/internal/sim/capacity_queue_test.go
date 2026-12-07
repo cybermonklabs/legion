@@ -146,7 +146,8 @@ func capRun(t *testing.T, w window.Window, opts sim.Options) sim.Result {
 // passing unless the test fails that group, by its identity, and failing at its deadline where
 // the test times it out; with draws set, the outcome of each group's one job is drawn from the
 // run's source keyed by that job's identity instead. It keeps each group it was told of and each
-// resolution it gave.
+// resolution it gave. It holds no required checks of its own, so it sets no deadline for the run
+// to wake it at, and no work of it stands apart from the groups or waits for the queue's front.
 type capJobs struct {
 	runs     time.Duration
 	failed   map[string]bool
@@ -180,17 +181,30 @@ func newCapJobs(runs time.Duration) *capJobs {
 	}
 }
 
-// GroupCreated starts the group's jobs, which report a run later.
-func (j *capJobs) GroupCreated(group sim.JobGroup, clock sim.JobClock) {
+// Begin has no work apart from the groups to start.
+func (j *capJobs) Begin(sim.JobClock) {}
+
+// GroupCreated starts the group's jobs, which report a run later, and answers no required check
+// and no deadline.
+func (j *capJobs) GroupCreated(group sim.JobGroup, clock sim.JobClock) sim.GroupChecks {
 	j.created = append(j.created, group)
 	at := clock.Now().Add(j.runs)
 	j.due = append(j.due, capDue{group: group, at: at})
 	clock.WakeAt(at)
+	return sim.GroupChecks{}
 }
+
+// GroupAtFront changes nothing: no job of these groups waits for the queue's front.
+func (j *capJobs) GroupAtFront(string, sim.JobClock) {}
 
 // GroupEnded keeps why the queue ended the group.
 func (j *capJobs) GroupEnded(group string, reason string, _ sim.JobClock) {
 	j.ended[group] = reason
+}
+
+// Deadline is never asked: these groups set none.
+func (j *capJobs) Deadline(group string, _ sim.JobClock) {
+	panic("the run woke the queue tests' job model at a deadline it never set, of " + group)
 }
 
 // Wake resolves each group whose jobs report by the clock's moment.

@@ -749,12 +749,42 @@ A match with no later entry abandons the copy for good where the source closed, 
 A removal that matches nothing draws a wait from its source class's waits of the run's removal class where they number 30 or more, else from its source class's pool of every class, counted as a fallback.
 No wait is invented where neither holds one: the re-entry is incomplete.
 
-A draw is keyed by what it decides, not by a shared sequence: a job outcome by its copy, group, workflow, job and attempt, a re-entry wait by the copy and the removal's ordinal, and a conflict by the pair of heads.
+A draw is keyed by what it decides, not by a shared sequence: a job outcome by its copy, group, workflow, job and attempt, a job's template by the same identity on a stream of its own, a re-entry wait by the copy and the removal's ordinal, and a conflict by the pair of heads.
 So the three scenarios and the two loads of one seed draw the same value for every question they share.
+
+### Jobs, runners and required checks
+
+The job model of the simulated modes (`packages/daemon/internal/sim/capacity/jobs`) runs each group's jobs on the run's own clock.
+A group's `merge_group` event starts the runs its selection gives, and a copy's own event can start runs of its own, apart from every group.
+A job is ready when its run starts and every job it needs has ended; a job its selection skipped ends there, with no runner.
+
+- A job runs only in the one declared pool that runs its repository's jobs of its runner label, never in a pool by its label alone.
+  A pool's ready jobs take its free slots by the moment each became ready, then by identity, beside the competing repositories' recorded jobs, each of which asks for its slot at its recorded start and holds it to its recorded end.
+  No pool runs more jobs than it has slots, and a job holds its slot to its effective end.
+
+- A job takes its intrinsic duration from one recorded source job of its workflow, event, job, matrix leg and workload revision, of any attempt, that took a runner and concluded success or failure, drawn by the job's identity and never averaged: that job's recorded time less the recorded span of each wait step that ran.
+  Its record names that source's run, attempt and job.
+  Its own outcome is drawn at the rates the recorded merge-group jobs of its name give, a cancel the run makes again by its own transitions left out.
+  A job with no template, no outcome fit or no pool has no attempt, the jobs that need it never start, and the run names it incomplete.
+
+- A state-dependent wait is a run of events, not a duration: a job runs its intrinsic time plus the waits the simulated state gives it.
+  ci.yaml's ci-ok concludes its needs' verdict, failing where a selected one failed or was cancelled, and on a merge group's first attempt a failing verdict holds until the group is the front of its queue, leaves it, or is 170 minutes old.
+  The large pull request's hold reads the approval-time run's jobs every 60 s from its step's start and ends at the first read after `approval / ci-ok` completes, concluding as it did.
+  Where that verdict never completes, the job's own `timeout-minutes` cuts it off 180 minutes after its start, and it concludes `cancelled`, the conclusion GitHub gives a job its own timeout cuts off, which fails a required check as a failure does.
+  A job whose last step is the `ci-ok-report` action posts a failing ci-ok when its own result fails while its group is the front; the post is a check report of its own, before the job's end, and the job holds its slot to that end.
+
+- A group maps the required-check course version in force at its creation to its jobs: each context to the one job whose rendered check name it is exactly, matrix values and reusable-workflow prefixes included, of the context's App.
+  A context no job matches, or whose match has no attempt, is missing; one that two jobs match is ambiguous, chooses neither, and makes the run incomplete.
+  The group fails at the first required check that concludes failed or cancelled, and passes once every one has concluded passing, a skipped one counting as a pass.
+  It fails at its check deadline, its creation plus the check response timeout in force then, where a check has no conclusion, counted as a timeout; a conclusion at the deadline's instant is read first, and the deadline of a group the queue replaced or removed does nothing.
+  A course that was not collected resolves no group and makes the run incomplete with `required_checks_not_collected`; a course read as an empty set completes each group's checks at its creation.
+
+The cancellation of a replaced or removed group's runs by the workload's cancellation policy, GitHub's concurrency rule, the runs of the other event sources and the snapshots at the run's boundaries come next: until they do, a group's jobs run on to their own ends after the queue ends it.
 
 ### What the run answers
 
 The run keeps a record of each transition in memory, in the order it made them: each ready arrival, queue entry and stay's end with its causes and re-entry, each group created, replaced, removed, merged and resolved, each conflict question, each jump, and each copy's one terminal outcome.
+The job model's records join them: each workflow run and attempt, each job's readiness, start and end with its pool and slot, each change of a hold, and each check report.
 Its report also says whether it read jumps and why not, and counts the predecessor links dropped, the conflict questions by reason and source, the re-entries, the timeouts, the stale resolutions and the inputs it lacked.
 
 ## Select each event's runs and jobs

@@ -376,6 +376,11 @@ type MergeStep struct {
 	// order it made them, and Jumps each jump the step read from the record's exit order.
 	Groups []GroupChange
 	Jumps  []InferredJump
+	// Front is, under capacity mode, the identity of the group of the entry that stands at the
+	// front of the queue once the step is done, with no group ahead of it, so the queue's branch
+	// is at the group's base; "" where the front entry has no group of the rule's own, or the
+	// queue is empty.
+	Front string
 }
 
 // MergeRule decides what enters a merge queue, the groups it builds and the order it merges in.
@@ -441,6 +446,10 @@ const (
 	// DrawHeldoutOutcome is a held-out validation run's draw of a job's outcome from its other-day
 	// fit.
 	DrawHeldoutOutcome DrawKind = "heldout-outcome"
+	// DrawJobTemplate is a capacity run's draw of the recorded source job a job instance takes
+	// its intrinsic duration from, among the recorded jobs of its workflow, event, job, matrix leg
+	// and workload revision.
+	DrawJobTemplate DrawKind = "job-template"
 )
 
 // streams is the stream each kind of draw reads, the letters of the word that names it, so no
@@ -463,6 +472,7 @@ var streams = map[DrawKind]uint64{
 	DrawFlakeFailure:      0x666c6b6661, // "flkfa"
 	DrawHeldoutDuration:   0x686f647572, // "hodur"
 	DrawHeldoutOutcome:    0x686f6f7574, // "hoout"
+	DrawJobTemplate:       0x6a6f627470, // "jobtp"
 }
 
 // draws is a run's sources, one for each kind of draw.

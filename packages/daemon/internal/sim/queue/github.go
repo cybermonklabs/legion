@@ -120,7 +120,8 @@ func (r *GitHubRule) JumpInference(mode sim.CapacityMode) (bool, string) {
 // Step answers what the queue does at at: every pull request waiting enters, since GitHub's
 // queue holds none of them back, under capacity mode the removals and group resolutions the run's
 // clock brought take effect, the queue's own work runs forward to at, and the moment its next
-// piece of work falls due at is the moment the rule asks to be read again.
+// piece of work falls due at is the moment the rule asks to be read again. Under capacity mode the
+// step also names the group at the queue's front once its work is done (state.frontGroup).
 func (r *GitHubRule) Step(q sim.Queue, at time.Time) sim.MergeStep {
 	s := r.state(q.Repo)
 	s.keep(q.Entries)
@@ -141,7 +142,25 @@ func (r *GitHubRule) Step(q sim.Queue, at time.Time) sim.MergeStep {
 	step.Groups, s.changes = s.changes, nil
 	step.Jumps, s.jumps = s.jumps, nil
 	step.Next, _ = s.next()
+	if in.capacity != nil {
+		step.Front = s.frontGroup()
+	}
 	return step
+}
+
+// frontGroup is the identity of the group of the entry at the front of the queue: no entry stands
+// ahead of it, so every entry its group was built on has merged and the queue's branch is at the
+// group's base, which is what a hold of its verdict waits for. It is "" where the queue is empty,
+// or the front entry is one the rule plays as the record shows it or has no group now.
+func (s *state) frontGroup() string {
+	if len(s.entries) == 0 {
+		return ""
+	}
+	front := s.entries[0]
+	if front.other || front.group == nil {
+		return ""
+	}
+	return front.group.id
 }
 
 // state is one repository's queue as the rule runs it.
@@ -732,10 +751,11 @@ func (s *state) buildingGroup(id string) *entry {
 // conflictsAtBuild asks, before the group of a copy is built, whether the copy conflicts with
 // what the group would stand on, and stops at the first conflict: the base in force at the copy's
 // arrival, each entry the queue merged since that arrival, in the order they merged, and each
-// entry standing ahead of it, in the queue's order.
+// entry standing ahead of it, in the queue's order. Each question says how many changes to the
+// groups the step has made before it.
 func (s *state) conflictsAtBuild(in *inputs, e *entry) bool {
 	question := sim.ConflictQuestion{
-		Group: e.read.Stay + "/g" + strconv.Itoa(e.builds+1), Subject: e.read, Point: sim.PointGroupBuild,
+		Group: e.read.Stay + "/g" + strconv.Itoa(e.builds+1), Subject: e.read, Point: sim.PointGroupBuild, After: len(s.changes),
 	}
 	if in.capacity.Conflicts.Conflicts(question) {
 		return true
@@ -763,14 +783,14 @@ func (s *state) conflictsAtBuild(in *inputs, e *entry) bool {
 
 // recheck asks again, as the base moves by the merge of merged, whether the copy of each group
 // still building conflicts with it, and takes each copy that does out of the queue with the cause
-// conflict, which takes back the groups behind it.
+// conflict, which takes back the groups behind it. Each question follows the merge's change.
 func (s *state) recheck(in *inputs, merged *entry, at time.Time) {
 	var conflicted []*entry
 	for _, e := range s.entries {
 		if e.group == nil || e.group.id == "" || e.status != statusRunning {
 			continue
 		}
-		question := sim.ConflictQuestion{Group: e.group.id, Subject: e.read, Opposing: merged.read, Point: sim.PointBaseMove}
+		question := sim.ConflictQuestion{Group: e.group.id, Subject: e.read, Opposing: merged.read, Point: sim.PointBaseMove, After: len(s.changes)}
 		if in.capacity.Conflicts.Conflicts(question) {
 			conflicted = append(conflicted, e)
 		}

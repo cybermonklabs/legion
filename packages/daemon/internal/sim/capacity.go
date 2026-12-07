@@ -146,20 +146,37 @@ func removalClass(cause string) raw.RemovalClass {
 }
 
 // JobModel is the model of the jobs a capacity run's groups run: the runner, workflow and
-// check-report model the capacity replay's job task gives. The run tells it each group the queue
-// creates and each group the queue ends, and wakes it at each moment it asks for, on the run's own
-// clock; the model answers each group's resolution through the clock (JobClock.Resolve). No group
-// of a simulated capacity run ends any other way: the queue asks no length or failure bit of a
-// group (Queue.Run).
+// check-report model the capacity replay's job task gives. The run tells it its own start, each
+// group the queue creates, each group that becomes the front of its queue and each group the
+// queue ends, and wakes it at each moment it asks for and at each group's check deadline, on the
+// run's own clock; the model answers each group's resolution through the clock (JobClock.Resolve).
+// No group of a simulated capacity run ends any other way: the queue asks no length or failure
+// bit of a group (Queue.Run).
 type JobModel interface {
-	// GroupCreated starts the work of a group the queue created at the clock's moment.
-	GroupCreated(group JobGroup, clock JobClock)
+	// Begin starts the work that stands apart from the groups, at the run's start: the runner
+	// slots competing repositories hold, and the runs a copy's own events start.
+	Begin(clock JobClock)
+	// GroupCreated starts the work of a group the queue created at the clock's moment, and
+	// answers the group's required checks as it froze them there: their version, each check's
+	// mapping to the group's jobs, and the check deadline, the zero time where the model sets
+	// none. The run writes them into the group's creation record and wakes the model at the
+	// deadline (Deadline).
+	GroupCreated(group JobGroup, clock JobClock) GroupChecks
+	// GroupAtFront tells the model that the group has become the front of its queue at the
+	// clock's moment: no group stands ahead of it, so the queue's branch is at the group's base.
+	// A group stays the front until the queue ends it.
+	GroupAtFront(group string, clock JobClock)
 	// GroupEnded tells the model the queue ended the group at the clock's moment, with why: it
 	// merged, the queue replaced it, or its entry left the queue. The model applies its
 	// cancellation policy to the work still running.
 	GroupEnded(group string, reason string, clock JobClock)
 	// Wake runs the model at a moment it asked for.
 	Wake(clock JobClock)
+	// Deadline runs the model at the check deadline of a group the queue still holds unresolved.
+	// The run takes each job wake of that instant first, so a check concluded at the deadline
+	// instant is read before the deadline decides anything; a group the queue replaced or removed
+	// since, or resolved, gets no deadline.
+	Deadline(group string, clock JobClock)
 }
 
 // JobClock is the run as a job model reads and moves it at one moment.
@@ -175,10 +192,18 @@ type JobClock interface {
 	// Draw is the source of one job's outcome draw, keyed by the job's identity alone, so every
 	// conflict scenario and every load of one seed draws the same outcome for a job they share.
 	Draw(key JobKey) *rand.Rand
+	// DrawOf is the source of one draw of kind for a job, keyed by kind and the job's identity
+	// alone (keyedKindDraw), so a draw of one kind never moves a draw of another.
+	DrawOf(kind DrawKind, key JobKey) *rand.Rand
+	// Emit keeps one record of the model's at the run's moment, in the order the run makes its
+	// records, and answers its place among them.
+	Emit(ev CapacityEvent) int
+	// Incomplete names an input the run lacked, which makes its result incomplete.
+	Incomplete(reason string)
 }
 
-// JobKey is one job's identity in a capacity run: the copy, the group, the workflow, the job and
-// the attempt.
+// JobKey is one job's identity in a capacity run: the copy, the group (or, for a run a copy's own
+// event started, that event's identity), the workflow, the job and the attempt.
 type JobKey struct {
 	Copy     string
 	Group    string
@@ -200,11 +225,52 @@ type JobGroup struct {
 	Settings window.QueueParams
 }
 
+// GroupChecks is a group's required checks as the job model froze them at its creation: the
+// version of the required-check course in force then and the course's digest, both "" where the
+// course was not collected, each required check with its mapping to the group's jobs, the
+// queue's check response timeout in force then, and the check deadline it gives, the zero time
+// where the model sets none.
+type GroupChecks struct {
+	Version        string
+	Digest         string
+	Checks         []RequiredCheckState
+	TimeoutMinutes int
+	Deadline       time.Time
+}
+
+// The observed states of a required check (RequiredCheckState.State): concluded; pending, a job
+// that will report it is mapped to it; and missing, no job of the group with an attempt is mapped
+// to it, because none matches it, more than one does, or the one that does has no attempt.
+const (
+	CheckConcluded = "concluded"
+	CheckPending   = "pending"
+	CheckMissing   = "missing"
+)
+
+// RequiredCheckState is one required check of a group at a moment: its context and the App it
+// must come from (0 for any), the job instances it maps to (one, or each of the several an
+// ambiguous context matches, none chosen), its observed state, and, once concluded, its
+// conclusion, its moment and the place of the check_reported record that concluded it.
+type RequiredCheckState struct {
+	Context     string
+	AppID       int64
+	Jobs        []string
+	Ambiguous   bool
+	State       string
+	Conclusion  string
+	ConcludedAt time.Time
+	Report      int
+}
+
 // GroupResolution is a group's resolution as its jobs give it: passed, or failed, with TimedOut
-// set where its checks' deadline failed it.
+// set where its checks' deadline failed it; each required check's observed state at the
+// resolution, and the place of the check_reported record that resolved it, -1 where the group's
+// creation or its deadline did.
 type GroupResolution struct {
-	Passed   bool
-	TimedOut bool
+	Passed         bool
+	TimedOut       bool
+	Checks         []RequiredCheckState
+	ResolvingEvent int
 }
 
 // QueueCapacity is what a merge rule reads of a queue under capacity mode beside the queue's own
@@ -250,12 +316,15 @@ const (
 // ConflictQuestion is one conflict question of a copy: the group being built or rechecked, the
 // copy whose group it is (the subject), what it is asked against — an entry standing ahead, an
 // entry merged since the copy's arrival, or, where Opposing names no pull request (0), the base
-// in force at the copy's arrival — and where it is asked.
+// in force at the copy's arrival — where it is asked, and how many changes to the groups the
+// rule's step had made before it asked (MergeStep.Groups), which places the question's record
+// among the records of those changes: a base move's question follows the merge that moved it.
 type ConflictQuestion struct {
 	Group    string
 	Subject  QueueEntry
 	Opposing QueueEntry
 	Point    ConflictPoint
+	After    int
 }
 
 // GroupChange is one change a step of a capacity run's queue made to its groups: a group
@@ -314,6 +383,14 @@ const (
 	EventGroupChecksCompleted CapacityEventKind = "group_checks_completed"
 	EventJump                 CapacityEventKind = "jump"
 	EventConflictEvaluated    CapacityEventKind = "conflict_evaluated"
+	EventWorkflowCreated      CapacityEventKind = "workflow_created"
+	EventAttemptStarted       CapacityEventKind = "attempt_started"
+	EventRunCompleted         CapacityEventKind = "run_completed"
+	EventJobReady             CapacityEventKind = "job_ready"
+	EventJobStarted           CapacityEventKind = "job_started"
+	EventJobEnded             CapacityEventKind = "job_ended"
+	EventJobWaitChanged       CapacityEventKind = "job_wait_changed"
+	EventCheckReported        CapacityEventKind = "check_reported"
 )
 
 // The provenance of a record: a fact of the record, a transition the run made, or the state at a
@@ -342,6 +419,106 @@ type CapacityEvent struct {
 	Group      *GroupRecord
 	Jump       *JumpRecord
 	Conflict   *ConflictRecord
+	Run        *RunRecord
+	Job        *JobRecord
+	Wait       *WaitRecord
+	Check      *CheckRecord
+}
+
+// RunRecord is one workflow run a capacity run's job model started, as it was created
+// (workflow_created), as its attempt started (attempt_started) and as that attempt completed
+// (run_completed): its identity and its attempt's, the attempt's number, the group whose event
+// started it ("" for a copy's own event), the event, the workflow's path, the revision the run's
+// mode chose for it with that revision's status, the recorded run whose template it follows (0
+// for none), and, once completed, its outcome.
+type RunRecord struct {
+	Run            string
+	Attempt        string
+	Number         int
+	Group          string
+	Event          string
+	Workflow       string
+	Revision       string
+	RevisionStatus string
+	SourceRun      int64
+	Outcome        string
+}
+
+// JobSource is the recorded source job a job instance's intrinsic duration came from: its run,
+// the run's attempt and the job, as GitHub numbered them.
+type JobSource struct {
+	RunID      int64
+	RunAttempt int
+	JobID      int64
+}
+
+// MatrixValue is one value of a job's matrix leg, in GitHub's axis order, as text.
+type MatrixValue struct {
+	Key   string
+	Value string
+}
+
+// JobRecord is one job instance a capacity run's job model ran, as it became ready (job_ready),
+// took a runner slot (job_started) and reached its effective end (job_ended): its identity, its
+// workflow attempt's and its group's, its workflow and job key, its check name and matrix leg, the
+// instances it needs, the runner label it asks for, the pool and slot it ran in, the moments it
+// became ready, started and ended, its intrinsic duration and where that came from (the recorded
+// source job of a template), its outcome with the fit it came from and each cause of a failure,
+// the class of a cancel, and whether its end released a slot. A competing repository's recorded
+// job that holds a slot of a pool is recorded the same way, with provenance recorded, its
+// recorded job as its source and no attempt.
+type JobRecord struct {
+	Instance       string
+	Attempt        string
+	Group          string
+	Workflow       string
+	Key            string
+	Name           string
+	Matrix         []MatrixValue
+	Needs          []string
+	RunnerLabel    string
+	Pool           string
+	Slot           string
+	ReadyAt        time.Time
+	StartedAt      time.Time
+	EndedAt        time.Time
+	Intrinsic      time.Duration
+	DurationSource string
+	Source         *JobSource
+	Outcome        string
+	OutcomeFit     string
+	FailureCauses  []string
+	CancelClass    string
+	SlotReleased   bool
+}
+
+// WaitRecord is one change of a job instance's state-dependent wait (job_wait_changed): the
+// instance, the step that waits, written <workflow path>#<job key>#<step name>, the state that
+// controls the wait at this change, whether the wait goes on after it, and, for a wait that reads
+// the state it waits on, the ordinal of the read this change is (0 for a wait that reads none).
+type WaitRecord struct {
+	Instance string
+	Reason   string
+	State    string
+	Waiting  bool
+	Read     int
+}
+
+// CheckRecord is one check report (check_reported): the group whose required checks it reports
+// to ("" for a run a copy's own event started), the context and the App it came from, the
+// workflow attempt and job instance that posted it with that instance's recorded source job, its
+// state and conclusion, and the policy that posted it: a job's own end, the early post of a job's
+// last step, or the end of a hold.
+type CheckRecord struct {
+	Group      string
+	Context    string
+	AppID      int64
+	Attempt    string
+	Instance   string
+	Source     *JobSource
+	State      string
+	Conclusion string
+	Policy     string
 }
 
 // ArrivalRecord is a copy's ready arrival.
@@ -435,20 +612,30 @@ type OutcomeRecord struct {
 // for, its members in order, the group it replaces or the one that replaced it, why it was
 // replaced or removed, the settings frozen at its creation, its outcome and whether a timeout gave
 // it, the copies it merged and the branch, and, for a group of the record, the timing quality of
-// its recorded start.
+// its recorded start. A simulated group's creation and its checks' completion also carry its
+// required checks as the job model froze them (GroupChecks): the course's version and digest,
+// each check with its mapping and, at the completion, its observed state, the check response
+// timeout and the deadline it gives, and, at the completion, the place of the check_reported
+// record that resolved the group, -1 where its creation or its deadline did.
 type GroupRecord struct {
-	Group        string
-	Stay         string
-	Members      []string
-	Replaces     string
-	Replacement  string
-	Reason       string
-	Settings     window.QueueParams
-	Outcome      string
-	TimedOut     bool
-	Merged       []string
-	TargetBranch string
-	Timing       string
+	Group          string
+	Stay           string
+	Members        []string
+	Replaces       string
+	Replacement    string
+	Reason         string
+	Settings       window.QueueParams
+	Outcome        string
+	TimedOut       bool
+	Merged         []string
+	TargetBranch   string
+	Timing         string
+	ChecksVersion  string
+	ChecksDigest   string
+	Checks         []RequiredCheckState
+	TimeoutMinutes int
+	CheckDeadline  time.Time
+	ResolvingEvent int
 }
 
 // JumpRecord is one jump: the copy's stay, the jump's source (inferred, where the record's exit
