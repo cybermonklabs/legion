@@ -647,7 +647,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard0
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 0 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 16 hold properties, attested merge and one retro per merge hold on every plan of shard 0 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -669,7 +669,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard1
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 1 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 16 hold properties, attested merge and one retro per merge hold on every plan of shard 1 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -691,7 +691,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard2
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 2 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 16 hold properties, attested merge and one retro per merge hold on every plan of shard 2 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -713,7 +713,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard3
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 3 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 16 hold properties, attested merge and one retro per merge hold on every plan of shard 3 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -735,7 +735,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard4
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 4 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 16 hold properties, attested merge and one retro per merge hold on every plan of shard 4 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -757,7 +757,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard5
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 5 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 16 hold properties, attested merge and one retro per merge hold on every plan of shard 5 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -779,7 +779,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard6
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 6 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 16 hold properties, attested merge and one retro per merge hold on every plan of shard 6 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -801,7 +801,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard7
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 7 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 16 hold properties, attested merge and one retro per merge hold on every plan of shard 7 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -823,7 +823,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard8
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 8 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 16 hold properties, attested merge and one retro per merge hold on every plan of shard 8 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -845,7 +845,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard9
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 9 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 16 hold properties, attested merge and one retro per merge hold on every plan of shard 9 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -867,7 +867,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard10
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 10 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 16 hold properties, attested merge and one retro per merge hold on every plan of shard 10 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -889,7 +889,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard11
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 11 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 16 hold properties, attested merge and one retro per merge hold on every plan of shard 11 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -911,7 +911,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard12
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 12 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 16 hold properties, attested merge and one retro per merge hold on every plan of shard 12 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -933,7 +933,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard13
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 13 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 16 hold properties, attested merge and one retro per merge hold on every plan of shard 13 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -955,7 +955,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard14
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 14 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 16 hold properties, attested merge and one retro per merge hold on every plan of shard 14 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -977,7 +977,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard15
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 15 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 16 hold properties, attested merge and one retro per merge hold on every plan of shard 15 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -991,15 +991,15 @@ failing_example:
   - A start rule that lets a task start before each task that it needs passed its last step.
 ---
 type: check
-id: plan-workflow-shard-variant2-shard0
+id: plan-workflow-shard-variant4-shard0
 serves: plan-workflow-properties-are-reported-for-each-text
 subject: code
 procedure: program
 test:
   runner: models
-  selector: plan-workflow plan-workflow-shard-variant2-shard0
+  selector: plan-workflow plan-workflow-shard-variant4-shard0
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 0 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 0 of the 16 shards of the family of INFRA-1232 normal's shape, in the fourth variant.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -1007,21 +1007,21 @@ procedure_text:
   - From the repository root, write shard 0 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the repository root, run the shared Quint script with the tlc kind and hold.
-  - Give it the second variant's module of shard 0, a trace file and each property that the module declares, as the step does.
+  - Give it the fourth variant's module of shard 0, a trace file and each property that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
 ---
 type: check
-id: plan-workflow-shard-variant2-shard1
+id: plan-workflow-shard-variant4-shard1
 serves: plan-workflow-properties-are-reported-for-each-text
 subject: code
 procedure: program
 test:
   runner: models
-  selector: plan-workflow plan-workflow-shard-variant2-shard1
+  selector: plan-workflow plan-workflow-shard-variant4-shard1
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 1 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 1 of the 16 shards of the family of INFRA-1232 normal's shape, in the fourth variant.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -1029,21 +1029,21 @@ procedure_text:
   - From the repository root, write shard 1 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the repository root, run the shared Quint script with the tlc kind and hold.
-  - Give it the second variant's module of shard 1, a trace file and each property that the module declares, as the step does.
+  - Give it the fourth variant's module of shard 1, a trace file and each property that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
 ---
 type: check
-id: plan-workflow-shard-variant2-shard2
+id: plan-workflow-shard-variant4-shard2
 serves: plan-workflow-properties-are-reported-for-each-text
 subject: code
 procedure: program
 test:
   runner: models
-  selector: plan-workflow plan-workflow-shard-variant2-shard2
+  selector: plan-workflow plan-workflow-shard-variant4-shard2
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 2 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 2 of the 16 shards of the family of INFRA-1232 normal's shape, in the fourth variant.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -1051,21 +1051,21 @@ procedure_text:
   - From the repository root, write shard 2 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the repository root, run the shared Quint script with the tlc kind and hold.
-  - Give it the second variant's module of shard 2, a trace file and each property that the module declares, as the step does.
+  - Give it the fourth variant's module of shard 2, a trace file and each property that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
 ---
 type: check
-id: plan-workflow-shard-variant2-shard3
+id: plan-workflow-shard-variant4-shard3
 serves: plan-workflow-properties-are-reported-for-each-text
 subject: code
 procedure: program
 test:
   runner: models
-  selector: plan-workflow plan-workflow-shard-variant2-shard3
+  selector: plan-workflow plan-workflow-shard-variant4-shard3
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 3 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 3 of the 16 shards of the family of INFRA-1232 normal's shape, in the fourth variant.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -1073,21 +1073,21 @@ procedure_text:
   - From the repository root, write shard 3 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the repository root, run the shared Quint script with the tlc kind and hold.
-  - Give it the second variant's module of shard 3, a trace file and each property that the module declares, as the step does.
+  - Give it the fourth variant's module of shard 3, a trace file and each property that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
 ---
 type: check
-id: plan-workflow-shard-variant2-shard4
+id: plan-workflow-shard-variant4-shard4
 serves: plan-workflow-properties-are-reported-for-each-text
 subject: code
 procedure: program
 test:
   runner: models
-  selector: plan-workflow plan-workflow-shard-variant2-shard4
+  selector: plan-workflow plan-workflow-shard-variant4-shard4
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 4 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 4 of the 16 shards of the family of INFRA-1232 normal's shape, in the fourth variant.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -1095,21 +1095,21 @@ procedure_text:
   - From the repository root, write shard 4 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the repository root, run the shared Quint script with the tlc kind and hold.
-  - Give it the second variant's module of shard 4, a trace file and each property that the module declares, as the step does.
+  - Give it the fourth variant's module of shard 4, a trace file and each property that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
 ---
 type: check
-id: plan-workflow-shard-variant2-shard5
+id: plan-workflow-shard-variant4-shard5
 serves: plan-workflow-properties-are-reported-for-each-text
 subject: code
 procedure: program
 test:
   runner: models
-  selector: plan-workflow plan-workflow-shard-variant2-shard5
+  selector: plan-workflow plan-workflow-shard-variant4-shard5
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 5 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 5 of the 16 shards of the family of INFRA-1232 normal's shape, in the fourth variant.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -1117,21 +1117,21 @@ procedure_text:
   - From the repository root, write shard 5 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the repository root, run the shared Quint script with the tlc kind and hold.
-  - Give it the second variant's module of shard 5, a trace file and each property that the module declares, as the step does.
+  - Give it the fourth variant's module of shard 5, a trace file and each property that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
 ---
 type: check
-id: plan-workflow-shard-variant2-shard6
+id: plan-workflow-shard-variant4-shard6
 serves: plan-workflow-properties-are-reported-for-each-text
 subject: code
 procedure: program
 test:
   runner: models
-  selector: plan-workflow plan-workflow-shard-variant2-shard6
+  selector: plan-workflow plan-workflow-shard-variant4-shard6
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 6 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 6 of the 16 shards of the family of INFRA-1232 normal's shape, in the fourth variant.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -1139,21 +1139,21 @@ procedure_text:
   - From the repository root, write shard 6 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the repository root, run the shared Quint script with the tlc kind and hold.
-  - Give it the second variant's module of shard 6, a trace file and each property that the module declares, as the step does.
+  - Give it the fourth variant's module of shard 6, a trace file and each property that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
 ---
 type: check
-id: plan-workflow-shard-variant2-shard7
+id: plan-workflow-shard-variant4-shard7
 serves: plan-workflow-properties-are-reported-for-each-text
 subject: code
 procedure: program
 test:
   runner: models
-  selector: plan-workflow plan-workflow-shard-variant2-shard7
+  selector: plan-workflow plan-workflow-shard-variant4-shard7
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 7 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 7 of the 16 shards of the family of INFRA-1232 normal's shape, in the fourth variant.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -1161,21 +1161,21 @@ procedure_text:
   - From the repository root, write shard 7 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the repository root, run the shared Quint script with the tlc kind and hold.
-  - Give it the second variant's module of shard 7, a trace file and each property that the module declares, as the step does.
+  - Give it the fourth variant's module of shard 7, a trace file and each property that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
 ---
 type: check
-id: plan-workflow-shard-variant2-shard8
+id: plan-workflow-shard-variant4-shard8
 serves: plan-workflow-properties-are-reported-for-each-text
 subject: code
 procedure: program
 test:
   runner: models
-  selector: plan-workflow plan-workflow-shard-variant2-shard8
+  selector: plan-workflow plan-workflow-shard-variant4-shard8
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 8 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 8 of the 16 shards of the family of INFRA-1232 normal's shape, in the fourth variant.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -1183,21 +1183,21 @@ procedure_text:
   - From the repository root, write shard 8 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the repository root, run the shared Quint script with the tlc kind and hold.
-  - Give it the second variant's module of shard 8, a trace file and each property that the module declares, as the step does.
+  - Give it the fourth variant's module of shard 8, a trace file and each property that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
 ---
 type: check
-id: plan-workflow-shard-variant2-shard9
+id: plan-workflow-shard-variant4-shard9
 serves: plan-workflow-properties-are-reported-for-each-text
 subject: code
 procedure: program
 test:
   runner: models
-  selector: plan-workflow plan-workflow-shard-variant2-shard9
+  selector: plan-workflow plan-workflow-shard-variant4-shard9
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 9 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 9 of the 16 shards of the family of INFRA-1232 normal's shape, in the fourth variant.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -1205,21 +1205,21 @@ procedure_text:
   - From the repository root, write shard 9 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the repository root, run the shared Quint script with the tlc kind and hold.
-  - Give it the second variant's module of shard 9, a trace file and each property that the module declares, as the step does.
+  - Give it the fourth variant's module of shard 9, a trace file and each property that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
 ---
 type: check
-id: plan-workflow-shard-variant2-shard10
+id: plan-workflow-shard-variant4-shard10
 serves: plan-workflow-properties-are-reported-for-each-text
 subject: code
 procedure: program
 test:
   runner: models
-  selector: plan-workflow plan-workflow-shard-variant2-shard10
+  selector: plan-workflow plan-workflow-shard-variant4-shard10
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 10 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 10 of the 16 shards of the family of INFRA-1232 normal's shape, in the fourth variant.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -1227,21 +1227,21 @@ procedure_text:
   - From the repository root, write shard 10 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the repository root, run the shared Quint script with the tlc kind and hold.
-  - Give it the second variant's module of shard 10, a trace file and each property that the module declares, as the step does.
+  - Give it the fourth variant's module of shard 10, a trace file and each property that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
 ---
 type: check
-id: plan-workflow-shard-variant2-shard11
+id: plan-workflow-shard-variant4-shard11
 serves: plan-workflow-properties-are-reported-for-each-text
 subject: code
 procedure: program
 test:
   runner: models
-  selector: plan-workflow plan-workflow-shard-variant2-shard11
+  selector: plan-workflow plan-workflow-shard-variant4-shard11
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 11 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 11 of the 16 shards of the family of INFRA-1232 normal's shape, in the fourth variant.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -1249,21 +1249,21 @@ procedure_text:
   - From the repository root, write shard 11 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the repository root, run the shared Quint script with the tlc kind and hold.
-  - Give it the second variant's module of shard 11, a trace file and each property that the module declares, as the step does.
+  - Give it the fourth variant's module of shard 11, a trace file and each property that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
 ---
 type: check
-id: plan-workflow-shard-variant2-shard12
+id: plan-workflow-shard-variant4-shard12
 serves: plan-workflow-properties-are-reported-for-each-text
 subject: code
 procedure: program
 test:
   runner: models
-  selector: plan-workflow plan-workflow-shard-variant2-shard12
+  selector: plan-workflow plan-workflow-shard-variant4-shard12
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 12 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 12 of the 16 shards of the family of INFRA-1232 normal's shape, in the fourth variant.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -1271,21 +1271,21 @@ procedure_text:
   - From the repository root, write shard 12 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the repository root, run the shared Quint script with the tlc kind and hold.
-  - Give it the second variant's module of shard 12, a trace file and each property that the module declares, as the step does.
+  - Give it the fourth variant's module of shard 12, a trace file and each property that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
 ---
 type: check
-id: plan-workflow-shard-variant2-shard13
+id: plan-workflow-shard-variant4-shard13
 serves: plan-workflow-properties-are-reported-for-each-text
 subject: code
 procedure: program
 test:
   runner: models
-  selector: plan-workflow plan-workflow-shard-variant2-shard13
+  selector: plan-workflow plan-workflow-shard-variant4-shard13
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 13 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 13 of the 16 shards of the family of INFRA-1232 normal's shape, in the fourth variant.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -1293,21 +1293,21 @@ procedure_text:
   - From the repository root, write shard 13 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the repository root, run the shared Quint script with the tlc kind and hold.
-  - Give it the second variant's module of shard 13, a trace file and each property that the module declares, as the step does.
+  - Give it the fourth variant's module of shard 13, a trace file and each property that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
 ---
 type: check
-id: plan-workflow-shard-variant2-shard14
+id: plan-workflow-shard-variant4-shard14
 serves: plan-workflow-properties-are-reported-for-each-text
 subject: code
 procedure: program
 test:
   runner: models
-  selector: plan-workflow plan-workflow-shard-variant2-shard14
+  selector: plan-workflow plan-workflow-shard-variant4-shard14
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 14 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 14 of the 16 shards of the family of INFRA-1232 normal's shape, in the fourth variant.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -1315,21 +1315,21 @@ procedure_text:
   - From the repository root, write shard 14 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the repository root, run the shared Quint script with the tlc kind and hold.
-  - Give it the second variant's module of shard 14, a trace file and each property that the module declares, as the step does.
+  - Give it the fourth variant's module of shard 14, a trace file and each property that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
 ---
 type: check
-id: plan-workflow-shard-variant2-shard15
+id: plan-workflow-shard-variant4-shard15
 serves: plan-workflow-properties-are-reported-for-each-text
 subject: code
 procedure: program
 test:
   runner: models
-  selector: plan-workflow plan-workflow-shard-variant2-shard15
+  selector: plan-workflow plan-workflow-shard-variant4-shard15
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 15 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 15 of the 16 shards of the family of INFRA-1232 normal's shape, in the fourth variant.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -1337,7 +1337,7 @@ procedure_text:
   - From the repository root, write shard 15 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the repository root, run the shared Quint script with the tlc kind and hold.
-  - Give it the second variant's module of shard 15, a trace file and each property that the module declares, as the step does.
+  - Give it the fourth variant's module of shard 15, a trace file and each property that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A merge rule that lets the task that merges by itself merge before each task that it needs is done.

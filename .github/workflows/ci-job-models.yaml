@@ -18,14 +18,15 @@ name: CI job models
 # command, or for a Quint model one call of .github/scripts/quint-check.sh, which runs Quint or TLC
 # and reads its verdict, since Quint exits 1 for a violation and for an error alike.
 #
-# Each check step's id is `check-<check id>`, and no other step's id begins `check-`: the check id
-# is a check of .dispatch/spec/models.yaml whose selector is `<model id> <check id>` and whose
-# test.job names the job's check run with no leg. Each job ends with two steps, before a fast job's
-# ci-ok report: the step outcomes, .github/scripts/model-outcomes.sh, which reads the job's steps
-# and writes one line `<check id>=<outcome>` for each check step (in formal-models-deep, with
-# --leg, for the leg's own) and fails the job where a check step that ran has no check or a check
-# has no step; and .github/actions/dispatch-results, which writes the result of each line to
-# Dispatch
+# Each check step's id is `check-<check id>`, the check id without the suffix where its leg passes
+# one, and no other step's id begins `check-`: the check id is a check of .dispatch/spec
+# (models.yaml, and plan-workflow.yaml for that model) whose selector is `<model id> <check id>`
+# and whose test.job names the job's check run with no leg. Each job ends with two steps, before a
+# fast job's ci-ok report: the step outcomes, .github/scripts/model-outcomes.sh, which reads the
+# job's steps and writes one line `<check id>=<outcome>` for each check step (with --leg, for the
+# leg's own, and with --suffix, the leg's text, shard or plan appended to each id) and fails the
+# job where a check step that ran has no check or a check has no step; and
+# .github/actions/dispatch-results, which writes the result of each line to Dispatch
 # (.github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks).
 #
 # Each fast job's last step reports ci-ok for its caller. On a merge-group run that job's own result
@@ -339,6 +340,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The outcomes and results steps at the end build their commands with the Go that packages/envoy/go.mod names.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
       - id: tools
         name: Install the pinned Quint
         if: matrix.leg != 'gen'
@@ -357,168 +365,168 @@ jobs:
           echo "::error::the Apalache server did not answer on localhost:8822 within 120 s"
           exit 1
 
-      - id: typecheck-plan-workflow
+      - id: check-plan-workflow-checks-typecheck-plan-workflow
         name: Typecheck plan_workflow.qnt
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'checks' }}
         run: ../../../.github/scripts/quint-check.sh typecheck plan_workflow.qnt
-      - id: typecheck-deep
+      - id: check-plan-workflow-checks-typecheck-deep
         name: Typecheck deep.qnt
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'checks' }}
         run: ../../../.github/scripts/quint-check.sh typecheck deep.qnt
-      - id: typecheck-sim-deep
+      - id: check-plan-workflow-checks-typecheck-sim-deep
         name: Typecheck sim_deep.qnt
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'checks' }}
         run: ../../../.github/scripts/quint-check.sh typecheck sim_deep.qnt
-      - id: test-workflow
+      - id: check-plan-workflow-checks-test-workflow
         name: Test workflow_test.qnt, the plan form, the witnesses and the findings
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'checks' }}
         run: ../../../.github/scripts/quint-check.sh test workflow_test.qnt --seed 0x6542 --samples 1
-      - id: test-faults
+      - id: check-plan-workflow-checks-test-faults
         name: Test faults_test.qnt, the planted faults
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'checks' }}
         run: ../../../.github/scripts/quint-check.sh test faults_test.qnt --seed 0x6542 --samples 1
-      - id: test-faults-deep
+      - id: check-plan-workflow-checks-test-faults-deep
         name: Test faults_deep_test.qnt, the planted faults under the deeper run's reduction
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'checks' }}
         run: ../../../.github/scripts/quint-check.sh test faults_deep_test.qnt --seed 0x6542 --samples 1
-      - id: test-corpus-INFRA-1232-normal
+      - id: check-plan-workflow-checks-test-corpus-infra1232-normal
         name: Test corpus/INFRA-1232-normal.qnt, the shape of the corpus plan the fast check holds
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'checks' }}
         run: ../../../.github/scripts/quint-check.sh test corpus/INFRA-1232-normal.qnt --seed 0x6542 --samples 1
 
-      - id: hold-approved
+      - id: check-plan-workflow-approved-hold
         name: Hold the hold properties in the approved text
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'approved' }}
         run: ../../../.github/scripts/quint-check.sh hold fast_approved.qnt --seed 0x6542 --samples 2000 --steps 30 attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases
-      - id: violate-approved-attestedMerge
+      - id: check-plan-workflow-approved-violate-attested-merge
         name: Break attestedMerge in the approved text
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'approved' }}
         run: ../../../.github/scripts/quint-check.sh violate fast_approved.qnt --seed 0x6542 --samples 2000 --steps 30 attestedMerge
-      - id: violate-approved-onlyAllowedStarts
+      - id: check-plan-workflow-approved-violate-only-allowed-starts
         name: Break onlyAllowedStarts in the approved text
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'approved' }}
         run: ../../../.github/scripts/quint-check.sh violate fast_approved.qnt --seed 0x6542 --samples 2000 --steps 30 onlyAllowedStarts
-      - id: violate-approved-oneRetroPerMerge
+      - id: check-plan-workflow-approved-violate-one-retro-per-merge
         name: Break oneRetroPerMerge in the approved text
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'approved' }}
         run: ../../../.github/scripts/quint-check.sh violate fast_approved.qnt --seed 0x6542 --samples 2000 --steps 30 oneRetroPerMerge
-      - id: violate-approved-completion
+      - id: check-plan-workflow-approved-violate-completion
         name: Break completion in the approved text
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'approved' }}
         run: ../../../.github/scripts/quint-check.sh violate fast_approved.qnt --seed 0x6542 --samples 2000 --steps 30 completion
-      - id: violate-approved-noSilentStuck
+      - id: check-plan-workflow-approved-violate-no-silent-stuck
         name: Break noSilentStuck in the approved text
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'approved' }}
         run: ../../../.github/scripts/quint-check.sh violate fast_approved.qnt --seed 0x6542 --samples 2000 --steps 30 noSilentStuck
 
-      - id: hold-variant
+      - id: check-plan-workflow-variant-hold
         name: Hold the hold properties in the variant
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'variant' }}
         run: ../../../.github/scripts/quint-check.sh hold fast_variant.qnt --seed 0x6542 --samples 2000 --steps 30 attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases attestedMerge onlyAllowedStarts noSilentStuck
-      - id: violate-variant-oneRetroPerMerge
+      - id: check-plan-workflow-variant-violate-one-retro-per-merge
         name: Break oneRetroPerMerge in the variant
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'variant' }}
         run: ../../../.github/scripts/quint-check.sh violate fast_variant.qnt --seed 0x6542 --samples 2000 --steps 30 oneRetroPerMerge
       # The simulator gives ok where TLC breaks completion (README.md, "Run it"): --tlc-fallback lets TLC decide.
-      - id: violate-variant-completion
+      - id: check-plan-workflow-variant-violate-completion
         name: Break completion in the variant, in TLC where the simulator does not
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'variant' }}
         run: ../../../.github/scripts/quint-check.sh violate fast_variant.qnt --seed 0x6542 --samples 2000 --steps 30 --tlc-fallback completion
 
-      - id: hold-variant2
+      - id: check-plan-workflow-variant2-hold
         name: Hold the hold properties in the second variant
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'variant2' }}
         run: ../../../.github/scripts/quint-check.sh hold fast_variant2.qnt --seed 0x6542 --samples 2000 --steps 30 attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck
 
-      - id: witness-didMerge
+      - id: check-plan-workflow-witnesses-did-merge
         name: Reach didMerge
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
         run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didMerge)'
-      - id: witness-didReturnAfterAttestation
+      - id: check-plan-workflow-witnesses-did-return-after-attestation
         name: Reach didReturnAfterAttestation
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
         run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didReturnAfterAttestation)'
-      - id: witness-didFix
+      - id: check-plan-workflow-witnesses-did-fix
         name: Reach didFix
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
         run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didFix)'
-      - id: witness-didFixNoCommit
+      - id: check-plan-workflow-witnesses-did-fix-no-commit
         name: Reach didFixNoCommit
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
         run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didFixNoCommit)'
-      - id: witness-didStalePass
+      - id: check-plan-workflow-witnesses-did-stale-pass
         name: Reach didStalePass
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
         run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didStalePass)'
-      - id: witness-didSubReport
+      - id: check-plan-workflow-witnesses-did-sub-report
         name: Reach didSubReport
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
         run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didSubReport)'
-      - id: witness-didAddPart
+      - id: check-plan-workflow-witnesses-did-add-part
         name: Reach didAddPart
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
         run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didAddPart)'
-      - id: witness-didStopAndRestart
+      - id: check-plan-workflow-witnesses-did-stop-and-restart
         name: Reach didStopAndRestart
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
         run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didStopAndRestart)'
-      - id: witness-didRestartedDone
+      - id: check-plan-workflow-witnesses-did-restarted-done
         name: Reach didRestartedDone
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
         run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didRestartedDone)'
-      - id: witness-didClose
+      - id: check-plan-workflow-witnesses-did-close
         name: Reach didClose
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
         run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didClose)'
-      - id: witness-didNoticeFailed
+      - id: check-plan-workflow-witnesses-did-notice-failed
         name: Reach didNoticeFailed
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
         run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didNoticeFailed)'
-      - id: witness-didTakeHead
+      - id: check-plan-workflow-witnesses-did-take-head
         name: Reach didTakeHead
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
         run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didTakeHead)'
-      - id: witness-didAgentWait
+      - id: check-plan-workflow-witnesses-did-agent-wait
         name: Reach didAgentWait
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
         run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didAgentWait)'
-      - id: witness-didRetro
+      - id: check-plan-workflow-witnesses-did-retro
         name: Reach didRetro
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
         run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didRetro)'
-      - id: witness-didMergeRefused
+      - id: check-plan-workflow-witnesses-did-merge-refused
         name: Reach didMergeRefused
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
         run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didMergeRefused)'
-      - id: witness-didDefect
+      - id: check-plan-workflow-witnesses-did-defect
         name: Reach didDefect
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
         run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didDefect)'
-      - id: witness-didNextChange
+      - id: check-plan-workflow-witnesses-did-next-change
         name: Reach didNextChange
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
         run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didNextChange)'
-      - id: witness-didStopNoReturn
+      - id: check-plan-workflow-witnesses-did-stop-no-return
         name: Reach didStopNoReturn
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
         run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didStopNoReturn)'
-      - id: witness-didEarlyStart
+      - id: check-plan-workflow-witnesses-did-early-start
         name: Reach didEarlyStart
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
         run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didEarlyStart)'
-      - id: witness-didJoinedReturn
+      - id: check-plan-workflow-witnesses-did-joined-return
         name: Reach didJoinedReturn
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
         run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didJoinedReturn)'
-      - id: witness-didSubstitute
+      - id: check-plan-workflow-witnesses-did-substitute
         name: Reach didSubstitute
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
         run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didSubstitute)'
-      - id: witness-didConfirm
+      - id: check-plan-workflow-witnesses-did-confirm
         name: Reach didConfirm
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
         run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didConfirm)'
-      - id: witness-didLateDefect
+      - id: check-plan-workflow-witnesses-did-late-defect
         name: Reach didLateDefect
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
         run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didLateDefect)'
@@ -529,12 +537,12 @@ jobs:
         if: matrix.leg == 'gen'
         working-directory: .
         run: bun install --frozen-lockfile
-      - id: test-gen
+      - id: check-plan-workflow-gen-test
         name: Test the generators
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.leg == 'gen' }}
         working-directory: .
         run: .github/scripts/bun_test_run.py plan-workflow-gen bun test tests/models/plan-workflow/gen
-      - id: typecheck-gen
+      - id: check-plan-workflow-gen-typecheck
         name: Typecheck the generators
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.leg == 'gen' }}
         working-directory: .
@@ -544,93 +552,21 @@ jobs:
         uses: ./.github/actions/bun-test-reports-upload
         with:
           check-run-id: ${{ job.check_run_id }}
-
-      # One report per leg, of its own checks. main's action takes no outcomes yet (INFRA-6586): continue-on-error.
-      - name: Report the checks leg to Dispatch
-        if: ${{ !cancelled() && matrix.leg == 'checks' }}
+      # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
+      - id: outcomes
+        name: List the outcome of each check step for its check
+        if: ${{ !cancelled() }}
+        working-directory: .
+        env:
+          STEPS: ${{ toJSON(steps) }}
+        run: .github/scripts/model-outcomes.sh plan-workflow 'model-plan-workflow / model-plan-workflow' --leg 'plan-workflow-${{ matrix.leg }}'
+      - name: Report the results of this job's spec checks
+        if: ${{ !cancelled() }}
         continue-on-error: true
         uses: ./.github/actions/dispatch-results
         with:
-          config: &dr ${{ secrets.dispatch_results }}
-          outcomes: |
-            typecheck-plan-workflow=${{ steps.typecheck-plan-workflow.outcome }}
-            typecheck-deep=${{ steps.typecheck-deep.outcome }}
-            typecheck-sim-deep=${{ steps.typecheck-sim-deep.outcome }}
-            test-workflow=${{ steps.test-workflow.outcome }}
-            test-faults=${{ steps.test-faults.outcome }}
-            test-faults-deep=${{ steps.test-faults-deep.outcome }}
-            test-corpus-INFRA-1232-normal=${{ steps.test-corpus-INFRA-1232-normal.outcome }}
-      - name: Report the approved leg to Dispatch
-        if: ${{ !cancelled() && matrix.leg == 'approved' }}
-        continue-on-error: true
-        uses: ./.github/actions/dispatch-results
-        with:
-          config: *dr
-          outcomes: |
-            hold-approved=${{ steps.hold-approved.outcome }}
-            violate-approved-attestedMerge=${{ steps.violate-approved-attestedMerge.outcome }}
-            violate-approved-onlyAllowedStarts=${{ steps.violate-approved-onlyAllowedStarts.outcome }}
-            violate-approved-oneRetroPerMerge=${{ steps.violate-approved-oneRetroPerMerge.outcome }}
-            violate-approved-completion=${{ steps.violate-approved-completion.outcome }}
-            violate-approved-noSilentStuck=${{ steps.violate-approved-noSilentStuck.outcome }}
-      - name: Report the variant leg to Dispatch
-        if: ${{ !cancelled() && matrix.leg == 'variant' }}
-        continue-on-error: true
-        uses: ./.github/actions/dispatch-results
-        with:
-          config: *dr
-          outcomes: |
-            hold-variant=${{ steps.hold-variant.outcome }}
-            violate-variant-oneRetroPerMerge=${{ steps.violate-variant-oneRetroPerMerge.outcome }}
-            violate-variant-completion=${{ steps.violate-variant-completion.outcome }}
-      - name: Report the variant2 leg to Dispatch
-        if: ${{ !cancelled() && matrix.leg == 'variant2' }}
-        continue-on-error: true
-        uses: ./.github/actions/dispatch-results
-        with:
-          config: *dr
-          outcomes: |
-            hold-variant2=${{ steps.hold-variant2.outcome }}
-      - name: Report the witnesses leg to Dispatch
-        if: ${{ !cancelled() && matrix.leg == 'witnesses' }}
-        continue-on-error: true
-        uses: ./.github/actions/dispatch-results
-        with:
-          config: *dr
-          outcomes: |
-            witness-didMerge=${{ steps.witness-didMerge.outcome }}
-            witness-didReturnAfterAttestation=${{ steps.witness-didReturnAfterAttestation.outcome }}
-            witness-didFix=${{ steps.witness-didFix.outcome }}
-            witness-didFixNoCommit=${{ steps.witness-didFixNoCommit.outcome }}
-            witness-didStalePass=${{ steps.witness-didStalePass.outcome }}
-            witness-didSubReport=${{ steps.witness-didSubReport.outcome }}
-            witness-didAddPart=${{ steps.witness-didAddPart.outcome }}
-            witness-didStopAndRestart=${{ steps.witness-didStopAndRestart.outcome }}
-            witness-didRestartedDone=${{ steps.witness-didRestartedDone.outcome }}
-            witness-didClose=${{ steps.witness-didClose.outcome }}
-            witness-didNoticeFailed=${{ steps.witness-didNoticeFailed.outcome }}
-            witness-didTakeHead=${{ steps.witness-didTakeHead.outcome }}
-            witness-didAgentWait=${{ steps.witness-didAgentWait.outcome }}
-            witness-didRetro=${{ steps.witness-didRetro.outcome }}
-            witness-didMergeRefused=${{ steps.witness-didMergeRefused.outcome }}
-            witness-didDefect=${{ steps.witness-didDefect.outcome }}
-            witness-didNextChange=${{ steps.witness-didNextChange.outcome }}
-            witness-didStopNoReturn=${{ steps.witness-didStopNoReturn.outcome }}
-            witness-didEarlyStart=${{ steps.witness-didEarlyStart.outcome }}
-            witness-didJoinedReturn=${{ steps.witness-didJoinedReturn.outcome }}
-            witness-didSubstitute=${{ steps.witness-didSubstitute.outcome }}
-            witness-didConfirm=${{ steps.witness-didConfirm.outcome }}
-            witness-didLateDefect=${{ steps.witness-didLateDefect.outcome }}
-      - name: Report the gen leg to Dispatch
-        if: ${{ !cancelled() && matrix.leg == 'gen' }}
-        continue-on-error: true
-        uses: ./.github/actions/dispatch-results
-        with:
-          config: *dr
-          outcomes: |
-            test-gen=${{ steps.test-gen.outcome }}
-            typecheck-gen=${{ steps.typecheck-gen.outcome }}
-
+          config: ${{ secrets.dispatch_results }}
+          outcomes: ${{ steps.outcomes.outputs.outcomes }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -667,12 +603,12 @@ jobs:
           {"part":"plan-workflow-shard-approved-6"},{"part":"plan-workflow-shard-approved-7"},{"part":"plan-workflow-shard-approved-8"},
           {"part":"plan-workflow-shard-approved-9"},{"part":"plan-workflow-shard-approved-10"},{"part":"plan-workflow-shard-approved-11"},
           {"part":"plan-workflow-shard-approved-12"},{"part":"plan-workflow-shard-approved-13"},{"part":"plan-workflow-shard-approved-14"},
-          {"part":"plan-workflow-shard-approved-15"},{"part":"plan-workflow-shard-variant2-0"},{"part":"plan-workflow-shard-variant2-1"},
-          {"part":"plan-workflow-shard-variant2-2"},{"part":"plan-workflow-shard-variant2-3"},{"part":"plan-workflow-shard-variant2-4"},
-          {"part":"plan-workflow-shard-variant2-5"},{"part":"plan-workflow-shard-variant2-6"},{"part":"plan-workflow-shard-variant2-7"},
-          {"part":"plan-workflow-shard-variant2-8"},{"part":"plan-workflow-shard-variant2-9"},{"part":"plan-workflow-shard-variant2-10"},
-          {"part":"plan-workflow-shard-variant2-11"},{"part":"plan-workflow-shard-variant2-12"},{"part":"plan-workflow-shard-variant2-13"},
-          {"part":"plan-workflow-shard-variant2-14"},{"part":"plan-workflow-shard-variant2-15"},
+          {"part":"plan-workflow-shard-approved-15"},{"part":"plan-workflow-shard-variant4-0"},{"part":"plan-workflow-shard-variant4-1"},
+          {"part":"plan-workflow-shard-variant4-2"},{"part":"plan-workflow-shard-variant4-3"},{"part":"plan-workflow-shard-variant4-4"},
+          {"part":"plan-workflow-shard-variant4-5"},{"part":"plan-workflow-shard-variant4-6"},{"part":"plan-workflow-shard-variant4-7"},
+          {"part":"plan-workflow-shard-variant4-8"},{"part":"plan-workflow-shard-variant4-9"},{"part":"plan-workflow-shard-variant4-10"},
+          {"part":"plan-workflow-shard-variant4-11"},{"part":"plan-workflow-shard-variant4-12"},{"part":"plan-workflow-shard-variant4-13"},
+          {"part":"plan-workflow-shard-variant4-14"},{"part":"plan-workflow-shard-variant4-15"},
           {"part":"plan-workflow-corpus-INFRA-4681-normal-approved"},{"part":"plan-workflow-corpus-INFRA-4681-normal-variant"},
           {"part":"plan-workflow-corpus-INFRA-4681-normal-variant2"},{"part":"plan-workflow-corpus-INFRA-3193-normal-approved"},
           {"part":"plan-workflow-corpus-INFRA-3193-normal-variant"},{"part":"plan-workflow-corpus-INFRA-3193-normal-variant2"},
@@ -816,8 +752,9 @@ jobs:
         uses: ./.github/actions/install-model-tools
         with:
           java: ${{ !startsWith(matrix.part, 'plan-workflow-simulator-') }}
-      # The part's text, shard and plan, off its name; its kind, empty where the install failed; and plan-workflow's
-      # properties, each list in this one place (its README, "The deep run's parts"), each *_KEEPS for the text.
+      # The part's text, shard and plan, off its name; its kind, empty where the install failed; the outcomes step's
+      # model id, leg and suffix (OUTCOMES_*); and plan-workflow's properties, each list in this one place (its README,
+      # "The deep run's parts"), each *_KEEPS for the text, but for a shard, whose lists its module declares.
       - if: ${{ !cancelled() && startsWith(matrix.part, 'plan-workflow-') }}
         name: Read the plan-workflow part's kind, text, shard, plan and properties
         env:
@@ -834,15 +771,18 @@ jobs:
         run: |
           part=${PART#plan-workflow-} && kind=${part%%-*} && part=${part#*-}
           case $kind in
-            shard) text=${part%-*} shard=${part##*-} ;;
-            corpus) text=${part##*-} plan=${part%-*} ;;
-            *) text=$part ;;
+            shard) text=${part%-*} shard=${part##*-} && suffix=-$text-shard$shard ;;
+            corpus) text=${part##*-} plan=${part%-*} && suffix=-$(sed 's/-\([0-9]\)/\1/g' <<< "${plan,,}")-$text ;;
+            *) text=$part suffix=-$part ;;
           esac
+          printf 'OUTCOMES_MODEL=plan-workflow\nOUTCOMES_LEG=plan-workflow-%s\nOUTCOMES_SUFFIX=%s\n' "$kind" "$suffix" >> "$GITHUB_ENV"
           [[ $TOOLS == success ]] || kind=
           printf 'KIND=%s\nTEXT=%s\nSHARD=%s\nPLAN=%s\nHOLDS=%s\n' "$kind" "$text" "${shard-}" "${plan-}" "$HOLDS" >> "$GITHUB_ENV"
-          for keeps in DEEP_KEEPS FAMILY_KEEPS CORPUS_KEEPS SIM_KEEPS; do
-            value=$(jq -er --arg text "$text" '.[$text]' <<< "${!keeps}"); printf '%s=%s\n' "$keeps" "$value" >> "$GITHUB_ENV"
-          done
+          if [[ $PART != plan-workflow-shard-* ]]; then
+            for keeps in DEEP_KEEPS FAMILY_KEEPS CORPUS_KEEPS SIM_KEEPS; do
+              value=$(jq -er --arg text "$text" '.[$text]' <<< "${!keeps}"); printf '%s=%s\n' "$keeps" "$value" >> "$GITHUB_ENV"
+            done
+          fi
       - if: env.KIND == 'shard'
         uses: ./.github/actions/setup-bun
       - id: write-shard
@@ -852,47 +792,47 @@ jobs:
       - if: env.KIND != '' && env.KIND != 'simulator'
         name: Start the pinned Apalache server
         run: *apalache-server
-      - id: deep-hold
+      - id: check-plan-workflow-setups-deep-hold
         name: Hold HOLDS and DEEP_KEEPS in deep_${{ env.TEXT }}.qnt
         if: ${{ !cancelled() && env.KIND == 'setups' }}
         working-directory: tests/models/plan-workflow
         run: ../../../.github/scripts/quint-check.sh tlc hold deep_$TEXT.qnt "$RUNNER_TEMP/traces/deep-hold-$TEXT.json" ${{ env.HOLDS }} ${{ env.DEEP_KEEPS }}
-      - id: deep-violate-attestedMerge
+      - id: check-plan-workflow-setups-deep-violate-attested-merge
         name: Break attestedMerge in deep_${{ env.TEXT }}.qnt
         if: ${{ !cancelled() && env.KIND == 'setups' && !contains(format(' {0} ', env.DEEP_KEEPS), ' attestedMerge ') }}
         working-directory: tests/models/plan-workflow
         run: ../../../.github/scripts/quint-check.sh tlc violation deep_$TEXT.qnt "$RUNNER_TEMP/traces/deep-violate-$TEXT-attestedMerge.json" attestedMerge
-      - id: deep-violate-onlyAllowedStarts
+      - id: check-plan-workflow-setups-deep-violate-only-allowed-starts
         name: Break onlyAllowedStarts in deep_${{ env.TEXT }}.qnt
         if: ${{ !cancelled() && env.KIND == 'setups' && !contains(format(' {0} ', env.DEEP_KEEPS), ' onlyAllowedStarts ') }}
         working-directory: tests/models/plan-workflow
         run: ../../../.github/scripts/quint-check.sh tlc violation deep_$TEXT.qnt "$RUNNER_TEMP/traces/deep-violate-$TEXT-onlyAllowedStarts.json" onlyAllowedStarts
-      - id: deep-violate-oneRetroPerMerge
+      - id: check-plan-workflow-setups-deep-violate-one-retro-per-merge
         name: Break oneRetroPerMerge in deep_${{ env.TEXT }}.qnt
         if: ${{ !cancelled() && env.KIND == 'setups' && !contains(format(' {0} ', env.DEEP_KEEPS), ' oneRetroPerMerge ') }}
         working-directory: tests/models/plan-workflow
         run: ../../../.github/scripts/quint-check.sh tlc violation deep_$TEXT.qnt "$RUNNER_TEMP/traces/deep-violate-$TEXT-oneRetroPerMerge.json" oneRetroPerMerge
-      - id: deep-violate-completion
+      - id: check-plan-workflow-setups-deep-violate-completion
         name: Break completion in deep_${{ env.TEXT }}.qnt
         if: ${{ !cancelled() && env.KIND == 'setups' && !contains(format(' {0} ', env.DEEP_KEEPS), ' completion ') }}
         working-directory: tests/models/plan-workflow
         run: ../../../.github/scripts/quint-check.sh tlc violation deep_$TEXT.qnt "$RUNNER_TEMP/traces/deep-violate-$TEXT-completion.json" completion
-      - id: deep-violate-noSilentStuck
+      - id: check-plan-workflow-setups-deep-violate-no-silent-stuck
         name: Break noSilentStuck in deep_${{ env.TEXT }}.qnt
         if: ${{ !cancelled() && env.KIND == 'setups' && !contains(format(' {0} ', env.DEEP_KEEPS), ' noSilentStuck ') }}
         working-directory: tests/models/plan-workflow
         run: ../../../.github/scripts/quint-check.sh tlc violation deep_$TEXT.qnt "$RUNNER_TEMP/traces/deep-violate-$TEXT-noSilentStuck.json" noSilentStuck
-      - id: family-hold
+      - id: check-plan-workflow-setups-family-hold
         name: Hold HOLDS and FAMILY_KEEPS in family_1232_${{ env.TEXT }}.qnt
         if: ${{ !cancelled() && env.KIND == 'setups' }}
         working-directory: tests/models/plan-workflow
         run: ../../../.github/scripts/quint-check.sh tlc hold family_1232_$TEXT.qnt "$RUNNER_TEMP/traces/family-hold-$TEXT.json" ${{ env.HOLDS }} ${{ env.FAMILY_KEEPS }}
-      - id: family-violate-completion
+      - id: check-plan-workflow-setups-family-violate-completion
         name: Break completion in family_1232_${{ env.TEXT }}.qnt
         if: ${{ !cancelled() && env.KIND == 'setups' && !contains(format(' {0} ', env.FAMILY_KEEPS), ' completion ') }}
         working-directory: tests/models/plan-workflow
         run: ../../../.github/scripts/quint-check.sh tlc violation family_1232_$TEXT.qnt "$RUNNER_TEMP/traces/family-violate-$TEXT-completion.json" completion
-      - id: shard
+      - id: check-plan-workflow-shard
         name: Hold every property shards/${{ env.TEXT }}_${{ env.SHARD }}.qnt declares
         if: ${{ !cancelled() && steps.write-shard.outcome == 'success' }}
         working-directory: tests/models/plan-workflow
@@ -900,37 +840,37 @@ jobs:
           module=shards/${TEXT}_$SHARD.qnt
           mapfile -t properties < <(sed -n 's/^  val \([A-Za-z]*\) = wf::.*/\1/p' "$module")
           ../../../.github/scripts/quint-check.sh tlc hold "$module" "$RUNNER_TEMP/traces/shard-$TEXT-$SHARD.json" "${properties[@]}"
-      - id: corpus
+      - id: check-plan-workflow-corpus
         name: Hold HOLDS and CORPUS_KEEPS on ${{ env.PLAN }} in the text ${{ env.TEXT }}
         if: ${{ !cancelled() && env.KIND == 'corpus' }}
         working-directory: tests/models/plan-workflow
         run: ../../../.github/scripts/quint-check.sh tlc hold "corpus_${PLAN//-/_}_$TEXT.qnt" "$RUNNER_TEMP/traces/corpus-$PLAN-$TEXT.json" ${{ env.HOLDS }} ${{ env.CORPUS_KEEPS }}
-      - id: sim-hold
+      - id: check-plan-workflow-simulator-hold
         name: Hold HOLDS and SIM_KEEPS in sim_deep_${{ env.TEXT }}.qnt
         if: ${{ !cancelled() && env.KIND == 'simulator' }}
         working-directory: tests/models/plan-workflow
         run: ../../../.github/scripts/quint-check.sh hold sim_deep_$TEXT.qnt --seed 0x6542 --samples 2000 --steps 60 ${{ env.HOLDS }} ${{ env.SIM_KEEPS }}
-      - id: sim-violate-attestedMerge
+      - id: check-plan-workflow-simulator-violate-attested-merge
         name: Break attestedMerge in sim_deep_${{ env.TEXT }}.qnt
         if: ${{ !cancelled() && env.KIND == 'simulator' && !contains(format(' {0} ', env.SIM_KEEPS), ' attestedMerge ') }}
         working-directory: tests/models/plan-workflow
         run: ../../../.github/scripts/quint-check.sh violate sim_deep_$TEXT.qnt --seed 0x6542 --samples 2000 --steps 60 attestedMerge
-      - id: sim-violate-onlyAllowedStarts
+      - id: check-plan-workflow-simulator-violate-only-allowed-starts
         name: Break onlyAllowedStarts in sim_deep_${{ env.TEXT }}.qnt
         if: ${{ !cancelled() && env.KIND == 'simulator' && !contains(format(' {0} ', env.SIM_KEEPS), ' onlyAllowedStarts ') }}
         working-directory: tests/models/plan-workflow
         run: ../../../.github/scripts/quint-check.sh violate sim_deep_$TEXT.qnt --seed 0x6542 --samples 2000 --steps 60 onlyAllowedStarts
-      - id: sim-violate-oneRetroPerMerge
+      - id: check-plan-workflow-simulator-violate-one-retro-per-merge
         name: Break oneRetroPerMerge in sim_deep_${{ env.TEXT }}.qnt
         if: ${{ !cancelled() && env.KIND == 'simulator' && !contains(format(' {0} ', env.SIM_KEEPS), ' oneRetroPerMerge ') }}
         working-directory: tests/models/plan-workflow
         run: ../../../.github/scripts/quint-check.sh violate sim_deep_$TEXT.qnt --seed 0x6542 --samples 2000 --steps 60 oneRetroPerMerge
-      - id: sim-violate-completion
+      - id: check-plan-workflow-simulator-violate-completion
         name: Break completion in sim_deep_${{ env.TEXT }}.qnt
         if: ${{ !cancelled() && env.KIND == 'simulator' && !contains(format(' {0} ', env.SIM_KEEPS), ' completion ') }}
         working-directory: tests/models/plan-workflow
         run: ../../../.github/scripts/quint-check.sh violate sim_deep_$TEXT.qnt --seed 0x6542 --samples 2000 --steps 60 completion
-      - id: sim-violate-noSilentStuck
+      - id: check-plan-workflow-simulator-violate-no-silent-stuck
         name: Break noSilentStuck in sim_deep_${{ env.TEXT }}.qnt
         if: ${{ !cancelled() && env.KIND == 'simulator' && !contains(format(' {0} ', env.SIM_KEEPS), ' noSilentStuck ') }}
         working-directory: tests/models/plan-workflow
@@ -943,84 +883,9 @@ jobs:
           name: trace-${{ matrix.part }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/traces/
           if-no-files-found: ignore
-      # One report for each leg, of its own checks, as the fast check's job reports.
-      - if: ${{ !cancelled() && matrix.part == 'plan-workflow-setups-approved' }}
-        continue-on-error: true
-        uses: ./.github/actions/dispatch-results
-        with:
-          config: *dr
-          outcomes: |
-            deep-hold-approved=${{ steps.deep-hold.outcome }}
-            deep-violate-approved-attestedMerge=${{ steps.deep-violate-attestedMerge.outcome }}
-            deep-violate-approved-onlyAllowedStarts=${{ steps.deep-violate-onlyAllowedStarts.outcome }}
-            deep-violate-approved-oneRetroPerMerge=${{ steps.deep-violate-oneRetroPerMerge.outcome }}
-            deep-violate-approved-completion=${{ steps.deep-violate-completion.outcome }}
-            deep-violate-approved-noSilentStuck=${{ steps.deep-violate-noSilentStuck.outcome }}
-            family-hold-approved=${{ steps.family-hold.outcome }}
-            family-violate-approved-completion=${{ steps.family-violate-completion.outcome }}
-      - if: ${{ !cancelled() && matrix.part == 'plan-workflow-setups-variant' }}
-        continue-on-error: true
-        uses: ./.github/actions/dispatch-results
-        with:
-          config: *dr
-          outcomes: |
-            deep-hold-variant=${{ steps.deep-hold.outcome }}
-            deep-violate-variant-oneRetroPerMerge=${{ steps.deep-violate-oneRetroPerMerge.outcome }}
-            deep-violate-variant-completion=${{ steps.deep-violate-completion.outcome }}
-            family-hold-variant=${{ steps.family-hold.outcome }}
-      - if: ${{ !cancelled() && matrix.part == 'plan-workflow-setups-variant2' }}
-        continue-on-error: true
-        uses: ./.github/actions/dispatch-results
-        with:
-          config: *dr
-          outcomes: |
-            deep-hold-variant2=${{ steps.deep-hold.outcome }}
-            family-hold-variant2=${{ steps.family-hold.outcome }}
-      - if: ${{ !cancelled() && startsWith(matrix.part, 'plan-workflow-shard-') }}
-        continue-on-error: true
-        uses: ./.github/actions/dispatch-results
-        with:
-          config: *dr
-          outcomes: |
-            shard-${{ env.TEXT }}-${{ env.SHARD }}=${{ steps.shard.outcome }}
-      - if: ${{ !cancelled() && startsWith(matrix.part, 'plan-workflow-corpus-') }}
-        continue-on-error: true
-        uses: ./.github/actions/dispatch-results
-        with:
-          config: *dr
-          outcomes: |
-            corpus-${{ env.PLAN }}-${{ env.TEXT }}=${{ steps.corpus.outcome }}
-      - if: ${{ !cancelled() && matrix.part == 'plan-workflow-simulator-approved' }}
-        continue-on-error: true
-        uses: ./.github/actions/dispatch-results
-        with:
-          config: *dr
-          outcomes: |
-            sim-hold-approved=${{ steps.sim-hold.outcome }}
-            sim-violate-approved-attestedMerge=${{ steps.sim-violate-attestedMerge.outcome }}
-            sim-violate-approved-onlyAllowedStarts=${{ steps.sim-violate-onlyAllowedStarts.outcome }}
-            sim-violate-approved-oneRetroPerMerge=${{ steps.sim-violate-oneRetroPerMerge.outcome }}
-            sim-violate-approved-completion=${{ steps.sim-violate-completion.outcome }}
-            sim-violate-approved-noSilentStuck=${{ steps.sim-violate-noSilentStuck.outcome }}
-      - if: ${{ !cancelled() && matrix.part == 'plan-workflow-simulator-variant' }}
-        continue-on-error: true
-        uses: ./.github/actions/dispatch-results
-        with:
-          config: *dr
-          outcomes: |
-            sim-hold-variant=${{ steps.sim-hold.outcome }}
-            sim-violate-variant-onlyAllowedStarts=${{ steps.sim-violate-onlyAllowedStarts.outcome }}
-            sim-violate-variant-oneRetroPerMerge=${{ steps.sim-violate-oneRetroPerMerge.outcome }}
-            sim-violate-variant-completion=${{ steps.sim-violate-completion.outcome }}
-      - if: ${{ !cancelled() && matrix.part == 'plan-workflow-simulator-variant2' }}
-        continue-on-error: true
-        uses: ./.github/actions/dispatch-results
-        with:
-          config: *dr
-          outcomes: |
-            sim-hold-variant2=${{ steps.sim-hold.outcome }}
-      # Each leg's one check step is check-<part>, so --leg takes that step alone, and no check step
-      # of another leg, which this leg skips; the model id is the part's, read off the map.
+      # A fixture or airlock leg's one check step is check-<part>, so --leg takes that step alone, and no check step of
+      # another leg, which this leg skips; its model id is read off the map. A plan-workflow part passes the model id,
+      # leg and suffix that its read step writes (OUTCOMES_MODEL, OUTCOMES_LEG and OUTCOMES_SUFFIX).
       # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
       - id: outcomes
         name: List the outcome of each check step for its check
@@ -1029,8 +894,8 @@ jobs:
           STEPS: ${{ toJSON(steps) }}
         run: >-
           .github/scripts/model-outcomes.sh
-          '${{ fromJSON('{"fixture-simulate":"fixture","fixture-tlc":"fixture","airlock-fuzz":"airlock"}')[matrix.part] }}'
-          'formal-models-deep / formal-models-deep' --leg '${{ matrix.part }}'
+          '${{ env.OUTCOMES_MODEL || fromJSON('{"fixture-simulate":"fixture","fixture-tlc":"fixture","airlock-fuzz":"airlock"}')[matrix.part] }}'
+          'formal-models-deep / formal-models-deep' --leg '${{ env.OUTCOMES_LEG || matrix.part }}'${{ env.OUTCOMES_SUFFIX && format(' --suffix {0}', env.OUTCOMES_SUFFIX) || '' }}
       - name: Report the results of this job's spec checks
         if: ${{ !cancelled() }}
         continue-on-error: true

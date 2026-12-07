@@ -1945,16 +1945,19 @@ test -json files, with the job's own GitHub Actions token: a job reports what it
 Dispatch takes such a result only for the job the token's check run maps to and the commit that
 check run names, its head_sha. Its `if:` is `!cancelled()`, so a job whose tests failed still
 writes its failures and its passes.
-model-fixture, model-airlock and formal-models-deep (.github/workflows/ci-job-models.yaml), which
-upload no go test events, end with the same step, given `outcomes` in place of `report`: the lines
+model-fixture, model-airlock, model-plan-workflow and formal-models-deep
+(.github/workflows/ci-job-models.yaml), which upload no go test events, end with the same step, given `outcomes` in place of `report`: the lines
 that the step before it, .github/scripts/model-outcomes.sh, writes from the job's steps context.
-Each check step's id is `check-<check id>`, the id of a check of .dispatch/spec/models.yaml whose
-selector is `<model id> <check id>`, and its line is `<check id>=<outcome>`, its outcome as GitHub
+Each check step's id is `check-<check id>`, the id of a check of .dispatch/spec (models.yaml for the
+fixture and the airlock, plan-workflow.yaml for the plan workflow) whose selector is
+`<model id> <check id>`, and where a leg passes `--suffix`, the step's id leaves the suffix out, and its line is `<check id>=<outcome>`, its outcome as GitHub
 gives it; the results step gives success a pass, failure a fail, and any other outcome, skipped
 and cancelled among them, could_not_run. The script fails the job, after it writes the lines,
 where a check step that ran has no check or a check of the job has no
 step. Each leg of formal-models-deep runs it with `--leg <part>`, so it takes the leg's one check
-step, `check-<part>`, and none of the other legs', which the leg skips and whose lines would write
+step, `check-<part>`, and a plan-workflow part with the leg and the suffix that its read step
+writes (OUTCOMES_LEG, OUTCOMES_SUFFIX), so it takes that part's check steps; it takes none of the
+other legs', which the leg skips and whose lines would write
 could_not_run over the results of the legs that ran them; a skipped step of no check of the leg is
 passed over. The step hands the script the steps context in its env: as STEPS, a name
 `.github/scripts/ci_filter_coverage.py#ENV_ALLOWED` holds, since each model gate holds a Run of the
@@ -3401,7 +3404,7 @@ pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and env
 call ci-job-envoy-infra-go.yaml,
 envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
 ci-job-envoy-e2e-local.yaml, plugin-pack and step-models-chain call ci-job-plugin-pack.yaml, and
-model-fixture, model-airlock and formal-models-deep call ci-job-models.yaml.
+model-fixture, model-airlock, model-plan-workflow and formal-models-deep call ci-job-models.yaml.
 Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
 `if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job ends with the
 ci-ok-report step under its own id, unless ci-ok's accounting leaves it out, as it leaves out
@@ -4705,8 +4708,10 @@ branch on a topic of its own
 (`packages/envoy/internal/contracts/normalize.go#githubDefaultBranchWorkflowCopy`), so a failed
 scheduled run reaches Envoy as an event. The run has no Slack step, and its one secret is
 DISPATCH_RESULTS, the config of its results step.
-Each part's one check step is `check-<part>`. Its check in .dispatch/spec/models.yaml has the
-part's name as its id and, as its test.job, the job's check run with no leg,
+Each fixture or airlock part's one check step is `check-<part>`. A plan-workflow part runs several,
+each `check-plan-workflow-<leg>-<rest>`, and each check id adds the part's text, shard or plan as
+its suffix (tests/models/plan-workflow/README.md). A fixture or airlock part's check in
+.dispatch/spec/models.yaml has the part's name as its id and, as its test.job, the job's check run with no leg,
 `formal-models-deep / formal-models-deep`. Each leg ends with the outcomes step, which takes that
 leg's check step alone (`--leg <part>`), and the results step
 (#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks); every leg installs the Go

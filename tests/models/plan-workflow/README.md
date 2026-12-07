@@ -29,8 +29,12 @@ in eight legs, `checks`, `approved`, `variant`, `variant2`, `variant3`, `variant
 own in `ci.yaml`, which keeps its room, about 411 bytes a caller, for other models' callers. GitHub names each leg's
 check run `model-plan-workflow / model-plan-workflow (<leg>)`, the leg being the matrix's one value, and the
 declarations' `test.job` names `model-plan-workflow / model-plan-workflow`, without the leg. Each check is a step whose
-id is its check id, the `<check>` of the selector `plan-workflow <check>`, and each leg reports its own checks' step
-outcomes to Dispatch.
+id is `check-<check id>`, the check id being the `<check>` of its selector `plan-workflow <check>` in
+`.dispatch/spec/plan-workflow.yaml`, which begins with the leg's name: the step `check-plan-workflow-approved-hold` is
+the check `plan-workflow-approved-hold`. No other step's id begins `check-`. The job's last two steps report the leg's
+checks to Dispatch: `.github/scripts/model-outcomes.sh` (with `--leg plan-workflow-<leg>`) writes one line
+`<check id>=<outcome>` for each check step of the leg and fails the job where a check step that ran has no check or a
+check of the leg has no step, and `.github/actions/dispatch-results` writes the result of each line.
 
 These are the legs' commands, run from the repository's root with Bun and the pinned Quint
 (`.github/actions/install-model-tools/install.sh <tools dir>` installs it and prints `QUINT` and the other settings to
@@ -72,10 +76,11 @@ cd tests/models/plan-workflow
 ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(<witness>)'
 ```
 
-The variant leg runs Java and the pinned Apalache server for the TLC half of `violate-variant-completion`: its step
-"Start the pinned Apalache server", whose lines are the fixture's step of that name (`tests/models/fixture/README.md`,
-"Run it"), starts the server on `localhost:8822` after the install, and Quint's transpile uses it, where a server Quint
-started itself would write its log into the TLA+ that Quint prints. With `--tlc-fallback`, where the simulator gives
+The variant leg runs Java and the pinned Apalache server for the TLC half of
+`check-plan-workflow-variant-violate-completion`: its step "Start the pinned Apalache server", whose lines are the
+fixture's step of that name (`tests/models/fixture/README.md`, "Run it"), starts the server on `localhost:8822` after
+the install, and Quint's transpile uses it, where a server Quint started itself would write its log into the TLA+ that
+Quint prints. With `--tlc-fallback`, where the simulator gives
 `ok`, the script transpiles `fast_variant.qnt` with `--invariant completion`, runs TLC's own command on it with a heap of
 12G and 4 workers, passes only on TLC's exit 12, an invariant broken, and keeps TLC's trace at
 `$RUNNER_TEMP/traces/fast_variant-violate-completion-tlc.json`. In a pod, which holds no JDK, it refuses with exit 2
@@ -129,9 +134,10 @@ formal-models-deep=true -f formal-models-models=plan-workflow`, and no merge wai
 run `formal-models-deep / formal-models-deep (<part>)`, the part being the matrix's one value. A part's name is
 `plan-workflow-setups-<text>`, `plan-workflow-shard-<text>-<shard>`, `plan-workflow-corpus-<plan>-<text>` or
 `plan-workflow-simulator-<text>`: the leg's step "Read the plan-workflow part's kind, text, shard, plan and
-properties" reads them off it into the environment (`KIND`, `TEXT`, `SHARD`, `PLAN`), for the steps after it and for
-the check ids of the leg's report, and leaves `KIND` empty where the install failed, so that each check step, which
-tests it, reads `skipped` there. The job's matrix includes the 57 parts where its `models` input is empty or names
+properties" reads them off it into the environment (`KIND`, `TEXT`, `SHARD`, `PLAN`) for the steps after it, with the
+model id, the leg (`plan-workflow-<kind>`) and the suffix of the leg's check ids (`OUTCOMES_MODEL`, `OUTCOMES_LEG` and
+`OUTCOMES_SUFFIX`) for its outcomes step, and leaves `KIND` empty where the install failed, so that each check step,
+which tests it, reads `skipped` there. The job's matrix includes the 57 parts where its `models` input is empty or names
 `plan-workflow`, by the test that its `exclude` entries apply to the other models' parts: 57 such entries would take
 the file past the 64,000 bytes that `.github/scripts/check-workflow-files.sh` allows. Each text runs in each kind of
 part, `variant3` and `variant4` too (INFRA-6542 R4 and R5;
@@ -184,10 +190,12 @@ the `env:` of that step (`HOLDS`, and `DEEP_KEEPS`, `FAMILY_KEEPS`, `CORPUS_KEEP
 into the environment of the steps after it. They are not the job's `env:`, which would reach the go command of the
 airlock's fuzz part that the job's gate pins whole (`.github/scripts/check-ci-filters.sh`, rule 5). For a shard,
 `SHARD_HOLDS` and `SHARD_KEEPS` of `gen/families.ts` are the lists, which the shard's main module declares and its step
-passes whole. Each violate step runs where its part's list keeps no such property, and each leg's report to Dispatch
-lists its own checks. Each leg's `timeout-minutes` is provisional until a deep dispatch on the issue's branch measures
-each part: 360, GitHub's limit for a job, for a TLC part (a shard of `variant2` took TLC up to 68 minutes in a build
-Job of 4 CPUs), and 60 for the simulator's. `plan-workflow-corpus-INFRA-3585-normal-variant` takes 360 for another
+passes whole, and the step writes none of the maps' lists, which hold no entry for `variant4`. Each violate step runs
+where its part's list keeps no such property; one that the list skips is no check
+of the part, which the outcomes step passes over. Each leg's `timeout-minutes` is provisional until a deep dispatch on
+the issue's branch measures each part: 360, GitHub's limit for a job, for a TLC part (a shard of `variant2` took TLC
+up to 68 minutes in a build Job of 4 CPUs), and 60 for the simulator's.
+`plan-workflow-corpus-INFRA-3585-normal-variant` takes 360 for another
 reason, which the job's map names it for: its TLC run took 18,132.3 s in a build Job, about 13,200 to 14,300 s on
 GitHub's runner, which takes 0.73 to 0.79 of a build Job's time (dispatch://INFRA-6542/spec at version 26, Design), and
 a part whose doubled time passes GitHub's 6-hour limit for a job takes the limit itself
@@ -199,9 +207,9 @@ that the leg's step "Start the pinned Apalache server" starts before the TLC ste
 one `INVARIANT` line for each property, so that TLC names the property that broke, and runs Apalache's TLC with
 `-deadlock` and `-dumpTrace json <trace file>`, with a heap of 12G and 4 workers. It passes only on TLC's exit status 0
 for `hold` and 12 (an invariant broken) for `violation`; any other status fails, and the script names it. On a violation
-the trace is in the log and in the trace file, `$RUNNER_TEMP/traces/<check id>.json`; a simulator step keeps its
-trace in that directory too, by module, property and seed (the script's header). The leg's last upload keeps the
-directory as the artifact `trace-<part>-<attempt>`, so a leg's broken checks are one artifact, a file for each. The
+the trace is in the log and in the trace file that the command names under `$RUNNER_TEMP/traces`; a simulator step
+keeps its trace in that directory too, by module, property and seed (the script's header). The leg's last upload keeps
+the directory as the artifact `trace-<part>-<attempt>`, so a leg's broken checks are one artifact, a file for each. The
 `tlc` kind runs only with the settings that `install.sh --java <tools dir>` prints, in CI or in a build Job; in a
 development pod, which holds no JDK, it refuses with exit 2. These are the parts' commands, from the model's directory:
 
@@ -269,26 +277,33 @@ and the corpus' by the rule of dispatch://INFRA-6542/spec at version 26, Design,
 | simulator, `sim_deep_variant3.qnt` | `variant3` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the simulator on `sim_deep_variant3.qnt` in the issue pod on 2026-12-07, seed `0x6542`, 2,000 samples, 60 steps: the hold run of the 16 `hold` properties with the five gave `ok` (121 s), and each of the five alone gave `ok` (107 s to 118 s each); `ok` is a sample with no trace, not a proof that none exists |
 | simulator, `sim_deep_variant4.qnt` | `variant4` | not measured yet | not measured yet | the simulator on `sim_deep_variant4.qnt`: not measured yet |
 
-Each part's name and the check ids its leg reports, the `<check>` of the selector `plan-workflow <check>`, built in the
-leg's report from the text, shard and plan that the part's name gives:
+Each part's name and the check ids its outcomes step reports, the `<check>` of the selector `plan-workflow <check>`:
+each is the id of a check step of the part without `check-`, with the suffix that the part's name gives appended. The
+steps are `check-plan-workflow-setups-deep-hold`, `check-plan-workflow-setups-deep-violate-<property>`,
+`check-plan-workflow-setups-family-hold`, `check-plan-workflow-setups-family-violate-completion`,
+`check-plan-workflow-shard`, `check-plan-workflow-corpus`, `check-plan-workflow-simulator-hold` and
+`check-plan-workflow-simulator-violate-<property>`, each `<property>` in lower case with a `-` between its words
+(`only-allowed-starts`). The suffix is `-<text>` for the setups and the simulator, `-<text>-shard<n>` for a shard, and
+`-<plan>-<text>` for a corpus part, the plan in lower case with its digits joined to the word before them
+(`infra4681-normal`). An id marked "not in the job yet" has no step and no declaration yet:
 
 | Part | Check ids |
 | --- | --- |
-| `plan-workflow-setups-approved` | `deep-hold-approved`, `deep-violate-approved-attestedMerge`, `deep-violate-approved-onlyAllowedStarts`, `deep-violate-approved-oneRetroPerMerge`, `deep-violate-approved-completion`, `deep-violate-approved-noSilentStuck`, `family-hold-approved`, `family-violate-approved-completion`, `plan-violate-approved-p662-onlyAllowedStarts`, `plan-violate-approved-p6406-noSilentStuck` |
-| `plan-workflow-setups-variant` | `deep-hold-variant`, `deep-violate-variant-oneRetroPerMerge`, `deep-violate-variant-completion`, `family-hold-variant` |
-| `plan-workflow-setups-variant2` | `deep-hold-variant2`, `family-hold-variant2`, `plan-violate-variant2-p6031-onlyAllowedStarts`, `plan-violate-variant2-p6031-completion` |
-| `plan-workflow-setups-variant3` | `deep-hold-variant3`, `family-hold-variant3`, and `deep-violate-variant3-<property>` and `family-violate-variant3-<property>` for each property that its TLC runs break: not measured yet |
-| `plan-workflow-setups-variant4` | `deep-hold-variant4`, `family-hold-variant4`, and `deep-violate-variant4-<property>` and `family-violate-variant4-<property>` for each property that its TLC runs break: not measured yet |
-| `plan-workflow-shard-approved-<n>`, for each n of 0 to 15 | `shard-approved-<n>` |
-| `plan-workflow-shard-variant4-<n>`, for each n of 0 to 15 | `shard-variant4-<n>` |
-| `plan-workflow-corpus-INFRA-4681-normal-<text>`, for each text | `corpus-INFRA-4681-normal-approved`, `corpus-INFRA-4681-normal-variant`, `corpus-INFRA-4681-normal-variant2`, `corpus-INFRA-4681-normal-variant3`, `corpus-INFRA-4681-normal-variant4` |
-| `plan-workflow-corpus-INFRA-3193-normal-<text>`, for each text | `corpus-INFRA-3193-normal-approved`, `corpus-INFRA-3193-normal-variant`, `corpus-INFRA-3193-normal-variant2`, `corpus-INFRA-3193-normal-variant3`, `corpus-INFRA-3193-normal-variant4` |
-| `plan-workflow-corpus-INFRA-3585-normal-<text>`, for each text | `corpus-INFRA-3585-normal-approved`, `corpus-INFRA-3585-normal-variant`, `corpus-INFRA-3585-normal-variant2`, `corpus-INFRA-3585-normal-variant3`, `corpus-INFRA-3585-normal-variant4` |
-| `plan-workflow-simulator-approved` | `sim-hold-approved`, `sim-violate-approved-attestedMerge`, `sim-violate-approved-onlyAllowedStarts`, `sim-violate-approved-oneRetroPerMerge`, `sim-violate-approved-completion`, `sim-violate-approved-noSilentStuck` |
-| `plan-workflow-simulator-variant` | `sim-hold-variant`, `sim-violate-variant-onlyAllowedStarts`, `sim-violate-variant-oneRetroPerMerge`, `sim-violate-variant-completion` |
-| `plan-workflow-simulator-variant2` | `sim-hold-variant2` |
-| `plan-workflow-simulator-variant3` | `sim-hold-variant3` |
-| `plan-workflow-simulator-variant4` | `sim-hold-variant4`, and `sim-violate-variant4-<property>` for each property that its runs break: not measured yet |
+| `plan-workflow-setups-approved` | `plan-workflow-setups-deep-hold-approved`, `plan-workflow-setups-deep-violate-attested-merge-approved`, `plan-workflow-setups-deep-violate-only-allowed-starts-approved`, `plan-workflow-setups-deep-violate-one-retro-per-merge-approved`, `plan-workflow-setups-deep-violate-completion-approved`, `plan-workflow-setups-deep-violate-no-silent-stuck-approved`, `plan-workflow-setups-family-hold-approved`, `plan-workflow-setups-family-violate-completion-approved`; not in the job yet: `plan-workflow-setups-plan662-violate-only-allowed-starts-approved`, `plan-workflow-setups-plan6406-violate-no-silent-stuck-approved` |
+| `plan-workflow-setups-variant` | `plan-workflow-setups-deep-hold-variant`, `plan-workflow-setups-deep-violate-one-retro-per-merge-variant`, `plan-workflow-setups-deep-violate-completion-variant`, `plan-workflow-setups-family-hold-variant`; not in the job yet: `plan-workflow-setups-plan6031-violate-completion-variant`, `plan-workflow-setups-plan6031-violate-only-allowed-starts-variant` |
+| `plan-workflow-setups-variant2` | `plan-workflow-setups-deep-hold-variant2`, `plan-workflow-setups-family-hold-variant2`; not in the job yet: `plan-workflow-setups-plan6031-violate-only-allowed-starts-variant2`, `plan-workflow-setups-plan6031-violate-completion-variant2` |
+| `plan-workflow-setups-variant3` | not in the job yet: `plan-workflow-setups-deep-hold-variant3`, `plan-workflow-setups-family-hold-variant3`, `plan-workflow-setups-plan6031-violate-completion-variant3`, and `plan-workflow-setups-deep-violate-<property>-variant3` and `plan-workflow-setups-family-violate-<property>-variant3` for each property that its TLC runs break: not measured yet |
+| `plan-workflow-setups-variant4` | not in the job yet: `plan-workflow-setups-deep-hold-variant4`, `plan-workflow-setups-family-hold-variant4`, and `plan-workflow-setups-deep-violate-<property>-variant4` and `plan-workflow-setups-family-violate-<property>-variant4` for each property that its TLC runs break: not measured yet |
+| `plan-workflow-shard-approved-<n>`, for each n of 0 to 15 | `plan-workflow-shard-approved-shard<n>` |
+| `plan-workflow-shard-variant4-<n>`, for each n of 0 to 15 | `plan-workflow-shard-variant4-shard<n>` |
+| `plan-workflow-corpus-INFRA-4681-normal-<text>`, for each text | `plan-workflow-corpus-infra4681-normal-approved`, `plan-workflow-corpus-infra4681-normal-variant`, `plan-workflow-corpus-infra4681-normal-variant2`; not in the job yet: `plan-workflow-corpus-infra4681-normal-variant3`, `plan-workflow-corpus-infra4681-normal-variant4` |
+| `plan-workflow-corpus-INFRA-3193-normal-<text>`, for each text | `plan-workflow-corpus-infra3193-normal-approved`, `plan-workflow-corpus-infra3193-normal-variant`, `plan-workflow-corpus-infra3193-normal-variant2`; not in the job yet: `plan-workflow-corpus-infra3193-normal-variant3`, `plan-workflow-corpus-infra3193-normal-variant4` |
+| `plan-workflow-corpus-INFRA-3585-normal-<text>`, for each text | `plan-workflow-corpus-infra3585-normal-approved`, `plan-workflow-corpus-infra3585-normal-variant`, `plan-workflow-corpus-infra3585-normal-variant2`; not in the job yet: `plan-workflow-corpus-infra3585-normal-variant3`, `plan-workflow-corpus-infra3585-normal-variant4` |
+| `plan-workflow-simulator-approved` | `plan-workflow-simulator-hold-approved`, `plan-workflow-simulator-violate-attested-merge-approved`, `plan-workflow-simulator-violate-only-allowed-starts-approved`, `plan-workflow-simulator-violate-one-retro-per-merge-approved`, `plan-workflow-simulator-violate-completion-approved`, `plan-workflow-simulator-violate-no-silent-stuck-approved` |
+| `plan-workflow-simulator-variant` | `plan-workflow-simulator-hold-variant`, `plan-workflow-simulator-violate-only-allowed-starts-variant`, `plan-workflow-simulator-violate-one-retro-per-merge-variant`, `plan-workflow-simulator-violate-completion-variant` |
+| `plan-workflow-simulator-variant2` | `plan-workflow-simulator-hold-variant2` |
+| `plan-workflow-simulator-variant3` | not in the job yet: `plan-workflow-simulator-hold-variant3` |
+| `plan-workflow-simulator-variant4` | not in the job yet: `plan-workflow-simulator-hold-variant4`, and `plan-workflow-simulator-violate-<property>-variant4` for each property that its runs break: not measured yet |
 
 ### The modules of R4's two runs
 
@@ -972,8 +987,11 @@ The model's results are not in git. R2 and R6 have the jobs of R4 give each prop
 counterexample's trace, in their logs, and report each check's result to Dispatch at the head it ran. The fast check's
 job and the deep run's parts, legs of `formal-models-deep` ("The deep run's parts"), are in
 `.github/workflows/ci-job-models.yaml`, the file that every model's jobs share (dispatch://INFRA-6551), with `ci.yaml`'s
-callers `model-plan-workflow` and `formal-models-deep`, and each Quint and TLC step calls `.github/scripts/quint-check.sh`;
-the jobs' report to Dispatch waits for the action's `outcomes` of dispatch://INFRA-6586. The deep run's parts have not
+callers `model-plan-workflow` and `formal-models-deep`, and each Quint and TLC step calls `.github/scripts/quint-check.sh`.
+Each job and each part reports its checks through two last steps: `.github/scripts/model-outcomes.sh`, the script every
+model's jobs share, holds the check steps to the checks of `.dispatch/spec/plan-workflow.yaml` and writes each one's
+outcome, and `.github/actions/dispatch-results` writes them to Dispatch with the action's `outcomes` of
+dispatch://INFRA-6586. The deep run's parts have not
 run yet: the `formal-models-deep` dispatch on the issue's branch is their first run, which measures each part's time and
 the breaks that the table there marks provisional. dispatch://INFRA-6542/artifact/report-md holds the earlier
 measurements, each with the head and the build Job it comes from.
