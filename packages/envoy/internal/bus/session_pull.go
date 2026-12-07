@@ -147,13 +147,15 @@ type SessionPull struct {
 // Next returns ErrSessionConsumerNotFound when the stream holds no such consumer. Pulled messages
 // wait in the pull for Next. Release ends it and hands every one of them back to the server at
 // once; Stop ends it and leaves them, so the server delivers each message it delivered and was
-// not acked for again only once its ack wait has passed, or at a restart (RestartAtFloor).
+// not acked for again only once its ack wait has passed, or at a restart (RestartAtFloor). A pull
+// started while the connection is down sends nothing and answers the loss at once, unsent, as every
+// request of the session consumers' client does (withLossAtOnce, connForRequest).
 func (s *SessionConsumers) Pull(ctx context.Context, sessionID string) (*SessionPull, error) {
 	name, err := sessionConsumerNameOf(sessionID)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.client.ensureConnWithContext(ctx); err != nil {
+	if err := s.client.connForRequest(ctx); err != nil {
 		return nil, err
 	}
 	request, err := json.Marshal(struct {

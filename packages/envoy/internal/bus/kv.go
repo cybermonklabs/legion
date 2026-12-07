@@ -614,8 +614,11 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 // reconnect's dial and handshake: a roles.Buckets read made during a held handshake begins no
 // bucket's open and answers its caller at its own bound
 // (TestABucketsReadMadeDuringAHeldHandshakeSendsNothingAndItsOpenHoldsNoLock). A ctx that can
-// never end waits for no connection, as BoundedOn's does. A connection that drops again after the
-// wait refuses the call itself, which a KeyValue call names ErrReconnecting (kvAnswer).
+// never end waits for no connection, as BoundedOn's does. On a client that answers a request made
+// while its connection is down with the loss at once (withLossAtOnce), a call made then starts
+// nothing and answers false with the loss, unsent, rather than wait (connForRequest). A connection
+// that drops again after the wait refuses the call itself, which a KeyValue call names
+// ErrReconnecting (kvAnswer).
 //
 // Once the call has started, as BoundedOn does, it reads no state of nats.go's on the caller's
 // goroutine: the watch's reconnect count and its connection's life (watchConnection) and each read
@@ -632,7 +635,7 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 // it the wait for the connection to be back.
 func BoundedOnConnection[T any](ctx context.Context, client *Client, call func() (T, error)) (T, bool, error) {
 	if ctx.Done() != nil && client.Connection() != nil {
-		if err := client.ensureConnWithContext(ctx); err != nil {
+		if err := client.connForRequest(ctx); err != nil {
 			var zero T
 			return zero, false, closedIfStopped(err)
 		}
@@ -756,9 +759,11 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 // that wait sends nothing and answers `bus: NATS is reconnecting` with ctx's error; on a stopped
 // client it answers nats.ErrConnectionClosed. A request nats.go refuses while it reconnects the
 // connection, which drops between that wait and the send, sent nothing, and is made again the same
-// way (sentNothingWhileDown). The watch's read of the connection waits for nats.go's connection
-// lock, so it is made within ctx (watchConnectionWithin): a read ctx ends first sends nothing and
-// answers as a wait for a reconnecting connection that ctx ended.
+// way (sentNothingWhileDown). On a client that answers a request made while its connection is down
+// with the loss at once (withLossAtOnce), such a request, made at first or again, sends nothing and
+// answers the loss, unsent, rather than wait (connForRequest). The watch's read of the connection
+// waits for nats.go's connection lock, so it is made within ctx (watchConnectionWithin): a read ctx
+// ends first sends nothing and answers as a wait for a reconnecting connection that ctx ended.
 func RequestOnConnection[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
 	for {
 		value, err := requestOnConnectionOnce(ctx, client, request)
@@ -773,7 +778,7 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 func requestOnConnectionOnce[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
 	var zero T
 	if client.Connection() != nil {
-		if err := client.ensureConnWithContext(ctx); err != nil {
+		if err := client.connForRequest(ctx); err != nil {
 			return zero, closedIfStopped(err)
 		}
 	}

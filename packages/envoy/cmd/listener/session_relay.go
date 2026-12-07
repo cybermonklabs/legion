@@ -1227,8 +1227,9 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	// consumer, so the restart sees it in NumAckPending and creates the consumer again at its
 	// floor, which delivers it again at once; taken after the read, where the restart keeps the
 	// consumer, it would be dropped by the Stop that gives the kept pull up (relayNATS) and wait
-	// out its ack wait. The wait for the connection is the one RestartAtFloor's read makes anyway,
-	// within the same callCtx. One that ends first detaches nothing: the read then fails on the
+	// out its ack wait. The wait for the connection is made within callCtx, the restart's own
+	// budget: RestartAtFloor's read makes none, answering the loss at once while the connection
+	// is down (bus.SessionConsumers). One that ends first detaches nothing: the read then fails on the
 	// same ctx, and the run keeps the pull for a later restart or a hand-over. A pull whose
 	// connection was closed is not detached either: no reconnect subscribes its inbox again. The
 	// detach's error is not read here: a hand-over's Release answers it. The keep of a listed

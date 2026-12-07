@@ -31,10 +31,12 @@ import (
 //
 // Each of them answers it as a connectionLost, which names the client whose reconnect a retry
 // waits for (Reconnected), whether the request was sent (requestUnsent), and nats.go's own answer
-// where it gave one. A close of a running client's connection is such a loss, and so is a
-// ForceReconnect: nats.go fails each request in its request map, and wakes each sync subscription,
-// with nats.ErrConnectionClosed after a close and nats.ErrDisconnected after a ForceReconnect,
-// before it reports the event (nats.go@v1.55.0 nats.go:2664-2678, :4962-4966, :6265, context.go:69-73),
+// where it gave one. On the session consumers' client a request made while its connection is down
+// answers it too, at once and unsent (withLossAtOnce, connForRequest). A close of a
+// running client's connection is such a loss, and so is a ForceReconnect: nats.go fails each
+// request in its request map, and wakes each sync subscription, with nats.ErrConnectionClosed
+// after a close and nats.ErrDisconnected after a ForceReconnect, before it reports the event
+// (nats.go@v1.55.0 nats.go:2664-2678, :4962-4966, :6265, context.go:69-73),
 // and a helper waiting for the request's answer reads that answer as the loss once the connection
 // was lost (closedUnder, lossOf), so such a wait never ends with nats.ErrConnectionClosed on a
 // running client; nor does the flush of a request's confirmed publish, which nats.go fails with
@@ -257,6 +259,49 @@ func Reconnected(ctx context.Context, err error) bool {
 func requestUnsent(err error) bool {
 	var lost *connectionLost
 	return errors.As(err, &lost) && lost.unsent
+}
+
+// connForRequest is the wait a request on c makes for its connection before it is sent:
+// ensureConnWithContext's, which waits within ctx for a connection nats.go is reconnecting and dials
+// a replacement for one nats.go has closed, except on a client every caller of which holds
+// something across its requests (withLossAtOnce): the session consumers' client, whose callers hold
+// a session's lock, the shared stream read or a relay's restart turn. There a request made while
+// the connection is down, nats.go reconnecting it or having closed it, answers the loss at once,
+// unsent and with no answer of nats.go's as its cause (connectionLost): a wait made here would be
+// made with all of that held, for as long as the outage lasts, and the dial of a closed
+// connection's replacement lasts until a server answers, up to ten attempts a second apart
+// (connectWithContext). The wait is its caller's to make once it has let go of what it holds
+// (Reconnected, which dials that replacement). Whether the connection is up is read within
+// ConnLockWait (upWithinLockWait), with no lock of the client's held: nats.go holds its connection
+// lock through a reconnect's dial and handshake, and a read that lock keeps waiting longer is a
+// reconnect's, so the connection is down. A false "down" on a loaded box costs the caller one
+// loss it need not have had, and holds it no longer. The send that follows an "up" answer takes
+// nats.go's lock as every send does. A client still awaiting its first connection
+// (WithConnectInBackground), and a stopped one, answer as ensureConnWithContext does.
+func (c *Client) connForRequest(ctx context.Context) error {
+	if c.lossAtOnce && !c.stopped() {
+		c.mu.Lock()
+		conn, awaiting := c.Conn, c.awaitingConnection
+		c.mu.Unlock()
+		if conn != nil && !awaiting {
+			if !upWithinLockWait(conn) {
+				return &connectionLost{client: c, unsent: true}
+			}
+			return nil
+		}
+	}
+	return c.ensureConnWithContext(ctx)
+}
+
+// upWithinLockWait reports whether conn can take a send now, connected or draining, as
+// ensureConnWithContext reads it, from a read of its status made within ConnLockWait (readWithin):
+// a read that has not answered by then waits for the connection lock nats.go holds through a
+// reconnect's dial and handshake, and reads down.
+func upWithinLockWait(conn *nats.Conn) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), ConnLockWait)
+	defer cancel()
+	status, answered := readWithin(ctx, conn.Status)
+	return answered && (status == nats.CONNECTED || status == nats.DRAINING_SUBS || status == nats.DRAINING_PUBS)
 }
 
 // closeAnswer reports whether err is nats.go's answer for a close of its connection: the

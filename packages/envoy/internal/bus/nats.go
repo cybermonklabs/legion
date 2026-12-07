@@ -69,6 +69,7 @@ type connectOpts struct {
 	writeDeadline               time.Duration
 	inboxPrefix                 string
 	streamMessageReads          bool
+	lossAtOnce                  bool
 	// logger is where the client and its connections write their lines (WithLogger):
 	// followsDefault, which writes where slog.Default() points at each line, when no option names
 	// one.
@@ -403,6 +404,17 @@ func WithInboxPrefix(prefix string) DialOption {
 // $JS.API. is taken by the JetStream API as a request of the account's.
 func WithStreamMessageReads() ConnectOption {
 	return clientOption(func(o *connectOpts) { o.streamMessageReads = true })
+}
+
+// withLossAtOnce has the client answer a request made while its connection is down, nats.go
+// reconnecting it or having closed it, with the loss at once, unsent, rather than wait for the
+// reconnect or dial a replacement first (connForRequest): for a client every caller of which holds
+// something across its requests - a session's lock, the shared stream read, a relay's restart
+// turn - which a wait for the connection would hold for the whole outage. The wait is the
+// caller's, made once it has let go of what it holds (Reconnected). The session consumers' client
+// is such a client (ConnectSessionConsumers).
+func withLossAtOnce() ConnectOption {
+	return clientOption(func(o *connectOpts) { o.lossAtOnce = true })
 }
 
 // WithCredentialWait has the constructor's start (Connect's or ConnectOwningStream's) wait out a
@@ -888,6 +900,10 @@ type Client struct {
 	// streamMessageReads is WithStreamMessageReads: every KV handle opened on the client's
 	// connection reads with a stream message get rather than a direct get (wrapKeyValue).
 	streamMessageReads bool
+	// lossAtOnce is withLossAtOnce's: a request made while the connection is down answers the loss
+	// at once, unsent, rather than waiting for the connection or dialling its replacement
+	// (connForRequest). It is set before the client connects and never changed.
+	lossAtOnce bool
 	// keeperStepGuard is withKeeperStepGuard's hang guard of each keeper step, zero for the
 	// client's start's hang guard (ownStartGuard, keepPass). It is set before the keeper starts and
 	// never changed.
@@ -1166,6 +1182,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		signalledRecordRead:         opts.signalledRecordRead,
 		afterPublishTransport:       opts.afterPublishTransport,
 		streamMessageReads:          opts.streamMessageReads,
+		lossAtOnce:                  opts.lossAtOnce,
 		keeperStepGuard:             opts.keeperStepGuard,
 		startGuard:                  opts.startGuard,
 		bucketReadTimeout:           opts.bucketReadTimeout,

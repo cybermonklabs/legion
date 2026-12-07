@@ -1,5 +1,3 @@
-//go:build infra8447pending
-
 package bus
 
 import (
@@ -7,35 +5,28 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
-	"time"
-
-	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldAnswerWait is the timeout a row gives a Drain it makes while a handshake is held
-// (testnats.HandshakeHold). No row waits on it for an answer: a row decides by order,
-// an answer while the handshake is still held, and bounds the wait only by the test's deadline.
-const heldAnswerWait = 10 * time.Second
-
 // proxiedClient is a client of its own through a handshake hold of its own (testnats.HandshakeHold),
-// whose dials and handshakes nats.go's own timeout does not end before the test's waits give up
-// (WithConnectTimeout, testwait.UntilGiveUp), so a held handshake lasts until the row releases the
-// hold. The hold is released and the proxy restored before the client closes, since nats.go's
-// Close waits for its connection lock, which a held handshake holds.
+// whose connection's handshakes nats.go's own timeout does not end before the test's waits give up
+// (testnats.OwnConnectTimeout, testwait.UntilGiveUp), so a held handshake lasts until the row
+// releases the hold. The hold is released and the proxy restored before the client closes, since
+// nats.go's Close waits for its connection lock, which a held handshake holds.
 func proxiedClient(t *testing.T, options ...ConnectOption) (*Client, *testnats.HandshakeHold) {
 	t.Helper()
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
-	client, err := Connect([]string{hold.URL()}, append([]ConnectOption{WithConnectTimeout(testwait.UntilGiveUp(t))}, options...)...)
+	client, err := Connect([]string{hold.URL()}, options...)
 	if err != nil {
 		t.Fatalf("connect through the handshake hold: %v", err)
 	}
 	t.Cleanup(client.Close)
 	t.Cleanup(hold.Restore)
 	t.Cleanup(hold.Release)
+	testnats.OwnConnectTimeout(t, client.Connection())
 	return client, hold
 }
 
@@ -46,51 +37,15 @@ func awaitHeld(t *testing.T, held <-chan struct{}) {
 	testwait.Receive(t, "a reconnect's CONNECT to reach the server through the hold", held)
 }
 
-// endRunningLife ends the life of client's connection that requests are bound to, if one runs, so
-// the row's next request begins one.
-func endRunningLife(client *Client) {
-	client.mu.Lock()
-	end := client.takeLifeLocked()
-	client.mu.Unlock()
-	client.endLifeNow(end)
-}
-
-// A request made once nats.go has closed the connection is never sent, though a life of the
-// connection a request of the client's start began still runs: every request reads whether the
-// connection is connected (requestLife), which nats.go set CLOSED before Close returned, so Request
-// answers ErrRequestLostWithConnection, unsent, without calling send. The proxy refuses every dial
-// from its cut on, so the client's recovery cannot replace the connection before the request.
+// A request through RequestOnConnection on a client whose callers can hold a lock
+// (withLossAtOnce), made while the hub holds the handshake of its connection's reconnect, is not
+// sent, and answers ErrRequestLostWithConnection, unsent, while the handshake is still held:
+// connForRequest reads the connection's status within ConnLockWait (upWithinLockWait), where
+// nats.go's own Status waits for its connection lock, which the handshake holds.
 //
-// The control is this row with requestLife taking a running life without reading the connection's
-// status: the request is sent, and send is called.
-func TestARequestMadeAfterNatsGoClosedTheConnectionIsNeverSent(t *testing.T) {
-	t.Parallel()
-	client, proxy := proxiedClient(t)
-	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
-	defer cancel()
-	if _, err := Request(ctx, client, func(context.Context) (struct{}, error) { return struct{}{}, nil }); err != nil {
-		t.Fatalf("the request that begins the life answered %v", err)
-	}
-	proxy.Cut()
-	client.Connection().Close()
-	sends := 0
-	_, err := Request(ctx, client, func(context.Context) (struct{}, error) {
-		sends++
-		return struct{}{}, nil
-	})
-	if !errors.Is(err, ErrRequestLostWithConnection) || !requestUnsent(err) || sends != 0 {
-		t.Fatalf("a request made after nats.go closed the connection answered %v (unsent: %t) after %d sends, want ErrRequestLostWithConnection, unsent, and no send", err, requestUnsent(err), sends)
-	}
-}
-
-// A request through Request on a client whose callers can hold a lock (withLossAtOnce), made while
-// the hub holds the handshake of its connection's reconnect, is not sent, and answers
-// ErrRequestLostWithConnection, unsent, while the handshake is still held: requestLife reads the
-// connection's status by the probe, which waits at most ConnLockWait for nats.go's lock, where
-// nats.go's own IsConnected waits for the whole handshake.
-//
-// The control is this row with requestLife reading conn.IsConnected() on such a client: the
-// request gives no answer while the handshake is held, and the row fails at the test's deadline.
+// The control is this row with connForRequest waiting through ensureConnWithContext on such a
+// client: the request gives no answer while the handshake is held, and the row fails at the test's
+// deadline.
 func TestARequestDuringAHeldHandshakeAnswersAtOnce(t *testing.T) {
 	t.Parallel()
 	client, hold := proxiedClient(t, withLossAtOnce())
@@ -100,7 +55,7 @@ func TestARequestDuringAHeldHandshakeAnswersAtOnce(t *testing.T) {
 	var sends atomic.Int64
 	answered := make(chan error, 1)
 	go func() {
-		_, err := Request(ctx, client, func(context.Context) (struct{}, error) {
+		_, err := RequestOnConnection(ctx, client, func(context.Context) (struct{}, error) {
 			sends.Add(1)
 			return struct{}{}, nil
 		})
@@ -125,13 +80,14 @@ func TestARequestDuringAHeldHandshakeAnswersAtOnce(t *testing.T) {
 // it before it waits for the connection (Reconnected). nats.go holds its connection lock through
 // the whole handshake (doReconnect, nats.go v1.55.0 :3554-3581), as a hub whose auth service has not
 // answered the CONNECT holds it for its authorization timeout; the call reads the connection's
-// status by the probe (connForRequest, requestLife), which waits for nats.go's lock at most
-// ConnLockWait. Each kind of request the client's calls make under a session's lock or a relay's
+// status within ConnLockWait (connForRequest, upWithinLockWait), so it waits for nats.go's lock at
+// most that long. Each kind of request the client's calls make under a session's lock or a relay's
 // turn has a row, as in lossAtOnceRow. Once the hold is released the handshake ends, Reconnected
 // reports the connection back, and the call answers.
 //
-// The control is this row with connForRequest reading conn.IsConnected(): the first call, the
-// stream read, gives no answer while the handshake is held, and the row fails at the test's deadline.
+// The control is this row with connForRequest waiting through ensureConnWithContext: the first
+// call, the stream read, gives no answer while the handshake is held, and the row fails at the
+// test's deadline.
 func TestASessionConsumerCallDuringAHeldHandshakeAnswersAtOnce(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_held_handshake"
@@ -142,11 +98,12 @@ func TestASessionConsumerCallDuringAHeldHandshakeAnswersAtOnce(t *testing.T) {
 	}
 	t.Cleanup(owner.Close)
 	hold := testnats.StartHandshakeHold(t, url)
-	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, WithConnectTimeout(testwait.UntilGiveUp(t)))
+	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil)
 	if err != nil {
 		t.Fatalf("connect the session consumers through the handshake hold: %v", err)
 	}
 	t.Cleanup(consumers.Close)
+	testnats.OwnConnectTimeout(t, consumers.client.Connection())
 	t.Cleanup(hold.Release)
 	filter := []string{contracts.AgentSubject(contracts.NoProject, sessionID)}
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))

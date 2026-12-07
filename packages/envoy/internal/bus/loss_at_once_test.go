@@ -1,5 +1,3 @@
-//go:build infra8447pending
-
 package bus
 
 import (

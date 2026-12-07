@@ -1,5 +1,3 @@
-//go:build infra8447pending
-
 package bus
 
 import (
@@ -58,6 +56,9 @@ func TestARequestWhileTheConnectionIsDownIsNotSentAndIsSentOnceItIsBack(t *testi
 		t.Fatal("Reconnected reported a retry for a caller whose context had ended")
 	}
 
+	// The restore is armed to land once Reconnected has begun, so the call is likely to wait for the
+	// connection; the delay decides no outcome, since Reconnected reports the connection back
+	// whether the restore lands before or after its call, and the row bounds that wait by ctx alone.
 	time.AfterFunc(200*time.Millisecond, proxy.Restore)
 	if !Reconnected(ctx, err) {
 		t.Fatal("Reconnected did not report the connection back once the proxy was restored")
