@@ -12,9 +12,12 @@ body: |-
   `jobs_read` and `jobs_skipped`. Every GET of the GitHub App client that GitHub answered `200`
   with an `ETag` is kept in one cache in the process, bounded at 64 MiB, and the next GET of the
   same URL, `Accept` header and scope sends `If-None-Match`, so an unchanged head, branch or
-  check-run list is a `304`, which GitHub charges no rate-limit point for; a read that pages by
-  GitHub's `Link` header stays unconditional, since a `304` carries no `Link`. The process logs
-  `msg="github conditional reads"` with `not_modified` and `kept_bytes`.
+  check-run list is a `304`, which GitHub charges no rate-limit point for. The readers that page
+  by GitHub's `Link` header (the webhook deliveries listing, an issue's comments and its close
+  events) are conditional too, and read the page after a full one whatever a kept `Link` says,
+  since a `304` carries none; `githubapp.Client.ReadConditionalWithin`, whose callers keep their
+  own validators, stays unconditional. The process logs `msg="github conditional reads"` with
+  `not_modified` and `kept_bytes`.
 time: 2026-12-05T16:53:10Z
 custom:
     Issue: INFRA-7885
