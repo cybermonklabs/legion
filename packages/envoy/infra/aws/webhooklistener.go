@@ -377,6 +377,9 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		serviceArgs.PlatformVersion = pulumi.String(args.PlatformVersion)
 	}
 	serviceOpts := append(slices.Clip(child), pulumi.Timeouts(&pulumi.CustomTimeouts{Create: "15m", Update: "15m"}))
+	if egress := network.egress(); len(egress) > 0 {
+		serviceOpts = append(serviceOpts, pulumi.DependsOn(egress))
+	}
 	if args.NatsServiceArn != nil {
 		serviceOpts = append(serviceOpts, dependsOnInput(args.NatsServiceArn))
 	}
@@ -499,6 +502,11 @@ func (args *WebhookListenerArgs) validate() error {
 	}
 	if len(args.SubnetIds) == 0 && args.SecurityGroupId != nil {
 		return core.InputErrorf("subnetIds", "subnetIds names no subnet: the service has nowhere to place its task in the network securityGroupId is in")
+	}
+	// A target group takes targets in its own VPC alone, which the consumer made before the
+	// component could make one.
+	if len(args.SubnetIds) == 0 && args.TargetGroupArn != nil {
+		return core.InputErrorf("subnetIds", "subnetIds names no subnet: targetGroupArn's target group takes tasks only in its own VPC, so the listener runs in your subnets of that VPC, not a network it makes")
 	}
 	for _, pair := range [][2]struct {
 		input string

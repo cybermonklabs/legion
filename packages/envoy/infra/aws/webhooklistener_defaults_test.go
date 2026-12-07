@@ -69,11 +69,46 @@ func listenerEnv(t *testing.T, children map[string]pulumitest.Registration) map[
 
 func TestWebhookListenerWithoutANetworkMakesItsOwn(t *testing.T) {
 	args := exampleListenerArgs()
-	args.SubnetIds, args.SecurityGroupId = nil, nil
+	noWebhooks(args)
+	args.SubnetIds, args.SecurityGroupId, args.TargetGroupArn = nil, nil, nil
 	children, _ := runListenerOK(t, args)
 	requireOwnNetwork(t, children, "example-listener", tags("example-listener"))
 	require.Equal(t, "example-listener-vpc-id", inputsOf(t, children, "example-listener-sg")["vpcId"])
 	require.Equal(t, "10.0.0.0/16", inputsOf(t, children, "example-listener-sg-ingress-9020")["cidrBlocks"].([]any)[0])
+}
+
+// A target group takes tasks only in its own VPC, which the consumer made, so it needs the
+// consumer's subnets in it.
+func TestWebhookListenerRefusesATargetGroupWithoutItsSubnets(t *testing.T) {
+	args := exampleListenerArgs()
+	args.SubnetIds, args.SecurityGroupId = nil, nil
+	err := args.Validate()
+	requireInputError(t, err, "subnetIds")
+	require.ErrorContains(t, err, "targetGroupArn's target group takes tasks only in its own VPC")
+}
+
+// On a network the component makes, the service waits for the NAT gateway and the private routes.
+func TestWebhookListenerWaitsForItsNetworksEgress(t *testing.T) {
+	children := runListenerWithRandom(t, minimalListenerArgs())
+	deps := children["example-listener-service"].RPC.GetDependencies()
+	for _, egress := range []string{
+		natGatewayType + "::example-listener-nat", routeTableType + "::example-listener-private-routes",
+		routeTableAssociationType + "::example-listener-private-0-routes", routeTableAssociationType + "::example-listener-private-1-routes",
+	} {
+		require.Contains(t, deps, "urn:pulumi:s::p::"+webhookListenerType+"$"+egress)
+	}
+	for name, c := range children {
+		if c.Type == subnetType {
+			require.NotEqual(t, localZone, c.Inputs["availabilityZone"].StringValue(), "%s's zone", name)
+		}
+	}
+}
+
+// On named subnets the service depends on its inputs' resources alone, as before.
+func TestWebhookListenerOnNamedSubnetsWaitsForNoEgress(t *testing.T) {
+	children, _ := runListenerOK(t, exampleListenerArgs())
+	service := children["example-listener-service"]
+	require.ElementsMatch(t, inputDependencies(service), service.RPC.GetDependencies())
 }
 
 func TestWebhookListenerRefusesAVpcWithoutItsSubnets(t *testing.T) {

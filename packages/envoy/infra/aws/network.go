@@ -18,16 +18,20 @@ var (
 	publicSubnetCidrs  = [2]string{"10.0.128.0/20", "10.0.144.0/20"}
 )
 
-// network is a VPC a component made: its id, its CIDR, and the private subnets its tasks run in.
+// network is a VPC a component made: its id, its CIDR, the private subnets its tasks run in, and
+// egress, what a task waits for before it can reach the internet: the NAT gateway, the private
+// route table and its associations.
 type network struct {
 	vpcId          pulumi.StringOutput
 	cidr           pulumi.StringOutput
 	privateSubnets []pulumi.StringInput
+	egress         []pulumi.Resource
 }
 
 // newNetwork registers <name>-vpc, with DNS support and hostnames for a private DNS namespace;
 // <name>-private-<i> and <name>-public-<i> in the first two availability zones the aws provider
-// lists as available; the internet gateway <name>-igw; one NAT gateway <name>-nat in public subnet 0
+// lists as available, and only Availability Zones (opt-in-not-required): an opted-in Local or
+// Wavelength Zone takes no Fargate task or EFS mount target; the internet gateway <name>-igw; one NAT gateway <name>-nat in public subnet 0
 // with its address <name>-nat-eip; and the route tables <name>-public-routes (to the internet
 // gateway) and <name>-private-routes (to the NAT gateway), each associated with its subnets as
 // <name>-public-<i>-routes and <name>-private-<i>-routes. A task in a private subnet gets no public
@@ -36,7 +40,12 @@ type network struct {
 func newNetwork(ctx *pulumi.Context, name string, tags pulumi.StringMap, child []pulumi.ResourceOption,
 	invoke pulumi.InvokeOption,
 ) (*network, error) {
-	zones := awssdk.GetAvailabilityZonesOutput(ctx, awssdk.GetAvailabilityZonesOutputArgs{State: pulumi.String("available")}, invoke).
+	zones := awssdk.GetAvailabilityZonesOutput(ctx, awssdk.GetAvailabilityZonesOutputArgs{
+		State: pulumi.String("available"),
+		Filters: awssdk.GetAvailabilityZonesFilterArray{awssdk.GetAvailabilityZonesFilterArgs{
+			Name: pulumi.String("opt-in-status"), Values: pulumi.StringArray{pulumi.String("opt-in-not-required")},
+		}},
+	}, invoke).
 		Names().ApplyT(func(names []string) ([]string, error) {
 		if len(names) < len(privateSubnetCidrs) {
 			return nil, fmt.Errorf("%s-vpc needs %d availability zones, and the aws provider's region lists %d", name, len(privateSubnetCidrs), len(names))
@@ -96,6 +105,7 @@ func newNetwork(ctx *pulumi.Context, name string, tags pulumi.StringMap, child [
 		return nil, err
 	}
 
+	egress := []pulumi.Resource{nat}
 	for _, table := range []struct {
 		kind    string
 		route   ec2.RouteTableRouteArgs
@@ -113,15 +123,22 @@ func newNetwork(ctx *pulumi.Context, name string, tags pulumi.StringMap, child [
 			return nil, err
 		}
 		for i, subnet := range table.subnets {
-			if _, err := ec2.NewRouteTableAssociation(ctx, name+"-"+table.kind+"-"+strconv.Itoa(i)+"-routes", &ec2.RouteTableAssociationArgs{
+			association, err := ec2.NewRouteTableAssociation(ctx, name+"-"+table.kind+"-"+strconv.Itoa(i)+"-routes", &ec2.RouteTableAssociationArgs{
 				RouteTableId: routes.ID(),
 				SubnetId:     subnet,
-			}, child...); err != nil {
+			}, child...)
+			if err != nil {
 				return nil, err
 			}
+			if table.kind == "private" {
+				egress = append(egress, association)
+			}
+		}
+		if table.kind == "private" {
+			egress = append(egress, routes)
 		}
 	}
-	return &network{vpcId: vpc.ID().ToStringOutput(), cidr: vpc.CidrBlock, privateSubnets: private}, nil
+	return &network{vpcId: vpc.ID().ToStringOutput(), cidr: vpc.CidrBlock, privateSubnets: private, egress: egress}, nil
 }
 
 // taskNetwork is where a component's task runs: its VPC and its subnets, named by the consumer or
@@ -153,6 +170,16 @@ func resolveTaskNetwork(ctx *pulumi.Context, name string, vpcId pulumi.StringInp
 		vpcId:   ec2.LookupSubnetOutput(ctx, ec2.LookupSubnetOutputArgs{Id: subnets[0]}, invoke).VpcId(),
 		subnets: subnets,
 	}, nil
+}
+
+// egress is what a service on a network the component made waits for, so its tasks start with a
+// route to the internet (the image pull and the secrets' injection need one): the NAT gateway and
+// the private routes. A network the consumer names adds no dependency.
+func (n taskNetwork) egress() []pulumi.Resource {
+	if n.made == nil {
+		return nil
+	}
+	return n.made.egress
 }
 
 // cidrOf is the CIDR of the network's VPC: the one the component gave the VPC it made, or the named

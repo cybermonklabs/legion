@@ -162,6 +162,58 @@ func TestNatsServiceWithoutANetworkMakesItsOwn(t *testing.T) {
 	require.Equal(t, "example-nats-vpc-id", inputsOf(t, children, "example-nats-efs-sg")["vpcId"])
 }
 
+// The network takes Availability Zones alone: an opted-in Local Zone, which sorts first among the
+// region's zones, takes no Fargate task or EFS mount target.
+func TestNatsServiceNetworkAvoidsLocalZones(t *testing.T) {
+	_, children := runNats(t, minimalNatsArgs())
+	for name, c := range children {
+		if c.Type == subnetType {
+			require.NotEqual(t, localZone, c.Inputs["availabilityZone"].StringValue(), "%s's zone", name)
+		}
+	}
+}
+
+// On a network the component makes, the service waits for the NAT gateway and the private routes,
+// so its first tasks can pull their images and have their secrets injected.
+func TestNatsServiceWaitsForItsNetworksEgress(t *testing.T) {
+	_, children := runNats(t, minimalNatsArgs())
+	deps := children["example-nats-service"].RPC.GetDependencies()
+	for _, egress := range []string{
+		natGatewayType + "::example-nats-nat", routeTableType + "::example-nats-private-routes",
+		routeTableAssociationType + "::example-nats-private-0-routes", routeTableAssociationType + "::example-nats-private-1-routes",
+	} {
+		require.Contains(t, deps, "urn:pulumi:s::p::"+natsServiceType+"$"+egress)
+	}
+}
+
+// On a named network the service depends on what it did before: its inputs' resources and its
+// mount targets, and nothing else.
+func TestNatsServiceOnANamedNetworkWaitsForNoEgress(t *testing.T) {
+	_, children := runNats(t, exampleArgs())
+	want := inputDependencies(children["example-nats-service"])
+	for name, c := range children {
+		if c.Type == mountTargetType {
+			want = append(want, "urn:pulumi:s::p::"+natsServiceType+"$"+mountTargetType+"::"+name)
+		}
+	}
+	require.ElementsMatch(t, want, children["example-nats-service"].RPC.GetDependencies())
+}
+
+// inputDependencies are the resources c's inputs come from, each once.
+func inputDependencies(c pulumitest.Registration) []string {
+	seen := map[string]bool{}
+	var urns []string
+	for _, deps := range c.RPC.GetPropertyDependencies() {
+		for _, urn := range deps.GetUrns() {
+			if !seen[urn] {
+				seen[urn] = true
+				urns = append(urns, urn)
+			}
+		}
+	}
+	return urns
+}
+
 func TestNatsServiceRefusesASubnetListWithoutItsVpc(t *testing.T) {
 	args := exampleArgs()
 	args.VpcId = nil

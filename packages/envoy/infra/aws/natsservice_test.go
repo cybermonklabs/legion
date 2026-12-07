@@ -82,15 +82,47 @@ const (
 	subnetsVpc     = "example-subnet-vpc"
 )
 
+// localZone is an opted-in Local Zone of the mocks' region.
+const localZone = providerRegion + "-lax-1a"
+
+// availabilityZonesOnly reports whether a zones read filters opt-in-status to
+// opt-in-not-required, which lists Availability Zones alone.
+func availabilityZonesOnly(args resource.PropertyMap) bool {
+	filters, ok := args["filters"]
+	if !ok || !filters.IsArray() {
+		return false
+	}
+	for _, f := range filters.ArrayValue() {
+		filter := f.ObjectValue()
+		if filter["name"].StringValue() != "opt-in-status" {
+			continue
+		}
+		for _, v := range filter["values"].ArrayValue() {
+			if v.StringValue() == "opt-in-not-required" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // mockAnswer answers an invoke as the AWS provider would.
 func mockAnswer(args pulumi.MockCallArgs) (resource.PropertyMap, error) {
 	switch args.Token {
 	case "aws:index/getRegion:getRegion":
 		return resource.PropertyMap{"region": resource.NewProperty(providerRegion), "name": resource.NewProperty(providerRegion)}, nil
 	case "aws:index/getAvailabilityZones:getAvailabilityZones":
-		return resource.PropertyMap{"names": resource.NewProperty([]resource.PropertyValue{
-			resource.NewProperty(providerRegion + "a"), resource.NewProperty(providerRegion + "b"), resource.NewProperty(providerRegion + "c"),
-		})}, nil
+		// The region's opted-in Local Zone sorts first, as us-west-2-lax-1a does before us-west-2a,
+		// and only a filter on opt-in-status leaves it out, as DescribeAvailabilityZones does.
+		names := []string{localZone, providerRegion + "a", providerRegion + "b", providerRegion + "c"}
+		if availabilityZonesOnly(args.Args) {
+			names = names[1:]
+		}
+		values := make([]resource.PropertyValue, len(names))
+		for i, n := range names {
+			values[i] = resource.NewProperty(n)
+		}
+		return resource.PropertyMap{"names": resource.NewProperty(values)}, nil
 	case "aws:ec2/getVpc:getVpc":
 		return resource.PropertyMap{"id": args.Args["id"], "cidrBlock": resource.NewProperty(namedVpcCidr)}, nil
 	case "aws:ec2/getSubnet:getSubnet":

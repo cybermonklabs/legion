@@ -362,9 +362,9 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 	if args.WaitForSteadyState != nil {
 		serviceArgs.WaitForSteadyState = pulumi.Bool(*args.WaitForSteadyState)
 	}
-	mountTargets := append(append([]pulumi.Resource{}, data.mountTargets...), tsnet.mountTargets...)
+	waits := append(append(append([]pulumi.Resource{}, data.mountTargets...), tsnet.mountTargets...), network.egress()...)
 	service, err := ecs.NewService(ctx, name+"-service", serviceArgs,
-		append(slices.Clip(child), pulumi.DependsOn(mountTargets))...)
+		append(slices.Clip(child), pulumi.DependsOn(waits))...)
 	if err != nil {
 		return nil, err
 	}
