@@ -259,6 +259,18 @@ func waitReason(defect record.Defect) record.WaitReason {
 		Since: defect.ReportedAt}
 }
 
+// The causes of a newest read of an issue's checks that holds no answer to read, as a look's task
+// (lookChecksOf) and the close's wait (unreadCause) both give them: no read stored, a read that
+// failed (readFailedCause, with why), and an answer that does not decode. The close's wait
+// appends " since the merge" to noReadCause.
+const (
+	noReadCause        = "no read of the checks"
+	undecodedReadCause = "the read's answer does not decode"
+)
+
+// readFailedCause is the cause of a stored read that failed, with what the read said of why.
+func readFailedCause(failure string) string { return "the read failed: " + failure }
+
 // unreadCause is why the newest read does not count: none since the entry, a failed one, one in
 // flight across the entry, an answer that does not decode, or checks whose bases name no merge
 // commit of the newest merge, with what Dispatch said of each where it said anything.
@@ -266,13 +278,13 @@ func unreadCause(issue record.Issue, view closeView) string {
 	read := view.facts.Read
 	switch {
 	case read == nil:
-		return "no read of the checks since the merge"
+		return noReadCause + " since the merge"
 	case read.Failure != "":
-		return "the read failed: " + read.Failure
+		return readFailedCause(read.Failure)
 	case !read.ReadAt.After(view.facts.Entered):
 		return "the read began before the entry into verifying"
 	case view.answer == nil:
-		return "the read's answer does not decode"
+		return undecodedReadCause
 	}
 	var said []string
 	for _, check := range view.answer.Results.Checks {
@@ -355,8 +367,14 @@ func closeReadAgain(now time.Time, unreadSince time.Time) time.Time {
 // The merge ends the change it merged (changeMerged), whose reasons it marks merged, and it records
 // whether the merger's completion of the generation that merged is still owed
 // (Issue.MergerCompletionOwed), which a next change waits for (changeDue) and which lets the merger
-// report a defect in verifying until it lands (mayReportDefect).
+// report a defect in verifying until it lands (mayReportDefect). The move out of merging also ends
+// the slot binding of the approval (endSlotBinding): verifying holds no slot (record.MainRule), and
+// a binding left live there would mark a start in retro, an implementer's phase while the issue
+// waits (phase.RoleFor), for a slot no pass gives.
 func (e *Engine) enterVerifying(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, place record.TaskPlace, handoff record.PhaseRow, pr *record.PullRequest) error {
+	if err := e.endSlotBinding(ctx, tx, &s.issue); err != nil {
+		return err
+	}
 	now := e.now()
 	ended, err := e.mergedEntry(ctx, tx, &s, pr, now)
 	if err != nil {
