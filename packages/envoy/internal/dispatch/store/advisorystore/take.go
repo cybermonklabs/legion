@@ -164,6 +164,14 @@ func DrainDeliveryChanges(ctx context.Context, q RowQuerier, limit int64) (int64
 	return moved, err
 }
 
+// LogPullRequestChange calls delivery_change_log for the pull request number of repo, which takes
+// the change log's lock in SQL, untimed, and logs a change of the pull request's delivery row whose
+// time before and after is mergedAt. Pass the transaction of the write the change records.
+func LogPullRequestChange(ctx context.Context, q Execer, repo string, number int, mergedAt time.Time) error {
+	_, err := q.Exec(ctx, logPullRequestChangeSQL, repo, number, mergedAt)
+	return err
+}
+
 func LockLegionObservations() Take {
 	return take(&LegionObservations, Exclusive, Transaction, "", ObservationsLockKey)
 }

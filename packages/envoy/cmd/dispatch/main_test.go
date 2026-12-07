@@ -2813,9 +2813,9 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 	// A live process of this build, and none of an earlier build: its pass would narrow again.
 	var serving string
 	if err := database.Pool.QueryRow(ctx, `
-		insert into server_processes (instance, commit, signing_keys, keyword_spec_vectors)
-		values (gen_random_uuid(), 'restore0commit', '{fingerprint}', $1) returning instance::text`,
-		processes.KeywordSpecVectors).Scan(&serving); err != nil {
+		insert into server_processes (instance, commit, signing_keys, keyword_spec_vectors, owner_lock_protocol)
+		values (gen_random_uuid(), 'restore0commit', '{fingerprint}', $1, $2) returning instance::text`,
+		processes.KeywordSpecVectors, store.OwnerLockProtocol).Scan(&serving); err != nil {
 		t.Fatalf("add a live server process of this build: %v", err)
 	}
 	code, out := runKeywordVersionsRestore(t, database)
