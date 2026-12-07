@@ -9,8 +9,6 @@ import {
 import { blockSchemaRead } from "./block-schema";
 import { gitEnvironment } from "./case-patch";
 import {
-  ASK_GLUE_SOURCES,
-  askGlue,
   buildDispatchBlocks,
   type CapturedAsk,
   type DispatchBlocks,
@@ -19,6 +17,7 @@ import {
   type ParsedText,
 } from "./dispatch-blocks";
 import { BUILD_ENVIRONMENT, environmentOf } from "./dispatch-blocks-environment";
+import { ASK_GLUE_SOURCES, askGlue } from "./dispatch-blocks-glue";
 import { capturedAnswer, dispatchIssue, repositoryParser, send } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import { withGoOverlay } from "./go-overlay";

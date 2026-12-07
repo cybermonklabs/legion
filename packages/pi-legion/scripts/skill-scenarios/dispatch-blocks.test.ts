@@ -17,18 +17,20 @@ import { z } from "zod";
 import {
   buildDispatchBlocks,
   DispatchBlocks,
-  docsGlueForm,
   ENVOY_MODULE,
-  glueForm,
   keptDispatchBlocks,
   openDispatchBlocks,
+} from "./dispatch-blocks";
+import { BUILD_ENVIRONMENT } from "./dispatch-blocks-environment";
+import {
+  docsGlueForm,
+  glueForm,
   parserDeclarations,
   ROLE_NAME_GLUE_SOURCES,
   roleNameGlue,
   VERSION_BLOCKS_GLUE_SOURCES,
   versionBlocksGlue,
-} from "./dispatch-blocks";
-import { BUILD_ENVIRONMENT } from "./dispatch-blocks-environment";
+} from "./dispatch-blocks-glue";
 import { repositoryParser } from "./dispatch-fixtures";
 import { SCRIPT_RUN } from "./test-limit";
 

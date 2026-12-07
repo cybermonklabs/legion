@@ -17,8 +17,8 @@ import {
   keptDispatchBlocks,
   openDispatchBlocks,
   type ParsedText,
-  SOURCE_FILES,
 } from "./dispatch-blocks";
+import { SOURCE_FILES } from "./dispatch-blocks-glue";
 import { artifactSlug } from "./dispatch-model";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { type PlanTask, planTasks, type StoredText } from "./plan-tasks";

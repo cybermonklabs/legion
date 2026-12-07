@@ -70,7 +70,7 @@
  *
  * A known difference of a case whose parser was built with the docs glue's form for a docs package
  * that declares none of SeedRendering, ReplacementRendering, refuseCICheckText and
- * introducedCIChecks (dispatch-blocks.ts DOCS_GLUE_SOURCES): such a package holds a `:::check`
+ * introducedCIChecks (dispatch-blocks-glue.ts DOCS_GLUE_SOURCES): such a package holds a `:::check`
  * block a write adds or changes to the rule of a check block's own attributes only inside
  * refuseCICheckBlocks (docs/ci_check.go), a step that reads the database, which the parser leaves
  * out, so the stand-in stores such a write without that rule. Each such write names on its line
@@ -121,7 +121,8 @@ import { badRequestPath, goPathSegments } from "./go-request-path";
 import { parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { planTasks, type StoredText } from "./plan-tasks";
-import { type AnsweredWorld, type HeldDocument, parsedText, RunMemory } from "./replay-memory";
+import { parsedText } from "./replay-document-reads";
+import { type AnsweredWorld, type HeldDocument, RunMemory } from "./replay-memory";
 import { goQuote, isJson, type Json, text, tokenOf } from "./replay-values";
 import type { ApprovalPath, DispatchCodeRefusal } from "./scored-runs-contracts";
 import { notCapturedAnswer, recordedWriteRefusal } from "./stand-in-answers";
@@ -242,7 +243,7 @@ function markSpecWriter(parser: DispatchParser, met: MetPaths): void {
 /** The role a Markdown upload of `kind` under `name` on issue `key` makes `artifact`, a file or an
  *  image the name finds whose kind is another, play as that role's document, as Dispatch's upload
  *  route converts such a file (api/artifacts.go storeArtifact) where the case's parser was built at
- *  a checkout that holds that conversion (dispatch-blocks.ts parserDeclarations
+ *  a checkout that holds that conversion (dispatch-blocks-glue.ts parserDeclarations
  *  `roleFileConversion`): the role Dispatch's own documentRole gives the artifact's slug for the
  *  upload's kind, for an upload that is not `blank`. Every other change of kind is refused 400
  *  ARTIFACT_KIND_MISMATCH by Dispatch's own artifactKindMismatch: a document never becomes a file,

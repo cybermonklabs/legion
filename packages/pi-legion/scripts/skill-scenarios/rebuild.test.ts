@@ -2738,7 +2738,7 @@ test("rebuild gives a planning case's filings the keys its real turn got, then i
 // parser, or with none, rather than refused naming why; or a run of a case whose writes are
 // answered whose record does not name the commit its parser was built from, the form of its glue
 // and the form of its docs glue. The fixture's checkout of the case's commit holds no envoy module,
-// so it declares no writeHandlerError for the glue to call (dispatch-blocks.ts glueForm) and the
+// so it declares no writeHandlerError for the glue to call (dispatch-blocks-glue.ts glueForm) and the
 // program cannot be built there; the control is the tests' parser, built from this repository, of
 // a case that names this repository's commit as the one Dispatch served.
 test("a run builds its Dispatch parser at the case's commit, fails on one it cannot build, and names the commit", async () => {

@@ -10,7 +10,8 @@ import {
   send,
 } from "./dispatch-fixtures";
 import type { CapturedRead } from "./owner-cases-contracts";
-import { type HeldDocument, parsedText, RunMemory } from "./replay-memory";
+import { parsedText } from "./replay-document-reads";
+import { type HeldDocument, RunMemory } from "./replay-memory";
 import { isJson, type Json } from "./replay-values";
 import { ReplayWrites } from "./replay-writes";
 import type { ParserDeclarations } from "./scored-runs-contracts";
