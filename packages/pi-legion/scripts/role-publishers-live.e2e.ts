@@ -200,8 +200,13 @@ test("the real listener decides each role publisher live row", async () => {
       expect(first).toEqual({ evidenceWritten: true, ownerTold: false });
       const initial = await observed();
       expect(initial.sends.length).toBeGreaterThan(0);
-      expect(initial.sends[0]?.status).toBe(scenario.expectedStatus);
-      expect(initial.sends[0]?.code).toBe(scenario.expectedCode);
+      // Row a's rule is a 5xx, and row e's a 202 kept; the case's expected status and code are
+      // exact only for the refusals of b, c and d. A 202's body names its reason as kept_reason,
+      // so its code (code, else reason) is empty, and the case's expected code is that reason.
+      if (row === "b" || row === "c" || row === "d") {
+        expect(initial.sends[0]?.status).toBe(scenario.expectedStatus);
+        expect(initial.sends[0]?.code).toBe(scenario.expectedCode);
+      }
 
       if (row === "a") {
         expect(initial.sends[0]?.status).toBeGreaterThanOrEqual(500);
@@ -235,6 +240,12 @@ test("the real listener decides each role publisher live row", async () => {
       } else {
         expect(initial.sends).toHaveLength(1);
         expect(initial.sends[0]?.status).toBe(202);
+        const kept = JSON.parse(initial.sends[0]?.body ?? "{}") as {
+          kept?: boolean;
+          kept_reason?: string;
+        };
+        expect(kept.kept).toBe(true);
+        expect(kept.kept_reason).toBe(scenario.expectedCode);
         expect(initial.stored).toHaveLength(0);
         expect(initial.delivered).toHaveLength(0);
         expect(initial.kept).toHaveLength(1);
@@ -275,8 +286,12 @@ test("the real listener decides each role publisher live row", async () => {
         expect(send.status).toBe(httpAttempts[index]?.status);
         expect(notices[index]?.input).toEqual(notices[0]?.input);
       }
+      // The listener keys a publish "publish.<idempotency key>" (api.go, publishHandler), and a
+      // role forward of it RoleForwardDedupePrefix and that key (contracts.RoleForwardDedupeKey):
+      // the kept copy carries the first, the stored and delivered forward the second.
+      const publishKey = `publish.${key}`;
       for (const frame of [...final.stored, ...final.kept, ...final.delivered]) {
-        expect(frame.key).toBe(key);
+        expect([publishKey, `envoy.role.forward.${publishKey}`]).toContain(frame.key);
         expect(frame.eventId.length).toBeGreaterThan(0);
       }
       const refusals = logs.filter((line) => line.message === refusedLine);

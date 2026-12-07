@@ -332,11 +332,13 @@ Each item below names a script, then what it proves.
   Set `LEGION_TEST_PG_DSN` to that loopback test server, with permission to create and drop databases, and `TMPDIR` to the Job's scratch volume.
   Needs `go`, `bun`, `curl`, `jq`, `flock`, `python3` with libpq, GNU coreutils, and download access for the Go and Bun dependencies.
   The script builds the listener and e2e Go driver from the checkout and installs the checkout's pinned `nats-server`; `ROLE_PUBLISH_NATS_BIN` may name an already built copy.
-  All three NATS client, monitoring and route ports, the fault proxy, the control service and both listener HTTP sockets are kernel-chosen ports bound on loopback.
+  The NATS client and monitoring ports, the fault proxy, the control service and both listener HTTP sockets are kernel-chosen ports bound on loopback.
+  The three NATS route ports are picked unanswered below the kernel's ephemeral range, since every cluster member must name every route at its start.
   No Docker, model credential, shared NATS server or live sessions database is used.
-  `ROLE_PUBLISH_WORK` may name the run's scratch directory and `ROLE_PUBLISH_GO_LOCK` its compile lock.
+  `ROLE_PUBLISH_WORK` may name the run's build scratch (binaries, NATS stores, configs), `ROLE_PUBLISH_EVIDENCE` its logs and verdicts alone (default `ROLE_PUBLISH_WORK/evidence`), so a Job uploads the evidence without the build scratch, and `ROLE_PUBLISH_GO_LOCK` its compile lock.
   Every Go compile takes that lock with `GOGC=20`, `GOMAXPROCS=2`, `-p 1`, `-gcflags='all=-N -l -dwarf=false'` and `-ldflags='-w -s'`.
-  The script retains evidence under `ROLE_PUBLISH_WORK/evidence`, preserves every test command's exit status, requires each named test's verdict and prints one verdict per case and publisher.
+  The script keeps its evidence under `ROLE_PUBLISH_EVIDENCE`, preserves every test command's exit status, requires each named test's verdict and prints one verdict per case and publisher.
+  `--nats-only` boots the three-server cluster, proves its meta group formed, and stops it, with no Go build, Bun or PostgreSQL when `ROLE_PUBLISH_NATS_BIN` names a `nats-server`.
   It exits 0 only when every live row and the four contract tests pass.
 
 - `verification-results.sh`

@@ -4,7 +4,9 @@
 # jq, flock, python3 and GNU coreutils. All services bind kernel-chosen loopback
 # ports. LEGION_TEST_PG_DSN must name a disposable loopback test server with
 # permission to create and drop databases; never use the live sessions database.
-# ROLE_PUBLISH_WORK optionally names a scratch directory to retain all evidence.
+# ROLE_PUBLISH_WORK optionally names the build scratch (binaries, NATS stores, configs), and
+# ROLE_PUBLISH_EVIDENCE the directory of logs and verdicts alone (default $work/evidence), so a
+# Job uploads ROLE_PUBLISH_EVIDENCE and not the build scratch.
 #
 #   role-publishers-retry.sh               the whole rig
 #   role-publishers-retry.sh --nats-only   boot the three-server JetStream cluster alone, prove
@@ -25,7 +27,7 @@ esac
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 work=${ROLE_PUBLISH_WORK:-$(mktemp -d "${TMPDIR:?set TMPDIR to a scratch volume}/role-publishers.XXXXXX")}
-evidence=$work/evidence
+evidence=${ROLE_PUBLISH_EVIDENCE:-$work/evidence}
 timeout_hook=
 db_host='' control_pid='' listener_pid='' open_listener_pid='' listener_port='' open_port=''
 mkdir -p "$work/bin" "$work/home" "$evidence/logs"
@@ -61,8 +63,8 @@ pids=()
 cleanup() {
   local pid
   for pid in "${pids[@]}"; do stop_pid "$pid"; done
-  # Scratch and logs are deliberately retained. Remove only this run's exact
-  # ROLE_PUBLISH_WORK path after collecting its evidence.
+  # Scratch and evidence are deliberately retained. Remove only this run's exact
+  # ROLE_PUBLISH_WORK path after collecting ROLE_PUBLISH_EVIDENCE.
 }
 trap cleanup EXIT
 

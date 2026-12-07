@@ -970,11 +970,28 @@ func rpDaemonCase(t *testing.T, control string, flow roleFlow, scenario rpCase) 
 		if len(errorsLogged) != 1 {
 			t.Fatalf("final refusal ERROR lines = %v, want one", errorsLogged)
 		}
-		if !lineNames(errorsLogged[0], regexp.MustCompile(`\b`+strconv.Itoa(status)+`\b`)) {
-			t.Errorf("ERROR %v names no status %d", errorsLogged[0], status)
-		}
-		if code := first.Sends[0].Code; code != "" && !lineNames(errorsLogged[0], regexp.MustCompile(regexp.QuoteMeta(code))) {
-			t.Errorf("ERROR %v names no code %s", errorsLogged[0], code)
+		if scenario.Row == "b" {
+			// The 409 stream_refused ends each row on the executor's own stream-refusal
+			// line (notify.ErrStreamRefused), which names the refusal by the listener's
+			// own words, as B0's 409_stream_refused row holds it: the status and the code
+			// are read from the wire above, and row c's rule that the line names them
+			// is the rule of every other final 4xx.
+			var refusal struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal([]byte(first.Sends[0].Body), &refusal); err != nil || refusal.Error == "" {
+				t.Fatalf("the listener's 409 %q names no error: %v", first.Sends[0].Body, err)
+			}
+			if !lineNames(errorsLogged[0], regexp.MustCompile(regexp.QuoteMeta(refusal.Error))) {
+				t.Errorf("ERROR %v does not name the listener's refusal %q", errorsLogged[0], refusal.Error)
+			}
+		} else {
+			if !lineNames(errorsLogged[0], regexp.MustCompile(`\b`+strconv.Itoa(status)+`\b`)) {
+				t.Errorf("ERROR %v names no status %d", errorsLogged[0], status)
+			}
+			if code := first.Sends[0].Code; code != "" && !lineNames(errorsLogged[0], regexp.MustCompile(regexp.QuoteMeta(code))) {
+				t.Errorf("ERROR %v names no code %s", errorsLogged[0], code)
+			}
 		}
 		if len(observed.Stored)+len(observed.Kept)+len(observed.Delivered) != 0 {
 			t.Errorf("refused notice has copies: %+v", observed)
