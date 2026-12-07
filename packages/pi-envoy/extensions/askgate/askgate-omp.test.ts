@@ -1,19 +1,24 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { chmod, mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import {
+  type Block,
   type Cleanup,
+  call,
   deliveryFor,
   messageStream,
   ompRoot,
   type Request,
   serveStandin,
   spawnRpc,
+  toolResultsIn,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import charterFrame from "./askgate-system.md" with { type: "text" };
 import ruleFrame from "./rule-check-system.md" with { type: "text" };
@@ -55,8 +60,12 @@ const isRuleRequest = (request: Request): boolean =>
 const ask = (dispatch: string) =>
   `${dispatch} ask --issue DSP-1 --question 'Ship the release today?'`;
 
-/** One tool call of the scripted model turn. */
-type Block = { type: "tool_use"; name: string; input: Record<string, unknown> };
+/**
+ * One later turn of the scripted model: its tool call, built from the Messages request that asks
+ * for it, which holds the previous turn's tool results (`toolResultsIn`). It may change files on
+ * disk first, so that the call it gives finds what the case staged.
+ */
+type LaterTurn = (dispatch: string, request: Request) => Block | Promise<Block>;
 
 /** The real `dispatch` CLI's entry, which a case runs from source through a shim. */
 const CLI_ENTRY = path.join(
@@ -75,22 +84,31 @@ const DISPATCH_TOKEN = fixtureSecret("dsp");
 
 /**
  * One real session: a `dispatch` on disk, a stand-in model that answers `gateAnswer` to every
- * charter request, no match to every rules request, and `firstTurn(dispatch)` to the session's
- * first turn, then one prompt run to its end.
+ * charter request, no match to every rules request, `firstTurn(dispatch)` to the session's first
+ * turn, each of `laterTurns` in order to the turns after it and a line of text to the turn after
+ * those, then one prompt run to its end. A later turn that throws gets that line of text instead,
+ * so the session ends at once, and the case fails with its error once it has.
  * The `dispatch` is a stand-in whose --dry-run prints the arguments and whose send prints that it
  * sent, or, with `cli: "real"`, a shim that runs the real CLI from source against the fake Dispatch
- * the stand-in serves, which records each ask it takes. `envoyJson` is the session's envoy.json and
- * `config` lines are added to the profile's config.yml. `files` are written into the root, beside
- * `bin/`, before the session starts, and `dispatchUrl` names another fake Dispatch. Gives back every
- * request the stand-in took and where the session file landed.
+ * the stand-in serves, which records each ask it takes. With `captureMarkers`, that shim first
+ * copies every marker file in the CLI state root's marker stores into that directory, so the case
+ * reads the marker the gate minted for a call after the CLI has consumed (removed) it.
+ * `envoyJson` is the session's envoy.json and `config` lines are added to the profile's
+ * config.yml. `files` are written into the root, beside `bin/`, and `skills` into the profile's
+ * user skills directory, each at its path relative to it, before the session starts, and omp then
+ * starts with skill discovery on (`spawnRpc`'s `skills`). `dispatchUrl` names another fake
+ * Dispatch. Gives back every request the stand-in took and where the session file landed.
  */
 async function runSession(options: {
   gateAnswer: string;
   firstTurn: (dispatch: string) => Block;
+  laterTurns?: readonly LaterTurn[];
   cli?: "standin" | "real";
+  captureMarkers?: string;
   envoyJson?: string;
   config?: readonly string[];
   files?: Readonly<Record<string, string>>;
+  skills?: Readonly<Record<string, string>>;
   dispatchUrl?: string;
   /** OMP_ASKGATE for the session: unset leaves the defaults, block for a verdict, warn for checks. */
   mode?: "warn" | "block";
@@ -106,7 +124,24 @@ async function runSession(options: {
   await writeFile(
     dispatch,
     options.cli === "real"
-      ? `#!/bin/sh\nexport BUN_RUNTIME_TRANSPILER_CACHE_PATH=${bunCacheOff.BUN_RUNTIME_TRANSPILER_CACHE_PATH}\nexec "${process.execPath}" "${CLI_ENTRY}" "$@"\n`
+      ? [
+          "#!/bin/sh",
+          `export BUN_RUNTIME_TRANSPILER_CACHE_PATH=${bunCacheOff.BUN_RUNTIME_TRANSPILER_CACHE_PATH}`,
+          ...(options.captureMarkers === undefined
+            ? []
+            : [
+                // The CLI state root as the CLI reads it (`sessionStateRoot`): here envoy.ts names
+                // it in DISPATCH_STATE_DIR, under the profile's home. In it each process's store,
+                // `askgate/<owner>/markers/`, whose temporary files start with a dot, which `*`
+                // does not match.
+                `state="\${DISPATCH_STATE_DIR:-\${XDG_STATE_HOME:-$HOME/.local/state}/dispatch}"`,
+                'for marker in "$state"/askgate/*/markers/*; do',
+                `  if [ -f "$marker" ]; then cp "$marker" "${options.captureMarkers}/"; fi`,
+                "done",
+              ]),
+          `exec "${process.execPath}" "${CLI_ENTRY}" "$@"`,
+          "",
+        ].join("\n")
       : [
           "#!/bin/sh",
           'case " $* " in',
@@ -120,9 +155,15 @@ async function runSession(options: {
   await writeFile(path.join(root, "envoy.json"), options.envoyJson ?? "{}\n");
   for (const [name, text] of Object.entries(options.files ?? {}))
     await writeFile(path.join(root, name), text);
+  for (const [name, text] of Object.entries(options.skills ?? {})) {
+    const file = path.join(home, ".omp", "agent", "skills", name);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, text);
+  }
 
   let turns = 0;
-  const { requests, base } = serveStandin(cleanup, (url, body) => {
+  let turnFailure: { error: unknown } | undefined;
+  const { requests, base } = serveStandin(cleanup, async (url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
       if (isRuleRequest({ path: url.pathname, body }))
         return new Response(
@@ -133,9 +174,23 @@ async function runSession(options: {
         return new Response(messageStream([{ type: "text", text: options.gateAnswer }], "gate"), {
           headers: { "content-type": "text/event-stream" },
         });
+      // A request that offers no tool is no turn of the session but a side call of the host's:
+      // with skills on, the call that turns each skill's description into the catalog's one-line
+      // hint, sent as the session starts.
+      if (!Array.isArray(body.tools) || body.tools.length === 0)
+        return new Response(messageStream([{ type: "text", text: "A hint." }], "side"), {
+          headers: { "content-type": "text/event-stream" },
+        });
       turns += 1;
-      const blocks =
-        turns === 1 ? [options.firstTurn(dispatch)] : [{ type: "text" as const, text: "Asked." }];
+      const later = options.laterTurns?.[turns - 2];
+      let blocks: readonly Block[] = [{ type: "text", text: "Asked." }];
+      if (turns === 1) blocks = [options.firstTurn(dispatch)];
+      else if (later !== undefined && turnFailure === undefined)
+        try {
+          blocks = [await later(dispatch, { path: url.pathname, body })];
+        } catch (error) {
+          turnFailure = { error };
+        }
       return new Response(messageStream(blocks, `turn_${turns}`), {
         headers: { "content-type": "text/event-stream" },
       });
@@ -165,7 +220,17 @@ async function runSession(options: {
       ...deliveryFor(url.pathname, body, id),
     });
   });
-  await writeStandinProfile(home, base, options.config ?? []);
+  // With skills on, the session would also load every skill the plugin serves (the repository's
+  // `skills/`, `resources_discover` in envoy.ts); `includeSkills` keeps only the case's own.
+  const skillNames = [
+    ...new Set(Object.keys(options.skills ?? {}).map((name) => name.split("/")[0])),
+  ];
+  await writeStandinProfile(home, base, [
+    ...(options.config ?? []),
+    ...(skillNames.length === 0
+      ? []
+      : ["skills:", `  includeSkills: ${JSON.stringify(skillNames)}`]),
+  ]);
 
   let runEnded = Promise.withResolvers<void>();
   const rpc = spawnRpc(
@@ -175,6 +240,7 @@ async function runSession(options: {
       home,
       workspace,
       sessions,
+      skills: options.skills !== undefined,
       env: {
         ENVOY_URL: base,
         DISPATCH_URL: options.dispatchUrl ?? base,
@@ -197,6 +263,7 @@ async function runSession(options: {
   rpc.send({ type: "prompt", message: "Ask whether to ship." });
   await settled("the prompt's run to end", Promise.race([runEnded.promise, rpc.closed]));
   await rpc.end();
+  if (turnFailure !== undefined) throw turnFailure.error;
   return { requests, sessions };
 }
 
@@ -353,44 +420,51 @@ test.skipIf(omp === undefined && !onActions)(
   }
 );
 
+/** A fake Dispatch that takes a markdown upload to DSP-1 and records the bytes of each, behind
+ *  Dispatch's keyed layer (`keyedLayer`), so each 2xx names the write's key back as Dispatch's own
+ *  answers do. Gives back its URL and the uploads, in order. */
+function uploadFake(): { readonly url: string; readonly uploads: readonly string[] } {
+  const uploads: string[] = [];
+  const fake = Bun.serve({
+    port: 0,
+    fetch: keyedLayer(async (request: globalThis.Request) => {
+      const route = new URL(request.url).pathname;
+      // The upload of a Markdown --path file first asks the file round trip about its bytes
+      // (POST /api/v1/markdown/file-round-trip), which this fake answers 503 below, so the
+      // check goes unchecked and the upload goes on. It then reads the issue's own documents
+      // before it posts, so it can refuse a name the issue already carries, and an empty list
+      // lets it through.
+      if (request.method === "GET" && route === "/api/v1/issues/DSP-1/artifacts") {
+        return Response.json([]);
+      }
+      if (request.method === "POST" && route === "/api/v1/issues/DSP-1/artifacts") {
+        const file = (await request.formData()).get("file");
+        uploads.push(file instanceof Blob ? await file.text() : "");
+        return Response.json({
+          artifact: { id: "artifact-1", issue_key: "DSP-1", name: "brief.md", slug: "brief-md" },
+          version: { number: 1 },
+        });
+      }
+      // An unavailable open-asks read arms no run-end self-check.
+      return new Response("unavailable", { status: 503 });
+    }),
+  });
+  cleanup.push(() => fake.stop(true));
+  return { url: `http://127.0.0.1:${fake.port}`, uploads };
+}
+
 // The review of the marker design at cf3f1e021, C1: the gate bound an upload's marker to its own
 // review input, so the CLI refused every reviewed markdown upload by `--path`. The fake Dispatch
-// here takes the upload's form and records the file's bytes, behind Dispatch's keyed layer
-// (`keyedLayer`), so each 2xx names the write's key back as Dispatch's own answers do.
+// here takes the upload's form and records the file's bytes (`uploadFake`).
 test.skipIf(omp === undefined && !onActions)(
   "the real CLI: a markdown upload by --path is reviewed, carries its marker and posts its bytes once",
   async () => {
     const brief = "# Brief\n\nShip the release today.\n";
-    const uploads: string[] = [];
-    const fake = Bun.serve({
-      port: 0,
-      fetch: keyedLayer(async (request: globalThis.Request) => {
-        const route = new URL(request.url).pathname;
-        // The upload of a Markdown --path file first asks the file round trip about its bytes
-        // (POST /api/v1/markdown/file-round-trip), which this fake answers 503 below, so the
-        // check goes unchecked and the upload goes on. It then reads the issue's own documents
-        // before it posts, so it can refuse a name the issue already carries, and an empty list
-        // lets it through.
-        if (request.method === "GET" && route === "/api/v1/issues/DSP-1/artifacts") {
-          return Response.json([]);
-        }
-        if (request.method === "POST" && route === "/api/v1/issues/DSP-1/artifacts") {
-          const file = (await request.formData()).get("file");
-          uploads.push(file instanceof Blob ? await file.text() : "");
-          return Response.json({
-            artifact: { id: "artifact-1", issue_key: "DSP-1", name: "brief.md", slug: "brief-md" },
-            version: { number: 1 },
-          });
-        }
-        // An unavailable open-asks read arms no run-end self-check.
-        return new Response("unavailable", { status: 503 });
-      }),
-    });
-    cleanup.push(() => fake.stop(true));
+    const fake = uploadFake();
     const { requests, sessions } = await runSession({
       cli: "real",
       gateAnswer: '{"decision":"allow"}',
-      dispatchUrl: `http://127.0.0.1:${fake.port}`,
+      dispatchUrl: fake.url,
       files: { "brief.md": brief },
       firstTurn: (dispatch) => ({
         type: "tool_use",
@@ -400,13 +474,329 @@ test.skipIf(omp === undefined && !onActions)(
         },
       }),
     });
-    expect(uploads).toEqual([brief]);
+    expect(fake.uploads).toEqual([brief]);
     // The command's own line that the upload is stored: a command that failed after its post
     // (an answer that names no key back, say) still posted the bytes once.
     expect(lastTurn(requests)).toContain("Uploaded brief.md as version 1");
     expect(lastTurn(requests)).not.toContain("was not called");
     expect(await gateEntries(sessions)).toMatchObject([
       { tool: "dispatch_artifact", outcome: "verdict", decision: "allow" },
+    ]);
+  }
+);
+
+// Internal URLs as a gated write's file operand, in a real session in block mode with the real CLI
+// and a fake Dispatch. For a `local://` file and the caller's own `artifact://` file, the path
+// AskGate read, which the marker it minted names, is the path the bash tool gives the command
+// (`realpath` of the URL in a bash call of the same session), and AskGate found it from the
+// caller's own context: the CLI consumes that marker and posts the file's bytes once. A
+// `skill://` file is refused, since its path depends on session state the extension context does
+// not give, and so are a `local://` link to it and a `local://` URL with a `..` segment. What these
+// rows do not cover: `agent://`, `memory://`, `vault://` and `attachment://` are refused the same
+// way as `skill://`, which the unit rows of askgate.test.ts show.
+/** Where the shim of a row that reads the gate's marker copies it (`captureMarkers`). */
+const markerCaptures = temporaryDirectories("askgate-markers-");
+/** A user skill of the test's home, with a file beside its SKILL.md. */
+const SKILL = "askgate-question";
+const SKILL_FILES = {
+  [`${SKILL}/SKILL.md`]: `---\nname: ${SKILL}\ndescription: A question kept beside a skill.\n---\n\n# Question\n`,
+  [`${SKILL}/question.md`]: "Ship the release today?",
+};
+
+/** The text of the previous turn's one tool call, which `request` carries back; a call that
+ *  failed, or none, throws, naming what came back. */
+function previousResult(request: Request): string {
+  const result = toolResultsIn(request).at(-1);
+  if (result === undefined || result.is_error)
+    throw new Error(`the previous turn's call gave no result: ${JSON.stringify(result)}`);
+  return result.text;
+}
+
+/** The sha256 of a file's bytes, as a marker binds it. */
+const fileSha256 = async (file: string) =>
+  createHash("sha256")
+    .update(await readFile(file))
+    .digest("hex");
+
+/** The `files` of the one marker the shim copied into `capture`: the gate mints one for the call,
+ *  and the shim copies it before the CLI consumes it. */
+async function capturedMarkerFiles(capture: string): Promise<unknown> {
+  const names = await readdir(capture);
+  expect(names).toHaveLength(1);
+  const marker: unknown = JSON.parse(await readFile(path.join(capture, names[0] ?? ""), "utf8"));
+  return typeof marker === "object" && marker !== null && "files" in marker
+    ? marker.files
+    : undefined;
+}
+
+test.skipIf(omp === undefined && !onActions)(
+  "the real CLI: a dispatch ask by --question-file local://q.md, a file the file tool wrote, posts its text once, and its marker names the path the bash tool gives the command",
+  async () => {
+    const question = "Ship the release today?";
+    const capture = markerCaptures();
+    let located = "";
+    const { requests, sessions } = await runSession({
+      cli: "real",
+      mode: "block",
+      captureMarkers: capture,
+      gateAnswer: '{"decision":"allow"}',
+      firstTurn: () => call("write", { path: "local://q.md", content: question }),
+      laterTurns: [
+        () => call("bash", { command: "realpath local://q.md" }),
+        (dispatch, request) => {
+          located = previousResult(request).trim();
+          return call("bash", {
+            command: `${dispatch} ask --issue DSP-1 --question-file local://q.md`,
+          });
+        },
+      ],
+    });
+    expect(await gateEntries(sessions)).toMatchObject([
+      { tool: "dispatch_ask", outcome: "verdict", decision: "allow" },
+    ]);
+    expect(await readFile(located, "utf8")).toBe(question);
+    expect(
+      requests.filter((request) => request.path === ASKS).map((request) => request.body.question)
+    ).toEqual([question]);
+    expect(lastTurn(requests)).toContain(ASKED);
+    expect(lastTurn(requests)).not.toContain(REFUSED);
+    expect(await capturedMarkerFiles(capture)).toEqual([
+      { flag: "--question-file", operand: located, sha256: await fileSha256(located) },
+    ]);
+  }
+);
+
+test.skipIf(omp === undefined && !onActions)(
+  "the real CLI: a markdown upload by --path local://brief.md, a file the file tool wrote, posts its bytes once, and its marker names the path the bash tool gives the command",
+  async () => {
+    const brief = "# Brief\n\nShip the release today.\n";
+    const fake = uploadFake();
+    const capture = markerCaptures();
+    let located = "";
+    const { requests, sessions } = await runSession({
+      cli: "real",
+      mode: "block",
+      captureMarkers: capture,
+      gateAnswer: '{"decision":"allow"}',
+      dispatchUrl: fake.url,
+      firstTurn: () => call("write", { path: "local://brief.md", content: brief }),
+      laterTurns: [
+        () => call("bash", { command: "realpath local://brief.md" }),
+        (dispatch, request) => {
+          located = previousResult(request).trim();
+          return call("bash", {
+            command: `${dispatch} artifact --issue DSP-1 --name brief.md --path local://brief.md`,
+          });
+        },
+      ],
+    });
+    expect(await gateEntries(sessions)).toMatchObject([
+      { tool: "dispatch_artifact", outcome: "verdict", decision: "allow" },
+    ]);
+    expect(await readFile(located, "utf8")).toBe(brief);
+    expect(fake.uploads).toEqual([brief]);
+    expect(lastTurn(requests)).toContain("Uploaded brief.md as version 1");
+    expect(lastTurn(requests)).not.toContain("was not called");
+    expect(await capturedMarkerFiles(capture)).toEqual([
+      { flag: "--path", operand: located, sha256: await fileSha256(located) },
+    ]);
+  }
+);
+
+// The file tool refuses a name that ends in a read selector (`:1-2`), so the test process writes
+// both files into the session's local root. The bash tool peels no selector off a URL argument:
+// `local://notes.md:1-2` is the file of that name, not lines 1-2 of `notes.md`.
+test.skipIf(omp === undefined && !onActions)(
+  "the real CLI: a dispatch ask by --question-file local://notes.md:1-2 posts the text of the file of that name, not of notes.md, and its marker names the path the bash tool gives the command",
+  async () => {
+    const plain = "The text of notes.md.";
+    const suffixed = "Ship the release today?";
+    const capture = markerCaptures();
+    let root = "";
+    let located = "";
+    const { requests, sessions } = await runSession({
+      cli: "real",
+      mode: "block",
+      captureMarkers: capture,
+      gateAnswer: '{"decision":"allow"}',
+      firstTurn: () => call("bash", { command: "realpath local://" }),
+      laterTurns: [
+        async (_dispatch, request) => {
+          root = previousResult(request).trim();
+          await writeFile(path.join(root, "notes.md"), plain);
+          await writeFile(path.join(root, "notes.md:1-2"), suffixed);
+          return call("bash", { command: "realpath local://notes.md:1-2" });
+        },
+        (dispatch, request) => {
+          located = previousResult(request).trim();
+          return call("bash", {
+            command: `${dispatch} ask --issue DSP-1 --question-file local://notes.md:1-2`,
+          });
+        },
+      ],
+    });
+    expect(await gateEntries(sessions)).toMatchObject([
+      { tool: "dispatch_ask", outcome: "verdict", decision: "allow" },
+    ]);
+    expect(located).toBe(path.join(root, "notes.md:1-2"));
+    expect(
+      requests.filter((request) => request.path === ASKS).map((request) => request.body.question)
+    ).toEqual([suffixed]);
+    expect(lastTurn(requests)).toContain(ASKED);
+    expect(lastTurn(requests)).not.toContain(REFUSED);
+    expect(await capturedMarkerFiles(capture)).toEqual([
+      { flag: "--question-file", operand: located, sha256: await fileSha256(located) },
+    ]);
+  }
+);
+
+test.skipIf(omp === undefined && !onActions)(
+  "a dispatch ask by --question-file skill://<name>/question.md, a file the bash tool gives the command, is refused as unreadable and posts nothing",
+  async () => {
+    let located = "";
+    const { requests, sessions } = await runSession({
+      cli: "real",
+      mode: "block",
+      gateAnswer: '{"decision":"allow"}',
+      skills: SKILL_FILES,
+      firstTurn: () => call("bash", { command: `realpath skill://${SKILL}/question.md` }),
+      laterTurns: [
+        (dispatch, request) => {
+          located = previousResult(request).trim();
+          return call("bash", {
+            command: `${dispatch} ask --issue DSP-1 --question-file skill://${SKILL}/question.md`,
+          });
+        },
+      ],
+    });
+    // The URL names a real file, which the command would read.
+    expect(await readFile(located, "utf8")).toBe(SKILL_FILES[`${SKILL}/question.md`]);
+    expect(await gateEntries(sessions)).toMatchObject([
+      { tool: "dispatch_ask", outcome: "unreadable", decision: "revise", verdictMode: "block" },
+    ]);
+    expect(lastTurn(requests)).toContain("is an Oh My Pi `skill://` URL");
+    expect(lastTurn(requests)).toContain(`\`realpath skill://${SKILL}/question.md\``);
+    expect(asksPosted(requests)).toBe(0);
+  }
+);
+
+// The `local` handler's own lookup finds no file behind a link whose literal target is a URL,
+// and AskGate asks no other: the bash tool follows such a link into the `skill://` file, which
+// AskGate never reads.
+test.skipIf(omp === undefined && !onActions)(
+  "a dispatch ask by --question-file local://to-skill.md, a symbolic link to a skill:// URL, is refused as unreadable and posts nothing",
+  async () => {
+    let followed = "";
+    const { requests, sessions } = await runSession({
+      cli: "real",
+      mode: "block",
+      gateAnswer: '{"decision":"allow"}',
+      skills: SKILL_FILES,
+      firstTurn: () => call("bash", { command: "realpath local://" }),
+      laterTurns: [
+        async (_dispatch, request) => {
+          const root = previousResult(request).trim();
+          await symlink(`skill://${SKILL}/question.md`, path.join(root, "to-skill.md"));
+          return call("bash", { command: "realpath local://to-skill.md" });
+        },
+        (dispatch, request) => {
+          followed = previousResult(request).trim();
+          return call("bash", {
+            command: `${dispatch} ask --issue DSP-1 --question-file local://to-skill.md`,
+          });
+        },
+      ],
+    });
+    // The bash tool gives the command the skill's file.
+    expect(await readFile(followed, "utf8")).toBe(SKILL_FILES[`${SKILL}/question.md`]);
+    expect(await gateEntries(sessions)).toMatchObject([
+      { tool: "dispatch_ask", outcome: "unreadable", decision: "revise", verdictMode: "block" },
+    ]);
+    // The `local` handler's lookup found no file behind the link.
+    expect(lastTurn(requests)).toContain("which does not exist");
+    expect(asksPosted(requests)).toBe(0);
+  }
+);
+
+test.skipIf(omp === undefined && !onActions)(
+  "a dispatch ask by --question-file local://dir/../notes.md is refused as unreadable and posts nothing, though the bash tool gives the command notes.md",
+  async () => {
+    const question = "Ship the release today?";
+    let located = "";
+    const { requests, sessions } = await runSession({
+      cli: "real",
+      mode: "block",
+      gateAnswer: '{"decision":"allow"}',
+      firstTurn: () => call("write", { path: "local://notes.md", content: question }),
+      laterTurns: [
+        // `dir/` is in the local root too, so the kernel could resolve the `..` as written.
+        () => call("write", { path: "local://dir/kept.md", content: "Kept." }),
+        () => call("bash", { command: "realpath local://dir/../notes.md" }),
+        (dispatch, request) => {
+          located = previousResult(request).trim();
+          return call("bash", {
+            command: `${dispatch} ask --issue DSP-1 --question-file local://dir/../notes.md`,
+          });
+        },
+      ],
+    });
+    expect(await readFile(located, "utf8")).toBe(question);
+    expect(await gateEntries(sessions)).toMatchObject([
+      { tool: "dispatch_ask", outcome: "unreadable", decision: "revise", verdictMode: "block" },
+    ]);
+    expect(lastTurn(requests)).toContain("`realpath local://dir/../notes.md`");
+    expect(asksPosted(requests)).toBe(0);
+  }
+);
+
+// The session saves a bash call's whole output as an artifact once it passes the spill threshold
+// (`tools.artifactSpillThreshold`, in KB, 50 by default), and the result's footer names it. The row
+// lowers the threshold to 10 KB, so that `seq 1 4000`'s 18,893 bytes spill and the question stays
+// within the 32,000 characters an ask holds in Dispatch (`DISPATCH_EVENT_BODY_MAX`).
+test.skipIf(omp === undefined && !onActions)(
+  "the real CLI: a dispatch ask by --question-file artifact://<id>, the saved output of the session's own bash call, posts its bytes once, and its marker names the path the bash tool gives the command",
+  async () => {
+    const output = Array.from({ length: 4000 }, (_, at) => `${at + 1}\n`).join("");
+    const capture = markerCaptures();
+    let artifact = "";
+    let located = "";
+    const { requests, sessions } = await runSession({
+      cli: "real",
+      mode: "block",
+      captureMarkers: capture,
+      gateAnswer: '{"decision":"allow"}',
+      config: ["tools:", "  artifactSpillThreshold: 10"],
+      firstTurn: () => call("bash", { command: "seq 1 4000" }),
+      laterTurns: [
+        (_dispatch, request) => {
+          const text = previousResult(request);
+          // At this threshold the host also saves the formatted preview as an artifact; its
+          // raw-output footer names the artifact holding the command's bytes.
+          const id = /\[raw output: artifact:\/\/(\d+)\]/.exec(text)?.[1];
+          if (id === undefined)
+            throw new Error(`the call's result names no artifact: ${text.slice(-400)}`);
+          artifact = `artifact://${id}`;
+          return call("bash", { command: `realpath ${artifact}` });
+        },
+        (dispatch, request) => {
+          located = previousResult(request).trim();
+          return call("bash", {
+            command: `${dispatch} ask --issue DSP-1 --question-file ${artifact}`,
+          });
+        },
+      ],
+    });
+    expect(await gateEntries(sessions)).toMatchObject([
+      { tool: "dispatch_ask", outcome: "verdict", decision: "allow" },
+    ]);
+    expect(await readFile(located, "utf8")).toBe(output);
+    expect(
+      requests.filter((request) => request.path === ASKS).map((request) => request.body.question)
+    ).toEqual([output]);
+    expect(lastTurn(requests)).toContain(ASKED);
+    expect(lastTurn(requests)).not.toContain(REFUSED);
+    expect(await capturedMarkerFiles(capture)).toEqual([
+      { flag: "--question-file", operand: located, sha256: await fileSha256(located) },
     ]);
   }
 );

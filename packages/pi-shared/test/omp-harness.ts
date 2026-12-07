@@ -637,8 +637,11 @@ export interface Rpc {
  * Starts `omp --mode rpc` in `workspace` with only `extensions` loaded — absolute paths, since this
  * module lives in another package than its callers (pass `path.join(import.meta.dir, …)`) — no
  * skills, rules, LSP or title call, its transcripts under `sessions`, `home` as HOME and `bin`, when
- * given, first on PATH. `args` go on the command line after those flags, which is where a second
- * life of one pane names `--resume <session>`. `onFrame` gets each RPC frame omp prints, in order.
+ * given, first on PATH. With `skills` omp discovers skills as a session does, from `home`,
+ * `workspace` and the loaded extensions: `--no-skills` leaves the session no skill at all, so a
+ * `skill://` URL names no file for any tool. `args` go on the command line after those flags,
+ * which is where a second life of one pane names `--resume <session>`. `onFrame` gets each RPC
+ * frame omp prints, in order.
  * Both of omp's streams are read to the end, so a full pipe never blocks it, and the child is
  * killed at cleanup.
  */
@@ -650,6 +653,7 @@ export function spawnRpc(
     readonly workspace: string;
     readonly sessions: string;
     readonly bin?: string;
+    readonly skills?: boolean;
     readonly env: Record<string, string>;
     readonly args?: readonly string[];
     readonly onFrame: (frame: object) => void;
@@ -703,16 +707,18 @@ export function spawnRpc(
   };
 }
 
-/** The flags `spawnRpc` and `spawnInteractive` start omp with: only `extensions` loaded. */
+/** The flags `spawnRpc` and `spawnInteractive` start omp with: only `extensions` loaded, and no
+ *  skills unless `skills` is set. */
 function ompFlags(options: {
   readonly extensions: readonly string[];
   readonly workspace: string;
   readonly sessions: string;
+  readonly skills?: boolean;
 }): string[] {
   return [
     "--no-extensions",
     ...options.extensions.flatMap((file) => ["-e", file]),
-    "--no-skills",
+    ...(options.skills === true ? [] : ["--no-skills"]),
     "--no-rules",
     "--no-lsp",
     "--no-title",
