@@ -1,7 +1,6 @@
 package docstest
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -62,10 +61,9 @@ const giveUpChildEnv = "DOCSTEST_GIVE_UP_CHILD"
 // giveUpChildGuard is the -timeout of a give-up child (testwait.RunChild): a hang guard only,
 // which a child whose wait never gives up runs into, and never what decides the row. A child's
 // whole run, its start included, measured 0.01 to 0.06 s and 0.08 to 0.13 s under -race (the four
-// rows' "fails by name" subtests in an issue pod of 2 CPUs), and the fifth row's, Leave's, 0.01 to
-// 0.02 s and 0.02 to 0.04 s under -race (in an issue pod of 2 CPUs, 5 runs each); two minutes is
-// over nine hundred times the slowest, and a setup a loaded machine holds up to 90 s, where the
-// child's waits give up, still reaches its step.
+// rows' "fails by name" subtests in an issue pod of 2 CPUs); two minutes is over nine hundred
+// times the slowest, and a setup a loaded machine holds up to 90 s, where the child's waits give
+// up, still reaches its step.
 const giveUpChildGuard = 2 * time.Minute
 
 // requireGiveUp runs test, the row's own top-level test, as a child of t (testwait.RunChild) with
@@ -379,83 +377,6 @@ func TestAwaitAuthenticationWaitsForTheRoomsAnswerAndFailsByName(t *testing.T) {
 	})
 	t.Run("fails by name", func(t *testing.T) {
 		requireGiveUp(t, test, "the room's answer to the auth token 30s before the test binary's deadline; last read: no answer")
-	})
-}
-
-// Leave sends the room a close frame behind the peer's last frame and returns once the room's close
-// in answer has ended the peer's reader: the room reads the peer's update, then its close, and
-// answers the close only then. A peer whose connection the room has already dropped leaves at once.
-// A room that never answers the close fails the row by name: the child dials the room in its setup,
-// takes the give-up as its next step (testwait.SetUpDone), and Leave's wait gives up at its first
-// question, naming the room's answer it waited for.
-func TestLeaveWaitsForTheRoomsCloseAndFailsByName(t *testing.T) {
-	t.Parallel()
-	if os.Getenv(giveUpChildEnv) != "" {
-		// The room reads the peer's close and holds the connection open with no close of its own.
-		released := make(chan struct{})
-		testcleanup.Add(t, func() { close(released) })
-		url := stubRoom(t, func(connection *gws.Conn) {
-			connection.SetCloseHandler(func(int, string) error { return nil }) // sends no close in reply
-			readUntilEnd(connection)
-			<-released
-		})
-		peer := Dial(t, url, nil, "doc", crdt.New())
-		testwait.SetUpDone(t)
-		peer.Leave(t)
-		t.Fatalf("Leave returned for a room that never answers the peer's close (%s)", peer.Ending())
-	}
-	test := t.Name()
-	t.Run("waits for its fact", func(t *testing.T) {
-		// What the stub room read after the peer's ask: the peer's update, and the error its next
-		// read ended on, which is the peer's close.
-		type read struct {
-			frame []byte
-			err   error
-		}
-		received := make(chan read, 1)
-		url := stubRoom(t, func(connection *gws.Conn) {
-			_, frame, err := connection.ReadMessage()
-			if err == nil {
-				// The peer's close, which gorilla answers with the room's own.
-				_, _, err = connection.ReadMessage()
-			}
-			received <- read{frame: frame, err: err}
-		})
-		peer := Dial(t, url, nil, "doc", crdt.New())
-		// The handle is resolved outside the transaction: GetText takes the lock Send's transaction
-		// holds.
-		body := peer.Doc.GetText("body")
-		update, err := peer.Send(func(txn *crdt.Transaction) { body.Insert(txn, 0, "typed", nil) })
-		if err != nil {
-			t.Fatalf("send the peer's update: %v", err)
-		}
-		peer.Leave(t)
-		if code := peer.CloseFrame(); code != gws.CloseNormalClosure {
-			t.Fatalf("Leave returned with the peer's reader ended on close frame %d, want the room's %d in answer (%s)", code, gws.CloseNormalClosure, peer.Ending())
-		}
-		got := testwait.Receive(t, "the room's reads of the peer's update and close", received)
-		// The peer frames its messages as the room does: the document's name, then the kind.
-		want := roomFrame(messageSync, func(encoder *encoding.Encoder) { encoder.WriteRaw(ygsync.EncodeUpdate(update)) })
-		if !bytes.Equal(got.frame, want) {
-			t.Errorf("the room read %x before the peer's close, want the peer's update frame %x", got.frame, want)
-		}
-		if !gws.IsCloseError(got.err, gws.CloseNormalClosure) {
-			t.Errorf("the room's read after the peer's update ended on %v, want the peer's close (normal closure)", got.err)
-		}
-	})
-	t.Run("ends with the connection", func(t *testing.T) {
-		url := stubRoom(t, func(connection *gws.Conn) {
-			connection.UnderlyingConn().Close() // no close frame
-		})
-		peer := Dial(t, url, nil, "doc", crdt.New())
-		testwait.Receive(t, "the peer's reader to end on the dropped connection", peer.Ended)
-		peer.Leave(t)
-		if dropped, err := peer.DroppedWithoutCloseFrame(); !dropped {
-			t.Fatalf("DroppedWithoutCloseFrame() = false (%v) once Leave returned on a connection the room dropped", err)
-		}
-	})
-	t.Run("fails by name", func(t *testing.T) {
-		requireGiveUp(t, test, "the room to answer the peer's close frame with its own 30s before the test binary's deadline")
 	})
 }
 

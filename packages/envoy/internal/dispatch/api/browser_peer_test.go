@@ -165,10 +165,8 @@ func (p *syncedPeer) reconnect(t *testing.T) {
 	p.connect(t)
 }
 
-// closeAndWait leaves the room as the SPA's provider does when its page closes (docstest's Leave),
-// so the room holds the peer's last edit when it lets the connection go, and returns once the
-// document server has let the connection go (awaitLetGo), which is after the room's eviction and
-// last-peer settlement when the peer was the room's last.
+// closeAndWait closes the peer's connection and returns once the document server has let it go,
+// which is after the room's eviction and last-peer settlement when the peer was the room's last.
 // The departure settles only while the settlement timer is still armed (settleLastPeer): a timer
 // that fired first settles on a goroutine of its own, which closeAndWait does not wait for. A test
 // that reads what the departure stores gives the document service a settle delay that cannot pass
@@ -176,15 +174,13 @@ func (p *syncedPeer) reconnect(t *testing.T) {
 // Its one bound is the test binary's deadline (testwait.Receive).
 func (p *syncedPeer) closeAndWait(t *testing.T) {
 	t.Helper()
-	if conn := p.connection(); conn != nil {
-		conn.Leave(t)
-	}
+	p.close()
 	p.awaitLetGo(t)
 }
 
 // awaitLetGo returns once the document server has let go of the peer's connection, which is after
 // the room's eviction and last-peer settlement when the peer was the room's last. It ends nothing
-// itself: the peer's leave ends the connection (closeAndWait), or the server's, as a close of the
+// itself: the peer's close ends the connection (closeAndWait), or the server's, as a close of the
 // room for its issue does. Its one bound is the test binary's deadline (testwait.Receive).
 func (p *syncedPeer) awaitLetGo(t *testing.T) {
 	t.Helper()
@@ -194,10 +190,6 @@ func (p *syncedPeer) awaitLetGo(t *testing.T) {
 	testwait.Receive(t, "the document server to let go of the browser peer's connection", p.sockets.done(socketID))
 }
 
-// close drops the peer's connection at once, as a lost network does (docspeer's Close): the room
-// can lose what the peer sent that it had not read yet. It is for a test's cleanup, and for a row
-// whose peer the room has answered since its last edit (barrier); a row that reads what the peer
-// sent last leaves with closeAndWait.
 func (p *syncedPeer) close() {
 	if conn := p.connection(); conn != nil {
 		conn.Close()

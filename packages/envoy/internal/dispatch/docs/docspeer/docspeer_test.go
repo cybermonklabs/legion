@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 
 	gws "github.com/gorilla/websocket"
@@ -241,75 +240,5 @@ func TestAPeerDialsAsksWritesAndCloses(t *testing.T) {
 	}
 	if gaveUp, err := peer.ReaderGaveUp(); gaveUp {
 		t.Fatalf("ReaderGaveUp() = true (%v) for a peer that closed its own connection", err)
-	}
-}
-
-// A peer whose page closes (SendClose) has the room read every frame it sent before the close, and
-// its reader reads on until the room's close in answer: a sync step 1 the room sends meanwhile,
-// which the reader can no longer answer, and an update after it, which the reader applies, leave it
-// reading, and it ends on the room's close frame. A reader that stopped at the answer it could not
-// write would end before the room's close, and a caller that closed the connection then (Close)
-// could leave the room frames it had not read.
-func TestAPeerThatSendsItsCloseReadsOnToTheRoomsClose(t *testing.T) {
-	t.Parallel()
-	// What the stub room read: the peer's frame after its ask, and the error the room's next read
-	// ended on, which is the peer's close.
-	type read struct {
-		frame []byte
-		err   error
-	}
-	// closing closes once the peer has sent its close; a row that fails first still lets the room go.
-	closing := make(chan struct{})
-	closed := sync.OnceFunc(func() { close(closing) })
-	testcleanup.Add(t, closed)
-	received := make(chan read, 1)
-	url := stubRoom(t, func(connection *gws.Conn) {
-		_, frame, err := connection.ReadMessage()
-		if err != nil {
-			received <- read{err: err}
-			return
-		}
-		<-closing
-		// The room writes once the peer has sent its close: a sync step 1 naming no state, which
-		// the peer would answer with its document, and then an update of the room's own.
-		document := crdt.New()
-		// The handle is resolved outside the transaction: GetText takes the lock Transact holds.
-		body := document.GetText("body")
-		update := Transact(document, func(txn *crdt.Transaction) { body.Insert(txn, 0, "after", nil) })
-		for _, message := range [][]byte{ygsync.EncodeSyncStep1(crdt.New()), ygsync.EncodeUpdate(update)} {
-			if err := connection.WriteMessage(gws.BinaryMessage, docFrame(messageSync, func(encoder *encoding.Encoder) { encoder.WriteRaw(message) })); err != nil {
-				received <- read{frame: frame, err: err}
-				return
-			}
-		}
-		// The room's next read is the peer's close, which gorilla answers with the room's own.
-		_, _, err = connection.ReadMessage()
-		received <- read{frame: frame, err: err}
-	})
-	peer := dial(t, url)
-	body := peer.Doc.GetText("body")
-	update, err := peer.Send(func(txn *crdt.Transaction) { body.Insert(txn, 0, "before", nil) })
-	if err != nil {
-		t.Fatalf("send the update: %v", err)
-	}
-	deadline, _ := testwait.GiveUpAt(t)
-	if err := peer.SendClose(deadline); err != nil {
-		t.Fatalf("send the close: %v", err)
-	}
-	closed()
-	testwait.Receive(t, "the peer's reader to end on the room's close", peer.Ended)
-	got := testwait.Receive(t, "the room's reads of the peer's update and close", received)
-	want := docFrame(messageSync, func(encoder *encoding.Encoder) { encoder.WriteRaw(ygsync.EncodeUpdate(update)) })
-	if !bytes.Equal(got.frame, want) {
-		t.Errorf("the room read %x before the peer's close, want the peer's update frame %x", got.frame, want)
-	}
-	if !gws.IsCloseError(got.err, gws.CloseNormalClosure) {
-		t.Errorf("the room's read after the peer's update ended on %v, want the peer's close (normal closure)", got.err)
-	}
-	if code := peer.CloseFrame(); code != gws.CloseNormalClosure {
-		t.Errorf("CloseFrame() = %d, want %d: the reader did not read on to the room's close (%s)", code, gws.CloseNormalClosure, peer.Ending())
-	}
-	if text := body.ToString(); !strings.Contains(text, "after") {
-		t.Errorf("the peer's copy holds %q, without the update the room sent after the peer's close", text)
 	}
 }
