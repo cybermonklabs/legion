@@ -4,7 +4,8 @@ import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-
 
 /**
  * Holds list data while a pointer is travelling across the list, until it settles or leaves.
- * A press made during that hold keeps it through the click.
+ * A press made during that hold keeps it through the click, and so does a press made with the
+ * pointer at rest while the list shows none of its data yet.
  */
 export function useMotionHold<T>(data: T, root: RefObject<HTMLElement | null>, settleMs = 400): T {
   const [adopted, setAdopted] = useState(data);
@@ -13,6 +14,8 @@ export function useMotionHold<T>(data: T, root: RefObject<HTMLElement | null>, s
   const pressed = useRef(false);
   const timer = useRef<number | undefined>(undefined);
   const attached = useRef<HTMLElement | null>(null);
+  /** Whether the list shows none of its data yet (`undefined`): its first answer is still to come. */
+  const shownNothing = useRef(data === undefined);
 
   const stopMoving = useCallback(() => {
     window.clearTimeout(timer.current);
@@ -32,9 +35,16 @@ export function useMotionHold<T>(data: T, root: RefObject<HTMLElement | null>, s
     timer.current = window.setTimeout(stopMoving, settleMs);
   }, [settleMs, stopMoving]);
   const press = useCallback(() => {
-    if (!movingNow.current) return;
+    if (!movingNow.current && !shownNothing.current) return;
     pressed.current = true;
     window.clearTimeout(timer.current);
+    if (movingNow.current) return;
+    // A pointer at rest holds nothing, but a press made before the list's first answer holds
+    // that answer through its click: drawn under the press, it can draw every row at once - the
+    // Inbox then takes its first row by itself and opens the reading column - and the release
+    // lands on what took the pressed row's place, so the click selects nothing.
+    movingNow.current = true;
+    setMoving(true);
   }, []);
   const release = useCallback(() => {
     if (!pressed.current) return;
@@ -102,5 +112,9 @@ export function useMotionHold<T>(data: T, root: RefObject<HTMLElement | null>, s
     if (!moving && !Object.is(adopted, data)) setAdopted(data);
   }, [adopted, data, moving]);
 
-  return moving ? adopted : data;
+  const shown = moving ? adopted : data;
+  useLayoutEffect(() => {
+    shownNothing.current = shown === undefined;
+  }, [shown]);
+  return shown;
 }

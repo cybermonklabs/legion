@@ -29,8 +29,9 @@ export interface InboxThreadRows {
   /** Whether the list draws every thread row it will draw from this read: the read of the list
    *  showing has settled with an error, or with rows the pointer hold has handed on (`rows`), or
    *  this list reads none - asks only, or a principal that is no person. A read that lands while
-   *  a pointer travels over the list is not drawn until the pointer settles, and until then the
-   *  list holds none of its rows. */
+   *  a pointer travels over the list is not drawn until the pointer settles, and a first answer
+   *  that lands under a press made before it is not drawn until that press's click has run;
+   *  until then the list holds none of its rows. */
   readonly ready: boolean;
   readonly rows: readonly InboxListRow[];
   /** Reads the next page of the Dismissed view, or undefined where there is none to read: the
@@ -85,7 +86,8 @@ export function useInboxThreadRows({
       : threads.data === undefined
         ? undefined
         : (threads.data.rows ?? NO_THREADS);
-  // A refetch can land while a pointer travels between rows; adopt it once that pointer settles.
+  // A refetch can land while a pointer travels between rows, and the first answer under a press
+  // made before it; adopt it once that pointer settles or that click has run (`useMotionHold`).
   const adopted = useMotionHold(read, listRef);
   const listed = asksOnly ? [] : (adopted ?? []);
   const reads = human && !asksOnly;

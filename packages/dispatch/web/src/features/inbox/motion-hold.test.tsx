@@ -18,8 +18,8 @@ function Harness({
   settleMs = 400,
 }: {
   card?: "none" | "other" | "own";
-  data: string;
-  onPick?: (data: string) => void;
+  data: string | undefined;
+  onPick?: (data: string | undefined) => void;
   settleMs?: number;
 }) {
   const root = useRef<HTMLDivElement>(null);
@@ -124,8 +124,8 @@ test("pointerleave adopts held data immediately", () => {
 
 test("a press after movement keeps held data through its click, then adopts the latest data", () => {
   jest.useFakeTimers();
-  const picked: string[] = [];
-  const onPick = (data: string) => picked.push(data);
+  const picked: (string | undefined)[] = [];
+  const onPick = (data: string | undefined) => picked.push(data);
   const view = render(<Harness data="first" onPick={onPick} />);
 
   try {
@@ -148,6 +148,51 @@ test("a press after movement keeps held data through its click, then adopts the 
     expect(shown()).toBe("first");
     act(() => jest.advanceTimersByTime(0));
     expect(shown()).toBe("third");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a press with the pointer at rest before the list's first answer keeps that answer back through its click, then adopts it", () => {
+  jest.useFakeTimers();
+  const picked: (string | undefined)[] = [];
+  const onPick = (data: string | undefined) => picked.push(data);
+  const view = render(<Harness data={undefined} onPick={onPick} />);
+
+  try {
+    const pick = screen.getByRole("button", { name: "Pick" });
+    // Only the raw down, with no move before it: the pointer rests on the button as it presses,
+    // and user-event's click would send a move and the release with it.
+    fireEvent.pointerDown(pick);
+    view.rerender(<Harness data="first" onPick={onPick} />);
+    expect(shown()).toBe("");
+    // Release the raw down without user-event adding another press or advancing the held clock.
+    fireEvent.pointerUp(pick);
+    // Send this press's click in the same task as pointerup, before advancing the release timer.
+    fireEvent.click(pick);
+    expect(picked).toEqual([undefined]);
+    expect(shown()).toBe("");
+    act(() => jest.advanceTimersByTime(0));
+    expect(shown()).toBe("first");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a press with the pointer at rest once the list shows its data holds nothing, and what lands under it is drawn at once", () => {
+  jest.useFakeTimers();
+  const view = render(<Harness data="first" />);
+
+  try {
+    const pick = screen.getByRole("button", { name: "Pick" });
+    // Only the raw down, with no move before it: the pointer rests on the button as it presses.
+    fireEvent.pointerDown(pick);
+    view.rerender(<Harness data="second" />);
+    expect(shown()).toBe("second");
+    // Release the raw down without user-event adding another press or advancing the held clock.
+    fireEvent.pointerUp(pick);
+    act(() => jest.advanceTimersByTime(0));
+    expect(shown()).toBe("second");
   } finally {
     view.unmount();
   }
