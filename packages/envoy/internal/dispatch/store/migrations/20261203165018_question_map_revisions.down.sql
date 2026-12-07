@@ -8,12 +8,15 @@
 -- after it, 20261203165019 to 20261203165027, hold the nine tables' triggers, one table each, and
 -- each one's own rollback drops its triggers: an operator runs those first, from 20261203165027
 -- down, and this file last. The triggers go first here too, in the reverse of the order the first
--- text made them, so nothing writes the revisions while they go, each with `if exists`: the nine
--- tables' because their own rollbacks may have dropped them already, so this file leaves neither
--- database with a trigger either text made whether those ran or not, and the two on messages
--- because only the first text made them. Then messages_search_items_queue() takes back the body
--- 20261201082432 created, byte for byte, so that it calls no bump once the bumps are gone; on a
--- database that ran the first text that body is already the one it holds. Then the functions go,
+-- text made them, so nothing writes the revisions while they go. The nine tables' triggers carry
+-- `if exists` because their own rollbacks run first and drop them. Run after those, this file finds
+-- none of them and holds no lock on the nine tables. Run
+-- before them while a Dispatch process serves, this file would take ACCESS EXCLUSIVE on the nine
+-- tables in one transaction, and could deadlock with a writer. It therefore runs before them only
+-- while no Dispatch process serves. The two triggers on messages carry `if exists` because only the
+-- first text made them. Then messages_search_items_queue() takes back the body 20261201082432
+-- created, byte for byte, so that it calls no bump once the bumps are gone; on a database that ran
+-- the first text that body is already the one it holds. Then the functions go,
 -- messages_question_revisions() with `if exists` for the same reason as its triggers, and then the
 -- tables. A build that reads the revisions answers every question-map poll from the validator a
 -- missing table cannot give, so this is run only with that build gone.

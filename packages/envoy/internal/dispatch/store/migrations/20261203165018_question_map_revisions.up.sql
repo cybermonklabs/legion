@@ -113,13 +113,11 @@
 -- them would: the server writes graph_nodes before comments and document_blocks, and
 -- artifact_versions and graph_nodes in both orders, and the release before serves while the
 -- migrations run, so a transaction that held one table's lock while it waited for a writer of
--- another, which waited in turn for that lock, closed a cycle with that writer. The first text,
--- which created all twenty-one in one transaction, gave up on such a cycle at its lock wait, and
--- could give up at every attempt while those writes went on.
+-- another, which waited in turn for that lock, would close a cycle with that writer.
 --
--- The lock wait is set below the deadlock check as 20261101182522's is (its header says why): the
--- migration locks no existing table, and a wait it meets all the same ends its attempt, applying
--- nothing, and the runner applies it again.
+-- The `lock_timeout` below bounds a lock wait at half a second, as in the nine migrations after
+-- this one. The migration locks no existing table, so no writer of one queues behind it. A wait it
+-- meets all the same ends its attempt, applying nothing, and the runner applies it again.
 set local lock_timeout = '500ms';
 
 create table question_document_revisions (

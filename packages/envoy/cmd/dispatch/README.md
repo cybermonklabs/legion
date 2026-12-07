@@ -4859,7 +4859,9 @@ A trigger moves the keys its own row's old and new values name, and where it mus
 An ask's anchor whose `artifact_id` is no uuid names no document there (`pg_input_is_valid`), and the write goes on.
 The migration creates the tables, their indexes and the functions, which lock no existing table, and no trigger.
 Each table's triggers are a migration of their own, right after it in the alphabetical order of the tables, `20261203165019_question_revisions_artifact_versions_triggers` to `20261203165027_question_revisions_projects_triggers`, whose `create or replace trigger` statements take `SHARE ROW EXCLUSIVE` on that one table alone;
-each of the ten sets its own `lock_timeout` of 500 ms, as `20261101182522` does, for the same reason and at the same cost.
+each of the ten sets its own `lock_timeout` of 500 ms:
+in each of the nine, while its `SHARE ROW EXCLUSIVE` request waits for a writer already in flight, every later writer of that table queues behind it, so the bound keeps that queue to half a second, and the runner then applies the migration again;
+`20261203165018` locks no existing table, and a lock wait it meets anyway ends its attempt in the same way.
 The runner commits each migration in a transaction of its own, so no migration transaction holds the lock of one of the nine tables while it waits for another's:
 the server writes `graph_nodes` before `comments` and `document_blocks`, and `artifact_versions` and `graph_nodes` in both orders, and the release before serves while the migrations run, so one transaction that held one table's lock while it waited for another's could close a cycle with one of its writes, as the first text, which created all twenty-one in one transaction, could.
 Every statement of `20261203165018` is a `set`, a `create table`, a `create index` on a table it creates or a `create function` in plpgsql (the replace of `messages_search_items_queue()` among them), and every statement of the nine is a `set` or a `create or replace trigger`, which exempts each from the census's table-size limit (`internal/pgmigrate/exempt.go`) whatever the size of the nine tables;
@@ -4871,8 +4873,10 @@ A database that did keeps those two triggers, their function and the old body of
 no later migration drops them, because `drop trigger` takes `ACCESS EXCLUSIVE` on `messages`.
 That text also created the twenty-one triggers of the nine tables, which such a database holds, and the nine migrations after it replace each with the same definition, so it boots.
 The release before it neither reads nor writes the new tables, and the triggers and `messages_search_items_queue()` are the database's, so its writes move the revisions too.
-Each of the nine has a `.down.sql` that drops its own triggers, and `20261203165018_question_map_revisions.down.sql` drops what the migration made, on a database that ran either text, the nine tables' triggers included (`drop trigger if exists`, so it runs alone or after theirs), and gives `messages_search_items_queue()` back the body `20261201082432` created;
-an operator runs them by hand once no build that reads the revisions serves, the nine from `20261203165027` down, then `20261203165018`'s.
+Each of the nine has a `.down.sql` that drops its own triggers, and `20261203165018_question_map_revisions.down.sql` drops what the migration made, on a database that ran either text, the nine tables' triggers included, and gives `messages_search_items_queue()` back the body `20261201082432` created;
+its drops of those triggers use `if exists`, so after the nine down files it finds none of them and holds no lock on the nine tables.
+An operator runs them by hand once no build that reads the revisions serves, the nine from `20261203165027` down, then `20261203165018`'s.
+Run before the nine while a Dispatch process serves, `20261203165018`'s would take `ACCESS EXCLUSIVE` on the nine tables in one transaction and could deadlock with a writer, so it runs only after the nine, or while no Dispatch process serves.
 
 Migration `20261130120654_search_records` creates the two tables of the search record ([Search](#search)).
 `search_records` holds one row for each search `runSearch` handles, which the search inserts once it has answered, in one statement on the server's background work, and which the maintenance sweep deletes 90 days after its `searched_at`;
