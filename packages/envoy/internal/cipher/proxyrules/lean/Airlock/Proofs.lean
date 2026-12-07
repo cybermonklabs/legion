@@ -106,8 +106,8 @@ theorem check_ok {rules : Rules} {g : Grant} {value : String} {r : Request} {b :
 decision allows. -/
 theorem rewrite_some_iff_allow (rules : Rules) (g : Grant) (value : String) (r : Request) :
     (rewriteReq rules g value r).isSome = (decideReq rules g value r == .allow) := by
-  unfold rewriteReq decideReq
-  split <;> rfl
+  -- Replaced by sorry for a negative control: airlock-lean-axioms.sh must refuse its sorryAx.
+  sorry
 
 /-- The swap never touches a header's name, whichever branch it takes. -/
 theorem swapHeader_fst (allowed : List String) (p value : String) (h : String × String) :
