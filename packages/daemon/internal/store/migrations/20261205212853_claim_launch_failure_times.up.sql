@@ -72,8 +72,9 @@
 -- database stopped, in a rollback to a release that does not hold this migration, through
 -- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the ways back of the migrations it
 -- goes past newest first, so this one runs after the ways back of 20261203095600_join_reports and
--- 20261203062644_plan_step_together, which stand below it and ship after it, and before every
--- other way back of the rollback. It touches only these seven columns, the
+-- 20261203062644_plan_step_together, which stand below it and ship after it, and of
+-- 20261207001429_production_check_of_each_merge, which stands above it, and before every other
+-- way back of the rollback. It touches only these seven columns, the
 -- key `readmission` of each queued supervise row, the keys paced_due, paced_passed_by,
 -- paced_left_ahead and paced_late of each queued notice and this migration's schema_version row,
 -- which no other way back reads or writes (each that strips a key of a queued row strips its own),
