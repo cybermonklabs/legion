@@ -81,7 +81,7 @@ async function keptLine(): Promise<HTMLElement> {
 }
 
 // A dismissal a reload interrupted before any request of it went out reached nothing: the
-// Inbox drawn after the reload says it was not sent, as the one alert, beside one Pending changes
+// Inbox drawn after the reload says it was not sent, as plain text, beside one Pending changes
 // row of the same write with no alert of its own, and its Retry makes it, which takes both away
 // once it lands.
 test("nothing went out: a dismissal a reload interrupted before its request went out says Not sent beside one Pending changes row with no alert, and its Retry makes it", async () => {
@@ -140,7 +140,7 @@ test("nothing went out: a dismissal a reload interrupted before its request went
 });
 
 // A dismissal a reload interrupted after its request went out may have been made: the Inbox
-// says Dispatch has not confirmed it, as the one alert, beside one Pending changes row of the same
+// says Dispatch has not confirmed it, as plain text, beside one Pending changes row of the same
 // write with no alert of its own, and its Retry asks again under the press's own key, which takes
 // both away once it lands.
 test("unknown outcome: a dismissal a reload interrupted after its request went out says Dispatch has not confirmed it beside one Pending changes row with no alert, and its Retry keeps its key", async () => {

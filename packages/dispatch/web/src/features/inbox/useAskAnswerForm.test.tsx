@@ -155,7 +155,7 @@ test("unknown outcome: after Stop trying the answer card shows S3 and Retry keep
 });
 
 /** After a reload that interrupted a sent answer pressed more than KEPT_SEND_RESUME_MS before,
- *  the card shows S3 as the one alert, and Pending changes shows the same write as one row with
+ *  the card shows S3 as plain text, and Pending changes shows the same write as one row with
  *  no alert of its own, whether the card is drawn or not. The card's Retry sends under the
  *  original key, and once the answer lands both the note and the row go. */
 test("unknown outcome: after a reload interrupted a sent answer, its card shows S3 beside one Pending changes row with no alert, and Retry keeps the original key", async () => {
@@ -518,7 +518,7 @@ async function askBack(text: string): Promise<void> {
 }
 
 // A question back a reload interrupted before any request of it went out reached nothing: the
-// card drawn for its ask after the reload says it was not sent, as the one alert, beside one
+// card drawn for its ask after the reload says it was not sent, as plain text, beside one
 // Pending changes row of the same write with no alert of its own, and its Retry sends it, which
 // takes both away once it lands.
 test("nothing went out: a question back a reload interrupted before its request went out says Not sent beside one Pending changes row with no alert, and its Retry sends it", async () => {
@@ -577,7 +577,7 @@ test("nothing went out: a question back a reload interrupted before its request 
 });
 
 // A question back a reload interrupted after its request went out may have been sent: the card
-// says Dispatch has not confirmed it, as the one alert, beside one Pending changes row of the
+// says Dispatch has not confirmed it, as plain text, beside one Pending changes row of the
 // same write with no alert of its own, and its Retry goes under the question back's own key,
 // which takes both away once it lands.
 test("unknown outcome: a question back a reload interrupted after its request went out says Dispatch has not confirmed it beside one Pending changes row with no alert, and its Retry keeps its key", async () => {

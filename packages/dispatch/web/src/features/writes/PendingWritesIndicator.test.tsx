@@ -1151,7 +1151,7 @@ test("a write whose key has run out says a Retry saves it again, with Retry and 
         `Not confirmed: CORE-1 set to done — it may have been saved. ${expiredRetryNote("saved")}`
       )
     ).toBeTruthy();
-    // No verdict of Dispatch's ended it, so its line is no `alert`.
+    // Its line is no `alert`, as no line of a refused write is, whatever ended it.
     expect(within(indicator).queryByRole("alert")).toBeNull();
     expect(attempts).toBe(1);
     expect(within(indicator).getByRole("button", { name: "Retry" })).toBeTruthy();
@@ -1456,8 +1456,8 @@ test("a write a reload interrupted says what its Retry does by whether it sends 
 
 // A write the reader stopped may have landed: its row says that Dispatch has not confirmed it and
 // what it may have been, in the write's own word for what it does once it lands, never that it
-// was not saved, and its Retry asks again under the write's own key. The stop is the reader's own
-// act, so its line is no `alert`.
+// was not saved, and its Retry asks again under the write's own key. Its line is no `alert`, as
+// no line of a refused write is, whatever ended it.
 test("unknown outcome: a stopped write reads Not confirmed with what it may have been, with no alert, and its Retry keeps its key", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -1544,7 +1544,7 @@ test("unknown outcome: a write a reload interrupted after its request went out r
 
 // A write a reload interrupted before any request of it went out never reached Dispatch: its row
 // alone says it was not saved, because the page closed before it went out, and what its Retry
-// does. No verdict of Dispatch's ended it, so its line is no `alert`.
+// does. Its line is no `alert`, as no line of a refused write is, whatever ended it.
 test("nothing went out: a write a reload interrupted before its request went out reads Not saved, closed before it went out, with no alert", async () => {
   const { client, unmount } = mountIndicator();
   try {

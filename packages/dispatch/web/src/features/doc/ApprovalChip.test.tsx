@@ -1273,7 +1273,7 @@ test("unknown outcome: Request changes pressed after an Approve stopped goes out
 });
 
 // After a reload that interrupted a sent review pressed more than KEPT_SEND_RESUME_MS before,
-// the chip shows S3 as the one alert, and Pending changes shows the same write as one row with no
+// the chip shows S3 as plain text, and Pending changes shows the same write as one row with no
 // alert of its own, whether the chip is drawn or not. The chip's Retry sends under the original
 // key, and once the review lands both the note and the row go.
 test("unknown outcome: after a reload interrupted a sent review, the chip shows S3 beside one Pending changes row with no alert, and Retry keeps the original key", async () => {
@@ -1453,10 +1453,11 @@ test("nothing went out: a kept review interrupted before any request went out sa
 });
 
 // After Stop trying on the chip's Approve, the write stays in the store and in sessionStorage
-// across navigation and reload. The chip shows S3 as the one alert, and Pending changes shows the
-// same write as one row with no alert of its own: the stop is the reader's own act. The chip's
-// Retry sends one request under the original key in that row's place, and once it is stopped
-// again the row's Discard drops the one write, which takes the chip's note with it.
+// across navigation and reload. In this page, where the stop ended the chip's own press, the chip
+// shows S3 as the one alert, and Pending changes shows the same write as one row with no alert of
+// its own, since no row of Pending changes is an alert. The chip's Retry sends one request under
+// the original key in that row's place, and once it is stopped again the row's Discard drops the
+// one write, which takes the chip's note with it.
 test("unknown outcome: a stopped Approve shows S3 on the chip beside one Pending changes row with no alert, its Retry keeps the key, and Discard there takes both away", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();

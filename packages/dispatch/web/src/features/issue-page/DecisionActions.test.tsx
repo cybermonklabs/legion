@@ -863,7 +863,7 @@ const CHANGE_INPUT = {
 };
 
 // A Change a reload interrupted before any request of it went out reached nothing: the
-// decision's controls after the reload say so in the page's one sentence, as the one alert,
+// decision's controls after the reload say so in the page's one sentence, as plain text,
 // beside one Pending changes row of the same write with no alert of its own, and its Retry sends
 // it under its own key, which takes both away once it lands.
 test("nothing went out: a Change a reload interrupted before its request went out says Not sent beside one Pending changes row with no alert, and its Retry sends it", async () => {
@@ -936,7 +936,7 @@ test("nothing went out: a Change a reload interrupted before its request went ou
 });
 
 // A Change a reload interrupted after its request went out may have been posted: the decision's
-// controls say Dispatch has not confirmed it in the page's one sentence, as the one alert, beside
+// controls say Dispatch has not confirmed it in the page's one sentence, as plain text, beside
 // one Pending changes row of the same write with no alert of its own, and Send posts it again as
 // a new comment, under a key of its own, since a Change's Retry is a new comment; the kept write
 // goes as it does, from both places.

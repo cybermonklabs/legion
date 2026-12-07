@@ -199,7 +199,7 @@ test("unknown outcome: after Stop trying the Inbox Approve shows S3 and Retry ke
 });
 
 // After a reload that interrupted a sent approval pressed more than KEPT_SEND_RESUME_MS before,
-// ApprovalRequestReview shows S3 as the one alert, and Pending changes shows the same write as one
+// ApprovalRequestReview shows S3 as plain text, and Pending changes shows the same write as one
 // row with no alert of its own, whether the review is drawn or not. Its Retry sends under the
 // original key, and once the approval lands both the note and the row go.
 test("unknown outcome: after a reload interrupted a sent approval, Inbox Approve shows S3 beside one Pending changes row with no alert, and Retry keeps the original key", async () => {

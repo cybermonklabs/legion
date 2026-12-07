@@ -371,7 +371,7 @@ async function pressReply(view: RenderResult, text: string): Promise<void> {
 }
 
 // A reply a reload interrupted before any request of it went out reached nothing: the composer
-// drawn for its ask after the reload says it was not sent, as the one alert, beside one Pending
+// drawn for its ask after the reload says it was not sent, as plain text, beside one Pending
 // changes row of the same write with no alert of its own, and its Retry sends it under its key,
 // which takes both away once it lands.
 test("nothing went out: a reply a reload interrupted before its request went out says Not sent beside one Pending changes row with no alert, and its Retry sends it", async () => {
@@ -433,7 +433,7 @@ test("nothing went out: a reply a reload interrupted before its request went out
 });
 
 // A reply a reload interrupted after its request went out may have been posted: the composer
-// drawn for its ask says Dispatch has not confirmed it, as the one alert, beside one Pending
+// drawn for its ask says Dispatch has not confirmed it, as plain text, beside one Pending
 // changes row of the same write with no alert of its own, and its Retry goes under the reply's own
 // key, which takes both away once it lands.
 test("unknown outcome: a reply a reload interrupted after its request went out says Dispatch has not confirmed it beside one Pending changes row with no alert, and its Retry keeps its key", async () => {

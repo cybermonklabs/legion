@@ -474,8 +474,8 @@ function pressCallbacks<TData, TVariables, TContext>(
  *
  * The shell's pending writes show a stopped press too, from the stop on, and can make it again
  * (`Writes.retry`) or drop it (`Writes.discard`): the hook never claims it (`Writes.claim` takes
- * only a conflict), so the surface's note and the shell's row act on the one write, and the row
- * has no `alert` role, since the surface's note is the one alert (`PendingWritesIndicator`).
+ * only a conflict), so the surface's note and the shell's row act on the one write. The row has no
+ * `alert` role, as no row of Pending changes has (`PendingWritesIndicator`).
  * Once that write lands or is discarded, the hook holds the press no longer and, where it is the
  * press the hook made last (`mutate`, `mutateAsync` or `again`), clears its error (`reset`), so
  * the surface's note that Dispatch has not confirmed it goes with the row. No press of the hook

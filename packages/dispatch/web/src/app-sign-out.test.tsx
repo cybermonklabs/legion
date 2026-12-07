@@ -135,7 +135,8 @@ test("a sign-out discards only once Dispatch answers it, and one that fails keep
     expect(live.pendingAttachments(LIVE_SESSION)).toBe(1);
 
     act(() => first.reject(new ApiError(403, { code: "FORBIDDEN", error: "not now" })));
-    // The write Dispatch refused is an alert in Pending changes too; the rail's is the sign-out's.
+    // Pending changes lists the write Dispatch refused as plain text; the rail's alert is the
+    // sign-out's.
     const alert = await screen.findByText(/^The sign-out did not go through\./);
     expect(alert).toHaveAttribute("role", "alert");
     expect(screen.getByText(wholeText("Signed in as alice"))).toBeTruthy();
