@@ -143,7 +143,14 @@ func newWritersRig(t *testing.T) *writersRig {
 	// document's room is admitted by the same header the API reads (emptyAskQuestion).
 	caller := identity.HeaderIdentity{People: people}
 	broker := events.NewBroker()
-	rig.documents = docs.New(docs.Deps{Store: rig.database, Events: broker, Identity: caller, Origins: text.NewOrigins(writersServerURL), Settle: time.Hour})
+	// The creates defer their spec's index (DISPATCH_CREATE_INDEX_DEFERRAL=on), so the create's
+	// drive counts the issue's and its spec's nodes alone, the drive after it the payment of the
+	// spec's create debt (payOwedIndex, for a newly created spec), and QueueCausedStart's drive the
+	// requirement node the deferred create writes beside its debt; with the deferral off each create
+	// would write its spec's whole block index in its own transaction and none of those three
+	// sites would run as its drive says.
+	rig.documents = docs.New(docs.Deps{Store: rig.database, Events: broker, Identity: caller, Origins: text.NewOrigins(writersServerURL),
+		Settle: time.Hour, CreateIndexDeferral: true})
 	t.Cleanup(func() {
 		if err := rig.documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut down the document service: %v", err)

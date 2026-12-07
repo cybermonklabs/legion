@@ -2,13 +2,17 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -133,11 +137,12 @@ func requirePaidOnce(t *testing.T, database *store.Store, deps Deps, issue model
 // its spec, with its part_of and serves and each serves' block_refs row, all caused by
 // issue.created (Verification v17, c-index-after-commit part (1a)): read right after the commit,
 // before any settlement can run (settle is an hour, and no block-index loop runs), while the rest of
-// the spec's index stays owed - no block row, no in_document tuple. The settlement then leaves
-// every one of those rows as it was, written once, and adds the block index's own rows beside them.
+// the spec's index stays owed with the create's index deferral on - no block row, no in_document
+// tuple. The settlement then leaves every one of those rows as it was, written once, and adds the
+// block index's own rows beside them.
 func TestACreatedSpecWritesItsRequirementCheckAndPlanTaskNodesBeforeSettlement(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, createIndexDeferral: true})
 	createReferenceAPIProject(t, handler, "DEBT")
 	issue := createSpecForIndex(t, handler, "Requirement, check and plan task nodes",
 		"An opening paragraph.\n\n"+
@@ -254,7 +259,7 @@ const lagEditSpec = "An opening paragraph.\n\n" +
 // it appends none.
 func TestAnEditInsideTheLagGivesTheRowsOfTheSameEditAfterTheSettlement(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{settle: time.Hour, createIndexDeferral: true})
 	server := directServer(deps)
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "DEBT")
@@ -370,7 +375,7 @@ func TestEachWriteOnANewSpecsBlockAnswersRightAfterTheCreateAsAfterTheSettlement
 	} {
 		t.Run(write.name, func(t *testing.T) {
 			t.Parallel()
-			handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+			handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, createIndexDeferral: true})
 			createReferenceAPIProject(t, handler, "LAG")
 			other := createSpecIn(t, handler, "LAG", "The issue a risk stands under", spec)
 			settled := createSpecIn(t, handler, "LAG", "Written after the settlement", write.text("LAG-2"))
@@ -413,13 +418,148 @@ func createSpecIn(t *testing.T, handler http.Handler, project, title, spec strin
 	}))
 }
 
+// paymentTables reads, in one statement, what a payment of a created spec's first index writes
+// (docs' payOwedIndex): each of document_block_versions, document_blocks, block_refs, graph_nodes
+// and graph_tuples as its row count and a digest of its rows with each row's xmin, so a row a
+// transaction inserts, updates or deletes changes it, and the count of settlement events.
+const paymentTables = `select concat_ws(' | ',
+	(select count(*) || ' ' || coalesce(md5(string_agg(t.xmin::text || ':' || t::text, ',' order by t::text)), '') from document_block_versions t),
+	(select count(*) || ' ' || coalesce(md5(string_agg(t.xmin::text || ':' || t::text, ',' order by t::text)), '') from document_blocks t),
+	(select count(*) || ' ' || coalesce(md5(string_agg(t.xmin::text || ':' || t::text, ',' order by t::text)), '') from block_refs t),
+	(select count(*) || ' ' || coalesce(md5(string_agg(t.xmin::text || ':' || t::text, ',' order by t::text)), '') from graph_nodes t),
+	(select count(*) || ' ' || coalesce(md5(string_agg(t.xmin::text || ':' || t::text, ',' order by t::text)), '') from graph_tuples t),
+	(select count(*) from events where type = 'artifact.references_indexed'))`
+
+// observedPayment is one payment of a created spec's first index a test observed in its own
+// transaction (docs.Service.ObserveCreateDebtPaymentsForTest): whether it indexed the spec, and
+// what paymentTables read before it and after it, or why the read failed.
+type observedPayment struct {
+	indexed       bool
+	before, after string
+	err           error
+}
+
+// With the create's index deferral off, every spec a create writes is indexed by its create and
+// owes nothing, so the payments that stay on whatever the setting - the edit's of a spec's second
+// version (payCreatedSpecDebt) and each write route's (payOwedSpecIndexes) - find nothing owed and
+// write nothing (spec v27's decision, as the architect amended it: each acts only where a debt row
+// exists). A create, then an edit of its spec and one write of each kind the route test covers
+// (TestEachWriteOnANewSpecsBlockAnswersRightAfterTheCreateAsAfterTheSettlement): each pays at least
+// once, read in the payment's own transaction before it reads the debt and once it has returned,
+// and every payment indexed nothing and left document_block_versions, document_blocks,
+// block_refs, graph_nodes, graph_tuples and the settlement events as it found them. The
+// reconciliation then finds nothing to settle either.
+func TestTheIndexPaymentsFindNothingOwedWithTheDeferralOff(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	var mu sync.Mutex
+	var observed []observedPayment
+	deps.Docs.(*docs.Service).ObserveCreateDebtPaymentsForTest(func(ctx context.Context, tx pgx.Tx) func(bool) {
+		var payment observedPayment
+		payment.err = tx.QueryRow(ctx, paymentTables).Scan(&payment.before)
+		return func(indexed bool) {
+			payment.indexed = indexed
+			payment.err = errors.Join(payment.err, tx.QueryRow(ctx, paymentTables).Scan(&payment.after))
+			mu.Lock()
+			defer mu.Unlock()
+			observed = append(observed, payment)
+		}
+	})
+	payments := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(observed)
+	}
+	createReferenceAPIProject(t, handler, "LAG")
+	const spec = "An opening paragraph.\n\n:::requirement{#r1}\nEvery read answers in a second.\n:::\n\n"
+	other := createSpecIn(t, handler, "LAG", "The issue a risk stands under", spec)
+	issue := createSpecIn(t, handler, "LAG", "Written with the deferral off", spec+checkServing("c1", "dispatch://LAG-2/spec#b-r1"))
+	if other.Key != "LAG-1" || issue.Key != "LAG-2" {
+		t.Fatalf("created %s and %s, want LAG-1 and LAG-2, whose spec the check names", other.Key, issue.Key)
+	}
+	requirement := "dispatch://" + issue.Key + "/spec#b-r1"
+	for _, write := range []struct {
+		name  string
+		write func() *httptest.ResponseRecorder
+		want  int
+	}{
+		{"an edit writing the spec's second version", func() *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/spec/edits", map[string]any{
+				"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "A paragraph the edit adds."}}, "summary": "edit",
+			}, "alice")
+		}, http.StatusOK},
+		{"a lens invoked on a requirement", func() *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", map[string]any{
+				"on": requirement, "kind": "trade-off",
+			}, "alice")
+		}, http.StatusCreated},
+		{"the settle of a live requirement", func() *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodPost, statePath(issue.Key, requirement, "settle"), nil, "alice")
+		}, http.StatusConflict},
+		{"a requirement's state", func() *httptest.ResponseRecorder {
+			return writeStateAs(t, handler, issue.Key, requirement, graphstore.StateProposed, "alice")
+		}, http.StatusOK},
+		{"a requirement's constrained_by", func() *httptest.ResponseRecorder {
+			written := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/constraints", map[string]any{
+				"standard": "Every read answers in a second", "reference": "the service's own target",
+			}, "alice")
+			if written.Code != http.StatusCreated {
+				t.Fatalf("write the constraint: status=%d body=%s", written.Code, written.Body.String())
+			}
+			return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+nodePath(issue.Key+"/spec#r1", "pointers"), map[string]any{
+				"kind": graphstore.TupleConstrainedBy, "action": pointerAppend, "to": decodeBody[constraintRead](t, written).Address,
+			}, "alice")
+		}, http.StatusOK},
+		{"a risk of another issue prevented by the spec's check", func() *httptest.ResponseRecorder {
+			lens := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+other.Key+"/lenses", map[string]any{
+				"on": "dispatch://" + other.Key + "/spec", "kind": graphstore.LensKindPreMortem,
+			}, "alice")
+			if lens.Code != http.StatusCreated {
+				t.Fatalf("invoke the pre-mortem: status=%d body=%s", lens.Code, lens.Body.String())
+			}
+			return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+other.Key+"/risks", map[string]any{
+				"lens": decodeBody[lensInvoked](t, lens).Address, "heading": "The read slows down",
+				"early_warning": "The p99 climbs", "prevention": "The read's check",
+				"prevented_by": "dispatch://" + issue.Key + "/spec#b-c1",
+			}, "alice")
+		}, http.StatusCreated},
+		{"a finding under a requirement", func() *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+nodePath(issue.Key+"/spec#r1", "findings"),
+				map[string]any{"text": "Misplaced."}, "alice")
+		}, http.StatusBadRequest},
+	} {
+		before := payments()
+		if response := write.write(); response.Code != write.want {
+			t.Fatalf("%s: status=%d body=%s, want %d", write.name, response.Code, response.Body.String(), write.want)
+		}
+		if payments() == before {
+			t.Fatalf("%s made no payment of a created spec's index, so this test no longer reads its payment", write.name)
+		}
+	}
+	mu.Lock()
+	for index, payment := range observed {
+		if payment.err != nil || payment.indexed || payment.before != payment.after {
+			t.Errorf("payment %d of %d: indexed=%t err=%v, tables before %s, after %s; want nothing owed, nothing indexed and nothing written",
+				index+1, len(observed), payment.indexed, payment.err, payment.before, payment.after)
+		}
+	}
+	mu.Unlock()
+	runCreatedSpecIndexPass(t, deps.Docs.(*docs.Service))
+	if n := countRows(t, database, `select count(*) from events where type = $1`, docs.ReferencesIndexedEvent); n != 0 {
+		t.Fatalf("the writes and the reconciliation after them appended %d settlement events, want none", n)
+	}
+}
+
 // A spec past the inline bound keeps main's rule - no edit pays its index inline - but the nodes
 // its create wrote of its requirements, checks and plan tasks are no less the store's: an edit that
 // drops one before the spec's first index states its node gone, whether the edit's version is
 // itself past the bound, whose typed-node pass states it (refs.PlanDecisionNodes), or within it,
 // whose block index does (refs.PlanBlocks), and the reconciliation that then indexes the latest
 // version leaves it gone. The bound is lowered to one block (deferBlockIndexBlocks), the test hook
-// the deferral tests take, so the spec passes it with three paragraphs' worth of blocks.
+// the deferral tests take, so the spec passes it with three paragraphs' worth of blocks. It holds
+// with the create's index deferral on, whose create writes those nodes beside its debt, and off,
+// whose create's own index leaves a spec past the bound to the reconciliation, as main's does, and
+// writes those nodes beside it (docs' indexBeside).
 func TestAnEditOfASpecPastTheBoundStatesGoneTheCreatedNodesItDrops(t *testing.T) {
 	t.Parallel()
 	for _, edit := range []struct {
@@ -430,39 +570,41 @@ func TestAnEditOfASpecPastTheBoundStatesGoneTheCreatedNodesItDrops(t *testing.T)
 		{"a version past the bound, which the reconciliation indexes", []string{"r2"}, []string{"r1"}, []string{"r2"}},
 		{"a version within the bound, which the edit indexes", []string{"r1", "r2"}, nil, []string{"r1", "r2"}},
 	} {
-		t.Run(edit.name, func(t *testing.T) {
-			t.Parallel()
-			handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, deferBlockIndexBlocks: 1})
-			createReferenceAPIProject(t, handler, "DEBT")
-			issue := createSpecForIndex(t, handler, "Past the bound",
-				"An opening paragraph.\n\n:::requirement{#r1}\nEvery read answers in a second.\n:::\n\n:::requirement{#r2}\nEvery write is idempotent.\n:::\n")
-			ops := make([]map[string]any, 0, len(edit.drops))
-			for _, block := range edit.drops {
-				ops = append(ops, map[string]any{"op": "delete", "block": block})
-			}
-			editSpec(t, handler, issue.Key, ops)
-			requireStates := func(when string) {
-				t.Helper()
-				for _, want := range []struct {
-					blocks []string
-					state  string
-				}{{edit.kept, graphstore.StateLive}, {edit.dropped, graphstore.StateGone}} {
-					for _, block := range want.blocks {
-						node, held, err := graphstore.ReadNode(t.Context(), database.Pool, refs.BlockNodeKind, issue.Key+"/spec#"+block)
-						if err != nil || !held || node.State != want.state {
-							t.Fatalf("%s: the node of %s is %+v (held %t, %v), want %s", when, block, node, held, err, want.state)
+		for _, deferral := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, the deferral %s", edit.name, map[bool]string{true: "on", false: "off"}[deferral]), func(t *testing.T) {
+				t.Parallel()
+				handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, deferBlockIndexBlocks: 1, createIndexDeferral: deferral})
+				createReferenceAPIProject(t, handler, "DEBT")
+				issue := createSpecForIndex(t, handler, "Past the bound",
+					"An opening paragraph.\n\n:::requirement{#r1}\nEvery read answers in a second.\n:::\n\n:::requirement{#r2}\nEvery write is idempotent.\n:::\n")
+				ops := make([]map[string]any, 0, len(edit.drops))
+				for _, block := range edit.drops {
+					ops = append(ops, map[string]any{"op": "delete", "block": block})
+				}
+				editSpec(t, handler, issue.Key, ops)
+				requireStates := func(when string) {
+					t.Helper()
+					for _, want := range []struct {
+						blocks []string
+						state  string
+					}{{edit.kept, graphstore.StateLive}, {edit.dropped, graphstore.StateGone}} {
+						for _, block := range want.blocks {
+							node, held, err := graphstore.ReadNode(t.Context(), database.Pool, refs.BlockNodeKind, issue.Key+"/spec#"+block)
+							if err != nil || !held || node.State != want.state {
+								t.Fatalf("%s: the node of %s is %+v (held %t, %v), want %s", when, block, node, held, err, want.state)
+							}
 						}
 					}
 				}
-			}
-			requireStates("after the edit")
-			if n := countRows(t, database, `select count(*) from document_indexed_versions where artifact_id = $1 and version = 1`, issue.PrimaryArtifactID); n != 0 {
-				t.Fatalf("the edit indexed version 1 past the bound, want main's deferred rule")
-			}
-			runCreatedSpecIndexPass(t, deps.Docs.(*docs.Service))
-			requireIndexedAt(t, database, issue.PrimaryArtifactID, 2)
-			requireStates("after the reconciliation")
-		})
+				requireStates("after the edit")
+				if n := countRows(t, database, `select count(*) from document_indexed_versions where artifact_id = $1 and version = 1`, issue.PrimaryArtifactID); n != 0 {
+					t.Fatalf("the edit indexed version 1 past the bound, want main's deferred rule")
+				}
+				runCreatedSpecIndexPass(t, deps.Docs.(*docs.Service))
+				requireIndexedAt(t, database, issue.PrimaryArtifactID, 2)
+				requireStates("after the reconciliation")
+			})
+		}
 	}
 }
 
@@ -473,7 +615,7 @@ func TestAnEditOfASpecPastTheBoundStatesGoneTheCreatedNodesItDrops(t *testing.T)
 // the paying one converts it, prevented by that check, and leaves the spec's debt paid once.
 func TestThePremortemConversionPaysTheIndexOfANewSpecsCheck(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, createIndexDeferral: true})
 	createReferenceAPIProject(t, handler, "LAG")
 	holder := createSpecIn(t, handler, "LAG", "The issue the pre-mortem stands under", "An opening paragraph.\n")
 	premortem := uploadDocument(t, handler, "/api/v1/issues/"+holder.Key, "graph-premortem.md", readPremortemCapture(t).Document.Markdown)

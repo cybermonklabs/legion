@@ -489,6 +489,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
+	// The create's index deferral (DISPATCH_CREATE_INDEX_DEFERRAL, read once at boot) decides where
+	// the spec's block index, references and block graph are written: off, the default, in this
+	// transaction, as every version write writes its own; on, after the commit, by the settlement
+	// of the debt this transaction records. The spec's typed nodes are written here either way.
+	deferred := ledger.CreateIndexDeferral()
 	// The spec's row is inserted below. Its pending address lets SeedText validate the
 	// block pointers it introduces, including a spec that points into itself or an ancestor.
 	ledger.RegisterPendingArtifact(artifactID, refs.DocumentAddress{
@@ -498,18 +503,24 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		PendingParent: parentKey,
 		Project:       input.Project,
 	})
-	// Record the spec's create debt before opening its asks or inserting version 1, so neither
-	// trigger enqueues the same work in the separate reference queues.
-	if err := ledger.OweCreatedSpecIndex(artifactID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if deferred {
+		// Record the spec's create debt before opening its asks or inserting version 1, so neither
+		// trigger enqueues the same work in the separate reference queues.
+		if err := ledger.OweCreatedSpecIndex(artifactID); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	} else {
+		// The issue's row is written below, after the document work, and the spec this
+		// transaction indexes may cite the issue it opens by its bare key: the reads of this
+		// transaction answer for the row (refs.Pending).
+		ledger.RegisterPendingIssue(key)
 	}
-	// The spec's typed nodes are the one part of its index this transaction writes, under the
-	// project's owner lock, from the prepared seed; its ordinary blocks, references and block
-	// graph stay owed to the settlement after the commit. A spec with no decision, reading or
-	// ask block has no pass and costs no statement for it. Its asks open first, through
-	// settlement's own opening, so the seed stored below holds their blocks as that opening
-	// writes them.
+	// The spec's typed nodes are written in this transaction, under the project's owner lock,
+	// from the prepared seed, whatever the deferral. A spec with no decision, reading, ask,
+	// requirement, check or plan task block has no pass and costs no statement for it. Its asks
+	// open first, through settlement's own opening, so the seed stored below holds their blocks as
+	// that opening writes them.
 	specNodes := ledger.CreatedSpecNodes(artifactID, prepared)
 	defer specNodes.Report("aborted")
 	if specNodes != nil {
@@ -537,7 +548,19 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := specNodes.IndexTypedNodes(documentCtx, specVersion); err != nil {
+	// With the deferral on, the spec's typed nodes are the one part of its index this transaction
+	// writes; its ordinary blocks, references and block graph stay owed to the settlement after the
+	// commit. With it off, the spec's whole index, typed nodes among them, is the index every
+	// version write makes of its own (docs.Ledger.IndexCreatedSpec), which answers the targets it
+	// moved, which issue.created names, and what it states, which issue.created causes.
+	var specChanges model.ReferenceChanges
+	var specBlocks graphstore.Uncaused
+	if deferred {
+		err = specNodes.IndexTypedNodes(documentCtx, specVersion)
+	} else {
+		specChanges, specBlocks, err = ledger.IndexCreatedSpec(documentCtx, artifactID, specVersion, markdown, specNodes)
+	}
+	if err != nil {
 		specNodes.Report("failed")
 		s.writeHandlerError(w, r, err)
 		return
@@ -701,20 +724,39 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	issue.LastSeq++
-	payload := issueEventPayload(issue, blockerChanges, issueChangedFields(unsetIssue, issue), ancestors)
+	// With the deferral off, issue.created names the spec's new edges beside the blockers', as
+	// main's create names them; with it on, the settlement's event names the spec's.
+	changes := blockerChanges
+	if !deferred {
+		changes = refs.MergeChanges(specChanges, blockerChanges)
+	}
+	payload := issueEventPayload(issue, changes, issueChangedFields(unsetIssue, issue), ancestors)
 	payload.Forced = outcome.Forced
 	payload.P0Role = p0Role
 	created := issueOwner(key).event("issue.created", actor, payload)
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		return s.deps.Events.QueueAppendForNewIssue(b, created, input.Project, nil, ledger.RecordEvent)
+		if err := s.deps.Events.QueueAppendForNewIssue(b, created, input.Project, nil, ledger.RecordEvent); err != nil {
+			return err
+		}
+		// The spec's new edges this transaction indexed, with the deferral off, carry
+		// issue.created's id as their stamp, the stamp right after the event's insert
+		// (refs.QueueStamp); with it on, the settlement stamps them with its own event's.
+		if !deferred {
+			refs.QueueStamp(b, "artifact", artifactID)
+		}
+		return nil
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The issue/spec nodes and the spec's decision/reading facts carry issue.created.
-	// Each ask's own facts instead carry its native ask.opened queued below.
+	// The issue/spec nodes, what the spec's own index stated with the deferral off, and the spec's
+	// typed facts carry issue.created. Each ask's own facts instead carry its native ask.opened
+	// queued below.
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, issueNodes, graphstore.LatestEvent)
+		if !deferred {
+			graphstore.QueueCaused(b, specBlocks, graphstore.LatestEvent)
+		}
 		if specNodes != nil {
 			specNodes.QueueCausedStart(b)
 			graphstore.QueueCaused(b, specNodes.Stated, graphstore.LatestEvent)
@@ -753,8 +795,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	specNodes.Report("committed")
 	issue.LastSeq += specNodes.EventCount()
 	// The document closer still repairs block ids and settles the spec's room; it finds each ask
-	// the create opened open and its block written. The ordinary spec index stays owed to the
-	// block-index settlement the commit woke.
+	// the create opened open and its block written. With the deferral on, the ordinary spec index
+	// stays owed to the block-index settlement the commit woke.
 	s.deps.Docs.ScheduleSettlement(artifactID)
 	if !recordInTx {
 		s.recordNearCopyCheck(r.Context(), nearCopyRecord, outcome.Check)

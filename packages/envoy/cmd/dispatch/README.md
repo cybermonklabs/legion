@@ -88,6 +88,14 @@ Each item below names a variable, then its purpose.
   Its request line says which way it went: `search_fallback` is `keyword` where the keyword read decided the answer and `keyword-cancelled` where the meaning statement decided it and the search discarded the keyword read (Access log, below).
   Read once at boot; a value that is not a positive Go duration below 15 s refuses startup, naming the variable.
 
+- `DISPATCH_CREATE_INDEX_DEFERRAL`
+
+  `on` or `off`, unset `off`: whether an issue create defers its new spec's block index, references and block graph to the block-index reconciliation after its commit (A new issue's spec index, under Two builds at once, below).
+  Off, the create writes them in its own transaction, as the previous build's create does, and records no debt; on, it writes only the spec's typed nodes there, records the rest as a debt in `document_block_versions` (`create_owed_at`), and wakes the reconciliation with `dispatch_block_index_owed` at its commit.
+  It gates the deferral alone: an edit of a spec whose create still owes its index, a write route that names a block of such a spec, and the reconciliation's wake pay a debt wherever one stands, whatever this process's setting, so a process with it off pays the debt one with it on left.
+  The setting stays off until the node store's write protocol names this create as a write that leaves its block index to the reconciliation.
+  Read once at boot, and logged once: `dispatch: the create's index deferral setting=DISPATCH_CREATE_INDEX_DEFERRAL value=on` or `value=off`; any other value refuses startup, naming the variable.
+
 - `DISPATCH_TEST_HOOKS`
 
   Set to `1` to mount test-only routes: `POST /api/v1/live/_test/disconnect` closes every open live socket with 1012 (restart), and `POST /api/v1/live/_test/rotate` closes every one with 4001 (`max age`);
@@ -2265,20 +2273,30 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A member is removed only once no page or command still serving reads it.
 
 - **A new issue's spec index.**
-  This build's create defers the block index, spec references and block graph, with one exception: its typed nodes and their tuples and projections are written in the create transaction.
+  `DISPATCH_CREATE_INDEX_DEFERRAL` (Required configuration, above), read once at boot, decides where a create writes its spec's block index, spec references and block graph.
+  Off, the default, this build's create writes them in its own transaction, as the previous build's does and as every version write writes its own (`docs.Ledger.IndexCreatedSpec`): `issue.created` names the spec's new edges and stamps them with its own id, the create records no debt, and it sends no `dispatch_block_index_owed`.
+  On, the create defers them, with one exception, and the rest of this item describes it.
+  Either way the create writes its spec's typed nodes and their tuples and projections in its own transaction.
   Decisions and readings use the prepared seed's tree under the project's owner lock.
   So do requirements, checks and plan tasks: their nodes, each one's `part_of`, and each `serves` with its `block_refs` row, written with the block index's own code, for a spec of any size, so a write against one of them finds it right after the create.
+  With the deferral off, the version's own index writes them within the 2,000-block bound, and past it the create's typed-node pass writes them beside the index it leaves to the reconciliation, so each row is written once.
   New asks open through settlement's own ask opening, including their own references, parts, follows, shaped ties and the write of their blocks' server attributes, with `ask.opened` as their cause; document settlement finds them open and opens none again.
-  The ordinary spec index stays owed, and `issue.created` names none of its edges.
-  It records the debt in `document_block_versions` and sends `dispatch_block_index_owed` on commit; if the process stops before settling it, another process can read and settle that row.
+  With the deferral on, the ordinary spec index stays owed, and `issue.created` names none of its edges.
+  It records the debt in `document_block_versions` (`create_owed_at`) and sends `dispatch_block_index_owed` on commit; if the process stops before settling it, another process can read and settle that row, whatever that process's setting.
   The previous build can index the null version, but its rule-1 fence keeps the rule-2 mark, so this build still finishes the debt and appends `artifact.references_indexed`.
   References this build writes in settlement, including rows the previous build indexed first while create debt remained, take the `artifact.references_indexed` id as their `source_seq`.
   The shared `graph_edges` view reads document-block link stamps from their current `block_refs` rows, so both builds' paged mention readers see that settlement; immutable graph tuples keep `issue.created` as their cause.
   A spec that the previous build indexed in its own create has no create-debt mark and gets no settlement event.
+  Its new mentions use the version's event whether indexing runs inline or after commit.
+
+- **A payment of a new spec's index debt.**
   An edit that commits a second version of a spec of 2,000 blocks or fewer before the first version's debt is paid first pays that debt in its own transaction, as the settlement pays it, under the issue's owner lock it already holds, and then indexes its own version against the first's rows: a block it keeps is unchanged, and a block it drops is marked gone.
   A spec of more than 2,000 blocks keeps the deferred rule: only the later version is indexed, and a requirement, check or plan task node that version drops is stated gone.
   A write route that names a block of a new spec (a node's state or settle, a lens, a finding, a pointer, a risk's `prevented_by`, a pre-mortem conversion, the route and `envoy-dispatch premortem-convert` alike) pays the same debt first, in its own transaction under the owner locks it takes, so it answers right after the create what it answers after the settlement; a write refused after the payment rolls it back, and the debt waits for the next write or the settlement.
-  Its new mentions use the version's event whether indexing runs inline or after commit.
+  The edit's payment, the write routes' payments and the reconciliation's wake do not read `DISPATCH_CREATE_INDEX_DEFERRAL`: each acts wherever a create debt stands, which a process with the deferral on may have left for one with it off, during a rollout of mixed settings or after the setting is turned off.
+  A spec whose create had the deferral off owes no create debt, so each payment costs its one read (`createDebtQuery`) and writes nothing.
+
+- **A new spec's index lag and its create's typed-node timing.**
   `/metrics` reports `envoy_dispatch_created_spec_index_lag_seconds` from the create's debt mark to the index commit.
   Compute its p99 over a window with `histogram_quantile(0.99, sum by (le) (increase(envoy_dispatch_created_spec_index_lag_seconds_bucket[5m])))`.
   The Info record `dispatch: created spec typed-node pass` identifies the `issue`, `artifact`, `version` and `status`, for a spec that holds a decision, reading or ask, or a requirement, check or plan task.
@@ -2289,6 +2307,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The diagnostic `queued_write_envelope_ms` runs from the first segment's start to the last one's end, gaps included; neither duration is pure server execution time.
   `timing_complete` states whether every marker returned in order.
   Failed or aborted creates and incomplete markers report no duration; they are not zero-cost observations.
+  With the deferral off, the version's own index writes the decisions' and readings' projections and, within the bound, the requirements', checks' and plan tasks' nodes, so the record times the asks' opening, those nodes past the bound, and the typed caused appends alone.
 
 - **Stored documents.**
   Reader-first, by the schema manifest (`internal/dispatch/pmdoc/schema/blocks.json`).
@@ -2502,7 +2521,7 @@ The Legion facts consumer, which replaced no ticker, states its own below and in
   A deferred document stays out of the batches until it falls due, so documents that keep failing neither hold the loop at 2 s nor keep the ones sorting after them waiting, and the earliest due time is the loop's only timer.
   Each process's first pass also marks owed the excerpts a pre-`0092` build left stale (`refs.MarkStaleExcerpts`), once.
 
-- The block index reconciliation (`docs.Service.RunBlockIndexReconciliation`, lease `block-index`) wakes on `dispatch_block_index_owed` when an issue create leaves its spec index owed.
+- The block index reconciliation (`docs.Service.RunBlockIndexReconciliation`, lease `block-index`) wakes on `dispatch_block_index_owed` when an issue create with `DISPATCH_CREATE_INDEX_DEFERRAL=on` leaves its spec index owed, and listens for it whatever this process's setting.
   It uses a 100 ms lease period and starts passes at least 100 ms apart.
   Without an earlier wake, it runs again 100 ms after indexing documents from a full page or resetting the document cursor with work still owed.
   Other full batches schedule the next pass in 2 s, and all other passes schedule it in 30 s.
@@ -6134,7 +6153,7 @@ Each vector records its embedder's identity in `embeddings.model`, `us.cohere.em
 An issue's write enqueues its text through its table's trigger (0073, as 0140 replaced it) in the same transaction.
 Every other kind is embedded in windows of its blocks, written through `embeddings_enqueue_window`, which also deletes the owner's windows the new set does not name.
 No write writes them: a document's version write and a comment's, a message's or an ask's own write normally record the blocks and mark their owner owed its windows in the same transaction.
-An issue create leaves the first spec version's blocks to the block index reconciliation, as does any document write that defers its block index.
+An issue create with `DISPATCH_CREATE_INDEX_DEFERRAL=on` leaves the first spec version's blocks to the block index reconciliation, as does any document write that defers its block index; with it off, the create records them in its own transaction and marks their owner owed its windows, as a version write does.
 The block-index tick's window arm writes the windows in a transaction of its own.
 So a write holds its owner's lock for its own rows alone, and a comment's and a document's windows, and so their meaning-search hits, appear one reconciliation tick after the write rather than within it (INFRA-988).
 A window holds at most 1,200 characters of block text, a heading starts a new one, and its text is the context that gives those blocks their meaning - the document's title and the heading above, the issue's title for a comment or a message, the question for an ask's part - and then the blocks themselves, so a passage at the end of a long document carries a vector of its own.

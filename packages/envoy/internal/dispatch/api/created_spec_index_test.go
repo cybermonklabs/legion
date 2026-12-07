@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,9 +39,12 @@ func createSpecForIndex(t *testing.T, handler http.Handler, title, spec string, 
 	}))
 }
 
+// With the create's index deferral on (Verification v19, c-index-after-commit part (1)), a create's
+// transaction writes no row of its spec's block index, references or block graph, and leaves the
+// version's debt set, for an empty spec, a small one and one past the inline bound.
 func TestACreatesTransactionWritesNoBlockIndexReferencesOrBlockGraph(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, createIndexDeferral: true})
 	createReferenceAPIProject(t, handler, "DEBT")
 	target := createReferenceAPIIssue(t, handler, "DEBT")
 	for _, row := range []struct{ name, markdown string }{
@@ -71,16 +75,134 @@ func TestACreatesTransactionWritesNoBlockIndexReferencesOrBlockGraph(t *testing.
 	}
 }
 
+// With the create's index deferral off, the default (Verification v19, c-index-after-commit part
+// (0)), a create writes its spec's whole block index, references and block graph in its own
+// transaction, as on main: a reader of the create's issue.created, reading the store the moment
+// the event is published - settle is an hour and no block-index loop runs, as the deferral tests
+// hold the reconciliation - finds a block row and a live node caused by issue.created for every
+// block the spec renders, its typed blocks' among them, the spec's mention in refs and in
+// block_refs stamped with issue.created's id, and its check's and plan task's serves; and
+// issue.created names the spec's cited issue. The create leaves no debt: the spec stands indexed at
+// version 1 with no create or store mark, no settlement event is appended, and the create sends
+// no dispatch_block_index_owed (a sentinel notified after it is the first notice the listener
+// takes).
+func TestACreateWithTheDeferralOffIndexesItsSpecInItsOwnTransaction(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	ctx := testwait.Context(t)
+	createReferenceAPIProject(t, handler, "DEBT")
+	target := createReferenceAPIIssue(t, handler, "DEBT")
+	listener, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire the listening connection: %v", err)
+	}
+	defer listener.Release()
+	if _, err := listener.Exec(ctx, "listen "+docs.BlockIndexOwedChannel); err != nil {
+		t.Fatalf("listen on %s: %v", docs.BlockIndexOwedChannel, err)
+	}
+	published, unsubscribe := deps.Events.Subscribe()
+	defer unsubscribe()
+	requirement := "dispatch://DEBT-2/spec#b-r1"
+	markdown := "An opening paragraph; see dispatch://" + target.Key + ".\n\n" +
+		":::requirement{#r1}\nEvery read answers in a second.\n:::\n\n" +
+		checkServing("c1", requirement) + "\n" +
+		planTaskServing("t1", requirement) + "\n" +
+		"::::decision{#d1}\nUse Postgres.\n\n:::reading{#g1}\nThe agent reads this as one durable transaction.\n:::\n::::\n\n" +
+		":::ask{#a1}\nWho owns the read path?\n\n- Primary: The platform team\n- Secondary: The next owner\n:::\n"
+	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "DEBT", "title": "Indexed in its own transaction", "spec": markdown, "force": true, "actor": sessionActor(),
+	})
+	requireAgentWrite(t, "create with the deferral off", response, http.StatusCreated)
+	issue := decodeBody[model.Issue](t, response)
+	if issue.Key != "DEBT-2" {
+		t.Fatalf("created %s, want DEBT-2, whose spec the serves name", issue.Key)
+	}
+	var created model.Event
+	for created.Type != "issue.created" {
+		created = testwait.Receive(t, "issue.created published by the create", published)
+	}
+	// The reader of the event reads now, before anything after the commit could have run.
+	blocks := decodeBody[[]blockWithReferences](t, dispatchRequest(t, handler, http.MethodGet,
+		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	if len(blocks) == 0 {
+		t.Fatal("the spec renders no block")
+	}
+	rows, err := database.Pool.Query(ctx, `
+		select b.block_id from document_blocks b
+		join graph_nodes n on n.kind = 'block' and n.id = b.node_id
+		where b.artifact_id = $1::text::uuid and b.changed_version = 1 and n.state <> $2 and n.source_event = $3
+	`, issue.PrimaryArtifactID, graphstore.StateGone, created.ID)
+	if err != nil {
+		t.Fatalf("read the spec's block rows and nodes: %v", err)
+	}
+	indexed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("scan the spec's block rows and nodes: %v", err)
+	}
+	var missing []string
+	for _, block := range blocks {
+		if !slices.Contains(indexed, block.ID) {
+			missing = append(missing, block.ID)
+		}
+	}
+	if len(missing) != 0 {
+		t.Fatalf("at issue.created the spec's blocks %v have no block row naming a live node caused by issue.created (%d of the %d blocks the spec renders do): its create left them to a settlement",
+			missing, len(blocks)-len(missing), len(blocks))
+	}
+	if n := countRows(t, database, `
+		select count(*) from refs where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = $2 and source_seq = $3
+	`, issue.PrimaryArtifactID, target.Key, created.ID); n != 1 {
+		t.Fatalf("at issue.created the spec's mention of %s has %d refs rows stamped with issue.created, want one", target.Key, n)
+	}
+	if n := countRows(t, database, `
+		select count(*) from block_refs where artifact_id = $1::text::uuid and kind = 'mentions' and to_kind = 'issue' and to_id = $2 and source_seq = $3
+	`, issue.PrimaryArtifactID, target.Key, created.ID); n != 1 {
+		t.Fatalf("at issue.created the spec's block mention of %s has %d block_refs rows stamped with issue.created, want one", target.Key, n)
+	}
+	if n := countRows(t, database, `
+		select count(*) from block_refs where artifact_id = $1::text::uuid and kind = $2 and to_id = $3 and block_id in ('c1', 't1')
+	`, issue.PrimaryArtifactID, refs.TupleServes, issue.Key+"/spec#r1"); n != 2 {
+		t.Fatalf("at issue.created the spec's check and plan task hold %d serves rows, want two", n)
+	}
+	if references := createdIssueReferences(t, database, issue.Key); !namesReference(references, "issue", target.Key) {
+		t.Fatalf("issue.created names %v, want the spec's cited issue %s among them", references, target.Key)
+	}
+	requireIndexedAt(t, database, issue.PrimaryArtifactID, 1)
+	if n := countRows(t, database, `
+		select count(*) from document_block_versions where artifact_id = $1::text::uuid
+		  and (version is null or create_owed_at is not null or store_owed_at is not null)
+	`, issue.PrimaryArtifactID); n != 0 {
+		t.Fatalf("the create with the deferral off left its spec owing an index")
+	}
+	if n := countRows(t, database, `select count(*) from events where type = $1`, docs.ReferencesIndexedEvent); n != 0 {
+		t.Fatalf("the create with the deferral off appended %d settlement events, want none", n)
+	}
+	if _, err := database.Pool.Exec(ctx, `select pg_notify($1, 'sentinel')`, docs.BlockIndexOwedChannel); err != nil {
+		t.Fatalf("notify the sentinel: %v", err)
+	}
+	notice, err := listener.Conn().WaitForNotification(ctx)
+	if err != nil {
+		t.Fatalf("wait for the first notice on %s: %v", docs.BlockIndexOwedChannel, err)
+	}
+	if notice.Payload != "sentinel" {
+		t.Fatalf("the first notice on %s is %q, want the sentinel sent after the create: the create woke the block-index reconciliation", docs.BlockIndexOwedChannel, notice.Payload)
+	}
+}
+
 // specIndexSnapshot compares the contents and provenance of each projection. For generated IDs,
-// compare the block's text or its role in this fixture rather than two independent UUIDs.
-func specIndexSnapshot(t *testing.T, database *store.Store, issue model.Issue, cause string, provenance bool) string {
+// compare the block's text or its role in this fixture rather than two independent UUIDs. cause is
+// the type of the event every block node and tuple must carry as its cause, and stamp the type of
+// the event whose id must stamp the spec's refs and block_refs rows: the settlement's
+// artifact.references_indexed, naming the spec, for a settled create debt, and issue.created
+// itself for a create that indexed its spec in its own transaction, its index deferral off.
+func specIndexSnapshot(t *testing.T, database *store.Store, issue model.Issue, cause, stamp string, provenance bool) string {
 	t.Helper()
 	var state string
 	var stamped bool
 	err := database.Pool.QueryRow(t.Context(), `
 		with d as (select id, ref_key from artifacts where id = $1::uuid), e as (
 			select max(id) filter (where type = $3) as id,
-			       max(id) filter (where type = $5 and payload->>'artifact_id' = $1::text) as stamp
+			       max(id) filter (where type = $5 and ($5 = $3 or payload->>'artifact_id' = $1::text)) as stamp
 			from events where issue_key = $2 and type in ($3, $5)
 		), b as (
 			select block_id, node_id, type, excerpt, changed_version, parent_block_id
@@ -127,7 +249,7 @@ func specIndexSnapshot(t *testing.T, database *store.Store, issue model.Issue, c
 			          and g.kind = r.kind and g.to_kind = r.to_kind and g.to_id = r.to_id
 			     where r.artifact_id = $1::uuid and g.asserted)
 		)
-	`, issue.PrimaryArtifactID, issue.Key, cause, provenance, docs.ReferencesIndexedEvent).Scan(&state, &stamped)
+	`, issue.PrimaryArtifactID, issue.Key, cause, provenance, stamp).Scan(&state, &stamped)
 	if err != nil {
 		t.Fatalf("read the spec index of %s: %v", issue.Key, err)
 	}
@@ -183,18 +305,36 @@ func settleCreatedSpecIndex(t testing.TB, database *store.Store, service *docs.S
 	})
 }
 
+// A create whose server stops after its commit and before its settlement has, once a process
+// starts again, the index of the same create settled normally (part (2)), and both equal the index
+// the same create writes in its own transaction with the create's index deferral off, as main's
+// create writes it: the same block rows, texts, references, block_refs and block graph, with
+// issue.created as every node's and tuple's cause, the settled side's rows stamped with its
+// settlement's event and the inline side's with issue.created. Both deferred creates defer their
+// index; the process that starts again does not, and pays the debt the stopped one left all the
+// same, since the setting gates only the deferral.
 func TestCreatedSpecIndexSurvivesAStoppedServer(t *testing.T) {
 	t.Parallel()
-	normal, normalDB, normalDeps := newTestServer(t, testServerOptions{settle: time.Hour})
+	normal, normalDB, normalDeps := newTestServer(t, testServerOptions{settle: time.Hour, createIndexDeferral: true})
 	createReferenceAPIProject(t, normal, "DEBT")
 	normalTarget := createReferenceAPIIssue(t, normal, "DEBT")
 	startCreatedSpecIndexWorker(t, normalDB, normalDeps.Docs.(*docs.Service))
 	markdown := ":::callout{#review kind=\"note\" title=\"\"}\nRead dispatch://" + normalTarget.Key + ".\n:::\n"
 	base := createSpecForIndex(t, normal, "Normally settled create", markdown)
 	createdSpecEventTargets(t, normalDB, base)
-	want := specIndexSnapshot(t, normalDB, base, "issue.created", true)
+	want := specIndexSnapshot(t, normalDB, base, "issue.created", docs.ReferencesIndexedEvent, true)
 
-	deferred, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	inline, inlineDB, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	createReferenceAPIProject(t, inline, "DEBT")
+	if target := createReferenceAPIIssue(t, inline, "DEBT"); target.Key != normalTarget.Key {
+		t.Fatalf("the inline server's citation target is %s, want %s", target.Key, normalTarget.Key)
+	}
+	written := createSpecForIndex(t, inline, "Indexed by its create", markdown)
+	if got := specIndexSnapshot(t, inlineDB, written, "issue.created", "issue.created", true); got != want {
+		t.Fatalf("the settled index differs from the one the same create writes in its own transaction with the deferral off:\nsettled %s\ninline  %s", want, got)
+	}
+
+	deferred, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, createIndexDeferral: true})
 	createReferenceAPIProject(t, deferred, "DEBT")
 	if target := createReferenceAPIIssue(t, deferred, "DEBT"); target.Key != normalTarget.Key {
 		t.Fatalf("the stopped server's citation target is %s, want %s", target.Key, normalTarget.Key)
@@ -228,7 +368,7 @@ func TestCreatedSpecIndexSurvivesAStoppedServer(t *testing.T) {
 	server.Close()
 	_, restarted, deps := newTestServer(t, testServerOptions{store: storetest.SecondProcess(t, database), settle: time.Hour})
 	runCreatedSpecIndexPass(t, deps.Docs.(*docs.Service))
-	if got := specIndexSnapshot(t, restarted, created, "issue.created", true); got != want {
+	if got := specIndexSnapshot(t, restarted, created, "issue.created", docs.ReferencesIndexedEvent, true); got != want {
 		t.Fatalf("restarted index or stamps differ from the normally settled create:\ngot  %s\nwant %s", got, want)
 	}
 }
@@ -253,9 +393,11 @@ func createdSpecEventTargets(t *testing.T, database *store.Store, issue model.Is
 	return changes.ReferencesChanged
 }
 
+// The settlement's one event names the spec's new edges, and issue.created only the blockers'
+// (part (3)), with the deferral on.
 func TestCreatedSpecSettlementEventSeparatesBlockersAndSpecReferences(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, createIndexDeferral: true})
 	createReferenceAPIProject(t, handler, "DEBT")
 	cited := createReferenceAPIIssue(t, handler, "DEBT")
 	blocker := createSpecForIndex(t, handler, "The independent blocker", "")
@@ -286,7 +428,7 @@ func TestCreatedSpecSettlementEventSeparatesBlockersAndSpecReferences(t *testing
 // indexed its spec before its index was deferred: the document's mention and its block's.
 func TestACreatedSpecsSettlementClearsEveryFormsQueueAndIndexesItsStoreForms(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, createIndexDeferral: true})
 	createReferenceAPIProject(t, handler, "DEBT")
 	target := createReferenceAPIIssue(t, handler, "DEBT")
 	invoked := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+target.Key+"/lenses",
@@ -356,7 +498,7 @@ func graphEdgesAtLens(t *testing.T, database *store.Store, artifactID, lensID st
 // keeps no index of its own.
 func TestAnEditBeforeTheSettlementPaysTheCreatedSpecsFirstIndex(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, createIndexDeferral: true})
 	createReferenceAPIProject(t, handler, "DEBT")
 	target := createReferenceAPIIssue(t, handler, "DEBT")
 	base := createSpecForIndex(t, handler, "Normally settled comparison", "Before the edit.\n")
@@ -394,7 +536,7 @@ func TestAnEditBeforeTheSettlementPaysTheCreatedSpecsFirstIndex(t *testing.T) {
 	if n := countRows(t, database, `select count(*) from events where issue_key = $1 and type = $2`, pending.Key, docs.ReferencesIndexedEvent); n != 1 {
 		t.Fatalf("the reconciliation after the edit appended a second settlement event: %d", n)
 	}
-	if got, want := specIndexSnapshot(t, database, pending, "artifact.version", false), specIndexSnapshot(t, database, base, "artifact.version", false); got != want {
+	if got, want := specIndexSnapshot(t, database, pending, "artifact.version", docs.ReferencesIndexedEvent, false), specIndexSnapshot(t, database, base, "artifact.version", docs.ReferencesIndexedEvent, false); got != want {
 		t.Fatalf("version 2 after the edit paid the first index = %s; want %s", got, want)
 	}
 	if n := countRows(t, database, `select count(*) from block_refs r join events e on e.id = r.source_seq where r.artifact_id = $1 and e.type = 'artifact.version' and r.created_version = 2`, pending.PrimaryArtifactID); n != 1 {
@@ -403,7 +545,7 @@ func TestAnEditBeforeTheSettlementPaysTheCreatedSpecsFirstIndex(t *testing.T) {
 
 	t.Run("a first version past the inline bound keeps the deferred rule", func(t *testing.T) {
 		t.Parallel()
-		handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, deferBlockIndexBlocks: 1})
+		handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, deferBlockIndexBlocks: 1, createIndexDeferral: true})
 		createReferenceAPIProject(t, handler, "DEBT")
 		large := createSpecForIndex(t, handler, "Past the bound", "Before the edit.\n\nA second paragraph.\n")
 		editSpec(t, handler, large.Key, []map[string]any{{"op": "replace", "find": "Before the edit.", "with": "After the edit."}})
@@ -444,7 +586,7 @@ func TestCreateNotifyPaysSpecIndexWithinTwoSeconds(t *testing.T) {
 	registry := metrics.New()
 	var lines logtest.Buffer
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry,
-		documentLogger: slog.New(slog.NewTextHandler(&lines, nil))})
+		documentLogger: slog.New(slog.NewTextHandler(&lines, nil)), createIndexDeferral: true})
 	createReferenceAPIProject(t, handler, "DEBT")
 	target := createReferenceAPIIssue(t, handler, "DEBT")
 	startCreatedSpecIndexWorker(t, database, deps.Docs.(*docs.Service))
@@ -482,7 +624,7 @@ func TestACreatedSpecWritesItsTypedNodesBeforeSettlement(t *testing.T) {
 	t.Parallel()
 	var lines logtest.Buffer
 	handler, database, deps := newTestServer(t, testServerOptions{
-		settle: time.Hour, documentLogger: slog.New(slog.NewTextHandler(&lines, nil)),
+		settle: time.Hour, documentLogger: slog.New(slog.NewTextHandler(&lines, nil)), createIndexDeferral: true,
 	})
 	createReferenceAPIProject(t, handler, "DEBT")
 	target := createReferenceAPIIssue(t, handler, "DEBT")

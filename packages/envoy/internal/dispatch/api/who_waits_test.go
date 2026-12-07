@@ -151,10 +151,7 @@ func personTheDecisionsReadNames(t *testing.T, handler http.Handler, issueKey, a
 
 func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 	t.Parallel()
-	// The decisions read lists a spec's open question only once the spec's block index holds its
-	// block (specOpenQuestions), which a create leaves to the block index's settlement, so this
-	// server settles each created spec before the create answers (settleCreatedSpecs).
-	handler, _, _ := newTestServer(t, testServerOptions{settleCreatedSpecs: true})
+	handler := newTestHandler(t)
 	// alice and bob are the two people the test server records as having signed in
 	// (server_test.go); the asks below are all opened by one author session, so the author's
 	// read answers for every one of them.

@@ -125,8 +125,12 @@ type Ledger struct {
 	batch       *store.WriteBatch
 	afterWrites []WriteStep
 	// artifacts is the address of each artifacts row this transaction creates and has not
-	// written yet (RegisterPendingArtifact), for block pointer checks and reference resolution.
+	// written yet (RegisterPendingArtifact), for block pointer checks and reference resolution,
+	// and issues the key of each issues row it creates and has not written yet
+	// (RegisterPendingIssue): the two rows a create that indexes its new issue's spec in its own
+	// transaction, its index deferral off, cites before either exists (refs.Pending).
 	artifacts map[string]refs.DocumentAddress
+	issues    map[string]struct{}
 	// rooms holds, per document whose stored history this transaction has queued a write to, the
 	// state its queued writes leave it in (pendingRoom).
 	rooms map[string]*pendingRoom
@@ -578,10 +582,21 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, 
 	return queueVersionInsert(withLedger(ctx, l), l.writer, artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown))
 }
 
+// CreateIndexDeferral reports whether the create that joined this ledger defers its new spec's
+// block index, references and block graph to the settlement after its commit
+// (Deps.CreateIndexDeferral, DISPATCH_CREATE_INDEX_DEFERRAL): on, it owes them
+// (OweCreatedSpecIndex) and writes only the spec's typed nodes (CreatedSpecNodes.IndexTypedNodes);
+// off, it writes them all in its own transaction, as a version write writes its own
+// (IndexCreatedSpec), and owes nothing.
+func (l *Ledger) CreateIndexDeferral() bool {
+	return l.service.createIndexDeferral
+}
+
 // OweCreatedSpecIndex records the spec's remaining index debt before the asks' opening and the
 // version insert, so neither trigger enqueues the same work in the separate reference queues.
-// Typed nodes and their projections are the create's one exception.
-// Postgres sends the wake only if the create commits.
+// Typed nodes and their projections are the create's one exception. Only a create whose index
+// deferral is on owes it (CreateIndexDeferral). Postgres sends the wake only if the create
+// commits.
 func (l *Ledger) OweCreatedSpecIndex(artifactID string) error {
 	return l.Queue(func(b *store.WriteBatch) error {
 		b.Queue("owe the created spec's block index", `
@@ -687,12 +702,34 @@ func (l *Ledger) RegisterPendingArtifact(artifactID string, address refs.Documen
 	l.artifacts[artifactID] = address
 }
 
+// RegisterPendingIssue records key as an issues row this transaction creates and has not written
+// yet: its insert is queued with the transaction's other writes, while the text the same
+// transaction indexes - the spec a create whose index deferral is off seeds and indexes for that
+// issue (IndexCreatedSpec) - can name the issue being created, and no read of this transaction
+// answers for the row (PendingIssue).
+func (l *Ledger) RegisterPendingIssue(key string) {
+	if l.issues == nil {
+		l.issues = make(map[string]struct{}, 1)
+	}
+	l.issues[key] = struct{}{}
+}
+
 // The ledger is the refs.Pending of the transaction whose writes it queues: every context
 // carrying it carries that too (withLedger), and the reads of a write run under the context
 // that write queues on (ReadContext), so a reference read made anywhere in the transaction
 // answers for the rows it has queued as it does for the stored ones. Each answer below is the
 // overlay the write that queued the row recorded it in, so a row is registered once and read
 // here.
+
+// PendingIssue reports whether this transaction writes the issues row of key
+// (RegisterPendingIssue).
+func (l *Ledger) PendingIssue(key string) bool {
+	if l == nil {
+		return false
+	}
+	_, pending := l.issues[key]
+	return pending
+}
 
 // PendingArtifact is the uuid and the dispatch:// address of the artifacts row of reference key
 // refKey this transaction writes (RegisterPendingArtifact, refs.DocumentAddress.Ref).

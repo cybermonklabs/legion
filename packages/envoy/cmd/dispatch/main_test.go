@@ -3291,6 +3291,62 @@ func TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts(t *testing.T) {
 	})
 }
 
+// createIndexDeferralLogged is the line a process logs once at boot with the value of
+// DISPATCH_CREATE_INDEX_DEFERRAL its creates take, up to the value.
+const createIndexDeferralLogged = `msg="dispatch: the create's index deferral" setting=DISPATCH_CREATE_INDEX_DEFERRAL value=`
+
+// DISPATCH_CREATE_INDEX_DEFERRAL decides where a serving process's create writes its new spec's
+// index. Unset, a process logs the setting off once, and its create has indexed the spec by its
+// 201, as main's does, leaving no create debt and no settlement event. Booted with it on, a process
+// logs it on once, and its create leaves the spec's create debt, which the block-index
+// reconciliation the commit woke pays, appending the one artifact.references_indexed that only a
+// create debt's payment appends.
+func TestDispatchCreateIndexDeferralDecidesWhereACreateIndexesItsSpec(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, value string
+		env         map[string]string
+		deferred    bool
+	}{
+		{"unset", "off", nil, false},
+		{"on", "on", map[string]string{"DISPATCH_CREATE_INDEX_DEFERRAL": "on"}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: row.env})
+			process.waitHealthy(t)
+			if lines := process.logLines(createIndexDeferralLogged); len(lines) != 1 || !strings.Contains(lines[0], createIndexDeferralLogged+row.value) {
+				t.Fatalf("the process logged the setting %q, want it once with value=%s:\n%s", lines, row.value, process.Output.String())
+			}
+			_, artifactID := process.createIssue(t)
+			settlements := func() int {
+				var count int
+				if err := database.Pool.QueryRow(context.Background(), `
+					select count(*) from events where type = 'artifact.references_indexed' and payload->>'artifact_id' = $1
+				`, artifactID).Scan(&count); err != nil {
+					t.Fatalf("read the created spec's settlement events: %v", err)
+				}
+				return count
+			}
+			if row.deferred {
+				testwait.Eventually(t, "the block-index reconciliation to pay the created spec's debt", func() bool { return settlements() == 1 })
+				return
+			}
+			var indexed, owed bool
+			if err := database.Pool.QueryRow(context.Background(), `
+				select coalesce(version = 1, false), create_owed_at is not null from document_block_versions where artifact_id = $1
+			`, artifactID).Scan(&indexed, &owed); err != nil {
+				t.Fatalf("read the created spec's block index: %v", err)
+			}
+			if !indexed || owed || settlements() != 0 {
+				t.Fatalf("with the deferral off the create left its spec indexed=%t, its create debt owed=%t and %d settlement events, want it indexed by the create with no debt and no event",
+					indexed, owed, settlements())
+			}
+		})
+	}
+}
+
 // searchFillTableRows answers the deferral line's fields, one read per table the keyword fill
 // writes. On a migrated database that no fill has written, both say none. A row of the keyword
 // table makes its field some and leaves the cursor's none, and the cursor's row alone does the

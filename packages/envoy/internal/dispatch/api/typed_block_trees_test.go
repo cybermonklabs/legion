@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -938,7 +937,7 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 	database := storetest.Open(t)
 	counter := &roundTrips{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
-	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store: traced,
 		// The caller's identity is resolved on the untraced pool, so a count is the read's own
 		// statements and not the sign-in lookup every request makes.
@@ -949,7 +948,6 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 	})
 	createReferenceAPIProject(t, handler, "TBT")
 	issue := createSpecIssue(t, handler, "TBT", twoRequirements)
-	runCreatedSpecIndexPass(t, deps.Docs.(*docs.Service))
 	plan := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md",
 		"A paragraph of the plan.\n\n"+
 			":::plan_task{#t1 serves=\"dispatch://"+issue.Key+"/spec#b-r1\"}\n"+wholeBlockContent(issue.Key, wholeBlockTail)+"\n:::\n")

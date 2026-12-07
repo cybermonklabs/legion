@@ -14,11 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// With the create's index deferral on, the readers of a new spec answer cleanly while its index is
+// owed and once it settles (spec, "The lag").
 func TestCreatedSpecReadersAnswerCleanlyBeforeAndAfterIndexSettlement(t *testing.T) {
 	t.Parallel()
 	const query, passage, question = "wibbleflorp", "Calibrate the vernier scales", "Deploy the astrolabe?"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, embedder: embedder, documentSocket: true})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, embedder: embedder, documentSocket: true, createIndexDeferral: true})
 	service := deps.Docs.(*docs.Service)
 	createReferenceAPIProject(t, handler, "DEBT")
 	target := createReferenceAPIIssue(t, handler, "DEBT")

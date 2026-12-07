@@ -449,6 +449,11 @@ type bootConfig struct {
 	// present lets its meaning statement run before it starts its keyword statement beside it
 	// (api.Deps.SearchHedgeAfter). Zero, unset, is no hedge.
 	SearchHedgeAfter time.Duration
+	// CreateIndexDeferral is DISPATCH_CREATE_INDEX_DEFERRAL=on (createIndexDeferral): an issue
+	// create leaves its new spec's block index, references and block graph owed to the
+	// block-index reconciliation after its commit (docs.Deps.CreateIndexDeferral). Unset or off,
+	// the create writes them in its own transaction.
+	CreateIndexDeferral bool
 	// Embedder is where meaning search embeds text (DISPATCH_EMBEDDER and DISPATCH_AZURE_*),
 	// checked whole; newEmbedder builds its client.
 	Embedder embedderConfig
@@ -812,6 +817,14 @@ func main() {
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
 	})
+	// DISPATCH_CREATE_INDEX_DEFERRAL, read once at boot (createIndexDeferral) and handed to the
+	// document service (documentDeps), is logged once here, with the value the creates of this
+	// process take.
+	createIndexDeferralValue := "off"
+	if boot.CreateIndexDeferral {
+		createIndexDeferralValue = "on"
+	}
+	slog.Info(createIndexDeferralLine, "setting", "DISPATCH_CREATE_INDEX_DEFERRAL", "value", createIndexDeferralValue)
 	// The restoration below schedules settlements, whose version writes carry approvals, before
 	// the API is built: the form of The Spec is built first, and sets its gate on the service, so
 	// no carry passes it (api.NewSpecForm). The form reads links against the service's own list of
@@ -2255,6 +2268,9 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if boot.SearchHedgeAfter, err = searchHedgeAfter(env); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.CreateIndexDeferral, err = createIndexDeferral(env); err != nil {
+		return bootConfig{}, err
+	}
 	for _, setting := range []struct {
 		name   string
 		target *time.Duration
@@ -2762,6 +2778,7 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	built.MaxLiveRooms = boot.MaxLiveRooms
 	built.MaxDocConnections = boot.MaxDocConnections
 	built.TestHooks = boot.TestHooksEnabled
+	built.CreateIndexDeferral = boot.CreateIndexDeferral
 	built.Origins = text.ServerOrigins(serverURL, boot.ServedOrigins, boot.FormerOrigins)
 	return built
 }
@@ -3016,6 +3033,10 @@ const createStagedLine = "dispatch: this test process creates the elements its b
 // keeps it from starting the keyword fill.
 const searchFillDeferredLine = "dispatch: the keyword fill is deferred; this process fills no keyword table"
 
+// createIndexDeferralLine is the line a process logs once at boot with the value of
+// DISPATCH_CREATE_INDEX_DEFERRAL its creates take (createIndexDeferral).
+const createIndexDeferralLine = "dispatch: the create's index deferral"
+
 // searchFillTables are the tables the keyword fill writes: search_text_versions, the keyword
 // table, and search_text_versions_fill, its cursor. searchFillTableHoldsRow writes their names into
 // SQL, so they are fixed here and never read from input. The fill's process also writes
@@ -3133,6 +3154,21 @@ func searchFillOff(env settingValues) (bool, error) {
 		return true, nil
 	default:
 		return false, fmt.Errorf("DISPATCH_SEARCH_FILL=%q (expected on or off)", value)
+	}
+}
+
+// createIndexDeferral reads DISPATCH_CREATE_INDEX_DEFERRAL: on defers an issue create's index of
+// its new spec to the block-index reconciliation after its commit, and off, or unset, writes that
+// index in the create's own transaction (docs.Deps.CreateIndexDeferral). Any other value refuses
+// the boot, naming the variable.
+func createIndexDeferral(env settingValues) (bool, error) {
+	switch value := env.get("DISPATCH_CREATE_INDEX_DEFERRAL"); value {
+	case "", "off":
+		return false, nil
+	case "on":
+		return true, nil
+	default:
+		return false, fmt.Errorf("DISPATCH_CREATE_INDEX_DEFERRAL=%q (expected on or off)", value)
 	}
 }
 

@@ -106,6 +106,15 @@ type Deps struct {
 	// test sets another, so that a write past the bound needs a document of a few blocks rather
 	// than two thousand.
 	DeferBlockIndexBlocks int
+	// CreateIndexDeferral is DISPATCH_CREATE_INDEX_DEFERRAL=on, read once at boot: an issue create
+	// writes its new spec's typed nodes in its own transaction and leaves the rest of the spec's
+	// block index, references and block graph owed to the settlement after its commit
+	// (Ledger.OweCreatedSpecIndex, CreatedSpecNodes). False, off and the default, the create
+	// writes them all in its own transaction (Ledger.IndexCreatedSpec) and owes nothing. It gates
+	// nothing else: an edit's payment of a created spec's debt (payCreatedSpecDebt), a write
+	// route's (PayCreatedSpecIndex) and the reconciliation's wake each act wherever a debt row
+	// stands, which a process of either setting may have left.
+	CreateIndexDeferral bool
 	// TestHooks keeps the state the test hooks read and steer (testhooks_rooms.go); cmd/dispatch
 	// sets it under DISPATCH_TEST_HOOKS=1. Without it every hook answers ErrTestHooksOff.
 	TestHooks bool
@@ -256,6 +265,8 @@ type Service struct {
 	// the block-index reconciliation.
 	blockIndexBound     int
 	createdSpecIndexLag *metrics.Histogram
+	// createIndexDeferral is Deps.CreateIndexDeferral (Ledger.CreateIndexDeferral).
+	createIndexDeferral bool
 	// eventHorizon is the event log's safe horizon the block-index tick reads, which
 	// blockIndexHorizon builds under horizonOnce on the first tick that asks for it.
 	horizonOnce  sync.Once
@@ -410,6 +421,12 @@ type Service struct {
 	// Nil outside tests; tests return an error from it to kill that transaction and find that
 	// none of the three survived it.
 	afterBlockIndexWrite func(artifactID string) error
+	// createDebtPayment runs in the transaction of each payment of a created spec's first index
+	// (payFirstIndex: an edit's, payCreatedSpecDebt, and a write route's, PayCreatedSpecIndex)
+	// before the payment reads the debt, and the function it answers runs once the payment has
+	// returned, with whether it indexed the spec. Nil outside tests; a test reads the payment's
+	// tables there in that transaction (ObserveCreateDebtPaymentsForTest).
+	createDebtPayment func(ctx context.Context, tx pgx.Tx) func(indexed bool)
 	// afterExcerptRead runs in reconcileReferenceExcerpts once it has read one document outside a
 	// transaction and cut its excerpts, and before it opens the transaction that takes the
 	// document owner's lock to record them. Nil outside tests; tests use it to commit a newer
@@ -1164,6 +1181,7 @@ func New(deps Deps) *Service {
 		markingRule:         refs.BlockIndexMarkingRule,
 		blockIndexBound:     blockIndexBound,
 		createdSpecIndexLag: createdSpecIndexLag,
+		createIndexDeferral: deps.CreateIndexDeferral,
 		reads:               newDocumentReads(readBudget),
 		roomCap:             roomCap,
 		connectionCap:       connectionCap,

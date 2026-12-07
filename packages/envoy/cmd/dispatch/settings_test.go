@@ -1273,6 +1273,23 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				refusedWith(t, map[string]string{"DISPATCH_SEARCH_FILL": value}, `DISPATCH_SEARCH_FILL="`+value+`" (expected on or off)`)
 			}
 		},
+		"DISPATCH_CREATE_INDEX_DEFERRAL": func(t *testing.T) {
+			// on or off, unset off, handed to the document service (documentDeps), whose creates
+			// read it (docs.Deps.CreateIndexDeferral); any other value refuses the boot, naming
+			// the variable.
+			for value, on := range map[string]bool{"": false, "off": false, "on": true} {
+				boot := resolveWith(t, map[string]string{"DISPATCH_CREATE_INDEX_DEFERRAL": value})
+				if boot.CreateIndexDeferral != on {
+					t.Errorf("DISPATCH_CREATE_INDEX_DEFERRAL=%q: CreateIndexDeferral = %v, want %v", value, boot.CreateIndexDeferral, on)
+				}
+				if deps := documentDeps(boot, "", docs.Deps{}); deps.CreateIndexDeferral != on {
+					t.Errorf("DISPATCH_CREATE_INDEX_DEFERRAL=%q: the document service is handed CreateIndexDeferral = %v, want %v", value, deps.CreateIndexDeferral, on)
+				}
+			}
+			for _, value := range []string{"ON", "On", " on", "1", "true", "yes", "no", "0"} {
+				refusedWith(t, map[string]string{"DISPATCH_CREATE_INDEX_DEFERRAL": value}, `DISPATCH_CREATE_INDEX_DEFERRAL="`+value+`" (expected on or off)`)
+			}
+		},
 		"DISPATCH_SEARCH_HEDGE_AFTER": func(t *testing.T) {
 			// A positive Go duration below the bound on a search statement, whitespace at either
 			// end ignored, handed to the router, which passes it to the API's dependencies
@@ -3097,13 +3114,14 @@ func TestBootRefusesAnEmptySigningKeyFileWithoutPanicking(t *testing.T) {
 func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 	t.Parallel()
 	boot := bootConfig{
-		SettleDelay:       11 * time.Second,
-		MarkWait:          12 * time.Second,
-		UnrecordedMarkTTL: 13 * time.Second,
-		EditNoticeQuiet:   14 * time.Second,
-		MaxLiveRooms:      15,
-		MaxDocConnections: 16,
-		TestHooksEnabled:  true,
+		SettleDelay:         11 * time.Second,
+		MarkWait:            12 * time.Second,
+		UnrecordedMarkTTL:   13 * time.Second,
+		EditNoticeQuiet:     14 * time.Second,
+		MaxLiveRooms:        15,
+		MaxDocConnections:   16,
+		TestHooksEnabled:    true,
+		CreateIndexDeferral: true,
 	}
 	got := documentDeps(boot, "", docs.Deps{})
 	for _, field := range []struct {
@@ -3117,6 +3135,7 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		{"MaxLiveRooms", got.MaxLiveRooms, boot.MaxLiveRooms},
 		{"MaxDocConnections", got.MaxDocConnections, boot.MaxDocConnections},
 		{"TestHooks", got.TestHooks, boot.TestHooksEnabled},
+		{"CreateIndexDeferral", got.CreateIndexDeferral, boot.CreateIndexDeferral},
 	} {
 		if field.got != field.want {
 			t.Errorf("docs.Deps.%s = %v, want boot's %v: documentDeps drops the setting", field.name, field.got, field.want)

@@ -43,8 +43,6 @@ func TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenA
 		{"with no ask", "A spec with no ask.\n"},
 	} {
 		issue := createSpecIssue(t, handler, "CORE", spec.markdown)
-		// The conversion requires current block rows, independently of ask settlement.
-		settleCreatedSpecIndex(t, database, documents, issue.PrimaryArtifactID)
 		settleIssue(t, documents, issue.Key)
 		held := &converted{what: spec.what, key: issue.Key}
 		if strings.Contains(spec.markdown, ":::ask") {

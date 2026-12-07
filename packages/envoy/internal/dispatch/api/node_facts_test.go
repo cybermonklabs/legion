@@ -800,7 +800,7 @@ func TestAPinnedBlockCarriesItsFacts(t *testing.T) {
 func TestABlockAskBelongsToTheVersionThatAddedIt(t *testing.T) {
 	t.Parallel()
 	documentClock := clocktest.New(time.Now())
-	handler, database, _ := newTestServer(t, testServerOptions{documentClock: documentClock, settleCreatedSpecs: true})
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: documentClock})
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", "Context paragraph.\n")

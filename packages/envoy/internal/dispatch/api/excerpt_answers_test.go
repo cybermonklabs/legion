@@ -163,8 +163,7 @@ func readExcerptFreshness(t *testing.T, database *store.Store, artifactID string
 // MarkStaleExcerpts and reconciliation.
 func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	t.Parallel()
-	// Settle the target issues' spec indexes before measuring each uploaded document's drains.
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, settleCreatedSpecs: true})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	service := deps.Docs.(*docs.Service)
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "CORE")

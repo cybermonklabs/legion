@@ -1414,12 +1414,22 @@ const createDebtQuery = `
 // the caller's later reads in tx find the first version's rows. tx holds the issue's owner lock,
 // which the payment takes again without a wait (lockArtifactOwner), and the payment takes no
 // other advisory lock, only row locks: the index's own, and the issue's row for its event's
-// sequence (events.Broker.QueueAppend).
-func (s *Service) payFirstIndex(ctx context.Context, tx pgx.Tx, spec, arg string) (owedPayment, error) {
+// sequence (events.Broker.QueueAppend). A spec that owes nothing - every spec of a create whose
+// index deferral was off (Deps.CreateIndexDeferral) - costs the one read and writes nothing. A test
+// observes each payment in tx (createDebtPayment).
+func (s *Service) payFirstIndex(ctx context.Context, tx pgx.Tx, spec, arg string) (paid owedPayment, err error) {
+	if s.createDebtPayment != nil {
+		observed := s.createDebtPayment(ctx, tx)
+		defer func() {
+			if err == nil {
+				observed(paid.indexed)
+			}
+		}()
+	}
 	var artifactID, stored string
 	var cursor int64
 	var renderer *int
-	err := tx.QueryRow(ctx, createDebtQuery+spec, arg).Scan(&artifactID, &stored, &cursor, &renderer)
+	err = tx.QueryRow(ctx, createDebtQuery+spec, arg).Scan(&artifactID, &stored, &cursor, &renderer)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return owedPayment{}, nil
 	}

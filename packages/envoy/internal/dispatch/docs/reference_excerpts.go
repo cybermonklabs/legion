@@ -91,26 +91,57 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 	// request. The typed-node pass still runs here, so a decision is a node, with its ties and
 	// their rows, in the transaction that accepts it, whatever the size of its document
 	// (indexDeferredVersion).
-	if held := len(rendered.offsets); rendered.tree != nil && held > s.blockIndexBound {
+	if s.defersBlocks(rendered) {
 		s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: it holds more blocks than a write indexes in its own request",
-			"artifact", artifactID, "version", version, "blocks", held, "bound", s.blockIndexBound)
+			"artifact", artifactID, "version", version, "blocks", len(rendered.offsets), "bound", s.blockIndexBound)
 		return s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered)
 	}
 	return s.indexDocument(ctx, tx, artifactID, version, versionAt, markdown, rendered, nil)
 }
 
+// defersBlocks reports whether a version write whose transaction wrote rendered leaves the
+// version's blocks to the block-index reconciliation (IndexDocumentReferences): its tree holds more
+// blocks than the service's bound (blockIndexBound, deferBlockIndexBlocks unless a test names
+// another).
+func (s *Service) defersBlocks(rendered renderedTree) bool {
+	return rendered.tree != nil && len(rendered.offsets) > s.blockIndexBound
+}
+
+// IndexCreatedSpec indexes version, the first version of the spec this transaction creates as
+// artifactID, whose markdown SeedText stored, in the create's own transaction, as every version
+// write indexes its own and as main's create indexes its spec (IndexDocumentReferences): its block
+// index, its references and their excerpts, and its block graph, typed nodes among them. It
+// answers what that index answers for issue.created: the targets it moved, which the event names,
+// and what it states, which the event causes. It is the create whose index deferral is off
+// (CreateIndexDeferral), which owes the spec nothing. nodes is the create's typed-node pass, nil
+// for a spec that holds no typed block, which opens the spec's asks and appends their events with
+// either setting (CreatedSpecNodes.OpenAsks, QueueAskEvents); each row is written once. Within the
+// inline bound the version's own index writes every block's node, the requirements', checks' and
+// plan tasks' among them, with their part_of and serves, and nodes writes none; past it that index
+// writes the spec's references and its decisions' and readings' nodes alone and leaves its blocks
+// to the reconciliation (indexDeferredVersion), as main's create does, and nodes writes the nodes
+// of its requirements, checks and plan tasks, which a create writes at any size (indexBeside).
+func (l *Ledger) IndexCreatedSpec(ctx context.Context, artifactID string, version model.Version, markdown string, nodes *CreatedSpecNodes) (model.ReferenceChanges, graphstore.Uncaused, error) {
+	changes, stated, err := l.service.IndexDocumentReferences(ctx, artifactID, version.Number, markdown)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	return changes, stated, nodes.indexBeside(ctx, version)
+}
+
 // CreatedSpecNodes is an issue create's pass over its spec's typed nodes and the nodes of its
 // requirements, checks and plan tasks, the one part of the spec's index the create writes in its
-// own transaction, under the project's owner lock that it holds to its commit, since the nodes'
-// addresses name the new issue's key. It reuses the seed PrepareSeed checked before the locks.
-// OpenAsks opens the spec's asks before SeedText stores the seed, including native block repairs;
-// only a repair that changes the tree renders and encodes it again (PreparedSeed.storeRepairs).
-// IndexTypedNodes plans the decisions' and readings' nodes, and the requirements', checks' and
-// plan tasks' nodes with their part_of and serves (refs.PlanCreatedBlocks), once the version's
-// insert is queued; QueueCausedStart appends the second pass's facts under issue.created and the
-// caller then appends Stated under it; and QueueAskEvents appends each ask's own ask.opened. Every
-// write rides the ledger's one batch. The spec's other index debt (OweCreatedSpecIndex) is
-// indexOwedDocument's.
+// own transaction whatever its index deferral (Ledger.CreateIndexDeferral), under the project's
+// owner lock that it holds to its commit, since the nodes' addresses name the new issue's key. It
+// reuses the seed PrepareSeed checked before the locks. OpenAsks opens the spec's asks before
+// SeedText stores the seed, including native block repairs; only a repair that changes the tree
+// renders and encodes it again (PreparedSeed.storeRepairs). With the deferral on, IndexTypedNodes
+// plans the decisions' and readings' nodes, and the requirements', checks' and plan tasks' nodes
+// with their part_of and serves (refs.PlanCreatedBlocks), once the version's insert is queued,
+// and the spec's other index debt (OweCreatedSpecIndex) is indexOwedDocument's; with it off, the
+// version's own index writes them (Ledger.IndexCreatedSpec, indexBeside). QueueCausedStart appends
+// the second pass's facts under issue.created and the caller then appends Stated under it; and
+// QueueAskEvents appends each ask's own ask.opened. Every write rides the ledger's one batch.
 type CreatedSpecNodes struct {
 	// Stated is what the decision and reading pass states, for the caller to append under
 	// issue.created.
@@ -123,6 +154,12 @@ type CreatedSpecNodes struct {
 	version     model.Version
 	prepared    PreparedSeed
 	asks        settlementReconciliation
+	// inline says the create indexes its spec whole in its own transaction, its index deferral
+	// off (Ledger.IndexCreatedSpec): that index writes the decisions' and readings' nodes, and
+	// within the inline bound every block's node, so the pass writes the requirement, check and
+	// plan task nodes only where the index left the blocks to the reconciliation (blocksBeside,
+	// indexBeside).
+	inline, blocksBeside bool
 	// planning is the client time the typed pass spends reading and planning under the create's
 	// locks, and blockPlanning the same of the requirement, check and plan task pass.
 	planning, blockPlanning time.Duration
@@ -151,26 +188,29 @@ const (
 
 // CreatedSpecNodes is the typed-node pass of a spec this transaction creates as artifactID, nil
 // for a seed that holds no decision, reading, ask, requirement, check or plan task block, which so
-// costs no statement.
+// costs no statement. A pass of a create whose index deferral is off works beside the version's
+// own index (inline).
 func (l *Ledger) CreatedSpecNodes(artifactID string, prepared PreparedSeed) *CreatedSpecNodes {
 	if !prepared.holdsCreatedNodes() {
 		return nil
 	}
-	return &CreatedSpecNodes{ledger: l, artifactID: artifactID, prepared: prepared}
+	return &CreatedSpecNodes{ledger: l, artifactID: artifactID, prepared: prepared, inline: !l.CreateIndexDeferral()}
 }
 
 // writesSegment reports whether the pass writes segment: the asks' opening only for a spec that
-// holds an ask, the typed projections only for one that holds a decision, a reading or an ask, the
-// block nodes' two segments only for one that holds a requirement, a check or a plan task, and the
-// typed caused writes always.
+// holds an ask, the typed projections only for one that holds a decision, a reading or an ask,
+// the block nodes' two segments only for one that holds a requirement, a check or a plan task,
+// and the typed caused writes always. A pass beside the version's own index (inline) writes no
+// typed projection, which that index writes, and the block nodes' segments only past the inline
+// bound (blocksBeside).
 func (nodes *CreatedSpecNodes) writesSegment(segment int) bool {
 	switch segment {
 	case askSegment:
 		return len(nodes.prepared.asks) > 0
 	case projectionSegment:
-		return nodes.prepared.typed
+		return nodes.prepared.typed && !nodes.inline
 	case blockNodesSegment, blockCausedSegment:
-		return nodes.prepared.blockNodes
+		return nodes.prepared.blockNodes && (!nodes.inline || nodes.blocksBeside)
 	}
 	return true
 }
@@ -256,6 +296,32 @@ func (nodes *CreatedSpecNodes) IndexTypedNodes(ctx context.Context, version mode
 	return nodes.indexBlocks(ctx, record)
 }
 
+// indexBeside is IndexTypedNodes for a create that indexes version, its spec's first, whole in
+// its own transaction (Ledger.IndexCreatedSpec), run once that index is planned: the version's own
+// index wrote the decisions' and readings' nodes, and, within the inline bound, every block's
+// node, so the pass writes the requirement, check and plan task nodes only where that index left
+// the version's blocks to the reconciliation (defersBlocks, over the rendering it read), planned
+// against what its typed-node pass leaves the index holding (indexBlocks).
+func (nodes *CreatedSpecNodes) indexBeside(ctx context.Context, version model.Version) error {
+	if nodes == nil {
+		return nil
+	}
+	nodes.version = version
+	l := nodes.ledger
+	nodes.blocksBeside = nodes.prepared.blockNodes && l.service.defersBlocks(l.writtenRendering(nodes.artifactID))
+	if !nodes.blocksBeside {
+		return nil
+	}
+	ctx = withLedger(ctx, l)
+	started := time.Now()
+	record, err := indexedVersionOf(ctx, l.writer, nodes.artifactID, version.Number)
+	nodes.blockPlanning += time.Since(started)
+	if err != nil {
+		return err
+	}
+	return nodes.indexBlocks(ctx, record)
+}
+
 // indexTyped is IndexTypedNodes' pass over the decisions and readings, for a spec that holds a
 // decision, a reading or an ask.
 func (nodes *CreatedSpecNodes) indexTyped(ctx context.Context, record refs.IndexedVersion) error {
@@ -318,7 +384,7 @@ func (nodes *CreatedSpecNodes) QueueCausedStart(b *store.WriteBatch) {
 	if nodes == nil {
 		return
 	}
-	if nodes.prepared.blockNodes {
+	if nodes.writesSegment(blockCausedSegment) {
 		segment := &nodes.segments[blockCausedSegment]
 		queueClock(b, "start the created spec's block caused writes", &segment.started)
 		graphstore.QueueCaused(b, nodes.blockStated, graphstore.LatestEvent)
@@ -368,7 +434,7 @@ func (nodes *CreatedSpecNodes) EventCount() int {
 //
 //   - planning_ms is the client time spent in the typed pass's reads and plans, under the
 //     create's locks, and block_nodes_planning_ms the same of the requirement, check and plan
-//     task pass, reported for a spec that holds one of them.
+//     task pass, reported for a spec that holds one of them where the pass writes their nodes.
 //   - typed_write_ms is the sum of the typed segments, each the Postgres clock between two
 //     selects of clock_timestamp() queued in the batch around the pass's own writes: the asks'
 //     opening, which the batch runs before the spec's seed append, the decisions' and readings'
@@ -376,7 +442,8 @@ func (nodes *CreatedSpecNodes) EventCount() int {
 //     issue.created and the issue's and spec's own node facts. It leaves out those other writes.
 //   - block_nodes_write_ms is the sum of the requirement, check and plan task segments: their
 //     nodes and projections, after the typed projections, and their facts caused by
-//     issue.created, before the typed caused writes. It is reported for a spec that holds one.
+//     issue.created, before the typed caused writes. It is reported for a spec that holds one
+//     where the pass writes their nodes.
 //   - queued_write_envelope_ms is the Postgres clock from the first segment's start to the last's
 //     end, a diagnostic that also holds the seed append, the version's insert, the
 //     task count, issue.created and the issue's and spec's node facts between the segments.
@@ -385,7 +452,11 @@ func (nodes *CreatedSpecNodes) EventCount() int {
 //
 // None of them covers the create's earlier statements of the issue and its spec or its COMMIT. A
 // create that did not commit, or one a clock read of which did not come back in order, reports
-// timing_complete false where it applies and no time but the planning times, never a zero.
+// timing_complete false where it applies and no time but the planning times, never a zero. With
+// the create's index deferral off (inline) the version's own index writes the decisions' and
+// readings' projections and, within the inline bound, the requirement, check and plan task nodes,
+// so none of these times holds them: the pass times its asks' opening, the block nodes it writes
+// past the bound, and its caused writes.
 func (nodes *CreatedSpecNodes) Report(status string) {
 	if nodes == nil || nodes.reported {
 		return
@@ -417,12 +488,12 @@ func (nodes *CreatedSpecNodes) Report(status string) {
 		"version", nodes.version.Number, "status", status, "timing_complete", complete,
 		"planning_ms", milliseconds(nodes.planning),
 	}
-	if nodes.prepared.blockNodes {
+	if nodes.writesSegment(blockNodesSegment) {
 		fields = append(fields, "block_nodes_planning_ms", milliseconds(nodes.blockPlanning))
 	}
 	if status == "committed" && complete {
 		fields = append(fields, "typed_write_ms", milliseconds(typedWritten))
-		if nodes.prepared.blockNodes {
+		if nodes.writesSegment(blockNodesSegment) {
 			fields = append(fields, "block_nodes_write_ms", milliseconds(blockWritten))
 		}
 		fields = append(fields,

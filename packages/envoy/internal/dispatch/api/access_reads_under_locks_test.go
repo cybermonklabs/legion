@@ -28,7 +28,7 @@ type scopedRig struct {
 
 func newScopedRig(t *testing.T) scopedRig {
 	t.Helper()
-	rig := scopedRig{brokerTokenRig: newBrokerTokenRigOn(t, testServerOptions{settleCreatedSpecs: true}), caller: newBrokerCaller(t), token: "a-token-scoped-to-beta"}
+	rig := scopedRig{brokerTokenRig: newBrokerTokenRig(t), caller: newBrokerCaller(t), token: "a-token-scoped-to-beta"}
 	for _, project := range []string{"ALPHA", "BETA"} {
 		if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())

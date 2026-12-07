@@ -1294,13 +1294,19 @@ func (r *storeWriterRig) documentEdit() storeWriter {
 	}
 }
 
-// issueCreate is an issue's create with a spec (createIssue). The issue does not exist before it,
-// so the owner it takes first is its project, whose row numbers the issue. It then writes the
-// issue's node and its spec's in one write, then the issue's row and the spec's row, which name
-// them, and the spec's revision fence row, which marks the block index owed before version 1
-// is inserted. It appends issue.created and its two object nodes' tuples. Reconciliation takes
-// the block-index locks in a separate transaction. Each run forces the create past the near-copy
-// gate, which would otherwise take its issue for a copy of the one before it.
+// issueCreate is an issue's create with a spec (createIssue), on the rig's server, whose creates
+// defer their spec's index (createIndexDeferral). The issue does not exist before it, so the owner
+// it takes first is its project, whose row numbers the issue. It then writes the issue's node and
+// its spec's in one write, then the issue's row and the spec's row, which name them, and the
+// spec's revision fence row, which marks the block index owed before version 1 is inserted. It
+// appends issue.created and, under it, its two object nodes' tuples and what its spec's typed
+// passes stated: the spec holds a requirement, a check and a plan task serving it, whose nodes the
+// create writes in its own transaction and whose facts it appends under issue.created first
+// (docs' QueueCausedStart), and a decision, whose typed-node pass's facts it appends after them.
+// Reconciliation takes the block-index locks in a separate transaction. Each run forces the create
+// past the near-copy gate, which would otherwise take its issue for a copy of the one before it.
+// The spec's serves name its own requirement at the issue's key, its project's next number, read
+// before the run.
 func (r *storeWriterRig) issueCreate() storeWriter {
 	const nodes = "the issue's and its spec's nodes"
 	return storeWriter{
@@ -1332,10 +1338,20 @@ func (r *storeWriterRig) issueCreate() storeWriter {
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			title := r.fresh("The lock steps of a created issue")
+			var next int
+			if err := r.database.Pool.QueryRow(ctx, `select next_number from projects where key = $1`, r.project).Scan(&next); err != nil {
+				t.Fatalf("read the number project %s gives its next issue: %v", r.project, err)
+			}
+			requirement := fmt.Sprintf("dispatch://%s-%d/spec#b-r1", r.project, next)
+			spec := "# Spec\n\nWhat " + title + " holds.\n\n" +
+				":::requirement{#r1}\nEvery lock step is taken in its order.\n:::\n\n" +
+				checkServing("c1", requirement) + "\n" +
+				planTaskServing("t1", requirement) + "\n" +
+				":::decision{#d1}\nTake the owner lock first.\n:::\n"
 			return storeWriterRun{
 				write: func() error {
 					return statusOrError(dispatchRequest(t, r.call, http.MethodPost, "/api/v1/issues", map[string]any{
-						"project": r.project, "title": title, "spec": "# Spec\n\nWhat " + title + " holds.", "force": true,
+						"project": r.project, "title": title, "spec": spec, "force": true,
 					}, "alice"), http.StatusCreated)
 				},
 			}
@@ -1723,8 +1739,9 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	t.Cleanup(listener.Close)
 	// The issue's spec and the project document settle an hour on, never inside the test: a
 	// settlement locks its owner's row and writes its blocks' nodes, and one that ran under a hold
-	// would stand in front of the write under test.
-	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, settle: time.Hour})
+	// would stand in front of the write under test. The server's creates defer their spec's index
+	// (createIndexDeferral), so the create's run records the deferred path's appends (issueCreate).
+	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, settle: time.Hour, createIndexDeferral: true})
 	issue := createInteractionIssue(t, handler, "LOCK", "The store writers' lock steps", "# Spec\n\nWhat the writers write.\n")
 	document := createProjectDocument(t, handler, "LOCK", "Lock steps", "# Lock steps\n\nWhat the writers write.\n")
 	rig := &storeWriterRig{

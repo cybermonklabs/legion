@@ -629,7 +629,9 @@ func QueueCountedIssueChanges(b *store.WriteBatch, keys []string, orderedKeys *[
 	})
 }
 
-// resolveIssueTargets is which of keys names an issue.
+// resolveIssueTargets is which of keys names an issue: one whose row is stored, and one whose
+// row the reading transaction has queued and not written yet (Pending), which a new issue's
+// spec writing its own key bare names where the create indexes that spec in its own transaction.
 func resolveIssueTargets(ctx context.Context, q Queryer, keys []string) (map[string]struct{}, error) {
 	if len(keys) == 0 {
 		return map[string]struct{}{}, nil
@@ -639,7 +641,14 @@ func resolveIssueTargets(ctx context.Context, q Queryer, keys []string) (map[str
 		return nil, fmt.Errorf("resolve changed issue references: %w", err)
 	}
 	defer rows.Close()
-	return scanIssueTargets(rows, len(keys))
+	found, err := scanIssueTargets(rows, len(keys))
+	if err != nil {
+		return nil, err
+	}
+	mergePending(ctx, found, keys, func(pending Pending, key string) (struct{}, bool) {
+		return struct{}{}, pending.PendingIssue(key)
+	})
+	return found, nil
 }
 
 func scanIssueTargets(rows pgx.Rows, size int) (map[string]struct{}, error) {

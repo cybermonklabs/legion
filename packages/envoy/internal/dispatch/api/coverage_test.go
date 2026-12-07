@@ -53,7 +53,7 @@ func requirementOf(t *testing.T, coverage model.IssueCoverage, blockID string) m
 // requirement in document order with its reference and its words.
 func TestCoverageFlagsARequirementWithNoCheckUntilACheckServesIt(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{settleCreatedSpecs: true})
+	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "COV", "Coverage", twoRequirements)
 
 	before := readCoverage(t, handler, issue.Key)
@@ -83,9 +83,12 @@ func TestCoverageFlagsARequirementWithNoCheckUntilACheckServesIt(t *testing.T) {
 	}
 }
 
+// A Verification document uploaded while a new spec's create debt is still owed, the create's index
+// deferral on, can serve a requirement of that spec and is refused a block the spec does not hold,
+// and coverage counts the check once the spec's index settles.
 func TestVerificationCanServeARequirementBeforeTheSpecsBlockIndexSettles(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun, createIndexDeferral: true})
 	issue := createInteractionIssue(t, handler, "COV", "Coverage while owed", twoRequirements)
 	owner := "/api/v1/issues/" + issue.Key
 	spec := "dispatch://" + issue.Key + "/spec"
@@ -145,7 +148,7 @@ func TestVerificationCanServeARequirementBeforeTheSpecsBlockIndexSettles(t *test
 // check brings the flag back.
 func TestCoverageCountsADescendantsCheckAndFlagsAgainWhenItIsDeleted(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{settleCreatedSpecs: true})
+	handler, _, _ := newTestServer(t, testServerOptions{})
 	root := createInteractionIssue(t, handler, "COV", "Root", twoRequirements)
 	child := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "COV", "title": "Child", "parent": root.Key, "force": true}, "alice"))
@@ -185,7 +188,7 @@ func TestCoverageCountsADescendantsCheckAndFlagsAgainWhenItIsDeleted(t *testing.
 // created without a spec.
 func TestCoverageSaysWhenTheSpecMarksNoRequirements(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{settleCreatedSpecs: true})
+	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "COV", "Unmarked", "A spec with prose and no requirement block.\n")
 
 	coverage := readCoverage(t, handler, issue.Key)
@@ -202,7 +205,7 @@ func TestCoverageSaysWhenTheSpecMarksNoRequirements(t *testing.T) {
 // requirement no plan task serves is flagged for it.
 func TestCoverageFlagsAMissingPlanTaskOnlyOnceTheIssueHasAPlan(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{settleCreatedSpecs: true})
+	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "COV", "Planned", twoRequirements)
 	spec := "dispatch://" + issue.Key + "/spec"
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
@@ -252,7 +255,7 @@ func requestSpecApproval(t *testing.T, handler http.Handler, artifactID string) 
 // spec every requirement of which has a check gets no gap line.
 func TestApprovalRequestNamesEachRequirementWithNoCheck(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{settleCreatedSpecs: true})
+	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "COV", "Approving", twoRequirements)
 	spec := "dispatch://" + issue.Key + "/spec"
 	// A plan whose only task serves r1 leaves r2 with no plan task, which the answer never names.
@@ -283,7 +286,7 @@ func TestApprovalRequestNamesEachRequirementWithNoCheck(t *testing.T) {
 // An approval request on a spec that marks no requirements says so, and still opens the request.
 func TestApprovalRequestSaysWhenTheSpecMarksNoRequirements(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{settleCreatedSpecs: true})
+	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "COV", "Unmarked", "A spec with prose and no requirement block.\n")
 
 	answer := requestSpecApproval(t, handler, issue.PrimaryArtifactID)

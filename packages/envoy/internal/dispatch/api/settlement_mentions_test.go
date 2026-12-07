@@ -15,9 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// With the create's index deferral on, the mention feeds read a created spec's mentions once its
+// settlement stamps them with its own event (Verification v19, c-index-after-commit part (2a)).
 func TestTheMentionFeedsReadACreatedSpecsMentionsAfterTheSettlement(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, clock: clocktest.Held()})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, clock: clocktest.Held(), createIndexDeferral: true})
 	createReferenceAPIProject(t, handler, "DEBT")
 	target := createReferenceAPIIssue(t, handler, "DEBT")
 	targetRef := "dispatch://" + target.Key
@@ -36,9 +38,12 @@ func TestTheMentionFeedsReadACreatedSpecsMentionsAfterTheSettlement(t *testing.T
 	requireNewBlockMentions(t, feeds, "dispatch://"+spec.Key+"/spec", stamp)
 }
 
+// A deferred version's first index stamps its new block mentions with its own event: an upload
+// past the inline bound, and an edit that supersedes a spec whose create, the create's index
+// deferral on, left version 1 unindexed.
 func TestDeferredEditsPublishTheirNewBlockMentionsOnTheVersionStream(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, clock: clocktest.Held()})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, clock: clocktest.Held(), createIndexDeferral: true})
 	createReferenceAPIProject(t, handler, "DEBT")
 	issue := createReferenceAPIIssue(t, handler, "DEBT")
 	service := deps.Docs.(*docs.Service)
@@ -119,9 +124,11 @@ func TestDeferredEditsPublishTheirNewBlockMentionsOnTheVersionStream(t *testing.
 	}
 }
 
+// With the create's index deferral on, a rebuild of a created spec's settled index keeps the
+// settlement's event and stamp, and appends no second one.
 func TestRebuildingAnIndexedVersionAppendsNoReferencesIndexedEvent(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, createIndexDeferral: true})
 	createReferenceAPIProject(t, handler, "DEBT")
 	target := createReferenceAPIIssue(t, handler, "DEBT")
 	spec := createSpecForIndex(t, handler, "Rebuild this index", "See dispatch://"+target.Key+".\n")

@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -81,6 +82,16 @@ func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
 // reads it unlocked.
 func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
 	s.beforeSettleStart = hook
+}
+
+// ObserveCreateDebtPaymentsForTest sets observe, which each payment of a created spec's first
+// index (payFirstIndex: an edit's, payCreatedSpecDebt, and a write route's, PayCreatedSpecIndex)
+// runs in the payment's own transaction before it reads the debt, and the function observe
+// answers, which runs in that transaction once the payment has returned, with whether it indexed
+// the spec. Tests in package api read there what the payment wrote, beside the write it pays for.
+// It is set before the service pays anything, since a payment reads it unlocked.
+func (s *Service) ObserveCreateDebtPaymentsForTest(observe func(ctx context.Context, tx pgx.Tx) func(indexed bool)) {
+	s.createDebtPayment = observe
 }
 
 // ResumeOwedSettlementsForTest runs one pass of the settlement resumption
