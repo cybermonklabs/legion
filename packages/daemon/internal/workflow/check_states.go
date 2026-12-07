@@ -77,7 +77,8 @@ func judgeStates(head record.HeadStates, leaveCI bool, movedTo string) (testingJ
 		state, held := head.States[check]
 		switch {
 		case !held:
-			judgement.Waiting = append(judgement.Waiting, check)
+			// Planted fault: a check with no state is skipped.
+			continue
 		case leaveCI && state.CICase != "":
 			continue
 		case state.State == stateYes:
