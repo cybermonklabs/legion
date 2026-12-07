@@ -136,9 +136,8 @@ func EncodeKeeping(value any, unknown map[string]json.RawMessage) ([]byte, error
 }
 
 type Registry struct {
-	// requestWait is the JetStream MaxWait Open gave the handles it opened both buckets with,
-	// registryRequestWait unless a test set another (WithRequestWait); Rewatch reopens the role
-	// claim bucket with it too.
+	// requestWait is the JetStream MaxWait of the registry's bucket handles and each watcher's
+	// move (Rewatch), registryRequestWait unless a test set another (WithRequestWait).
 	requestWait time.Duration
 	// kvMu guards roleKV, which Rewatch moves to a replacement connection. The interest bucket's
 	// handle is the watcher's (kvwatch.Watcher.KV).
@@ -274,23 +273,23 @@ func WithRoleClaimWatch(options ...kvwatch.Option) OpenOption {
 
 // registryRequestWait is the wait every JetStream request the registry makes through the handles
 // it opens gets unless a test sets another (WithRequestWait), which no deployment does: the opens
-// of both buckets (Open), the role claim bucket's reopen (Rewatch), and the reads, writes and cache
-// watches made through those handles, while callers' own contexts bound them besides
-// (bus.BoundedOn for reads and writes, and bus.Bounded for the two role-bucket scans). The one
-// exception is the delete-marker read of a key a read found missing (bus.KeyValue.GetLatest): it
+// of both buckets (Open), the role claim bucket's reopen and each watcher's move (Rewatch), and the
+// reads, writes and cache watches made through those handles, while callers' own contexts bound
+// them besides (bus.BoundedOn for reads and writes, and bus.Bounded for the two role-bucket scans).
+// The one exception is the delete-marker read of a key a read found missing (bus.KeyValue.GetLatest): it
 // waits the request wait of the bus client that owns the handle's connection (bus.WithRequestWait),
 // or bus.RequestTimeout where none does, so a test whose rows reach it gives that client the same
 // wait.
 const registryRequestWait = 10 * time.Second
 
-// WithRequestWait sets the JetStream MaxWait Open gives the handles it opens the interest and role
-// claim buckets with, and Rewatch the role claim bucket's, which bounds every bucket open, read,
-// write, claim and cache watch the registry makes on them, registryRequestWait (10 s) unless a test
-// sets it, except the delete-marker read of GetLatest on a key that is missing, which waits the
-// owning bus client's request wait (bus.WithRequestWait) and bus.RequestTimeout where none owns the
-// connection: a test whose rows need each call answered sets the time left to its shared give-up
-// here and on that client, so a call the server answers late is not ended at 10 s. A d of zero or
-// less keeps registryRequestWait. No deployment sets it.
+// WithRequestWait sets the JetStream MaxWait of the interest and role claim bucket handles opened
+// by Open and Rewatch, including each watcher's move (kvwatch.Watcher.Rewatch). It bounds every
+// bucket open, read, write, claim and cache watch the registry makes on them, registryRequestWait
+// (10 s) unless a test sets it, except the delete-marker read of GetLatest on a key that is missing.
+// That read waits the owning bus client's request wait (bus.WithRequestWait), or bus.RequestTimeout
+// where none owns the connection. A test whose rows need each call answered sets the time left to
+// its shared give-up here and on that client, so a call the server answers late is not ended at
+// 10 s. A d of zero or less keeps registryRequestWait. No deployment sets it.
 func WithRequestWait(d time.Duration) OpenOption {
 	return func(o *openOpts) {
 		if d > 0 {
@@ -359,7 +358,7 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	r.cache = newInterestCopy(r)
 	r.chunks = kvchunk.NewChunks(r.now)
 	r.roleHolders = newRoleHolderCopy(r)
-	r.watcher = kvwatch.New("interest registry", kv, interestCache{r}, kvwatch.WithLogger(opts.log))
+	r.watcher = kvwatch.New("interest registry", kv, interestCache{r}, kvwatch.WithLogger(opts.log), kvwatch.WithRequestWait(opts.requestWait))
 	r.roleWatcher = r.newRoleWatcher(roleKV, opts.roleWatch...)
 	// No eager load: the watchers populate the caches asynchronously. A synchronous load of N
 	// individual kv.Get() calls blocks indefinitely when the KV stream leader is on a remote node.
@@ -375,7 +374,7 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 // counts what each such read repaired). options follow the watcher's own, so one of them replaces
 // the scheduled read's interval (WithRoleClaimWatch).
 func (r *Registry) newRoleWatcher(kv bus.KeyValue, options ...kvwatch.Option) *kvwatch.Watcher {
-	options = append([]kvwatch.Option{kvwatch.WithLogger(r.log), kvwatch.WithScheduledRead(roleClaimRepairInterval)}, options...)
+	options = append([]kvwatch.Option{kvwatch.WithLogger(r.log), kvwatch.WithScheduledRead(roleClaimRepairInterval), kvwatch.WithRequestWait(r.requestWait)}, options...)
 	return kvwatch.New("role claims", kv, roleCache{r}, options...)
 }
 

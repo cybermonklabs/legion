@@ -140,6 +140,9 @@ type Watcher struct {
 	// withoutWrites says the watcher's holder writes no key of the bucket (WithoutWrites): its reads
 	// write no barrier and read every stored key from the stream's leader instead (verifyStored).
 	withoutWrites bool
+	// requestWait is the JetStream MaxWait of Rewatch's legacy lookup and of the legacy handle it
+	// installs (WithRequestWait).
+	requestWait time.Duration
 	// now is the clock the stale episode, the age of a stream confirmation and the time since a
 	// scan's last entry (idleExpired) are measured on, time.Now unless WithNow replaced it.
 	now func() time.Time
@@ -176,6 +179,9 @@ type Watcher struct {
 	// itself. idleAfter arms the scan's idle wait: after, unless WithScanIdleAfterFunc replaced it.
 	after     AfterFunc
 	idleAfter AfterFunc
+	// beforeApply is called with the read before each entry the read's scan delivers is applied
+	// (consume): nil, for no call, unless WithBeforeApply set it.
+	beforeApply func(Read)
 
 	mu sync.RWMutex
 	// kv is the handle the store reads and writes through: first, until a watch moves it together
@@ -336,6 +342,7 @@ func New(name string, kv bus.KeyValue, cache Cache, options ...Option) *Watcher 
 		bucket:          kv.Bucket(),
 		cache:           cache,
 		keys:            jetstream.AllKeys,
+		requestWait:     defaultRequestWait,
 		now:             time.Now,
 		staleBound:      defaultStaleBound,
 		probeInterval:   streamProbeInterval,
@@ -432,9 +439,10 @@ func (w *Watcher) Start() {
 // watcher's create are made under it, and the legacy lookup and the previous watcher's consumer
 // delete, which nats.go gives no context, are waited for only until it ends (bus.OpenKeyValue,
 // watch). So a move on a connection that drops ends at the drop; the watcher a move installs does
-// not end with ctx (watch).
+// not end with ctx (watch). The legacy lookup of the bucket's open and the legacy handle the move
+// installs use the watcher's request wait as their JetStream MaxWait (WithRequestWait).
 func (w *Watcher) Rewatch(ctx context.Context, conn *nats.Conn) error {
-	js, err := conn.JetStream(nats.MaxWait(10 * time.Second))
+	js, err := conn.JetStream(nats.MaxWait(w.requestWait))
 	if err != nil {
 		return fmt.Errorf("open %s JetStream: %w", w.name, err)
 	}
@@ -728,6 +736,9 @@ func (w *Watcher) watchKeys(ctx context.Context, kv bus.KeyValue) (jetstream.Key
 // ends before its read completes completes nothing either: the cache removes nothing for a read it
 // cannot vouch for. A record delivered after the read completed waits for a read of the bucket's
 // stream when the latest confirmation of it is too old to vouch for the record (applyCurrent).
+// While the scan is under way, a watcher given a hook (WithBeforeApply) first hands it the read of
+// each record it will apply, and the entry is the scan's last from the moment the hook returns; a
+// barrier, which no cache sees, is handed to no hook.
 func (w *Watcher) consume(sub *subscription, generation uint64, read Read, started time.Time, idle chan struct{}, since time.Time) {
 	var scan KeyScan
 	scanning := true
@@ -802,6 +813,9 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 		}
 		entry := JetStreamEntry(delivered)
 		if scanning {
+			if w.beforeApply != nil && entry.Key != bus.BarrierKey {
+				w.beforeApply(read)
+			}
 			last = w.now()
 		}
 		// A read barrier (bus.BarrierKey) is no record of the bucket's: no cache sees it, and no
