@@ -33,7 +33,7 @@
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its
 -- last paragraph (migrations.WayBack), run with the daemon stopped through
--- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1.
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1.
 --
 -- The drop and the delete of this migration's row go together. The release before this one needs
 -- neither, since it never names the column: the column would stand there unread. Both are owed to

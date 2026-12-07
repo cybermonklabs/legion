@@ -3533,7 +3533,7 @@ It queues them once for each merge, in whatever phase the merged issue stands, a
 The release before this one decodes an outbox payload strictly (`record.DecodeOutboxPayload`, `DisallowUnknownFields`), and its list of notice kinds has no `base-merged`.
 It refuses a queued `base-merged` row at every attempt, and that row retries for ever on its issue's lane.
 So a rollback deletes those rows of the project that rolls back while that project's daemon is stopped.
-Stop the daemon of the project that rolls back, then run the statement below in one `psql` session (`psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`), with `<PROJECT>` the key of that project.
+Stop the daemon of the project that rolls back, then run the statement below in one `psql` session (`PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1`), with `<PROJECT>` the key of that project.
 It deletes the queued `base-merged` rows of that project and no row of another project:
 
 ```sql
@@ -3828,7 +3828,7 @@ A later write of that plan at the same version changes nothing (`PutPlan` in `wo
 That happens when the daemon deploys before Dispatch, and while Dispatch's own rolling deploy still serves the release before beside this one.
 With Dispatch first, the daemon that writes plans during Dispatch's deploy is the release before, which writes no needs, and every plan this release's daemon writes reaches a Dispatch that stores its needs.
 
-At the rollback, with the project's daemon stopped and before the earlier image is pinned, run the statement below once in `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`, with `<PROJECT>` the key of the project whose daemon rolls back.
+At the rollback, with the project's daemon stopped and before the earlier image is pinned, run the statement below once in `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1`, with `<PROJECT>` the key of the project whose daemon rolls back.
 It takes `needs` off each task of each queued `plan_record` row of that project and leaves the rest of the row as it was.
 The outbox is shared by every project's daemon on the database, so the statement takes the rows of the project that rolls back alone (`split_part(issue, '-', 1)` is a row's project, since a project key holds no hyphen).
 A second run changes nothing.
@@ -3850,7 +3850,7 @@ This release queues a `supervise` start with wake kind `followed_topic` when a m
 An earlier daemon does not recognize that wake kind and retries the start every time it fails to decode the row.
 This change adds no database migration.
 
-At the rollback, with the project's daemon stopped and before the earlier image is pinned, run the statement below once in `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`, with `<PROJECT>` the key of the project whose daemon rolls back.
+At the rollback, with the project's daemon stopped and before the earlier image is pinned, run the statement below once in `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1`, with `<PROJECT>` the key of the project whose daemon rolls back.
 It rewrites each unfinished `supervise` start with wake kind `followed_topic` to `agent_message` for that project.
 The outbox is shared by every project's daemon on the database, so the statement takes only the rows of the project that rolls back (`split_part(issue, '-', 1)` is the row's project, since a project key holds no hyphen).
 The outbox deletes finished rows, so the statement has no completion flag to check.
@@ -3904,7 +3904,7 @@ So on a database that only this release ran, each list prints `[]`, and the way 
 This release's migration `20261201223437_done_by_checks.up.sql` adds the phase `verifying` to `issues_phase_check`: the phase of an issue whose pull request merged and whose close waits for the checks of its goal (The close).
 The list keeps `step`, between `reviewing` and `accepting`, as `20261130141605_deployment_roles` wrote it before this migration.
 It adds the merge snapshot and the close wait's columns to `issues` (`merge_number`, `merge_head`, `merge_sha`, `merge_base`, `merge_repo`, `merged_at`, `close_wait_since`, `close_wait`, `closed_on_checks_at`, `next_change`, `next_change_follows`, `next_changes`, `merger_completion_owed`, `standing_told_at` and `tree_generation`), the mark of the newest generation whose start of the working copy at the issue's branch has run (`issues.branch_started_generation`), `production_checks.relook_seq` and `production_checks.generation`, `pending_task_deliveries.start_at`, the tables `defects` and `close_reads`, and the outbox kinds `close_read` and `close_wait_publish`.
-A release before `20261201223437` knows no phase `verifying`.
+A release that does not hold `20261201223437` knows no phase `verifying`.
 Every earlier release decodes an outbox row strictly, so it fails a row of a kind, a notice kind or a field it does not know at every attempt (`DisallowUnknownFields` in `record/outbox.go`).
 
 Which ways back a rollback runs, and in what order, follow the release it goes to ([The ways back a rollback runs](#the-ways-back-a-rollback-runs)): a version number does not say which release added a migration, so one below `20261201223437_done_by_checks`, such as `20261201090000_run_retro_beside_merge`, can be one of them.
@@ -3914,7 +3914,7 @@ So a rollback to such a release, where the command prints the way back of `20261
 Its way back is the last paragraph of the header of `20261201223437_done_by_checks.up.sql`, which says what each statement does: run it with every project's daemon on that database stopped, before the earlier image is pinned.
 It is two transactions.
 Block A, from its `-- Block A` line to its `commit;`, runs once for each project, with `<PROJECT>` the project's key, in any order.
-Block B, from its `-- Block B` line to the end, runs once, after block A ran for every project, and only in a rollback to a release before `20261201223437`.
+Block B, from its `-- Block B` line to the end, runs once, after block A ran for every project, and only in a rollback to a release that does not hold `20261201223437`.
 Block B refuses, and changes nothing, while an issue of any project stands in `verifying`.
 
 Block A first prints the list that a person keeps, as two `NOTICE`s: the issues of the project that stand in `verifying`, each with since when its close waits and its merge, and the open defects of the project, each with its issue, id, kind and text.
@@ -3926,7 +3926,7 @@ The earlier release closes the last kind once the issues beneath it leave the wo
 So after the roll forward to this release, a person reads the kept list and sets each listed issue whose checks still do not pass to `todo`, which starts one next change of it.
 `dispatch results --issue <KEY>` shows the state of each check of an issue.
 On the block-A-alone path, the table `defects` and its rows stay, so the kept list is a copy of the open defects, not the only one.
-On a rollback to a release before `20261201223437`, block B drops `defects` and the open defects go with it, so the kept list and the last version of each issue's `close-wait.md` in Dispatch are where they are read after the way back.
+On a rollback to a release that does not hold `20261201223437`, block B drops `defects` and the open defects go with it, so the kept list and the last version of each issue's `close-wait.md` in Dispatch are where they are read after the way back.
 
 What the way back costs is the close of each issue that waited in `verifying`: under the earlier release it closes at its merge (or stays in `merging` for a person to close where `sweepMerged` skips it), before its checks pass, until a person sets it to `todo` after the roll forward.
 A deleted notice is a telling that its architect, or the controller, never gets.
@@ -4133,7 +4133,7 @@ So after the roll forward each such holder's row does not know the version its w
 The reconcile fills the row from the version a person approved before it (`ApprovedVersionBefore`), and the holder gets one news task about the version its work started from, which it reads against its work.
 
 **The release that keys each holder's record by its agent** (`20261201070351_design_news_agents`, the fix of dispatch://INFRA-5760) keeps one record of what each agent of an issue took: `design_news_told` gains `agent`, `session` and `opening_mark`, its key becomes `(issue, audience, agent)`, `pending_task_deliveries` gains `news_mark` and `carried_mark`, the sequence `design_news_opening_marks` that the three marks are drawn from is added, each item and opening of a pending delivery's `design_news` and `carried_news` names an `agent` (`""` in an architect's delivery), the functions `design_news_credits`, `design_news_openings`, `design_news_told_in`, `design_news_folded`, `design_news_opening_settled` and `design_news_opening_told` are replaced, `design_news_recipient` and `design_news_standing` are added, and the table `design_news_inherited` holds the copy a fresh agent's record took of each credit not yet final on the record it started from.
-The release before it writes a told row under the key `(issue, audience)` and calls the functions as `20261119203047_design_news` wrote them, so a rollback past it runs its way back first, the last paragraph of the migration's header, with every daemon of the database stopped, through `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`.
+The release before it writes a told row under the key `(issue, audience)` and calls the functions as `20261119203047_design_news` wrote them, so a rollback past it runs its way back first, the last paragraph of the migration's header, with every daemon of the database stopped, through `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1`.
 The way back drops `design_news_inherited`, whose credits still stand on their deliveries, and folds the records of each issue and audience into one row at the highest version of each document any of them took, owing the opening where any of them owed it, at the highest opening number, with no credit waiting.
 It then drops the key and the three columns `agent`, `session` and `opening_mark` of `design_news_told`, drops each function the migration creates, creates each function the migration replaced as `20261119203047_design_news` wrote it, drops `pending_task_deliveries.news_mark` and `carried_mark` and the sequence `design_news_opening_marks`, and deletes the migration's version row.
 So after a rollback an agent whose record took less than another agent of its issue reads the other's version, as the release before reads its one row, and is never told what it did not take.
@@ -4521,7 +4521,7 @@ What it decides on such a row is its own: for example, a person's approval of an
 
 The way back is the last paragraph of the header of `20261127204213_design_gate_verdict.up.sql` (`migrations.WayBack`).
 It acts on the rows of one project's issues alone, so replace `<PROJECT>` in it with the key of the project whose daemon rolls back: `project` in its `legion.yaml`, the part of each of its issue keys before the hyphen, such as `LEGION`.
-Run it with that project's daemon stopped, before its earlier image is pinned, in one `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1` session.
+Run it with that project's daemon stopped, before its earlier image is pinned, in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session.
 It is one transaction, and a second run changes nothing.
 The way back does these steps in this order:
 
@@ -11147,14 +11147,14 @@ This is the last way out: no backstop is armed for the release's roles, and wher
 Stop the project's daemon, and read the release's mark:
 
 ```sh
-psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 -c "select r.project, r.committed, p.id as released from issue_releases r left join pod_releases p on p.issue_release_id = r.id where r.issue = '<KEY>'"
+PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 -c "select r.project, r.committed, p.id as released from issue_releases r left join pod_releases p on p.issue_release_id = r.id where r.issue = '<KEY>'"
 ```
 
 Continue only where `committed` is `t`.
 Then run, with `<project>` set to the `project` that row names, which is the project as the claims table spells it:
 
 ```sh
-psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'
+PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
 begin;
 delete from outbox where kind = 'issue_release' and issue = '<KEY>'
   and exists (select 1 from issue_releases where project = '<project>' and issue = '<KEY>' and committed);

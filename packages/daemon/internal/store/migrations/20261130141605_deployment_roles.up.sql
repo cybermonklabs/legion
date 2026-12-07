@@ -17,13 +17,13 @@
 -- row changes.
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that closes
--- this header (migrations.WayBack), run through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 with
--- every daemon of the database stopped, before the earlier image is pinned. The release
--- before this one has no role of the deployment and no phase step, and the checks it wrote refuse
--- a row of either, naming the check and no row. So the way back first refuses while such a row
--- stands, and names the first it finds: an issue at step, held from it or waiting on its children
--- to start it, then a claim, a phases row or an idle release of a role outside the six (the
--- controller's claim and an unowned release pass). First, with the issue's project's daemon
+-- this header (migrations.WayBack), run through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X
+-- -v ON_ERROR_STOP=1 with every daemon of the database stopped, before the earlier image is pinned.
+-- The release before this one has no role of the deployment and no phase step, and the checks it
+-- wrote refuse a row of either, naming the check and no row. So the way back first refuses while
+-- such a row stands, and names the first it finds: an issue at step, held from it or waiting on its
+-- children to start it, then a claim, a phases row or an idle release of a role outside the six
+-- (the controller's claim and an unowned release pass). First, with the issue's project's daemon
 -- running, finish each issue whose plan names a role of the deployment, or take it out of the
 -- workflow with a person's Dispatch status, such as backlog, which that daemon writes done: a
 -- stop_task holds the issue from step, which the way back refuses. Wait until its record reads done, then stop every daemon of the

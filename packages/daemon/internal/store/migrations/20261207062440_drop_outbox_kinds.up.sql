@@ -19,11 +19,11 @@
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, in a rollback to a release that does not hold this migration, through
--- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the ways back of the migrations it
--- goes past newest first, so this one runs before the way back of 20261204085751_cap_prompt, which
--- deletes the row of cap_prompt from outbox_kinds, and before the way back of
--- 20261203030347_outbox_kinds, which writes outbox_kind_check again from the rows of the table and
--- drops it: both need the table this way back puts back. It creates outbox_kinds as
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1. A rollback runs the ways
+-- back of the migrations it goes past newest first, so this one runs before the way back of
+-- 20261204085751_cap_prompt, which deletes the row of cap_prompt from outbox_kinds, and before the
+-- way back of 20261203030347_outbox_kinds, which writes outbox_kind_check again from the rows of
+-- the table and drops it: both need the table this way back puts back. It creates outbox_kinds as
 -- 20261203030347 created it, inserts the forty-two kinds the table held at this migration, the
 -- forty-one of 20261203030347 and cap_prompt, adds outbox_kind_fkey again, and deletes this
 -- migration's schema_version row, so the roll forward applies this file again. This block is the

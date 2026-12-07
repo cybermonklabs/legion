@@ -83,4 +83,4 @@ alter table pull_requests add column conflict_read jsonb, add column merge_forwa
 -- before stopped and before this release starts. That release queues phase_ended rows again, and
 -- this file, whose version the database still records, does not run again to delete them:
 --
---   psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 -c "delete from outbox where kind = 'phase_ended'"
+--   PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 -c "delete from outbox where kind = 'phase_ended'"

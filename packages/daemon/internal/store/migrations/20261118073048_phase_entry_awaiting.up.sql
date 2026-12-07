@@ -33,7 +33,7 @@
 -- Phases, PhaseEntries and PutPhase), so each fails on the missing column, and every admission
 -- pass fails with them. Before its image is pinned, stop this release's daemon and run the one
 -- transaction that closes this header, its last paragraph (migrations.WayBack), through
--- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1.
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1.
 --
 -- The first add puts back the column that release reads and writes, at the default it was added
 -- with, and the update marks each entry a resume raised, so that release sends the task the row
