@@ -28,14 +28,25 @@
  * in. Each writer must write exactly the markdown of its row, and the headless engine must read
  * that back as the tree with the marks off its leaves.
  *
+ * Then a paragraph of the text `x`, a hard break and, on the line it opens, inline HTML whose
+ * second line is a table's delimiter row, after text under emphasis, strong, strikethrough, a link
+ * or inline code, after a pipe written as it is or opening the line, inside one of those marks
+ * after other text, and inside one of them over `x` and the hard break, at the top level, in a
+ * bullet list item and in a quote. Each writer must write exactly the markdown of its row, the
+ * delimiter row four columns in where it would make a table of the line above as written, and the
+ * headless engine must read that back as the tree with that line's one space and the marks off its
+ * leaves; it must read Go's writing of the rows under a mark on text back too. And inline HTML
+ * holding a line feed on a line no hard break node opens, after text, after a soft line break and
+ * after a line feed in text, which each writer must write as remark's own handlers do.
+ *
  * The last tests hold both writers to Go's writing of every row of the grid Go's test of the rule
  * writes (`TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine`, in
  * packages/envoy/internal/dispatch/pmdoc), or to the writing that test gives for them where they
  * spell the row otherwise than Go (a soft line break, a line feed in text, a later line of the
  * HTML, a delimiter row after HTML four spaces in), the headless engine to reading each writing
  * back as that test gives, and each writer's second writing of a value holding a line feed to its
- * first, but for a value no text keeps in the paragraph, whose rows hold only each writer's
- * writing.
+ * first where that test's golden says so (`fixedPoint`), but in a container where a later line no
+ * text keeps in the paragraph (`asHeld`), whose rows hold only each writer's writing.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -214,64 +225,271 @@ for (const [mark, html, written] of markedRows) {
   });
 }
 
-/** Each row: what stands before the HTML `<span a="` + `|-|-|` + `c">` on its line, the HTML the
- *  engine reads back, and what both writers write. The line the HTML starts on is the head row of
- *  the delimiter row under it, text before the HTML and the marks around that text included, so
- *  the delimiter row goes four columns in where that line holds two cells and stays where it
- *  holds one. */
-const headRowRows: readonly (readonly [
-  before: readonly DocumentJSON[],
+/** `node` with the content of its first paragraph, at any depth, replaced by `content`. */
+function withParagraph(node: DocumentJSON, content: readonly DocumentJSON[]): DocumentJSON {
+  if (node.type === "paragraph") return { ...node, content: [...content] };
+  const [first, ...rest] = node.content ?? [];
+  if (first === undefined) throw new Error(`the ${node.type} holds no paragraph`);
+  return { ...node, content: [withParagraph(first, content), ...rest] };
+}
+
+/** `markdown`, a writing at the top level, as both writers write it where its paragraph stands:
+ *  remark's bullet list puts `* ` before the first line and two spaces before each later one, a
+ *  quote `> ` before every line. */
+function writtenIn(where: keyof typeof containers, markdown: string): string {
+  const lines = markdown.slice(0, -1).split("\n");
+  if (where === "in a bullet list item") {
+    return `${lines.map((line, index) => (index === 0 ? "* " : "  ") + line).join("\n")}\n`;
+  }
+  if (where === "in a quote") return `${lines.map((line) => `> ${line}`).join("\n")}\n`;
+  return markdown;
+}
+
+/** Both writers' writing of `tree` in the headless engine and in the live editor, which takes the
+ *  tree in a transaction of its own: `setDocumentJSON` takes the marks off each inline leaf, as
+ *  every import does. */
+async function bothWritings(
+  engine: HeadlessProofEditor,
+  tree: DocumentJSON
+): Promise<readonly [headless: string, live: string | undefined]> {
+  const headless = engine.serializeMarkdown(documentFromJSON(engine.schema, tree));
+  let live: string | undefined;
+  await withMarksEditor(
+    "",
+    ({ handle, view }) => {
+      const { state } = view;
+      const content = documentFromJSON(state.schema, tree).content;
+      view.dispatch(state.tr.replaceWith(0, state.doc.content.size, content));
+      live = handle.getMarkdown();
+    },
+    { proofMarks: false }
+  );
+  return [headless, live];
+}
+
+/** The marks of the rows below, each with how it spells the text `a`. */
+const marks: readonly (readonly [mark: DocumentMarkJSON, a: string])[] = [
+  [{ type: "emphasis" }, "*a*"],
+  [{ type: "strong" }, "**a**"],
+  [{ type: "strike_through" }, "~~a~~"],
+  [{ type: "link", attrs: { href: "u" } }, "[a](u)"],
+  [{ type: "inlineCode" }, "`a`"],
+];
+
+/** The HTML value of the rows below whose first line ends a head row: a table's delimiter row of
+ *  two cells stands on its second line. */
+const delimiterHtml = '<span a="b\n|-|-|\nc">';
+
+const breakNode: DocumentJSON = { type: "hardbreak" };
+const textNode = (text: string, mark?: DocumentMarkJSON): DocumentJSON =>
+  mark === undefined ? { type: "text", text } : { type: "text", text, marks: [mark] };
+const htmlNode = (value: string, mark?: DocumentMarkJSON): DocumentJSON =>
+  mark === undefined
+    ? { type: "html", attrs: { value } }
+    : { type: "html", attrs: { value }, marks: [mark] };
+
+/**
+ * Each row: its name, the paragraph's content, what the headless engine writes at the top level,
+ * the HTML value the engine reads that back with, and what the live editor writes where that is
+ * otherwise. Each holds the text `x`, a hard break and, on the line it opens, inline HTML whose
+ * second line is a table's delimiter row, which goes four columns in where it would make a table
+ * of the line above as written, the text and the marks before the HTML included: under emphasis,
+ * strong, strikethrough, a link or inline code that stands before the HTML, and after a pipe that
+ * stands as it is or opens the line. The headless engine escapes a pipe opening the line and the
+ * live editor writes it as it is, and a pipe opening a head row divides no cells either way. Where a
+ * mark holds the HTML after other text on its line, the writers are not shown that line, so the
+ * delimiter row right after the value's first line goes four columns in whatever stands before the
+ * HTML. And where a mark holds the text `x`, the hard break and the HTML, the HTML's first line ends
+ * a head row of two cells.
+ */
+const markRows: (readonly [
+  name: string,
+  content: readonly DocumentJSON[],
+  written: string,
   read: string,
+  live?: string,
+])[] = [];
+for (const [mark, a] of marks) {
+  markRows.push(
+    [
+      `after ${mark.type} on a head row of two cells`,
+      [textNode("x"), breakNode, textNode("a", mark), textNode(" | b "), htmlNode(delimiterHtml)],
+      `x\\\n${a} | b <span a="b\n    |-|-|\nc">\n`,
+      '<span a="b\n |-|-|\nc">',
+    ],
+    [
+      `after ${mark.type} on a head row of one cell`,
+      [textNode("x"), breakNode, textNode("a", mark), textNode(" b "), htmlNode(delimiterHtml)],
+      `x\\\n${a} b <span a="b\n|-|-|\nc">\n`,
+      delimiterHtml,
+    ]
+  );
+}
+markRows.push(
+  [
+    "after a pipe written as it is",
+    [textNode("x"), breakNode, textNode("a | b "), htmlNode(delimiterHtml)],
+    'x\\\na | b <span a="b\n    |-|-|\nc">\n',
+    '<span a="b\n |-|-|\nc">',
+  ],
+  [
+    "after a pipe opening the line, on a head row of one cell",
+    [textNode("x"), breakNode, textNode("| b "), htmlNode(delimiterHtml)],
+    'x\\\n\\| b <span a="b\n|-|-|\nc">\n',
+    delimiterHtml,
+    'x\\\n| b <span a="b\n|-|-|\nc">\n',
+  ],
+  [
+    "after a pipe opening the line, on a head row of two cells",
+    [textNode("x"), breakNode, textNode("| a | b "), htmlNode(delimiterHtml)],
+    'x\\\n\\| a | b <span a="b\n    |-|-|\nc">\n',
+    '<span a="b\n |-|-|\nc">',
+    'x\\\n| a | b <span a="b\n    |-|-|\nc">\n',
+  ]
+);
+for (const [mark, a] of marks.filter(([mark]) => mark.type !== "inlineCode")) {
+  const [open, close] = a.split("a");
+  markRows.push(
+    [
+      `in ${mark.type} after a head row's text of two cells`,
+      [textNode("x"), breakNode, textNode("a | b "), htmlNode(delimiterHtml, mark)],
+      `x\\\na | b ${open}<span a="b\n    |-|-|\nc">${close}\n`,
+      '<span a="b\n |-|-|\nc">',
+    ],
+    [
+      `in ${mark.type} after a head row's text of one cell`,
+      [textNode("x"), breakNode, textNode("a "), htmlNode(delimiterHtml, mark)],
+      `x\\\na ${open}<span a="b\n    |-|-|\nc">${close}\n`,
+      '<span a="b\n |-|-|\nc">',
+    ],
+    [
+      `in ${mark.type} over the hard break`,
+      [
+        textNode("x", mark),
+        { ...breakNode, marks: [mark] },
+        htmlNode('<span a="|b|\n|-|-|\nc">', mark),
+      ],
+      `${open}x\\\n<span a="|b|\n    |-|-|\nc">${close}\n`,
+      '<span a="|b|\n |-|-|\nc">',
+    ]
+  );
+}
+
+for (const [name, content, written, read, liveWritten = written] of markRows) {
+  for (const where of ["at the top level", "in a bullet list item", "in a quote"] as const) {
+    test(`both writers judge a delimiter row in HTML on a hard break's line ${name} ${where}`, async () => {
+      const engine = await createHeadlessProof();
+      const parsed = engine.parseMarkdown(`${containers[where][1]}<i>a</i>\n`).toJSON();
+      const tree = withParagraph(parsed as DocumentJSON, content);
+      const [headless, live] = await bothWritings(engine, tree);
+      expect(headless).toBe(writtenIn(where, written));
+      expect(live).toBe(writtenIn(where, liveWritten));
+      const wanted = withoutBlockIds(
+        withoutLeafMarks(
+          documentFromJSON(engine.schema, withHtml(tree, read))
+        ).toJSON() as DocumentJSON
+      );
+      for (const markdown of new Set([written, liveWritten])) {
+        expect(
+          withoutBlockIds(engine.parseMarkdown(writtenIn(where, markdown)).toJSON() as DocumentJSON)
+        ).toEqual(wanted);
+      }
+    });
+  }
+}
+
+// Go's writing of the rows above whose marks stand on text alone, in a bullet list item and in a
+// quote, which `TestADelimiterRowInHTMLOnAHardBreaksLineIsJudgedAfterTheMarkedTextAsWritten` in
+// packages/envoy/internal/dispatch/pmdoc pins: each later line bare, which continues the paragraph
+// lazily, where no delimiter row stands. At the top level Go writes the headless engine's bytes.
+// The engine must read it back as the tree.
+for (const [mark, a] of marks) {
+  for (const after of [" | b ", " b "]) {
+    for (const where of ["in a bullet list item", "in a quote"] as const) {
+      test(`the engine reads Go's writing of a delimiter row in HTML after ${mark.type} and ${JSON.stringify(after)} ${where}`, async () => {
+        const engine = await createHeadlessProof();
+        const parsed = engine.parseMarkdown(`${containers[where][1]}<i>a</i>\n`).toJSON();
+        const tree = withParagraph(parsed as DocumentJSON, [
+          textNode("x"),
+          breakNode,
+          textNode("a", mark),
+          textNode(after),
+          htmlNode(delimiterHtml),
+        ]);
+        const markdown = `${containers[where][1]}${a}${after}<span a="b\n|-|-|\nc">\n`;
+        expect(withoutBlockIds(engine.parseMarkdown(markdown).toJSON() as DocumentJSON)).toEqual(
+          withoutBlockIds(documentFromJSON(engine.schema, tree).toJSON() as DocumentJSON)
+        );
+      });
+    }
+  }
+}
+
+/**
+ * Each row: inline HTML holding a line feed on a line no hard break node opens, which both writers
+ * write as remark's own handlers do: after the text `x ` on the paragraph's first line, after a
+ * soft line break (a hard break with isInline, which Milkdown writes as a line feed), after the
+ * text `x` and a line feed, and after the text `x`, a hard break and inline code holding a line
+ * feed, which ends the break's line in the tree: remark writes that line feed as it is, or, before
+ * `#`, as a space, there before HTML that emphasis holds. A later line keeps its leading
+ * whitespace, and remark puts a space for a line ending right before the HTML.
+ */
+const offBreakRows: readonly (readonly [
+  name: string,
+  content: readonly DocumentJSON[],
   written: string,
 ])[] = [
-  [[{ type: "text", text: "a|b " }], '<span a="\n |-|-|\nc">', 'a|b <span a="\n    |-|-|\nc">\n'],
-  [[{ type: "text", text: "a " }], '<span a="\n|-|-|\nc">', 'a <span a="\n|-|-|\nc">\n'],
+  ["after text", [textNode("x "), htmlNode('<span a="\nfoo \n">')], 'x <span a="\nfoo \n">\n'],
   [
+    "after a soft line break",
     [
-      { type: "text", text: "x" },
-      { type: "text", text: "a|b", marks: [{ type: "emphasis" }] },
-      { type: "text", text: " " },
+      textNode("x"),
+      { type: "hardbreak", attrs: { isInline: true } },
+      htmlNode('<span a="\n  foo\n">'),
     ],
-    '<span a="\n |-|-|\nc">',
-    'x*a|b* <span a="\n    |-|-|\nc">\n',
+    'x <span a="\n  foo\n">\n',
+  ],
+  [
+    "after a line feed in text",
+    [textNode("x\n"), htmlNode('<span a="\n  foo\n">')],
+    'x <span a="\n  foo\n">\n',
+  ],
+  [
+    "after a hard break and inline code holding a line feed",
+    [
+      textNode("x"),
+      breakNode,
+      textNode("a\nb", { type: "inlineCode" }),
+      htmlNode('<span a="\n-- \n">'),
+    ],
+    'x\\\n`a\nb`<span a="\n-- \n">\n',
+  ],
+  [
+    "in emphasis after a hard break and inline code whose line feed remark writes as a space",
+    [
+      textNode("x"),
+      breakNode,
+      textNode("a\n# b", { type: "inlineCode" }),
+      htmlNode('<span a="\n-- \n">', { type: "emphasis" }),
+    ],
+    'x\\\n`a # b`*<span a="\n-- \n">*\n',
   ],
 ];
 
-for (const [before, read, written] of headRowRows) {
-  test(`both writers judge a delimiter row in HTML after ${JSON.stringify(written.split("<")[0])} on its first line`, async () => {
-    const engine = await createHeadlessProof();
-    const tree: DocumentJSON = {
-      type: "doc",
-      content: [
-        {
-          type: "paragraph",
-          content: [...before, { type: "html", attrs: { value: '<span a="\n|-|-|\nc">' } }],
-        },
-      ],
-    };
-
-    // The headless engine's writer, then the live editor's, given the tree in a transaction of its
-    // own, as above.
-    expect(engine.serializeMarkdown(documentFromJSON(engine.schema, tree))).toBe(written);
-    let live: string | undefined;
-    await withMarksEditor(
-      "",
-      ({ handle, view }) => {
-        const { state } = view;
-        const content = documentFromJSON(state.schema, tree).content;
-        view.dispatch(state.tr.replaceWith(0, state.doc.content.size, content));
-        live = handle.getMarkdown();
-      },
-      { proofMarks: false }
-    );
-    expect(live).toBe(written);
-
-    expect(withoutBlockIds(engine.parseMarkdown(written).toJSON() as DocumentJSON)).toEqual(
-      withoutBlockIds(
-        documentFromJSON(engine.schema, withHtml(tree, read)).toJSON() as DocumentJSON
-      )
-    );
-  });
+for (const [name, content, written] of offBreakRows) {
+  for (const where of ["at the top level", "in a bullet list item", "in a quote"] as const) {
+    test(`both writers write inline HTML ${name} as remark does ${where}`, async () => {
+      const engine = await createHeadlessProof();
+      const parsed = engine.parseMarkdown(`${containers[where][1]}<i>a</i>\n`).toJSON();
+      const markdown = writtenIn(where, written);
+      const [headless, live] = await bothWritings(
+        engine,
+        withParagraph(parsed as DocumentJSON, content)
+      );
+      expect(headless).toBe(markdown);
+      expect(live).toBe(markdown);
+    });
+  }
 }
 
 /** Inline nodes of the grid, as Go's test writes them. */
@@ -289,8 +507,10 @@ type GridNodes = readonly DocumentJSON[];
  *  the value's, and `editorEngineHTML` the one it reads this package's writers' back as where that
  *  is not `engineHTML`'s, each once for every container or one in each (`GridHTML`): a later
  *  line the writer wrote without its leading whitespace reads without it, and one it wrote four
- *  columns in reads with one space. `asHeld` marks a value a later line of which no text keeps in
- *  the paragraph, whose rows hold only each writer's writing. */
+ *  columns in reads with one space. `asHeld` marks where a later line of the value no text keeps
+ *  in the paragraph, in every container or in each, whose rows hold only each writer's writing,
+ *  and `fixedPoint` a value whose rows elsewhere hold each writer's second writing of what the
+ *  engine reads back to its first: Go's test writes both. */
 type Grid = {
   readonly containers: readonly { readonly name: string; readonly tree: DocumentJSON }[];
   readonly html: DocumentJSON;
@@ -307,16 +527,18 @@ type Grid = {
     readonly editor?: readonly string[];
     readonly engineHTML?: GridHTML;
     readonly editorEngineHTML?: GridHTML;
-    readonly asHeld?: true;
+    readonly asHeld?: true | readonly boolean[];
+    readonly fixedPoint?: true;
   }[];
 };
 
 /** An HTML value of the grid, once for every container or one in each, in their order. */
 type GridHTML = string | readonly string[];
 
-/** A row: its name, container, input tree, each writer's bytes and their engine readings.
- *  Fixed-point rows exclude soft breaks and text line feeds, whose spellings differ for reasons
- *  unrelated to HTML, and values no text holds (`asHeld`), which no reader reads back. */
+/** A row: its name, container, input tree, each writer's bytes and their engine readings, whether
+ *  each writer's second writing must be its first (`fixedPoint`, which the golden's `fixedPoint`
+ *  gives where the row's value is not held), and whether a later line no text holds keeps the row
+ *  from being read back (`asHeld`). */
 type GridRow = {
   readonly name: string;
   readonly bulleted: boolean;
@@ -375,6 +597,8 @@ const grid: readonly GridRow[] = gridValues.flatMap((value) => {
       ending.editorRead ?? ending.read ?? ending.after,
       editorEngineHtml
     );
+    const held =
+      typeof value.asHeld === "object" ? value.asHeld[index] === true : value.asHeld === true;
     return {
       name: `${JSON.stringify(value.html)} ${ending.name === "" ? "" : `${ending.name} `}${container.name}`,
       bulleted: container.name === "in a bullet list item",
@@ -383,9 +607,8 @@ const grid: readonly GridRow[] = gridValues.flatMap((value) => {
       read: withAfter(container.tree, [engineHtml, ...read]),
       editor: value.editor?.[index] ?? markdown,
       editorRead: withAfter(container.tree, [editorEngineHtml, ...editorRead]),
-      fixedPoint:
-        value.html.includes("\n") && ![3, 4].includes(value.ending ?? 0) && value.asHeld !== true,
-      asHeld: value.asHeld === true,
+      fixedPoint: value.fixedPoint === true && !held,
+      asHeld: held,
     };
   });
 });

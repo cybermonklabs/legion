@@ -342,7 +342,6 @@ func (r *renderer) escapesOpener(node *Node, offset int) bool {
 func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inlineContext, spelling runSpelling) (fused bool) {
 	escapePipes := context.tableCell
 	r.htmlLine = 0
-	r.inlineFrom = r.b.Len()
 	var active []Mark
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
 	for index, n := range nodes {
@@ -460,8 +459,9 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			// cannot interrupt a paragraph, so the line stays the paragraph's and both readers take
 			// the spaces off it. HTML on which neither reader opens a block, such as `<i>`, stands
 			// at the line's start. The browser editor's writer spells the break so too
-			// (packages/proof-editor/src/hard-break-before-html.ts).
-			if index+1 < len(nodes) && nodes[index+1].Type == "html" {
+			// (packages/proof-editor/src/hard-break-before-html.ts). A hard break the tree holds as
+			// a line feed in text (writtenLineBreaks) opens no such line (breakLineHTML).
+			if index+1 < len(nodes) && nodes[index+1].Type == "html" && r.breakLineHTML[nodes[index+1]] {
 				r.htmlLineAt = r.b.Len()
 			}
 			position = inlinePosition{atLineStart: true, atTextStart: true, afterLine: true}
@@ -477,7 +477,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			r.closeMarks(active, escapePipes)
 			active = nil
 			value, _ := n.Attrs["value"].(string)
-			r.writeInlineHTML(escapeTableHTMLPipes(value, escapePipes), prefix)
+			r.writeInlineHTML(escapeTableHTMLPipes(value, escapePipes), prefix, r.breakLineHTML[n])
 			position.atLineStart, position.atTextStart = false, false
 		case "footnote_reference":
 			r.closeMarks(active, escapePipes)
@@ -558,9 +558,11 @@ func (r *renderer) endLine(continues bool) {
 	}
 }
 
-// htmlProbeHead opens the containers the textblock being written stands in, each with a marker of
-// its kind, and a paragraph in them of a lone `|`, a line no table heads: a line after it, written
-// behind its prefix or lazily, reads as a later line of that paragraph would in the textblock.
+// htmlProbeHead opens the list items, quotes and footnote definitions the textblock being written
+// stands in, each with a marker of its kind, and a paragraph in them of a lone `|`, a line no table
+// heads: a line after it, written behind its prefix or lazily, reads as a later line of that
+// paragraph would in the textblock. A typed block adds nothing to its lines' prefix, so the probe
+// opens none, and a line is read there as it would be outside the typed block.
 func (r *renderer) htmlProbeHead() string {
 	var opener strings.Builder
 	previous := ""
@@ -580,37 +582,40 @@ func (r *renderer) htmlProbeHead() string {
 	return opener.String()
 }
 
-// writeInlineHTML writes an inline HTML value, each later line of which is judged after the real
+// writeInlineHTML writes an inline HTML value. A value on the line a hard break opens
+// (onBreakLine, htmlOnBreakLines) that holds a line feed has each later line judged after the real
 // line above it, as Go's reader reads the two in their containers: the line the value starts on,
-// as the run wrote it (indentHTMLLine indents it after a hard break), then each later line as
-// written. A later line loses its leading whitespace and is written bare where Go reads that as
-// the paragraph's line, else behind the container prefix where that is, else four columns past the
-// paragraph's content, where no reader opens a block, ends the paragraph or makes a heading or a
-// table of the lines above. A line no text holds as the paragraph's is written as the value holds
-// it, behind the prefix: a line of whitespace alone ends the paragraph however it is indented, and
-// where even four columns in do not keep the line in the paragraph - a line opening a typed
-// directive, which Go's reader refuses in a paragraph however it is indented
-// (paragraphDirectiveReason), or any line after one no text holds - no other indentation does.
-// Each probe reads the containers' openers, a lone `|`, which is a paragraph line no table heads,
-// the line above and the candidate: one line of the value besides the candidate, so the probes and
-// the writing are linear in the value's size.
-func (r *renderer) writeInlineHTML(value, prefix string) {
+// as the run wrote it, the text and the marks before the value included (indentHTMLLine indents it
+// where the value stands right after the break), then each later line as written. A later line
+// loses its leading whitespace and is written bare where Go reads that as the paragraph's line,
+// else behind the container prefix where that is, else four columns past the paragraph's content,
+// where no reader opens a block, ends the paragraph or makes a heading or a table of the lines
+// above. A line no text holds as the paragraph's, and every line after it, is written as the value
+// holds it, behind the prefix: a line of whitespace alone ends the paragraph however it is
+// indented, and where even four columns in do not keep the line in the paragraph - a line opening
+// a typed directive, which Go's reader refuses in a paragraph however it is indented
+// (paragraphDirectiveReason) - no other indentation does. Each probe reads the containers'
+// openers, a lone `|`, which is a paragraph line no table heads, the line above and the candidate:
+// one line of the value besides the candidate, so the probes and the writing are linear in the
+// value's size. Every other value is written as it is.
+func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine bool) {
 	first, rest, multiline := strings.Cut(value, "\n")
-	if !multiline {
+	if !multiline || !onBreakLine {
 		r.writeSyntax(value)
 		return
 	}
-	from := markdownLineStart(r.b.Bytes(), r.b.Len())
+	aboveFrom := markdownLineStart(r.b.Bytes(), r.b.Len())
 	r.writeSyntax(first)
 	r.indentHTMLLine()
 	head := r.htmlProbeHead()
 	kinds := blockKinds(head)
 	indented := prefix + pastAnyBlock
 	var probe []byte
-	// continues reports whether line, written at form after above, which stands at aboveForm,
-	// reads as the last line of the paragraph above it in its containers.
-	continues := func(above []byte, aboveForm, form, line string) bool {
-		probe = append(append(append(append(append(append(append(probe[:0], head...), '\n'), aboveForm...), above...), '\n'), form...), line...)
+	// continues reports whether line, written at form after above, reads as the last line of the
+	// paragraph above it in its containers. goldmark takes the spaces and tabs off the end of a
+	// paragraph's last line, so the line is compared without them.
+	continues := func(above []byte, form, line string) bool {
+		probe = append(append(append(append(append(append(probe[:0], head...), '\n'), above...), '\n'), form...), line...)
 		root, err := blockReader.parse(probe, false, readBackBudget(), fromStart)
 		if err != nil || refuseBlocks(root, probe, fromStart.line) != nil {
 			return false
@@ -634,14 +639,9 @@ func (r *renderer) writeInlineHTML(value, prefix string) {
 			return false
 		}
 		segment := last.Lines().At(last.Lines().Len() - 1)
-		return strings.TrimLeft(string(segment.Value(probe)), " \t") == line
+		return strings.Trim(string(segment.Value(probe)), " \t") == strings.TrimRight(line, " \t")
 	}
-	// The line the value starts on is read past its containers' openers where it is its
-	// textblock's first line, which carries them.
-	aboveFrom, aboveForm := from, ""
-	if from < r.inlineFrom {
-		aboveFrom, aboveForm = r.inlineFrom, prefix
-	}
+	held := false
 	for {
 		line, after, more := strings.Cut(rest, "\n")
 		aboveTo := r.b.Len()
@@ -650,27 +650,76 @@ func (r *renderer) writeInlineHTML(value, prefix string) {
 		above := r.b.Bytes()[aboveFrom:aboveTo]
 		bare := strings.TrimLeft(line, " \t")
 		switch {
-		case bare == "":
+		case held || bare == "":
+			held = true
 			r.writeSyntax(prefix)
 			r.writeSyntax(line)
-		case continues(above, aboveForm, "", bare):
+		case continues(above, "", bare):
 			r.writeSyntax(bare)
-		case prefix != "" && continues(above, aboveForm, prefix, bare):
+		case prefix != "" && continues(above, prefix, bare):
 			r.writeSyntax(prefix)
 			r.writeSyntax(bare)
-		case continues(above, aboveForm, indented, bare):
+		case continues(above, indented, bare):
 			r.writeSyntax(indented)
 			r.writeSyntax(bare)
 		default:
+			held = true
 			r.writeSyntax(prefix)
 			r.writeSyntax(line)
 		}
-		aboveFrom, aboveForm = r.htmlLine, ""
+		aboveFrom = r.htmlLine
 		if !more {
 			break
 		}
 		rest = after
 	}
+}
+
+// htmlOnBreakLines is each html node of written, which asWritten wrote from doc, that stands in
+// doc on the line a hard break node opens: in a paragraph or heading, after a hard break that is
+// no soft break, with no other line ending between the two - no soft break, no line feed in text,
+// code included, and no HTML value holding a line feed. It reads doc's own nodes, since asWritten
+// writes a soft break as a space and a line feed in text as a hard break. asWritten keeps doc's
+// blocks, and each textblock's html nodes in their order, so the two trees are walked together. It
+// is nil where no html node stands so.
+func htmlOnBreakLines(doc, written *Node) map[*Node]bool {
+	var found map[*Node]bool
+	var walk func(node, written *Node)
+	walk = func(node, written *Node) {
+		switch node.Type {
+		case "paragraph", "heading":
+			open, next := false, 0
+			for _, child := range node.Children {
+				switch child.Type {
+				case "hardbreak":
+					open = child.Attrs["isInline"] != true
+				case "text":
+					open = open && !strings.Contains(child.Text, "\n")
+				case "html":
+					for written.Children[next].Type != "html" {
+						next++
+					}
+					if open {
+						if found == nil {
+							found = map[*Node]bool{}
+						}
+						found[written.Children[next]] = true
+					}
+					next++
+					value, _ := child.Attrs["value"].(string)
+					open = open && !strings.Contains(value, "\n")
+				}
+			}
+		default:
+			for index, child := range node.Children {
+				if !isInlineNodeType(child.Type) {
+					walk(child, written.Children[index])
+				}
+			}
+		}
+	}
+	walk(doc, written)
+	return found
 }
 
 // pastAnyBlock is four columns of indentation: CommonMark opens no block on a line indented so far
