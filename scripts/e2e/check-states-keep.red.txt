@@ -12,8 +12,8 @@ go packages/daemon/internal/record ^TestHeadStatesReadsEachCheckAsItWasPut$ pack
 go packages/daemon/internal/record ^TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead$ packages/daemon/internal/record/check_states_test.go
 go packages/daemon/internal/record ^TestTheCheckStatesCursorIsRaisedAndNeverLowered$ packages/daemon/internal/record/check_states_test.go
 go packages/daemon/internal/record ^TestRecordMigrationCreatesTheRequiredColumns$ packages/daemon/internal/record/store_test.go
-go packages/daemon/internal/store ^TestTheCheckStatesMigrationAndItsWayBack$ packages/daemon/internal/store/migration_20261206060717_test.go
-go packages/daemon/internal/store ^TestTheCheckStatesCursorMigrationAndItsWayBack$ packages/daemon/internal/store/migration_20261206060718_test.go packages/daemon/internal/store/migration_20261206060717_test.go
+go packages/daemon/internal/store ^TestTheCheckStatesMigrationAndItsWayBack$ packages/daemon/internal/store/migration_20261207134402_test.go
+go packages/daemon/internal/store ^TestTheCheckStatesCursorMigrationAndItsWayBack$ packages/daemon/internal/store/migration_20261207134403_test.go packages/daemon/internal/store/migration_20261207134402_test.go
 go packages/daemon/internal/workflow ^TestAStateEventReachesTheRecordThroughTheEngine$ packages/daemon/internal/workflow/check_states_store_test.go
 go packages/daemon/internal/daemon ^TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/daemon/dispatch_board_test.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
 go packages/daemon/internal/daemon ^TestTheCheckStatesCatchUpReadsAnEventThatFailedAgainAtTheNextBoot$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/daemon/dispatch_board_test.go packages/contracts/fixtures/dispatch-events/check-state-changed.json

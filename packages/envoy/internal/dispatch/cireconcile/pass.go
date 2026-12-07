@@ -772,7 +772,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		r.leftUnstamped(ctx, writer, head)
 	}
 	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, owner, name)
-	if at := stopAt(err, githubapp.AppScope); at != nil {
+	if at := r.stopAt(err, githubapp.AppScope); at != nil {
 		r.leftUnstamped(ctx, writer, head)
 		return at
 	}
@@ -790,7 +790,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	pull := pullHead{token: token, scope: scope, owner: owner, repo: name, number: number, sha: head.sha, statuses: statuses}
 	answer, err := r.readWhole(ctx, pull, c)
 	if err != nil {
-		if at := stopAt(err, scope); at != nil {
+		if at := r.stopAt(err, scope); at != nil {
 			r.leftUnstamped(ctx, writer, head)
 			return at
 		}

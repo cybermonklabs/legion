@@ -1048,17 +1048,21 @@ For such a role the pane's shim runs `legion claude-bridge -- claude -p --input-
 --output-format stream-json --verbose --replay-user-messages --thinking-display summarized
 --permission-mode bypassPermissions --strict-mcp-config …`.
 With `--replay-user-messages` Claude Code re-emits each user message it takes,
-and the bridge answers an Envoy delivery only then,
-so claude-envoy counts the delivery taken only once Claude Code has it.
+and the bridge acknowledges an Envoy delivery only after that echo.
+The bridge's `LEGION_CLAUDE_INBOX` socket also exposes a watch of the running turn and a stop for the turn that watch named.
+Clients can use those lines when `LEGION_CLAUDE_INBOX_STOP` equals `LEGION_CLAUDE_INBOX`.
+A stop can withdraw a person's message that was waiting when the stop arrived; it keeps later messages, queued agent deliveries and phase notices.
+The stop does not restart Claude Code or replace its session.
 With `--thinking-display summarized` it writes the text of its thinking rather than a thinking block with none,
 so a worker's thinking reaches the pane and Dispatch's Agents page.
 The claim's own Claude Code directory, `<state_dir>/claude/<claim token>`, is the pane's
 `CLAUDE_CONFIG_DIR`: it holds the transcript, the MCP configuration the daemon writes (one server,
 `legion`, running claude-envoy's `dist/envoy-channel.js` on bun) and that server's phase-reminder
 state file, one per session,
-and it outlives every launch of the claim. A fresh launch passes `--session-id <new id>`; a
-relaunch passes `--resume <id>`, read from the transcript the claim registered, so a killed pane
-comes back as the same Claude Code session. A role moved to Claude Code since its session was
+and it outlives every launch of the claim. A fresh launch passes `--session-id <new id>` and seeds the transcript.
+A relaunch passes `--resume <id>`, read from the transcript the claim registered, so a killed pane comes back as the same Claude Code session.
+The bridge holds prompts and deliveries on resume until Claude Code answers `initialize` or the 30-second wait expires.
+A role moved to Claude Code since its session was
 recorded is refused rather than resumed, naming the Oh My Pi session file. A role moved back to Oh
 My Pi gets its recorded Claude Code transcript passed to `omp --resume`, as every recorded session
 file is; the pinned Oh My Pi refuses it, exiting 1 with `Cannot resume session "<file>": the
