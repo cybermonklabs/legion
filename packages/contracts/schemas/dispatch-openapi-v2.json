@@ -17614,7 +17614,7 @@
     },
     "/api/v2/merge-bot/groups": {
       "get": {
-        "description": "Not built yet: every authenticated request is answered 501 NOT_BUILT, and the read reads nothing. Once built, the groups of ready pull requests the merge bot chose for repo (owner/name) at the passes of the merge window on day (YYYY-MM-DD, UTC), oldest first: each group's id, the pass's time, the base it is built on, its members in order with their delivery ranks, its size N, the failure rate p it read and the sample p was read over, the pull requests it left out with why, and its mode.",
+        "description": "The groups of ready pull requests the merge bot chose for repo (owner/name, read in lower case) at the passes of the merge window on day (YYYY-MM-DD, UTC), oldest first: each group's id, the pass's time, the base it is built on, its members in order with their delivery ranks, its size N, the failure rate p it read and the sample p was read over, the pull requests it left out with why (a code, with the check, the lower pull request or the fact not read where the code names one), and its mode. A day with no group is an empty list. To a caller who does not see the project of a pull request's issue, its rank names only that it has an issue, and its check is empty. A repo that is no owner/name is 400 INVALID_REPOSITORY, a day that is no date 400 INVALID_QUERY, and a Dispatch with no merge bot records 404 FEATURE_OFF.",
         "operationId": "getApiV2MergeBotGroups",
         "parameters": [
           {
@@ -17682,16 +17682,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Not Implemented",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "x-auth": "any",
@@ -17704,11 +17694,12 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "FEATURE_OFF": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_QUERY": 400,
+          "INVALID_REPOSITORY": 400,
           "INVALID_UTF8": 400,
-          "NOT_BUILT": 501,
           "NO_IDENTITY": 401,
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
@@ -38716,16 +38707,42 @@
       "MergeBotLeftOutV2": {
         "additionalProperties": false,
         "properties": {
+          "behind": {
+            "type": "integer"
+          },
+          "check": {
+            "type": "string"
+          },
+          "fact": {
+            "type": "string"
+          },
           "number": {
             "type": "integer"
           },
           "reason": {
+            "enum": [
+              "not_approved",
+              "ci_ok_not_passed",
+              "check_not_passed",
+              "not_mergeable",
+              "held",
+              "draft",
+              "issue_results_not_passed",
+              "beyond_size",
+              "waits_for_layer",
+              "waits_for_cap",
+              "not_judged",
+              "fact_not_read"
+            ],
             "type": "string"
           }
         },
         "required": [
           "number",
-          "reason"
+          "reason",
+          "check",
+          "behind",
+          "fact"
         ],
         "type": "object"
       },
