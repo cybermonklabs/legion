@@ -50,7 +50,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -173,7 +172,7 @@ type AppContextOptions struct {
 	// cmd/dispatch builds it (newAnswerer). See api.DepsInput.
 	Answerer                 api.Answerer
 	Events                   *events.Broker
-	ResolveWriteDestinations func(context.Context, []int64) ([]model.WriteEventDestinations, error)
+	ResolveWriteDestinations api.WriteDestinationResolver
 	App                      *auth.AppConfig
 	GitHubAPIBase            string
 	OIDC                     api.ServiceTokenVerifier

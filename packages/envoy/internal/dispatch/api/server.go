@@ -92,6 +92,10 @@ type AgentPublisher interface {
 	PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error)
 }
 
+// WriteDestinationResolver reads destinations for stored events without publishing them.
+// It can return partial destinations with an error.
+type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error)
+
 // Deps are the API's application dependencies.
 type Deps struct {
 	Store       *store.Store
@@ -131,7 +135,7 @@ type Deps struct {
 	Answerer                 Answerer
 	Envoy                    *envoy.Client
 	Events                   *events.Broker
-	ResolveWriteDestinations func(context.Context, []int64) ([]model.WriteEventDestinations, error)
+	ResolveWriteDestinations WriteDestinationResolver
 	// GitHub calls the GitHub App API for architecture-source access checks and the web app's
 	// GitHub reads; nil is the "no app credentials yet" state and answers ErrNoAppKey.
 	GitHub *githubapp.Client
@@ -400,7 +404,7 @@ type DepsInput struct {
 	// configured. See Deps.Answerer; cmd/dispatch builds it (newAnswerer).
 	Answerer                 Answerer
 	Events                   *events.Broker
-	ResolveWriteDestinations func(context.Context, []int64) ([]model.WriteEventDestinations, error)
+	ResolveWriteDestinations WriteDestinationResolver
 	// Renames is the rename pairs the boot read; see Deps.Renames. The zero value holds none.
 	// NewDeps builds Deps.Attributor of them.
 	Renames refs.Renames
