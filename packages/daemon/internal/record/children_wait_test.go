@@ -77,12 +77,14 @@ func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
 }
 
 // SetChildrenWait is the one writer of a parent's wait on its children. A wait written on an issue
-// that stands outside awaiting_children is a move into it, so the mark that outlives the phase
-// takes the wait's moment; a wait written while the parent waits already, which adds a child, and
-// a clear leave the mark as it stands. The faults it catches are a move that leaves the mark of
-// an earlier wait (its control: the mark written only where none stood before), and a child added
-// or a clear that moves the mark, which would let leftItsPhase take a completion of a phase the
-// wait stopped (its control: the mark written at every write of a wait).
+// that holds none is a move into it, so the mark that outlives the phase takes the wait's moment; a
+// wait written where the parent waits already, which adds a child, and a clear leave the mark as it
+// stands, whatever phase the issue stands in: a copy of a waiting parent read for another of its
+// tasks stands where that task stands. The faults it catches are a move that leaves the mark of an
+// earlier wait (its control: the mark written only where none stood before), and a child added or
+// a clear that moves the mark, which would let leftItsPhase take a completion of a phase the wait
+// stopped (its controls: the mark written at every write of a wait, and the mark written wherever
+// the issue stands outside awaiting_children, under which the copy at testing moves it).
 func TestSetChildrenWaitMarksTheMoveIntoTheWaitAlone(t *testing.T) {
 	t.Parallel()
 	earlier := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
@@ -95,7 +97,8 @@ func TestSetChildrenWaitMarksTheMoveIntoTheWaitAlone(t *testing.T) {
 	if issue.ChildrenWait != &wait || issue.ChildrenWaitedAt == nil || !issue.ChildrenWaitedAt.Equal(moved) {
 		t.Fatalf("after the move into the wait: wait %+v, waited at %v; want the wait, at %s", issue.ChildrenWait, issue.ChildrenWaitedAt, moved)
 	}
-	issue.Phase = phase.AwaitingChildren
+	// A copy of the waiting parent read for another of its tasks, which stands at testing.
+	issue.Phase = phase.Testing
 
 	kept := wait
 	kept.Since, kept.Children = moved.Add(time.Hour), []string{"LEGION-230", "LEGION-231"}

@@ -820,9 +820,11 @@ func (e *Engine) tasksStanding(ctx context.Context, tx pgx.Tx, s TaskScope) (pha
 // is from.
 //
 // The wait is kept where any running task stands at its start, not only where that start is the
-// phase the tasks derive, the first of them in today's order: a write of another task while the
-// parent waits keeps the parent in awaiting_children. Of a plan of one task the running task is
-// the one the issue derives, so its wait is kept exactly where its start is that phase.
+// phase the tasks derive, the first of them in today's order. It is read off the wait issue carries
+// (record.Issue.ChildrenWait), never off issue's phase: a copy read for another task of the parent
+// stands where that task stands (scopeStanding), so a write of that task while the parent waits
+// keeps the parent in awaiting_children. Of a plan of one task the running task is the one the
+// issue derives, so its wait is kept exactly where its start is that phase.
 func derivedStanding(issue record.Issue, tasks []Walk, keepsHold bool) (phase.Phase, *record.Hold) {
 	at, hold := issuePhaseOfTasks(tasks)
 	switch {
@@ -830,8 +832,8 @@ func derivedStanding(issue record.Issue, tasks []Walk, keepsHold bool) (phase.Ph
 		return issue.Phase, nil
 	case at == phase.Done && issue.Phase == phase.Verifying:
 		return issue.Phase, nil
-	case issue.Phase == phase.AwaitingChildren && issue.ChildrenWait != nil && runsAt(tasks, issue.ChildrenWait.Start):
-		return issue.Phase, nil
+	case issue.ChildrenWait != nil && runsAt(tasks, issue.ChildrenWait.Start):
+		return phase.AwaitingChildren, nil
 	case keepsHold && hold == nil && issue.Phase == phase.Held && issue.Hold != nil && issue.Hold.From == at:
 		return issue.Phase, issue.Hold
 	}

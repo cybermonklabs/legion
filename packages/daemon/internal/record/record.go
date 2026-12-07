@@ -1062,17 +1062,18 @@ type ChildrenWait struct {
 // SetChildrenWait writes wait as i's wait on its open Dispatch children (ChildrenWait), nil for
 // none. It is the one writer of the field, and no other code assigns it: the store's read of the
 // row writes the wait it reads here (scanIssue), the move into awaiting_children sets it (the
-// workflow's awaitChildren), a child a later admission pass finds open under the waiting parent
-// keeps it with that child added (KeepWaitChildren), and the return out of awaiting_children
-// (goBack), a re-admission (admit's readmit), a leave (endTaskWithLeave) and a next change's start
-// and end (StartNextChange, endChange) clear it. A wait written while i stands outside
-// awaiting_children is a move into it, so it begins there: ChildrenWaitedAt takes the wait's
-// moment (ChildrenWait.Since) and outlives the wait (the workflow's leftItsPhase); beside this, only
-// the store's read writes that mark, the one its row holds, after the wait. A wait written while i
-// waits already, and a clear, leave ChildrenWaitedAt as it stands. The caller writes the phase
-// after the wait, as awaitChildren moves i into awaiting_children once the wait is written.
+// workflow's awaitChildren), a child a later admission pass finds open under the waiting parent, or
+// a later held start of another task of the parent, keeps it with the children added
+// (KeepWaitChildren, awaitChildren), and the return out of awaiting_children (goBack), a
+// re-admission (admit's readmit), a leave (endTaskWithLeave) and a next change's start and end
+// (StartNextChange, endChange) clear it. A wait written where i holds none is a move into it, so it
+// begins there: ChildrenWaitedAt takes the wait's moment (ChildrenWait.Since) and outlives the wait
+// (the workflow's leftItsPhase); beside this, only the store's read writes that mark, the one its
+// row holds, after the wait. A wait written where i holds one, and a clear, leave ChildrenWaitedAt
+// as it stands. It reads no phase of i: a copy of a waiting parent read for one of its tasks stands
+// where that task stands (the workflow's scopeStanding) and still holds the parent's wait.
 func (i *Issue) SetChildrenWait(wait *ChildrenWait) {
-	if wait != nil && i.Phase != phase.AwaitingChildren {
+	if held := i.ChildrenWait; wait != nil && held == nil {
 		since := wait.Since
 		i.ChildrenWaitedAt = &since
 	}
