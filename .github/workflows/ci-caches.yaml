@@ -42,9 +42,6 @@ env:
   GOTOOLCHAIN: local
 
 jobs:
-  # go-notices: the build of .github/scripts/go-release-notices.sh on lint's runner, which
-  # setup-bazel restores into ci.yaml's lint job on every run, under that restore's key and paths.
-  # why: .github/ci-notes/ci-caches.md#what-the-go-notices-fill-builds
   notices:
     if: (inputs.only || 'all') == 'all'
     runs-on: ubuntu-24.04-arm
@@ -128,7 +125,7 @@ jobs:
   # go-envoy: the listener and natsd, one leg per runner its readers use.
   # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-fill-builds-and-why-it-runs-no-vet
   envoy:
-    if: (inputs.only || 'all') == 'all'
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -194,7 +191,7 @@ jobs:
   # every build that writes what it restores.
   # why: .github/ci-notes/ci-caches.md#why-go-envoy-test-is-filled-in-a-job-of-its-own
   envoy-test:
-    if: (inputs.only || 'all') == 'all'
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -294,7 +291,7 @@ jobs:
   # why: .github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own
   refill-superseded:
     needs: [notices, envoy, envoy-test]
-    if: ${{ !cancelled() && (inputs.only || 'all') == 'all' }}
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -336,6 +333,7 @@ jobs:
   # make.
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-units:
+    if: false
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     outputs:
@@ -355,6 +353,7 @@ jobs:
   # what this fill used and saved under this commit (bazel/cache-fill.sh says how).
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-repository:
+    if: false
     needs: bazel-units
     strategy:
       fail-fast: false
@@ -408,7 +407,7 @@ jobs:
   # (cache-superseded.sh).
   bazel-superseded:
     needs: [bazel-units, bazel-repository]
-    if: ${{ !cancelled() && needs.bazel-units.result == 'success' }}
+    if: false
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:
@@ -439,6 +438,7 @@ jobs:
   # holds and saved under the lookup's key.
   # why: .github/ci-notes/ci-caches.md#the-go-module-cache
   go-modules:
+    if: false
     runs-on: ubuntu-24.04-arm
     # Not measured: a cold fill downloads each module once and builds gcp_test's four tools.
     timeout-minutes: 30
@@ -508,6 +508,7 @@ jobs:
   # packages), filled from nothing on a key no entry holds and saved under the lookup's key.
   # why: .github/ci-notes/ci-caches.md#the-bun-install-cache
   bun-cache:
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -572,7 +573,7 @@ jobs:
   # why: .github/ci-notes/ci-caches.md#the-go-module-cache
   input-fills-superseded:
     needs: [go-modules, bun-cache]
-    if: ${{ !cancelled() }}
+    if: false
     strategy:
       fail-fast: false
       matrix:

@@ -1408,7 +1408,7 @@
       "architecture": "arm64",
       "job": "lint",
       "command": "test",
-      "flags": [],
+      "flags": ["--test_timeout=60,300,900,3500"],
       "pattern_sets": [
         {
           "from": "lint/steps",

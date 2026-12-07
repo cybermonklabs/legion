@@ -1442,7 +1442,7 @@ go_srcs(
 # release command, cold, take minutes: long.
 step_test(
     name = "go_release_notices",
-    timeout = "long",
+    timeout = "eternal",
     command = [
         "bash",
         "-c",

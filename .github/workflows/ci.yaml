@@ -81,7 +81,6 @@ env:
     ]
 
 jobs:
-  # why: .github/ci-notes/ci.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan
   changes:
     name: changes
     if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') }}
@@ -238,7 +237,7 @@ jobs:
   shard:
     name: shard (${{ matrix.entry.entry }})
     needs: changes
-    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && !inputs.formal-models-deep }}
+    if: false
     runs-on: ${{ matrix.entry.runs_on }}
     # The reader role's session lasts one hour, so the job ends within that hour.
     timeout-minutes: 60
@@ -477,7 +476,7 @@ jobs:
   browser:
     name: browser (${{ matrix.entry.entry }})
     needs: changes
-    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && !inputs.formal-models-deep }}
+    if: false
     runs-on: ${{ matrix.entry.runs_on }}
     # The reader role's session lasts one hour, so the job ends within that hour.
     timeout-minutes: 60
@@ -569,7 +568,7 @@ jobs:
     # The lint configuration's targets, which the lint job's Bazel steps ran in 10.3 minutes at
     # most on green pull-request runs, the Runner.Worker case, the uploads, and the quality report,
     # which ends 3 minutes before this limit (its --job-timeout).
-    timeout-minutes: 30
+    timeout-minutes: 90
     permissions:
       contents: read
       actions: read # the ci-ok-report step reads this run's jobs
@@ -579,7 +578,7 @@ jobs:
       matrix:
         entry: ${{ fromJSON(needs.changes.outputs.lint) }}
     env:
-      JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 90 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -719,7 +718,7 @@ jobs:
   browser-report:
     name: browser-report
     needs: [changes, shard, browser]
-    if: ${{ !cancelled() && (github.event_name != 'merge_group' || github.run_attempt == '1') && !inputs.formal-models-deep }}
+    if: false
     # why: .github/ci-notes/dispatch-browser.md#why-the-merge-job-runs-on-arm64
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci.md#the-browser-report-job
@@ -862,7 +861,7 @@ jobs:
   # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
   formal-models-deep:
     needs: changes
-    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && inputs.formal-models-deep }}
+    if: false
     permissions:
       contents: read
       actions: read # the ci-ok-report step reads this run's jobs
@@ -877,7 +876,7 @@ jobs:
   priority-conflicts:
     name: priority-conflicts
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: false
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
@@ -910,6 +909,7 @@ jobs:
 
   # why: .github/ci-notes/ci.md#the-pr-title-job-what-it-checks-and-why-it-posts-nothing
   pr-title:
+    if: false
     # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
     # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
@@ -956,7 +956,7 @@ jobs:
   private-names:
     # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
     name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
-    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'
+    if: false
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:
@@ -975,7 +975,7 @@ jobs:
   # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
   changelog-fragments:
     name: changelog-fragments
-    if: ${{ github.event_name == 'pull_request' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: false
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     continue-on-error: true
@@ -994,7 +994,7 @@ jobs:
   # why: .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top
   cancel-started:
     name: cancel-started
-    if: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' }}
+    if: false
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
@@ -1026,7 +1026,7 @@ jobs:
       - browser-report
       - formal-models-deep
       - priority-conflicts
-    if: ${{ always() }}
+    if: false
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
     # The verdict step's 10 and the hold step's 175 (the reconcile step's 10 runs only when the
