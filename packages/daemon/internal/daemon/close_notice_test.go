@@ -28,11 +28,13 @@ import (
 // A claim kept in a phase turn hears that its phase work stops; a retro or look turn hears nothing.
 
 // The words of the notice, as a worker reads them: the sentence every notice says, the sentence a
-// notice to a retro's agent adds (with the issue's key), and the person every case's close names.
+// notice to a retro's agent adds (with the issue's key), the sentence that ends every notice, and
+// the person every case's close names.
 const (
-	turnStops    = "The phase work of this turn stops: do no more work for its phase, complete no phase, and end this turn."
-	retroFollows = " The retro of %s follows as a task of its own: Legion keeps your agent and session for it."
-	closedBy     = "the person alice"
+	turnStops          = "The phase work of this turn stops: do no more work for its phase, complete no phase, and end this turn."
+	retroFollows       = " The retro of %s follows as a task of its own: Legion keeps your agent and session for it."
+	sparesRetroAndLook = " This notice does not stop a task of this issue's retro or of a look of its production check: if you hold one, in this turn or a later one, do it and report it."
+	closedBy           = "the person alice"
 )
 
 // newCloseNoticeRig is newNewsPathRig's tree, its spec approved at version 1, with the engine and
@@ -216,8 +218,9 @@ func (r *newsPathRig) markFor(token claim.Token) closeMark {
 
 // wantTurnStops fails the test unless body is the notice of key's move to status by the person
 // alice: that key left the workflow, who moved it where, and the moment, in RFC 3339 in UTC within
-// moved, then the sentence that the turn's phase work stops, and the retro's sentence exactly where
-// retro says the claim is kept for the retro.
+// moved, then the sentence that the turn's phase work stops, the retro's sentence exactly where
+// retro says the claim is kept for the retro, and last the sentence that the notice stops no task
+// of a retro or a look.
 func wantTurnStops(t *testing.T, body, key, status string, moved movedAt, retro bool) {
 	t.Helper()
 	opening := fmt.Sprintf("%s left the workflow: %s moved it to %s at ", key, closedBy, status)
@@ -226,6 +229,7 @@ func wantTurnStops(t *testing.T, body, key, status string, moved movedAt, retro 
 	if retro {
 		want += fmt.Sprintf(retroFollows, key)
 	}
+	want += sparesRetroAndLook
 	if body != want {
 		t.Fatalf("the notice = %q, want %q", body, want)
 	}

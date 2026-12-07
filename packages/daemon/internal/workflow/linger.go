@@ -62,8 +62,10 @@ import (
 // A claim the close spares that is in a turn of the issue's phase work is told that the phase
 // work of that turn stops (tellKeptTurns): one role message to its own topic that names the
 // status, who moved the issue (by) and when, and says that the retro follows where the claim is
-// kept for one. A claim whose turn is a retro or a production check's look is told nothing, nor is
-// a claim the close stops, nor any claim of a root the operator's tree holds (leaveUnderOperator).
+// kept for one. The message ends with the sentence that it stops no task of the issue's retro or
+// of a look, since it can reach a later turn. A claim whose turn is a retro or a production check's
+// look is told nothing, nor is a claim the close stops, nor any claim of a root the operator's
+// tree holds (leaveUnderOperator).
 //
 // A member's leave may be the last one a merged issue above it waited for: an issue whose pull
 // request merged stands in verifying while any issue beneath it is in the workflow (its close's
@@ -146,14 +148,11 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 				return err
 			}
 			// Nothing is stopped here, and every claim kept is a retro's agent.
-			var kept []claim.Token
-			if plan.kind != retroCloseNone {
-				kept = spareClaim(kept, plan.agent)
-			}
-			if kept, err = e.spareRetroAgent(ctx, tx, issue, kept); err != nil {
+			retro, err := e.keptRetroAgents(ctx, tx, issue, plan)
+			if err != nil {
 				return err
 			}
-			if err := e.tellKeptTurns(ctx, tx, issue, status, by, plan, kept, kept); err != nil {
+			if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), ""); err != nil {
 				return err
 			}
 			return e.openRetroAfterClose(ctx, tx, issue, plan, pr)
@@ -229,26 +228,21 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	if status == "done" {
 		op = "issue_close"
 	}
-	// The close spares the claims that still work the issue after it: the agent of the retro the
-	// close starts or keeps, the agent of a retro after an earlier close that is still open, and
-	// the claim of the worker on the checking role's step of a merged child whose close opens a
-	// production check or records a wait for one (Engine.workerClaim, the claim the check's close
-	// reaches). A spared retro agent holds the pod. The checking role's claim holds it while the
-	// child's check of this generation and merge is still to open or open, or while the check waits
-	// for its base to merge; a check that closed already, as one that closed while the child waited
-	// in verifying, closed the checking role's claim and deleted nothing of the pod, so the close
-	// writes the one IssueSuspend (podFree).
-	var spared []claim.Token
-	if plan.kind != retroCloseNone {
-		spared = spareClaim(spared, plan.agent)
-	}
-	if spared, err = e.spareRetroAgent(ctx, tx, issue, spared); err != nil {
+	// The close spares the claims that still work the issue after it: the retro agents it keeps
+	// (keptRetroAgents), which are the agent of the retro the close starts or keeps and the agent of
+	// a retro after an earlier close that is still open, and the claim of the worker on the checking
+	// role's step of a merged child whose close opens a production check or records a wait for one
+	// (Engine.workerClaim, the claim the check's close reaches). A spared retro agent holds the pod.
+	// The checking role's claim holds it while the child's check of this generation and merge is
+	// still to open or open, or while the check waits for its base to merge; a check that closed
+	// already, as one that closed while the child waited in verifying, closed the checking role's
+	// claim and deleted nothing of the pod, so the close writes the one IssueSuspend (podFree).
+	retro, err := e.keptRetroAgents(ctx, tx, issue, plan)
+	if err != nil {
 		return err
 	}
-	// Every claim spared so far is a retro's agent; the checking role's, added below, is one only
-	// where it is that agent too. spared is only appended to below, so retro keeps that prefix.
-	retro := spared
-	podFree := len(spared) == 0
+	podFree := len(retro) == 0
+	var checking claim.Token
 	if (path.carrier != nil || path.waitFor != "") && e.checkRole() != "" {
 		checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
 		if err != nil {
@@ -263,16 +257,15 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 			})
 			podFree = podFree && hasCheck && !slices.ContainsFunc(checks, record.ProductionCheck.Open)
 		}
-		checking, err := e.workerClaim(ctx, tx, issue, e.checkRole())
-		if err != nil {
+		if checking, err = e.workerClaim(ctx, tx, issue, e.checkRole()); err != nil {
 			return err
 		}
-		spared = spareClaim(spared, checking)
 	}
+	spared := spareClaim(slices.Clone(retro), checking)
 	if err := e.everyClaim(ctx, tx, issue, op, fmt.Sprintf("%s is %s", issue.Key, status), spared...); err != nil {
 		return err
 	}
-	if err := e.tellKeptTurns(ctx, tx, issue, status, by, plan, spared, retro); err != nil {
+	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), checking); err != nil {
 		return err
 	}
 	if err := e.releaseParkedClaim(ctx, tx, issue, status); err != nil {
@@ -647,7 +640,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 			return err
 		}
 	}
-	if err := e.tellKeptTurns(ctx, tx, root, status, by, plan, spared[root.Key], spared[root.Key]); err != nil {
+	if err := e.tellKeptTurns(ctx, tx, root, status, by, spared[root.Key], plan.runningAgent(), ""); err != nil {
 		return err
 	}
 	if err := e.enqueueAt(ctx, tx, root.Key, record.LingerClose{Generation: root.Generation}, until); err != nil {
