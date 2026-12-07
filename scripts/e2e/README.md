@@ -339,6 +339,9 @@ Each item below names a script, then what it proves.
   the same pass again publishes nothing;
   a `test` handoff comes after the state its tester's fail caused and carries that state's serial;
   and a `test` handoff whose states cannot settle is refused `CHECK_STATES_UNSETTLED` after the server's 30 s wait and records nothing.
+  Every received state payload is checked with the canonical contracts schema.
+  The driver looks up that schema only when a state payload arrives, so a source base without the publisher or schema still runs the selected cases and fails their assertions.
+  A payload the schema refuses, or a schema that cannot validate it, fails the run.
   Run against main's binary (`DISPATCH_BIN`), every case fails, which is the change's negative control
 
 - `check-states.sh`
