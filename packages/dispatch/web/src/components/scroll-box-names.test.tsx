@@ -4,6 +4,7 @@ import { act, render, waitFor } from "@testing-library/react";
 import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { codeHighlightsSettled } from "../__tests__/code-highlights";
 import { displayTree } from "../__tests__/display-trees";
 import { installResizeObserver } from "../__tests__/scroll-box";
 import type { DisplayTree } from "../api/types";
@@ -215,6 +216,7 @@ test("RowText keeps a focused row's scrollers as named Tab stops and takes an un
     await waitFor(() => {
       expect(view.container.querySelector("[data-node-words] pre")).not.toBeNull();
     });
+    await codeHighlightsSettled(view.container);
     const pre = view.container.querySelector("[data-node-words] pre");
     const table = view.container.querySelector("[data-node-words] table");
     // Unfocused outline row: useOutOfTabOrder takes both out of tab order and leaves both unnamed;
@@ -295,9 +297,10 @@ test("a MarkdownBody that names its own scrollers yields them to the useOutOfTab
     await waitFor(() => {
       expect(view.container.querySelector("[data-node-words] pre")).not.toBeNull();
     });
-    // The body's own watcher runs in a microtask after it paints: wait for it, so a body that
-    // took a scroller from the box would show here.
-    await act(async () => {});
+    // The body's own watcher runs in a microtask after it paints, and the highlighter replaces
+    // the code block when it answers: wait for both, so a body that took a scroller from the box
+    // would show here.
+    await codeHighlightsSettled(view.container);
     const pre = view.container.querySelector("[data-node-words] pre");
     const table = view.container.querySelector("[data-node-words] table");
     expect(readScroller(pre)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
@@ -415,6 +418,7 @@ test("a scroller held out for a row that does not hold the focus is marked parke
     await waitFor(() => {
       expect(view.container.querySelector("[data-node-words] pre")).not.toBeNull();
     });
+    await codeHighlightsSettled(view.container);
     const pre = view.container.querySelector("[data-node-words] pre");
     const table = view.container.querySelector("[data-node-words] table");
     const parked = () => [isParked(pre), isParked(table)];
@@ -477,6 +481,7 @@ test("a text drawn with no row focus wired to it takes its scrollers out of the 
     await waitFor(() => {
       expect(view.container.querySelector("[data-node-words] pre")).not.toBeNull();
     });
+    await codeHighlightsSettled(view.container);
     for (const selector of ["[data-node-words] pre", "[data-bare] pre"]) {
       const pre = view.container.querySelector(selector);
       expect(readScroller(pre), selector).toEqual({

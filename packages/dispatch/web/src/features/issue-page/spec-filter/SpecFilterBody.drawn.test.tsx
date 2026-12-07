@@ -12,6 +12,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation } from "react-router-dom";
 
+import { codeHighlightsSettled } from "../../../__tests__/code-highlights";
 import { type HeldNotifications, holdNotifications } from "../../../__tests__/commits";
 import { displayTree } from "../../../__tests__/display-trees";
 import { nextFrame } from "../../../__tests__/frames";
@@ -40,7 +41,6 @@ import { pageFocusedRow } from "../../../theme/classes";
 import { KEY } from "../../decision-card/decision-fixture";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { MarginProvider } from "../../margin/margin-context";
-import { requestCodeHighlighting } from "../../refs/code-highlighting";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
   type PublishedReferences,
@@ -3837,19 +3837,9 @@ test("on a statement's kept code block the keys the browser scrolls by are left 
       if (found === null) throw new Error("the focused statement keeps no block");
       return found;
     };
-    // Highlighting replaces the block with a coloured clone when its tokens come. The queue
-    // answers every place that waits on a source in the order they asked, and answers at once
-    // where no worker runs, so once this wait is answered the page's own wait was answered first,
-    // and the block it draws then is the one the keys go to.
-    const drawn = await waitFor(keptBlock);
-    const code = drawn.querySelector<HTMLElement>("code") ?? drawn;
-    const highlighted = Promise.withResolvers<void>();
-    requestCodeHighlighting(
-      code.textContent ?? "",
-      code.dataset.language ?? drawn.dataset.language ?? "",
-      () => highlighted.resolve()
-    );
-    await act(() => highlighted.promise);
+    // The block the keys go to is the one the page keeps once the highlighter has answered.
+    await waitFor(keptBlock);
+    await codeHighlightsSettled(first);
     const block = await waitFor(keptBlock);
     act(() => block.focus());
     for (const key of ["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp", "Home", "End"]) {
@@ -3902,6 +3892,7 @@ test("an agent's decision keeps its wide code block as a named Tab stop while th
     const cell = view.container.querySelector<HTMLElement>("[data-spec-cell][data-decision-id]");
     if (cell === null) throw new Error("the body draws no cell for the agent's decision");
     await waitFor(() => expect(codeBlockOf(cell)).toEqual(OUT_OF_THE_TAB_ORDER));
+    await codeHighlightsSettled(cell);
     act(() => cell.focus());
     expect(codeBlockOf(cell)).toEqual(NAMED_TAB_STOP);
     // The focus on the block is a focus in the cell: the block keeps its stop, and the cell is
