@@ -1467,6 +1467,62 @@ func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 	})
 }
 
+// dispatch://INFRA-8501 drops repo_projects. No statement of the attribution names that table:
+// an issue resolves to its project's default through projects.default_repo. So with the table
+// gone, a head refresh, a read through a commit's pull requests (what a results read asks of
+// delivery) and the attribution of a stored pull request each answer with no error, and each
+// credits the issue that resolves to the pull request's repository through its project's default.
+func TestAttributionAndAHeadRefreshAnswerWithRepoProjectsDropped(t *testing.T) {
+	fastPageRetries(t)
+	pool, ctx := deliveryTestPool(t)
+	issue := seedGadgetsIssue(t, ctx, pool, 24)
+	if _, err := pool.Exec(ctx, `drop table repo_projects`); err != nil {
+		t.Fatalf("drop repo_projects: %v", err)
+	}
+	attributor := NewAttributor()
+
+	const head = "2424242424242424242424242424242424242424"
+	title := issue + ": the work, with repo_projects gone"
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/gadgets/pulls/524", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, gadgetsPullPayload(524, title, head))
+	})
+	fake.handle("GET /repos/acme/gadgets/pulls/524/commits", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{})
+	})
+	fake.handle("GET /repos/acme/gadgets/commits/"+head+"/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{gadgetsPullPayload(524, title, head)})
+	})
+	client := fake.newTestClient()
+	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, gadgetsRepo, 524, time.Now()); err != nil {
+		t.Fatalf("refresh %s#524: %v", gadgetsRepo, err)
+	}
+	if row := readHead(t, ctx, pool, gadgetsRepo, 524); row.IssueKey == nil || *row.IssueKey != issue {
+		t.Fatalf("%s#524 after the refresh = %+v, want %s, which resolves to %s through its project's default",
+			gadgetsRepo, row, issue, gadgetsRepo)
+	}
+	written, _, err := attributor.ReadThroughCommitPulls(ctx, pool, client, nil, gadgetsRepo, head, time.Now())
+	if err != nil || written != 1 {
+		t.Fatalf("read through %s at %s = %d, %v; want one row written and no error", gadgetsRepo, head, written, err)
+	}
+
+	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
+	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+		Repo: gadgetsRepo, Number: 525, Title: issue + ": the stored work",
+		URL: "https://github.com/" + gadgetsRepo + "/pull/525", Author: "octocat",
+		CreatedAt: &merged, MergedAt: &merged,
+		Attribution: &AttributionInputs{TitleKeys: []string{issue}},
+	}); err != nil {
+		t.Fatalf("store %s#525: %v", gadgetsRepo, err)
+	}
+	if _, err := attributor.AttributePullRequests(ctx, pool, 100); err != nil {
+		t.Fatalf("attribute the stored pull requests: %v", err)
+	}
+	if got := storedIssueKey(t, ctx, pool, gadgetsRepo, 525); got != issue {
+		t.Fatalf("the issue of %s#525 = %s, want %s", gadgetsRepo, got, issue)
+	}
+}
+
 // A commit the App has already answered for goes on answering while the App cannot read the
 // repository. The stored answer is keyed by a branch, so the branch has to be named before
 // branch_commits can be asked at all, and a check measured against the default branch names

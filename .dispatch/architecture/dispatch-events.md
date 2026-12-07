@@ -98,6 +98,6 @@ A separate migration builds each index with `CREATE INDEX CONCURRENTLY IF NOT EX
 Each partial index that serves a shadow uses the shadow's list of types in its predicate.
 The twelve indexes are `events_issue_state` (`20261120004315`, the newest state of each issue), `events_issue_parent` (`20261205233000`, the issues whose state events name a parent), `events_issue_blocked_by` (`20261205233001`, the issues whose state events name a target in `blocked_by`), `events_ask_state` (`20261120004316`, the newest state of each ask), `events_created_at` (`20261120004317`, the newest id at the cut), `events_issue_claim` (`20261120140001`, an issue's claim), `events_issue_activity` (`20261120140002`, an issue's `updated_at` and `last_seq`), `events_comment_state` (`20261120140003`, a comment's events), `events_message_state` (`20261120140004`, a message's events), `events_ask_follower` (`20261120140006`, an ask's follows), `events_artifact_renamed` (`20261120140007`, a document's name) and `events_project_setting` (`20261120140008`, a project's settings).
 The two candidate indexes let a read at a cut by an issue's parent or by a link's target take the issues whose state events name it, before it builds the state of those issues alone (`asof.IssuesNamingParent`, `asof.IssuesNamingBlocker`).
-`events_repo_project` (`20261120140005`) served no read from `legion-envoy-v35.80.0` on.
-Migration `20261206072002_drop_events_repo_project` dropped it.
+`events_repo_project` (`20261120140005`) serves no read in this release.
+The index stays with the table `repo_projects`, which this release still holds: the release that drops the table can drop the index too.
 `internal/dispatch/store/README.md` gives each index's key and the read that it serves.

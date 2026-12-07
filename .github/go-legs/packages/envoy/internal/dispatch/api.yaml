@@ -202,7 +202,7 @@
   - TestARestoredBlockAnsweredBeforeTheApprovalCarriesNothing  # 1.5 s
   - TestARestoredTextAroundTheApproversOwnAnswerCarriesByTheAnswerCarry  # 1.7 s
   - TestAResultsDryRunJudgesALinkedCommitAsTheRecordDoes  # 4.6 s
-  - TestAResultsReadResolvesTheProjectsDefaultRepository  # 1.1 s
+  - TestAResultsReadResolvesTheDefaultRepositoryWithRepoProjectsDropped  # 1.1 s
   - TestAResultsWriteReadsTheChecksWordsWithBothIssuesOwnerLocksFree  # 1.1 s
   - TestARetryOfASwitchAnEarlierReleaseWroteIsRefusedForAStoppedSession  # 1.0 s
   - TestAReviewNamingAVersionRecordsOnlyTheVersionTheReviewWouldRecord  # 0.8 s
