@@ -36,13 +36,19 @@ func TestTheDecisionActorLookupAdmitsOnlyReadableSourcesAndStandingActors(t *tes
 		('PUB', 'Public', 'alice', 'public'), ('PRIV', 'Private', 'alice', 'private')`)
 	alice := model.Actor{Kind: "user", ID: "Alice"}
 	at := time.Now().UTC().Truncate(time.Microsecond)
-	const visible, hidden, reserved, target, older = "PUB/choices#visible", "PRIV/choices#hidden", "PUB/choices#reserved", "ses_hidden_decider", "ses_older_decider"
-	for _, source := range []struct{ id, project, visibility string }{
-		{visible, "PUB", VisibilityProject}, {hidden, "PRIV", VisibilityProject}, {reserved, "PUB", VisibilityAuthor},
-	} {
-		writeNode(t, ctx, database, Node{Kind: "block", ID: source.id, Supertag: "decision", Visibility: source.visibility,
+	// The reserved source is the one block a release stores reserved for its author: a finding of
+	// a lens, a node of kind block at its FindingID (#4193 admits it as lens_block), with
+	// visibility 'author' in its graph_nodes row. It is inserted as that row directly, since this
+	// package's test binary admits no lens_block (AdmitAuthorOnly is the read registry's), and the
+	// lookup reads the row's visibility column alone.
+	const visible, hidden, reserved, target, older = "PUB/choices#visible", "PRIV/choices#hidden", "lens/0d5e1c0a-0000-4000-8000-000000000001#reserved", "ses_hidden_decider", "ses_older_decider"
+	for _, source := range []struct{ id, project string }{{visible, "PUB"}, {hidden, "PRIV"}} {
+		writeNode(t, ctx, database, Node{Kind: "block", ID: source.id, Supertag: "decision", Visibility: VisibilityProject,
 			State: StateLive, Project: source.project, MadeAt: at, MadeBy: alice, SourceEvent: NoEvent})
 	}
+	exec(`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
+		values ('block', $1, 'block', $2, $3, $4, '{"kind":"user","id":"Alice"}'::jsonb, $5, 'PUB')`,
+		reserved, VisibilityAuthor, StateLive, at, NoEvent)
 	for _, id := range []string{target, older} {
 		writeNode(t, ctx, database, Node{Kind: KindSession, ID: id, Supertag: KindSession, Visibility: VisibilityProject,
 			State: StateLive, MadeAt: at, MadeBy: alice, SourceEvent: NoEvent})

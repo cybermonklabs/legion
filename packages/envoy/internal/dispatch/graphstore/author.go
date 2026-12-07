@@ -68,7 +68,8 @@ const (
 	authorService = "service"
 )
 
-// provedAuthor is the author a credential proved, in the order authorSQL reads a stored one: the
+// provedAuthor is the author a credential proved, in the order public.dispatch_graph_author
+// (migration 20261206023412) reads a stored one: the
 // owner a session or a personal token carries, then a person at a browser, then the credential's
 // own id, which a session proves only where the broker proved it (author), then a workload, which
 // a credential with no id it proves is authored by. proved is false for a credential that names
@@ -167,7 +168,8 @@ func ActingCredential(actor model.Actor) any {
 // credential that binds null, and for a stored author that names nobody: a reader that proves no
 // author reads no author-private node, and a node no author wrote is nobody's.
 func AuthorIsSQL(column, param string) string {
-	return `coalesce(public.dispatch_graph_author(` + column + `) = (` + param + `::jsonb -> 'author'), false)`
+	bound := `(` + param + `::jsonb -> 'author')`
+	return `coalesce(public.dispatch_graph_author(` + column + `) = ` + authorKeySQL(bound+`->>'kind'`, bound+`->>'id'`) + `, false)`
 }
 
 // AuthorCredentialIsSQL is the comparison of a kind whose predicate compares the whole acting
@@ -224,6 +226,15 @@ func authorNameSQL(column string) string {
 		`'id', coalesce(` + column + `->>'id', ''), ` +
 		`'owner', ` + column + `->'owner', ` +
 		`'service', ` + column + `->'service')`
+}
+
+// authorKeySQL is one author as the rule compares two: its kind, and its id, a person's login put
+// through user_threads_login, the form every SQL read of this tree compares a login in. It is the
+// bound side of AuthorIsSQL; public.dispatch_graph_author (migration 20261206023412), the stored
+// side, builds each author it answers the same way.
+func authorKeySQL(kind, id string) string {
+	return `jsonb_build_object('kind', ` + kind + `, 'id', case when ` + kind + ` = '` + authorPerson +
+		`' then user_threads_login(` + id + `) else ` + id + ` end)`
 }
 
 // ErrVisibilityNotAdmitted refuses a node reserved for its author whose kind takes no such node.
