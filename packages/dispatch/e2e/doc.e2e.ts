@@ -230,26 +230,35 @@ test("two users edit the same spec, see each other's text and cursor, and settle
     await expect(cursorLabel(alicePage, "bob")).toBeVisible();
     await expect(cursorLabel(bobPage, "alice")).toBeVisible();
 
-    await expect
-      .poll(() =>
-        getArtifact(artifactId).then((artifact) =>
-          (artifact.versions ?? [])
-            .find(({ number }) => number === 2)
-            ?.authors?.map(({ id }) => id)
-            .sort()
-        )
-      )
-      .toEqual(["alice", "bob"]);
-    await expect
-      .poll(() =>
-        getArtifact(artifactId).then((artifact) =>
-          (artifact.versions ?? []).find(({ number }) => number === 2)
-        )
-      )
-      .toMatchObject({ named: false, number: 2, summary: null });
-    await expect
-      .poll(() => getArtifactVersion(artifactId, 2).then(({ markdown }) => markdown))
-      .toContain("hello from alice");
+    // The server cuts a version once the updates have been quiet for its settle delay, and credits
+    // every connected peer with each update, so a pause in the typing longer than that delay cuts a
+    // version holding the text so far. The row waits for the version that holds both texts, not
+    // for version 2, and every automatic version up to it is attributed to both.
+    const holdingBoth = async (): Promise<number | undefined> => {
+      const numbers = ((await getArtifact(artifactId)).versions ?? [])
+        .map(({ number }) => number)
+        .filter((number) => number > 1)
+        .sort((a, b) => a - b);
+      for (const number of numbers) {
+        const { markdown } = await getArtifactVersion(artifactId, number);
+        if (markdown.includes("hello from alice") && markdown.includes("hello from bob")) {
+          return number;
+        }
+      }
+      return undefined;
+    };
+    await expect.poll(holdingBoth).toBeGreaterThan(1);
+    const settled = (await holdingBoth()) ?? 0;
+    const automatic = ((await getArtifact(artifactId)).versions ?? [])
+      .filter(({ number }) => number > 1 && number <= settled)
+      .sort((a, b) => a.number - b.number);
+    expect(automatic.map(({ number }) => number)).toEqual(
+      Array.from({ length: settled - 1 }, (_, index) => index + 2)
+    );
+    for (const version of automatic) {
+      expect(version).toMatchObject({ named: false, summary: null });
+      expect(version.authors?.map(({ id }) => id).sort()).toEqual(["alice", "bob"]);
+    }
   } finally {
     await bob.close();
     await alice.close();
