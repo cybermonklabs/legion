@@ -909,10 +909,11 @@ func (w *roleScratch) relayReview(pr *scratchPull, review *scratchGHReview) {
 
 // ---- the waits ------------------------------------------------------------------------------------
 
-// settled waits until m's role holds no task and has stood out of a turn for roleScratchSettle,
-// or until stop holds of its session, and answers why it stopped waiting: "settled", "stopped",
-// or "bound" where w.bound passed first. A pane that fails ends the wait too ("failed"). A claim
-// still launching stands in no quiet.
+// settled waits until m's role holds no task and has stood out of a turn, with no background work
+// of its session's running (runsBackground), for roleScratchSettle, or until stop holds of its
+// session, and answers why it stopped waiting: "settled", "stopped", or "bound" where w.bound
+// passed first. A pane that fails ends the wait too ("failed"). A claim still launching stands in
+// no quiet.
 func (w *roleScratch) settled(m *scratchMember, stop func(roleSession) bool) string {
 	w.t.Helper()
 	var since time.Time
@@ -924,7 +925,8 @@ func (w *roleScratch) settled(m *scratchMember, stop func(roleSession) bool) str
 		case held.State == string(supervise.StateFailed):
 			why = "failed"
 			return true
-		case held.State == string(supervise.StateWorking) || held.State == string(supervise.StateLaunching) || held.Pending != nil:
+		case held.State == string(supervise.StateWorking) || held.State == string(supervise.StateLaunching) || held.Pending != nil ||
+			w.runsBackground(held):
 			since = time.Time{}
 		case since.IsZero():
 			since = time.Now()
@@ -940,6 +942,34 @@ func (w *roleScratch) settled(m *scratchMember, stop func(roleSession) bool) str
 		return false
 	})
 	return why
+}
+
+// runsBackground is whether held's session may still run background work of its own, a `task`
+// subagent or a backgrounded command, which runs on after the turn that started it ends: the last
+// activity report of held's launch names running work, or none was read since its last turn began,
+// as the daemon's update round reads a claim (internal/daemon's backgroundClaims,
+// claim.ReadSessionWork). pi-legion sends that report at each turn's end and on each change of the
+// session's jobs (reportActivity in packages/pi-legion/extensions/legion.ts), through
+// POST /legion/v1/claims/activity onto the claim's row (store.Store.PutClaimActivity). No route
+// serves it (internal/api's recordfields.go withholds the activity fields), so it is read from the
+// store, as the daemon's supervisor reads it (store.Store.ClaimActivity).
+//
+// The daemon dates a turn's start when the claim's machine takes it (supervise's startTurn), which
+// can come after a turn of a few milliseconds has ended and its report has been read. So a report
+// read up to turnEndReportBound before that date counts as the turn's own. An older report read in
+// that window is replaced by the turn's own end report, which the store keeps as the newer, seconds
+// after the turn's end and long before roleScratchSettle passes.
+func (w *roleScratch) runsBackground(held api.OperatorClaim) bool {
+	w.t.Helper()
+	report, _, err := w.st.ClaimActivity(context.Background(), held.Token, held.Generation)
+	if err != nil {
+		w.t.Fatalf("read the activity report of %s: %v", held.Token, err)
+	}
+	var lastTurn time.Time
+	if held.LastTurnStart != nil {
+		lastTurn = held.LastTurnStart.Add(-turnEndReportBound)
+	}
+	return claim.ReadSessionWork(report.At, lastTurn, report.Background) != claim.WorkSettled
 }
 
 // end stops m's pane, so it spends no model call past the check's read: its session file is kept,
@@ -1327,10 +1357,12 @@ func (w *roleScratch) prompted(marker string) func(*csRequest) bool {
 	}
 }
 
-// asked takes a deep-worker subagent's request whose brief carries marker.
+// asked takes a deep-worker subagent's request whose brief carries marker: in its task, which the
+// subagent's assignment message carries, or in the task call's context, which Oh My Pi puts in
+// the subagent's system prompt and in no message.
 func (w *roleScratch) asked(marker string) func(*csRequest) bool {
 	return func(got *csRequest) bool {
-		return strings.Contains(got.system, w.subagent) && got.carrying(marker)
+		return strings.Contains(got.system, w.subagent) && (strings.Contains(got.system, marker) || got.carrying(marker))
 	}
 }
 
