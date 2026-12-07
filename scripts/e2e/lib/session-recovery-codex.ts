@@ -4,10 +4,14 @@ import { join } from "node:path";
 import { completeLines } from "../../../packages/test-fixtures/src/transcript-lines";
 import { until as waitFor } from "../../../packages/test-fixtures/src/wait";
 import {
+  type AnswerHold,
   type Attempt,
+  channelRecoveryStep,
   type Gate,
   type HttpObservation,
   type OwnedProcess,
+  openAcceptRecovery,
+  type RecoveryLines,
   type RecoverySurface,
   requireCondition,
   sendFromBrowser,
@@ -262,6 +266,7 @@ export interface CodexRecoverySetup extends RecoverySurface {
   heartbeatMs: number;
   // `drop` defaults to true for a reply.
   arm: (kind: Gate["kind"], drop?: boolean) => Gate;
+  holdAnswer: (kind: AnswerHold["kind"]) => AnswerHold;
   stopGroup: (owned: OwnedProcess, signal: "SIGTERM" | "SIGKILL") => Promise<void>;
   // Starts the session process with `argv` in `directory`, its records in `<name>.jsonl` there.
   start: (directory: string, name: string, argv: string[]) => CodexRecoveryProcess;
@@ -300,26 +305,31 @@ interface Resumed {
   requests: number;
 }
 
+export const CODEX_RECOVERY_CASES = ["recovery-slash", "recovery-untrusted"] as const;
+
 /**
  * Codex's recovery after its process ends, through the plugin's real router, user-turn state,
  * Dispatch client and reply function against the served stack's Dispatch, behind the driver's
- * proxy: `recovery-slash`, then `recovery-untrusted`. Each case registers a new session id, which
- * the live view lists, sends from its live view, hands the stored frame to a `take` process, ends
- * that process, and resumes the session in a `resume` process whose recovery runs at start and at
- * each heartbeat.
+ * proxy: `recovery-slash`, then `recovery-untrusted`, or those of `cases`. Each case registers a
+ * new session id, which the live view lists, sends from its live view, hands the stored frame to
+ * a `take` process, ends that process, and resumes the session in a `resume` process. Both run
+ * the router's recovery at start and at each heartbeat.
  */
 export async function codexRecovery(
   setup: CodexRecoverySetup,
-  wire: readonly HttpObservation[]
+  wire: readonly HttpObservation[],
+  cases: readonly (typeof CODEX_RECOVERY_CASES)[number][] = CODEX_RECOVERY_CASES
 ): Promise<void> {
-  await codexRecoverySlash(setup, wire);
-  await codexRecoveryUntrusted(setup, wire);
+  if (cases.includes("recovery-slash")) await codexRecoverySlash(setup, wire);
+  if (cases.includes("recovery-untrusted")) await codexRecoveryUntrusted(setup, wire);
 }
 
 /**
- * `recovery-slash`: an unknown `/` command's refusal reply is held, the process is killed and the
- * reply dropped; Dispatch must expire the attempt, and the resumed process must store the refusal
- * once and post nothing on three later heartbeats.
+ * `recovery-slash`: step (9) (`openAcceptRecovery`) on the `take` process, whose heartbeat's
+ * recovery pass meets the held answer of the Send's accept; then the unknown `/` command's
+ * refusal reply is held, the process is killed and the reply dropped. Dispatch must expire the
+ * attempt, and the resumed process must store the refusal once and post nothing on three later
+ * heartbeats.
  */
 async function codexRecoverySlash(
   setup: CodexRecoverySetup,
@@ -328,7 +338,38 @@ async function codexRecoverySlash(
   const { page, latest } = setup;
   const recovery = await registerTake(setup, "recovery-slash");
   const held = setup.arm("reply");
+  const accept = setup.holdAnswer("accept");
   const id = await handOver(setup, recovery, `/unknown-recovery-${crypto.randomUUID()}`);
+  await openAcceptRecovery({
+    surface: setup,
+    wire,
+    heartbeatMs: setup.heartbeatMs,
+    host: "codex",
+    scenario: "recovery-slash",
+    id,
+    hold: accept,
+    lines: (key) => {
+      const said: RecoveryLines = {};
+      for (const row of records(recovery.take)) {
+        const step =
+          row.kind === "log" && typeof row.text === "string"
+            ? channelRecoveryStep(row.text, key)
+            : undefined;
+        if (step !== undefined) said[step] ??= recovery.take.output;
+      }
+      return said;
+    },
+    // The `take` process's native queue call and card stand for the session's user row and card.
+    reached: () => {
+      const rows = records(recovery.take);
+      return {
+        users: rows.filter((row) => row.kind === "queue-called").length,
+        cards: rows.filter((row) => row.kind === "card").length,
+      };
+    },
+    sound: () => requireSound(setup, recovery.take, 0),
+    meets: true,
+  });
   await waitFor("the held refusal reply of the slash Send", () => {
     requireSound(setup, recovery.take, 0);
     return held.id !== undefined;
@@ -460,7 +501,12 @@ async function registerTake(
   const session = crypto.randomUUID();
   const directory = join(setup.evidence, `codex-${scenario}`);
   const stateDirectory = join(directory, "state");
-  const take = setup.start(directory, "take", ["take", session, stateDirectory]);
+  const take = setup.start(directory, "take", [
+    "take",
+    session,
+    stateDirectory,
+    String(setup.heartbeatMs),
+  ]);
   const registered = await waitFor("the Codex session process's registration", () => {
     requireSound(setup, take, 0);
     return records(take).find((row): row is ChildRecord & Registered => row.kind === "registered");

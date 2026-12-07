@@ -7,16 +7,18 @@
 // `ENVOY_CONFIG_FILE` names. Only the native host is a stand-in: its queue call never answers, and
 // `nativeAdmission.ready()` answers what the driver names.
 //
-//   take <session> <state directory>
+//   take <session> <state directory> <heartbeat ms>
 //     registers the session, hands the one stored frame `{subject, raw}` on stdin to the channel
-//     delivery path with the admission hook ready, and runs until the driver kills it.
+//     delivery path with the admission hook ready, runs the router's recovery at start and at
+//     each heartbeat meanwhile, and runs until the driver kills it.
 //   resume <session> <state directory> <ready|untrusted> <heartbeat ms>
 //     registers the session, then runs the router's recovery at start and at each heartbeat, as
 //     the channel session does, until the driver ends it.
 //
 // It writes one JSON record per line on stdout: `registered`, `queue-called`, `card`,
-// `handed-off`, `recovered` after each recovery pass, and `warning` for each line the session
-// would warn, so the driver can fail on one.
+// `handed-off`, `recovered` after each recovery pass, `warning` for each line the session would
+// warn, so the driver can fail on one, and `log` for each line it would log that is no failure
+// (a recovery step that waits behind another action on its attempt, and that step's end).
 import { writeSync } from "node:fs"
 import { DELIVERY_CAPABILITIES, legacyAgentSubject } from "@legion/contracts"
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
@@ -42,7 +44,12 @@ import { SessionIdentity } from "../src/session-identity"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
 
 const Arguments = z.union([
-  z.tuple([z.literal("take"), z.string().min(1), z.string().min(1)]),
+  z.tuple([
+    z.literal("take"),
+    z.string().min(1),
+    z.string().min(1),
+    z.coerce.number().int().positive(),
+  ]),
   z.tuple([
     z.literal("resume"),
     z.string().min(1),
@@ -54,7 +61,7 @@ const Arguments = z.union([
 const parsed = Arguments.safeParse(process.argv.slice(2))
 if (!parsed.success)
   throw new Error(
-    "usage: codex-served-recovery.ts take <session> <state directory> | resume <session> <state directory> <ready|untrusted> <heartbeat ms>",
+    "usage: codex-served-recovery.ts take <session> <state directory> <heartbeat ms> | resume <session> <state directory> <ready|untrusted> <heartbeat ms>",
   )
 const args = parsed.data
 const [, session, stateDirectory] = args
@@ -123,6 +130,7 @@ const router = createCodexUserTurnRouter({
   expect: () => undefined,
   nativeAdmission: { ready: () => ready, held: () => false },
   warn,
+  log: (text) => emit({ kind: "log", text }),
 })
 
 await register()
@@ -135,9 +143,26 @@ emit({
   admissionRefusal: CODEX_ADMISSION_REFUSAL,
 })
 
+// The channel session's heartbeat (`startChannelSession`): the router's recovery at start and at
+// each beat, and the registration it refreshes.
+const heartbeats = async (heartbeatMs: number): Promise<never> => {
+  for (let pass = 1; ; pass++) {
+    await router.recover()
+    emit({
+      kind: "recovered",
+      pass,
+      reservations: state.receiptAttempts().length,
+      unansweredCommands: state.unansweredCommands().length,
+    })
+    await Bun.sleep(heartbeatMs)
+    await register()
+  }
+}
+
 if (args[0] === "take") {
-  // A pending queue call or reply holds no timer, so this keeps the process until it is killed.
-  setInterval(() => undefined, 2 ** 31 - 1)
+  // The heartbeat keeps the process, whose pending queue call or reply holds no timer, until it
+  // is killed.
+  const beating = heartbeats(args[3])
   const delivery = createChannelDelivery({
     identity: new SessionIdentity(session, cwd),
     notifier: {
@@ -164,17 +189,5 @@ if (args[0] === "take") {
     emit({ kind: "handed-off", result: typeof result === "boolean" ? result : "settlement" })
     break
   }
-} else {
-  const heartbeatMs = args[4]
-  for (let pass = 1; ; pass++) {
-    await router.recover()
-    emit({
-      kind: "recovered",
-      pass,
-      reservations: state.receiptAttempts().length,
-      unansweredCommands: state.unansweredCommands().length,
-    })
-    await Bun.sleep(heartbeatMs)
-    await register()
-  }
-}
+  await beating
+} else await heartbeats(args[4])

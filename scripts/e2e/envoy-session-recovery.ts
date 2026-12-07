@@ -22,7 +22,12 @@ import { ownMessages } from "../../packages/pi-shared/test/omp-harness";
 import { completeLines } from "../../packages/test-fixtures/src/transcript-lines";
 import { until as waitFor } from "../../packages/test-fixtures/src/wait";
 import { claudeRecovery } from "./lib/session-recovery-cc";
-import { codexAdmission, codexRecovery, type ServedCodex } from "./lib/session-recovery-codex";
+import {
+  CODEX_RECOVERY_CASES,
+  codexAdmission,
+  codexRecovery,
+  type ServedCodex,
+} from "./lib/session-recovery-codex";
 import {
   codexSharedDelivered,
   codexSharedRecovery,
@@ -35,11 +40,15 @@ import {
   type SharedCodexResumed,
 } from "./lib/session-recovery-codex-shared";
 import {
+  type AnswerHold,
+  type AnswerRelease,
   type Attempt,
   type Gate,
   type HttpObservation,
   hostProof,
   type OwnedProcess,
+  RECOVERY_WINDOWS,
+  type RecoveryWindow,
   type Release,
   recoveryWindows,
   requireCondition,
@@ -47,23 +56,44 @@ import {
   type Stored,
 } from "./lib/session-recovery-host";
 import { piRecovery } from "./lib/session-recovery-pi";
+import { stopOpenAccept } from "./lib/session-recovery-stop";
 
 const selections = [
   "all",
   "silent-command",
   "command-completion",
+  "open-accept-recovery",
+  "stop-open-accept",
   "codex-admission",
   "codex-recovery",
   "codex-shared",
+  "codex-shared-recovery-slash",
   "codex-shared-control-a",
   "codex-shared-control-b",
 ] as const;
 const [selection = "all", ...extra] = process.argv.slice(2);
 if (!(selections as readonly string[]).includes(selection) || extra.length > 0)
   throw new Error(`usage: bun scripts/e2e/envoy-session-recovery.ts [${selections.join("|")}]`);
-const runsHosts = ["all", "silent-command", "command-completion"].includes(selection);
+// Claude Code's and Oh My Pi's own scenarios (`claudeRecovery`, `piRecovery`).
+const runsHostScenarios = ["all", "silent-command", "command-completion"].includes(selection);
+// The death and resume windows of both hosts: all of them, or step (9)'s `slash-never` alone.
+const hostWindows =
+  (
+    { all: RECOVERY_WINDOWS, "open-accept-recovery": ["slash-never"] } as Record<
+      string,
+      readonly RecoveryWindow[]
+    >
+  )[selection] ?? [];
+// Step (11) on both hosts.
+const runsStop = selection === "all" || selection === "stop-open-accept";
+const runsHosts = runsHostScenarios || hostWindows.length > 0 || runsStop;
 const runsCodexAdmission = selection === "all" || selection === "codex-admission";
-const runsCodexRecovery = selection === "all" || selection === "codex-recovery";
+const codexRecoveryCases =
+  selection === "open-accept-recovery"
+    ? (["recovery-slash"] as const)
+    : selection === "all" || selection === "codex-recovery"
+      ? CODEX_RECOVERY_CASES
+      : [];
 // The shared-app-server cases a selection runs, each on a served fixture of its own. The negative
 // controls run alone, never in `all`.
 type SharedCodexCase =
@@ -76,7 +106,9 @@ const sharedCodexCases =
   (
     {
       all: ["trusted", "untrusted", ...SHARED_CODEX_RECOVERY_CASES],
+      "open-accept-recovery": ["slash-never", "recovery-slash"],
       "codex-shared": ["trusted", "untrusted", ...SHARED_CODEX_RECOVERY_CASES],
+      "codex-shared-recovery-slash": ["recovery-slash"],
       "codex-shared-control-a": ["control-a"],
       "codex-shared-control-b": ["control-b"],
     } as Record<string, readonly SharedCodexCase[]>
@@ -177,6 +209,7 @@ fi`,
 const modelHolds = new Map<string, Release>();
 const ownedProcesses = new Map<number, OwnedProcess>();
 const holds = new Set<Gate>();
+const answerHolds = new Set<AnswerHold>();
 const inputs: number[] = [];
 const originals = new Map<string, string>();
 const failures: unknown[] = [];
@@ -289,11 +322,26 @@ try {
     `#!/usr/bin/env bash\nargs=()\nfor arg in "$@"; do [[ "$arg" == --no-ui ]] || args+=("$arg"); done\nexec '${omp.replaceAll("'", "'\\''")}' "\${args[@]}"\n`,
     { mode: 0o700 }
   );
+  // Claude Code keeps none of an MCP server's stderr once it has connected, so each Claude Code
+  // process this driver starts runs its channel through this wrapper, which appends the channel's
+  // stderr to a file of its pid: the channel's lines of step (9) and (11) are read there.
+  const channelStderr = join(evidence, "channel-stderr");
+  mkdirSync(channelStderr);
+  const channelWrapper = join(evidence, "channel-stderr.sh");
+  writeFileSync(
+    channelWrapper,
+    `#!/usr/bin/env bash\nexec "$@" 2>>'${channelStderr.replaceAll("'", "'\\''")}'/"$$.log"\n`,
+    { mode: 0o700 }
+  );
   // The run's heartbeat, which the stack's sessions beat at and the recovery windows wait in.
   const heartbeatMs = 1000;
   // The run's gone horizon: a session that sent no heartbeat for this long reads gone, and Dispatch
   // expires an accepted Send of it that has no native write once its due time has passed.
   const goneHorizonMs = 30_000;
+  // The run's bound for an outcome a person waits for. Dispatch expires a Send at its first due
+  // check after the session reads gone, one horizon after its last heartbeat; twice the horizon
+  // leaves room for the checks' pace.
+  const boundMs = 2 * goneHorizonMs;
   const harness = Bun.spawn(
     [
       "setsid",
@@ -371,6 +419,7 @@ try {
     return current;
   };
   let gate: Gate | undefined;
+  let answerHold: AnswerHold | undefined;
   const wire: HttpObservation[] = [];
   const observe = (row: HttpObservation) => {
     wire.push(row);
@@ -378,7 +427,7 @@ try {
   };
   // The delivery routes the proxy records: an attempt's accept, recover and written, and a reply.
   const deliveryRoute =
-    /^\/api\/v1\/messages\/([0-9a-f-]{36})\/(?:deliveries\/\d+\/(accept|recover|written)|reply)$/;
+    /^\/api\/v1\/messages\/([0-9a-f-]{36})\/(?:deliveries\/(\d+)\/(accept|recover|written)|reply)$/;
   const proxy = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -388,36 +437,31 @@ try {
       const body =
         request.method === "GET" || request.method === "HEAD" ? undefined : await request.text();
       const match = deliveryRoute.exec(url.pathname);
-      const kind = (match?.[2] ?? "reply") as HttpObservation["kind"];
-      if (match && request.method === "POST")
-        observe({
-          at: Date.now(),
-          kind,
-          phase: "request",
-          id: match[1],
-          receipt: url.searchParams.get("write_receipt"),
-        });
-      if (
-        match &&
+      const kind = (match?.[3] ?? "reply") as HttpObservation["kind"];
+      const receipt = url.searchParams.get("write_receipt");
+      // A reply's path names no attempt.
+      const route = match && {
+        kind,
+        id: match[1],
+        receipt,
+        attempt: match[2] === undefined ? undefined : Number(match[2]),
+      };
+      // A gate or a hold takes a reply, or the Send's own request of an attempt: one that asks
+      // for a write receipt, or one from before write receipts.
+      const holdable =
+        route !== null &&
         request.method === "POST" &&
-        gate?.kind === kind &&
-        (kind === "reply" ||
-          !url.searchParams.has("write_receipt") ||
-          url.searchParams.get("write_receipt") === "required")
-      ) {
+        (kind === "reply" || receipt === null || receipt === "required");
+      if (route && request.method === "POST")
+        observe({ at: Date.now(), phase: "request", ...route });
+      if (route && holdable && gate?.kind === kind) {
         const held = gate;
         gate = undefined;
-        held.id = match[1];
-        emit({ kind: "http-held", boundary: kind, id: match[1] });
+        held.id = route.id;
+        emit({ kind: "http-held", boundary: kind, id: route.id });
         await held.release.promise;
         if (held.drop) {
-          observe({
-            at: Date.now(),
-            kind,
-            phase: "dropped",
-            id: match[1],
-            receipt: url.searchParams.get("write_receipt"),
-          });
+          observe({ at: Date.now(), phase: "dropped", ...route });
           return new Response(null, { status: 503 });
         }
       }
@@ -428,7 +472,7 @@ try {
       });
       // Dispatch answers a refusal with {code, error}; the record keeps the code alone.
       const refusal = match && !answer.ok ? await answer.text() : undefined;
-      if (match) {
+      if (route) {
         let code: unknown;
         try {
           code = refusal === undefined ? undefined : JSON.parse(refusal).code;
@@ -437,10 +481,8 @@ try {
         }
         observe({
           at: Date.now(),
-          kind,
           phase: "response",
-          id: match[1],
-          receipt: url.searchParams.get("write_receipt"),
+          ...route,
           status: answer.status,
           ...(typeof code === "string" ? { code } : {}),
         });
@@ -448,6 +490,23 @@ try {
       const headers = new Headers(answer.headers);
       for (const name of ["content-encoding", "content-length", "transfer-encoding"])
         headers.delete(name);
+      if (route && holdable && answerHold?.kind === kind) {
+        const held = answerHold;
+        answerHold = undefined;
+        // Read whole now: Dispatch's side of the exchange ends while the host waits.
+        const payload = refusal ?? (await answer.arrayBuffer());
+        held.id = route.id;
+        held.attempt = route.attempt;
+        held.status = answer.status;
+        held.heldAt = Date.now();
+        emit({ kind: "http-answer-held", boundary: kind, id: route.id, status: answer.status });
+        const how = await held.release.promise;
+        const status = how === "fail" ? 503 : answer.status;
+        observe({ at: Date.now(), phase: "released", ...route, status });
+        return how === "fail"
+          ? new Response(null, { status })
+          : new Response(payload, { status, headers });
+      }
       return new Response(refusal ?? answer.body, { status: answer.status, headers });
     },
   });
@@ -457,6 +516,13 @@ try {
     gate = { kind, drop, release: Promise.withResolvers<void>() };
     holds.add(gate);
     return gate;
+  };
+  // Beside the request gate: a scenario may hold a reply's request and an accept's answer at once.
+  const holdAnswer = (kind: AnswerHold["kind"]) => {
+    if (answerHold) throw new Error("an answer hold is already armed");
+    answerHold = { kind, release: Promise.withResolvers<AnswerRelease>() };
+    answerHolds.add(answerHold);
+    return answerHold;
   };
   await waitFor("the owned harness's separate session and process group", () => {
     if (!alive(harnessProcess))
@@ -506,6 +572,25 @@ try {
     );
     renameSync(`${path}.recovery`, path);
   }
+  // Every Claude Code process this driver starts reads this MCP configuration (the argument
+  // `processFor` checks), whose channel then runs through `channelWrapper`.
+  const mcpPath = join(stack, "sessions/cc/config/mcp.json");
+  const mcpText = readFileSync(mcpPath, "utf8");
+  originals.set(mcpPath, mcpText);
+  const mcp = JSON.parse(mcpText);
+  const channel = mcp.mcpServers.legion;
+  writeFileSync(
+    `${mcpPath}.recovery`,
+    JSON.stringify({
+      ...mcp,
+      mcpServers: {
+        ...mcp.mcpServers,
+        legion: { ...channel, command: channelWrapper, args: [channel.command, ...channel.args] },
+      },
+    }),
+    { mode: 0o600 }
+  );
+  renameSync(`${mcpPath}.recovery`, mcpPath);
   const require = createRequire(join(root, "packages/dispatch/package.json"));
   const { chromium } = require("@playwright/test") as { chromium: BrowserType };
   const { connect } = require("nats");
@@ -559,6 +644,11 @@ try {
     return { owned, input, output };
   };
   const surface = { evidence, dispatch, page, emit, latest, getThread, alive, drained };
+  // The model fixture's held steps, which a prompt naming `hold-evidence-<marker>` takes.
+  const modelSteps = {
+    held: (marker: string) => modelHolds.has(marker),
+    release: (marker: string) => modelHolds.get(marker)?.resolve(),
+  };
   if (runsHosts) {
     const hosts = selection === "silent-command" ? (["pi"] as const) : (["cc", "pi"] as const);
     for (const host of hosts) {
@@ -570,17 +660,18 @@ try {
         session: manifest[host].session,
         listener: configs[host].envoy.url,
         arm,
+        holdAnswer,
+        channelStderr,
         stopGroup,
         capture: processFor,
         launch,
       });
-      if (host === "cc")
-        await claudeRecovery(proof, selection, {
-          held: (marker) => modelHolds.has(marker),
-          release: (marker) => modelHolds.get(marker)?.resolve(),
-        });
-      else await piRecovery(proof, selection);
-      if (selection === "all") await recoveryWindows(proof, wire, heartbeatMs);
+      if (runsHostScenarios) {
+        if (host === "cc") await claudeRecovery(proof, selection, modelSteps);
+        else await piRecovery(proof, selection);
+      }
+      if (hostWindows.length > 0) await recoveryWindows(proof, wire, heartbeatMs, hostWindows);
+      if (runsStop) await stopOpenAccept(proof, wire, modelSteps, heartbeatMs, boundMs);
     }
   }
   // This checkout's Codex plugin, built once under the evidence directory for every Codex fixture.
@@ -688,7 +779,7 @@ try {
       await fixture.close();
     }
   }
-  if (runsCodexRecovery) {
+  if (codexRecoveryCases.length > 0) {
     const recoveryProcess = join(root, "packages/claude-envoy/tests/codex-served-recovery.ts");
     await codexRecovery(
       {
@@ -696,6 +787,7 @@ try {
         listener: configs.pi.envoy.url,
         heartbeatMs,
         arm,
+        holdAnswer,
         stopGroup,
         start: (directory, name, argv) => {
           mkdirSync(directory, { recursive: true });
@@ -762,7 +854,8 @@ try {
           }
         },
       },
-      wire
+      wire,
+      codexRecoveryCases
     );
   }
   for (const sharedCase of sharedCodexCases) {
@@ -817,10 +910,9 @@ try {
           ...surface,
           listener: configs.pi.envoy.url,
           heartbeatMs,
-          // Dispatch expires the Send at its first due check after the session reads gone, one
-          // horizon after its last heartbeat; twice the horizon leaves room for the checks' pace.
-          boundMs: 2 * goneHorizonMs,
+          boundMs,
           arm,
+          holdAnswer,
         },
         fixture.ready,
         host,
@@ -848,6 +940,7 @@ try {
     }
   };
   for (const held of holds) held.release.resolve();
+  for (const held of answerHolds) held.release.resolve("answer");
   for (const hold of modelHolds.values()) hold.resolve();
   // A failed close must not skip the stack's service/database teardown or hide the proof error.
   await cleanup(() => context?.close());

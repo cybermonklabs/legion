@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { completeLines } from "../../../packages/test-fixtures/src/transcript-lines";
@@ -14,10 +15,14 @@ import {
   type ServedCodexSession,
 } from "./session-recovery-codex";
 import {
+  type AnswerHold,
   type Attempt,
+  channelRecoveryStep,
   type Gate,
   type HttpObservation,
   type OwnedProcess,
+  openAcceptRecovery,
+  type RecoveryLines,
   type RecoverySurface,
   requireCondition,
   requireDelivered,
@@ -80,6 +85,7 @@ export interface SharedCodexRecoverySetup extends RecoverySurface {
   boundMs: number;
   // `drop` defaults to true for a reply and to false for an accept.
   arm: (kind: Gate["kind"], drop?: boolean) => Gate;
+  holdAnswer: (kind: AnswerHold["kind"]) => AnswerHold;
 }
 
 export const SHARED_CODEX_RECOVERY_CASES = [
@@ -256,8 +262,10 @@ export async function codexSharedRefused(
  *   unconfirmed, and the live view says it did not reach the agent and may still arrive.
  * - `before-bound` (d): the app server is resumed at once. The Send arrives once as the thread's
  *   user turn, written, and the live view never shows it not delivered.
- * - `slash-never` (e): a `/` Send whose refusal reply is held and dropped, and nothing resumes the
- *   app server. The person is told within the bound, as in (c).
+ * - `slash-never` (e): a `/` Send, whose accept's answer the proxy holds until the plugin
+ *   server's recovery pass meets it (step (9), `openAcceptRecovery`) and whose refusal reply is
+ *   held and dropped, and nothing resumes the app server. The person is told within the bound, as
+ *   in (c).
  * - `recovery-slash` (f): (e), then the app server is resumed. The resumed plugin posts the refusal
  *   once, and Dispatch stores it as the thread's answer.
  * - `recovery-untrusted` (g): (c), but the app server is resumed with the plugin's
@@ -511,11 +519,13 @@ interface InFlight {
 }
 
 // Sends from the thread's live view while the proxy holds the Send's `held` request: its accept,
-// or the refusal reply of a `/` Send, which the thread refuses. With it held, the shared app server
-// ends; then the request goes on. An accept is forwarded, so Dispatch commits it after the end; a
-// reply is answered 503 unforwarded, so Dispatch never stores it. Before the end (a held reply's
-// accept has committed) and after it, Dispatch must hold the Send accepted as a user turn, with no
-// native write or reply, and the thread's rollout no user row of it.
+// or the refusal reply of a `/` Send, which the thread refuses. A `/` Send runs step (9) first
+// (`openAcceptRecovery`): the plugin server's heartbeat pass meets the held answer of its accept.
+// With the request held, the shared app server ends; then the request goes on. An accept is
+// forwarded, so Dispatch commits it after the end; a reply is answered 503 unforwarded, so
+// Dispatch never stores it. Before the end (a held reply's accept has committed) and after it,
+// Dispatch must hold the Send accepted as a user turn, with no native write or reply, and the
+// thread's rollout no user row of it.
 async function endInFlight(
   setup: SharedCodexRecoverySetup,
   fixture: ServedSharedCodex,
@@ -528,7 +538,30 @@ async function endInFlight(
   const token = `codex-shared-${crypto.randomUUID()}`;
   const body = held === "reply" ? `/unknown-${token}` : `${token}. Reply ok.`;
   const gate = setup.arm(held);
+  const accept = held === "reply" ? setup.holdAnswer("accept") : undefined;
   const id = await sendFromBrowser(setup, "codex-shared", fixture.sessionId, body);
+  if (accept !== undefined)
+    await openAcceptRecovery({
+      surface: setup,
+      wire,
+      heartbeatMs: setup.heartbeatMs,
+      host: "codex-shared",
+      scenario,
+      id,
+      hold: accept,
+      lines: (key) => codexLogLines(fixture.codexHome, key),
+      // A card of the Send is a user row of the thread that names its body, not its id.
+      reached: () => {
+        const rows = codexUserRows(fixture.transcriptPath, id);
+        return { users: rows, cards: codexUserRows(fixture.transcriptPath, token) - rows };
+      },
+      sound: () =>
+        requireCondition(
+          setup.alive(fixture),
+          `the shared app server ${fixture.pid} exited during step (9)`
+        ),
+      meets: true,
+    });
   await waitFor(`the held ${held} of the ${scenario} Send`, () => {
     requireCondition(
       setup.alive(fixture),
@@ -787,6 +820,29 @@ function turnEnded(transcriptPath: string, token: string): boolean {
   const rows = completeLines(readFileSync(transcriptPath, "utf8")).map((line) => JSON.parse(line));
   const asked = rows.findIndex((row) => isCodexUserRow(row, token));
   return asked >= 0 && rows.slice(asked + 1).some((row) => row.payload?.type === "task_complete");
+}
+
+// What the plugin server's stderr says of the recovery steps of the attempt `key`: Codex keeps an
+// MCP server's stderr lines in its log database (`logs_2.sqlite` in the Codex home), each as
+// `MCP server stderr (<program>): <line>`, with the app server process that ran it.
+function codexLogLines(codexHome: string, key: string): RecoveryLines {
+  const file = join(codexHome, "logs_2.sqlite");
+  if (!existsSync(file)) return {};
+  const db = new Database(file, { readonly: true });
+  try {
+    const said: RecoveryLines = {};
+    for (const { body, process } of db
+      .query<{ body: string; process: string | null }, [string]>(
+        "SELECT feedback_log_body AS body, process_uuid AS process FROM logs WHERE feedback_log_body LIKE ? ORDER BY id"
+      )
+      .all(`%the recovery of attempt ${key} %`)) {
+      const step = channelRecoveryStep(body, key);
+      if (step !== undefined) said[step] ??= `${file}, app server process ${process}`;
+    }
+    return said;
+  } finally {
+    db.close();
+  }
 }
 
 function decisions(file: string): Decision[] {
