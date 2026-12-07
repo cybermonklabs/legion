@@ -844,6 +844,11 @@ A repository with no entry has no cap, and the window judges it as it did before
 Dispatch refuses to start on any other entry, naming the setting and the entry.
 The value is read at boot, so a new value takes effect at the evaluator's first pass after the restart that reads it, with no change of code.
 
+`DISPATCH_MERGE_BOT_MODES` gives repositories of that list a merge bot mode: comma-separated `owner/name=<mode>` entries, each repository one `DISPATCH_MERGE_WINDOW_REPOS` names and named once, and each mode `off` or `print`, such as `example/repo=print`.
+A repository with no entry is off.
+In `print` the merge bot records, at each pass of the evaluator that judges the repository, the group of ready pull requests it would build where it differs from the last (`merge_bot_groups`), and how each pull-request head that leaves the merge queue ended, from the queue reads and GitHub's merge-group runs (`merge_bot_outcomes`); it reads GitHub in its own loop outside the evaluator's passes, and writes nothing to GitHub.
+Dispatch refuses to start on any other entry, naming the setting and the entry.
+
 Roll the listener before Dispatch.
 The listener's pull request payload carries `draft`, `stack_read` and the pull request's stack (`stack_number`, `stack_base_ref`, `stack_position`, `stack_size`), and it publishes each merge group GitHub asks checks of or destroys on `notifications.github.<owner>.<repo>.merge_group`.
 A payload of an older listener carries no `draft` and no `stack_read`: Dispatch then keeps the pull request's state unread and its stack as it was until the reconcile reads them.
