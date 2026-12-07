@@ -2219,16 +2219,28 @@ type JudgeDenial int
 const (
 	// DeniedByVerdict is the model's own deny, which the scope digest the judge read binds. It is
 	// held to the checks the judge's approval is held to (currentPolicyAdmits, record.MayJudge),
-	// and commits as the judge's where they let the judge decide the request.
+	// and where they let the judge decide the request it commits as the judge's, with DenyJudged's
+	// why as its detail. Where the decision also holds a denial of the policy's, it commits under
+	// PolicyDeniedActor instead, with that denial's reason as its detail: a session whose person
+	// Dispatch calls a restricted member is given that member's denial before currentPolicyAdmits
+	// reads the set, and currentPolicyAdmits answers one (policyDenial) for a name the set denies
+	// because its requesters tag lists neither the session's person nor its pod's service, because
+	// it belongs to a private project the session does not name or to a project key Dispatch holds
+	// no project for, or because the session's person is a restricted member.
 	DeniedByVerdict JudgeDenial = iota
 	// DeniedByCheck is a final check of the judge's run, made before any model was asked. Every
 	// Deny the fenced set gives one of the request's names (policy.Set.Evaluate) but a requesters
 	// group not read in the last two hours, which leaves the request to its person, commits as
 	// that set's own denial, whatever the request's other names are, ahead of the judge's
 	// withheld and administrator guards (currentPolicyAdmits) and its keys' judge tags
-	// (record.MayJudge). Where that set denies none of the names, the refusal is held to the
-	// checks DeniedByVerdict is, and then writes nothing (ErrJudgeCheckNoLongerDenies), since no
-	// verdict of the model's stands behind it.
+	// (record.MayJudge). A session whose person Dispatch calls a restricted member is given that
+	// member's denial before currentPolicyAdmits reads the set (applyDecisionAttempt), so where
+	// that set denies none of the names, as where every name left it, the restricted member's
+	// denial commits under PolicyDeniedActor, ahead of record.MayJudge, once currentPolicyAdmits
+	// answers no refusal of its own. Where that set denies none of the names and the session's
+	// person is no restricted member, the refusal is held to the checks DeniedByVerdict is, and
+	// then writes nothing (ErrJudgeCheckNoLongerDenies), since no verdict of the model's stands
+	// behind it.
 	DeniedByCheck
 )
 

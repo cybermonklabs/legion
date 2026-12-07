@@ -1,8 +1,7 @@
 // packages/envoy/internal/cipher/judge/judge_write_test.go
-// Round 5's minors on cybermonklabs/legion#4135, on the judge's write path: what a run logs and
-// writes when its approval or its refusal does not answer — the broker stopping under it, a COMMIT
-// whose answer was lost after it applied, one that did not apply, and one where whether it applied
-// could not be read.
+// On the judge's write path: what a run logs and writes when its approval or its refusal does not
+// answer — the broker stopping under it, a COMMIT whose answer was lost after it applied, one that
+// did not apply, and one where whether it applied could not be read.
 package judge
 
 import (
@@ -294,7 +293,11 @@ func TestARefusalWhoseCommitFailedLeavesTheRequestToItsPerson(t *testing.T) {
 // and for a COMMIT that applied, WARN for one that did not or whose outcome could not be read —
 // and never at ERROR.
 //
-// Control: let these fall to the refusal's default case, and each row logs the ERROR.
+// Control: have refuse log what DenyJudged answered at ERROR before it returns it, ahead of
+// LogJudged, and each row logs the ERROR. Letting these fall to refusalNotApplied's default case
+// fails only the "broker stopped" and "commit not applied" rows: "commit applied" ends at
+// requests.JudgedAlreadyApplied before refusalNotApplied runs, and "commit unread" at
+// refusalNotApplied's first case (requests.JudgedAppliedUnknown).
 func TestARefusalCutByAStopOrItsCommitIsNoError(t *testing.T) {
 	uncertain := fmt.Errorf("%w: unexpected EOF", requests.ErrCommitUncertain)
 	for _, c := range []struct {

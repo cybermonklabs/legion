@@ -730,12 +730,14 @@ type verdictRow struct {
 	// did neither: what stillPending answered, or that the request's scope could not be read
 	// (Requests.RecordScope). Empty for every other run.
 	notPending string
-	// notApplied is why the decision the run asked the machine for — a grant verdict's
-	// approval, or the judge's refusal — wrote nothing at all, and is what the row's applied is
-	// read off: a row this package writes on its own says applied false exactly when the
-	// machine refused the attempt. The row written inside the decision's own transaction
-	// carries an applied of that transaction's making, since only the transaction knows what it
-	// did (requests' decider.judgedRow).
+	// notApplied is the error the decision the run asked the machine for — a grant verdict's
+	// approval, or the judge's refusal — answered, and is what the row's applied is read off. A
+	// row this package asks LogJudged to write says applied false where the attempt wrote
+	// nothing: the machine refused it or could not make it, or its COMMIT failed and LogJudged
+	// read that the decision's own row is not there. It says applied unknown where that read
+	// failed, and LogJudged writes no row where the decision's own row is there. The row written
+	// inside the decision's own transaction carries an applied of that transaction's making,
+	// since only the transaction knows what it did (requests' decider.judgedRow).
 	notApplied error
 	// appliedUnknown is a row LogJudged wrote with applied requests.AppliedUnknown: the
 	// decision's answer was lost, and so was the read of whether it applied.
@@ -1077,11 +1079,13 @@ func (r *Runner) logged(p requests.PendingRequest, row verdictRow) {
 	if row.notPending != "" {
 		attrs = append(attrs, "not_pending", row.notPending)
 	}
-	// applied is what the decision the run asked for did: what its transaction did where it
-	// ran, false where the machine refused the attempt outright, and unknown where the attempt's
-	// answer was lost and so was the read of whether it applied. A refusal that committed is
-	// decided denied, and carries what its agent was told. handed_over is the row's own word: a
-	// row LogJudged wrote saying handed to the person.
+	// applied, for a decision whose transaction committed and answered, is whether that decision
+	// granted, as its own row's applied is (requests' decider.judgedRow): a committed refusal, and
+	// an approval that committed and granted nothing, read false, with decided denied, and a
+	// committed refusal carries what its agent was told. For a row LogJudged wrote, which carries
+	// not_applied, false is a decision that did not apply, and unknown one whose answer was lost
+	// and so was the read of whether it applied. A run that tried no decision logs no applied.
+	// handed_over is the row's own word: a row LogJudged wrote saying handed to the person.
 	handedOver := row.written == requests.JudgedHandedOver
 	switch {
 	case row.refusal != "":
