@@ -925,8 +925,10 @@ test.each(["composer", "unclassified"] as const)(
 // bundle: stderr alone where the command failed or was not run, and an exit code after stdout
 // and stderr where the command came from outside the terminal. Measured in the 2.1.311 bundle,
 // `&`, `<` and `>` in each value are written as entities, which Claude Code's own view turns
-// back once; and an output too long for the row is saved to a file, and stdout is the path and
-// a preview as printed, in `<persisted-output>`, which that view shows without those tags.
+// back once; an output too long for the row is saved to a file, and stdout is the path and
+// a preview as printed, in `<persisted-output>`, which that view shows without those tags; and a
+// command sent as pasted text has each value that holds words in `<pasted_content id="…">`, which
+// that view takes off first.
 test.each([
   [
     "a command that failed",
@@ -973,6 +975,21 @@ test.each([
     "<bash-stdout><persisted-output>\nOutput too large (1.2MB). Full output saved to: /home/person/.claude/projects/-work/tool-results/bash-1.txt\n\nPreview (first 2KB):\nline 1 &lt;kept&gt; &amp; as printed\nline 2\n...\n</persisted-output></bash-stdout><bash-stderr></bash-stderr>",
     "Output too large (1.2MB). Full output saved to: /home/person/.claude/projects/-work/tool-results/bash-1.txt\n\nPreview (first 2KB):\nline 1 &lt;kept&gt; &amp; as printed\nline 2\n...",
   ],
+  [
+    "a command sent as pasted text, in its stdout",
+    '<bash-stdout>\n\n<pasted_content id="1a2b">\nbuilt &amp; tested\n</pasted_content id="1a2b">\n</bash-stdout><bash-stderr></bash-stderr>',
+    "built & tested",
+  ],
+  [
+    "a command sent as pasted text, in its stderr",
+    '<bash-stdout></bash-stdout><bash-stderr>\n\n<pasted_content id="9f0e">\ncat: &lt;none&gt;: No such file or directory\n</pasted_content id="9f0e">\n</bash-stderr>',
+    "cat: <none>: No such file or directory",
+  ],
+  [
+    "a command sent as pasted text whose long output Claude Code saved to a file",
+    '<bash-stdout>\n\n<pasted_content id="c3d4">\n<persisted-output>\nOutput too large (1.2MB). Full output saved to: /home/person/.claude/projects/-work/tool-results/bash-1.txt\n\nPreview (first 2KB):\nline 1 &lt;kept&gt;\n</persisted-output>\n</pasted_content id="c3d4">\n</bash-stdout><bash-stderr></bash-stderr>',
+    "Output too large (1.2MB). Full output saved to: /home/person/.claude/projects/-work/tool-results/bash-1.txt\n\nPreview (first 2KB):\nline 1 &lt;kept&gt;",
+  ],
 ] as const)(
   "the output of %s shows under Claude Code with its words alone",
   (_label, text, words) => {
@@ -988,17 +1005,21 @@ test.each([
         ],
       ],
     ])
-    expect(JSON.stringify(live.published)).not.toMatch(/<\/?(?:bash-|persisted-output>)/)
+    expect(JSON.stringify(live.published)).not.toMatch(
+      /<\/?(?:bash-|persisted-output>|pasted_content)/,
+    )
   },
 )
 
 // A `!` command can print far more than a row of the page holds, and the row Claude Code writes
 // of it is as long. It is still that command's output, shown under Claude Code up to the page's
-// limit, and never drawn as a message of the person's.
-test("a `!` command's output of 1,500,000 characters shows under Claude Code", () => {
+// limit, and never drawn as a message of the person's; and the reader runs in the session's Envoy
+// server, live and again at each replay, so it reads the row in time that grows with its length.
+test("a `!` command's output of 1,500,000 characters shows under Claude Code within 1,000 ms", () => {
   const live = harness()
   const printed = "build step done\n".repeat(93_750)
   expect(printed).toHaveLength(1_500_000)
+  const started = performance.now()
   live.feed(
     bashRow(
       `<bash-stdout>${printed}</bash-stdout><bash-stderr></bash-stderr>`,
@@ -1006,8 +1027,10 @@ test("a `!` command's output of 1,500,000 characters shows under Claude Code", (
       "composer",
     ),
   )
+  const shown = messages(live.replay())
+  const took = performance.now() - started
 
-  expect(messages(live.replay()).map((message) => [message.id, message.parts])).toEqual([
+  expect(shown.map((message) => [message.id, message.parts])).toEqual([
     [
       "e:row-long-output",
       [
@@ -1019,6 +1042,7 @@ test("a `!` command's output of 1,500,000 characters shows under Claude Code", (
       ],
     ],
   ])
+  expect(took).toBeLessThan(1_000)
 })
 
 // The reader of a `!` command's output runs in the session's Envoy server, live and again at each

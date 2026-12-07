@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { inboxContext } from "../src/codex/codex-inbox"
 import {
   type CodexTranscriptEvent,
   findTranscript,
@@ -111,6 +112,62 @@ describe("transcriptEvents", () => {
     expect(transcriptEvents("{not json")).toEqual([])
     expect(transcriptEvents(JSON.stringify({ payload: {}, type: "world_state" }))).toEqual([])
     expect(transcriptEvents(JSON.stringify({ type: "event_msg" }))).toEqual([])
+  })
+
+  // The reader runs in the session's Envoy server over each line of the rollout, live and again
+  // at each replay, so it reads a line in time that grows with the line's length and no faster.
+  // Each line below is a context item of Codex's shape that holds what would make one of its
+  // patterns try many readings.
+  const contextLine = (role: "developer" | "user", words: string): string =>
+    JSON.stringify({
+      payload: {
+        content: [{ text: words, type: "input_text" }],
+        id: "long",
+        role,
+        type: "message",
+      },
+      timestamp: "2026-11-14T00:00:00.000Z",
+      type: "response_item",
+    })
+  const at = Date.parse("2026-11-14T00:00:00.000Z")
+
+  test("a hook prompt whose run id of 200,000 characters never closes is read within 1,000 ms", () => {
+    const line = contextLine("user", `<hook_prompt hook_run_id="${"a".repeat(200_000)}`)
+    const started = performance.now()
+    const events = transcriptEvents(line)
+    const took = performance.now() - started
+
+    expect(events).toEqual([])
+    expect(took).toBeLessThan(1_000)
+  })
+
+  test("an environment item that opens 30,000 workspace roots and closes none is read within 1,000 ms", () => {
+    const words = `<environment_context>${"<workspace_roots>".repeat(30_000)}</environment_context>`
+    const line = contextLine("user", words)
+    const started = performance.now()
+    const events = transcriptEvents(line)
+    const took = performance.now() - started
+
+    expect(events).toEqual([
+      { at, content: words, id: "long", kind: "event", origin: "Codex environment" },
+    ])
+    expect(took).toBeLessThan(1_000)
+  })
+
+  test("a person's message a hook delivered, cut at 100,000 card-like lines, is read whole within 1,000 ms", () => {
+    const words = `hello${"\n\nenvoy:\n x".repeat(100_000)}`
+    const line = contextLine(
+      "developer",
+      inboxContext([{ content: words, dispatchMessageId: "m1" }]),
+    )
+    const started = performance.now()
+    const events = transcriptEvents(line)
+    const took = performance.now() - started
+
+    expect(events).toEqual([
+      { at, dispatchMessageId: "m1", id: "long:0", kind: "user", text: words },
+    ])
+    expect(took).toBeLessThan(1_000)
   })
 })
 

@@ -29,6 +29,8 @@ body: |-
     and a slash command's output. A person's `!` command shows as the line they typed. The output
     of a command Dispatch runs for a person, such as the `/model` that the model picker runs in a
     Legion pane, shows too, and every command output shows without the terminal's escape codes.
+    A `!` command's output shows as Claude Code's own view shows it: `&`, `<` and `>` as
+    written, and a saved or pasted output without the tags Claude Code wraps it in.
 time: 2026-12-04T17:22:33.829115677Z
 custom:
     Issue: pr6995

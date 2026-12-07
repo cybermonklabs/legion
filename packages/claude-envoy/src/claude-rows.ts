@@ -147,13 +147,10 @@ export function isCommandBookkeeping(content: readonly ModContentBlock[]): boole
 /** The tag the row of a person's `!` command holds the command in. */
 const BASH_INPUT_TAG = "bash-input"
 
-/** The whole text of the row Claude Code writes of what a `!` command printed: stdout, stderr,
- *  or both in that order, then the exit code where it writes one (`claudeBashOutput`). Each
- *  value is taken lazily and read for its own tags afterwards (`holdsTag`): a pattern that
- *  refuses the tags at each character takes time growing faster than the row, and finds no
- *  match at all in an output of 1,500,000 characters. */
-const BASH_OUTPUT_ROW =
-  /^(?:<bash-stdout>([\s\S]*?)<\/bash-stdout>)?(?:<bash-stderr>([\s\S]*?)<\/bash-stderr>)?(?:<bash-exit-code>-?\d+<\/bash-exit-code>)?$/
+/** The tags of the row Claude Code writes of what a `!` command printed, in the order it writes
+ *  them: stdout, stderr, or both, then the exit code where it writes one (`claudeBashOutput`). */
+const BASH_OUTPUT_TAGS = ["bash-stdout", "bash-stderr"] as const
+const BASH_EXIT_CODE = /^<bash-exit-code>-?\d+<\/bash-exit-code>$/
 
 /** The tags Claude Code puts around a `!` command's stdout where the output was too long for
  *  the row and it saved the whole of it to a file (`claudeBashOutput`). */
@@ -178,12 +175,62 @@ function withoutEntities(value: string): string {
   )
 }
 
-/** A stdout value as Claude Code's own view of the row shows it. A saved output is the one
- *  that starts with the opening tag, and keeps every word as written but that tag and the last
- *  closing tag; any other has its entities turned back (`withoutEntities`). */
+/** The tags Claude Code wraps a `!` command's stdout and stderr in where the command was sent as
+ *  pasted text (`withoutPastedContent`): a value that starts with `PASTED_CONTENT_START` is read
+ *  for blocks, each `PASTED_CONTENT_OPEN`, an id of four lowercase hex digits
+ *  (`PASTED_CONTENT_ID`), `PASTED_CONTENT_OPEN_END`, the words, a line break and the close tag
+ *  naming the same id. */
+const PASTED_CONTENT_START = "<pasted_content "
+const PASTED_CONTENT_OPEN = '<pasted_content id="'
+const PASTED_CONTENT_OPEN_END = '">\n'
+const PASTED_CONTENT_ID = /^[0-9a-f]{4}$/
+
+/** `value` as Claude Code's own view reads it before anything else: one that starts, after its
+ *  line breaks, with `PASTED_CONTENT_START` has each whole block in it stand as its words, with up
+ *  to two line breaks on either side taken off with it, and any other is left as it is. A block
+ *  whose id is not four hex digits, or whose open tag is not followed by a line break, is read on
+ *  past; one with no close tag ends the reading. Each search starts where the last one ended, so
+ *  the time grows with the value's length. */
+function withoutPastedContent(value: string): string {
+  const text = value.replace(/^\n+/, "")
+  if (!text.startsWith(PASTED_CONTENT_START)) return value
+  const pieces: string[] = []
+  let kept = 0
+  let from = 0
+  for (;;) {
+    const open = text.indexOf(PASTED_CONTENT_OPEN, from)
+    if (open === -1) break
+    const idAt = open + PASTED_CONTENT_OPEN.length
+    const id = text.slice(idAt, idAt + 4)
+    if (!PASTED_CONTENT_ID.test(id) || !text.startsWith(PASTED_CONTENT_OPEN_END, idAt + 4)) {
+      from = idAt
+      continue
+    }
+    const words = idAt + 4 + PASTED_CONTENT_OPEN_END.length
+    const close = `</pasted_content id="${id}">`
+    const closeAt = text.indexOf(`\n${close}`, words - 1) + 1
+    if (closeAt === 0) break
+    let before = open
+    for (let breaks = 0; breaks < 2 && before > kept && text[before - 1] === "\n"; breaks += 1) {
+      before -= 1
+    }
+    pieces.push(text.slice(kept, before), text.slice(words, closeAt - 1))
+    kept = closeAt + close.length
+    for (let breaks = 0; breaks < 2 && text[kept] === "\n"; breaks += 1) kept += 1
+    from = kept
+  }
+  pieces.push(text.slice(kept))
+  return pieces.join("")
+}
+
+/** A stdout value as Claude Code's own view of the row shows it: its pasted blocks read first
+ *  (`withoutPastedContent`), then a saved output is the one that starts with the opening tag,
+ *  and keeps every word as written but that tag and the last closing tag; any other has its
+ *  entities turned back (`withoutEntities`). */
 function shownStdout(stdout: string): string {
-  if (!stdout.startsWith(PERSISTED_OUTPUT_OPEN)) return withoutEntities(stdout)
-  const inside = stdout.slice(PERSISTED_OUTPUT_OPEN.length)
+  const value = withoutPastedContent(stdout)
+  if (!value.startsWith(PERSISTED_OUTPUT_OPEN)) return withoutEntities(value)
+  const inside = value.slice(PERSISTED_OUTPUT_OPEN.length)
   const close = inside.lastIndexOf(PERSISTED_OUTPUT_CLOSE)
   return close === -1
     ? inside
@@ -218,25 +265,48 @@ export function claudeBashCommandLine(
  * `<bash-exit-code>N</bash-exit-code>` after them for a command sent from outside the terminal,
  * and stderr alone where it did not run the command or the command failed:
  * `<bash-stderr>Not run: …</bash-stderr>`, `<bash-stderr>Command failed: …</bash-stderr>`. Any
- * other text is no such row (`BASH_OUTPUT_ROW`), nor is one whose value holds its own tag
- * (`holdsTag`). The exit code is a number and no words, so it is not shown.
+ * other text is no such row (`BASH_OUTPUT_TAGS`, `BASH_EXIT_CODE`), nor is one whose value holds
+ * its own tag. The exit code is a number and no words, so it is not shown.
  *
  * Measured in the 2.1.311 bundle: Claude Code writes each value with `&`, `<` and `>` as
  * `&amp;`, `&lt;` and `&gt;` (`processBashCommand`), but a stdout it saved to a file because the
  * output was too long, which is `<persisted-output>` around the path and a preview as printed.
  * Its own view shows the characters again and the saved output without those two tags, and so
- * does this (`shownStdout`).
+ * does this (`shownStdout`). Where the command was sent as pasted text (`processBashCommand`'s
+ * `markOutputAsPasted`), it writes each value that holds words as two line breaks, then
+ * `<pasted_content id="ID">` and the value on lines of their own, then
+ * `</pasted_content id="ID">` and a line break; its own view takes those tags off before it reads
+ * a saved output or turns the entities back, and so does this (`withoutPastedContent`).
  */
 export function claudeBashOutput(content: readonly ModContentBlock[]): string | undefined {
-  const row = BASH_OUTPUT_ROW.exec(claudeRowText(content).trim())
-  if (row === null) return undefined
-  const [, stdout, stderr] = row
+  const row = claudeRowText(content).trim()
+  // Each value runs to its first close tag, found from where the value before it ended, so every
+  // search moves forward and the time grows with the row's length; a pattern that tries each
+  // later close tag in turn scans to the row's end again from each one. A value that runs to its
+  // first close tag never holds it, and one holding its own open tag, or a row that goes on in
+  // another shape, is a person's words.
+  const values: (string | undefined)[] = []
+  let at = 0
+  for (const tag of BASH_OUTPUT_TAGS) {
+    const open = `<${tag}>`
+    if (!row.startsWith(open, at)) {
+      values.push(undefined)
+      continue
+    }
+    const close = `</${tag}>`
+    const end = row.indexOf(close, at + open.length)
+    if (end === -1) return undefined
+    const value = row.slice(at + open.length, end)
+    if (value.includes(open)) return undefined
+    values.push(value)
+    at = end + close.length
+  }
+  const [stdout, stderr] = values
   if (stdout === undefined && stderr === undefined) return undefined
-  if (stdout !== undefined && holdsTag(stdout, "bash-stdout")) return undefined
-  if (stderr !== undefined && holdsTag(stderr, "bash-stderr")) return undefined
+  if (at < row.length && !BASH_EXIT_CODE.test(row.slice(at))) return undefined
   return [
     stdout === undefined ? undefined : shownStdout(stdout),
-    stderr === undefined ? undefined : withoutEntities(stderr),
+    stderr === undefined ? undefined : withoutEntities(withoutPastedContent(stderr)),
   ]
     .flatMap((value) => (value === undefined || value.trim() === "" ? [] : [value.trim()]))
     .join("\n")

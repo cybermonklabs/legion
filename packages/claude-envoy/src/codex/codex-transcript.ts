@@ -195,7 +195,11 @@ function legacyContextOrigin(words: string): string | undefined {
   for (const [start, end, origin] of marked) {
     if (lower.startsWith(start) && lower.endsWith(end)) return origin
   }
-  if (/^<hook_prompt\s+hook_run_id="[^"]*[^\s"][^"]*">[\s\S]*<\/hook_prompt>$/.test(trimmed)) {
+  // A run id that is not all whitespace is read as its leading whitespace, its first other
+  // character and the rest, which is one way to read each id: a pattern that lets any of its
+  // characters be the one that is not whitespace tries each in turn, in time growing with the
+  // square of the id's length.
+  if (/^<hook_prompt\s+hook_run_id="\s*[^\s"][^"]*">[\s\S]*<\/hook_prompt>$/.test(trimmed)) {
     return "Codex hook prompt"
   }
   const external = /^<external_([^>]+)>/.exec(trimmed)
@@ -277,10 +281,12 @@ function cutCardEvent(
   }
 }
 
-/** A message of a hook's context, at its place among the pieces the context is cut into. */
+/** A message of a hook's context, at its place among the pieces the context is cut into, and the
+ *  words of each later piece that goes back into it. */
 interface InboxPiece {
   readonly index: number
-  item: CodexInboxItem
+  readonly item: CodexInboxItem
+  readonly more: string[]
 }
 
 /** Each message of a hook's context as its row, or undefined where `words` is no hook context.
@@ -288,31 +294,31 @@ interface InboxPiece {
  *  card (`readInboxContext`), and a person's own words can hold such a line. The inbox writes
  *  only whole cards, so a piece that is no whole card (`isWholeInboundCard`) is the person's, and
  *  so is every piece since their message: they all go back into it, in order, so that their row
- *  holds all of their words. A whole card that ends their words still reads as a card. */
+ *  holds all of their words. A whole card that ends their words still reads as a card. Each piece
+ *  goes back once and a message's words are joined once, at the end, so the time grows with the
+ *  context's length. */
 function inboxEvents(words: string, id: string, at: number): CodexTranscriptEvent[] | undefined {
   const items = readInboxContext(words)
   if (items === undefined) return undefined
   const messages: InboxPiece[] = []
-  /** The newest person's message among `messages`, after which every piece is a whole card. */
-  let person: InboxPiece | undefined
+  /** Where the newest person's message is in `messages`, after which every piece is a whole
+   *  card, and the words that go back into it. */
+  let person: { readonly at: number; readonly more: string[] } | undefined
   for (const [index, item] of items.entries()) {
     if (
       item.dispatchMessageId === undefined &&
       person !== undefined &&
       !isWholeInboundCard(item.content)
     ) {
-      const since = messages.splice(messages.indexOf(person) + 1).map((piece) => piece.item.content)
-      person.item = {
-        ...person.item,
-        content: [person.item.content, ...since, item.content].join("\n\n"),
-      }
+      for (const card of messages.splice(person.at + 1)) person.more.push(card.item.content)
+      person.more.push(item.content)
       continue
     }
-    const piece = { index, item }
-    if (item.dispatchMessageId !== undefined) person = piece
+    const piece: InboxPiece = { index, item, more: [] }
+    if (item.dispatchMessageId !== undefined) person = { at: messages.length, more: piece.more }
     messages.push(piece)
   }
-  return messages.map(({ index, item }): CodexTranscriptEvent => {
+  return messages.map(({ index, item, more }): CodexTranscriptEvent => {
     const itemId = `${id}:${index}`
     if (item.dispatchMessageId !== undefined) {
       return {
@@ -320,7 +326,7 @@ function inboxEvents(words: string, id: string, at: number): CodexTranscriptEven
         dispatchMessageId: item.dispatchMessageId,
         id: itemId,
         kind: "user",
-        text: item.content,
+        text: [item.content, ...more].join("\n\n"),
       }
     }
     const card = wholeCard(item.content)
@@ -485,8 +491,17 @@ function contextPaths(origin: string, words: string): string[] {
   }
   if (origin !== "Codex environment") return []
   const written = [...words.matchAll(/<cwd>([^<]*)<\/cwd>/g)]
-  for (const [, roots = ""] of words.matchAll(/<workspace_roots>([\s\S]*?)<\/workspace_roots>/g)) {
-    written.push(...roots.matchAll(/<root>([^<]*)<\/root>/g))
+  // Each `<workspace_roots>` runs to the first close tag after it, searched for from where the
+  // last one ended, so the time grows with the text's length: a lazy pattern scans to the text's
+  // end again from each open tag that no close tag follows.
+  const open = "<workspace_roots>"
+  const close = "</workspace_roots>"
+  let from = words.indexOf(open)
+  while (from !== -1) {
+    const end = words.indexOf(close, from + open.length)
+    if (end === -1) break
+    written.push(...words.slice(from + open.length, end).matchAll(/<root>([^<]*)<\/root>/g))
+    from = words.indexOf(open, end + close.length)
   }
   return written.flatMap(([, path = ""]) => {
     const plain = path.replace(

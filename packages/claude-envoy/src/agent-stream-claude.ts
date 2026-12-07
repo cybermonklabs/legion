@@ -345,10 +345,13 @@ function isRuntimeTaskDelivery(event: Extract<ModEvent, { kind: "append" }>): bo
  *  (ESC `]`, `P`, `X`, `^` or `_`, or the 8-bit byte of each, up to BEL or ST), such as a title
  *  or an OSC 8 link; and any other escape (ESC, intermediate bytes, one final byte), such as
  *  `ESC (B` or `ESC 7`. The CSI and the strings are tried first, since the last form also
- *  matches their first two bytes alone. */
+ *  matches their first two bytes alone. A string's body holds no byte that opens a string, as a
+ *  terminal starts a new string at each: so a body ends where the next string could open, and an
+ *  output of many strings that never end is read in time that grows with its length, not with
+ *  its square. */
 const TERMINAL_SEQUENCE =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: ESC and BEL are bytes it matches.
-  /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]|(?:\u001b[\]PX^_]|[\u0090\u0098\u009d-\u009f])[^\u0007\u001b\u009c]*(?:\u0007|\u001b\\|\u009c)|\u001b[ -/]*[0-~]/g
+  /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]|(?:\u001b[\]PX^_]|[\u0090\u0098\u009d-\u009f])[^\u0007\u001b\u0090\u0098\u009c-\u009f]*(?:\u0007|\u001b\\|\u009c)|\u001b[ -/]*[0-~]/g
 
 /** Every control byte a terminal acts on rather than prints, but a newline and a tab. */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control bytes are what it matches.
