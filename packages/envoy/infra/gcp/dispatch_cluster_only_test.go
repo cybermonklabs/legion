@@ -95,6 +95,7 @@ func dispatchGoldenWithout(t *testing.T, dropped ...dispatchResourceName) string
 // random provider is still required before anything registers
 // (TestDispatchRequiresGCPAndRandomProvidersBeforeRegistering).
 func TestDispatchClusterOnlyRegistersTheClusterAlone(t *testing.T) {
+	t.Parallel()
 	m, err := runDispatchClusterOnly(t, dispatchClusterOnlyArgs())
 	require.NoError(t, err)
 	require.Equal(t, dispatchClusterOnlyGolden(t), dispatchRegistrations(m))
@@ -104,6 +105,7 @@ func TestDispatchClusterOnlyRegistersTheClusterAlone(t *testing.T) {
 // well as the database the mode does not build: it reaches the cluster's own deletionProtection
 // rather than being ignored, and is true when the consumer sets nothing.
 func TestDispatchClusterOnlyPassesDeletionProtectionToTheCluster(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		set  *bool
@@ -131,6 +133,7 @@ func TestDispatchClusterOnlyPassesDeletionProtectionToTheCluster(t *testing.T) {
 // leaving the cluster no subnetwork; and true, the value it has when unset, changes nothing: it
 // resolves, and the mode registers exactly the cluster-only declaration.
 func TestDispatchClusterOnlyTakesRegionalNetworkTrueAndRefusesFalse(t *testing.T) {
+	t.Parallel()
 	const refusal = "regionalNetwork false leaves the cluster clusterOnly builds no subnetwork: unset regionalNetwork"
 	args := dispatchClusterOnlyArgs()
 	args.RegionalNetwork = pulumi.BoolRef(false)
@@ -265,6 +268,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 // turn the mode on: such a stack sets these inputs, and the update is refused before anything it
 // would no longer build is deleted. The resolver is what refuses, and it needs no engine.
 func TestDispatchClusterOnlyRefusesEveryDispatchInput(t *testing.T) {
+	t.Parallel()
 	for _, row := range dispatchClusterOnlyRefusals() {
 		t.Run(row.input, func(t *testing.T) {
 			args := dispatchClusterOnlyArgs()
@@ -286,6 +290,7 @@ func TestDispatchClusterOnlyRefusesEveryDispatchInput(t *testing.T) {
 // would otherwise reach a cluster-only component that builds nothing it configures. Shaped as
 // aws/seeds_test.go's TestEveryStringInputHasASeedRow, which holds the seed tables complete.
 func TestDispatchEveryInputIsLiveOrRefusedUnderClusterOnly(t *testing.T) {
+	t.Parallel()
 	args := reflect.TypeFor[gcp.DispatchArgs]()
 	inputs := make([]string, 0, args.NumField())
 	for i := range args.NumField() {
