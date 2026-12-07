@@ -118,7 +118,7 @@ func (w *workflowRuntime) releaseWithoutWorkTx(ctx context.Context, c supervise.
 			return err
 		}
 		if c.Issue != "" && !claim.IsController(c.Role, c.Issue, c.Tree) {
-			if _, err := store.CloseRoleOpenResumeTx(ctx, tx, w.projectID, c.Issue, c.Role, at); err != nil {
+			if _, err := store.CloseRoleOpenResumeTx(ctx, tx, w.projectID, c.Issue, c.Token, at); err != nil {
 				return err
 			}
 		}
@@ -217,7 +217,7 @@ func (w *workflowRuntime) mayWakeReleasedMessage(st *store.Store) func(ctx conte
 		if !live {
 			return false, nil
 		}
-		return st.MayWakeReleasedMessage(ctx, w.projectID, issue.Key, c.Role, issue.GenerationOf("start", c.Role))
+		return st.MayWakeReleasedMessage(ctx, w.projectID, issue.Key, c.Token, c.Role, issue.GenerationOf("start", c.Role))
 	}
 }
 

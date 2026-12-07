@@ -608,18 +608,18 @@ func (p *PodRecords) ClosePodGoneResume(ctx context.Context, tx pgx.Tx, issue st
 	return newest, true, nil
 }
 
-// MayWakeReleasedMessage answers whether a waiting Envoy message mark on a released claim may wake
-// issue's role at generation in process now: false while an issue_releases mark stands or while an
-// outbox start row for that role is already queued, and true otherwise, cancelling any open
-// backstop of that role in the same transaction.
-func (s *Store) MayWakeReleasedMessage(ctx context.Context, project, issue string, role claim.Role, generation uint64) (bool, error) {
+// MayWakeReleasedMessage answers whether a waiting Envoy message mark on the released claim token
+// of issue's role may wake it at generation in process now: false while an issue_releases mark
+// stands or while an outbox start row for that claim is already queued (startQueued), and true
+// otherwise, cancelling any open backstop of that role in the same transaction.
+func (s *Store) MayWakeReleasedMessage(ctx context.Context, project, issue string, token claim.Token, role claim.Role, generation uint64) (bool, error) {
 	var may bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		inRelease, err := lockReleaseMark(ctx, tx, project, issue)
 		if err != nil || inRelease {
 			return err
 		}
-		queued, err := startQueued(ctx, tx, issue, role, generation)
+		queued, err := startQueued(ctx, tx, issue, token, generation)
 		if err != nil || queued {
 			return err
 		}
