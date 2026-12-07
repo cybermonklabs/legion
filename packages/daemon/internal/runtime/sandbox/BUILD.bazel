@@ -140,6 +140,7 @@ go_test(
         "layout_test.go",
         "leak_check_test.go",
         "lifecycle_test.go",
+        "listener_broker_test.go",
         "live_app_test.go",
         "live_cache_pure_test.go",
         "live_cache_test.go",
