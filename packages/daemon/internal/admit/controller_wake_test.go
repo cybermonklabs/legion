@@ -298,6 +298,7 @@ func TestEachClaimsProviderErrorsNoticeStandsWhileAnothersWaits(t *testing.T) {
 // wrote names none, and the claim is the key: each of the two gets its notice, and the same claim
 // failing again finds its own notice waiting.
 func TestTwoClaimsOfOneRoleEachGetTheirProviderErrorsNotice(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	registerController(t, pool)
