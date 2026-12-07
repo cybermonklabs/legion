@@ -283,7 +283,7 @@ func TestASessionStoreRoundReplacesAHeldPodAfterItsWorkspaceRead(t *testing.T) {
 	pause := openLegionPause(t, rig.pool, at)
 	holdLegionPod(t, rig.st, pause, podUpdateIssue, at)
 	recordPodWake(t, rig.st, store.PodResume{Project: podUpdateProject, Issue: podUpdateIssue,
-		Role: string(role), Kind: pods.WakePause, At: at, Pause: pause})
+		Role: string(role), Claim: string(rig.tokens[role]), Kind: pods.WakePause, At: at, Pause: pause})
 	endLegionPause(t, rig.pool, pause, podUpdateStart.Add(-time.Minute))
 
 	// A claim still trying to start in the old pod prevents a round from opening.
@@ -544,7 +544,7 @@ func replacedThroughAProcessBesideAWaitingClaim(t *testing.T, work runtime.Works
 // line as found, which is "found work" or "found no work".
 func wantReadThroughTheTester(t *testing.T, rig *podUpdateRig, line map[string]any, found string) {
 	t.Helper()
-	if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) != 1 || reads[0].Issue != podUpdateIssue || reads[0].Role != claim.RoleTester {
+	if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) != 1 || reads[0].Issue != podUpdateIssue || reads[0].Token != mustClaimToken(t, podUpdateIssue, claim.RoleTester) {
 		t.Errorf("the workspace was read %+v, want one read of %s through the tester", reads, podUpdateIssue)
 	}
 	if line["workspaceRead"] != found || line["workspaceReadBy"] != string(claim.RoleTester) {
@@ -732,7 +732,7 @@ func TestPodUpdateReplacementLineNamesEachClaimTheRoundDidNotWaitFor(t *testing.
 // so the pod is replaced through the claim whose launch waits on it (podProcess). No role process
 // runs in the pod to read the issue's workspace through: the waiting claim runs none there, and
 // the Sandbox runtime refuses a read through a claim that records no process (its
-// runningRoleConn). So the pod's launcher reads it, as before a replacement by issue
+// runningClaimConn). So the pod's launcher reads it, as before a replacement by issue
 // (readPodWorkspace, R7 of #5285), and no read goes through the waiting claim. The read finds an
 // unpushed commit, and the round is over a drift that breaks the pod, so the replacement takes the
 // pod all the same. Its line names the launcher's read, and names the claims as every replacement
