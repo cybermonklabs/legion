@@ -1,0 +1,106 @@
+{
+  "server_id": "NAQKRBRPSJ4O3LBZJCMOC2MAZWLHT266FYDP5QGPLRUUBXKQ52ZT2QCX",
+  "server_name": "NAQKRBRPSJ4O3LBZJCMOC2MAZWLHT266FYDP5QGPLRUUBXKQ52ZT2QCX",
+  "version": "2.15.1",
+  "proto": 1,
+  "go": "go1.27.3",
+  "host": "127.0.0.1",
+  "port": 21151,
+  "max_connections": 65536,
+  "ping_interval": 120000000000,
+  "ping_max": 2,
+  "http_host": "127.0.0.1",
+  "http_port": 60103,
+  "http_base_path": "",
+  "https_port": 0,
+  "auth_timeout": 2,
+  "max_control_line": 4096,
+  "max_payload": 1048576,
+  "max_pending": 67108864,
+  "cluster": {},
+  "gateway": {},
+  "leaf": {},
+  "mqtt": {},
+  "websocket": {},
+  "jetstream": {
+    "config": {
+      "max_memory": 6442450944,
+      "max_storage": 33369372672,
+      "store_dir": "/legion/scratch/tmp/impl-8440.9XBfqP/t5004/scratch.q0hc/sd-2151/jetstream",
+      "sync_interval": 120000000000,
+      "strict": true
+    },
+    "stats": {
+      "memory": 0,
+      "storage": 0,
+      "reserved_memory": 0,
+      "reserved_storage": 0,
+      "accounts": 1,
+      "ha_assets": 0,
+      "api": {
+        "level": 5,
+        "total": 0,
+        "errors": 0
+      }
+    },
+    "limits": {
+      "default_max_consumers": 1000
+    }
+  },
+  "tls_timeout": 2,
+  "write_deadline": 10000000000,
+  "start": "2026-12-07T12:28:17.097120489Z",
+  "now": "2026-12-07T12:28:22.222055354Z",
+  "uptime": "5s",
+  "mem": 32808960,
+  "cores": 3,
+  "gomaxprocs": 2,
+  "cpu": 0,
+  "connections": 0,
+  "total_connections": 0,
+  "routes": 0,
+  "remotes": 0,
+  "leafnodes": 0,
+  "in_msgs": 0,
+  "in_bytes": 0,
+  "in_client_msgs": 0,
+  "in_client_bytes": 0,
+  "out_msgs": 0,
+  "out_bytes": 0,
+  "out_client_msgs": 0,
+  "out_client_bytes": 0,
+  "slow_consumers": 0,
+  "stale_connections": 0,
+  "stalled_clients": 0,
+  "subscriptions": 63,
+  "http_req_stats": {
+    "/varz": 1
+  },
+  "config_load_time": "2026-12-07T12:28:17.097120489Z",
+  "config_digest": "",
+  "feature_flags": {
+    "js_ack_fc_v2": false,
+    "js_api_reply_v2": false,
+    "js_raft_delete_range": true,
+    "js_snapshot_sources": false
+  },
+  "system_account": "$SYS",
+  "slow_consumer_stats": {
+    "clients": 0,
+    "routes": 0,
+    "gateways": 0,
+    "leafs": 0
+  },
+  "stale_connection_stats": {
+    "clients": 0,
+    "routes": 0,
+    "gateways": 0,
+    "leafs": 0
+  },
+  "disk_io_wait_stats": {
+    "waiters": 0,
+    "waits": 0,
+    "wait_time": 0,
+    "max_wait_time": 0
+  }
+}
