@@ -848,7 +848,7 @@ func getRoleHolders[A interface {
 		writeRoleHoldersIssueNotFound(w, r, key)
 		return
 	}
-	if set, err = set.withoutHidden(r.Context(), maskStore{s.deps.Store}); err != nil {
+	if set, err = set.withoutHidden(r.Context(), s.maskPool()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

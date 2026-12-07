@@ -168,7 +168,7 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, base stri
 			matching = append(matching, interest)
 		}
 	}
-	hidden, err := hiddenSubscriberSessions(r.Context(), maskStore{s.deps.Store}, matching)
+	hidden, err := hiddenSubscriberSessions(r.Context(), s.maskPool(), matching)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false

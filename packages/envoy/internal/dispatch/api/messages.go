@@ -685,7 +685,7 @@ func (s *server) createStoredMessage(
 			message.Deliveries = []model.MessageDelivery{attempt}
 			// An attempt to a session the writer does not see reads as one to a session id that
 			// does not exist (maskMessageDeliveryAnswer).
-			s.maskMessageDeliveryAnswer(sending, maskStore{s.deps.Store}, &message)
+			s.maskMessageDeliveryAnswer(sending, s.maskPool(), &message)
 		}
 	}
 	return message, advice, nil
@@ -1093,7 +1093,7 @@ func (s *server) hydrateMessageThreadRows(ctx context.Context, who model.Actor, 
 	if err != nil {
 		return nil, err
 	}
-	if err := s.attachMessageDeliveries(ctx, maskStore{s.deps.Store}, deliveries, pointersOf(roots)...); err != nil {
+	if err := s.attachMessageDeliveries(ctx, s.maskPool(), deliveries, pointersOf(roots)...); err != nil {
 		return nil, err
 	}
 	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, rootIDs)
