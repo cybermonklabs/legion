@@ -772,10 +772,11 @@ func closeWithdrawn(ask model.Ask) bool {
 // recorded in tx as above. Whether the document is retired is owner.Retired, read in the statement
 // after the settlement's owner lock (lockArtifactOwner), the lock the retirement takes, so a
 // retirement either committed before that read or commits after this settlement. A retired
-// document takes no new text and no writer writes its block rows: settlement stores the typing its
-// room holds and writes no version of it (commitVersion), and an ask opened from that typing would
-// write the block_refs rows of the retired document all the same, its block's shaped ties
-// (writeOpenedAskTies). Every other branch reads a retired document as it reads a live one.
+// document takes no new version (retiredWriteRefusal), and its settlement writes none of its block
+// rows: settlement stores the typing its room holds and writes no version of it (commitVersion),
+// and an ask opened from that typing would write the block_refs rows of the retired document all
+// the same, its block's shaped ties (writeOpenedAskTies). Every other branch reads a retired
+// document as it reads a live one.
 func (s *Service) reconcileAskBlocks(
 	ctx context.Context,
 	tx pgx.Tx,

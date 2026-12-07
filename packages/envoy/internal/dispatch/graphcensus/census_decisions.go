@@ -110,37 +110,36 @@ var readingParents = `
 // writer leaves one without its row. A ref_key holds no '#', so a block node's document is the
 // part of its id before the first one.
 //
-// A retired document (retiredDocumentOf) owes nothing a writer will write: no pass of this build
-// writes a retired document's rows (docs' RetireDocument), so it takes no block index again and no
-// row of its blocks is ever written, whatever its marks say. Its node with no row is a
-// difference, and the census reports it as one.
+// A retired document (refs.DocumentRetired) is owed no row by its marks: it takes no new version
+// (docs' retiredWriteRefusal), the graph backfill, rebuild-refs and its settlement write none of
+// its rows, and the block index's owed pass is INFRA-8239's to leave it too. Its node with no row
+// is a difference, and the census reports it as one.
 var typedNodeOwed = `exists (
 		select 1 from graph_nodes typed
 		join artifacts a on a.ref_key = split_part(typed.id, '#', 1)
 		join document_block_versions owed on owed.artifact_id = a.id
 		where typed.kind = '` + refs.BlockNodeKind + `' and typed.id = node.id
 		  and typed.supertag in ('` + refs.DecisionSupertag + `', '` + refs.ReadingSupertag + `')
-		  and owed.version is null and not ` + retiredDocumentOf(`owed`) + `)`
+		  and owed.version is null and not ` + refs.DocumentRetired(`owed.artifact_id`) + `)`
 
 // typedRowOwed is the row-side owed predicate (projection.rowOwed) of a kind whose row may name a
 // decision's or a reading's node: the node the row names is a decision or a reading the store
 // holds gone, in a document that still owes its block index (owesBlockIndex) and is not retired
-// (notRetired). Above the deferral bound no block index runs in the write, and the typed-node pass
-// states each decision and reading the version no longer holds gone in that write's own
-// transaction (refs.PlanDecisionNodes), and deletes the block_refs rows of its ties - its shaped,
-// from_ask and decided_by - there too, since its reconcile reaches every block that held one
-// (refs' pairScope.holding); the document_blocks row of its block and the block_refs rows of its
-// mentions stay until the block-index reconciliation deletes them. Such a row is owed its
+// (refs.DocumentRetired). Above the deferral bound no block index runs in the write, and the
+// typed-node pass states each decision and reading the version no longer holds gone in that
+// write's own transaction (refs.PlanDecisionNodes), and deletes the block_refs rows of its ties -
+// its shaped, from_ask and decided_by - there too, since its reconcile reaches every block that
+// held one (refs' pairScope.holding); the document_blocks row of its block and the block_refs rows
+// of its mentions stay until the block-index reconciliation deletes them. Such a row is owed its
 // deletion, and no difference until then; once the document owes nothing, the same row names a
 // gone node and is one. A gone node of any other supertag under its row is a difference still,
-// since no writer leaves one so. A retired document takes no index again (typedNodeOwed), so its
-// row stays as it stood for good: it is owed no deletion, and is a difference whatever the
-// document's marks say. A ref_key holds no '#', so a block node's document is the part of its id
-// before the first one.
+// since no writer leaves one so. A retired document is owed no index (typedNodeOwed), so its row
+// is owed no deletion, and is a difference whatever the document's marks say. A ref_key holds no
+// '#', so a block node's document is the part of its id before the first one.
 var typedRowOwed = `node.kind = '` + refs.BlockNodeKind + `' and node.state = '` + graphstore.StateGone + `'
 		  and node.supertag in ('` + refs.DecisionSupertag + `', '` + refs.ReadingSupertag + `')
 		  and exists (select 1 from artifacts a where a.ref_key = split_part(node.id, '#', 1)
-		    and ` + owesBlockIndex("a.id") + ` and ` + notRetired("a.id") + `)`
+		    and ` + owesBlockIndex("a.id") + ` and not ` + refs.DocumentRetired("a.id") + `)`
 
 // tieInBound is true of a block_refs row r both of whose ends are inside the store's bound, the one
 // row of a tie its writer marks and states a tuple of (refs' queueBlockRefs). Its near end is the

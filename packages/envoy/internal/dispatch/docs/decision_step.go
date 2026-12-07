@@ -555,21 +555,27 @@ const retiredDecisionsOwed = `select exists (
 	where ` + refs.RetiredOwedAgain + `
 )`
 
+// recountProbe is recountOwed's first read: the id of the newest event, and whether any document
+// that is not retired owes its block index (refs.DocumentRetired).
+// kept for one release: decisions-step
+var recountProbe = `
+		select coalesce((select id from events order by id desc limit 1), 0),
+		       exists (select 1 from document_block_versions owed
+		               where owed.version is null and not ` + refs.DocumentRetired(`owed.artifact_id`) + `)
+	`
+
 // recountOwed counts what the restore and the conversion owe (countDecisionStepOwed). It reads
 // the full count while debt remains, after seeing another build live or running a phase
 // (recount), or when a bounded probe finds new debt.
 // A spec whose block index is owed is left out. That debt can move without an event, so the
 // count is read again while any document that is not retired owes its block index, and once
-// more after. A retired document is left out of that probe: no writer of this build writes a
-// retired document's rows (RetireDocument), so it takes no block index again and its null version
-// is a debt no writer pays, which would read the count again on every tick for as long as the
-// document stands. The probe reads artifact_retirements once for each owed row, through its
-// primary key, as a scalar subquery with a limit, which Postgres runs for each row by its key: a
-// `not exists` can be planned as an anti-join over a scan of artifact_retirements. A retired
-// decisions document that a later edit made owed again is found by a probe of its own: before
-// keeping a cached zero, the tick checks for debt on retired decisions documents, even without an
-// event (retiredDecisionsOwed). If that probe finds nothing and no event was appended since
-// countedThrough, it leaves the last count standing.
+// more after (recountProbe). A retired document is left out of that probe (refs.DocumentRetired):
+// it takes no new version (retiredWriteRefusal), and the block index's owed pass is to leave it as
+// it stands (INFRA-8239), so its null version would read the count again on every tick for as
+// long as the document stands. A retired decisions document that a later edit made owed again is
+// found by a probe of its own: before keeping a cached zero, the tick checks for debt on retired
+// decisions documents, even without an event (retiredDecisionsOwed). If that probe finds nothing
+// and no event was appended since countedThrough, it leaves the last count standing.
 //
 // If an event was appended, it marks the event log (writerFloor) and checks whether an event
 // above countedThrough can move the count (decisionStepOwedMoved), which reads only the events
@@ -581,12 +587,7 @@ const retiredDecisionsOwed = `select exists (
 func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 	var newest int64
 	var indexOwed bool
-	if err := s.database.Pool.QueryRow(ctx, `
-		select coalesce((select id from events order by id desc limit 1), 0),
-		       exists (select 1 from document_block_versions owed
-		               where owed.version is null
-		                 and (select 1 from artifact_retirements retired where retired.artifact_id = owed.artifact_id limit 1) is null)
-	`).Scan(&newest, &indexOwed); err != nil {
+	if err := s.database.Pool.QueryRow(ctx, recountProbe).Scan(&newest, &indexOwed); err != nil {
 		return fmt.Errorf("read whether the decisions step's count can have moved: %w", err)
 	}
 	last := s.owed.Load()

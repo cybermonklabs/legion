@@ -50,13 +50,11 @@ type Rebuild struct {
 // payload, but StoredExcerpts hides it until the row has a current excerpt_version.
 //
 // A retired document (artifact_retirements, docs' RetireDocument) keeps its references as they
-// stood when it was retired: no pass of this build writes a retired document's refs rows, and the
-// orphan sweep leaves them too, since the document still stands. The read that decides is
-// replaceInTx's, under the document's owner lock, the lock the retirement takes, so a document
-// retired after the rebuild listed it is left as it is there. The document listing leaves out
-// the documents retired before it was read, with a probe of artifact_retirements' primary key
-// for each document, a scalar subquery with a limit, which Postgres runs for each document by its
-// key, where a `not exists` can be planned as an anti-join over a scan of the table; the listing
+// stood when it was retired, since it takes no new version (docs' retiredWriteRefusal): the
+// rebuild writes none of its refs rows, and the orphan sweep leaves them too, since the document
+// still stands. The read that decides is replaceInTx's, under the document's owner lock, the lock
+// the retirement takes, so a document retired after the rebuild listed it is left as it is there.
+// The document listing leaves out the documents retired before it was read (DocumentRetired), and
 // decides nothing: it only spares the rebuild a transaction, and a wait on an owner lock, for
 // each of them. A retired document is counted in no Documents.
 //
@@ -110,7 +108,7 @@ func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, 
 		{"artifact", `
 			select a.id::text from artifacts a
 			where exists (select 1 from artifact_versions v where v.artifact_id = a.id and v.markdown is not null)
-			  and (select 1 from artifact_retirements x where x.artifact_id = a.id limit 1) is null
+			  and not ` + DocumentRetired(`a.id`) + `
 			order by a.id`, &report.Documents},
 		{"ask", `select id::text from asks order by id`, &report.Asks},
 		{"comment", `select id::text from comments order by id`, &report.Comments},
@@ -302,17 +300,22 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 // (replaceRefs).
 //
 // A retired document (artifact_retirements, docs' RetireDocument) keeps its references as they
-// stood when it was retired, so for a document it reads the retirement in a statement after the
-// text's, under the owner lock readSourceUnderOwner took. docs' RetireDocument takes the same lock
-// (lockArtifactOwner), and the lock is a transaction advisory lock held to this transaction's end,
-// so a retirement that committed before that read is read, and none commits until this
+// stood when it was retired, so a document's text is read with the retirement probe in the same
+// statement (unretiredDocumentRead), the statement readSourceUnderOwner runs after the owner
+// lock, whose snapshot is taken once the lock is held. docs' RetireDocument takes the same lock
+// (lockArtifactOwner), and the lock is a transaction advisory lock held to this transaction's
+// end, so a retirement that committed before that read is read, and none commits until this
 // transaction ends. That read is the one that decides: RebuildAll's listing leaves retired
-// documents out, but it is read before this lock, so a document retired since passes it. A
-// retired document is answered false and nothing is written, as for a source gone.
+// documents out, but it is read before this lock, so a document retired since passes it. The
+// read answers no row of a retired document, so it is answered false and nothing is written, as
+// for a source gone.
 func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origins text.Origins) (bool, error) {
 	read, err := sourceRead(fromKind, fromID)
 	if err != nil {
 		return false, err
+	}
+	if fromKind == "artifact" {
+		read = unretiredDocumentRead
 	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -325,17 +328,6 @@ func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origin
 	if err != nil || !found {
 		return false, err
 	}
-	if fromKind == "artifact" {
-		// A probe of artifact_retirements' primary key, in the statement after the text's read,
-		// under the owner lock that read took (readSourceUnderOwner).
-		var retired bool
-		if err := tx.QueryRow(ctx, `select exists (select 1 from artifact_retirements where artifact_id = $1::uuid)`, fromID).Scan(&retired); err != nil {
-			return false, fmt.Errorf("read whether document %s is retired under its owner: %w", fromID, err)
-		}
-		if retired {
-			return false, nil
-		}
-	}
 	writer, err := writerOf(author)
 	if err != nil {
 		return false, fmt.Errorf("read the author of %s %s: %w", fromKind, fromID, err)
@@ -346,6 +338,14 @@ func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origin
 	}
 	return true, tx.Commit(ctx)
 }
+
+// unretiredDocumentRead is sourceRead's statement of a document with the retirement probe in its
+// `where` (DocumentRetired): a document's latest version's markdown, the first of its authors and
+// its created_at, and no row for a retired document, as for one gone. replaceInTx reads a
+// document's text with it, so the probe runs in the statement after the owner lock.
+var unretiredDocumentRead = `select markdown, authors->0, created_at from artifact_versions
+			where artifact_id = $1::uuid and markdown is not null and not ` + DocumentRetired(`$1::uuid`) + `
+			order by number desc limit 1`
 
 // sourceRead is the statement that reads the text one reference source writes, with the author it
 // records and the time that text was written: a document's latest version's markdown (id its

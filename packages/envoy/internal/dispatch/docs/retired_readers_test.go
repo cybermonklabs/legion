@@ -18,19 +18,21 @@ import (
 
 // The readers of a document's debt marks on document_block_versions (a null version,
 // store_owed_at and store_owed_rule) that list, count or excuse a document's owed work leave a
-// retired document out (artifact_retirements, RetireDocument): no writer of this build writes a
-// retired document's rows, so it takes no block index again, and what its marks say it owes is
-// owed for good. The tests below hold three of them to that: the Decisions step's probe of an
-// owed index (recountOwed), the store census's owed tests (graphcensus' typedNodeOwed,
-// typedRowOwed, storeOnlyRead and danglingRead), and the restore's finder
+// retired document out (artifact_retirements, RetireDocument): it takes no new version
+// (retiredWriteRefusal), the graph backfill, rebuild-refs and its settlement write none of its
+// rows, and the block index's owed pass is INFRA-8239's to leave it too, so what its marks say it
+// owes is no work a pass is to do. The tests below hold three of them to that: the Decisions
+// step's probe of an owed index (recountOwed), the store census's owed tests (graphcensus'
+// typedNodeOwed, typedRowOwed, storeOnlyRead and danglingRead), and the restore's finder
 // (graphcensus.ReadRestoreWork), which the Decisions step counts. Each sets a live document with
 // the same marks and the same shapes beside the retired one, so what the live twin reads says the
 // reader ran over the shape, and what the retired document reads is the retirement's.
 
 // A Decisions step that counted zero keeps its cached zero while the only debt marks that stand
 // are a retired document's: its probe of whether a document owes its block index (recountOwed)
-// leaves a retired document out, since no index pays that debt, and counting it would read the
-// count again on every tick for as long as the document stands.
+// leaves a retired document out, whose debt the block index's owed pass is to leave unpaid
+// (INFRA-8239), and counting it would read the count again on every tick for as long as the
+// document stands.
 //
 // A document of CORE-1 is retired while its block index stands at its version, and a step counts
 // zero. The document's row of document_block_versions then takes every debt mark - a null
@@ -80,8 +82,8 @@ func TestTheDecisionsStepKeepsItsZeroWhileOnlyARetiredDocumentHoldsDebtMarks(t *
 
 // The store census (`census --store`) excuses no difference of a retired document by its debt
 // marks: each of its owed tests excuses a difference of a document whose block index is owed,
-// whose rows the index will write or delete, and leaves a retired document out, since no index
-// runs for it again and the difference stays as it stands.
+// whose rows the index will write or delete, and leaves a retired document out, whose index the
+// block index's owed pass is to leave undone (INFRA-8239), so its difference stays as it stands.
 //
 // Two documents of CORE-1 each hold every debt mark - a null version, store_owed_at and
 // store_owed_rule - and the same shapes (writeOwedShapes): a decision node with no row, which

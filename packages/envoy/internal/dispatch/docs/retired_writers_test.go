@@ -2,27 +2,22 @@ package docs
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // rebuild-refs (refs.RebuildAll) and a document's settlement leave a retired document as it is
 // (artifact_retirements, RetireDocument): a retired document keeps its versions and its blocks
 // readable as they stood when it was retired, and neither writes its refs, block_refs,
-// document_blocks or document_block_texts rows. The rebuild reads the retirement under the
-// document's owner lock before it writes the document's references (refs' replaceInTx), the lock
-// RetireDocument takes too, so that read is the one that decides; its listing of the documents,
-// read before any lock, leaves the retired ones out and decides nothing. A settlement reads the
-// retirement beside the owner lock it takes (lockArtifactOwner, artifactOwner.Retired), and opens
-// no ask for a new ask block of a retired document, whose ties would be block_refs rows of it
-// (reconcileAskBlocks).
+// document_blocks or document_block_texts rows. The rebuild reads the retirement in its read of
+// the document's text under the document's owner lock (refs' replaceInTx), the lock RetireDocument
+// takes too, so that read is the one that decides; its listing of the documents, read before any
+// lock, leaves the retired ones out and decides nothing. A settlement reads the retirement beside
+// the owner lock it takes (lockArtifactOwner, artifactOwner.Retired), and opens no ask for a new
+// ask block of a retired document, whose ties would be block_refs rows of it (reconcileAskBlocks).
 
 // A rebuild that waited on a document's owner lock while the document was retired writes nothing
 // of it: its refs rows stand as they stood before the run, and the rebuild counts no document.
@@ -34,18 +29,30 @@ import (
 // listing, read before the retirement, listed the document. The transaction retires the document
 // and commits, and the rebuild, let through, reads the retirement under the lock and writes
 // nothing. The listing was read before the retirement, so it is the read under the lock alone that
-// keeps the rebuild off the document: with that read taken out of replaceInTx and the listing's
-// filter kept, the rebuild deletes the edge and counts the document rebuilt.
+// keeps the rebuild off the document: with the retirement probe taken out of replaceInTx's read
+// and the listing's filter kept, the rebuild deletes the edge and counts the document rebuilt.
 func TestARebuildThatWaitedOnARetirementWritesNoReferenceOfTheRetiredDocument(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
 	document := documentCitingWhatItsTextDoesNot(t, database, service, "retiring-references")
-	const documentRefRows = `from_kind = 'artifact' and from_id = $1::text`
-	before := documentRowsFingerprint(t, database, "refs", documentRefRows, document)
+	var documents int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from artifacts`).Scan(&documents); err != nil {
+		t.Fatalf("count the documents: %v", err)
+	}
+	if documents != 1 {
+		t.Fatalf("the database holds %d documents, want %s alone: the rebuild could wait on another document's owner lock first", documents, document)
+	}
+	before := documentRowsFingerprint(t, database, documentRefRows, document)
 
-	report := rebuildAcrossARetirement(t, database, document)
+	report, err := runAcrossARetirement(t, database, document, "the rebuild", "the rebuild's read of it",
+		func(ctx context.Context) (refs.Rebuild, error) {
+			return refs.RebuildAll(ctx, database.Pool, testOrigins)
+		})
+	if err != nil {
+		t.Fatalf("rebuild every reference across the retirement of %s: %v", document, err)
+	}
 
-	if after := documentRowsFingerprint(t, database, "refs", documentRefRows, document); after != before {
+	if after := documentRowsFingerprint(t, database, documentRefRows, document); after != before {
 		t.Errorf("the rebuild wrote the retired document's refs rows: it held %s rows and left %s, or rewrote one, want every row as it stood, [%s]",
 			rowsOfFingerprint(before), rowsOfFingerprint(after), documentRefs(t, database, document))
 	}
@@ -82,19 +89,11 @@ func TestARebuildAfterARetirementLeavesTheRetiredDocumentsRowsAsTheyStood(t *tes
 		t.Fatalf("block %s of version 1 reads %+v, want version 1 indexed and holding the block's text: this test would prove nothing", block, written)
 	}
 	retireCommitted(t, database, document)
-	tables := []struct{ table, where string }{
-		{"document_blocks", `artifact_id = $1::uuid`},
-		{"block_refs", `artifact_id = $1::uuid`},
-		{"document_block_texts", `artifact_id = $1::uuid`},
-		{"refs", `from_kind = 'artifact' and from_id = $1::text`},
-	}
-	before := make([]string, len(tables))
-	for index, held := range tables {
-		before[index] = documentRowsFingerprint(t, database, held.table, held.where, document)
+	before := retiredDocumentFingerprints(t, database, document)
+	for index, rows := range retiredDocumentRows {
 		if rowsOfFingerprint(before[index]) == "0" {
-			t.Fatalf("the retired document holds no row of %s, so the rebuild has none of it to leave and this test proves nothing", held.table)
+			t.Fatalf("the retired document holds no row of %s, so the rebuild has none of it to leave and this test proves nothing", rows.table)
 		}
-		t.Logf("the retired document holds %s rows of %s", rowsOfFingerprint(before[index]), held.table)
 	}
 
 	report, err := refs.RebuildAll(ctx, database.Pool, testOrigins)
@@ -102,12 +101,7 @@ func TestARebuildAfterARetirementLeavesTheRetiredDocumentsRowsAsTheyStood(t *tes
 		t.Fatalf("rebuild every reference: %v", err)
 	}
 
-	for index, held := range tables {
-		if after := documentRowsFingerprint(t, database, held.table, held.where, document); after != before[index] {
-			t.Errorf("the rebuild wrote the retired document's rows of %s: it held %s rows and left %s, or rewrote one, want every row as it stood",
-				held.table, rowsOfFingerprint(before[index]), rowsOfFingerprint(after))
-		}
-	}
+	requireRetiredDocumentRowsStood(t, database, document, "the rebuild", before)
 	if report.Documents != 0 {
 		t.Errorf("the rebuild counted %d documents rebuilt, want none: the database's one document is retired", report.Documents)
 	}
@@ -164,8 +158,7 @@ func TestARetiredDocumentsSettlementOpensNoAskForANewAskBlock(t *testing.T) {
 	live, liveBlock := typeAskBlock("asked-live")
 	retired, retiredBlock := typeAskBlock("asked-retired")
 	retireCommitted(t, database, retired)
-	const blockRefRows = `artifact_id = $1::uuid`
-	before := documentRowsFingerprint(t, database, "block_refs", blockRefRows, retired)
+	before := documentRowsFingerprint(t, database, documentBlockRefRows, retired)
 
 	settleCurrentGeneration(t, service, live)
 	settleCurrentGeneration(t, service, retired)
@@ -177,7 +170,7 @@ func TestARetiredDocumentsSettlementOpensNoAskForANewAskBlock(t *testing.T) {
 	if rows := askRowCount(t, service, retired, retiredBlock); rows != 0 {
 		t.Errorf("the retired document's settlement left %d ask rows of block %s, want none", rows, retiredBlock)
 	}
-	if after := documentRowsFingerprint(t, database, "block_refs", blockRefRows, retired); after != before {
+	if after := documentRowsFingerprint(t, database, documentBlockRefRows, retired); after != before {
 		t.Errorf("the retired document's settlement wrote its block_refs rows: they were %s rows and it left %s, or rewrote one, %d of them shaped rows of block %s, want every row as it stood",
 			rowsOfFingerprint(before), rowsOfFingerprint(after), shapedRows(retired, retiredBlock), retiredBlock)
 	}
@@ -209,64 +202,4 @@ func documentCitingWhatItsTextDoesNot(t *testing.T, database *store.Store, servi
 		t.Fatalf("the refs of %s are [%s], want the edge to CORE-2 its text cites and the one to CORE-1 it does not", slug, held)
 	}
 	return document
-}
-
-// rebuildAcrossARetirement runs refs.RebuildAll while a transaction that holds document's owner
-// lock (lockArtifactOwner, the lock RetireDocument takes) keeps the rebuild's read of the
-// document's text waiting on it, as backfillAcrossARetirement holds a backfill's batch. Once that
-// read waits, it retires the document in that transaction and commits it, and it answers the
-// run's report once the run returns.
-//
-// The database holds no other document, and the rebuild lists documents before every other kind
-// of source, so the rebuild takes no owner lock before the document's. The read that waits is
-// read as the one backend queued behind the transaction (storetest.LockWaiters), running the
-// owner lock's statement (waitForLockWait, waitingStatement).
-func rebuildAcrossARetirement(t *testing.T, database *store.Store, document string) refs.Rebuild {
-	t.Helper()
-	ctx := t.Context()
-	var documents int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from artifacts`).Scan(&documents); err != nil {
-		t.Fatalf("count the documents: %v", err)
-	}
-	if documents != 1 {
-		t.Fatalf("the database holds %d documents, want %s alone: the rebuild could wait on another document's owner lock first", documents, document)
-	}
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the retirement: %v", err)
-	}
-	// Rolled back however the test ends, so a wait below that fails it leaves no rebuild queued
-	// behind the lock. A rollback after the commit is a no-op.
-	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
-	if _, _, err := lockArtifactOwner(ctx, holder, document); err != nil {
-		t.Fatalf("take the owner lock of %s: %v", document, err)
-	}
-	var report refs.Rebuild
-	returned := make(chan error, 1)
-	go func() {
-		var err error
-		report, err = refs.RebuildAll(ctx, database.Pool, testOrigins)
-		returned <- err
-	}()
-	waitForLockWait(t, ctx, database, "%as owner_lock%", returned)
-	waiting, err := storetest.LockWaiters(ctx, holder)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if waiting != 1 {
-		t.Fatalf("%d backends wait behind the owner lock of %s, want the rebuild's read of it alone", waiting, document)
-	}
-	if running := waitingStatement(t, holder); !strings.Contains(running, "as owner_lock") {
-		t.Fatalf("the backend waiting behind the owner lock of %s is running %q, want the owner lock's statement", document, running)
-	}
-	if _, err := RetireDocument(ctx, holder, document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
-		t.Fatalf("retire %s while the rebuild's read of it waits on its owner lock: %v", document, err)
-	}
-	if err := holder.Commit(ctx); err != nil {
-		t.Fatalf("commit the retirement of %s: %v", document, err)
-	}
-	if err := testwait.Receive(t, "the rebuild to return once the retirement committed", returned); err != nil {
-		t.Fatalf("rebuild every reference across the retirement of %s: %v", document, err)
-	}
-	return report
 }

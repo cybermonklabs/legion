@@ -29,9 +29,10 @@ import (
 // one marked, and nothing once the reconciliation has indexed the documents it marked, since that
 // pass sets store_version to the version it indexed.
 //
-// A retired document (retiredDocumentOf) is no document of this pass either: it keeps its rows as
-// they stood when it was retired, and no pass of this build writes them, so a mark would owe it an
-// index no pass makes. The selection leaves it out (StaleDocumentsStatement). The mark itself does
+// A retired document (refs.DocumentRetired) is no document of this pass either: it takes no new
+// version (docs' retiredWriteRefusal) and keeps its rows as they stood when it was retired, so a
+// mark would owe it an index that the block index's owed pass is to leave undone for it
+// (INFRA-8239). The selection leaves it out (StaleDocumentsStatement). The mark itself does
 // not read it again (StaleBatchMarkStatement): a mark writes no row of the document's blocks or
 // links, so a document retired between the selection and the mark may take one, as any writer
 // that only marks may mark a retired document.
@@ -64,18 +65,18 @@ func markStaleDocuments(ctx context.Context, database *store.Store, rule int) ([
 
 // StaleDocumentsStatement is markStaleDocuments' selection: at most $2 documents past $1, in id
 // order, that another release indexed after this release's store last stated them, that are not
-// retired (retiredDocumentOf) and that hold no mark of the marking rule $3 or a higher one. A mark
-// of a lower rule is read as no mark (refs.OwedMarkAbsent), so markStaleBatch raises it to $3.
+// retired (refs.DocumentRetired) and that hold no mark of the marking rule $3 or a higher one. A
+// mark of a lower rule is read as no mark (refs.OwedMarkAbsent), so markStaleBatch raises it to
+// $3.
 //
 // It reads the debt marks (refs.OwedMarkAbsent), so it is one of the statements that decide what
-// this build marks (docs' markingStatements). The retirement clause moves only retired documents
-// out of what it selects, which no pass of this build writes, so the marking rule stays, with its
-// digest recorded anew (docs' markingStatementDigests). It probes artifact_retirements' primary
-// key by each row's document.
+// this build marks (docs' markingStatements). The retirement clause moves only retired documents,
+// which take no new version, out of what it selects, so the marking rule stays, with its digest
+// recorded anew (docs' markingStatementDigests).
 var StaleDocumentsStatement = `
 	select artifact_id::text from document_block_versions
 	where store_version < version and ` + refs.OwedMarkAbsent("", "$3::integer") + `
-	  and artifact_id > $1::uuid and not ` + retiredDocumentOf(`document_block_versions`) + `
+	  and artifact_id > $1::uuid and not ` + refs.DocumentRetired(`document_block_versions.artifact_id`) + `
 	order by artifact_id
 	limit $2
 `

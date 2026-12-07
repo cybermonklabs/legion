@@ -45,12 +45,14 @@ type blockRefRow struct {
 // and keeps no legacy sequence, exactly as the graph_edges arm over block_refs answers null
 // for it.
 //
-// A row of a retired document (retiredDocumentOf) is neither written nor counted, as skipped or
-// as remaining: the document keeps its rows as they stood when it was retired, and no pass of this
-// build names their nodes, so a run that leaves them naming no node has done all it will ever do
-// and reads complete. The walk's selection leaves them out (BlockRefRowsStatement), and the
-// batch's read again under the owner locks decides (HeldBlockRefRowsStatement), so a document
-// retired while the run walks is written no more than one retired before it.
+// A row of a document retired before the walk selects it (refs.DocumentRetired) is neither
+// written nor counted, as skipped or as remaining: a retired document takes no new version (docs'
+// retiredWriteRefusal) and keeps its rows as they stood when it was retired, so a run that leaves
+// them naming no node reads complete. The walk's selection leaves them out
+// (BlockRefRowsStatement), and the batch's read again under the owner locks decides what is
+// written (HeldBlockRefRowsStatement), so the batch writes nothing of a document retired while the
+// run walks either; a row of such a document the selection read may still be counted skipped,
+// where its block's node does not stand.
 func backfillBlockRefs(ctx context.Context, database *store.Store) (KindBackfill, error) {
 	done := KindBackfill{Kind: "block_ref"}
 	after := []any{"", "", "", ""}
@@ -88,7 +90,7 @@ func backfillBlockRefs(ctx context.Context, database *store.Store) (KindBackfill
 		select count(*) from block_refs r
 		where r.node_kind is null and octet_length(r.from_node) <= `+addressBound+`
 		  and octet_length(r.to_id) <= `+addressBound+`
-		  and not `+retiredDocumentOf(`r`)).Scan(&done.Remaining); err != nil {
+		  and not `+refs.DocumentRetired(`r.artifact_id`)).Scan(&done.Remaining); err != nil {
 		return done, fmt.Errorf("count the block references still naming no node: %w", err)
 	}
 	done.Complete = done.Remaining == 0
@@ -115,7 +117,7 @@ func readBlockRefRows(ctx context.Context, database *store.Store, after []any) (
 
 // BlockRefRowsStatement is readBlockRefRows' selection: at most $5 of the block references naming
 // no node whose two ends fit the store's bound and whose document is not retired
-// (retiredDocumentOf), past the key ($1, $2, $3, $4), in key order, each with its source_seq, or
+// (refs.DocumentRetired), past the key ($1, $2, $3, $4), in key order, each with its source_seq, or
 // $6, the store's sentinel, where it has none, and whether its block's node stands.
 //
 // It leaves a retired document's rows out because the batch writes nothing of them: a walk that
@@ -140,7 +142,7 @@ var BlockRefRowsStatement = `
 		where r.node_kind is null and octet_length(r.from_node) <= ` + addressBound + `
 		  and octet_length(r.to_id) <= ` + addressBound + `
 		  and (r.from_node, r.kind, r.to_kind, r.to_id) > ($1, $2, $3, $4)
-		  and not ` + retiredDocumentOf(`r`) + `
+		  and not ` + refs.DocumentRetired(`r.artifact_id`) + `
 		order by r.from_node, r.kind, r.to_kind, r.to_id
 		limit $5
 	`
@@ -294,7 +296,7 @@ func heldBlockRefRows(ctx context.Context, tx pgx.Tx, batch []blockRefRow) ([]bl
 // HeldBlockRefRowsStatement is heldBlockRefRows' read of the rows of a batch, the document of $1
 // and the block, kind, far kind and far id of $2 to $5 beside it, that still name no node, are
 // still links out of a block whose node stands (blockNodeStands) and whose document is not retired
-// (retiredDocumentOf), each locked `for update`, in key order.
+// (refs.DocumentRetired), each locked `for update`, in key order.
 //
 // It is the read that decides whether the batch writes a retired document's rows, and it writes
 // none of them: a retired document keeps its rows as they stood when it was retired. It runs after
@@ -311,7 +313,7 @@ var HeldBlockRefRowsStatement = `
 			on r.artifact_id = p.artifact_id::uuid and r.block_id = p.block_id
 			and r.kind = p.kind and r.to_kind = p.to_kind and r.to_id = p.to_id
 		where r.node_kind is null and ` + blockNodeStands(`r`) + `
-		  and not ` + retiredDocumentOf(`r`) + `
+		  and not ` + refs.DocumentRetired(`r.artifact_id`) + `
 		order by r.artifact_id, r.block_id, r.to_kind, r.to_id, r.kind
 		for update of r
 	`

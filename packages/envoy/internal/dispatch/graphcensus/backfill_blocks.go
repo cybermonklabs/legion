@@ -36,12 +36,14 @@ type blockRow struct {
 // (writeBlockBatch), and is counted nowhere: it is no row of the database any more. A row whose
 // document is between a party graphstore.PartiesValue refuses is skipped (partiesRefused).
 //
-// A row of a retired document (retiredDocumentOf) is neither written nor counted, as skipped or
-// as remaining: the document keeps its rows as they stood when it was retired, and no pass of this
-// build names their nodes, so a run that leaves them naming no node has done all it will ever do
-// and reads complete. The walk's selection leaves them out (BlockRowsStatement), and the batch's
-// read again under the owner locks decides (HeldBlockRowsStatement), so a document retired while
-// the run walks is written no more than one retired before it.
+// A row of a document retired before the walk selects it (refs.DocumentRetired) is neither
+// written nor counted, as skipped or as remaining: a retired document takes no new version (docs'
+// retiredWriteRefusal) and keeps its rows as they stood when it was retired, so a run that leaves
+// them naming no node reads complete. The walk's selection leaves them out (BlockRowsStatement),
+// and the batch's read again under the owner locks decides what is written
+// (HeldBlockRowsStatement), so the batch writes nothing of a document retired while the run walks
+// either; a row of such a document the selection read may still be counted skipped, where a party
+// refuses it (partiesRefused).
 func backfillBlocks(ctx context.Context, database *store.Store, rule int) (KindBackfill, error) {
 	done := KindBackfill{Kind: refs.BlockNodeKind}
 	// The documents the run marked, each once however many of its batches marked it.
@@ -89,7 +91,7 @@ func backfillBlocks(ctx context.Context, database *store.Store, rule int) (KindB
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*) from document_blocks d
 		where d.node_kind is null and octet_length(d.node_id) <= `+addressBound+`
-		  and not `+retiredDocumentOf(`d`)).Scan(&done.Remaining); err != nil {
+		  and not `+refs.DocumentRetired(`d.artifact_id`)).Scan(&done.Remaining); err != nil {
 		return done, fmt.Errorf("count the blocks still naming no node: %w", err)
 	}
 	done.Complete = done.Remaining == 0
@@ -119,7 +121,7 @@ func readBlockRows(ctx context.Context, database *store.Store, after string) ([]
 }
 
 // BlockRowsStatement is readBlockRows' selection: at most $2 of the block rows naming no node
-// whose address fits the store's bound and whose document is not retired (retiredDocumentOf),
+// whose address fits the store's bound and whose document is not retired (refs.DocumentRetired),
 // past the address $1, in address order, each with its document's ref_key, when it was written,
 // the event that recorded the version it was last written at, or $3, the store's sentinel, where
 // none is found, and its document's project and its conversation's session. The documents of the
@@ -135,8 +137,8 @@ func readBlockRows(ctx context.Context, database *store.Store, after string) ([]
 // meanwhile. The clause probes artifact_retirements' primary key by each row's document, so each
 // batch still reads document_blocks_naming_no_node in its order, from the address $1 on
 // (TestTheBackfillsWalksReadOnlyTheirBatch). The documents it selects are those it selected before
-// less the retired ones, which no pass of this build writes, so the marking rule stays, with its
-// digest recorded anew (docs' markingStatementDigests).
+// less the retired ones, which take no new version, so the marking rule stays, with its digest
+// recorded anew (docs' markingStatementDigests).
 //
 // Each batch reads document_blocks_naming_no_node (migration 20261119020900) from the address $1
 // on: that index holds the rows this walk reads, keyed in its order, and its predicate is the
@@ -162,7 +164,7 @@ var BlockRowsStatement = `
 			from document_blocks d
 			join artifacts a on a.id = d.artifact_id
 			where d.node_kind is null and octet_length(d.node_id) <= ` + addressBound + `
-			  and d.node_id > $1 and not ` + retiredDocumentOf(`d`) + `
+			  and d.node_id > $1 and not ` + refs.DocumentRetired(`d.artifact_id`) + `
 			order by d.node_id
 			limit $2
 		),
@@ -346,7 +348,7 @@ func heldBlockRows(ctx context.Context, tx pgx.Tx, batch []blockRow) ([]blockRow
 
 // HeldBlockRowsStatement is heldBlockRows' read of the rows of a batch, the document of $1 and the
 // block of $2 beside it, that still name no node and whose document is not retired
-// (retiredDocumentOf), each locked `for update`, in key order. The documents of the rows it
+// (refs.DocumentRetired), each locked `for update`, in key order. The documents of the rows it
 // answers are the ones the block batch marks (BlockBatchMarkStatement), so it is one of the
 // statements that decide what this build marks, and it is named so the test that holds the
 // marking rule to them reads it (refs.BlockIndexMarkingRule).
@@ -363,34 +365,7 @@ var HeldBlockRowsStatement = `
 		from document_blocks d
 		join unnest($1::text[], $2::text[]) as b (artifact_id, block_id)
 			on d.artifact_id = b.artifact_id::uuid and d.block_id = b.block_id
-		where d.node_kind is null and not ` + retiredDocumentOf(`d`) + `
+		where d.node_kind is null and not ` + refs.DocumentRetired(`d.artifact_id`) + `
 		order by d.artifact_id, d.block_id
 		for update of d
 	`
-
-// retiredDocumentOf is, for the row at alias of a table keyed by its document's artifact_id
-// (document_blocks, block_refs, document_block_versions), whether that document is retired:
-// artifact_retirements holds a row for it (docs' RetireDocument), read by its primary key, one
-// probe for each row. It is retiredDocument keyed by the row's document rather than by an
-// artifacts row's own id.
-//
-// A retired document keeps its versions and its blocks as they stood when it was retired, and no
-// pass of this build writes its document_blocks, block_refs, document_block_texts or refs rows. So
-// the backfill leaves it out: it names no node on its rows, appends no tuple for them and marks it
-// owed nothing. Read before a batch holds the document's owner lock, as a walk's selection reads
-// it, it decides nothing, since a retirement can commit after it; read in the statement after the
-// owner lock (HeldBlockRowsStatement, HeldBlockRefRowsStatement), it decides, since docs'
-// RetireDocument takes the same lock.
-//
-// It is a scalar subquery with a limit, as blockNodeStands is, which Postgres runs for each row by
-// its key rather than pulling it up into a join, and whose negation it estimates to keep half the
-// rows whatever artifact_retirements' statistics say. As a `not exists`, which the planner makes
-// an anti-join and estimates from those statistics, a table never analyzed - empty, as on the
-// walk-plan test's seed - read as retiring every document, so each walk's selection, estimated to
-// answer one row, read every row still naming no node and sorted them, rather than one batch
-// through its index in its order: the block walk under the generic plan, and the block-reference
-// walk under both plan-cache modes (TestTheBackfillsWalksReadOnlyTheirBatch).
-func retiredDocumentOf(alias string) string {
-	return `coalesce((select true from artifact_retirements retired
-		where retired.artifact_id = ` + alias + `.artifact_id limit 1), false)`
-}

@@ -414,13 +414,14 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // its block selection (graphcensus.BlockRowsStatement), its read of a batch's rows again under the
 // owner locks (graphcensus.HeldBlockRowsStatement) and its stale mark's selection
 // (graphcensus.StaleDocumentsStatement) leave out every row of a document artifact_retirements
-// holds (RetireDocument). The retirement filter moves only retired documents in or out of what a
-// statement answers, and no pass of this build writes a retired document's rows, so the documents
-// a pass of rule 1 marks for work it can do stay the same, and a build of either text beside the
-// other reads rule 1's cursors, horizons and marks rightly. The digest moved from
+// holds (RetireDocument). The filter moves only retired documents, which take no new version
+// (retiredWriteRefusal), in or out of what the three statements answer, so the documents a pass of
+// rule 1 marks that are not retired stay the same, and a mark either build writes is one the other
+// build drains the same way: a build of either text beside the other reads rule 1's cursors,
+// horizons and marks rightly. The digest moved from
 // 2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700 to the one below,
 // 6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a: the statements of the digest
-// before with the filter (graphcensus' retiredDocumentOf) added to those three, and nothing else.
+// before with the filter (refs.DocumentRetired) added to those three, and nothing else.
 var markingStatementDigests = map[int]string{
 	1: "6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a",
 }
