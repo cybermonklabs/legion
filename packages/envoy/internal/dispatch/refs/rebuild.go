@@ -40,14 +40,23 @@ type Rebuild struct {
 // RebuildAll reparses every reference source with this build's whole grammar, the bare issue
 // keys, `#id`s and short ids it resolves against the database included (Mentions), and
 // reconciles refs with it, one transaction per source, so the index converges on what the live
-// write paths produce: the latest version of every document, every ask question, every comment
-// body, and every issue message (issue-less messages are never indexed), each read by
-// sourceText. An edge that survives keeps its created_at and source_seq; one the rebuild
-// introduces has no source_seq, since no event introduced it, and no current excerpt: a
+// write paths produce: the latest version of every document that is not retired, every ask
+// question, every comment body, and every issue message (issue-less messages are never indexed),
+// each read by sourceText. An edge that survives keeps its created_at and source_seq; one the
+// rebuild introduces has no source_seq, since no event introduced it, and no current excerpt: a
 // document mention's excerpt is cut from the document's tree, which only the document service
 // reads, so its reconciliation
 // (docs.Service.RunReferenceExcerptReconciliation) stores it. An edge that survives keeps its
 // payload, but StoredExcerpts hides it until the row has a current excerpt_version.
+//
+// A retired document (artifact_retirements, docs' RetireDocument) keeps its references as they
+// stood when it was retired: no pass of this build writes a retired document's refs rows, and the
+// orphan sweep leaves them too, since the document still stands. The read that decides is
+// replaceInTx's, under the document's owner lock, the lock the retirement takes, so a document
+// retired after the rebuild listed it is left as it is there. The document listing leaves out
+// the documents retired before it was read, with a probe of artifact_retirements' primary key
+// for each document, and decides nothing: it only spares the rebuild a transaction, and a wait on
+// an owner lock, for each of them. A retired document is counted in no Documents.
 //
 // A document's blocks and the mentions they hold are cut from its tree too, so the rebuild marks
 // every document owed a block index, which the block-index reconciliation
@@ -99,6 +108,7 @@ func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, 
 		{"artifact", `
 			select a.id::text from artifacts a
 			where exists (select 1 from artifact_versions v where v.artifact_id = a.id and v.markdown is not null)
+			  and not exists (select 1 from artifact_retirements x where x.artifact_id = a.id)
 			order by a.id`, &report.Documents},
 		{"ask", `select id::text from asks order by id`, &report.Asks},
 		{"comment", `select id::text from comments order by id`, &report.Comments},
@@ -268,7 +278,8 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 }
 
 // replaceInTx reconciles one source's refs with its text in a transaction of its own, and
-// reports false for a source gone since it was listed, whose edges the orphan sweep deletes.
+// reports false for a source gone since it was listed, whose edges the orphan sweep deletes, and
+// for a retired document, whose edges it leaves as they are.
 //
 // It reads the text under the lock every writer of that text takes, the source's owner lock
 // (readSourceUnderOwner), so this index of the text and a concurrent edit of it are ordered
@@ -287,6 +298,15 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 // It reads the source's own references alone, and its blocks wait for the block index RebuildAll
 // marks owed, so it settles the whole grammar's queue and leaves the forms queue owed
 // (replaceRefs).
+//
+// A retired document (artifact_retirements, docs' RetireDocument) keeps its references as they
+// stood when it was retired, so for a document it reads the retirement in a statement after the
+// text's, under the owner lock readSourceUnderOwner took. docs' RetireDocument takes the same lock
+// (lockArtifactOwner), and the lock is a transaction advisory lock held to this transaction's end,
+// so a retirement that committed before that read is read, and none commits until this
+// transaction ends. That read is the one that decides: RebuildAll's listing leaves retired
+// documents out, but it is read before this lock, so a document retired since passes it. A
+// retired document is answered false and nothing is written, as for a source gone.
 func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origins text.Origins) (bool, error) {
 	read, err := sourceRead(fromKind, fromID)
 	if err != nil {
@@ -302,6 +322,17 @@ func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origin
 	found, err := readSourceUnderOwner(ctx, tx, fromKind, fromID, read, &body, &author, new(time.Time))
 	if err != nil || !found {
 		return false, err
+	}
+	if fromKind == "artifact" {
+		// A probe of artifact_retirements' primary key, in the statement after the text's read,
+		// under the owner lock that read took (readSourceUnderOwner).
+		var retired bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from artifact_retirements where artifact_id = $1::uuid)`, fromID).Scan(&retired); err != nil {
+			return false, fmt.Errorf("read whether document %s is retired under its owner: %w", fromID, err)
+		}
+		if retired {
+			return false, nil
+		}
 	}
 	writer, err := writerOf(author)
 	if err != nil {
