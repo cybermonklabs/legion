@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -103,8 +106,9 @@ func (run shadowRun) item() map[string]any {
 
 // shadowServer is Dispatch with an App key and the merge bot's records, its GitHub listing
 // ci.yaml's merge-group runs and push runs of shadowRepo as groupRuns and pushRuns, newest first
-// as GitHub lists them, each listing holding the creation range it was asked for.
-func shadowServer(t *testing.T, records *shadowRecords, groupRuns, pushRuns []shadowRun) http.Handler {
+// as GitHub lists them, each listing holding the creation range it was asked for, and the
+// database it runs on.
+func shadowServer(t *testing.T, records *shadowRecords, groupRuns, pushRuns []shadowRun) (http.Handler, *store.Store) {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
@@ -131,18 +135,18 @@ func shadowServer(t *testing.T, records *shadowRecords, groupRuns, pushRuns []sh
 		}
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { githubtest.Unexpected(t, w, r) })
-	handler, _, _ := newTestServer(t, testServerOptions{
+	handler, database, _ := newTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)},
 		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP}),
 		mergeBot:      records,
 	})
-	return handler
+	return handler, database
 }
 
-// shadowOf reads the shadow report of shadowDay through the route.
-func shadowOf(t *testing.T, handler http.Handler) mergeBotShadowV2 {
+// shadowOf reads the shadow report of shadowDay through the route, as login.
+func shadowOf(t *testing.T, handler http.Handler, login string) mergeBotShadowV2 {
 	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow?repo="+shadowRepo+"&day="+shadowDay.Format(time.DateOnly), nil, "alice")
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow?repo="+shadowRepo+"&day="+shadowDay.Format(time.DateOnly), nil, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/merge-bot/shadow = %d %s, want 200", response.Code, response.Body.String())
 	}
@@ -226,7 +230,7 @@ func TestTheShadowReportAnswersEachMergeGroupRunWithItsMembersOutcomeAndCause(t 
 			shadowOutcome(16, mergebot.OutcomeLeftOwnFailure, shadowAt(31, 0), 105, "//packages/daemon:late_test"),
 		},
 	}
-	handler := shadowServer(t, records, []shadowRun{
+	handler, _ := shadowServer(t, records, []shadowRun{
 		{id: 101, sha: "g1", branch: "gh-readonly-queue/main/pr-12-base1", created: shadowAt(1, 0), conclusion: "success"},
 		{id: 102, sha: "g2", branch: "gh-readonly-queue/main/pr-14-base2", created: shadowAt(3, 0), conclusion: "failure"},
 		{id: 104, sha: "g4", branch: "gh-readonly-queue/main/pr-17-base2", created: shadowAt(5, 0), conclusion: "cancelled"},
@@ -234,15 +238,14 @@ func TestTheShadowReportAnswersEachMergeGroupRunWithItsMembersOutcomeAndCause(t 
 		{id: 103, sha: "g3", branch: "gh-readonly-queue/main/pr-15-base3", created: shadowAt(23, 50), conclusion: "failure"},
 	}, []shadowRun{{id: 201, sha: "m1", branch: "main", created: shadowAt(4, 0), conclusion: "success"}})
 
-	report := shadowOf(t, handler)
+	report := shadowOf(t, handler, "alice")
 
-	if ids := []int64{}; true {
-		for _, run := range report.Runs {
-			ids = append(ids, run.ID)
-		}
-		if !slices.Equal(ids, []int64{101, 102, 104, 105, 103}) {
-			t.Errorf("runs %v, want 101, 102, 104, 105, 103: oldest first", ids)
-		}
+	var ids []int64
+	for _, run := range report.Runs {
+		ids = append(ids, run.ID)
+	}
+	if !slices.Equal(ids, []int64{101, 102, 104, 105, 103}) {
+		t.Errorf("runs %v, want 101, 102, 104, 105, 103: oldest first", ids)
 	}
 	for id, want := range map[int64][]int{101: {11, 12}, 102: {13, 14}, 103: {15}, 104: nil, 105: {16}} {
 		if got := memberNumbers(shadowRunOf(t, report, id)); !slices.Equal(got, want) || (got == nil) != (want == nil) {
@@ -297,12 +300,12 @@ func TestTheShadowOfADayWhoseEveryMembershipIsUnknownFailsIt(t *testing.T) {
 			Members: []mergebot.Member{{Number: 11, Head: "h11"}}, LeftOut: []mergebot.LeftOut{}}},
 		reads: []mergebot.QueueRead{shadowQueueRead(shadowAt(0, 59), "another-group", 11)},
 	}
-	handler := shadowServer(t, records, []shadowRun{
+	handler, _ := shadowServer(t, records, []shadowRun{
 		{id: 101, sha: "g1", branch: "gh-readonly-queue/main/pr-11-base1", created: shadowAt(1, 0), conclusion: "success"},
 		{id: 102, sha: "g2", branch: "gh-readonly-queue/main/pr-12-base1", created: shadowAt(2, 0), conclusion: "failure"},
 	}, nil)
 
-	report := shadowOf(t, handler)
+	report := shadowOf(t, handler, "alice")
 
 	for _, run := range report.Runs {
 		if run.Members != nil {
@@ -357,20 +360,66 @@ func TestTheShadowReportNamesACIRunTheBotStarted(t *testing.T) {
 			Members: []mergebot.Member{{Number: 11, Head: "h11"}}, LeftOut: []mergebot.LeftOut{}}},
 		reads: []mergebot.QueueRead{shadowQueueRead(shadowAt(0, 59), "g1", 11)},
 	}
-	handler := shadowServer(t, records,
+	handler, _ := shadowServer(t, records,
 		[]shadowRun{{id: 101, sha: "g1", branch: "gh-readonly-queue/main/pr-11-base1", created: shadowAt(1, 0), conclusion: "success"}},
 		[]shadowRun{
 			{id: 201, sha: "m1", branch: "main", created: shadowAt(2, 0), conclusion: "success"},
 			{id: 202, sha: "s1", branch: mergeBotStagingBranches + "0193f0aa", created: shadowAt(3, 0)},
 		})
 
-	report := shadowOf(t, handler)
+	report := shadowOf(t, handler, "alice")
 
 	if len(report.BotRuns) != 1 || report.BotRuns[0].ID != 202 {
 		t.Errorf("bot runs %+v, want run 202 alone", report.BotRuns)
 	}
 	if len(report.Failures) != 1 || report.Failures[0].Kind != shadowBotRanCI || !strings.Contains(report.Failures[0].Detail, "202") {
 		t.Errorf("failures %+v, want the bot's CI run 202 named", report.Failures)
+	}
+}
+
+// TestTheShadowReportNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject: the report's groups
+// are answered to the projects the caller sees, resolved from its credential. PRIV is private to
+// alice: she reads #21's rank whole and #23's check, and bob, who does not see PRIV, reads #21 as
+// a known rank holding an issue and nothing of it, and #23 with its code and no check; #22, whose
+// issue is in the public PUB, reads whole to both. A handler that answered every caller as the
+// server's own viewer gives bob PRIV-7 and fails his half.
+func TestTheShadowReportNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t *testing.T) {
+	t.Parallel()
+	priority := 2
+	private := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", Priority: &priority, BoardRank: "a0"}
+	public := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PUB-3", Project: "PUB", Priority: &priority, BoardRank: "a1"}
+	records := &shadowRecords{
+		groups: []mergebot.Group{{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(0, 30), Size: 10, Mode: mergebot.ModePrint,
+			Members: []mergebot.Member{{Number: 21, Head: "h21", Rank: private}, {Number: 22, Head: "h22", Rank: public}},
+			LeftOut: []mergebot.LeftOut{{Number: 23, Rank: private, Reason: mergebot.LeftOutCheckNotPassed, Check: "e2e PRIV-23"}}}},
+		reads: []mergebot.QueueRead{shadowQueueRead(shadowAt(0, 59), "g1", 21, 22)},
+	}
+	handler, database := shadowServer(t, records,
+		[]shadowRun{{id: 101, sha: "g1", branch: "gh-readonly-queue/main/pr-22-base1", created: shadowAt(1, 0), conclusion: "success"}}, nil)
+	createTestProject(t, handler, "PUB", "PRIV")
+	seedExec(t, database, "PRIV made private to alice", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
+	wholePrivate := mergeBotRankV2{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", Priority: &priority, BoardRank: "a0"}
+	wholePublic := mergeBotRankV2{Known: true, HasIssue: true, IssueKey: "PUB-3", Project: "PUB", Priority: &priority, BoardRank: "a1"}
+
+	for _, row := range []struct {
+		login   string
+		private mergeBotRankV2
+		check   string
+	}{
+		{login: "alice", private: wholePrivate, check: "e2e PRIV-23"},
+		{login: "bob", private: mergeBotRankV2{Known: true, HasIssue: true}, check: ""},
+	} {
+		report := shadowOf(t, handler, row.login)
+		if len(report.Groups) != 1 || len(report.Groups[0].Members) != 2 || len(report.Groups[0].LeftOut) != 1 {
+			t.Fatalf("%s: groups %+v, want the one group of two members and one left out", row.login, report.Groups)
+		}
+		group := report.Groups[0]
+		if !reflect.DeepEqual(group.Members[0].Rank, row.private) || !reflect.DeepEqual(group.Members[1].Rank, wholePublic) {
+			t.Errorf("%s: ranks %+v and %+v, want %+v and %+v", row.login, group.Members[0].Rank, group.Members[1].Rank, row.private, wholePublic)
+		}
+		if want := (mergeBotLeftOutV2{Number: 23, Reason: "check_not_passed", Check: row.check}); group.LeftOut[0] != want {
+			t.Errorf("%s: left out %+v, want %+v", row.login, group.LeftOut[0], want)
+		}
 	}
 }
 

@@ -11,10 +11,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // mergeBotShadowReads is what GET /api/v2/merge-bot/shadow reads of the merge bot's records: the
@@ -111,10 +113,12 @@ type mergeBotShadowFailureV2 struct {
 }
 
 // getMergeBotShadow answers GET /api/v2/merge-bot/shadow: the bot's print-only day of a
-// repository beside GitHub's merge-group runs of it (mergeBotShadow). A Dispatch whose Deps hold
-// no merge bot records is 404 FEATURE_OFF, as a credential route on a Dispatch with no broker is;
-// one with no GitHub App key 503 GITHUB_APP_UNCONFIGURED; and a GitHub read that fails, or a
-// window GitHub lists short, 502 GITHUB_UNREADABLE naming the read.
+// repository beside GitHub's merge-group runs of it (mergeBotShadow), its groups answered to the
+// projects the caller sees, resolved once from its credential (access.Resolve, as the search
+// records' read resolves them). A Dispatch whose Deps hold no merge bot records is 404
+// FEATURE_OFF, as a credential route on a Dispatch with no broker is; one with no GitHub App key
+// 503 GITHUB_APP_UNCONFIGURED; and a GitHub read that fails, or a window GitHub lists short, 502
+// GITHUB_UNREADABLE naming the read.
 func (s *server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -127,7 +131,17 @@ func (s *server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.FeatureOff, "the merge bot's records are not configured on this Dispatch")
 		return
 	}
-	report, err := mergeBotShadow(r.Context(), s.deps.MergeBot, s.deps.GitHub, repo, day, s.clock().Now())
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	viewer, err := access.Resolve(r.Context(), s.deps.Store.Pool, caller)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	report, err := mergeBotShadow(r.Context(), s.deps.MergeBot, s.deps.GitHub, viewer, repo, day, s.clock().Now())
 	var unread *mergeBotGitHubUnread
 	switch {
 	case errors.Is(err, githubapp.ErrNoAppKey):
@@ -150,15 +164,16 @@ type mergeBotGitHubUnread struct {
 func (e *mergeBotGitHubUnread) Error() string { return "read " + e.what + ": " + e.err.Error() }
 func (e *mergeBotGitHubUnread) Unwrap() error { return e.err }
 
-// mergeBotShadow is repo's print-only day: the groups the bot recorded on day, the day's queue
-// reads and outcomes, and GitHub's merge-group runs of mergeBotShadowWorkflow created on day up
-// to now, oldest first, each with its members, its outcome and its cause. The runs are read from
-// GitHub in windows that each list whole (delivery.ListWorkflowEventRuns); a run's members and
-// its heads' outcomes are read from the day's records and those of the mergeBotShadowTail after
-// it, and from the day before where a run's merge group was read only then. bot_runs are the CI
-// runs the bot started: push runs of the workflow on a staging branch created on day. failures
-// names each reason the day fails as a print-only day.
-func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *githubapp.Client, repo string, day, now time.Time) (mergeBotShadowV2, error) {
+// mergeBotShadow is repo's print-only day as viewer may read it: the groups the bot recorded on
+// day (mergeBotGroupV2Of), the day's queue reads and outcomes, and GitHub's merge-group runs of
+// mergeBotShadowWorkflow created on day up to now, oldest first, each with its members, its
+// outcome and its cause. The runs are read from GitHub in windows that each list whole
+// (delivery.ListWorkflowEventRuns); a run's members and its heads' outcomes are read from the
+// day's records and those of the mergeBotShadowTail after it, and from the day before where a
+// run's merge group was read only then. bot_runs are the CI runs the bot started: push runs of
+// the workflow on a staging branch created on day. failures names each reason the day fails as a
+// print-only day.
+func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *githubapp.Client, viewer model.Viewer, repo string, day, now time.Time) (mergeBotShadowV2, error) {
 	end := day.Add(24 * time.Hour)
 	groups, err := reads.DayGroups(ctx, repo, day)
 	if err != nil {
@@ -215,7 +230,7 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 		Failures:   []mergeBotShadowFailureV2{},
 	}
 	for _, group := range groups {
-		report.Groups = append(report.Groups, mergeBotGroupV2Of(group))
+		report.Groups = append(report.Groups, mergeBotGroupV2Of(group, viewer))
 	}
 	for _, read := range queueReads {
 		report.QueueReads = append(report.QueueReads, mergeBotQueueReadV2Of(read))
