@@ -2,6 +2,7 @@ import { beforeAll, expect, test } from "bun:test";
 import { waitFor } from "@testing-library/react";
 import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 
+import { displayTree } from "../../__tests__/display-trees";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { drawnSources } from "./drawn-sources";
@@ -278,3 +279,27 @@ for (const [name, [initial, final]] of mutatingCases) {
     }
   });
 }
+
+// A caller may build a stored text's reading anew on each render, as a decision card cuts its
+// text below its heading (`textBelowHeading`), so the body is handed an equal tree in a new
+// object. The table a reader has scrolled must stay the node they scrolled; a new reading is a
+// new table. One reading is cloned rather than read twice, since each parse of a plain Markdown
+// text gives its blocks new ids. A stored text is drawn in the layout phase of the commit that
+// renders it once the engine has loaded (`renderWithEngine`), so any paint of a `rerender` has
+// landed when it returns.
+test("a body drawn again with the same text and reading keeps the table it drew, and a new reading draws a new one", async () => {
+  const drawn = "|A|B|\n|-|-|\n|1|2|";
+  const next = "|A|B|\n|-|-|\n|1|3|";
+  const reading = displayTree(drawn);
+  const view = renderWithQueries(<MarkdownBody markdown={drawn} tree={reading} />);
+  try {
+    const table = await view.findByRole("table");
+    view.rerender(<MarkdownBody markdown={drawn} tree={structuredClone(reading)} />);
+    expect(view.getByRole("table")).toBe(table);
+    view.rerender(<MarkdownBody markdown={next} tree={displayTree(next)} />);
+    expect(await view.findByText("3")).toBeInTheDocument();
+    expect(view.getByRole("table")).not.toBe(table);
+  } finally {
+    view.unmount();
+  }
+});
