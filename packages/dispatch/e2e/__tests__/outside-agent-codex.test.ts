@@ -228,7 +228,7 @@ if (argv[0] === "plugin") {
 if (argv[0] !== "--no-daemon") process.exit(2);
 const run = /codex-run (\\S+) /.exec(argv.at(-1) ?? "")?.[1] ?? "";
 const session = "codex-thread-" + run;
-const seen = ["ENVOY_URL", "DISPATCH_URL", "HOME", "AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_PROJECTS", "DISPATCH_TOKEN"];
+const seen = ["ENVOY_URL", "ENVOY_TOKEN_FILE", "DISPATCH_URL", "HOME", "AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_PROJECTS", "DISPATCH_TOKEN"];
 writeFileSync(join(state, "exec-" + run + ".json"), JSON.stringify({
   argv,
   cwd: process.cwd(),
@@ -503,6 +503,8 @@ interface CodexRun extends LegRun {
   readonly inside: string;
   readonly listener: string;
   readonly loginHome: string;
+  /** The file OUTSIDE_AGENT_TOKEN_FILE names. */
+  readonly agentTokenFile: string;
   /** How long the leg ran on after it wrote its last row (its TSV's last write), in ms. */
   readonly outlived: number;
 }
@@ -639,6 +641,15 @@ writeFileSync(join(prefix, "node_modules", ".package-lock.json"), ${JSON.stringi
   const loginHome = scratch("login-home");
   await Bun.write(join(loginHome, ".config", "legion", "device-login.json"), "{}");
   const listener = `http://127.0.0.1:${await closedPort()}`;
+  // What the public leg leaves in P2's HOME: the docs page's envoy.json, and the token's file.
+  const agentTokenFile = join(scratch("inputs"), "agent-token");
+  await Bun.write(agentTokenFile, "dsp_standInAgentToken\n");
+  await Bun.write(
+    join(loginHome, ".config", "legion", "envoy.json"),
+    JSON.stringify({
+      envoy: { url: listener, token: "dsp_standInAgentToken", inbound: "listener" },
+    })
+  );
   const inside = `http://127.0.0.1:${await closedPort()}`;
   const envoyVersion = scenario.envoyVersion === undefined ? release : scenario.envoyVersion;
   const rows = join(state, "rows.tsv");
@@ -654,6 +665,7 @@ writeFileSync(join(prefix, "node_modules", ".package-lock.json"), ${JSON.stringi
       OUTSIDE_DISPATCH_URL: `http://127.0.0.1:${await closedPort()}`,
       OUTSIDE_BROKER_URL: `http://127.0.0.1:${await closedPort()}`,
       OUTSIDE_LISTENER_URL: listener,
+      OUTSIDE_AGENT_TOKEN_FILE: agentTokenFile,
       ...(scenario.noInside === true ? {} : { OUTSIDE_INSIDE_DISPATCH_URL: inside }),
       OUTSIDE_PROJECT: "EXAMPLE",
       OUTSIDE_PERSON: person,
@@ -677,7 +689,7 @@ writeFileSync(join(prefix, "node_modules", ".package-lock.json"), ${JSON.stringi
   });
   // The leg writes each row to its TSV as it prints it, so the file's last write is its last row.
   const outlived = Date.now() - statSync(rows).mtimeMs;
-  return { code, stdout, stderr, state, inside, listener, loginHome, outlived };
+  return { code, stdout, stderr, state, inside, listener, loginHome, agentTokenFile, outlived };
 }
 
 /** The leg's run of `run`, as the stand-in codex recorded it as it started: its arguments, its
@@ -810,8 +822,11 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
         "gpt-5.5",
         expect.stringMatching(/^outside-e2e codex-run main /),
       ]);
+      // The plugin reads the edge's address and the agent token from the envoy.json in P2's
+      // HOME, as the docs page sets it up: no ENVOY_* variable.
       expect(main.env).toMatchObject({
-        ENVOY_URL: run.listener,
+        ENVOY_URL: null,
+        ENVOY_TOKEN_FILE: null,
         HOME: run.loginHome,
         AGENT_SECRETS_MACHINE_IDENTITY: "device-login",
         AGENT_SECRETS_PROJECTS: "EXAMPLE",
@@ -821,7 +836,10 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
       // sandbox mode or folder trust of its own, and the folder it started in is a git repository.
       expect(main.config).not.toMatch(/approval_policy|sandbox_mode|trust_level/);
       expect(main.git).toBe(true);
-      expect(execOf(run, "edge-refused").env.ENVOY_URL).toBe("http://127.0.0.1:1");
+      expect(execOf(run, "edge-refused").env).toMatchObject({
+        ENVOY_URL: "http://127.0.0.1:1",
+        ENVOY_TOKEN_FILE: run.agentTokenFile,
+      });
       expect(execOf(run, "inside").env.DISPATCH_URL).toBe(run.inside);
     },
     // The run, a bounded child under the Codex run's bound.

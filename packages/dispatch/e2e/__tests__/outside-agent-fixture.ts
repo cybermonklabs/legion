@@ -25,19 +25,7 @@ export const supportFiles = [
 /** The Codex leg's rows, in order, which the public leg prints after P10. */
 export const codexRows = ["C0", "C1", "C2", "C3", "C4", "C5", "C6", "C7"];
 /** The public leg's P rows and its Codex leg's C rows, in order. */
-export const publicRows = [
-  "P1",
-  "P2",
-  "P3",
-  "P4",
-  "P5",
-  "P6",
-  "P7",
-  "P8",
-  "P9",
-  "P10",
-  ...codexRows,
-];
+export const publicRows = ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P9", "P10", ...codexRows];
 
 /** A directory maker of a test file's own: `temporaryDirectories(...)`'s answer. */
 export type Scratch = (label: string) => string;

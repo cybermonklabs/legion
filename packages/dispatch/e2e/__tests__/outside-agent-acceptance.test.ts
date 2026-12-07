@@ -1,8 +1,9 @@
 /** What the two legs of the outside agent's acceptance print when a row's target is absent:
- *  `e2e/acceptance/outside-agent-public.sh` (rows P1-P10, the leg a runner on the public internet
- *  runs) and `e2e/acceptance/outside-agent-tailnet.sh` (the pins, the scratch project's issue,
- *  rows T1-T5, the public leg's rows, the public leg's own last word, the sweep, the pins at the
- *  end and the gate, the leg a developer box runs). Each leg prints a TSV on stdout, a header
+ *  `e2e/acceptance/outside-agent-public.sh` (rows P1-P7, P9 and P10, the leg a runner on the
+ *  public internet runs) and `e2e/acceptance/outside-agent-tailnet.sh` (the pins, the scratch
+ *  project's issue, rows T1-T5, the public leg's rows, the public leg's own last word, the sweep,
+ *  the pins at the end and the gate, the leg a developer box runs). Each leg prints a TSV on
+ *  stdout, a header
  *  `row want got verdict` and one line per row, and a row it could not run reads UNKNOWN with a
  *  `got` that names what it could not read. Every row UNKNOWN exits 2.
  *
@@ -67,9 +68,9 @@ import { closedPort } from "./outside-path-reach-fixtures";
 
 const { c1, m1, c2, m2 } = writeIds;
 
-/** The rows each leg prints, in order, after its header: the public leg's P1-P10, its
+/** The rows each leg prints, in order, after its header: the public leg's P rows, its
  *  revocations, its three T5 rows and its verdict; the tailnet leg's own rows, the public leg's
- *  P1-P10 as it read them, the public leg's own last word, the sweep, the pins at the end and the
+ *  P rows as it read them, the public leg's own last word, the sweep, the pins at the end and the
  *  gate. */
 const publicLegRows = [
   ...publicRows,

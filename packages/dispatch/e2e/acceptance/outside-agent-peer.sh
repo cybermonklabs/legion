@@ -13,9 +13,12 @@
 #   foreign_problem, foreign_in_project   see foreign_start.
 #
 # The Oh My Pi peer's input is Envoy cards from any session the edge admits into the project, so
-# it runs with nothing of this box but its model and its broker identity: `env -i`, a HOME of its
-# own that holds only the model's configuration and credential (peer_home_make), no OUTSIDE_*
-# variable, and no built-in tool (`--no-tools`), so sending Envoy messages is all it can do.
+# it runs with nothing of this box but its model, its broker identity and the agent token the edge
+# admits it on: `env -i`, a HOME of its own that holds only the model's configuration and
+# credential (peer_home_make), no OUTSIDE_* variable, and no built-in tool (`--no-tools`), so
+# sending Envoy messages is all it can do. The edge listener admits a Dispatch agent token alone,
+# so the peer, and the probe that finds it or stands in for it, present at the edge the token in
+# OUTSIDE_PEER_AGENT_TOKEN_FILE: an agent token of this box's person that lists the project.
 
 # The peer's instructions. It stamps nothing: the public leg times a card from its envelope's
 # `at`, which the peer's Envoy client sets as it sends, and this leg times what the peer is shown
@@ -30,7 +33,7 @@ peer_setup() {
   : >"$peer_seen"
   peer_tmux="$work/peer-tmux.sock"
   peer_sessions="$work/peer-sessions"
-  peer_problem=$(lacking OUTSIDE_LISTENER_URL)
+  peer_problem=$(lacking OUTSIDE_LISTENER_URL OUTSIDE_PEER_AGENT_TOKEN_FILE)
   [ -n "$peer_problem" ] || peer_problem=$(tool_problem bun)
   case $peer_kind in
     omp)
@@ -84,12 +87,12 @@ peer_home_make() {
     peer_problem="OUTSIDE_PEER_AGENT_DIR ($source) holds none of ${OUTSIDE_PEER_AGENT_FILES:-config.yml models.yml agent.db}, the model's configuration and credential the peer runs on"
 }
 
-# peer_env_make: peer_vars, the Oh My Pi peer's whole environment: its HOME, the edge listener,
-# the project its token names, and the broker client's identity settings of this box (every
-# AGENT_SECRETS_* but the projects, GCE_METADATA_HOST and XDG_RUNTIME_DIR), with the directory the
-# client reads a person's sign-in from pinned to this box's own, since the peer's HOME is another.
-# OUTSIDE_PEER_ENV names any other variable the model needs, such as a provider's key, passed as
-# it is.
+# peer_env_make: peer_vars, the Oh My Pi peer's whole environment: its HOME, the edge listener and
+# the file of the agent token it presents there (ENVOY_TOKEN_FILE), the project its token names,
+# and the broker client's identity settings of this box (every AGENT_SECRETS_* but the projects,
+# GCE_METADATA_HOST and XDG_RUNTIME_DIR), with the directory the client reads a person's sign-in
+# from pinned to this box's own, since the peer's HOME is another. OUTSIDE_PEER_ENV names any
+# other variable the model needs, such as a provider's key, passed as it is.
 peer_env_make() {
   local name
   peer_vars=(
@@ -100,6 +103,7 @@ peer_env_make() {
     "OMP_SKIP_SETUP=1"
     "ENVOY_URL=${OUTSIDE_LISTENER_URL:-}"
     "ENVOY_INBOUND=listener"
+    "ENVOY_TOKEN_FILE=${OUTSIDE_PEER_AGENT_TOKEN_FILE:-}"
     "AGENT_SECRETS_SIGNIN_DIR=${AGENT_SECRETS_SIGNIN_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-secrets/signins}"
     "AGENT_SECRETS_PROJECTS=$project"
   )
@@ -181,6 +185,7 @@ peer_start() {
       [ -n "$ready" ] || break
       peer=$(json_field at_dir "$(env -i "${probe_env[@]}" AGENT_SECRETS_PROJECTS="$project" \
         OUTSIDE_PROBE_SESSION="outside-e2e-peer-finder-$nonce" OUTSIDE_LISTENER_URL="$OUTSIDE_LISTENER_URL" \
+        OUTSIDE_AGENT_TOKEN_FILE="$OUTSIDE_PEER_AGENT_TOKEN_FILE" \
         OUTSIDE_DISPATCH_URL="http://127.0.0.1:1" bun "$here/outside-agent-probe.ts" sessions "$peer_dir" \
         2>>"$work/probe.log" </dev/null)")
       [ -z "$peer" ] || [ "$peer" = null ] || break
@@ -200,6 +205,7 @@ peer_start() {
     say "starting the scripted peer $peer at $OUTSIDE_LISTENER_URL"
     env -i "${probe_env[@]}" AGENT_SECRETS_PROJECTS="$project" OUTSIDE_PROBE_SESSION="$peer" \
       OUTSIDE_LISTENER_URL="$OUTSIDE_LISTENER_URL" OUTSIDE_DISPATCH_URL="http://127.0.0.1:1" \
+      OUTSIDE_AGENT_TOKEN_FILE="$OUTSIDE_PEER_AGENT_TOKEN_FILE" \
       bun "$here/outside-agent-probe.ts" peer >"$work/peer.log" 2>&1 </dev/null &
     background="$background $!"
     deadline=$(($(now) + 60))
@@ -231,15 +237,15 @@ peer_stop() {
 # OUTSIDE_FOREIGN_PROJECT alone, a project of this box's person other than the edge's: a token
 # naming none carries every project of the person, the edge's among them. That holds only where
 # this box's clients trade as its person (a sign-in or a device login); a machine trading for
-# itself names the projects its entry decides. So the probe also presents that token to the edge,
-# whose admission (E1) is a check apart from the session list P6 reads: an edge that admits it
-# holds that session in the project, and then P6's absence cannot be asked (foreign_in_project).
-# Sets foreign_problem, empty when the session is listed at the private listener and refused at
-# the edge, and foreign_in_project.
+# itself names the projects its entry decides. So the probe also reads the projects the private
+# listener records for that session: where they name the edge's project, the edge rightly shows
+# that session to the agent token, and P6's absence cannot be asked (foreign_in_project).
+# Sets foreign_problem, empty when the session is listed at the private listener under projects
+# that do not name the edge's, and foreign_in_project.
 foreign_start() {
   local deadline
   foreign_in_project=''
-  foreign_problem=$(lacking OUTSIDE_INTERNAL_LISTENER_URL OUTSIDE_FOREIGN_PROJECT OUTSIDE_LISTENER_URL)
+  foreign_problem=$(lacking OUTSIDE_INTERNAL_LISTENER_URL OUTSIDE_FOREIGN_PROJECT)
   [ -n "$foreign_problem" ] || [ "${OUTSIDE_FOREIGN_PROJECT:-}" != "$project" ] ||
     foreign_problem="OUTSIDE_FOREIGN_PROJECT names $project, the edge's own project"
   [ -n "$foreign_problem" ] || foreign_problem=$(tool_problem bun)
@@ -250,7 +256,7 @@ foreign_start() {
   env -i "${probe_env[@]}" OUTSIDE_PROBE_SESSION="$peer" \
     OUTSIDE_LISTENER_URL="http://127.0.0.1:1" OUTSIDE_DISPATCH_URL="http://127.0.0.1:1" \
     OUTSIDE_FOREIGN_LISTENER_URL="$OUTSIDE_INTERNAL_LISTENER_URL" \
-    OUTSIDE_FOREIGN_EDGE_URL="$OUTSIDE_LISTENER_URL" OUTSIDE_FOREIGN_PROJECT="$OUTSIDE_FOREIGN_PROJECT" \
+    OUTSIDE_FOREIGN_PROJECT="$OUTSIDE_FOREIGN_PROJECT" OUTSIDE_PROJECT="$project" \
     bun "$here/outside-agent-probe.ts" foreign >"$work/foreign.log" 2>&1 </dev/null &
   background="$background $!"
   deadline=$(($(now) + 60))
@@ -259,11 +265,11 @@ foreign_start() {
     pause
   done
   case $(cat "$work/foreign.log") in
-    *'"foreign":"'*'"registered":2'*'"listed":true'*'"edge_admits":false'*) ;;
-    *'"foreign":"'*'"registered":2'*'"listed":true'*'"edge_admits":true'*)
-      foreign_in_project="the edge admits the token of $peer-foreign ($(text_of "$work/foreign.log")), so that session is in $project, and its absence from the list cannot be asked: its token names ${OUTSIDE_FOREIGN_PROJECT:-} only where this box trades as its person, not as a machine whose entry decides its projects"
+    *'"foreign":"'*'"registered":2'*'"listed":true'*'"in_project":false'*) ;;
+    *'"foreign":"'*'"registered":2'*'"listed":true'*'"in_project":true'*)
+      foreign_in_project="the private listener records $peer-foreign under $project ($(text_of "$work/foreign.log")), so the edge rightly shows it to the agent token, and its absence from the list cannot be asked: its token names ${OUTSIDE_FOREIGN_PROJECT:-} only where this box trades as its person, not as a machine whose entry decides its projects"
       foreign_problem=$foreign_in_project
       ;;
-    *) foreign_problem="the session $peer-foreign was not registered and listed at $OUTSIDE_INTERNAL_LISTENER_URL, with the edge's answer to its token read: $(text_of "$work/foreign.log")" ;;
+    *) foreign_problem="the session $peer-foreign was not registered and listed at $OUTSIDE_INTERNAL_LISTENER_URL with the projects it is recorded under read: $(text_of "$work/foreign.log")" ;;
   esac
 }

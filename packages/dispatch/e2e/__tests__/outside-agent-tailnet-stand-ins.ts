@@ -859,6 +859,7 @@ exit ${standIns.publicExit ?? 0}
   const revision = script(join(inputs, "revision.sh"), `#!/bin/sh\necho ${repo.built}\n`);
   writeFileSync(join(inputs, "cookie"), "session=full\n");
   writeFileSync(join(inputs, "token"), `${fullToken}\n`);
+  writeFileSync(join(inputs, "peer-agent-token"), "dsp_standInPeerAgentToken\n");
   const dispatch = standInDispatch(state, standIns.controls, repo, standIns.serving ?? "pinned");
   try {
     if (standIns.failAfterDispatch === true) {
@@ -910,6 +911,7 @@ exit ${standIns.publicExit ?? 0}
         : {
             OUTSIDE_PEER: "probe",
             OUTSIDE_LISTENER_URL: `http://127.0.0.1:${listenerPort}`,
+            OUTSIDE_PEER_AGENT_TOKEN_FILE: join(inputs, "peer-agent-token"),
             OUTSIDE_OWNER_REMOVE_COMMAND: `sh ${remove}`,
           }),
     };

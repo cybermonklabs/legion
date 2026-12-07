@@ -706,6 +706,12 @@ Each item below names a script, then what it proves.
   That installs Chrome Headless Shell 156.0.8078.4 under that directory, and a run that exports the same `PLAYWRIGHT_BROWSERS_PATH` launches it with no `executablePath` of its own.
   No script CI runs downloads it
 
+- `envoy-edge-agent-token.sh`
+
+  an outside person's agent, set up from the docs page's block with only a Dispatch agent token and the edge listener's address, sends to a role of its token's project through the edge and receives the answer of an in-house session there, under `env -i` with no tailnet variable, as each plugin's own code under its stand-in host (or the real hosts with `--real-hosts`);
+  the edge refuses no token, a broker token, another project's token, every GitHub topic and another token's session, and stops an open stream's delivery of a project within 60 s of its revoke or its removal from the token, measured;
+  [its section](#envoy-edge-agent-tokensh) has the rows.
+
 - `with-managed-settings.sh`
 
   runs a command with a managed-settings file at `/etc/claude-code/managed-settings.json`, on a machine whose `/etc` this account cannot write, which is what a proof of a Claude Code guard that only managed settings seat needs.
@@ -4804,6 +4810,62 @@ Each exits 1.
 By default it needs `go` (unless `--binaries`, passed on to dev-stack.sh, names the stack's binaries), `bun` with this checkout's `node_modules`, `psql`, `curl`, `jq` and `python3`, and no model, container or credential, so `e2e.yaml` runs it on a hosted runner; `--real-hosts` needs `npm` and `tmux` too.
 No `AGENT_SECRETS_*`, `DISPATCH_*`, `ENVOY_*`, `NATS_*`, `OMP*`, `PI_*`, `ANTHROPIC_*`, `CLAUDE_*`, `CODEX_*` or `OPENAI_*` variable of the caller reaches anything the run starts; with `--real-hosts` each model key reaches its hosts' environments alone, never an argv.
 Exit status: 0 every check passed; 1 a check failed (`FAIL <check>: …`); 2 refused (an input or tool is missing, a pin does not match, or the stack or a client did not start).
+
+## envoy-edge-agent-token.sh
+
+```sh
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  bash scripts/e2e/envoy-edge-agent-token.sh [--real-hosts] [--binaries <dir>]     # → "envoy-edge-agent-token: 10 of 10 checks passed (hosts: plugins)", exit 0
+```
+
+The live proof of dispatch://INFRA-8301's check `c-edge-client` (R5), with rows of R1 to R3: an outside person's agent, set up from the docs page alone, sends and receives through the edge listener with only a Dispatch agent token and the edge's address, and the edge serves that token only the projects Dispatch says it sees now.
+
+The stack is `packages/envoy/scripts/dev-stack.sh --callout --edge`: the brokers running the NATS auth service, the shared listener, Dispatch, `nats-server` behind the auth service, and the edge listener, which forwards each session route to the shared listener and opens one hub connection for each session's relay socket, each the process production runs, built from this checkout.
+`packages/envoy/scripts/lib/callout-stack.sh`'s header says what `--edge` sets, and none of the edge's settings names a project.
+
+In Dispatch the script makes, as the stack's administrator, a private project P (`PEDGE`) and a second private project P2 (`SEDGE`) whose access lists name a limited member L, a private project R (`REDGE`) whose list names another limited member M, a public project Q (`QEDGE`) whose list names neither, and an issue in P and one in P2.
+L mints four agent tokens in its own browser session: T and T2 listing P, T-revoke listing P, and T-remove listing P and P2; M mints T-R listing R.
+Dispatch's whoami must answer each token its id and exactly those projects before any row runs.
+A project is made private by an SQL write of its row and its access list, the stand-in `packages/envoy/scripts/project-secrets-check.sh` uses until the private switch ships, since `PATCH /api/v1/projects/<key>/access` answers `409 PRIVATE_PROJECTS_OFF`;
+Dispatch's trigger hears the write, its reconcile writes `envoy_private_projects` within 15 s, and every session starts once 20 s have passed.
+The limited members are made by the administrator's `PUT /api/v2/members/<email>`.
+
+An in-house session S of P answers what it receives: this checkout's Oh My Pi extension under the stand-in host its suite drives (`packages/pi-envoy/scripts/role-takeover/omp-client.ts`), on the shared listener with its bearer, connected to the hub with a broker token of its own, and holding P's role `PEDGE.edge-answerer`.
+The clients at the edge are each plugin's own code under its stand-in host: the Oh My Pi extension (`omp-client.ts`) and Claude Code's channel server under a stand-in `claude` that plays the Legion inbox (`role-takeover/claude-client.ts --inbox`).
+Each starts under `env -i` with no Envoy, Dispatch, broker, NATS or tailnet variable, only the stand-in host's own, and reads the docs block and nothing else:
+the fenced JSON block of `docs/site/src/content/docs/dispatch/for-agents.md` on the line after `<!-- e2e: envoy-edge-agent-token -->`, with its two values, `envoy.url` and `envoy.token`, replaced by the edge's address and the row's token, written where the host reads it (`~/.config/legion/envoy.json` for Oh My Pi, `$CLAUDE_CONFIG_DIR/envoy.json` for Claude Code).
+A page with no such block refuses the run, naming the marker.
+
+`--real-hosts`, run by hand on a Legion pod or any box given the pins and the model route, runs the two receives rows on the hosts themselves, as `nats-callout-sessions.sh --real-hosts` runs them:
+the pinned Oh My Pi in RPC mode with this checkout's pi-envoy packed as the release packs it, and the pinned Claude Code under `legion claude-bridge` (built from this checkout) with this checkout's claude-envoy, each told by a prompt to call `envoy_publish`, as the docs page's step 4 tells a person to tell their agent.
+It takes that script's model route and pins for those two hosts: `LEGION_E2E_MODEL_BASE_URL`, `LEGION_E2E_MODEL_KEY_FILE` (preflighted), `LEGION_E2E_MODEL_ID`, `LEGION_E2E_CLAUDE_MODEL`, `LEGION_E2E_OMP_PATH` and `LEGION_E2E_CLAUDE_CODE_PIN`, and a missing input refuses the run, naming it.
+Every other row's clients are the stand-in hosts in both modes, since each drives its plugin's tools at a moment of the row's choosing and reads what its host shows with the time it showed it.
+
+| check | what it holds |
+| :--- | :--- |
+| `receives (omp)`, `receives (claude)` | the client publishes to P's role (`notifications.role.PEDGE.edge-answerer`) with its plugin's `envoy_publish`, S shows the message, S answers with `envoy_send` to the client's session, and the host shows the answer within 45 s |
+| `github-refused` | a registration through the edge with T following one repository's GitHub topic, and one following `notifications.github.>`, each `403` with the reason `github_not_served` |
+| `refused-no-token` | `POST /v1/interests/subscribe`, `GET /v1/sessions`, `POST /v1/messages/send`, `POST /v1/messages/publish` and `GET /v1/roles/<role>` at the edge with no `Authorization` each `401 {"error":"unauthorized"}`, naming no session and no project, and the relay socket's upgrade refused `401`; the shared listener's registry holds no session of those requests, and S shows nothing of them |
+| `refused-broker-token` | a broker access token of the stack's pod, with a fresh DPoP proof for each request (`packages/envoy-client`'s `brokerCredential`), which the shared listener admits (`GET /v1/sessions` 200, the control), is refused `401 {"error":"unauthorized"}` at the edge on `GET /v1/sessions` and `POST /v1/interests/subscribe`, and its relay socket's upgrade refused `401` |
+| `not-bound` | T2's registration through the edge naming the session T's client registered is refused `403 session_not_bound`, and so is T2's relay socket of it; a client of the docs block with T2 under that session's id shows none of the message S sends the session, which T's client shows (the control) |
+| `revoke-stops-delivery` | a client with T-revoke follows P's issue while the administrator comments on it every 2 s; T-revoke is revoked in Dispatch at T (`DELETE /api/v1/me/agent-tokens/<id>`); the last comment of P the host shows came before T+60 s, measured from the revoke's request to the first time the host showed it, the host read about every second, and comments of P went on being stored past T+60 s |
+| `project-removed-stops-delivery` | the same for a client with T-remove following P's and P2's issues, when P is taken off T-remove's list at T (`PATCH /api/v1/me/agent-tokens/<id>`); P2's comments still reach the host in the ten seconds before T+60 s, so the stop is P's alone |
+| `refused-other-project` | T-R, which sees only R, is refused P's issue topic (`403 topic_not_in_project`) and a publish to P's role (`403`), and its session list names no session of P; the docs block's client with T-R, which tried both through its own tools, shows nothing at the end of the run, P's comments having flowed meanwhile, and S never shows its message |
+| `hub-admits-edge-sessions` | the hub's connection list (`/connz?auth=true&state=all`) names, for every edge session that held a relay socket, a connection the auth service admitted as `edge-session/<the edge's machine id>/<session>`; every connection named `edge-session/` is the edge's for a session of this run; no connection opened since the edge's clients started is a static user's (a name with no `/`), and none names the edge's machine as any other user |
+
+The negative control `ENVOY_EDGE_CONTROL=no-token` starts every client at the edge from the docs block with `envoy.token` taken out, so its inbound is off and it registers nothing:
+both receives FAIL, and so do `not-bound`'s control, the two timing rows, since no frame flows before the change, and `hub-admits-edge-sessions`, since no edge session holds a connection.
+The run then exits 1.
+
+| input | default | meaning |
+| :--- | :--- | :--- |
+| `LEGION_TEST_PG_DSN`, else `DATABASE_URL` | none: refused | the Postgres server dev-stack.sh creates its two databases on and drops on exit |
+| `ENVOY_EDGE_CONTROL` | unset | `no-token`, the negative control |
+| `ENVOY_EDGE_EVIDENCE_DIR` | a fresh directory under `TMPDIR` | kept and printed: `dev-stack.log`, `stack-logs/` (every server's log, the edge's `edge.log` among them), `client-logs/` (each client's stdout and stderr and the channel server's stderr), `docs-block.json` (the block as the page holds it), `envoy-json/` (each client's `envoy.json`, its token named by the token's id alone), `answers/` (each answer the checks read: Dispatch's setup and whoami answers, each edge answer, the socket probes, the broker token's answers and `/connz` before and after) and, with `--real-hosts`, `sessions/` (each host's transcript and logs); no file of it holds a token |
+
+By default it needs `go` (unless `--binaries`, passed on to dev-stack.sh, names the stack's binaries), `bun` with this checkout's `node_modules`, `psql`, `curl`, `jq` and `python3`, and no model, container or credential, so `e2e.yaml` runs it on a hosted runner; `--real-hosts` needs `npm` too.
+No `AGENT_SECRETS_*`, `DISPATCH_*`, `ENVOY_*`, `NATS_*`, `OMP*`, `PI_*`, `ANTHROPIC_*`, `CLAUDE_*` or `OPENAI_*` variable of the caller reaches anything the run starts; every token the run mints stays in files of its scratch directory, read by each request (`curl -H @file`) and never in an argv, and the scratch directory is removed at the end.
+Exit status: 0 every check passed; 1 a check failed (`FAIL <check>: …`); 2 refused (an input or tool is missing, the docs block cannot be read, a pin does not match, or the stack, Dispatch's people, projects and tokens, S or a client did not start).
 
 ## forward-count.sh
 

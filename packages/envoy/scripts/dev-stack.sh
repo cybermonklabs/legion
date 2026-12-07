@@ -139,6 +139,12 @@
 # With --callout the hub runs behind the NATS auth service, in two brokers, which
 # scripts/callout-check.sh drives; scripts/lib/callout-stack.sh's header says what that adds. It
 # is refused beside --project-access, since the airlock proxy's front points at one broker's proxy.
+# --edge, beside --callout and never without it (exit 2 before anything is created or started),
+# also starts the edge listener an outside person's agent reaches Envoy through with a Dispatch
+# agent token, on a port of its own, and has the brokers ask this run's Dispatch about each agent
+# token an edge connection presents (BROKER_PROJECT_ACCESS_URL), with Dispatch admitting the
+# broker's account as --project-access has it but with no airlock; callout-stack.sh's header says
+# what it sets, and scripts/e2e/envoy-edge-agent-token.sh drives it.
 #
 #   LEGION_TEST_PG_DSN=... bash scripts/dev-stack.sh    # a Legion pod: the variable is already set
 #   LEGION_TEST_PG_DSN=... bash scripts/dev-stack.sh \  # a Legion pod, with the binaries
@@ -185,7 +191,7 @@ DEFAULT_READINESS_REQUEST_SECONDS=5
 
 usage() {
   cat <<'EOF'
-Usage: dev-stack.sh [--database-url <postgres url>] [--binaries <dir>] [--callout]
+Usage: dev-stack.sh [--database-url <postgres url>] [--binaries <dir>] [--callout [--edge]]
                     [--project-access] [--approve [--approve-allow-all]]
                     [--broker-bin <file>] [--dispatch-bin <file>] [--help]
 
@@ -203,6 +209,15 @@ that is not an executable file, is refused, naming each, before anything is crea
 
 With --callout, run the hub behind the NATS auth service in two brokers, and the listener and
 Dispatch with NATS service tokens rather than no credential.
+
+With --edge, beside --callout, also run the edge listener an outside person's agent reaches
+Envoy through with a Dispatch agent token, on a port of its own, forwarding each session route to
+the listener: the brokers list it as an edge-session entry and ask this run's Dispatch about each
+agent token (BROKER_PROJECT_ACCESS_URL, with a token of the broker's own account for Dispatch's
+audience), Dispatch admits that account to its access routes and names the signed-in person its
+administrator, and the listener admits an agent token on a request the edge forwards
+(ENVOY_EDGE_ACCOUNTS, ENVOY_AGENT_TOKEN_DISPATCH_URL, ENVOY_EDGE_HOP_OIDC_*). It starts no
+airlock. --edge without --callout is refused with exit 2 before anything is created or started.
 
 With --project-access, the broker asks this run's Dispatch whether a project is private and who
 may see it (BROKER_PROJECT_ACCESS_URL, with a token of its own account for Dispatch's audience),
@@ -236,6 +251,7 @@ EOF
 }
 
 CALLOUT=false
+EDGE=false
 DATABASE_URL_OPTION=""
 BINARIES_OPTION=""
 PROJECT_ACCESS=false
@@ -259,6 +275,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --callout)
       CALLOUT=true
+      shift
+      ;;
+    --edge)
+      EDGE=true
       shift
       ;;
     --binaries)
@@ -312,9 +332,15 @@ done
 # --- --callout starts two brokers with one set of settings, and --project-access names the airlock
 # proxy by one front, which it points at the first broker's proxy alone (project_access_proxy_check),
 # so nothing would reach the second broker's proxy. The pair is refused here, before anything is
-# created or started. ---
+# created or started. --edge, which gives the brokers Dispatch's project access with no airlock,
+# runs beside --callout alone: its edge listener's connections are admitted by the auth service,
+# which only --callout runs. ---
 if [ "$CALLOUT" = true ] && [ "$PROJECT_ACCESS" = true ]; then
   echo "dev-stack: --callout and --project-access cannot run together: the airlock proxy's front points at the first broker's proxy alone, and --callout starts two" >&2
+  exit 2
+fi
+if [ "$EDGE" = true ] && [ "$CALLOUT" != true ]; then
+  echo "dev-stack: --edge needs --callout: the edge listener's session connections are admitted by the NATS auth service, which only --callout runs" >&2
   exit 2
 fi
 if [ "$APPROVE" = true ] && { [ "$CALLOUT" = true ] || [ "$PROJECT_ACCESS" = true ]; }; then
@@ -670,6 +696,7 @@ cleanup() {
   trap - EXIT
   trap '' HUP INT TERM PIPE
   set +e
+  stop_bounded 'the edge listener' "$EDGE_PID"
   stop_bounded dispatch "$DISPATCH_PID"
   stop_bounded listener "$LISTENER_PID"
   stop_bounded 'the listener port keeper' "$LISTENER_KEEPER_PID"
@@ -1128,6 +1155,9 @@ await dispatch "$DISPATCH_PID" "$DISPATCH_LOG" "$DISPATCH_LOG" 'the address it s
 DISPATCH_URL="http://$awaited"
 await dispatch "$DISPATCH_PID" "$DISPATCH_LOG" "$DISPATCH_URL/api/v1" 'its route index answering' answered_at
 echo "dev-stack: dispatch $DISPATCH_URL" >&2
+# --- With --edge, the edge listener, once the listener it forwards to and Dispatch both serve
+# (callout_start_edge); without the option nothing starts. ---
+callout_start_edge
 
 # --- The stand-in for a Compute Engine metadata server, written here and started by whoever
 # wants it. This stack has no cloud, so a machine's Google identity token comes from the one
@@ -1449,11 +1479,13 @@ restart_listener() {
 # The stack stands until it is interrupted or any one of its processes stops; either way the trap
 # above stops the rest and drops the databases. The second broker is not one of them: with
 # --callout it is the replica scripts/callout-check.sh kills to show a stopped replica delays no
-# connection, so the stack outlives it. A restart signal ends the wait too, its trap having
-# recorded the request (which leaves `stopped` unset): each restart asked for runs, and the wait
-# starts again over the new pids. A one-second tick is among the pids waited on, so a request whose
-# signal landed between the look at RESTARTS and the start of the wait runs a second later rather
-# than at the next signal.
+# connection, so the stack outlives it. The edge listener is, with --edge. A restart signal ends
+# the wait too, its trap having recorded the request (which leaves `stopped` unset): each restart
+# asked for runs, and the wait starts again over the new pids. A one-second tick is among the pids
+# waited on, so a request whose signal landed between the look at RESTARTS and the start of the
+# wait runs a second later rather than at the next signal.
+edge_pids=()
+[ -z "$EDGE_PID" ] || edge_pids=("$EDGE_PID")
 while :; do
   requested="$RESTARTS"
   RESTARTS=""
@@ -1464,7 +1496,7 @@ while :; do
   ticker=$!
   status=0
   wait -n -p stopped "$ticker" "$KEEPER_PID" "$LISTENER_KEEPER_PID" "$ISSUER_PID" "$NATS_PID" \
-    "$BROKER_PID" "$LISTENER_PID" "$DISPATCH_PID" || status=$?
+    "$BROKER_PID" "$LISTENER_PID" "$DISPATCH_PID" "${edge_pids[@]}" || status=$?
   case "${stopped:-}" in
     "" | "$ticker") ;;
     *) break ;;
