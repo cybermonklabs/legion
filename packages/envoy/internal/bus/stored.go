@@ -348,7 +348,7 @@ func (c *Client) requestConfirmed(ctx context.Context, subject string, data []by
 		defer cancel()
 	}
 	if err := c.ensureConnWithContext(ctx); err != nil {
-		return nil, err
+		return nil, closedIfStopped(err)
 	}
 	watch, read := c.watchConnectionWithin(ctx)
 	if !read {
@@ -368,6 +368,9 @@ func (c *Client) requestConfirmed(ctx context.Context, subject string, data []by
 // was waiting in the inbox, ends the inbox off the caller's goroutine.
 func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, subject string, data []byte) (*nats.Msg, error) {
 	conn, life := watch.conn, watch.life
+	if !lifeCurrent(life) {
+		return nil, fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, true))
+	}
 	inbox := conn.NewInbox()
 	replies, err := conn.SubscribeSync(inbox)
 	if err != nil {
@@ -389,8 +392,8 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, subjec
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, cmp.Or(err, ctxErr)
 		}
-		if lostWithConnection(waitCtx) {
-			return nil, fmt.Errorf("bus: request to %q: %w", subject, ErrRequestLostWithConnection)
+		if lost, named := watch.lossOf(ctx, waitCtx, waitErr); named {
+			return nil, fmt.Errorf("bus: request to %q: %w", subject, lost)
 		}
 		return nil, waitErr
 	}
@@ -441,13 +444,16 @@ func (c *Client) RequestCore(ctx context.Context, subject, reply string, header 
 		defer cancel()
 	}
 	if err := c.ensureConnWithContext(ctx); err != nil {
-		return nil, err
+		return nil, closedIfStopped(err)
 	}
 	watch, read := c.watchConnectionWithin(ctx)
 	if !read {
 		return nil, reconnectWaitEnded(ctx)
 	}
 	conn, life := watch.conn, watch.life
+	if !lifeCurrent(life) {
+		return nil, fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, true))
+	}
 	replies := make(chan *nats.Msg, nats.RequestChanLen)
 	subscription, err := conn.ChanSubscribe(reply, replies)
 	if err != nil {
@@ -476,7 +482,7 @@ func (c *Client) RequestCore(ctx context.Context, subject, reply string, header 
 			return nil, cmp.Or(err, ctxErr)
 		}
 		if lostWithConnection(waitCtx) {
-			return nil, fmt.Errorf("bus: request to %q: %w", subject, ErrRequestLostWithConnection)
+			return nil, fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, false))
 		}
 		return nil, waitCtx.Err()
 	}

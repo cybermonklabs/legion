@@ -1,5 +1,3 @@
-//go:build infra8447pending
-
 package bus
 
 import (
@@ -19,7 +17,7 @@ func TestALostConnectionEndsOnlyTheRequestsItCutOff(t *testing.T) {
 	client, hold := heldClient(t)
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
-	answered, err := Request(ctx, client, func(ctx context.Context) (string, error) { return "answer", nil })
+	answered, err := RequestOnConnection(ctx, client, func(ctx context.Context) (string, error) { return "answer", nil })
 	if err != nil || answered != "answer" {
 		t.Fatalf("a request that answered returned %q, %v", answered, err)
 	}
@@ -29,7 +27,7 @@ func TestALostConnectionEndsOnlyTheRequestsItCutOff(t *testing.T) {
 		return connected, connected
 	})
 	for {
-		_, err := Request(ctx, client, func(ctx context.Context) (*nats.StreamInfo, error) {
+		_, err := RequestOnConnection(ctx, client, func(ctx context.Context) (*nats.StreamInfo, error) {
 			return client.js.StreamInfo(Stream, nats.Context(ctx))
 		})
 		if err == nil {

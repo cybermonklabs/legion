@@ -531,12 +531,12 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 // shared response subscription until its own MaxWait and fail no request its connection drops
 // (it fails only the pending flushes, and only ForceReconnect and a close clear the requests),
 // while the server dropped the request or its answer with that connection, so no answer will
-// come; the caller sends it again on the connection once it is back. A ForceReconnect, which
-// leaves the connection open, clears the requests, and nats.go fails the waiting call itself with
-// nats.ErrDisconnected: that call is lost with its connection too, and BoundedOn answers it so
-// (cutOffByForceReconnect). A close, and so the replacement that follows one, is the exception:
-// it clears the requests, and nats.go fails the waiting call itself with nats.ErrConnectionClosed
-// before it reports the close, so BoundedOn may answer true with that error instead.
+// come; the caller sends it again on the connection once it is back. A ForceReconnect and a close
+// of the running client's connection clear the requests, and nats.go fails the waiting call itself
+// with nats.ErrDisconnected or nats.ErrConnectionClosed: that call is lost with its connection too,
+// and BoundedOn answers it so (closedUnder), unanswered. A stopped client's close answers
+// nats.ErrConnectionClosed, answered, and so does a call on a handle of a connection the client
+// has replaced (ErrRequestLostWithConnection).
 //
 // Everything else is Bounded's: call starts only once kv's connection can take it, waiting within
 // ctx while nats.go reconnects it (awaitConnected), and a ctx that ends in that wait, or has ended
@@ -629,9 +629,9 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 // both, as one ready when ctx ends wins in Bounded: a select chooses at random among the cases
 // that are ready, so the answer is read once more before either ends the wait. ctx wins over a
 // loss seen at the same moment, and the abandoned call runs on to its own end, as Bounded's does.
-// A call nats.go answered as a ForceReconnect cut it off (cutOffByForceReconnect), while ctx
-// runs, is lost too, and answers false: nats.go cuts it off in the same hold of its connection
-// lock in which it reports the connection reconnecting, so the call's answer and the life's end
+// nats.go's answer for a close or a ForceReconnect of the followed connection once that connection
+// was lost (closedUnder), while ctx runs, is the loss too, unanswered: nats.go gives it in the
+// same hold of its connection lock in which it reports the event, so the answer and the life's end
 // come at about the same moment, in either order, and the server may have taken the call. A watch
 // on no connection follows none, and call is then waited for as Bounded waits.
 func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func() (T, error)) (T, bool, error) {
@@ -650,8 +650,10 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 		value, err := call()
 		answers <- answer{value: value, err: err}
 	}()
-	// lost stays nil, and so never ready, until the watch is taken on a connection.
+	// lost stays nil, and so never ready, until the watch is taken on a connection, which followed
+	// then holds.
 	var lost <-chan struct{}
+	var followed connWatch
 	stop := func() {}
 	defer func() { stop() }()
 	// ready is call's answer when it is already in answers, which a select over ctx's end or the
@@ -664,9 +666,19 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 			return answer{}, false
 		}
 	}
+	// answered is call's own answer, but for nats.go's answer for a close of the followed
+	// connection once that connection was lost (closedUnder), which is the loss, unanswered: the
+	// server may have taken the call. An inner call's loss is returned as it is.
 	answered := func(got answer) (T, bool, error) {
-		if ctx.Err() == nil && cutOffByForceReconnect(got.err) {
-			return zero, false, errJetStreamCallLost
+		var inner *connectionLost
+		if errors.As(got.err, &inner) {
+			return zero, false, got.err
+		}
+		if ctx.Err() == nil && followed.closedUnder(got.err) {
+			if named := followed.client.lostOrClosed(got.err, false); !errors.Is(named, ErrRequestLostWithConnection) {
+				return got.value, true, named
+			}
+			return zero, false, jetStreamCallLost(followed.client, got.err)
 		}
 		return got.value, true, got.err
 	}
@@ -685,7 +697,7 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 			}
 			var bounded context.Context
 			bounded, stop = taken.bound(ctx)
-			lost = bounded.Done()
+			followed, lost = taken, bounded.Done()
 		case <-lost:
 			if got, ok := ready(); ok {
 				return answered(got)
@@ -694,7 +706,7 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 			if err := ctx.Err(); err != nil {
 				return zero, false, err
 			}
-			return zero, false, errJetStreamCallLost
+			return zero, false, jetStreamCallLost(followed.client, nil)
 		}
 	}
 }
@@ -705,10 +717,10 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 // ErrRequestLostWithConnection as soon as the connection is lost before the answer comes (nats.go
 // reports it dropped, or it is replaced, closed, or reconnected in place), so a caller that
 // retries sends it again on the connection once it is back rather than at the request's deadline.
-// An answer nats.go gave for a request a ForceReconnect cut off (cutOffByForceReconnect) is that
-// loss too. A close, and so the replacement that follows one, is the exception: nats.go fails the
-// waiting request itself with nats.ErrConnectionClosed before it reports the close (BoundedOn),
-// and this answers that error when it comes before the watch sees the close.
+// The same answer for a close or a ForceReconnect of the connection, once the connection was lost
+// (closedUnder), is that loss too; a stopped client's close answers nats.ErrConnectionClosed, and a
+// close answer of a handle on a connection the client has replaced stays nats.go's
+// (ErrRequestLostWithConnection).
 //
 // request runs on a goroutine of its own, handed a context that ends at the loss, and the loss is
 // answered as soon as the watch sees it: a request handed a context waits for nats.go's connection
@@ -743,10 +755,14 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 		answers <- answer{value: value, err: err}
 	}()
 	answered := func(got answer) (T, error) {
-		if got.err != nil && ctx.Err() == nil && (lostWithConnection(requestCtx) || cutOffByForceReconnect(got.err)) {
-			return zero, errJetStreamCallLost
+		named, ok := watch.lossOf(ctx, requestCtx, got.err)
+		if !ok {
+			return got.value, got.err
 		}
-		return got.value, got.err
+		if !errors.Is(named, ErrRequestLostWithConnection) {
+			return zero, named
+		}
+		return zero, fmt.Errorf("bus: a JetStream call: %w", named)
 	}
 	select {
 	case got := <-answers:
@@ -761,8 +777,20 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 	case got := <-answers:
 		return answered(got)
 	default:
-		return zero, errJetStreamCallLost
+		return zero, jetStreamCallLost(client, nil)
 	}
+}
+
+// jetStreamCallLost is the answer of a JetStream call waited for by boundedBeside or
+// RequestOnConnection that the loss of c's connection cut off, cause being nats.go's own answer
+// for it, if any (lostOrClosed): the loss, under the call's name, on a running client, and
+// nats.ErrConnectionClosed on a stopped one.
+func jetStreamCallLost(c *Client, cause error) error {
+	named := c.lostOrClosed(cause, false)
+	if !errors.Is(named, ErrRequestLostWithConnection) {
+		return named
+	}
+	return fmt.Errorf("bus: a JetStream call: %w", named)
 }
 
 // watchOwnedConnection watches conn through the client that serves with it (clientOwning), and

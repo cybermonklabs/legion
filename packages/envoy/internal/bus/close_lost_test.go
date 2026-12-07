@@ -1,5 +1,3 @@
-//go:build infra8447pending
-
 package bus
 
 import (
@@ -19,6 +17,20 @@ import (
 // (endLifeNow), so a row can hold that end.
 func withLifeEndGate(gate func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.lifeEndGate = gate })
+}
+
+// bindRequest is a request made now under ctx on c's connection, as each helper makes one: the
+// connection's watch (watchConnection), the context the request waits under, which ends at the
+// watch's loss (connWatch.bound), and the func that releases that wait and names the request's
+// answer as the helper names it (connWatch.lossOf).
+func (c *Client) bindRequest(ctx context.Context) (context.Context, func(error) error) {
+	watch := c.watchConnection()
+	bound, stop := watch.bound(ctx)
+	return bound, func(err error) error {
+		stop()
+		named, _ := watch.lossOf(ctx, bound, err)
+		return named
+	}
 }
 
 // lifeEndHold holds every end of a gated client's connection life until release, and reports when
