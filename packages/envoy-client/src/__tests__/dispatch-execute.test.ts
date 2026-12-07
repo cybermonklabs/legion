@@ -10468,11 +10468,11 @@ describe("executeDispatchTool", () => {
     );
   });
 
-  // A check CI proves prints as one line: its derived result, or why it has none, in the sentence
-  // Dispatch wrote. Whether a pass of it stands follows, from the same pass_stands and in the same
-  // words as a recorded check, so the gate reads both kinds alike. The pull-request body line
-  // Dispatch wrote for it follows, since the implementer copies that line. A recorded check beside
-  // it prints its one result, naming the session that recorded it and the head it stands at.
+  // A check CI proves prints as one line: the check with its derived result, or with why it has
+  // none in the sentence Dispatch wrote, and then the check's words. Whether a pass of it stands
+  // follows, then the pull-request body line Dispatch wrote for it, whole, since the implementer
+  // copies that line, then the derived result's reading. A recorded check beside it prints its one
+  // result, naming the session that recorded it and the head it stands at.
   test("dispatch_results prints a check CI proves as one line, whether a pass stands and its pull request line", async () => {
     const recorded = threeResults.checks[0];
     const derived = {
@@ -10585,24 +10585,45 @@ describe("executeDispatchTool", () => {
       expect(own).toContain(fact);
     }
     expect(under.some((line) => line.includes("bun test: 1598 pass, 0 fail."))).toBe(true);
-    expect(proven.join("\n\n")).toBe(
-      [
-        "- k5 (before_merge): pass at 1111111111111111111111111111111111111111 by ci (CI run contracts, success), that commit is the head of pull request #3530. The contracts job passes at the head.",
-        "  A pass stands: yes, from ci.",
-        "  Pull request line: - Check k5 (before_merge): pass at 1111111111111111111111111111111111111111, from CI run contracts. The contracts job passes at the head.",
-        "  Reading: conclusion: success\\n" +
-          "All checks passed\\n" +
-          "https://github.com/owner/repo/actions/runs/7/job/9001",
-        "",
-        "- k6 (before_merge): no result: CI run e2e is in_progress at 1111111111111111111111111111111111111111, the head of owner/repo#3530, and has not concluded. The e2e job passes at the head.",
-        "  A pass stands: no.",
-        "  Pull request line: - Check k6 (before_merge): CI run e2e has no result (not_completed)",
-        "",
-        "- k7 (before_merge): no result: GitHub could not be read for the check runs of owner/repo at 1111111111111111111111111111111111111111: 500 Internal Server Error. The lint job passes at the head.",
-        "  A pass stands: not known.",
-        "  Pull request line: - Check k7 (before_merge): CI run lint has no result (github_unreadable)",
-      ].join("\n")
-    );
+    // Each check CI proves, apart. The derived pass: its line names the check, the verdict, the
+    // commit, the producer, the run and that run's case at the commit, and the pull request whose
+    // head that commit is; whether a pass stands names the producer; the reading keeps one line.
+    expect(proven).toHaveLength(3);
+    const [contracts = [], e2e = [], lint = []] = proven.map((check) => check.split("\n"));
+    const [passed = "", passStands = "", passLine = "", ...reading] = contracts;
+    expect(passed.startsWith(`- ${derived.block_id} `)).toBe(true);
+    expect(passed).toMatch(/\bpass\b/);
+    expect(passed).toMatch(/\bci\b/);
+    for (const fact of [headCommit, `CI run ${derived.ci.run}`, derived.ci.case, "#3530"]) {
+      expect(passed).toContain(fact);
+    }
+    expect(passed.endsWith(derived.text)).toBe(true);
+    expect(passStands).toMatch(/\byes\b.*\bci\b/);
+    expect(passLine).toContain(derived.ci.line);
+    expect(reading).toHaveLength(1);
+    for (const fact of [
+      "conclusion: success",
+      "All checks passed",
+      "https://github.com/owner/repo/actions/runs/7/job/9001",
+    ]) {
+      expect(reading[0]).toContain(fact);
+    }
+    // A check the run did not decide: its line names the check, no verdict, the sentence Dispatch
+    // wrote and the check's words; whether a pass stands, no or not known; its pull request line;
+    // and no reading.
+    for (const [lines, check, standing] of [
+      [e2e, unconcluded, /\bno\b/],
+      [lint, unread, /\bnot known\b/],
+    ] as const) {
+      const [own = "", stands = "", line = "", ...rest] = lines;
+      expect(own.startsWith(`- ${check.block_id} `)).toBe(true);
+      expect(own).not.toMatch(/\b(pass|fail)\b/);
+      expect(own).toContain(check.ci.detail);
+      expect(own.endsWith(check.text)).toBe(true);
+      expect(stands).toMatch(standing);
+      expect(line).toContain(check.ci.line);
+      expect(rest).toEqual([]);
+    }
     expect(read.details).toMatchObject({ issue: "DSP-42", checks: 4, results: 2 });
   });
 

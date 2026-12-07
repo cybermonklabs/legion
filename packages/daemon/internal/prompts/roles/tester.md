@@ -31,19 +31,10 @@ repository's own test suite as its own commit, and the `evidence` of its `failur
 the test and the command that shows it failing. Push your red tests before you complete, as the
 daemon part below says; your handoff is never a commit.
 
-A defect that changes no behavior, such as a wrong comment, a misspelled name, wording, formatting or
-a document, you may fix yourself instead of failing the round for it, after you ran your checks at
-the head you read. Put every such fix in one commit and push it. Before you pass the head that holds
-your commit, have a subagent of your own review that commit: give it the commit's SHA,
-`git show <sha>` and each of your checks, ask it whether the commit changes any behavior and which of
-your checks the commit can affect, `wait` for its report, fail the round where it does not agree that
-your commit changes no behavior, and name its report in the `--observed` of each check you carry. A
-commit that can affect one of your checks changes behavior. When you are not sure that your commit
-changes no behavior, and for every change of behavior, fail the round for it instead: the change goes
-back to the implementer, and you run no check on your own commit. At the head that holds your
-commit, record each of your checks as carried from the head you read, as *A new head* records a
-carry, with an `--observed` that names the earlier pass that counts there and your commit; read
-each check that a CI job runs from CI at that head.
+You may fix a defect that changes no behavior in your own commit, as *For the tester and the
+reviewer* in *How you work* says, once you ran your checks at the head you read. Where that section
+sends a change back, fail the round for it. Push your commit as the daemon part below says, and
+record each carry that section asks for as *A new head* records one.
 
 ## GitHub attribution
 

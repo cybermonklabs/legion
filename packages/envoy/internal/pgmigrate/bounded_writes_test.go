@@ -433,35 +433,34 @@ const graphTupleColumns = "insert into graph_tuples (from_kind, from_id, kind, t
 // its to_kind does not); an update and a delete trigger beside an insert; and an insert trigger
 // whose clause compares by IS NOT DISTINCT FROM beside a row it does not match. The census admits
 // each table with no refusal, names no trigger as one that runs, and names exactly the triggers it
-// ruled out, each with a reason that names the one event the trigger fires on or the WHEN clause
-// that rules it out, and the report's admission of the table names each of them with its reason.
-// Each migration then runs on the fixture, in a transaction the test rolls back, so no shape
-// admitted here is one Postgres refuses.
+// ruled out, in order, each with its reason, and the report names each of them with that reason.
+// The census gives such a reason in words alone, with no code, so the test reads each ruled-out
+// trigger by its name and not by the words of its reason. Each migration then runs on the
+// fixture, in a transaction the test rolls back, so no shape admitted here is one Postgres
+// refuses.
 func TestCensusAdmitsABoundedWriteBesideTriggersNoneOfItsRowsCanRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	conn := boundedTriggersDatabase(t, ctx)
 	for _, row := range []struct {
 		name, sql, table string
-		// ruledOut is each trigger the census must rule out, in its order, and a word its reason
-		// must hold: the one event the trigger fires on, which no statement of the migration is,
-		// or WHEN, where its clause rules it out.
-		ruledOut [][2]string
+		// ruledOut is each trigger the census must rule out, in its order.
+		ruledOut []string
 	}{
 		{"the question map's graph_tuples triggers beside rows that copy no ask", graphTupleColumns +
 			`('attribute', 'check/branches', 'state', 'value', 'live', now(), '{"kind": "system", "id": "census-test"}'::jsonb, 0),
 			('supertag', 'check', 'version', 'value', '16', now(), '{"kind": "system", "id": "census-test"}'::jsonb, 0),
-			('ask', 'a1', 'copied_from', 'document', 'd1', now(), '{}', 0)`, "graph_tuples", [][2]string{
-			{"graph_tuples_question_revisions_changed", "update"},
-			{"graph_tuples_question_revisions_deleted", "delete"},
-			{"graph_tuples_question_revisions_inserted", "WHEN"},
+			('ask', 'a1', 'copied_from', 'document', 'd1', now(), '{}', 0)`, "graph_tuples", []string{
+			"graph_tuples_question_revisions_changed",
+			"graph_tuples_question_revisions_deleted",
+			"graph_tuples_question_revisions_inserted",
 		}},
-		{"an update and a delete trigger beside an insert", "insert into kept (id, kind) values (11, 'copied_from'), (12, 'x')", "kept", [][2]string{
-			{"kept_changed", "update"},
-			{"kept_removed", "delete"},
+		{"an update and a delete trigger beside an insert", "insert into kept (id, kind) values (11, 'copied_from'), (12, 'x')", "kept", []string{
+			"kept_changed",
+			"kept_removed",
 		}},
-		{"an insert trigger that compares by is not distinct from beside a row it does not match", "insert into matched (id, kind) values (11, 'moved_from')", "matched", [][2]string{
-			{"matched_copied", "WHEN"},
+		{"an insert trigger that compares by is not distinct from beside a row it does not match", "insert into matched (id, kind) values (11, 'moved_from')", "matched", []string{
+			"matched_copied",
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -479,25 +478,16 @@ func TestCensusAdmitsABoundedWriteBesideTriggersNoneOfItsRowsCanRun(t *testing.T
 			}
 			var out strings.Builder
 			(&Report{VersionTable: "schema_migrations", SchemaVersion: 1, TableLimit: 1, LongTransaction: CensusLongTransaction, Pending: []MigrationCensus{entry}}).Write(&out)
-			var admission string
-			for _, line := range strings.Split(out.String(), "\n") {
-				if strings.Contains(line, "touches "+row.table+": ") && strings.Contains(line, "admitted for bounded writes") {
-					admission = line
-				}
-			}
-			if admission == "" {
-				t.Errorf("the report admits no bounded write of %s:\n%s", row.table, out.String())
-			}
-			t.Log(admission)
+			report := out.String()
 			if len(table.RuledOut) != len(row.ruledOut) {
 				t.Fatalf("ruled out %q; want the %d triggers %q", table.RuledOut, len(row.ruledOut), row.ruledOut)
 			}
-			for i, want := range row.ruledOut {
-				if !strings.HasPrefix(table.RuledOut[i], want[0]+" (") || !strings.Contains(table.RuledOut[i], want[1]) {
-					t.Errorf("ruled out %q, want %s ruled out with a reason that names %s", table.RuledOut[i], want[0], want[1])
+			for i, trigger := range row.ruledOut {
+				if !strings.HasPrefix(table.RuledOut[i], trigger+" (") {
+					t.Errorf("ruled out %q, want %s ruled out with its reason", table.RuledOut[i], trigger)
 				}
-				if !strings.Contains(admission, table.RuledOut[i]) {
-					t.Errorf("the report's admission of %s does not name %q: %s", row.table, table.RuledOut[i], admission)
+				if !strings.Contains(report, table.RuledOut[i]) {
+					t.Errorf("the report does not name %q:\n%s", table.RuledOut[i], report)
 				}
 			}
 			tx, err := conn.Begin(ctx)
@@ -518,11 +508,12 @@ func TestCensusAdmitsABoundedWriteBesideTriggersNoneOfItsRowsCanRun(t *testing.T
 // clause of the question map's insert trigger; an update of graph_tuples by its key, which the
 // question map's update trigger fires on whatever its clause; and an insert beside a trigger whose
 // clause holds an OR, and beside one whose clause calls a function, though the row meets neither.
-// Each refusal says the size and the rule, as any refusal of a bounded write does, and the table
-// is not admitted. The refusal names the trigger the census cannot rule out and none of the
+// Each refusal carries the bounded-write rule, as any refusal of a bounded write does, and the
+// table is not admitted. The refusal names the trigger the census cannot rule out and none of the
 // table's other triggers, which it rules out, and the reason that follows the trigger's name names
-// the event the trigger fires on, its WHEN clause where that is what the census cannot rule out,
-// and the number of the row that meets the clause.
+// the number of the row that meets the clause where a row is why. The census gives a refusal in
+// words alone, with no code, kind or SQLSTATE, so the test reads it by the names and the row
+// number that identify it and not by the words around them.
 func TestCensusRefusesABoundedWriteBesideATriggerItCannotRuleOut(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -530,7 +521,7 @@ func TestCensusRefusesABoundedWriteBesideATriggerItCannotRuleOut(t *testing.T) {
 	for _, row := range []struct {
 		name, sql, table string
 		// runs is the trigger the refusal must name, others the table's other enabled triggers,
-		// which it must not, and markers the words its reason must hold.
+		// which it must not, and markers what identifies its reason (requireTriggerRefusal).
 		runs    string
 		others  []string
 		markers []string
@@ -538,13 +529,13 @@ func TestCensusRefusesABoundedWriteBesideATriggerItCannotRuleOut(t *testing.T) {
 		{"a row that copies an ask beside the question map's insert trigger", graphTupleColumns +
 			`('attribute', 'check/branches', 'state', 'value', 'live', now(), '{}', 0),
 			('ask', 'a1', 'copied_from', 'ask', 'q1', now(), '{}', 0)`, "graph_tuples",
-			"graph_tuples_question_revisions_inserted", []string{"graph_tuples_question_revisions_changed", "graph_tuples_question_revisions_deleted"}, []string{"insert", "WHEN", "row 2"}},
+			"graph_tuples_question_revisions_inserted", []string{"graph_tuples_question_revisions_changed", "graph_tuples_question_revisions_deleted"}, []string{"row 2"}},
 		{"an update by its key beside the question map's update trigger", "update graph_tuples set asserted = false where seq = 1", "graph_tuples",
-			"graph_tuples_question_revisions_changed", []string{"graph_tuples_question_revisions_deleted", "graph_tuples_question_revisions_inserted"}, []string{"update"}},
+			"graph_tuples_question_revisions_changed", []string{"graph_tuples_question_revisions_deleted", "graph_tuples_question_revisions_inserted"}, nil},
 		{"an insert beside a trigger whose clause holds an or", "insert into either (id, kind) values (11, 'x')", "either",
-			"either_copied", nil, []string{"insert", "WHEN"}},
+			"either_copied", nil, nil},
 		{"an insert beside a trigger whose clause calls a function", "insert into called (id, kind) values (11, 'x')", "called",
-			"called_copied", nil, []string{"insert", "WHEN"}},
+			"called_copied", nil, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			requireTriggerRefusal(t, ctx, conn, row.sql, row.table, row.runs, row.others, row.markers)
@@ -567,7 +558,8 @@ func TestCensusRefusesABoundedWriteBesideATriggerItCannotRuleOut(t *testing.T) {
 // the table, a string of other bytes, since the census finds a row's value only through the
 // column list (meetsClause). Each refusal names the trigger, as those of
 // TestCensusRefusesABoundedWriteBesideATriggerItCannotRuleOut do, and the reason that follows its
-// name says what the census could not rule out, with the number of the row where a row is why.
+// name names the number of the row where a row is why, and the table's other BEFORE INSERT trigger
+// where that trigger is why; as there, nothing but these names and numbers identifies the reason.
 func TestCensusRefusesABoundedWriteBesideATriggerItCannotBeSureOf(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -578,30 +570,31 @@ func TestCensusRefusesABoundedWriteBesideATriggerItCannotBeSureOf(t *testing.T) 
 		// for the test's shared one: the census reads it across the catalog, so in the shared
 		// database it would refuse every other row's table too.
 		catalog string
-		// runs is the trigger the refusal must name, and markers the words its reason must hold.
+		// runs is the trigger the refusal must name, and markers what identifies its reason
+		// (requireTriggerRefusal).
 		runs    string
 		markers []string
 	}{
 		{"an insert beside a statement-level insert trigger", "insert into stated (id, kind) values (11, 'x')", "stated", "",
-			"stated_inserted", []string{"insert", "FOR EACH STATEMENT"}},
+			"stated_inserted", nil},
 		{"an insert beside a trigger its row rules out, and another BEFORE INSERT trigger of the table", "insert into guarded (id, kind) values (11, 'x')", "guarded", "",
-			"guarded_copied", []string{"insert", "BEFORE INSERT trigger guarded_rewrites"}},
+			"guarded_copied", []string{"guarded_rewrites"}},
 		{"an insert beside a trigger its row rules out, in a catalog with an = of two texts outside pg_catalog", "insert into defaulted (id, kind) values (11, 'x')", "defaulted",
 			"create operator public.= (leftarg = text, rightarg = text, function = texteq);",
-			"defaulted_copied", []string{"insert", "outside pg_catalog"}},
+			"defaulted_copied", nil},
 		{"an insert beside a trigger its row rules out, in a catalog with a type named text outside pg_catalog", "insert into defaulted (id, kind) values (11, 'x')", "defaulted",
 			"create type public.text as enum ('copied_from');",
-			"defaulted_copied", []string{"insert", "outside pg_catalog"}},
+			"defaulted_copied", nil},
 		{"an insert beside a trigger its row rules out, on a column of a nondeterministic collation", "insert into folded (id, kind) values (11, 'x')", "folded", "",
-			"folded_copied", []string{"insert", "WHEN clause is not one the census reads"}},
+			"folded_copied", nil},
 		{"a row that gives the compared column null", "insert into defaulted (id, kind) values (11, 'x'), (12, null)", "defaulted", "",
-			"defaulted_copied", []string{"insert", "row 2"}},
+			"defaulted_copied", []string{"row 2"}},
 		{"a row that gives the compared column a cast of a string", "insert into defaulted (id, kind) values (11, 'x'), (12, 'x'::text)", "defaulted", "",
-			"defaulted_copied", []string{"insert", "row 2"}},
+			"defaulted_copied", []string{"row 2"}},
 		{"rows that leave the compared column to its default", "insert into defaulted (id) values (11), (12)", "defaulted", "",
-			"defaulted_copied", []string{"insert", "row 1"}},
+			"defaulted_copied", []string{"row 1"}},
 		{"an insert with no column list", "insert into defaulted values (11, 'x'), (12, 'y')", "defaulted", "",
-			"defaulted_copied", []string{"insert", "row 1"}},
+			"defaulted_copied", []string{"row 1"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			conn := shared
@@ -614,10 +607,12 @@ func TestCensusRefusesABoundedWriteBesideATriggerItCannotBeSureOf(t *testing.T) 
 }
 
 // requireTriggerRefusal runs the census of sql, one pending migration, on conn, and fails unless
-// it reads table above the one-byte limit and refuses it on its size and the bounded-write rule,
-// admitting no bounded write of it, in a refusal that names runs, the trigger the census cannot
-// rule out, and none of others, the table's triggers it rules out, with a reason after the name
-// runs that holds each of markers.
+// it reads table above the one-byte limit and refuses it with the bounded-write rule
+// (boundedWritesRule), which only the census's refusal of a table on its size carries, admitting
+// no bounded write of it, in a refusal that names runs, the trigger the census cannot rule out,
+// and none of others, the table's triggers it rules out, with a reason after the name runs that
+// holds each of markers: the number of the row that meets the trigger's clause ("row 2"), or the
+// name of another trigger of the table that keeps the census from reading that clause.
 func requireTriggerRefusal(t *testing.T, ctx context.Context, conn *pgx.Conn, sql, table, runs string, others, markers []string) {
 	t.Helper()
 	entry := censusOf(t, ctx, conn, []string{sql})[0]
@@ -627,12 +622,12 @@ func requireTriggerRefusal(t *testing.T, ctx context.Context, conn *pgx.Conn, sq
 	}
 	var refusal string
 	for _, candidate := range entry.Refusals {
-		if strings.Contains(candidate, table+" is ") && strings.Contains(candidate, aboveTheLimit) && strings.Contains(candidate, boundedWritesRule) {
+		if strings.Contains(candidate, table) && strings.Contains(candidate, boundedWritesRule) {
 			refusal = candidate
 		}
 	}
 	if entry.TableSizeExemption != "" || census.BoundedWrites != 0 || refusal == "" {
-		t.Fatalf("exemption %q, bounded writes %d, refusals %q; want %s refused on its size and the bounded-write rule", entry.TableSizeExemption, census.BoundedWrites, entry.Refusals, table)
+		t.Fatalf("exemption %q, bounded writes %d, refusals %q; want %s refused with the bounded-write rule", entry.TableSizeExemption, census.BoundedWrites, entry.Refusals, table)
 	}
 	t.Logf("%s: %q", entry.Migration.Name, refusal)
 	at := strings.LastIndex(refusal, runs)
