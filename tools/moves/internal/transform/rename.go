@@ -572,9 +572,7 @@ func newSymbolScope(ctx context.Context, r *gitx.Repo, m manifest.Manifest, entr
 // at is whether a scoped symbols key may match at offset i of content, the text of the
 // non_go_targets file name. In a .yaml or .yml file with a top-level key that names a module
 // directory, i lies in a section of the move's module (sections). In every file, the module that
-// owns i (owner), where one does, is the move's module: text whose path passes through another
-// module's directory or module path, such as packages/daemon/cmd/internal/redact or
-// github.com/sjawhar/legion/daemon/internal/redact for a move in packages/envoy, is that module's.
+// owns i, where one does, is the move's module (owner).
 func (s *symbolScope) at(name string, content []byte) func(i int) bool {
 	var sections [][2]int
 	keyed := false
@@ -636,13 +634,12 @@ func (s *symbolScope) sections(content []byte) (sections [][2]int, keyed bool) {
 }
 
 // owner is the directory of the module whose text holds offset i of content, or "" where no
-// module's does. The path that holds i is the run of name bytes, '/' and '.' right before i; where
-// that run is empty or does not end with '/', no module owns i. Otherwise a module owns i where
-// its directory, or its module path as its go.mod names it, appears in the run, without its last
-// '/', as whole segments anywhere: the longest such text decides, the first in the tree's order
-// among texts of one length, so packages/daemon/cmd/ and github.com/sjawhar/legion/daemon/ are
-// both the daemon's. The root's "." never counts as a directory, since a "./" before a key is no
-// other module's text; the root module's path counts as any other module path does.
+// module's does. The path before the key is the run of name bytes, '/' and '.' right before i;
+// where that run is empty or does not end with '/', no module owns i, and otherwise its last '/'
+// is dropped. Of the module directories and module paths that the path before the key passes
+// through as whole segments, the longest owns the match, the sources' own module included; at
+// equal lengths, whichever comes first in the tree's order owns it. The root's "." never counts
+// as a directory, but the root's module path counts.
 func (s *symbolScope) owner(content []byte, i int) string {
 	start := i
 	for start > 0 && (nameByte(content[start-1]) || content[start-1] == '/' || content[start-1] == '.') {

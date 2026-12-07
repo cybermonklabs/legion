@@ -64,16 +64,8 @@ type Manifest struct {
 	// file a key is rewritten only in the section of the sources' module, and every other
 	// top-level section, whether its key names a module or not, and the lines above the first
 	// top-level key are left alone; a '#' comment line at column 0 ends no section and stays in
-	// the section above it. In any file, of the module directories and module paths that the
-	// path before a key passes through as whole segments, the longest one owns the match, and the
-	// sources' own module is one of them: the key is rewritten where the sources' module owns
-	// the match and left alone where another module owns it (packages/daemon/cmd/internal/redact
-	// and github.com/sjawhar/legion/daemon/internal/redact, for a move in packages/envoy), and a
-	// key whose path passes through none stays in scope; the root's "." never counts as a
-	// directory. With a root module its module path also counts: where a root module path
-	// earlier in a URL is longer than a module directory nearer the key, the root module path
-	// wins; where the module directory is longer, the module directory wins; at equal lengths,
-	// the first in the tree's order wins.
+	// the section above it. In any file, a key is rewritten only where the sources' module owns
+	// the match, as tools/moves/README.md, "The map", states the rule.
 	Symbols map[string]string `json:"symbols,omitempty"`
 	// SymbolsScope is unset or "module" (ScopeModule), and set only beside Symbols. A build that
 	// predates the field refuses a map holding it as an unknown field.

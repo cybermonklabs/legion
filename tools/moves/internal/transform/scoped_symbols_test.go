@@ -116,10 +116,10 @@ func envoyScopedMap() manifest.Manifest {
 // in the legs file's envoy section and nowhere in its daemon section or header, under
 // packages/envoy and not under packages/daemon in a workflow's paths, and in a script where no
 // module's directory comes before it. A key whose path passes through the daemon's directory or
-// its module path as whole segments is the daemon's, wherever in the path they stand. In a file
-// keyed by module directory, only the envoy section is rewritten, its column-0 comment included,
-// and neither a section whose key names no module nor the lines above the first key. Its second
-// application changes nothing.
+// its module path as whole segments, and through no longer directory or module path of envoy's,
+// is the daemon's, wherever in the path they stand. In a file keyed by module directory, only the
+// envoy section is rewritten, its column-0 comment included, and neither a section whose key names
+// no module nor the lines above the first key. Its second application changes nothing.
 func TestRenameScopesSymbolsToTheMovesModule(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
