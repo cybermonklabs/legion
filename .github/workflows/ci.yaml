@@ -157,17 +157,12 @@ jobs:
         id: ref
         timeout-minutes: 1
         run: if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"
-      # One commit deep: the base script below fetches only the history its answer needs. A
-      # dispatch that names a previous build takes main's whole history and the release tags,
-      # which the plan's check of that commit reads.
       # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 3
         with:
           persist-credentials: false
           fetch-depth: ${{ inputs.two-builds-previous && '0' || '1' }}
-      # A skip run, whose head another run of this pull request does or did the work of, runs none
-      # of the steps below and no work job; a failure here writes no output, so the run does its work.
       # why: .github/ci-notes/ci.md#the-same-head-read-and-the-skip-run
       - name: Read whether another run at this head does or did its work
         id: same-head
@@ -197,10 +192,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, for gh-read.sh's wait
         run: .github/scripts/ci-request.sh
-      # The one base policy runs before Bazel. Two base readers also depend on the event: the
-      # normalized registry check mode, which its dedicated configuration declares, and
-      # //.github/scripts:dispatch_envoy_boundary, which inherits GITHUB_EVENT_NAME; neither changes
-      # another target's key.
       # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Find the base every base-reading check uses
         id: base
@@ -243,7 +234,6 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
-      # Event policy changes membership alone; base, mode and job reach the plan as flags (ci-plan.sh).
       # why: .github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request
       # why: .github/ci-notes/ci.md#the-plan-places-each-shard-label-by-its-cold-seconds
       - name: Plan the required targets for this run into shard, browser and lint jobs
@@ -268,7 +258,6 @@ jobs:
       - name: Stop the cache reader
         if: *tidy
         run: bash .github/actions/setup-bazel/remote-cache.sh stop
-      # Every upload of the job reads its paths from this step's outputs, and runs only where it passed.
       # why: .github/ci-notes/ci.md#no-upload-holds-a-value-of-the-caches-identity
       - name: Check that no file this job uploads holds a value of the cache's identity
         id: identity-out
@@ -354,8 +343,6 @@ jobs:
         # ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.1 (.github/ci-images.yaml)
         image: ghcr.io/cybermonklabs/legion/ci@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a
         ports: ["4222:4222"]
-        # The image's entrypoint is nats-server, which takes this line as its flags in place of the
-        # image's own command, whose configuration file enables no JetStream.
         command: --jetstream
     # why: .github/ci-notes/ci.md#the-services-every-shard-job-starts
     env:
@@ -430,8 +417,6 @@ jobs:
           stamp=$(bash scripts/daemon-contract-order.sh --stamp "$head")
           [ -n "$stamp" ] || { echo "::error::scripts/daemon-contract-order.sh printed no stamp for $head, whose Dockerfile requires one"; exit 1; }
           echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
-      # The job token for mise's GitHub reads in the tool fallback proofs, at the one path their
-      # targets name (.github/ci/jobs/BUILD.bazel), before Bazel runs this entry's tests.
       # why: .github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red
       - name: Write the job token where the tool fallback proofs read it
         timeout-minutes: 1
@@ -457,8 +442,6 @@ jobs:
         env:
           ENTRY: ${{ matrix.entry.entry }}
           AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
-          # Paths under the runner's temporary directory, the same string on every runner of an
-          # architecture; the runner context is a step's, not a job's env.
           LEGION_E2E_DAEMON_LOG: ${{ runner.temp }}/step-models-evidence/daemon.log
           LEGION_E2E_STEP_MODELS_EVIDENCE: ${{ runner.temp }}/step-models-evidence
           # The stamp the step above read, empty in an entry without x86-64-worker-image.
@@ -477,8 +460,6 @@ jobs:
           CACHE_JOB: ${{ github.job }}-${{ matrix.entry.entry }}
           CACHE_INVOCATION: driver-0000
         run: bash .github/actions/setup-bazel/collect-invocation.sh
-      # Of this job's own steps, this one and the upload check below hold the bucket and
-      # setup-bazel's credential outputs in their env:, and this one the region too.
       # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
       - &daily_comparison
         name: Compare the daily test results with the cache
@@ -515,7 +496,6 @@ jobs:
         name: Stop the cache reader
         if: always()
         run: bash .github/actions/setup-bazel/remote-cache.sh stop
-      # Every upload of the job reads its paths from this step's outputs, and runs only where it passed.
       # why: .github/ci-notes/ci.md#no-upload-holds-a-value-of-the-caches-identity
       - &identity_out
         name: Check that no file this job uploads holds a value of the cache's identity
@@ -620,11 +600,6 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.lint_planned == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') && !needs.changes.outputs.same_head_run && !inputs.formal-models-deep }}
     runs-on: ${{ matrix.entry.runs_on }}
-    # The lint configurations' targets, which a run with no Go build cache it can hit takes about 28
-    # minutes over (its lint job in run 47846105895, go_release_notices 1,095.4 s of it), the
-    # Runner.Worker case, the uploads, and the quality report, which ends 3 minutes before this
-    # limit (its --job-timeout). A fork's run and a run that cannot read the bucket are cold at
-    # every time, so the limit holds a cold run.
     # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
     timeout-minutes: 45
     permissions:
@@ -648,8 +623,6 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
-          # Main's newest go-notices entry on every run, with no end condition: the build cache
-          # //.github/scripts:go_release_notices compiles from.
           # why: .github/ci-notes/ci-caches.md#mains-go-notices-entry-in-lint-and-in-place-of-a-go-modules-entry
           go-notices: always
       - *shard_plan
@@ -662,8 +635,6 @@ jobs:
       - name: Read the job's start off the real Runner.Worker
         if: ${{ !cancelled() }}
         run: .github/scripts/gh-read.test.sh --runner-worker
-      # The quality report's steps, after the targets so the binary its build writes into the
-      # checkout is in no target's tree; on a pull request alone, and none of them fails the job.
       # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       - id: quality-build
         name: Build the quality report
@@ -679,7 +650,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: tools/quality/cmd/quality/quality report --out "$RUNNER_TEMP/quality" --summary "$GITHUB_STEP_SUMMARY" --job-timeout "${JOB_TIMEOUT_MINUTES}m"
-      # Every upload of the job reads its paths from this step's outputs, and runs only where it passed.
       # why: .github/ci-notes/ci.md#no-upload-holds-a-value-of-the-caches-identity
       - name: Check that no file this job uploads holds a value of the cache's identity
         id: identity-out
@@ -703,8 +673,6 @@ jobs:
           path: ${{ steps.identity-out.outputs.quality }}
           retention-days: 30
           if-no-files-found: error
-      # The report writes its conclusion beside summary.md; a report its step limit ended wrote
-      # none, and is posted as failure.
       # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       - name: Post the quality-report check on the pull request's head
         if: ${{ !cancelled() && steps.quality-report.outcome != 'skipped' && github.event.pull_request.head.repo.full_name == github.repository }}
@@ -787,8 +755,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, for gh-read.sh's wait
         run: .github/scripts/ci-replacement-family.sh "$RUNNER_TEMP/family" "$RUNNER_TEMP/shard-plan/shard-plan.json"
-      # The shard and browser jobs' results are ci-ok's to judge, which needs both; this reads the
-      # merged report alone, so the merge gates nothing the targets do not.
       # why: .github/ci-notes/ci.md#the-browser-report-job
       - name: Merge the browser targets' blob reports and read them
         env:
@@ -806,8 +772,6 @@ jobs:
           CACHE_JOB: browser-report
           CACHE_INVOCATION: report-0000
         run: bash .github/actions/setup-bazel/collect-invocation.sh
-      # The database skips of the arm64 shards' Go tests, counted after the browser report and
-      # whatever its outcome, so neither report hides the other.
       # why: .github/ci-notes/ci.md#the-database-skip-reports
       - name: Count the database skips of the arm64 shards' Go tests
         if: ${{ !cancelled() }}
@@ -833,7 +797,6 @@ jobs:
           CACHE_INVOCATION: skips-0000
         run: bash .github/actions/setup-bazel/collect-invocation.sh
       - *stop_reader
-      # Every upload of the job reads its paths from this step's outputs, and runs only where it passed.
       # why: .github/ci-notes/ci.md#no-upload-holds-a-value-of-the-caches-identity
       - name: Check that no file this job uploads holds a value of the cache's identity
         id: identity-out
@@ -877,9 +840,6 @@ jobs:
           if-no-files-found: ignore
       - *report
 
-  # A formal-models-deep dispatch's one job of its own: the formal models at the depth deep, one leg
-  # for each selected model, with no Bazel and no Bazel cache. Every other run skips it, and its
-  # plan has no target, so shard, browser, lint and browser-report skip on such a dispatch.
   # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
   formal-models-deep:
     needs: changes
@@ -912,7 +872,8 @@ jobs:
       checks: write # the ci-ok-report step posts ci-ok
     steps:
       # The job reads only .github: priority-conflicts.sh and the scripts and action it runs.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &sparse_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
@@ -964,8 +925,6 @@ jobs:
           sparse-checkout: .github
           persist-credentials: false
 
-      # On a merge group pr-title-check.sh also checks the entries ahead of the group's own; the
-      # step fails when any fails.
       # why: .github/ci-notes/ci.md#what-the-pr-title-check-step-maps-and-how-it-runs-its-scripts
       # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       - name: Check the pull request's title, body, branch name, commits, comments and reviews
@@ -985,9 +944,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
 
       - name: Check no file names the private deployment repository, company, internal host or tailnet host
         env:
@@ -1006,11 +963,7 @@ jobs:
       contents: read
       actions: write # the cancel step force-cancels this pull request's runs of older heads
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-      # The job's continue-on-error hides a failed cancel from its conclusion; the step's own shows it.
+      - *sparse_checkout
       # why: .github/ci-notes/ci.md#the-cancel-of-a-pull-requests-older-heads
       - name: Cancel the runs of this pull request's older heads
         id: cancel-older-heads
@@ -1038,10 +991,7 @@ jobs:
       actions: write # cancel-started-act.sh lists this workflow's runs and force-cancels the replaced groups' runs
     steps:
       # why: .github/ci-notes/ci.md#what-the-cancel-started-job-checks-out
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
+      - *sparse_checkout
       - env:
           GH_TOKEN: ${{ github.token }}
           HEAD_BRANCH: ${{ github.ref_name }}
@@ -1073,10 +1023,7 @@ jobs:
       checks: write # the verdict step reads this run's check runs, and the reconcile step PATCHes ci-ok
     steps:
       # why: .github/ci-notes/ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-ok-classessh-and-the-scripts-they-source
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
+      - *sparse_checkout
 
       # why: .github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step
       - name: Refuse a re-run attempt of a merge-group run
@@ -1093,8 +1040,6 @@ jobs:
         timeout-minutes: 1
         run: .github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml --outputs >> "$GITHUB_OUTPUT"
 
-      # A formal-models-deep dispatch holds the jobs its own if: runs to success, and the jobs
-      # their if: leaves out of it to a skip; every other run, the other way round.
       # why: .github/ci-notes/ci.md#needs-is-tojsonneeds-changes-result-and-outputs-with-every-other-jobs-result
       # why: .github/ci-notes/ci.md#ci-oks-classes-are-read-off-each-jobs-if
       - name: Judge every job of this run
@@ -1104,8 +1049,6 @@ jobs:
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
-          # A formal-models-deep dispatch is never a skip run, and holds its own job to success. A
-          # gated job (PLANNED) is held to success where changes planned it, else to a skip.
           ALWAYS_RUN: ${{ inputs.formal-models-deep && steps.classes.outputs.deep_run || steps.classes.outputs.always_run }}
           SAME_HEAD: ${{ inputs.formal-models-deep && '[]' || steps.classes.outputs.same_head }}
           SKIPPED: ${{ inputs.formal-models-deep && steps.classes.outputs.not_deep || steps.classes.outputs.deep_only }}
