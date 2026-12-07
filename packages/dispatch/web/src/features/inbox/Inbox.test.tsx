@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the row hold's bare pointerover/pointerout with a relatedTarget, the motion hold's bare pointermove and its pointerleave, a blur naming no target, the Enter presses whose survival only fireEvent reports, and the reader's wheel in the reading column, which user-event has no form for.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -43,7 +43,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import { ApiError, api, NetworkError, RequestTimeoutError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { dismissedThreadsQuery, inboxThreadsQuery } from "../../api/queries";
+import { asksWaitingCountQuery, dismissedThreadsQuery, inboxThreadsQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
   Artifact,
@@ -6425,6 +6425,47 @@ test("?item= naming a thread row whose read lands while a pointer moves over the
   }
 });
 
+test("a thread read held during a row press cannot open the default pane before that row's click", async () => {
+  const narrow = widenToReadingPane();
+  const rows = [
+    inboxIssue("ask-a", "CORE-1", "Which approach?"),
+    inboxIssue("ask-b", "CORE-2", "Which format?"),
+  ];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const threads = holdThreadsRead();
+  const { unmount } = renderInbox("/?assignee=everyone");
+
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
+    const age = shortRow("ask-b").querySelector("time");
+    if (age === null) throw new Error("ask-b has no age to press");
+    // Send only the native stages of this press so the thread read lands after the move,
+    // before the down. A complete user-event click cannot insert the read at that boundary.
+    fireEvent.pointerMove(age);
+    await threads.land([]);
+    expect(selectedIds()).toEqual([]);
+    fireEvent.pointerDown(age);
+    expect(selectedIds()).toEqual([]);
+    expect(screen.queryByTestId("inbox-pane")).not.toBeInTheDocument();
+    // Release the raw press that let the read land between its stages; user-event would add another press.
+    fireEvent.pointerUp(age);
+    // Send only this press's click in the release's task, before the hold's release timer can run.
+    fireEvent.click(age);
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    expect(address()).toBe("/?item=ask-b&assignee=everyone");
+    expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
+  } finally {
+    unmount();
+    narrow();
+    threads.restore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 test("a thread read that answers no rows at all (`rows: null`) still lets the column take its first row", async () => {
   const narrow = widenToReadingPane();
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
@@ -7101,7 +7142,11 @@ test("the reader's own answer takes its row off the list and selects the next on
       state: "answered",
     };
   });
-  const { unmount } = renderInbox();
+  const { queryClient, unmount } = renderInbox();
+  // Stands in for the shell's count reader (`useInboxCount`), which `renderInbox` does not mount.
+  const stopCountReader = new QueryObserver(queryClient, asksWaitingCountQuery()).subscribe(
+    () => {}
+  );
 
   try {
     const pane = await screen.findByTestId("inbox-pane");
@@ -7119,6 +7164,7 @@ test("the reader's own answer takes its row off the list and selects the next on
     // Counts hold no row to remove optimistically; the answer must refresh them too.
     await waitFor(() => expect(getAsksWaitingCount.mock.calls.length).toBeGreaterThan(countReads));
   } finally {
+    stopCountReader();
     unmount();
     narrow();
     answerAsk.mockRestore();
@@ -7148,7 +7194,11 @@ test("an answer the server refuses keeps its question in the column, and a retry
   const refusal = Promise.withResolvers<never>();
   const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => refusal.promise);
   const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
-  const { unmount } = renderInbox();
+  const { queryClient, unmount } = renderInbox();
+  // Stands in for the shell's count reader (`useInboxCount`), which `renderInbox` does not mount.
+  const stopCountReader = new QueryObserver(queryClient, asksWaitingCountQuery()).subscribe(
+    () => {}
+  );
 
   try {
     const pane = await screen.findByTestId("inbox-pane");
@@ -7207,6 +7257,7 @@ test("an answer the server refuses keeps its question in the column, and a retry
     expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
     expect(answerAsk).toHaveBeenCalledTimes(2);
   } finally {
+    stopCountReader();
     unmount();
     narrow();
     answerAsk.mockRestore();
