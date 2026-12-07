@@ -1,7 +1,7 @@
 import { SEARCH_DEGRADED_MEANING_TIMEOUT } from "@legion/contracts/dispatch-api-constants";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
+import { hashKey, type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Fragment,
   type KeyboardEvent,
@@ -56,7 +56,7 @@ import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure, standsFailed } from "../refs/reference-target";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
@@ -463,8 +463,7 @@ function useSearchNarrowing({
   projects: UseQueryResult<Project[]>;
 }): ViewPanelProps {
   const projectList = projects.data ?? emptyProjects;
-  // A failed list keeps saying so while it is read again (`standsFailed`).
-  const projectsFailed = projects.isError || standsFailed(projects);
+  const projectsFailed = drawsFailure(projects);
   const [open, setOpen] = useState(false);
   const filterList = useNestedPanels<FilterListName>(open);
   // The box's text as `takeAuthor` reads it, written with `author`: an Escape empties it before
@@ -939,7 +938,7 @@ function PaletteDialog({
       // so the dialog's Tab trap, which acts at either end, leaves this key alone.
       event.preventDefault();
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      const out = queryClient.getQueryCache().find({ exact: true, queryKey: searchKey });
+      const out = queryClient.getQueryCache().get(hashKey(searchKey));
       const searchOut =
         waitingForQuery || (queryEnabled && out !== undefined && personWaitsOn(queryClient, out));
       const firstMore = rows.length - footRows;

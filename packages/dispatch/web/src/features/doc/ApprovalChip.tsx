@@ -49,7 +49,7 @@ import {
 import { MentionField } from "../conversation/MentionField";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { focusOnDocument } from "../shell/roving";
@@ -190,8 +190,7 @@ function ReviewsDialog({
               Close
             </button>
           </div>
-          {/* A read that failed holding no answer keeps its failure while it is read again. */}
-          {reviews.isError || standsFailed(reviews) ? (
+          {drawsFailure(reviews) ? (
             <p className={`text-sm ${page === null ? dangerText : ON_PAGE.failure}`}>
               Could not load reviews.
             </p>

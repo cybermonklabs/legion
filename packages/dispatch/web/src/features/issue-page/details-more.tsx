@@ -213,7 +213,7 @@ export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
             error={subscribers.failure}
             failure={subscribers.errorUpdateCount}
             message={STATE_LINES.subscribers_unreadable}
-            onRetry={subscribers.refetch}
+            onRetry={subscribers.retry}
             {...readRetry}
             retrying={subscribers.retrying}
           />

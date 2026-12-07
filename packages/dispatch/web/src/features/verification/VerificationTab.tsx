@@ -25,7 +25,7 @@ import { resultRoleWords } from "../issue-page/check-facts";
 import { AgentName } from "../refs/AgentName";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 
 /**
@@ -409,9 +409,7 @@ function CheckResults({
 function Checks({ issueKey }: { issueKey: string }): ReactNode {
   const results = useQuery(issueResultsQuery(issueKey));
 
-  // A read that failed holding no answer keeps its failure while it is read again
-  // (`standsFailed`).
-  if (results.isError || standsFailed(results)) {
+  if (drawsFailure(results)) {
     return (
       <p className={dangerText} data-testid="verification-error">
         Could not load the checks.

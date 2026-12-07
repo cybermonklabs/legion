@@ -52,8 +52,8 @@ import { ParentStatusDialog } from "../issue/parent-status/ParentStatusDialog";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
 import { buildIssuePath } from "../refs/page-routes";
 import { closeRefPreview } from "../refs/RefPreview";
+import { drawsFailure } from "../refs/reference-target";
 import { referenceTriggerProps } from "../refs/reference-trigger";
-import { standsFailed } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusOnDocument } from "../shell/roving";
@@ -938,9 +938,7 @@ export function IssueBoard({
         <ParentStatusDialog question={question} />
       </>
     );
-  // A read that failed holding no answer keeps its failure while it is read again
-  // (`standsFailed`).
-  const boardFailed = issues.isError || standsFailed(issues);
+  const boardFailed = drawsFailure(issues);
   const body = boardFailed ? (
     <p className={textSecondaryOnSurface}>Could not load board.</p>
   ) : issues.isPending ? (

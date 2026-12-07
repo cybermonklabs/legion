@@ -3,7 +3,7 @@ import { useMemo } from "react";
 import { advancesIssuesQuery, issueQuery, projectIssuesQuery } from "../../api/queries";
 import {
   INTERACTIVE_READ,
-  promoteFetchOut,
+  promoteFetchOutOf,
   readContextOf,
   readingAs,
 } from "../../api/read-purpose";
@@ -11,7 +11,7 @@ import { useReadRetry } from "../../api/read-retry";
 import { claimIsTakeable } from "../issue/ClaimChip";
 import { useAgentText } from "../refs/AgentName";
 import type { AgentRegistry } from "../refs/agent-registry";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure, standsFailed } from "../refs/reference-target";
 import { openIssueStatuses } from "./board-model";
 import { buildItems, type EpicAncestor, isEpic } from "./issues-table-model";
 
@@ -120,11 +120,12 @@ export function useIssueTableItems(
   const openRetry = useReadRetry(openIssues, openRead.queryKey);
   const issues = doneLoaded ? everyIssue : openIssues;
   const issuesRetry = doneLoaded ? everyRetry : openRetry;
-  // A listing that failed is said as failed while it is read again (`standsFailed`).
-  const listingError =
+  // The Retry of the listing drawn as failed, the full one's before the one the table shows, and
+  // undefined while neither is.
+  const listingRetry =
     wantsDone && (everyIssue.isError || standsFailed(everyIssue))
       ? everyRetry
-      : issues.isError || standsFailed(issues)
+      : drawsFailure(issues)
         ? issuesRetry
         : undefined;
   const all = useMemo(() => issues.data ?? [], [issues.data]);
@@ -170,12 +171,7 @@ export function useIssueTableItems(
         for (let from = 0; from < missing.length; from += PARENT_READS_IN_FLIGHT) {
           const slice = missing.slice(from, from + PARENT_READS_IN_FLIGHT);
           const promoteSlice = () => {
-            for (const key of slice) {
-              const parent = queryClient
-                .getQueryCache()
-                .find({ exact: true, queryKey: issueQuery(key).queryKey });
-              if (parent !== undefined) promoteFetchOut(queryClient, parent);
-            }
+            for (const key of slice) promoteFetchOutOf(queryClient, issueQuery(key).queryKey);
           };
           promoted?.addEventListener("abort", promoteSlice, { once: true });
           const read = promoted?.aborted === true ? INTERACTIVE_READ : walk;
@@ -221,7 +217,7 @@ export function useIssueTableItems(
     everyIssue,
     issues,
     issuesRetry,
-    listingError,
+    listingRetry,
     missingParents,
   };
 }

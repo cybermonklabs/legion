@@ -19,7 +19,7 @@ import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { IssuesTable } from "../project/IssuesTable";
 import type { IssueListing } from "../project/issues-table-data";
 import { runningIssueStatuses } from "../project/issues-table-model";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { useKeymapScope } from "../shell/keymap";
 import { NewPriority, newPriorityActionIn } from "./NewPriority";
 import { PrioritiesTable } from "./PrioritiesTable";
@@ -254,8 +254,7 @@ export function PrioritiesPage(): ReactNode {
     const opener = newPriorityActionIn(orderPanel.current);
     if (opener !== null) landWhole(opener);
   }, [written]);
-  // A failed read keeps its failure and Retry while it is read again (`standsFailed`).
-  if (priorities.isError || standsFailed(priorities))
+  if (drawsFailure(priorities))
     return (
       <QueryError
         error={retry.error}

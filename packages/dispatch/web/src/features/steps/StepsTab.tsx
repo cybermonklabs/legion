@@ -427,18 +427,19 @@ export function StepsTab({ active, issueKey }: { active: boolean; issueKey: stri
   const query = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
   useCatchUp(issueKey, active);
   const retry = useReadRetry(query, issueStepsQuery(issueKey).queryKey);
-  const failure = query.isError || standsFailed(query) ? (
-    <QueryError
-      error={retry.error}
-      message={
-        retry.error === null
-          ? `Couldn't load the steps of ${issueKey}.`
-          : `Couldn't load the steps of ${issueKey}: ${retry.error.message}`
-      }
-      onRetry={() => void retry.retry()}
-      retrying={retry.retrying}
-    />
-  ) : null;
+  const failure =
+    query.isError || standsFailed(query) ? (
+      <QueryError
+        error={retry.error}
+        message={
+          retry.error === null
+            ? `Couldn't load the steps of ${issueKey}.`
+            : `Couldn't load the steps of ${issueKey}: ${retry.error.message}`
+        }
+        onRetry={() => void retry.retry()}
+        retrying={retry.retrying}
+      />
+    ) : null;
   if (query.data === undefined) {
     return failure ?? <p className={textMutedOnCanvas}>Loading steps…</p>;
   }

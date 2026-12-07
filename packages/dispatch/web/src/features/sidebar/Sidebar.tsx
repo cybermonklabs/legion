@@ -43,7 +43,7 @@ import {
   routeIsInbox,
   unknownToShell,
 } from "../refs/page-routes";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 
 /** The rows the Agents heading folds, named so the heading's chevron can say what it controls. */
@@ -253,16 +253,7 @@ export function Sidebar({
       </button>
     );
 
-  // A read that failed holding no answer keeps the rail's failure while it is read again
-  // (`standsFailed`), rather than turn it back into the loading line.
-  if (
-    inbox.isError ||
-    pinned.isError ||
-    projects.isError ||
-    standsFailed(inbox) ||
-    standsFailed(pinned) ||
-    standsFailed(projects)
-  ) {
+  if ([inbox, pinned, projects].some(drawsFailure)) {
     return (
       <>
         {hideControl}

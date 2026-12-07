@@ -54,23 +54,22 @@ import {
  * whether a decision stands in the review list or in the reader's own, so a failed read of
  * either still lets an issue that holds nothing say so.
  *
- * The seam says too which of those two reads stands refused (`unreadable`), which of them is
- * being read now as a read the reader waits on (`retrying`) and how many times each has failed
- * (`failures`), and asks one of them alone again (`retry`). A read stands refused by the page's
- * one rule for a failed read (`standsFailed`): it holds no answer, and a fetch of it failed since
- * it last held one. Its status is not the rule: TanStack Query sets a read that holds no answer
- * back to pending, its error cleared, the moment it runs again, and the read stays refused until
- * it answers. The body draws a line with a Retry for each refused read, in place of the entries
- * that read would give; while the read runs again the line stays, with the focus its Retry
- * holds. While the reader waits on that run the Retry reads busy, and a Retry pressed then asks
- * nothing more; a background run leaves it free, and its press promotes that run. The line says
- * the read's failure again only for a new one: a run that ends with none, cancelled or paused
- * while the browser is offline, leaves the count as it was, and with it the line's alert. How a
- * read stands and how it is asked again
- * belong to the read, and only this module names one, so they are read here and the body knows
- * a read only by the word its line is drawn for. A read whose refetch fails over an answer it
- * already holds keeps that answer, which the view still draws from, so it is not among the
- * refused; nor are the comments and the blocks, which only move a decision between parts.
+ * The seam says too which of those two reads stands refused (`unreadable`), which of them is being
+ * read now as a read the reader waits on (`retrying`) and how many times each has failed
+ * (`failures`), and asks one of them alone again (`retry`). A read stands refused by the page's one
+ * rule for a failed read (`standsFailed`): it holds no answer, and a fetch of it failed since it
+ * last held one. Its status is not the rule: TanStack Query sets a read that holds no answer back
+ * to pending, its error cleared, the moment it runs again, and the read stays refused until it
+ * answers. The body draws a line with a Retry for each refused read, in place of the entries that
+ * read would give; while the read runs again the line stays, with the focus its Retry holds. While
+ * the reader waits on that run the Retry reads busy, and a Retry pressed then asks nothing more; a
+ * background run leaves it free, and its press promotes that run. The line says the read's failure
+ * again only for a new one: a run that ends with none, cancelled or paused while the browser is
+ * offline, leaves the count as it was, and with it the line's alert. How a read stands and how it
+ * is asked again belong to the read, and only this module names one, so they are read here and the
+ * body knows a read only by the word its line is drawn for. A read whose refetch fails over an
+ * answer it already holds keeps that answer, which the view still draws from, so it is not among
+ * the refused; nor are the comments and the blocks, which only move a decision between parts.
  *
  * The seam says too which nodes are a write-up of an answered question (`writeUps`) and which
  * question each one restates: a `reading` node the tree places under an answered ask

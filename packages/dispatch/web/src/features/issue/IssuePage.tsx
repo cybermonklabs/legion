@@ -41,7 +41,7 @@ import {
   parseIssuePath,
   unknownToShell,
 } from "../refs/page-routes";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
@@ -298,13 +298,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     state,
   } = useIssueDetail(route);
   const landing = useItemLanding(route, issue.data);
-  // A failed read keeps its failure and Retry while it is read again (`standsFailed`), and its
-  // Retry is the reader's read of each read that failed (`useReadRetry`).
+  // The page's Retry reads again each read that failed, as the reader's read (`useReadRetry`).
   const issueRetry = useReadRetry(issue, issueQuery(route.key).queryKey);
   const stateRetry = useReadRetry(state, userStateQuery().queryKey);
-  // A read that failed holding no answer stands failed even while it is read again.
-  const issueFailed = standsFailed(issue);
-  const stateFailed = standsFailed(state);
+  const issueFailed = drawsFailure(issue);
+  const stateFailed = drawsFailure(state);
   const navigate = useNavigate();
   const panelScroll = useRef<Partial<Record<IssueTab, number>>>({});
   const page = useRef<HTMLElement>(null);
@@ -481,7 +479,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   // A failed issue read is reported before an item link's landing: the landing waits on the
   // issue to tell it which artifact an anchor names, so reading its pending state first turns a
   // 500 into "Loading issue…" for good.
-  if (issue.isError || state.isError || issueFailed || stateFailed) {
+  if (issueFailed || stateFailed) {
     const notFound = issueRetry.error instanceof ApiError && issueRetry.error.status === 404;
     return (
       <section>
@@ -497,8 +495,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             <QueryError
               message="Couldn't load this issue."
               onRetry={() => {
-                if (issue.isError || issueFailed) void issueRetry.retry();
-                if (state.isError || stateFailed) void stateRetry.retry();
+                if (issueFailed) void issueRetry.retry();
+                if (stateFailed) void stateRetry.retry();
               }}
             />
           </div>

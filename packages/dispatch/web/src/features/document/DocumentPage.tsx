@@ -16,7 +16,7 @@ import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { useAgentText } from "../refs/AgentName";
 import { buildProjectPath, parseProjectPath } from "../refs/page-routes";
 import { ReferencedBy } from "../refs/ReferencedBy";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { buildDispatchReference, documentRoute as documentReferenceRoute } from "../refs/routes";
 import { firstHighlightTerm } from "../search/search-model";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -38,9 +38,8 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
     queryKey: subscribersKey,
     queryFn: (context) => readerOf(context).getArtifactSubscribers(artifact.id),
   });
-  // A failed list keeps its failure and Retry while it is read again (`standsFailed`).
   const subscribersRetry = useReadRetry(subscribers, subscribersKey);
-  const subscribersFailed = subscribers.isError || standsFailed(subscribers);
+  const subscribersFailed = drawsFailure(subscribers);
   const agentText = useAgentText();
   // The press carries the document it unsubscribes from, its id and its name: the route takes the
   // id, and the sentence of a stopped unsubscribe the name, from the press rather than from the

@@ -53,7 +53,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { isPlainClick } from "../refs/picture-lightbox";
-import { standsFailed } from "../refs/reference-target";
+import { architectureQuery, drawsFailure } from "../refs/reference-target";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
@@ -172,7 +172,7 @@ function usePaneState(): PaneState {
  */
 export function ArchitecturePage({ project }: { project: string }): ReactNode {
   const queryClient = useQueryClient();
-  const queryKey = ["architecture", project];
+  const queryKey = architectureQuery(project).queryKey;
   const tree = useQuery({
     queryKey,
     queryFn: (context) => readerOf(context).getArchitecture(project),
@@ -187,14 +187,13 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
     method: "POST",
     write: (repo, bounds) => api.syncArchitectureSource(project, repo, bounds),
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: ["architecture", project] });
+      void queryClient.invalidateQueries({ queryKey });
       // Its key prefixes the project's own list, so both refresh.
       void queryClient.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey });
     },
   });
 
-  // A tree that stands failed keeps its failure and Retry while it is read again.
-  if (tree.isError || standsFailed(tree)) {
+  if (drawsFailure(tree)) {
     return (
       <QueryError
         message="Could not load the architecture."

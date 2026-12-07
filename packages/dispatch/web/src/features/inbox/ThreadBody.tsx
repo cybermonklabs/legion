@@ -68,7 +68,7 @@ import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
@@ -372,9 +372,7 @@ function CommentThreadBody({
       : undefined,
     thread.thread_id
   );
-  // A read that failed holding no answer keeps its failure while it is read again
-  // (`standsFailed`), as each thread's read below does.
-  if (comments.isError || standsFailed(comments)) {
+  if (drawsFailure(comments)) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
   if (comments.isPending) return <LoadingSkeleton label="Opening the thread" />;
@@ -497,7 +495,7 @@ function MessageThreadBody({
     messages.isSuccess && read !== undefined ? messages.data : undefined,
     thread.thread_id
   );
-  if (messages.isError || standsFailed(messages)) {
+  if (drawsFailure(messages)) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
   if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
@@ -587,7 +585,7 @@ function AskThreadBody({
     read.isSuccess && read.data.ask.id === thread.thread_id ? read.data : undefined,
     thread.thread_id
   );
-  if (read.isError || standsFailed(read)) {
+  if (drawsFailure(read)) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
   if (read.isPending) return <LoadingSkeleton label="Opening the thread" />;
@@ -676,7 +674,7 @@ function AgentThreadBody({
     thread.thread_id
   );
   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES);
-  if (messages.isError || standsFailed(messages)) {
+  if (drawsFailure(messages)) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this conversation.</p>;
   }
   if (messages.isPending) return <LoadingSkeleton label="Opening the conversation" />;

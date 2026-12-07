@@ -14,7 +14,7 @@ import { card, linkHoverText, linkText, textSecondaryOnCanvas } from "../../them
 import { IssuesTable } from "../project/IssuesTable";
 import { selectIssues } from "../project/issues-table-model";
 import { buildProjectPath } from "../refs/page-routes";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { useKeymapScope } from "../shell/keymap";
 import { FIELD_CHIP, HEADING_BOX, InPlaceField } from "./InPlaceField";
 import { PriorityDescription } from "./PriorityDescription";
@@ -121,8 +121,7 @@ function PriorityView({ id }: { id: string }): ReactNode {
     [priorities.data]
   );
 
-  // A failed read keeps its failure and Retry while it is read again (`standsFailed`).
-  if (priorities.isError || standsFailed(priorities))
+  if (drawsFailure(priorities))
     return (
       <QueryError
         error={retry.error}

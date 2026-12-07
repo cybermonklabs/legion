@@ -1,7 +1,7 @@
-import { type QueryKey, useQueryClient } from "@tanstack/react-query";
+import { hashKey, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
 
-import { INTERACTIVE_READ, personWaitsOn, promoteFetchOut, readingAs } from "./read-purpose";
+import { INTERACTIVE_READ, personWaitsOn, promoteFetchOutOf, readingAs } from "./read-purpose";
 
 /** What a read's Retry calls to read it again: its observer's `refetch`. */
 type Refetch<Answer> = (options: { cancelRefetch: boolean }) => Promise<Answer>;
@@ -25,14 +25,13 @@ export function useReadRetries(): ReadRetries {
   return useMemo(
     (): ReadRetries => ({
       retry: (queryKey, refetch) => {
-        const out = client.getQueryCache().find({ exact: true, queryKey });
-        if (out !== undefined) promoteFetchOut(client, out);
+        promoteFetchOutOf(client, queryKey);
         redraw((press) => press + 1);
         return readingAs(client, INTERACTIVE_READ, () => refetch({ cancelRefetch: false }));
       },
       retrying: (queryKey, isFetching) => {
         if (!isFetching) return false;
-        const query = client.getQueryCache().find({ exact: true, queryKey });
+        const query = client.getQueryCache().get(hashKey(queryKey));
         return query !== undefined && personWaitsOn(client, query);
       },
     }),
@@ -40,9 +39,23 @@ export function useReadRetries(): ReadRetries {
   );
 }
 
-/** The Retry of a query read, with the failure it last saw.
+/** The failure a query read last saw.
  *  An automatic fetch clears a failed first read's error before it has answered.
- *  Keep that error until an answer arrives or the query changes.
+ *  Keep that error until an answer arrives or the query changes. */
+export function useKeptReadError<TError>(
+  read: { readonly data: unknown; readonly error: TError | null },
+  queryKey: QueryKey
+): TError | null {
+  const client = useQueryClient();
+  const query = client.getQueryCache().get(hashKey(queryKey));
+  const last = useRef({ query, error: read.error });
+  if (last.current.query !== query || read.data !== undefined || read.error !== null) {
+    last.current = { query, error: read.error };
+  }
+  return last.current.error;
+}
+
+/** The Retry of a query read, with the failure it last saw (`useKeptReadError`).
  *  Retry promotes the fetch it joins so the person's read waits for no background start.
  *  It names its own read interactive without relying on a window gesture watcher.
  *  Only a fetch a person waits on makes Retry busy (`useReadRetries`).
@@ -62,15 +75,10 @@ export function useReadRetry<Answer, TError>(
   readonly retry: () => Promise<Answer>;
   readonly retrying: boolean;
 } {
-  const client = useQueryClient();
   const retries = useReadRetries();
-  const query = client.getQueryCache().find({ exact: true, queryKey });
-  const last = useRef({ query, error: read.error });
-  if (last.current.query !== query || read.data !== undefined || read.error !== null) {
-    last.current = { query, error: read.error };
-  }
+  const error = useKeptReadError(read, queryKey);
   return {
-    error: last.current.error,
+    error,
     retry: () => retries.retry(queryKey, read.refetch),
     get retrying() {
       return retries.retrying(queryKey, read.isFetching);

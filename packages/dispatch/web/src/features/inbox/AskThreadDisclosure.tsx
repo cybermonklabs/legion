@@ -1,10 +1,11 @@
 import { type ReactNode, useId, useState } from "react";
 
 import type { ArtifactOwner } from "../../api/client";
+import { askThreadQuery } from "../../api/queries";
 import { useReadRetry } from "../../api/read-retry";
 import type { Ask } from "../../api/types";
 import { linkHoverText, linkText } from "../../theme/shell-classes";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import type { DocumentOwner } from "../refs/routes";
 import type { DwellRef } from "../shell/useDwell";
 import { composerFirst } from "../threads/thread-layout";
@@ -56,9 +57,8 @@ export function AskThreadDisclosure({
   const [composerOpen, setComposerOpen] = useState(false);
   const composerId = useId();
   const unsentReply = useUnsentReply(ask);
-  // A failed thread keeps its failure and Retry while it is read again (`standsFailed`).
-  const retry = useReadRetry(thread, ["ask-thread", ask.id]);
-  if (thread.isError || standsFailed(thread)) {
+  const retry = useReadRetry(thread, askThreadQuery(ask.id).queryKey);
+  if (drawsFailure(thread)) {
     const message = retry.error instanceof Error ? retry.error.message : "Unable to load replies.";
     return (
       <button

@@ -20,7 +20,7 @@ import {
   badgeSelectTrigger,
   badgeSelectWrapper,
 } from "../issue/badge-select";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure, drawsLoading } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { ASK_HAND_ON_WORDS } from "./ask-body-words";
 import { authored, type TextMarks } from "./ask-text";
@@ -190,12 +190,8 @@ function HandOnControl({
           ariaDisabled={held}
           chevron={false}
           disabledOption={NOBODY}
-          emptyMessage={
-            people.isPending && !standsFailed(people) ? "Loading people…" : "Nobody matches that."
-          }
-          error={
-            people.isError || standsFailed(people) ? "Could not load the people list." : null
-          }
+          emptyMessage={drawsLoading(people) ? "Loading people…" : "Nobody matches that."}
+          error={drawsFailure(people) ? "Could not load the people list." : null}
           label={ASK_HAND_ON_WORDS.hand_to}
           mode="single"
           onOpenChange={(next) => setOpen(next && !held)}

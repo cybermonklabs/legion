@@ -81,7 +81,7 @@ import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { buildMachinePath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
@@ -396,14 +396,7 @@ function AgentMessageList({
       if (next !== null) storeAgentState(queryClient, agent.session_id, next);
     },
   });
-  // A read that failed holding no answer keeps its failure while it is read again
-  // (`standsFailed`).
-  if (
-    messages.isError ||
-    agentState.isError ||
-    standsFailed(messages) ||
-    standsFailed(agentState)
-  ) {
+  if ([messages, agentState].some(drawsFailure)) {
     return <p className={`mt-3 text-sm ${dangerText}`}>{CONVERSATION_NOT_LOADED}</p>;
   }
   if (messages.isPending || agentState.isPending) return null;

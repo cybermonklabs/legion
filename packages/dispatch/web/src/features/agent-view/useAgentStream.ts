@@ -218,9 +218,9 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     scope: typeof scope;
     /** The view's one request slot: the history read out, if any. */
     request: AbortController | undefined;
-    /** `request` while an attempt of it waits for the browser's budget of background starts to
+    /** Whether an attempt of `request` waits for the browser's budget of background starts to
      *  let it start: nothing of it is on the network, and a person's read takes its place. */
-    held: AbortController | undefined;
+    held: boolean;
     /** Says whether an attempt of `request` waits for its start. */
     hold: (request: AbortController, waiting: boolean) => void;
     /** Frees the slot `request` holds, if it still holds it. */
@@ -417,11 +417,10 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       });
     let unsubscribe: () => void;
     const current = {
-      held: undefined as AbortController | undefined,
+      held: false,
       hold: (request: AbortController, waiting: boolean) => {
-        const next = waiting ? request : undefined;
-        if (current.request !== request || current.held === next) return;
-        current.held = next;
+        if (current.request !== request || current.held === waiting) return;
+        current.held = waiting;
         setHeld(waiting);
       },
       leave: (request: AbortController) => {
@@ -523,7 +522,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       // own that waits for its start, none of it on the network yet: that read is called off, and
       // the place it was for still owes it. Any other read waits for the read out.
       if (waiting !== undefined) {
-        if (!person || current.held !== waiting) return;
+        if (!person || !current.held) return;
         waiting.abort();
         current.leave(waiting);
       }

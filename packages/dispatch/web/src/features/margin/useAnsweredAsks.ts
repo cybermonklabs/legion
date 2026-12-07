@@ -3,7 +3,7 @@ import { useMemo } from "react";
 
 import { readerOf } from "../../api/read-purpose";
 import { useReadRetry } from "../../api/read-retry";
-import { standsFailed, useNewIssuePageFreshness } from "../refs/reference-target";
+import { drawsFailure, useNewIssuePageFreshness } from "../refs/reference-target";
 import type { MarginOwner } from "./useMarginItems";
 
 /**
@@ -37,17 +37,19 @@ export function useAnsweredAsks(owner: MarginOwner | undefined, artifactID: stri
         : (query.data ?? []).filter((ask) => ask.anchor?.artifact_id === artifactID),
     [artifactID, owner?.kind, query.data]
   );
+  const failed = drawsFailure(query);
 
   return {
     /** Every ask of the owner, unfiltered: what the Pinned tab resolves a pinned ask from. */
     all: query.data ?? [],
     asks,
-    /** Whether the read is said as failed: also while it is read again (`standsFailed`). */
-    failed: query.isError || standsFailed(query),
+    /** Whether the read is drawn as failed (`drawsFailure`). */
+    failed,
     pending: query.isPending,
     /** The reader's read of the asks again, joining and promoting a read out (`useReadRetry`). */
     retry: retry.retry,
-    /** Whether a read of the asks the reader waits on is out (`useReadRetry`). */
-    retrying: retry.retrying,
+    /** Whether a read of the asks the reader waits on is out (`useReadRetry`), asked only while
+     *  the read is drawn as failed, so no other render reads its `isFetching`. */
+    retrying: failed && retry.retrying,
   };
 }

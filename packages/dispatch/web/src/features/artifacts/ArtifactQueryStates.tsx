@@ -7,7 +7,7 @@ import { useReadRetry } from "../../api/read-retry";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, linkText, textPrimaryOnCanvas } from "../../theme/shell-classes";
-import { standsFailed } from "../refs/reference-target";
+import { drawsLoading } from "../refs/reference-target";
 
 /** The part of an artifact query its page's loading and failure states read. */
 type ArtifactQueryState = Pick<
@@ -47,7 +47,7 @@ export function ArtifactQueryStates({
   errorMessage,
 }: ArtifactQueryStatesProps): ReactNode {
   const retry = useReadRetry(query, queryKey);
-  if (query.isPending && !standsFailed(query)) {
+  if (drawsLoading(query)) {
     return <p className={textMutedOnCanvas}>{loadingLabel}</p>;
   }
   if (retry.error instanceof ApiError && retry.error.status === 404) {

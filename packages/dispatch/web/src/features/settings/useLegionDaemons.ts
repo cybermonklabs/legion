@@ -8,7 +8,7 @@ import { useQueries, useQuery } from "@tanstack/react-query";
 import { legionDaemonQuery, projectsQuery } from "../../api/queries";
 import { useReadRetries } from "../../api/read-retry";
 import type { LegionSetting, Project } from "../../api/types";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure, drawsLoading } from "../refs/reference-target";
 
 /** The daemons of every project, and the state of the reads behind them. `daemons` and
  *  `projects` are set once every read has answered, `daemons` by project key, as a list of
@@ -18,8 +18,7 @@ export interface LegionDaemons {
   readonly projects: readonly Project[] | undefined;
   /** The project list or any one project's daemon is still being read for the first time. */
   readonly isPending: boolean;
-  /** The project list or at least one project's daemon could not be read. A read that failed
-   *  holding no answer goes on counting while it is read again (`standsFailed`). */
+  /** The project list or at least one project's daemon is drawn as failed (`drawsFailure`). */
   readonly isError: boolean;
   /** Whether the reader waits on a read of every one of those that failed (`useReadRetries`). */
   readonly retrying: boolean;
@@ -43,14 +42,14 @@ export function useLegionDaemons(): LegionDaemons {
       // Each daemon whose read failed, by its project, with its own `refetch`, which is one
       // function for as long as the read is observed.
       failing: results.flatMap((result, index) =>
-        result.isError || standsFailed(result)
+        drawsFailure(result)
           ? [{ isFetching: result.isFetching, key: keys[index] ?? "", refetch: result.refetch }]
           : []
       ),
-      isPending: results.some((result) => result.isPending && !standsFailed(result)),
+      isPending: results.some(drawsLoading),
     }),
   });
-  const projectsFailed = projects.isError || standsFailed(projects);
+  const projectsFailed = drawsFailure(projects);
   const daemonsWaited =
     reads.failing.length > 0 &&
     reads.failing.every(({ isFetching, key }) =>

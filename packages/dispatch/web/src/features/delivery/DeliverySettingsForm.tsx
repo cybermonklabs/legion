@@ -14,7 +14,7 @@ import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault } from "../../theme/shell-classes";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { settingsFieldLabel, settingsMonoInput, settingsSubmitButton } from "../settings/classes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
@@ -206,8 +206,7 @@ export function DeliverySettingsForm({ initial }: DeliverySettingsFormProps): Re
   const retry = useReadRetry(settings, deliverySettingsQuery().queryKey);
   let record = initial;
   if (record === undefined) {
-    // A failed read keeps its failure and Retry while it is read again (`standsFailed`).
-    if (settings.isError || standsFailed(settings)) {
+    if (drawsFailure(settings)) {
       return (
         <div className="mt-6">
           <QueryError

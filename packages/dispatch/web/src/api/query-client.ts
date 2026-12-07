@@ -35,6 +35,7 @@ import {
 import {
   BACKGROUND_READ,
   callerRead,
+  fetchOut,
   promoteFetchOut,
   ReadPurposes,
   readFetchMeta,
@@ -121,12 +122,6 @@ export interface DispatchQueryClientConfig extends QueryClientConfig {
 interface FollowUp {
   readonly ended: Promise<boolean>;
   read: ReadRequestContext;
-}
-
-/** The promise of `query`'s fetch that is out, fetching or paused by the network, else undefined:
- *  only `idle` says no fetch is out. */
-function fetchOut(query: Query): Promise<unknown> | undefined {
-  return query.state.fetchStatus === "idle" ? undefined : query.promise;
 }
 
 /** Whether `event` ends a fetch of its query on an answer, data or an error, or takes the query

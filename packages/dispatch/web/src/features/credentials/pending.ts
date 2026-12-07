@@ -57,7 +57,7 @@ export function reaskHeldCredentialList(queryClient: QueryClient): void {
 /** What the Inbox knows about the credential requests waiting on the viewer. `listed` carries the
  *  list, empty where the broker is not configured (a deployment without one has none); while the
  *  list is `loading`, `requests` is empty and the Inbox claims nothing about them. `failed` means
- *  no list has loaded since the last failure.
+ *  no list is held and a read of it has failed (`standsFailed`).
  *  A poll keeps reporting that failure while it waits for its answer.
  *  A poll that fails over a held list keeps reporting that list as `listed`. */
 export interface CredentialRequests {

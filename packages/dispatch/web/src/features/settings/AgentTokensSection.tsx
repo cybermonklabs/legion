@@ -46,7 +46,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useDispatchSignIn } from "../credentials/logic/capabilities";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
@@ -253,9 +253,8 @@ export function AgentTokensSection(): ReactNode {
     queryKey: agentTokensQueryKey,
     queryFn: (context) => readerOf(context).listAgentTokens(),
   });
-  // A failed list keeps its failure and Retry while it is read again (`standsFailed`).
   const tokensRetry = useReadRetry(tokens, agentTokensQueryKey);
-  const tokensFailed = tokens.isError || standsFailed(tokens);
+  const tokensFailed = drawsFailure(tokens);
   // The scopes Dispatch says the person at this browser holds (`GET /api/v1/whoami`). Set P0 is
   // drawn, on the mint form and on each row of a token that writes, only once they name `p0`:
   // while the read has not answered, where it failed, and where a build before p0 answered it, no

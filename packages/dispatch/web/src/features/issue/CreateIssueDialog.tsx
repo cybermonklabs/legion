@@ -28,7 +28,7 @@ import {
 } from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
 import { buildIssuePath, routeProjectOf, unknownToShell } from "../refs/page-routes";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { useDialog } from "../shell/useDialog";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
@@ -79,9 +79,8 @@ export function CreateIssueDialog({
   const titleRef = useRef<HTMLInputElement>(null);
   const dialog = useDialog<HTMLFormElement>({ initialFocusRef: titleRef, onClose, open: true });
   const projects = useQuery(projectsQuery());
-  // A failed list keeps its failure and Retry while it is read again (`standsFailed`).
   const projectsRetry = useReadRetry(projects, projectsQuery().queryKey);
-  const projectsFailed = projects.isError || standsFailed(projects);
+  const projectsFailed = drawsFailure(projects);
   const routeProject = unknownToShell(location.pathname, newPage)
     ? undefined
     : routeProjectOf(location.pathname);

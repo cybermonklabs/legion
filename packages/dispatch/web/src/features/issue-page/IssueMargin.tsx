@@ -45,12 +45,7 @@ import { buildDispatchReference } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { BlockedByControl } from "./BlockedByControl";
-import {
-  DetailsErrorLine,
-  useRetryHandOff,
-  useSaidFailure,
-  useTitlesRetry,
-} from "./details-error";
+import { DetailsErrorLine, useRetryHandOff, useSaidFailure, useTitlesRetry } from "./details-error";
 import {
   CALENDAR_PAGE,
   CIRCLED_DOT,

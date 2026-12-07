@@ -76,7 +76,7 @@ import {
 import { RefPreviewHost } from "./features/refs/RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
-import { standsFailed } from "./features/refs/reference-target";
+import { drawsFailure } from "./features/refs/reference-target";
 import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
 import { useRecordRecents } from "./features/search/recents";
 import { SearchPalette } from "./features/search/SearchPalette";
@@ -1384,7 +1384,7 @@ export function AuthGate(): ReactNode {
   // A check that failed with no answer held keeps its failure while a background check waits
   // (`useReadRetry`), so the sign-in page or the connection error page stays drawn meanwhile.
   const retry = useReadRetry(whoAmI, whoAmIQuery().queryKey);
-  const failed = whoAmI.isError || standsFailed(whoAmI);
+  const failed = drawsFailure(whoAmI);
   // A sign-in check that comes back 401 ends this page's session: every read it holds was made
   // for the person who has gone, and the sign-in that follows - in this tab or another - answers
   // with an `event_head` of its own, which the feed resumes from. So the cache is emptied as a

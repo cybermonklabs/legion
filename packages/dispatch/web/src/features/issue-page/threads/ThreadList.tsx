@@ -18,7 +18,7 @@ import {
 } from "react";
 
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
-import { promoteFetchOut } from "../../../api/read-purpose";
+import { promoteFetchOutOf } from "../../../api/read-purpose";
 import { useReadRetries, useReadRetry } from "../../../api/read-retry";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
@@ -148,9 +148,9 @@ interface RouteRead {
    *  (`promoteFetchOut`): its wait for the browser's budget of background starts ends, and it
    *  goes at once as the person's read. */
   readonly promote: () => void;
-  /** Reads the route again from its first page, as the reader's read: it joins a read of the
-   *  route out and promotes it (`useReadRetry`). */
-  readonly refetch: () => void;
+  /** The route's Retry: reads the route again from its first page, as the reader's read, joining
+   *  a read of the route out and promoting it (`useReadRetry`). */
+  readonly retry: () => void;
   /** Whether a read of the route the reader waits on is out (`useReadRetry`): its line's Retry
    *  reads busy by it. */
   readonly retrying: boolean;
@@ -163,10 +163,7 @@ function useRouteRead<P extends ThreadPage>(
 ): RouteRead {
   const client = useQueryClient();
   const read = useReadRetry(query, queryKey);
-  const promote = () => {
-    const out = client.getQueryCache().find({ exact: true, queryKey });
-    if (out !== undefined) promoteFetchOut(client, out);
-  };
+  const promote = () => promoteFetchOutOf(client, queryKey);
   return {
     error: read.error,
     failure: query.errorUpdateCount,
@@ -183,8 +180,8 @@ function useRouteRead<P extends ThreadPage>(
     nextFailed: query.isFetchNextPageError,
     pages: query.data?.pages,
     promote,
-    refetch: () => void read.retry(),
     refetchFailed: query.isRefetchError,
+    retry: () => void read.retry(),
     retrying: read.retrying,
   };
 }
@@ -195,9 +192,7 @@ function useRouteRead<P extends ThreadPage>(
 function failedRoute(route: RouteRead): FailedRead[] {
   if (route.error === null || isOlderBuild(route.error)) return [];
   if (route.pages === undefined || route.refetchFailed) {
-    return [
-      { failure: route.failure, id: route.id, retry: route.refetch, retrying: route.retrying },
-    ];
+    return [{ failure: route.failure, id: route.id, retry: route.retry, retrying: route.retrying }];
   }
   return route.nextFailed
     ? [{ failure: route.failure, id: route.id, retry: route.next, retrying: route.retrying }]
@@ -328,7 +323,7 @@ function useWaitingChoice({
       failed.push({
         failure: read.errorUpdateCount,
         id: `thread-${row.thread_id}`,
-        retry: () => void retries.retry(queryKey, read.refetch),
+        retry: () => void retries.retry<unknown>(queryKey, read.refetch),
         retrying: retries.retrying(queryKey, read.isFetching),
       });
     }

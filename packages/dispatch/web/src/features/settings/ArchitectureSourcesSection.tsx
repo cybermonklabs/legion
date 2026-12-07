@@ -27,7 +27,7 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import {
   refusedNote,
@@ -72,9 +72,8 @@ export function ArchitectureSourcesSection(): ReactNode {
   const submitGuard = useSubmitGuard();
   const sources = useQuery(architectureSourcesQuery());
   const projects = useQuery(projectsQuery());
-  // A failed list keeps its failure and Retry while it is read again (`standsFailed`).
   const sourcesRetry = useReadRetry(sources, architectureSourcesQuery().queryKey);
-  const sourcesFailed = sources.isError || standsFailed(sources);
+  const sourcesFailed = drawsFailure(sources);
   // The form shows a refused save beside the repository it was refused over.
   const saveSource = useKeyedWrite({
     inline: true,

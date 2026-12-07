@@ -26,7 +26,7 @@ import { composerSend, useHeldSends } from "../conversation/held-sends";
 import { type HostDraft, MentionComposer } from "../conversation/MentionComposer";
 import { PendingSendTurn } from "../conversation/PendingSendTurn";
 import { useSessionSends } from "../conversation/useSessionSends";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { focusOnDocument } from "../shell/roving";
 import { StopTrying } from "../writes/StopTrying";
 import { isLive, ofKind, useWriteSelection, useWrites, type Write } from "../writes/write-store";
@@ -334,8 +334,7 @@ export function AgentIssuePicker({
     queryFn: (context) => readerOf(context).listIssues({ open: true }),
     queryKey: ["agents", "issue-picker"],
   });
-  // A failed list keeps saying so while it is read again (`standsFailed`).
-  const issuesFailed = issues.isError || standsFailed(issues);
+  const issuesFailed = drawsFailure(issues);
   const titles = useMemo(
     () => new Map((issues.data ?? []).map((issue) => [issue.key, issue.title])),
     [issues.data]
@@ -385,7 +384,9 @@ export function AgentIssuePicker({
   return (
     <MultiSelect
       disabled={sending}
-      emptyMessage={issues.isPending && !issuesFailed ? "Loading issues…" : "No issue matches that."}
+      emptyMessage={
+        issues.isPending && !issuesFailed ? "Loading issues…" : "No issue matches that."
+      }
       error={issuesFailed ? "Could not load issues." : null}
       focusOnOpen={false}
       label="Issue"

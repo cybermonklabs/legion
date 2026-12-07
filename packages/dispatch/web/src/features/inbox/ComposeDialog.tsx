@@ -77,7 +77,7 @@ import { useAgents } from "../conversation/useAgents";
 import { AgentName, AgentUnresponsiveNote, UNRESPONSIVE_KEEPS_MESSAGES } from "../refs/AgentName";
 import { partyMention } from "../refs/party-mention";
 import { type DraftParties, draftParties } from "../refs/party-references";
-import { commentQuery, standsFailed } from "../refs/reference-target";
+import { commentQuery, drawsFailure } from "../refs/reference-target";
 import { useDialog } from "../shell/useDialog";
 import { StopTrying } from "../writes/StopTrying";
 import { type Shape, shape } from "../writes/tab-storage";
@@ -288,7 +288,7 @@ function SentOutcomes({
     { read: message, retry: messageRetry },
     { read: comment, retry: commentRetry },
     { read: broadcast, retry: broadcastRetry },
-  ].find(({ read }) => read.isError || standsFailed(read))?.retry;
+  ].find(({ read }) => drawsFailure(read))?.retry;
 
   return (
     <section aria-label="Where your message went" className="space-y-3">

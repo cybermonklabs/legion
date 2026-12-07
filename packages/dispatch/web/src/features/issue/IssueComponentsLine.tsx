@@ -34,7 +34,7 @@ import {
 import { ComponentPicker } from "../architecture/ComponentPicker";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
-import { standsFailed } from "../refs/reference-target";
+import { drawsLoading } from "../refs/reference-target";
 import { ARCHITECTURE_SOURCES_HEADING_ID } from "../settings/ArchitectureSourcesSection";
 import { useDetailsRefusal } from "./HeaderDetails";
 import { useIssueComponents } from "./useIssueComponents";
@@ -290,7 +290,7 @@ export function IssueComponentsLine({
           a cached answer keeps what that answer drew. Inside `NoTooltips` (the new issue page)
           those words are in none of that page's own lists, so it keeps its own rule there: the
           picker while the project's answer names a source. */}
-      {page !== null ? null : sources.isPending && !standsFailed(sources) ? (
+      {page !== null ? null : drawsLoading(sources) ? (
         <span className={`${part} text-xs ${quiet}`} role="status">
           {SOURCES_LOADING}
         </span>

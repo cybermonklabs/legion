@@ -30,7 +30,7 @@ import { CreateDocument } from "../artifacts/CreateDocument";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { documentRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 
@@ -112,9 +112,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
     queryFn: (context) => readerOf(context).listProjectArtifacts(project, true),
   });
 
-  // A read that failed holding no answer keeps its failure while it is read again
-  // (`standsFailed`).
-  if (documents.isError || standsFailed(documents)) {
+  if (drawsFailure(documents)) {
     return <p className={dangerText}>Could not load documents.</p>;
   }
   if (documents.isPending) {

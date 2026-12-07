@@ -28,7 +28,7 @@ import { issueDecisionsQuery } from "../doc/spec-marks";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { isPersonDecision } from "./decision-entries";
@@ -377,8 +377,7 @@ export function DecisionsPanel({
         shown: withStatementTexts(fromEntry(entry), statementExcerpt),
       }));
   }, [artifacts, issueKey, spec?.id, statementExcerpt, view.data?.entries]);
-  // A failed read keeps its failure and Retry while it is read again (`standsFailed`).
-  if (view.isError || standsFailed(view)) {
+  if (drawsFailure(view)) {
     return (
       <QueryError
         message="Could not load the decisions."

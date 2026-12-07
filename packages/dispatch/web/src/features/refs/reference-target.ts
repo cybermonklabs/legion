@@ -140,6 +140,28 @@ export function standsFailed(state: {
   return state.data === undefined && state.errorUpdateCount > 0;
 }
 
+/** Whether a page draws a read as failed: its status is `error` (`isError`), or it stands failed
+ *  (`standsFailed`). A page asks `standsFailed` because TanStack sets a read that holds no answer
+ *  back to pending, its error cleared, as any fetch of it starts. */
+export function drawsFailure(read: {
+  readonly data: unknown;
+  readonly errorUpdateCount: number;
+  readonly isError: boolean;
+}): boolean {
+  return read.isError || standsFailed(read);
+}
+
+/** Whether a page draws a read as loading: it holds no answer (`isPending`) and does not stand
+ *  failed (`standsFailed`). A page asks `standsFailed` because TanStack sets a read that holds no
+ *  answer back to pending, its error cleared, as any fetch of it starts. */
+export function drawsLoading(read: {
+  readonly data: unknown;
+  readonly errorUpdateCount: number;
+  readonly isPending: boolean;
+}): boolean {
+  return read.isPending && !standsFailed(read);
+}
+
 export interface ReferenceTarget {
   /** What the target is called: its title, or for an ask, a comment, a message or a block the
    *  head of its own text, cut (`linkTitleMax`), which a card heads it with (`Unfurl`), and a

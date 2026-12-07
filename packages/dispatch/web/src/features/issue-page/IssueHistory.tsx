@@ -8,7 +8,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState }
 
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import { handoffsQuery, issueResultsQuery, issueStepsQuery } from "../../api/queries";
-import { promoteFetchOut, readerOf } from "../../api/read-purpose";
+import { promoteFetchOutOf, readerOf } from "../../api/read-purpose";
 import { useReadRetry } from "../../api/read-retry";
 import type { IssueDetails, UserState } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -447,14 +447,6 @@ export function IssueHistory({
     log.hasNextPage &&
     !readFailed;
   const seeksThread = wantsThread && !log.isFetching;
-  // Promotes the read of the log that is out, where it is a background read (`promoteFetchOut`):
-  // its wait for the budget ends, and it goes as the person's read.
-  const promoteLogRead = () => {
-    const logQuery = queryClient
-      .getQueryCache()
-      .find({ exact: true, queryKey: historyLogKey(issueKey) });
-    if (logQuery !== undefined) promoteFetchOut(queryClient, logQuery);
-  };
   // The read of the next page while it is out, from a press of Show more, of the next page's
   // Retry, or the history's own reading on: a press made meanwhile joins it and sends nothing,
   // where the render's `isFetchingNextPage` can be older than a second press made before React
@@ -491,12 +483,14 @@ export function IssueHistory({
   // be a refetch a live event sent, a background read that waits for the browser's budget of
   // background starts. Where the browser's storage refused that budget, it never starts. So while
   // the history wants a thread (`wantsThread`), a press waits for its pages (`pressWaits`) or the
-  // first entries wait for theirs (`firstFill`), the history promotes the read out
-  // (`promoteLogRead`), and it goes at once as the person's read. A read out that is no background
-  // read is left as it is.
+  // first entries wait for theirs (`firstFill`), the history promotes the read out where it is a
+  // background read (`promoteFetchOutOf`), and it goes at once as the person's read. A read out
+  // that is no background read is left as it is.
   const readsOn = seeksThread || (short && settled && !log.isFetching && !readFailed);
   useEffect(() => {
-    if ((wantsThread || pressWaits || firstFill) && log.isFetching) promoteLogRead();
+    if ((wantsThread || pressWaits || firstFill) && log.isFetching) {
+      promoteFetchOutOf(queryClient, historyLogKey(issueKey));
+    }
     if (readsOn) readOlderPage();
   });
   const togglePin = (eventId: number) =>

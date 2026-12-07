@@ -61,7 +61,14 @@ export function useStatementExcerpts(
   // read under this set keeps its failure while it is read again (`standsFailed`).
   const own = read.isPlaceholderData ? undefined : read.data;
   const retry = useReadRetry(
-    { data: own, error: read.error, isFetching: read.isFetching, refetch: read.refetch },
+    {
+      data: own,
+      error: read.error,
+      get isFetching() {
+        return read.isFetching;
+      },
+      refetch: read.refetch,
+    },
     query.queryKey
   );
   const targets = read.data?.targets;

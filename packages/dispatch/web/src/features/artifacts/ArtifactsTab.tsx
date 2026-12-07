@@ -36,7 +36,7 @@ import {
 } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import {
   buildReferencePath,
   documentRoute,
@@ -573,8 +573,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
       <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Open an issue to view its artifacts.</p>
     );
   }
-  // A failed list keeps its failure while it is read again (`standsFailed`).
-  if (artifacts.isError || standsFailed(artifacts)) {
+  if (drawsFailure(artifacts)) {
     return <p className={`pt-3 text-sm ${dangerText}`}>{ARTIFACTS_NOT_LOADED}</p>;
   }
   if (artifacts.isPending) {
@@ -610,7 +609,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
       {/* A references read that fails - a read cut at the server's bound among them, which the
           shared retry policy leaves to this Retry - says so rather than hiding the section, and
           goes on saying so while it is read again (`standsFailed`). */}
-      {references.isError || standsFailed(references) ? (
+      {drawsFailure(references) ? (
         <QueryError
           error={referencesRetry.error}
           message={`References unavailable: ${apiErrorMessage(referencesRetry.error, "the read failed")}`}

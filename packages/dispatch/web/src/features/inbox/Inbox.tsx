@@ -77,7 +77,7 @@ import { useAgentRegistry } from "../refs/agent-registry";
 import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure, drawsLoading, standsFailed } from "../refs/reference-target";
 import {
   buildReferencePath,
   INBOX_FILTER_VOCABULARY,
@@ -3084,12 +3084,8 @@ function InboxBody({
             what the filter saying so is for. A person's count counts asks and threads, so it is
             drawn only once the thread read has answered, as every field's above is. */}
         <MultiSelect
-          emptyMessage={
-            people.isPending && !standsFailed(people) ? "Loading people…" : "No matching person."
-          }
-          error={
-            people.isError || standsFailed(people) ? "Could not load the people list." : null
-          }
+          emptyMessage={drawsLoading(people) ? "Loading people…" : "No matching person."}
+          error={drawsFailure(people) ? "Could not load the people list." : null}
           label="Assignee"
           onChange={chooseAssignees}
           onOpenChange={(open) => {

@@ -65,7 +65,7 @@ import { issueStatuses, openIssueStatuses, statusText } from "../project/board-m
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { ReferencedBy } from "../refs/ReferencedBy";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -176,9 +176,8 @@ export function IssueHeader({
     queryKey: subscribersKey,
     queryFn: (context) => readerOf(context).getIssueSubscribers(issue.key),
   });
-  // A failed read keeps its failure and Retry while it is read again (`standsFailed`).
   const subscribersRetry = useReadRetry(subscribers, subscribersKey);
-  const subscribersFailed = subscribers.isError || standsFailed(subscribers);
+  const subscribersFailed = drawsFailure(subscribers);
   const subscriberList = subscribersFailed ? [] : (subscribers.data ?? []);
   // The count is a claim about who is subscribed, so only a read that answered makes it.
   const subscribersCounted = !subscribersFailed && subscribers.data !== undefined;

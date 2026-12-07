@@ -37,7 +37,7 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure, standsFailed } from "../refs/reference-target";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { DeliverySettingsForm } from "./DeliverySettingsForm";
 import { DrillDown } from "./DrillDown";
@@ -665,8 +665,7 @@ export function DeliveryPage(): ReactNode {
   });
   const brushed = useQuery({ ...measuresView, enabled: state.brush !== null });
   const brushedRetry = useReadRetry(brushed, measuresView.queryKey);
-  // A failed view keeps its failure and Retry while it is read again (`standsFailed`).
-  const timelineFailed = query.isError || standsFailed(query);
+  const timelineFailed = drawsFailure(query);
   const brushFailed = state.brush !== null && (brushed.isError || standsFailed(brushed));
   const measures = state.brush === null ? data?.measures : brushed.data;
   // When the answer on screen last changed (its snapshot or its latest delta). While a facet change

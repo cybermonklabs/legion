@@ -2045,7 +2045,10 @@ function historyRead(
 ): Promise<undefined> {
   const made = read.mock.results[index];
   if (made?.type !== "return") throw new Error(`the hook made no history read ${index}`);
-  return made.value.then(() => undefined, () => undefined);
+  return made.value.then(
+    () => undefined,
+    () => undefined
+  );
 }
 
 const turnIds = (stream: AgentStreamState) => stream.conversation.messages.map(({ id }) => id);

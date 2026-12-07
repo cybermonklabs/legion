@@ -7,7 +7,7 @@ import { whoAmIQuery } from "../../api/queries";
 import { readerOf } from "../../api/read-purpose";
 import type { Ask } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { standsFailed, watchPicturePath } from "../refs/reference-target";
+import { drawsLoading, watchPicturePath } from "../refs/reference-target";
 import type { DocumentOwner } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
@@ -233,9 +233,7 @@ export function VersionView({
     };
   }, [baseline, createEditor, highlighted, login, markdown, queryClient, tree]);
 
-  // A read that failed holding no answer keeps its failure while it is read again
-  // (`standsFailed`), which the line below says.
-  if (versionQuery.isPending && !standsFailed(versionQuery)) {
+  if (drawsLoading(versionQuery)) {
     return <p>Loading version…</p>;
   }
   // The message is for a version there is no text of: a read that failed, or an answer that is

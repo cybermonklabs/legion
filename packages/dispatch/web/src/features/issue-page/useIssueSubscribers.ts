@@ -25,9 +25,9 @@ export interface IssueSubscribers {
   /** The last failure itself, held while a read of it is out (`useReadRetry`), so the panel can
    *  tell a listener that is refilling from one that failed (`DetailsErrorLine`). */
   readonly failure: unknown;
-  /** Sends the read again, or joins the read that is out and promotes it rather than ending it
-   *  and sending another (`useReadRetry`). */
-  readonly refetch: () => void;
+  /** The read's Retry: sends the read again, or joins the read that is out and promotes it
+   *  rather than ending it and sending another (`useReadRetry`). */
+  readonly retry: () => void;
   /** Whether Retry reads busy: while a read the reader waits on is out (`useReadRetry`). */
   readonly retrying: boolean;
   readonly rows: readonly Subscriber[];
@@ -61,7 +61,7 @@ export function useIssueSubscribers(issueKey: string): IssueSubscribers {
     error: standsFailed(subscribers),
     errorUpdateCount: subscribers.errorUpdateCount,
     failure: read.error,
-    refetch: () => void read.retry(),
+    retry: () => void read.retry(),
     retrying: read.retrying,
     rows,
     unsubscribe,

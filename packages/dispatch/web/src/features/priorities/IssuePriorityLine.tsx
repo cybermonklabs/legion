@@ -25,7 +25,7 @@ import {
   secondaryButtonText,
 } from "../../theme/shell-classes";
 import { useDetailsRefusal } from "../issue/HeaderDetails";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
 import { PriorityChip } from "./PriorityChip";
@@ -157,8 +157,7 @@ export function IssuePriorityLine({
     ...prioritiesQuery(),
     enabled: open || advances.length > 0,
   });
-  // A failed list keeps saying so while it is read again (`standsFailed`).
-  const prioritiesFailed = priorities.isError || standsFailed(priorities);
+  const prioritiesFailed = drawsFailure(priorities);
   const rows = useMemo(() => priorities.data?.priorities ?? [], [priorities.data]);
   const places = useMemo(() => priorityPlaces(rows), [rows]);
   // A priority's order and title, as the picker offers it and the new issue page names it.

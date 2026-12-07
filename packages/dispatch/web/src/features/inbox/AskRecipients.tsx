@@ -23,7 +23,7 @@ import { textMutedOnSurface } from "../../theme/shell-classes";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
 import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";
 import { AgentName, useAgentText } from "../refs/AgentName";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 
@@ -282,9 +282,8 @@ export function AskRecipients({
     },
     staleTime: 30_000,
   });
-  // A failed read keeps its failure and Retry while it is read again (`standsFailed`).
   const subscribersRetry = useReadRetry(subscribersQuery, subscribersKey);
-  const subscribersFailed = subscribersQuery.isError || standsFailed(subscribersQuery);
+  const subscribersFailed = drawsFailure(subscribersQuery);
   const subscriberRows = subscribersQuery.data ?? EMPTY_SUBSCRIBERS;
   const text = useAgentText();
   const { count, issueRows, routeSession, subscribers, unknownRoute } = reachRows({

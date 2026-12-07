@@ -15,7 +15,7 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { IssueContentsPane, PAGE_INSET } from "./contents-frame";
@@ -73,7 +73,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
 
   // The shell gives the page's column no padding of its own (`app.tsx`), so what the page draws
   // in place of its slots takes the inset its header would.
-  if (issue.isError || standsFailed(issue)) {
+  if (drawsFailure(issue)) {
     const notFound = retry.error instanceof ApiError && retry.error.status === 404;
     return (
       <section className={`pt-2 ${PAGE_INSET}`}>

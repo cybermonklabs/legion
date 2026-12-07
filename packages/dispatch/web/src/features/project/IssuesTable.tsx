@@ -33,7 +33,7 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { useAgentRegistry } from "../refs/agent-registry";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure, standsFailed } from "../refs/reference-target";
 import { setSelectedIssues } from "../search/bar-scope";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -275,13 +275,13 @@ export function IssuesTable({
     everyIssue,
     issues,
     issuesRetry,
-    listingError,
+    listingRetry,
     missingParents,
   } = useIssueTableItems(listing, { wantsDone, registry });
   // A read that failed holding no answer stands failed while it is read again (`standsFailed`):
   // the table goes on saying so, and draws no skeleton in its place.
   const issuesFailed = standsFailed(issues);
-  const stateFailed = userState.isError || standsFailed(userState);
+  const stateFailed = drawsFailure(userState);
   const loading = (issues.isPending && !issuesFailed) || (userState.isPending && !stateFailed);
   const failed = !loading && (issuesFailed || stateFailed);
   const loaded = !loading && !failed;
@@ -320,7 +320,7 @@ export function IssuesTable({
   // beside the loading skeleton, not after a failed read, and not while the closed issues it
   // asked for are still out, where it would count rows the table has not read. Until then it
   // names its narrowing alone.
-  const counted = loaded && listingError === undefined && (!wantsDone || doneLoaded);
+  const counted = loaded && listingRetry === undefined && (!wantsDone || doneLoaded);
   const pickedChip: FilterChip | undefined =
     picked === null
       ? undefined
@@ -568,7 +568,7 @@ export function IssuesTable({
   const unreadableAncestors =
     missingParents.length === 0
       ? 0
-      : ancestry.isError || standsFailed(ancestry)
+      : drawsFailure(ancestry)
         ? missingParents.length
         : (ancestry.data?.unreadable.length ?? 0);
   const pageCount = table.getPageCount();
@@ -632,13 +632,13 @@ export function IssuesTable({
       <div className="space-y-3" ref={attachAbove}>
         {loaded ? (
           <>
-            {listingError ? (
+            {listingRetry ? (
               <p className={dangerText} role="alert">
                 Could not load {wantsDone ? "closed " : ""}issues.{" "}
                 <button
                   type="button"
                   aria-label={wantsDone ? "Retry loading closed issues" : "Retry loading issues"}
-                  onClick={() => void listingError.retry()}
+                  onClick={() => void listingRetry.retry()}
                 >
                   Retry
                 </button>

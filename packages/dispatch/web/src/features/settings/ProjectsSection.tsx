@@ -42,7 +42,7 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
@@ -81,9 +81,8 @@ export function ProjectsSection(): ReactNode {
   const [projectAssignee, setProjectAssignee] = useState<string | null>(null);
   const projectSubmitGuard = useSubmitGuard();
   const projects = useQuery(projectsQuery());
-  // A failed read keeps its failure and Retry while it is read again (`standsFailed`).
   const projectsRetry = useReadRetry(projects, projectsQuery().queryKey);
-  const projectsFailed = projects.isError || standsFailed(projects);
+  const projectsFailed = drawsFailure(projects);
   // The form shows a refused create beside the key it was refused over.
   const createProject = useKeyedWrite({
     inline: true,
@@ -105,7 +104,7 @@ export function ProjectsSection(): ReactNode {
   });
   const defaults = useQuery(projectDefaultAssigneesQuery());
   const defaultsRetry = useReadRetry(defaults, projectDefaultAssigneesQuery().queryKey);
-  const defaultsFailed = defaults.isError || standsFailed(defaults);
+  const defaultsFailed = drawsFailure(defaults);
   // The people list is read only once a reader reaches for a picker, as `AssigneeControl` does
   // it, so opening Settings makes no request for it.
   const [wantUsers, setWantUsers] = useState(false);

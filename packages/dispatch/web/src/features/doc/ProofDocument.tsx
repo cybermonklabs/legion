@@ -67,7 +67,7 @@ import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
-import { standsFailed, watchPicturePath } from "../refs/reference-target";
+import { drawsFailure, watchPicturePath } from "../refs/reference-target";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
 import { textSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { importWhenOnline } from "../shell/DeploymentResilience";
@@ -1556,9 +1556,7 @@ export function ProofDocument({
           </aside>
         ) : null}
       </article>
-      {/* A read that failed holding no answer keeps its line while it is read again
-          (`standsFailed`). */}
-      {version === undefined ? null : versionQuery.isError || standsFailed(versionQuery) ? (
+      {version === undefined ? null : drawsFailure(versionQuery) ? (
         <section aria-label={`Document version ${version}`} className="space-y-3">
           <p>
             No version {version} of {artifact.name}.

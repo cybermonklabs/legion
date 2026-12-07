@@ -25,7 +25,7 @@ import {
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
 import { buildProjectPath, parseProjectPath } from "../refs/page-routes";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure, drawsLoading } from "../refs/reference-target";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -89,12 +89,11 @@ export function ProjectPage(): ReactNode {
     ...projectArchitectureSourcesQuery(projectKey ?? ""),
     enabled: projectKey !== undefined,
   });
-  // A failed read keeps its failure and Retry while it is read again (`standsFailed`).
   const sourcesRetry = useReadRetry(
     sources,
     projectArchitectureSourcesQuery(projectKey ?? "").queryKey
   );
-  const sourcesFailed = sources.isError || standsFailed(sources);
+  const sourcesFailed = drawsFailure(sources);
   const hasSource = (sources.data?.length ?? 0) > 0;
   useKeymapScope("project");
   useKeymap("project", [
@@ -123,7 +122,7 @@ export function ProjectPage(): ReactNode {
       retrying={sourcesRetry.retrying}
     />
   );
-  if (projects.isError || standsFailed(projects)) {
+  if (drawsFailure(projects)) {
     return <p className={dangerText}>Could not load this project.</p>;
   }
   if (projects.isPending) {
@@ -209,7 +208,7 @@ export function ProjectPage(): ReactNode {
           {/* No source read yet is not no source: the reader sees that the tab strip may still
               gain Architecture, or why it cannot say. A refetch that fails after a read answered
               keeps that answer, and the tab strip with it, so it says nothing here. */}
-          {sources.isPending && !standsFailed(sources) ? (
+          {drawsLoading(sources) ? (
             <span className={`text-xs ${textMutedOnCanvas}`} role="status">
               Checking for an architecture…
             </span>

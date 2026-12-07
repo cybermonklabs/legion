@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { apiErrorMessage, isSourceNotFound } from "../../api/client";
 import { issueCollaboratorsQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import { openInteractiveScope, readerOf } from "../../api/read-purpose";
-import { useReadRetry } from "../../api/read-retry";
+import { useKeptReadError } from "../../api/read-retry";
 import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
 import { useAgents } from "../conversation/useAgents";
 import { readRecents } from "../search/recents";
@@ -41,7 +41,12 @@ import {
   rankPickerRows,
   readTrigger,
 } from "./ref-picker";
-import { agentArtifactsQuery, architectureQuery, standsFailed } from "./reference-target";
+import {
+  agentArtifactsQuery,
+  architectureQuery,
+  drawsFailure,
+  drawsLoading,
+} from "./reference-target";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
@@ -465,10 +470,10 @@ export function useRefPicker({
     enabled: readsComponents,
   });
   // The failure the components' read last saw, kept while it is read again: a 404 is an answer.
-  const architectureError = useReadRetry(
+  const architectureError = useKeptReadError(
     architecture,
     architectureQuery(componentProject).queryKey
-  ).error;
+  );
   // A typed key opens no scope of a person's read (`read-purpose.ts`). The picker's rows wait on
   // its lists. So the picker opens a scope in the commit that starts reading them, before their
   // reads start.
@@ -640,36 +645,32 @@ export function useRefPicker({
   ) {
     setActiveId(active.id);
   }
-  // A read that failed holding no answer stays failed while it is read again (`standsFailed`),
-  // so the list says it is unreachable rather than loading.
-  const failedRead = (read: { data: unknown; errorUpdateCount: number; isError: boolean }) =>
-    read.isError || standsFailed(read);
-  const pendingRead = (read: { data: unknown; errorUpdateCount: number; isPending: boolean }) =>
-    read.isPending && !standsFailed(read);
+  // A read that stands failed is said to be unreachable while it is read again, not loading
+  // (`drawsFailure`, `drawsLoading`).
   const reads = [
     {
       asked: searching,
-      failed: failedRead(search),
-      pending: pendingRead(search) || search.isPlaceholderData,
+      failed: drawsFailure(search),
+      pending: drawsLoading(search) || search.isPlaceholderData,
     },
     {
       asked: readsCollaborators,
-      failed: failedRead(collaborators),
-      pending: pendingRead(collaborators),
+      failed: drawsFailure(collaborators),
+      pending: drawsLoading(collaborators),
     },
-    { asked: readsUsers, failed: failedRead(users), pending: pendingRead(users) },
+    { asked: readsUsers, failed: drawsFailure(users), pending: drawsLoading(users) },
     {
       asked: readsComponents,
       // A project with no architecture source answers 404 rather than an empty tree, which is
       // an answer and not a failure (`isSourceNotFound`).
-      failed: failedRead(architecture) && !isSourceNotFound(architectureError),
-      pending: pendingRead(architecture),
+      failed: drawsFailure(architecture) && !isSourceNotFound(architectureError),
+      pending: drawsLoading(architecture),
     },
-    { asked: openedNode !== undefined, failed: failedRead(parts), pending: pendingRead(parts) },
+    { asked: openedNode !== undefined, failed: drawsFailure(parts), pending: drawsLoading(parts) },
     {
       asked: openedSession !== undefined,
-      failed: failedRead(documents),
-      pending: pendingRead(documents),
+      failed: drawsFailure(documents),
+      pending: drawsLoading(documents),
     },
   ];
   const waiting =

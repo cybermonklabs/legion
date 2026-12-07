@@ -8,9 +8,9 @@ import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import {
   askQuery,
   commentQuery,
+  drawsFailure,
   messageQuery,
   referencesQuery,
-  standsFailed,
   useWholeRouteRead,
 } from "../refs/reference-target";
 import { type DispatchReferenceRoute, documentItemPath } from "../refs/routes";
@@ -51,6 +51,26 @@ export type FailedLanding =
 
 export function isItemRoute(route: IssueRoute): route is ItemRoute {
   return route.kind === "ask" || route.kind === "comment" || route.kind === "message";
+}
+
+/** The landing a read drawn as failed gives (`ItemLanding`): the matches the server listed for
+ *  an ambiguous prefix (`candidates`), `missing` for a 400 or a 404, which no retry helps, and
+ *  `unavailable` with the read's Retry otherwise. A read that runs again is pending, carrying that
+ *  landing as `failed`. */
+function failedLanding(
+  read: { readonly isError: boolean },
+  retry: { readonly error: unknown; readonly retry: () => Promise<unknown> },
+  candidates?: readonly IDCandidate[]
+): ItemLanding {
+  const failure = retry.error;
+  const dead = failure instanceof ApiError && (failure.status === 404 || failure.status === 400);
+  const failed: FailedLanding =
+    candidates !== undefined
+      ? { candidates, kind: "ambiguous" }
+      : dead
+        ? { kind: "missing" }
+        : { kind: "unavailable", retry: () => void retry.retry() };
+  return read.isError ? failed : { failed, kind: "pending" };
 }
 
 /**
@@ -97,8 +117,7 @@ export function useItemLanding(
     ...messageQuery(route.key, id),
     enabled: route.kind === "message" && id !== undefined,
   });
-  // A failed read keeps its failure and Retry while it is read again (`standsFailed`), and its
-  // Retry is the reader's read (`useReadRetry`).
+  // Each read's Retry is the reader's read (`useReadRetry`).
   const resolutionRetry = useReadRetry(resolution, referencesQuery(prefix).queryKey);
   const commentRetry = useReadRetry(comment, commentQuery(id).queryKey);
   const askRetry = useReadRetry(ask, askQuery(id).queryKey);
@@ -108,18 +127,8 @@ export function useItemLanding(
     return undefined;
   }
   if (prefix !== undefined) {
-    if (resolution.isError || standsFailed(resolution)) {
-      const failure = resolutionRetry.error;
-      const candidates = ambiguousItems(failure);
-      const dead =
-        failure instanceof ApiError && (failure.status === 404 || failure.status === 400);
-      const failed: FailedLanding =
-        candidates !== undefined
-          ? { candidates, kind: "ambiguous" }
-          : dead
-            ? { kind: "missing" }
-            : { kind: "unavailable", retry: () => void resolutionRetry.retry() };
-      return resolution.isError ? failed : { failed, kind: "pending" };
+    if (drawsFailure(resolution)) {
+      return failedLanding(resolution, resolutionRetry, ambiguousItems(resolutionRetry.error));
     }
     if (resolution.isPending) {
       return { kind: "pending" };
@@ -163,14 +172,7 @@ export function useItemLanding(
             retry: messageRetry,
           };
   const { artifactID, blockID, item, query, retry } = resolved;
-  if (query.isError || standsFailed(query)) {
-    const failure = retry.error;
-    const dead = failure instanceof ApiError && (failure.status === 404 || failure.status === 400);
-    const failed: FailedLanding = dead
-      ? { kind: "missing" }
-      : { kind: "unavailable", retry: () => void retry.retry() };
-    return query.isError ? failed : { failed, kind: "pending" };
-  }
+  if (drawsFailure(query)) return failedLanding(query, retry);
   if (query.isPending) {
     return { kind: "pending" };
   }

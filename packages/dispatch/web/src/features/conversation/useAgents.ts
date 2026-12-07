@@ -24,7 +24,7 @@ import {
  * `refilling` - stands through every later read until one succeeds.
  * `refreshWhileOpen` keeps the list fresh through the shell's one poller (`AgentRegistryPoller`)
  * while this caller is mounted and enabled, instead of an interval of its own. `retry` is a
- * person's read of the list, which joins a read out and promotes it (`useReadRetry`).
+ * person's read of the list, which joins a read out and promotes it (`useReadRetries`).
  */
 export function useAgents(
   enabled: boolean,

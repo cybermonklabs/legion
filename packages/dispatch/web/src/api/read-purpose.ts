@@ -133,13 +133,14 @@
  * would be thrown away rather than land its answer.
  */
 import {
+  hashKey,
   type Query,
   type QueryClient,
   type QueryKey,
   type QueryState,
   type TimeoutCallback,
-  timeoutManager,
   type TimeoutProvider,
+  timeoutManager,
   useQueryClient,
 } from "@tanstack/react-query";
 import { useLayoutEffect, useRef } from "react";
@@ -222,6 +223,12 @@ interface FetchMark {
   readonly fetch: Promise<unknown>;
   promoted: boolean;
   retargeted: boolean;
+}
+
+/** The promise of `query`'s fetch that is out, fetching or paused by the network, else undefined:
+ *  only `idle` says no fetch is out. */
+export function fetchOut(query: Query): Promise<unknown> | undefined {
+  return query.state.fetchStatus === "idle" ? undefined : query.promise;
 }
 
 /** Whether `read`'s fetch is `query`'s fetch out now: the query's promise, with the query
@@ -476,12 +483,12 @@ export class ReadPurposes {
    *  A fetch that has settled is left as it was. */
   promote(query: Query): void {
     const read = this.#reads.get(query);
-    const fetch = query.promise;
     if (read !== undefined && isOut(query, read)) {
       read.promote();
       return;
     }
-    if (fetch === undefined || query.state.fetchStatus === "idle") return;
+    const fetch = fetchOut(query);
+    if (fetch === undefined) return;
     const purpose = undecidedMeta(query, read)?.read;
     if (purpose === undefined || purpose === "background") {
       this.#markOf(query, fetch).promoted = true;
@@ -523,14 +530,10 @@ export class ReadPurposes {
       purpose = read.context.purpose;
       promoted = read.context.query?.promoted.aborted === true;
     } else {
-      const fetch = query.promise;
+      const fetch = fetchOut(query);
       const mark = this.#marks.get(query);
       purpose = undecidedMeta(query, read)?.read;
-      promoted =
-        fetch !== undefined &&
-        query.state.fetchStatus !== "idle" &&
-        mark?.fetch === fetch &&
-        mark.promoted;
+      promoted = fetch !== undefined && mark?.fetch === fetch && mark.promoted;
     }
     if (purpose === "initial") return INITIAL_READ;
     if (purpose === "interactive" || promoted) {
@@ -745,6 +748,13 @@ timeoutManager.setTimeoutProvider(backgroundIntervals);
  */
 export function promoteFetchOut(client: QueryClient, query: Query): void {
   readPurposes.get(client)?.promote(query);
+}
+
+/** Promotes the fetch out of the query under `queryKey` on `client`, where the cache holds that
+ *  query (`promoteFetchOut`): for a press that names the read it joins by its key. */
+export function promoteFetchOutOf(client: QueryClient, queryKey: QueryKey): void {
+  const query = client.getQueryCache().get(hashKey(queryKey));
+  if (query !== undefined) promoteFetchOut(client, query);
 }
 
 /**

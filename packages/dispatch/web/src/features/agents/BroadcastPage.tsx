@@ -4,7 +4,7 @@ import { Link, useParams } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { broadcastQuery } from "../../api/queries";
-import { useReadRetry } from "../../api/read-retry";
+import { useKeptReadError } from "../../api/read-retry";
 import type {
   Agent,
   BroadcastExclusion,
@@ -42,7 +42,7 @@ import {
 import { useAgents } from "../conversation/useAgents";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -191,11 +191,9 @@ export function BroadcastPage(): ReactNode {
   const excluded = exclusionsFromState(useNavigationState());
   const { agents, current } = useAgents(true, true);
   const broadcast = useQuery(broadcastQuery(id));
-  // A read that failed holding no answer keeps its failure, named by the last error it saw,
-  // while it is read again (`standsFailed`, `useReadRetry`).
-  const { error } = useReadRetry(broadcast, broadcastQuery(id).queryKey);
+  const error = useKeptReadError(broadcast, broadcastQuery(id).queryKey);
 
-  if (broadcast.isError || standsFailed(broadcast)) {
+  if (drawsFailure(broadcast)) {
     return (
       <p className={dangerText}>
         Could not load this broadcast: {error instanceof Error ? error.message : "network error"}

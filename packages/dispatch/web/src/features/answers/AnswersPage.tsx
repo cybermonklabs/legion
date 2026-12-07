@@ -2,9 +2,9 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { nextOffsetPage } from "../../api/queries";
+import { askThreadQuery, nextOffsetPage } from "../../api/queries";
 import { readerOf } from "../../api/read-purpose";
-import { useReadRetry } from "../../api/read-retry";
+import { useKeptReadError } from "../../api/read-retry";
 import type { MyAnswerRow } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { EmptyState } from "../../components/EmptyState";
@@ -27,7 +27,7 @@ import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { focusOnDocument } from "../shell/roving";
@@ -45,15 +45,14 @@ function ChangeAnswerCard({
   askId: string;
   takeFocus: () => boolean;
 }): ReactNode {
+  const queryKey = askThreadQuery(askId).queryKey;
   const thread = useQuery({
     queryFn: (context) => readerOf(context).getAsk(askId),
-    queryKey: ["ask-thread", askId],
+    queryKey,
     staleTime: Number.POSITIVE_INFINITY,
   });
-  // A read that failed holding no answer keeps its failure, named by the last error it saw,
-  // while it is read again (`standsFailed`, `useReadRetry`).
-  const { error } = useReadRetry(thread, ["ask-thread", askId]);
-  if (thread.isError || standsFailed(thread)) {
+  const error = useKeptReadError(thread, queryKey);
+  if (drawsFailure(thread)) {
     return (
       <p className={`text-sm ${dangerText}`}>
         Could not load the ask: {error?.message ?? "network error"}
@@ -226,9 +225,7 @@ export function AnswersPage(): ReactNode {
       readerOf(context).listMyAnswers({ limit: PAGE_SIZE, offset: context.pageParam }),
     queryKey: answersKey,
   });
-  // A read that failed holding no answer keeps its failure while it is read again
-  // (`standsFailed`, `useReadRetry`).
-  const answersRead = useReadRetry(answers, answersKey);
+  const answersError = useKeptReadError(answers, answersKey);
 
   const openChange = (askId: string) => {
     // The thread read can outlast the press. Give its form the focus once, unless the reader
@@ -245,10 +242,10 @@ export function AnswersPage(): ReactNode {
     });
   };
 
-  if (answers.isError || standsFailed(answers)) {
+  if (drawsFailure(answers)) {
     return (
       <p className={dangerText}>
-        Could not load your answers: {answersRead.error?.message ?? "network error"}
+        Could not load your answers: {answersError?.message ?? "network error"}
       </p>
     );
   }

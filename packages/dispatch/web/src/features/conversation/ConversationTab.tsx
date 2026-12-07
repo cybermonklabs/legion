@@ -64,7 +64,7 @@ import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { documentItemPath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
@@ -462,9 +462,7 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
     () => (handoff.data === undefined ? undefined : handoffFields(handoff.data.body)),
     [handoff.data]
   );
-  // A read that failed holding no answer keeps its failure while it is read again
-  // (`standsFailed`).
-  if (handoff.isError || standsFailed(handoff)) {
+  if (drawsFailure(handoff)) {
     return (
       <p className={`mt-2 text-sm ${dangerText}`} id={id}>
         Could not load the handoff.
@@ -1272,14 +1270,7 @@ export function ConversationTab({
   // Passed while a read is still pending, the hook's first placement would find no card and
   // scroll to the top, and a read answering last without changing the newest time would leave
   // the reader there (INFRA-303).
-  // A read that failed holding no answer stands failed while it is read again (`standsFailed`),
-  // so the tab goes on saying it failed rather than drawing its loading line.
-  const failed =
-    asks.isError ||
-    comments.isError ||
-    messages.isError ||
-    handoffs.isError ||
-    [asks, comments, messages, handoffs].some(standsFailed);
+  const failed = [asks, comments, messages, handoffs].some(drawsFailure);
   const loading =
     !failed && (asks.isPending || comments.isPending || messages.isPending || handoffs.isPending);
   const newestShown = loading || failed ? undefined : shown.at(0);

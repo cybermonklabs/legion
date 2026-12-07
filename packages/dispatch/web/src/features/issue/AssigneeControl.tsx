@@ -7,7 +7,7 @@ import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
 import { badgeLow, badgePrimary, pageAvatar, pageLabelChip, pagePaneBg } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure, drawsLoading } from "../refs/reference-target";
 import {
   badgeReachHandlers,
   badgeSelectBadge,
@@ -101,10 +101,8 @@ export function AssigneeControl({
         <MultiSelect
           chevron={false}
           disabled={disabled}
-          emptyMessage={
-            users.isPending && !standsFailed(users) ? "Loading people…" : "Nobody matches that."
-          }
-          error={users.isError || standsFailed(users) ? "Could not load the people list." : null}
+          emptyMessage={drawsLoading(users) ? "Loading people…" : "Nobody matches that."}
+          error={drawsFailure(users) ? "Could not load the people list." : null}
           label={assigneeControlName(issueKey)}
           mode="single"
           onOpenChange={setOpen}

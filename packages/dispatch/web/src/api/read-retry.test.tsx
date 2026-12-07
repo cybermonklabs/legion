@@ -4,6 +4,7 @@ import {
   focusManager,
   onlineManager,
   QueryClientProvider,
+  type QueryKey,
   QueryObserver,
   useQuery,
 } from "@tanstack/react-query";
@@ -144,7 +145,7 @@ test("personWaitsOn sees a mark on a fetch paused before its query function ran,
   const answer = Promise.withResolvers<string>();
   const queryKey = ["person-waits", "paused"];
   let calls = 0;
-  const query = client.getQueryCache().build(client, {
+  const query = client.getQueryCache().build<string, Error, string, QueryKey>(client, {
     queryKey,
     queryFn: () => {
       calls += 1;
@@ -171,7 +172,6 @@ test("personWaitsOn sees a mark on a fetch paused before its query function ran,
     await fetch;
     client.clear();
     client.unmount();
-    onlineManager.setOnline(true);
   }
 });
 
@@ -353,7 +353,7 @@ test("a promotion mark on an untagged paused fetch does not reach its replacemen
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.mount();
   const answer = Promise.withResolvers<string>();
-  const query = client.getQueryCache().build(client, {
+  const query = client.getQueryCache().build<string, Error, string, QueryKey>(client, {
     queryKey: ["person-waits", "replaced-paused"],
     queryFn: () => answer.promise,
   });
@@ -408,7 +408,9 @@ test("Steps mounted during an already-pending failed refetch say a generic failu
       ),
       defaultOptions: { queries: { retry: false } },
     });
-    await expect(client.fetchQuery(issueStepsQuery("CORE-1"))).rejects.toMatchObject({ status: 503 });
+    await expect(client.fetchQuery(issueStepsQuery("CORE-1"))).rejects.toMatchObject({
+      status: 503,
+    });
     void readInBackground(client, () => client.prefetchQuery(issueStepsQuery("CORE-1")));
     await tick(0);
     const state = client.getQueryState(issueStepsQuery("CORE-1").queryKey);

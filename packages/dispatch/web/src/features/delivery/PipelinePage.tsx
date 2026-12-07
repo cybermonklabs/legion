@@ -55,7 +55,7 @@ import {
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { formatDue, formatMinutes, formatRate } from "./lib/format";
 import { SourceFreshness } from "./SourceFreshness";
@@ -75,9 +75,8 @@ export function PipelinePage(): ReactNode {
     at === null ? { kind: "pipeline" } : { kind: "pipeline", at }
   );
   const query = useQuery(pipeline);
-  // A failed read keeps its failure and Retry while it is read again (`standsFailed`).
   const retry = useReadRetry(query, pipeline.queryKey);
-  const failed = query.isError || standsFailed(query);
+  const failed = drawsFailure(query);
   // The page's "now": a pinned at, else the clock, so a failure's age is from the moment the
   // failing-jobs table looked back from.
   const nowMs = at === null ? Date.now() : Date.parse(at);

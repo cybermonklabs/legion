@@ -35,7 +35,7 @@ import {
 import { useIssuePageChoice } from "../issue-page/choice";
 import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import { standsFailed, useNewIssuePageFreshness } from "../refs/reference-target";
+import { drawsFailure, useNewIssuePageFreshness } from "../refs/reference-target";
 import { useAnsweredAsks } from "./useAnsweredAsks";
 import { type CommentAction, useCommentActionQueue } from "./useCommentActionQueue";
 
@@ -659,7 +659,7 @@ export function useMarginItems(
     /** Whether a read of the answered asks the reader waits on is out: their Retry's busy. */
     answeredAsksRetrying: answeredAsks.retrying,
     asksPending: asks.isPending,
-    commentsError: comments.isError || standsFailed(comments),
+    commentsError: drawsFailure(comments),
     commentsPending: comments.isPending,
     commentRecords: comments.data ?? [],
     /** The decisions beside the spec's blocks, in the spec's order. */

@@ -7,7 +7,7 @@ import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, dangerText, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { dateKey, dayLabel } from "../activity/activity-model";
 import { AgentName } from "../refs/AgentName";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 
 /** One act of the history in the words a person reads, with no field name and no value a
@@ -68,9 +68,7 @@ function foldRuns(acts: readonly PriorityAct[]): PriorityAct[] {
  *  (`VISIBILITY`). */
 function PriorityHistory({ id }: { id: string }): ReactNode {
   const history = useQuery(priorityHistoryQuery(id));
-  // A read that failed holding no answer keeps its failure while it is read again
-  // (`standsFailed`).
-  if (history.isError || standsFailed(history))
+  if (drawsFailure(history))
     return (
       <p className={`text-sm ${dangerText}`} role="alert">
         Could not load what happened to this priority.

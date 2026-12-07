@@ -21,7 +21,7 @@ import { eventItemId } from "../issue/pins";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
-import { standsFailed } from "../refs/reference-target";
+import { drawsFailure } from "../refs/reference-target";
 import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import type { MarginComposer } from "./CommentsTab";
 import type { MarginSheetModel } from "./MarginSheet";
@@ -178,9 +178,8 @@ export function useMarginSheet(): MarginSheetModel {
   }, [sheetReplySendingNow]);
   const marginRef = useRef<HTMLElement>(null);
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
-  // A failed issue read keeps its failure and Retry while it is read again (`standsFailed`).
   const issueRetry = useReadRetry(issue, issueQuery(issueKey).queryKey);
-  const issueFailed = issue.isError || standsFailed(issue);
+  const issueFailed = drawsFailure(issue);
   const viewer = useQuery(whoAmIQuery());
   const visibleArtifact =
     documentRoute === undefined
