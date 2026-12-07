@@ -165,13 +165,14 @@
 #      fork-cache-rules.test.sh holds CR1–CR20 (CR17 is the inventory; CR19 is this check's rule 9).
 #
 # A file that is not valid YAML is still measured for its bytes, and cannot be read for the other
-# faults; rules 12 to 19 pass over a tree that holds one.
+# faults; rules 12 to 23 pass over a tree that holds one.
 #
 # Scope: every file whose parent directory is .github/workflows and whose suffix is .yaml or .yml,
 # and, for rule 11 alone, every action file under .github/actions; rule 14 reads the composite
-# actions' cache steps too, and rule 19 the spec files of .dispatch/spec. Any other file of those
-# directories is passed over. Files are discovered by listing the directories, not by asking git,
-# so an unsnapshotted change cannot read green locally.
+# actions' cache steps too, rule 22 the restore steps of every composite action, and rule 19 the
+# spec files of .dispatch/spec. Any other file of those directories is passed over. Files are
+# discovered by listing the directories, not by asking git, so an unsnapshotted change cannot read
+# green locally.
 #
 # Run from anywhere: .github/scripts/check-workflow-files.sh
 # CI runs it in .github/workflows/workflow-files.yaml.
@@ -180,9 +181,10 @@ set -euo pipefail
 # The repeated-key test is workflow_paths.repeated_keys, the same one every workflow check reads
 # the workflows with, imported from beside this script's own file: a test fixture links only this
 # script in, and the link leads back to the module CI runs. Rule 7 is postgres_service_steps.py,
-# rule 10 is bun_test_steps.py and rules 12 to 19 are ci_workflow_rules.py, all imported from there
-# the same way, and rule 7 reads its command line from the postgres-service-settings.sh beside
-# this file. Resolved before the cd, which would leave a relative $0 naming nothing.
+# rule 10 is bun_test_steps.py, rules 12 to 19 are ci_workflow_rules.py and rules 20 to 23 are
+# fork_cache_rules.py, all imported from there the same way, and rule 7 reads its command line
+# from the postgres-service-settings.sh beside this file. Resolved before the cd, which would
+# leave a relative $0 naming nothing.
 # PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree.
 scripts=$(dirname "$(readlink -f "$0")")
 
@@ -200,8 +202,8 @@ import ci_workflow_rules
 import fork_cache_rules
 from bun_test_steps import Census, check_bun_test_steps, check_upload_action
 from postgres_service_steps import SETTINGS, check_postgres_services, service_command
-from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, events, mapping_get,
-                            one_line, repeated_keys, scalar)
+from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, SAME_REPOSITORY, events,
+                            mapping_get, one_line, repeated_keys, scalar)
 
 WORKFLOWS = Path(".github/workflows")
 SUFFIXES = {".yaml", ".yml"}
@@ -425,7 +427,8 @@ CI_WORKFLOW, CI_VERDICT = "./.github/workflows/ci.yaml", "ci-ok"
 # ci-fork.yaml, the fork's entry, whose ci-ok and pr-title rule 9 holds to fixed texts instead (the
 # header's rule 9): each job's (`name:`, `if:`), as condition_text reads them.
 FORK_ENTRY = WORKFLOWS / "ci-fork.yaml"
-FORK = "github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id"
+# A fork's pull request: the same-repository pair, negated.
+FORK = SAME_REPOSITORY.replace(" == ", " != ")
 FORK_ENTRY_JOBS = {
     "ci-ok": (f"{FORK} && github.event.action != 'edited' && 'ci-ok' || 'ci-ok (fork entry not run)'",
               f"always() && {FORK} && github.event.action != 'edited'"),

@@ -55,6 +55,9 @@ and GitHub serves a public repository's git data to any valid token, as
 .github/workflows/main-bypass-check.yaml records of its own checkout; the check reads files
 of the tree and writes nothing, here or anywhere.
 
+Nor any Actions cache: a fork's pull request runs this job too, so it carries `cache-mode: none`, which rule 20 of the check holds every job a fork's run reaches to (.github/ci-notes/ci.md#the-fork-entry-ci-forkyaml).
+It restores nothing, so the denial costs it nothing.
+
 ## What the check step measures, and with which copy of the check
 
 A pull request's merge ref is this run's checkout, so a pull request that changes the
@@ -79,4 +82,3 @@ refusals without restoring its separate secret rules.
 `.github/scripts/fork-cache-rules.test.sh` exercises those rows through the real workflow check.
 CR17 is the inventory run over the unchanged base; CR19 stays in
 `.github/scripts/check-workflow-files.test.sh`, testing rule 9's fork-entry names.
-This job runs on a fork's pull request too, and restores nothing, so it carries `cache-mode: none`.

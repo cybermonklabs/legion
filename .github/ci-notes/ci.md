@@ -509,7 +509,10 @@ The fork entry's verdict job, `.github/workflows/ci-fork.yaml#ci-ok`, writes `al
 The nested concurrency group.
 This file's group keys a pull request's run on its number, and the fork entry's call on its number and `-fork` (`format('{0}{1}', github.event.pull_request.number, inputs.fork && '-fork' || '')`).
 A fork's runs wait for an approval, and a direct run approved after the call started would otherwise share its group and cancel it; with the suffix the two never meet, and a newer push still cancels the older call.
-ci-fork.yaml's own group is `ci-fork-<number>-edited` for an edit and `ci-fork-<number>-head` for every other event, with cancel-in-progress: an edit's run, which runs `pr-title` alone, cancels no push's run, and a newer push cancels the older one.
+ci-fork.yaml's own group is `ci-fork-<number>-edited` for an edit and `ci-fork-<number>-head` for every other event, so an edit's run, which runs `pr-title` alone, cancels no push's run, and a push's run cancels no edit's.
+In the head group a newer event, a push among them, cancels the older run, waiting or running.
+In the edit group `cancel-in-progress` is false (it is `github.event.action != 'edited'`): that run's one job is `pr-title`, whose check run carries a name main's ruleset requires, and a later edit that cancelled it in progress would leave a cancelled `pr-title` on the head, which counts as no pass, as pr-title.yaml's concurrency comment says of its own runs.
+GitHub still drops an edit's run that waits behind a newer one, which checks the title and body as they now are.
 tests-closed.yaml joins neither group, so a closed fork's call runs to its end.
 
 The same-repository pair, and not the head repository's name.
@@ -526,7 +529,9 @@ Rules 20 to 23 of `.github/scripts/check-workflow-files.sh`, implemented in `.gi
 The fork drills prove the denial on GitHub's own runs: `.github/workflows/fork-drill.yaml` seeds an entry a fork's run could otherwise read, and scripts/e2e/fork-drill/README.md says how each drill's fork head probes it (.github/ci-notes/fork-drill.md#what-the-drill-workflow-is-for-and-when-it-runs).
 
 What a fork's run cannot do besides.
-GitHub gives a fork's run a read-only GITHUB_TOKEN and no OIDC token whatever a job grants, so the call grants the scopes this file's jobs declare, as rule 8 of check-workflow-files.sh requires, and none of them writes; the call passes no secret, so no remote cache reader starts.
+GitHub gives a fork's run a read-only GITHUB_TOKEN and no OIDC token whatever a job grants.
+So the call grants the scopes this file's jobs declare, as rule 8 of check-workflow-files.sh requires, writes among them: on a fork's run GitHub downgrades `actions: write`, `checks: write` and `packages: write` to read, and gives no OIDC token for `id-token: write`.
+The call passes no secret, so no remote cache reader starts.
 A fork's runs wait for an approval: the project's controller approves one only after it reads the diff, and refuses a fork's change under `.github/`, which could rewrite the very file that denies its run the cache.
 
 ## The daily run: every job a merge group can run, at main's tip
@@ -1967,10 +1972,11 @@ and restart), recreate-live (both shapes) and refuse.
 Runs three workflow and repository checks as Bazel targets of the configuration arm64-actionlint,
 whose pattern set comes from ci-filters/ci-filters:
 
-- `.github/scripts/check-workflow-files.sh` (rules 1 to 19, including `.github/scripts/ci_workflow_rules.py`),
-  holding every workflow file to 64,000 bytes, valid YAML, and the router, cache, merge-group,
-  `ci-ok`, browser-binaries and CI-results rules; `.github/workflows/workflow-files.yaml` runs it
-  a second time in a file small enough to start when `ci.yaml` is too large to.
+- `.github/scripts/check-workflow-files.sh` (rules 1 to 23, including `.github/scripts/ci_workflow_rules.py`
+  and `.github/scripts/fork_cache_rules.py`), holding every workflow file to 64,000 bytes, valid
+  YAML, and the router, cache, merge-group, `ci-ok`, CI-results and fork-cache rules;
+  `.github/workflows/workflow-files.yaml` runs it a second time in a file small enough to start
+  when `ci.yaml` is too large to.
 - `actionlint` 1.7.12 (with `.github/actionlint.yaml` and ShellCheck at warning severity).
 - `.github/scripts/testcontainers_links.py`, listing the commands and self-starting test binaries
   of the daemon and envoy modules so none links `testcontainers-go`.

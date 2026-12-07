@@ -26,8 +26,8 @@ from pathlib import Path
 
 import yaml
 
-from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events,
-                            merge_group_check_name, one_line)
+from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, SAME_REPOSITORY,
+                            UniqueKeyLoader, events, merge_group_check_name, one_line)
 
 WORKFLOW = ".github/workflows/ci.yaml"
 # The workflow that fills, on a push to main, the Go and Bazel cache families the jobs of WORKFLOW
@@ -1531,7 +1531,7 @@ def dispatch_name(job_id: str, limited: str) -> str:
 
 # pr-title keeps the reuse branch's draft behavior: every event except a fork's pull request.
 # Both ids are empty on dispatches and scheduled runs, so its name is evaluated there too.
-PR_TITLE_IF = "${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id }}"
+PR_TITLE_IF = f"${{{{ {SAME_REPOSITORY} }}}}"
 # The verdict job's step that sets every other ci-ok on the head to its conclusion, and the one
 # `if:` it carries (reconcile_condition): it runs after a failed verdict (always()), on no limited
 # dispatch, since every other ci-ok on such a head is a pull request's or the queue's, and

@@ -6,7 +6,8 @@ A person or an agent runs them by hand on scratch `drill/infra-8112-*` branches 
 ## The files
 
 - `.github/workflows/fork-drill.yaml`, the positive control (D1): on a push to a `drill/**` branch, or a dispatch, its `seed` job saves a synthetic value under `fork-drill-synthetic-<run id>-<attempt>`.
-  Its `control` job restores that key in the same run, checks the value, and writes the key and the value's sha256 to its step summary.
+  Its `control` job restores that key in the same run, checks the restored file's sha256 against the one `seed` outputs, and writes the key, the path and that sha256 to its step summary.
+  No log, job output or summary of either job holds the value itself: `seed` outputs only the key and the sha256, which `control`'s log shows.
   `.github/ci-notes/fork-drill.md` holds its derivations.
 
 - `cache-probe.ts`, the probe a fork's head runs.
