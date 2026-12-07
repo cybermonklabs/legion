@@ -92,8 +92,9 @@ minutes for the checkout and the install of Quint (3 with Java), until GitHub's 
 typechecks 63.9 s and the tests 166.2 s; `approved` 5, the hold run 46.2 s and the five violate runs 94.6 s; `variant` 9,
 the hold run 34.8 s and the simulator's runs of the two it breaks 46.8 s, and 4 minutes for the TLC half of
 `completion`, which no pod runs (on GitHub's runner at `16be535f` a violate run's TLC took 50.4 s at most and a
-transpile 35.6 s, "The two runs", 3.6 minutes at 2.5 times); `variant2` 3, the hold run 29.9 s; `variant3` 3, the hold
-run 33 s; `variant4` not measured yet; `witnesses` 10, the 23 runs of 16.4 s to 23.4 s each, 432.7 s (13 s to 18 s
+transpile 35.6 s, "The two runs", 3.6 minutes at 2.5 times); `variant2` 3, the hold run 29.9 s; `variant3` 3 (provisional
+until the dispatch on the branch measures it), the hold run 33 s; `variant4` 3 (provisional until the dispatch on the
+branch measures it), the hold run 44 s; `witnesses` 10, the 23 runs of 16.4 s to 23.4 s each, 432.7 s (13 s to 18 s
 each, 366 s, once `variant3` joined the texts of `plan_workflow.qnt`; not measured since `variant4` joined them); `gen`
 5, the tests 9.3 s and the typecheck 2.1 s, and a frozen Bun install that took 86.83 s at most in the seven days to
 2026-12-03 (`.github/ci-notes/ci.md`, "The Claude Envoy frozen Bun install budget").
@@ -106,7 +107,7 @@ Which `violate` properties each text's leg breaks and which it keeps is this run
 | `variant` | `oneRetroPerMerge`, `completion` | `attestedMerge`, `onlyAllowedStarts`, `noSilentStuck` | the simulator on `fast_variant.qnt`, the same seed and bounds: `oneRetroPerMerge` gave `violation`, the three kept ones `ok` each alone and `ok` with the hold properties; `completion` gave `ok` there (and at 10,000 samples), and TLC breaks it on the setup `done-target-restart-variant` (dispatch://INFRA-6542/artifact/report-md@v3, "ci, variant"), so its step passes `--tlc-fallback`, and passes only on TLC's exit 12 where the simulator gives `ok` |
 | `variant2` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the simulator on `fast_variant2.qnt`, the same seed and bounds: each gave `ok` alone and with the hold properties |
 | `variant3` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the simulator on `fast_variant3.qnt`, the same seed and bounds, in the issue pod on 2026-12-07: the hold run of the 16 `hold` properties with the five gave `ok` (33 s), and each of the five alone gave `ok` (25 s to 32 s each); `ok` is a sample with no trace, not a proof that none exists |
-| `variant4` | not measured yet | not measured yet | the simulator on `fast_variant4.qnt`, the same seed and bounds: not measured yet |
+| `variant4` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the simulator on `fast_variant4.qnt`, the same seed and bounds, in the issue pod on 2026-12-07: the hold run of the 16 `hold` properties with the five gave `ok` (44 s), and each of the five alone gave `ok` (28 s to 31 s each); `ok` is a sample with no trace, not a proof that none exists |
 
 Each of the 23 witnesses is reached in the simulator.
 
@@ -153,10 +154,10 @@ parts:
   break of the family; a trace at the wider bounds of `deep_<text>.qnt` is a result of its own, at its own bounds.
   Then each break over the family in the text gets a run of its own: TLC on `shards/<plan>_<text>.qnt`, the plan that
   breaks it alone at the family's bounds and reduction, bound as a shard is, with the property alone
-  (dispatch://INFRA-6542/comment/5abb9447-e33d-47e4-89b6-6ef4b6a0fbee). Today's breaks are `onlyAllowedStarts` on `p662`
-  and `noSilentStuck` on `p6406` in `approved`, and `onlyAllowedStarts` and `completion` on `p6031` in `variant2` (the
-  table below); `completion` on `p6031` in `variant` and in `variant3` (finding 9) has no run of its own in this part
-  yet. The leg writes each plan's module before its runs with the family-plan command, `bun
+  (dispatch://INFRA-6542/comment/5abb9447-e33d-47e4-89b6-6ef4b6a0fbee;
+  dispatch://INFRA-6542/comment/595d3360-b040-404e-a182-c154aad99b9b). Today's breaks are `onlyAllowedStarts` on `p662`
+  and `noSilentStuck` on `p6406` in `approved`, `onlyAllowedStarts` and `completion` on `p6031` in `variant` and in
+  `variant2`, and `completion` on `p6031` in `variant3` (the table below). The leg writes each plan's module before its runs with the family-plan command, `bun
   tests/models/plan-workflow/gen/families.ts plan ci_shape_1232 16 <plan> <text>`, which writes the shard file that
   holds the plan, `shards/plans_<shard>.qnt`, as the `shards` command does, and the main module
   `shards/<plan>_<text>.qnt`: the plan alone (`PLANS = [shard::p<n>]`), the text alone, `REDUCE_CHAINS_UNCODED`,
@@ -190,9 +191,9 @@ the `env:` of that step (`HOLDS`, and `DEEP_KEEPS`, `FAMILY_KEEPS`, `CORPUS_KEEP
 into the environment of the steps after it. They are not the job's `env:`, which would reach the go command of the
 airlock's fuzz part that the job's gate pins whole (`.github/scripts/check-ci-filters.sh`, rule 5). For a shard,
 `SHARD_HOLDS` and `SHARD_KEEPS` of `gen/families.ts` are the lists, which the shard's main module declares and its step
-passes whole, and the step writes none of the maps' lists, which hold no entry for `variant4`. Each violate step runs
-where its part's list keeps no such property; one that the list skips is no check
-of the part, which the outcomes step passes over. Each leg's `timeout-minutes` is provisional until a deep dispatch on
+passes whole, and the step writes none of the maps' lists. Each violate step runs where its part's list keeps no such
+property; one that the list skips is no check of the part, which the outcomes step passes over. Each leg's
+`timeout-minutes` is provisional until a deep dispatch on
 the issue's branch measures each part: 360, GitHub's limit for a job, for a TLC part (a shard of `variant2` took TLC
 up to 68 minutes in a build Job of 4 CPUs), and 60 for the simulator's.
 `plan-workflow-corpus-INFRA-3585-normal-variant` takes 360 for another
@@ -257,53 +258,57 @@ and the corpus' by the rule of dispatch://INFRA-6542/spec at version 26, Design,
 | setups, `family_1232_approved.qnt` | `approved` | `completion` | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `noSilentStuck` | TLC, exhaustive (dispatch://INFRA-6542/comment/052607c6-6b92-4f6a-b8e1-66c0bd59761c), and TLC as above in build Job `infra6542-setups-approved-88sw5`: the `hold` run held and `completion` alone broke, with its trace |
 | setups, `family_1232_variant.qnt` | `variant` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | TLC, exhaustive, as above, and TLC as above in build Job `infra6542-setups-variant-c8dlf`: the `hold` run held over 21,640 states in 20 s |
 | setups, `family_1232_variant2.qnt` | `variant2` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | TLC, exhaustive, as above, and TLC as above in build Job `infra6542-setups-variant2-hrxjh`: the `hold` run held over 21,640 states in 21 s |
-| setups, `deep_variant3.qnt` | `variant3` | not measured yet | not measured yet | TLC: not measured yet |
-| setups, `family_1232_variant3.qnt` | `variant3` | not measured yet | not measured yet | TLC: not measured yet |
-| setups, `deep_variant4.qnt` | `variant4` | not measured yet | not measured yet | TLC: not measured yet |
-| setups, `family_1232_variant4.qnt` | `variant4` | not measured yet | not measured yet | TLC: not measured yet |
+| setups, `deep_variant3.qnt` | `variant3` | `completion` | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `noSilentStuck` | TLC, build Job `infra6542-su-variant3-fwjhl` from the throwaway commit `55186869`: `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge` and `noSilentStuck` each held alone over 59,119 states (129 s to 138 s), and `completion` broke alone over 34,678 states in 82 s, with its trace |
+| setups, `family_1232_variant3.qnt` | `variant3` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the same, build Job `infra6542-su-variant3-fwjhl` from `55186869`: the hold run of the 16 `hold` properties with all five held over 21,640 states in 31 s, and each of the five held alone (30 s to 31 s) |
+| setups, `deep_variant4.qnt` | `variant4` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | TLC, build Job `infra6542-su-variant4-rcgrp` from the throwaway commit `55186869`: the hold run of the 16 `hold` properties with all five held over 58,744 states in 34 s, and each of the five held alone (31 s to 34 s) |
+| setups, `family_1232_variant4.qnt` | `variant4` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the same, build Job `infra6542-su-variant4-rcgrp` from `55186869`: the hold run of the 16 `hold` properties with all five held over 21,640 states in 13 s, and each of the five held alone (12 s to 13 s) |
 | setups, `shards/p662_approved.qnt` | `approved` | `onlyAllowedStarts` | none: the module's runs are its breaks alone | the break over the family: TLC on the approved text's shards (dispatch://INFRA-6542/comment/189817be-5b75-4d8e-9c3f-251477967bfe); TLC on the plan alone: not measured yet |
 | setups, `shards/p6406_approved.qnt` | `approved` | `noSilentStuck` | none, as above | as above |
+| setups, `shards/p6031_variant.qnt` | `variant` | `onlyAllowedStarts`, `completion` | none, as above | TLC on `p6031` alone, build Job `infra6542-v1p-tcg5r` from the throwaway commit `b2580aad` (11,979 states; finding 9): `onlyAllowedStarts` broke in 9 states and `completion` in 35 states |
 | setups, `shards/p6031_variant2.qnt` | `variant2` | `onlyAllowedStarts`, `completion` | none, as above | the breaks over the family: TLC on shard 15 of `variant2`, over 405,029 and 951,005 states (finding 8; dispatch://INFRA-6542/comment/189817be-5b75-4d8e-9c3f-251477967bfe), and the simulator on the plan alone broke `onlyAllowedStarts` ("Findings"); TLC on the plan alone: not measured yet |
+| setups, `shards/p6031_variant3.qnt` | `variant3` | `completion` | none, as above | TLC on `p6031` alone, build Job `infra6542-v3p-v5bnf` from the throwaway commit `ec2cbc23` (finding 9): `completion` broke in a trace of 41 states over 7,901 distinct states |
 | shard, `shards/approved_<n>.qnt` | `approved` | none alone | `attestedMerge`, `oneRetroPerMerge` | TLC, exhaustive, in build Jobs of 4 CPUs from the throwaway commit `55d12270`: each of the 16 shards held this list with the 16 `hold` properties, over 940,673 to 1,532,016 states in 1,107.8 s to 3,154.4 s (dispatch://INFRA-6542/comment/0a48321f-57d2-456c-8d21-048488487f66); the family's plan `p662` breaks `onlyAllowedStarts` and `p6406` breaks `noSilentStuck` (dispatch://INFRA-6542/comment/189817be-5b75-4d8e-9c3f-251477967bfe). Each shard's one run checks the list that `SHARD_KEEPS` of `gen/families.ts` names for the text |
 | shard, `shards/variant4_<n>.qnt` | `variant4` | none alone | not measured yet: `SHARD_KEEPS` of `gen/families.ts` names all five `violate` properties for `variant4` until the shards' build Jobs measure its list | TLC: not measured yet. `variant4` takes the place of `variant3` (`SHARD_TEXTS`), in which `p6031` breaks `completion` (finding 9). The 16 shards of `variant2` held `attestedMerge`, `oneRetroPerMerge` and `noSilentStuck` with the 16 `hold` properties in TLC, in build Jobs of 4 CPUs from the throwaway commit `c148bbc1`, over 1,860,108 to 3,760,945 states in 1,991.5 s to 5,983.5 s (dispatch://INFRA-6542/comment/0a48321f-57d2-456c-8d21-048488487f66), where `p6031` breaks `onlyAllowedStarts` and `completion` (finding 8) |
 | corpus, `corpus_INFRA_4681_normal_approved.qnt`, `corpus_INFRA_3193_normal_approved.qnt`, `corpus_INFRA_3585_normal_approved.qnt` | `approved` | none alone | none | the text's kept set ("Findings"), which a corpus part keeps; TLC's run of the `hold` properties held on each plan alone (corpus README); on INFRA-3585 normal, the 16 `hold` properties held over 903,040 states in 885.7 s in TLC on a build Job of 4 CPUs, `infra6542-m3585n-approved-xqp7k`, from the throwaway commit `89909839` |
 | corpus, `corpus_INFRA_4681_normal_variant.qnt`, `corpus_INFRA_3193_normal_variant.qnt`, `corpus_INFRA_3585_normal_variant.qnt` | `variant` | none alone | `attestedMerge`, `noSilentStuck` | as above; on INFRA-3585 normal, over 12,616,586 states in 18,132.3 s, build Job `infra6542-m3585n-variant-2qhhq`. So its leg's `timeout-minutes` is 360, GitHub's limit for a job: GitHub's runner takes 0.73 to 0.79 of a build Job's time (dispatch://INFRA-6542/spec at version 26, Design), about 13,200 to 14,300 s here, and a part whose doubled time passes 6 hours takes the limit itself, about 1.5 times its time (dispatch://INFRA-6542/comment/ed03ce48-481d-459c-9428-c151ae7016ee) |
 | corpus, `corpus_INFRA_4681_normal_variant2.qnt`, `corpus_INFRA_3193_normal_variant2.qnt`, `corpus_INFRA_3585_normal_variant2.qnt` | `variant2` | none alone | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | as above; on INFRA-3585 normal, over 12,616,586 states in 11,276.7 s, build Job `infra6542-m3585n-variant2-bcdd4` |
-| corpus, `corpus_INFRA_4681_normal_variant3.qnt`, `corpus_INFRA_3193_normal_variant3.qnt`, `corpus_INFRA_3585_normal_variant3.qnt` | `variant3` | none alone | not measured yet | TLC: not measured yet |
-| corpus, `corpus_INFRA_4681_normal_variant4.qnt`, `corpus_INFRA_3193_normal_variant4.qnt`, `corpus_INFRA_3585_normal_variant4.qnt` | `variant4` | none alone | not measured yet | TLC: not measured yet |
+| corpus, `corpus_INFRA_4681_normal_variant3.qnt`, `corpus_INFRA_3193_normal_variant3.qnt` | `variant3` | none alone | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | TLC from the throwaway commit `55186869`: INFRA-4681 normal held all 21 properties over 309,620 states in 1,066 s (build Job `infra6542-cq-infra4681n-variant3-4shmg`); INFRA-3193 normal held all 21 over 462,727 states in 551 s (build Job `infra6542-cq-infra3193n-variant3-w2h84`) |
+| corpus, `corpus_INFRA_3585_normal_variant3.qnt` | `variant3` | none alone | not measured yet (`CORPUS_KEEPS` holds all five until its build Job ends) | TLC: not measured yet |
+| corpus, `corpus_INFRA_4681_normal_variant4.qnt`, `corpus_INFRA_3193_normal_variant4.qnt` | `variant4` | none alone | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | TLC from the throwaway commit `55186869`: INFRA-4681 normal held all 21 properties over 309,620 states in 1,023 s (build Job `infra6542-cq-infra4681n-variant4-rrrb9`); INFRA-3193 normal held all 21 over 462,727 states in 1,998 s (build Job `infra6542-cq-infra3193n-variant4-fzkl7`) |
+| corpus, `corpus_INFRA_3585_normal_variant4.qnt` | `variant4` | none alone | not measured yet (`CORPUS_KEEPS` holds all five until its build Job ends) | TLC: not measured yet |
 | simulator, `sim_deep_approved.qnt` | `approved` | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | none | provisional, as the setups' part |
 | simulator, `sim_deep_variant.qnt` | `variant` | `onlyAllowedStarts`, `oneRetroPerMerge`, `completion` | `attestedMerge`, `noSilentStuck` | provisional, as above |
 | simulator, `sim_deep_variant2.qnt` | `variant2` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | provisional, as above |
 | simulator, `sim_deep_variant3.qnt` | `variant3` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the simulator on `sim_deep_variant3.qnt` in the issue pod on 2026-12-07, seed `0x6542`, 2,000 samples, 60 steps: the hold run of the 16 `hold` properties with the five gave `ok` (121 s), and each of the five alone gave `ok` (107 s to 118 s each); `ok` is a sample with no trace, not a proof that none exists |
-| simulator, `sim_deep_variant4.qnt` | `variant4` | not measured yet | not measured yet | the simulator on `sim_deep_variant4.qnt`: not measured yet |
+| simulator, `sim_deep_variant4.qnt` | `variant4` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the simulator on `sim_deep_variant4.qnt` in the issue pod on 2026-12-07, seed `0x6542`, 2,000 samples, 60 steps: the hold run of the 16 `hold` properties with the five gave `ok` (115 s), and each of the five alone gave `ok` (106 s to 113 s each); `ok` is a sample with no trace, not a proof that none exists |
 
 Each part's name and the check ids its outcomes step reports, the `<check>` of the selector `plan-workflow <check>`:
 each is the id of a check step of the part without `check-`, with the suffix that the part's name gives appended. The
 steps are `check-plan-workflow-setups-deep-hold`, `check-plan-workflow-setups-deep-violate-<property>`,
 `check-plan-workflow-setups-family-hold`, `check-plan-workflow-setups-family-violate-completion`,
-`check-plan-workflow-shard`, `check-plan-workflow-corpus`, `check-plan-workflow-simulator-hold` and
-`check-plan-workflow-simulator-violate-<property>`, each `<property>` in lower case with a `-` between its words
-(`only-allowed-starts`). The suffix is `-<text>` for the setups and the simulator, `-<text>-shard<n>` for a shard, and
-`-<plan>-<text>` for a corpus part, the plan in lower case with its digits joined to the word before them
-(`infra4681-normal`). An id marked "not in the job yet" has no step and no declaration yet:
+`check-plan-workflow-setups-plan<n>-violate-<property>`, `check-plan-workflow-shard`, `check-plan-workflow-corpus`,
+`check-plan-workflow-simulator-hold` and `check-plan-workflow-simulator-violate-<property>`, each `<property>` in lower
+case with a `-` between its words (`only-allowed-starts`). The suffix is `-<text>` for the setups and the simulator,
+`-<text>-shard<n>` for a shard, and `-<plan>-<text>` for a corpus part, the plan in lower case with its digits joined to
+the word before them (`infra4681-normal`):
 
 | Part | Check ids |
 | --- | --- |
-| `plan-workflow-setups-approved` | `plan-workflow-setups-deep-hold-approved`, `plan-workflow-setups-deep-violate-attested-merge-approved`, `plan-workflow-setups-deep-violate-only-allowed-starts-approved`, `plan-workflow-setups-deep-violate-one-retro-per-merge-approved`, `plan-workflow-setups-deep-violate-completion-approved`, `plan-workflow-setups-deep-violate-no-silent-stuck-approved`, `plan-workflow-setups-family-hold-approved`, `plan-workflow-setups-family-violate-completion-approved`; not in the job yet: `plan-workflow-setups-plan662-violate-only-allowed-starts-approved`, `plan-workflow-setups-plan6406-violate-no-silent-stuck-approved` |
-| `plan-workflow-setups-variant` | `plan-workflow-setups-deep-hold-variant`, `plan-workflow-setups-deep-violate-one-retro-per-merge-variant`, `plan-workflow-setups-deep-violate-completion-variant`, `plan-workflow-setups-family-hold-variant`; not in the job yet: `plan-workflow-setups-plan6031-violate-completion-variant`, `plan-workflow-setups-plan6031-violate-only-allowed-starts-variant` |
-| `plan-workflow-setups-variant2` | `plan-workflow-setups-deep-hold-variant2`, `plan-workflow-setups-family-hold-variant2`; not in the job yet: `plan-workflow-setups-plan6031-violate-only-allowed-starts-variant2`, `plan-workflow-setups-plan6031-violate-completion-variant2` |
-| `plan-workflow-setups-variant3` | not in the job yet: `plan-workflow-setups-deep-hold-variant3`, `plan-workflow-setups-family-hold-variant3`, `plan-workflow-setups-plan6031-violate-completion-variant3`, and `plan-workflow-setups-deep-violate-<property>-variant3` and `plan-workflow-setups-family-violate-<property>-variant3` for each property that its TLC runs break: not measured yet |
-| `plan-workflow-setups-variant4` | not in the job yet: `plan-workflow-setups-deep-hold-variant4`, `plan-workflow-setups-family-hold-variant4`, and `plan-workflow-setups-deep-violate-<property>-variant4` and `plan-workflow-setups-family-violate-<property>-variant4` for each property that its TLC runs break: not measured yet |
+| `plan-workflow-setups-approved` | `plan-workflow-setups-deep-hold-approved`, `plan-workflow-setups-deep-violate-attested-merge-approved`, `plan-workflow-setups-deep-violate-only-allowed-starts-approved`, `plan-workflow-setups-deep-violate-one-retro-per-merge-approved`, `plan-workflow-setups-deep-violate-completion-approved`, `plan-workflow-setups-deep-violate-no-silent-stuck-approved`, `plan-workflow-setups-family-hold-approved`, `plan-workflow-setups-family-violate-completion-approved`, `plan-workflow-setups-plan662-violate-only-allowed-starts-approved`, `plan-workflow-setups-plan6406-violate-no-silent-stuck-approved` |
+| `plan-workflow-setups-variant` | `plan-workflow-setups-deep-hold-variant`, `plan-workflow-setups-deep-violate-one-retro-per-merge-variant`, `plan-workflow-setups-deep-violate-completion-variant`, `plan-workflow-setups-family-hold-variant`, `plan-workflow-setups-plan6031-violate-only-allowed-starts-variant`, `plan-workflow-setups-plan6031-violate-completion-variant` |
+| `plan-workflow-setups-variant2` | `plan-workflow-setups-deep-hold-variant2`, `plan-workflow-setups-family-hold-variant2`, `plan-workflow-setups-plan6031-violate-only-allowed-starts-variant2`, `plan-workflow-setups-plan6031-violate-completion-variant2` |
+| `plan-workflow-setups-variant3` | `plan-workflow-setups-deep-hold-variant3`, `plan-workflow-setups-deep-violate-completion-variant3`, `plan-workflow-setups-family-hold-variant3`, `plan-workflow-setups-plan6031-violate-completion-variant3` |
+| `plan-workflow-setups-variant4` | `plan-workflow-setups-deep-hold-variant4`, `plan-workflow-setups-family-hold-variant4` |
 | `plan-workflow-shard-approved-<n>`, for each n of 0 to 15 | `plan-workflow-shard-approved-shard<n>` |
 | `plan-workflow-shard-variant4-<n>`, for each n of 0 to 15 | `plan-workflow-shard-variant4-shard<n>` |
-| `plan-workflow-corpus-INFRA-4681-normal-<text>`, for each text | `plan-workflow-corpus-infra4681-normal-approved`, `plan-workflow-corpus-infra4681-normal-variant`, `plan-workflow-corpus-infra4681-normal-variant2`; not in the job yet: `plan-workflow-corpus-infra4681-normal-variant3`, `plan-workflow-corpus-infra4681-normal-variant4` |
-| `plan-workflow-corpus-INFRA-3193-normal-<text>`, for each text | `plan-workflow-corpus-infra3193-normal-approved`, `plan-workflow-corpus-infra3193-normal-variant`, `plan-workflow-corpus-infra3193-normal-variant2`; not in the job yet: `plan-workflow-corpus-infra3193-normal-variant3`, `plan-workflow-corpus-infra3193-normal-variant4` |
-| `plan-workflow-corpus-INFRA-3585-normal-<text>`, for each text | `plan-workflow-corpus-infra3585-normal-approved`, `plan-workflow-corpus-infra3585-normal-variant`, `plan-workflow-corpus-infra3585-normal-variant2`; not in the job yet: `plan-workflow-corpus-infra3585-normal-variant3`, `plan-workflow-corpus-infra3585-normal-variant4` |
+| `plan-workflow-corpus-INFRA-4681-normal-<text>`, for each text | `plan-workflow-corpus-infra4681-normal-approved`, `plan-workflow-corpus-infra4681-normal-variant`, `plan-workflow-corpus-infra4681-normal-variant2`, `plan-workflow-corpus-infra4681-normal-variant3`, `plan-workflow-corpus-infra4681-normal-variant4` |
+| `plan-workflow-corpus-INFRA-3193-normal-<text>`, for each text | `plan-workflow-corpus-infra3193-normal-approved`, `plan-workflow-corpus-infra3193-normal-variant`, `plan-workflow-corpus-infra3193-normal-variant2`, `plan-workflow-corpus-infra3193-normal-variant3`, `plan-workflow-corpus-infra3193-normal-variant4` |
+| `plan-workflow-corpus-INFRA-3585-normal-<text>`, for each text | `plan-workflow-corpus-infra3585-normal-approved`, `plan-workflow-corpus-infra3585-normal-variant`, `plan-workflow-corpus-infra3585-normal-variant2`, `plan-workflow-corpus-infra3585-normal-variant3`, `plan-workflow-corpus-infra3585-normal-variant4` |
 | `plan-workflow-simulator-approved` | `plan-workflow-simulator-hold-approved`, `plan-workflow-simulator-violate-attested-merge-approved`, `plan-workflow-simulator-violate-only-allowed-starts-approved`, `plan-workflow-simulator-violate-one-retro-per-merge-approved`, `plan-workflow-simulator-violate-completion-approved`, `plan-workflow-simulator-violate-no-silent-stuck-approved` |
 | `plan-workflow-simulator-variant` | `plan-workflow-simulator-hold-variant`, `plan-workflow-simulator-violate-only-allowed-starts-variant`, `plan-workflow-simulator-violate-one-retro-per-merge-variant`, `plan-workflow-simulator-violate-completion-variant` |
 | `plan-workflow-simulator-variant2` | `plan-workflow-simulator-hold-variant2` |
-| `plan-workflow-simulator-variant3` | not in the job yet: `plan-workflow-simulator-hold-variant3` |
-| `plan-workflow-simulator-variant4` | not in the job yet: `plan-workflow-simulator-hold-variant4`, and `plan-workflow-simulator-violate-<property>-variant4` for each property that its runs break: not measured yet |
+| `plan-workflow-simulator-variant3` | `plan-workflow-simulator-hold-variant3` |
+| `plan-workflow-simulator-variant4` | `plan-workflow-simulator-hold-variant4` |
 
 ### The modules of R4's two runs
 
