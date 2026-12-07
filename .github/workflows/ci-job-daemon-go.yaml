@@ -22,14 +22,15 @@ name: CI job daemon-go
 #
 # The jobs run at the same time, two of them in legs: daemon-go-legs runs the plain tests, the
 # race-impossible ones, the session client's left-setting test, the forced-order tests and
-# Stage 1; daemon-go-race-legs internal/daemon's race tests; and daemon-go-race-rest, one runner,
-# the race tests of the other four packages and the stamped shape gate. Each leg runs its share
-# of its unit's reached targets, which bazel/bazel-select.sh splits across the legs in contiguous
-# runs with no target dropped, so every leg of a kind runs under one Bazel configuration, and a
-# test lands in some target with no edit (each package's last group). No two of the job's four
-# units share a target, so nothing orders the jobs. ci-ok reads them through the caller's result,
-# which GitHub makes out of every job of this file: a leg that failed or was cancelled fails it,
-# so no job here waits for the legs only to pass their result on.
+# Stage 1; daemon-go-race-legs internal/daemon's race tests; daemon-go-race-rest, one runner,
+# the race tests of the other four packages and the stamped shape gate; and daemon-go-check-states,
+# one runner, the check-state tests a Verification document's checks name it for, a second time.
+# Each leg runs its share of its unit's reached targets, which bazel/bazel-select.sh splits across
+# the legs in contiguous runs with no target dropped, so every leg of a kind runs under one Bazel
+# configuration, and a test lands in some target with no edit (each package's last group). No two
+# of the job's six units share a target, so nothing orders the jobs. ci-ok reads them through the
+# caller's result, which GitHub makes out of every job of this file: a leg that failed or was
+# cancelled fails it, so no job here waits for the legs only to pass their result on.
 # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
 #
 # Everything here is what those steps need and nothing else, each kind of leg taking its own part,
@@ -168,6 +169,7 @@ jobs:
         -//packages/daemon/internal/supervise:supervise_table_pins_test
         -//packages/daemon/internal/api:api_census_test
         -//packages/daemon/internal/api:api_merge_order_test
+        -//packages/daemon/internal/record:record_check_states_test
         -//packages/daemon:all
         //.github/ci/jobs:daemon-go_steps
     steps:
@@ -613,6 +615,134 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: merge-order
           flags: --stamp --workspace_status_command=bazel/go/contract-order-status.sh --test_timeout=60
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: daemon-go
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  # The tests the checks of a Verification document name this job for, on one runner under one
+  # name: a check's ci_check names the job whose check run at a head proves it, and the legs above
+  # take their units' reached targets in contiguous runs, so the leg that runs a test moves with
+  # what a change reaches. daemon-go/check-states runs internal/record's test of the newest state
+  # of each check at each head as the plain legs do; daemon-go/check-states-race runs
+  # internal/intake's decode of the check-state event and internal/daemon's boot catch-up of the
+  # state events the daemon missed as the race legs do. Each target is a part of its package's
+  # (bazel/go/defs.bzl, go_test_part), so each test also runs in its leg, and daemon-go/legs
+  # subtracts the plain part.
+  # why: .github/ci-notes/ci-job-daemon-go.md#why-the-check-states-tests-run-in-a-job-of-their-own
+  # Its setup is what those tests read there: the Postgres service and its URLs, the fuzz and
+  # property counts, and, for the race unit alone, the ceiling check, tmux, jj, Oh My Pi and the
+  # NATS images of daemon-go-race-legs (the comment on each step there says why).
+  # Its limit adds each step's bound, as daemon-go-race-rest's does: the setup's 1.7 min at most
+  # and the ceiling step's 19 s (daemon-go-race-legs' measures), the plain step's own 10 (its
+  # --test_timeout of 5 and 5 for its build) and the race step's own 25 (its --test_timeout of 15,
+  # daemon-go-race-rest's, and 10 for its race build). The builds are allowances, not
+  # measurements: 1.7 + 0.3 + 10 + 25 = 37, so 40, under 45, the most a new job may hold.
+  daemon-go-check-states:
+    name: daemon-go (check states)
+    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['check-states'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['check-states-race'] != null
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      JOB_TIMEOUT_MINUTES: 40 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      LEGION_RUN_FUZZ_ITERS: ${{ (github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request == 'true') && '2000' || '' }}
+      LEGION_KEPT_PROPERTY_RUNS: ${{ (github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request == 'true') && '8' || '' }}
+      BAZEL_UNIT: daemon-go/check-states
+      BAZEL_TARGETS: //packages/daemon/internal/record:record_check_states_test
+      BAZEL_UNIT_2: daemon-go/check-states-race
+      BAZEL_TARGETS_2: >-
+        //packages/daemon/internal/intake:intake_check_states_test
+        //packages/daemon/internal/daemon:daemon_check_states_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Read the service's settings back
+        timeout-minutes: 2
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      - name: Check the service allows this lane's Dispatch processes
+        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['check-states-race'] != null
+        run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      - name: Install tmux
+        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['check-states-race'] != null
+        timeout-minutes: 5
+        uses: ./.github/actions/install-tmux
+      - if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['check-states-race'] != null
+        uses: ./.github/actions/install-jj
+      - if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['check-states-race'] != null
+        uses: ./.github/actions/install-omp
+      - name: Pull the NATS test container images
+        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['check-states-race'] != null
+        uses: ./.github/actions/pull-test-images
+        with:
+          consts: |
+            packages/daemon/internal/testnats/nats.go Image
+            packages/envoy/internal/testnats/nats.go HubImage
+            packages/envoy/internal/testnats/nats.go Image
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: daemon-go
+          export-go-env: 'true'
+      - name: Test the newest state of each check at each head
+        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['check-states'] != null
+        timeout-minutes: 10
+        uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: check-states
+          flags: --test_timeout=300 --test_env=LEGION_RUN_FUZZ_ITERS
+      - name: Test the check-state decode and the boot's catch-up under the race detector
+        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['check-states-race'] != null
+        timeout-minutes: 25
+        uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: check-states-race
+          startup-flags: --host_jvm_args=-Xmx1g
+          flags: --config=race --test_timeout=900 --test_env=LEGION_KEPT_PROPERTY_RUNS
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

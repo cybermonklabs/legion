@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "mergewindow",
@@ -81,5 +81,17 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# The check-states job's unit (envoy-go/check-states): the forward-merge test a check names that
+# job for, under one name at every head. mergewindow_test runs it too.
+# keep
+go_test_part(
+    name = "mergewindow_check_states_test",
+    of = "mergewindow_test",
+    args = [
+        "-test.run",
+        anchored(["TestForwardMergeOnly"]),
     ],
 )

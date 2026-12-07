@@ -13,7 +13,7 @@ name: CI job envoy-go
 # only under its lane label
 # (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
-# Five unit legs and four other jobs run beside one another, and one more counts the legs'
+# Five unit legs and five other jobs run beside one another, and one more counts the legs'
 # database skips once they all passed. ci-ok reads them through the caller's result, which GitHub
 # makes out of every job of this file: a job that failed or was cancelled fails it, so no job here
 # waits for them only to pass their result on.
@@ -148,6 +148,9 @@ jobs:
         -//packages/envoy/loadtest:cluster_test
         -//packages/envoy/loadtest:vm_test
         -//packages/envoy/loadtest:sample_test
+        -//packages/envoy/cicase:cicase_check_states_test
+        -//packages/envoy/internal/dispatch/model:model_check_states_test
+        -//packages/envoy/internal/dispatch/mergewindow:mergewindow_check_states_test
         -//packages/envoy:all
         //.github/ci/jobs:envoy-go_steps
     steps:
@@ -976,6 +979,127 @@ jobs:
           fi
           mapfile -t uniq < <(printf '%s\n' "${pkgs[@]}" | LC_ALL=C sort -u)
           packages/envoy/scripts/database-skips.sh --report "$events" "${uniq[@]}"
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: envoy-go
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  # The tests the checks of a Verification document name this job for, on one runner under one
+  # name: a check's ci_check names the job whose check run at a head proves it, and the legs take
+  # their unit's reached targets in contiguous runs, so the leg that runs a test moves with what a
+  # change reaches. Its unit runs, as the legs run them, internal/dispatch/model's tests of the
+  # check-state event's payload, cicase's test of each CI case and mergewindow's forward-merge
+  # test. Each target is a part of its package's (bazel/go/defs.bzl, go_test_part), so each test
+  # also runs in its leg, and envoy-go/legs subtracts the parts. Its setup is the legs', less what
+  # no test here reads: a test image, Quint and the connections sampler.
+  # why: .github/ci-notes/ci-job-envoy-go.md#why-the-check-states-tests-run-in-a-job-of-their-own
+  envoy-go-check-states:
+    name: envoy-go (check states)
+    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['check-states'] != null
+    runs-on: ubuntu-24.04-arm
+    # The unit step's -timeout must fire before the runner cancels the job: about 2 minutes of
+    # setup, then the unit step's own timeout-minutes of 10 (--test_timeout=300 and an allowance of
+    # 5 for its build), then the CPU record's 3 (its start's 1 and its report's 2), then the
+    # round-trip probe's 7 (5+2), so 22.
+    timeout-minutes: 22
+    services:
+      postgres:
+        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      JOB_TIMEOUT_MINUTES: 22 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BAZEL_UNIT: envoy-go/check-states
+      BAZEL_TARGETS: >-
+        //packages/envoy/cicase:cicase_check_states_test
+        //packages/envoy/internal/dispatch/model:model_check_states_test
+        //packages/envoy/internal/dispatch/mergewindow:mergewindow_check_states_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+      - name: Record the runner's facts and start its CPU sample
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: ./.github/actions/go-cpu-start
+      - name: Read the service's settings back
+        timeout-minutes: 2
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      - name: Check the service allows this lane's Dispatch processes
+        run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: envoy-go
+          export-go-env: 'true'
+      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
+      - name: Time round trips to the idle service and start the round-trip probe
+        timeout-minutes: 5
+        env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
+        run: .github/scripts/postgres-roundtrips.sh start "postgres=${{ job.services.postgres.id }}:5432"
+      - name: Test the check-state payload, the CI cases and the forward merge
+        timeout-minutes: 10
+        uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-go
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: check-states
+          go-cpu-exec: .github/scripts/go-cpu-exec.py
+          flags: --test_timeout=300 --test_env=DISPATCH_XID_REQUIRE_GAP_JUDGMENT=1
+      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
+      - name: Report the round trips
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        run: .github/scripts/postgres-roundtrips.sh report
+      - name: Report the CPU time of each test binary
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/go-cpu-report
+        with:
+          postgres: ${{ job.services.postgres.id }}
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

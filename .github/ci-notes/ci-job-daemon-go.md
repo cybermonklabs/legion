@@ -152,3 +152,34 @@ later without a hand edit:
 To rebalance, move test names between groups in `packages/daemon/internal/daemon/test_groups.bzl`
 based on each target's test times in the `bazel-bep-daemon-go-*` artifacts' `test.xml` and
 `test.log` files (each Go test runs with `-test.v=test2json` under `--config=ci`).
+
+## Why the check-states tests run in a job of their own
+
+A check of an issue's Verification document can carry a `ci_check`: the name of the CI job whose
+check run at a pull request's head is the check's proof, read under that name at every head. The
+legs' names are no such name: `bazel/bazel-select.sh` splits a unit's reached targets across its
+legs in contiguous runs, so the leg that runs a target, `daemon-go (leg 2)` or
+`daemon-go-race (daemon 3)`, depends on which other targets the change reaches.
+
+So `daemon-go-check-states`, named `daemon-go (check states)`, runs on one runner the tests such
+checks name, each a `go_test_part` (`bazel/go/defs.bzl`) of its package's target with an anchored
+`-test.run` of their names:
+
+- **`daemon-go/check-states`**, under the plain legs' build and flags:
+  `//packages/daemon/internal/record:record_check_states_test`, the newest state of each check at
+  each head (`TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead`).
+- **`daemon-go/check-states-race`**, under `--config=race` as the race legs run:
+  `//packages/daemon/internal/intake:intake_check_states_test`, the decode of the check-state event
+  (`TestTheIntakeDecodesACheckStateChangedEvent`), and
+  `//packages/daemon/internal/daemon:daemon_check_states_test`, the boot's catch-up of the state
+  events the daemon missed and its resumption page by page
+  (`TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed`,
+  `TestTheCheckStatesCatchUpResumesPageByPage`).
+
+No test leaves its leg: a part skips nothing of its package's target, so `record_test`,
+`intake_test` and `daemon_group2_test` (which `test_groups.bzl` gives both catch-up tests) still
+run each of them, and each target is in one unit alone. `daemon-go/legs` subtracts the record
+part from `//packages/daemon/...`; it subtracts the intake and daemon packages whole already, and
+the race units name their targets one by one. The job's setup is what those tests read in their
+legs; the ceiling check, tmux, jj, Oh My Pi and the NATS images run only for the race unit, whose
+tests boot the daemon, as `daemon-go-race-legs` does.

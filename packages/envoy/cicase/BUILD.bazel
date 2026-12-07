@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+go_library(
+    name = "cicase",
+    srcs = ["cicase.go"],
+    importpath = "github.com/sjawhar/envoy/cicase",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/internal/contracts"],
+)
+
+go_test(
+    name = "cicase_test",
+    srcs = ["cicase_test.go"],
+    embed = [":cicase"],
+)
+
+# The check-states job's unit (envoy-go/check-states): the case test a check names that job for,
+# under one name at every head. cicase_test runs it too.
+# keep
+go_test_part(
+    name = "cicase_check_states_test",
+    of = "cicase_test",
+    args = [
+        "-test.run",
+        anchored(["TestEachCaseIsEndedOrNotEndedAndAnyOtherIsUnknown"]),
+    ],
+)

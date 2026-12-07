@@ -121,3 +121,30 @@ so the -run comes from .github/scripts/go-tagged-tests.sh, which reads the names
 source at run time, and no test name is spelled here.
 Each assignment is a line of its own: under bash -e it carries the script's exit status, so an
 empty or refused list fails the step instead of running -run "", which matches every test.
+
+## Why the check-states tests run in a job of their own
+
+A check of an issue's Verification document can carry a `ci_check`: the name of the CI job whose
+check run at a pull request's head is the check's proof, read under that name at every head.
+A leg's name is no such name: `bazel/bazel-select.sh` splits the `envoy-go/legs` unit's reached
+targets across its five legs in contiguous runs, so the leg that runs a target, `envoy-go (leg 4)`
+or `envoy-go (leg 5)`, depends on which other targets the change reaches.
+
+So `envoy-go-check-states`, named `envoy-go (check states)`, runs on one runner the unit
+`envoy-go/check-states`: the tests such checks name, each a `go_test_part` (`bazel/go/defs.bzl`)
+of its package's target with an anchored `-test.run` of their names, under the legs' build, flags
+and Postgres:
+
+- `//packages/envoy/internal/dispatch/model:model_check_states_test`: the bytes the check-state
+  event's payload writes against the contracts' fixture, each of its lists written as a list, and
+  the CI case tag (`TestCheckStateChangedEventPayloadGolden`,
+  `TestCheckStateChangedEventPayloadWritesEachListAsAList`, `TestTheCICaseTagIsContractsList`);
+- `//packages/envoy/cicase:cicase_check_states_test`: each CI case is ended, not ended or unknown
+  (`TestEachCaseIsEndedOrNotEndedAndAnyOtherIsUnknown`);
+- `//packages/envoy/internal/dispatch/mergewindow:mergewindow_check_states_test`: a forward merge
+  compares trees (`TestForwardMergeOnly`).
+
+No test leaves its leg: a part skips nothing of its package's target, so `model_test`,
+`cicase_test` and `mergewindow_test` still run each of them in `envoy-go/legs`, which subtracts
+the three parts so that each target is in one unit alone. The job's setup is the legs' less what
+none of these tests reads: no test image, no Quint and no connections sampler.

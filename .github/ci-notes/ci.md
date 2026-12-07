@@ -2579,8 +2579,11 @@ each unit's reached targets across its legs:
   `pg_stat_statements` priorities tests over its corpus of production's counts on a second
   Postgres started on port 5433);
   `envoy-go-skips`, the skip counter's own test, the store-form counts, dispatch-route-adopt's
-  tests and the five tagged vets; and
+  tests and the five tagged vets;
   `envoy-go-natslive`, the container-backed matrix, the integration suite and the callout check;
+  and `envoy-go-check-states`, a second run of the tests a Verification document's checks name
+  it for, on one runner under one name
+  ([ci-job-envoy-go.md](ci-job-envoy-go.md#why-the-check-states-tests-run-in-a-job-of-their-own));
 - `envoy-go-race`'s four units: under `--config=race`, `envoy-go-race/listener[2]`, `cmd/listener`
   split into two groups (`packages/envoy/cmd/listener/test_groups.bzl`), the `go_test_part`
   `listener_group1_test` and the package's own `listener_test`, which skips that group,
@@ -2831,7 +2834,7 @@ split by package and compared across the runners of one label, whose CPUs differ
 
 Under Bazel each job's tests run under `bazel test`, not `go test`, so `GOFLAGS=-exec=...` reaches
 no test binary of theirs.
-Each `.github/actions/bazel-test` step of the five jobs names `.github/scripts/go-cpu-exec.py` in
+Each `.github/actions/bazel-test` step of the six jobs names `.github/scripts/go-cpu-exec.py` in
 its `go-cpu-exec` input, and Bazel runs every test of that step under it
 (`--run_under=<wrapper> --bazel`).
 In that form the wrapper writes a row for each `rules_go` test executable alone, naming the
