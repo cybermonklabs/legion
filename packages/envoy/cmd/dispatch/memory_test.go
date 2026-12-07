@@ -2,6 +2,8 @@
 
 package main
 
+// INFRA-7861 merge-base timing at aafd4205 (proof only, not for merging).
+
 import (
 	"bytes"
 	"context"
