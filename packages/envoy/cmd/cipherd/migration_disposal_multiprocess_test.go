@@ -37,9 +37,7 @@ func migrationDisposalTarget(t *testing.T, module string) string {
 	})
 	target.Do(func() {
 		source := cmdtest.TempDir(t, "migration-disposal-target-")
-		if err := os.CopyFS(source, os.DirFS(module)); err != nil {
-			t.Fatal(err)
-		}
+		copyRuntimeModule(t, module, source)
 		probe := "create table migration_unlock_probe(id integer); select pg_advisory_xact_lock(712300099)"
 		if err := os.WriteFile(filepath.Join(source, "internal/cipher/store/migrations/20261206000010_unlock_probe.up.sql"), []byte(probe), 0o600); err != nil {
 			t.Fatal(err)

@@ -24,6 +24,8 @@ import (
 	"net/url"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
 // The request codes of a connection's first packet that ask for encryption, which the relay
@@ -97,11 +99,11 @@ type relayConn struct {
 	afterCommitReady bool
 }
 
-// Start listens on 127.0.0.1 at a port the kernel picks and forwards every connection to server,
-// a host:port, until t ends, when it closes the listener and every connection.
+// Start listens on a loopback address of its own at a port the kernel picks and forwards every
+// connection to server, a host:port, until t ends, when it closes every connection and the listener.
 func Start(t testing.TB, server string) *Relay {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("pgrelay: listen: %v", err)
 	}

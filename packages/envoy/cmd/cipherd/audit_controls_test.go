@@ -1,6 +1,6 @@
 package main
 
-//ci:reads packages/envoy/scripts/testdata/audit-mutants/*.patch TestEveryRequiredAuditControlIsDeclared compares the supporting release's literal complete inventory with every actual patch header
+//ci:reads packages/envoy/scripts/testdata/audit-mutants/*.patch TestEveryRequiredAuditControlIsDeclared compares the literal complete inventory with every actual patch header
 
 import (
 	"bufio"
@@ -10,8 +10,8 @@ import (
 	"testing"
 )
 
-// This supporting release delivers maintenance and R8, not the expansion's
-// undelivered scenarios. Its inventory has no placeholder or seeded no-op rows.
+// Maintenance and advisory-registry controls have a complete literal inventory,
+// with no placeholder or seeded no-op rows.
 var requiredMaintenanceControls = map[string]struct{ check, fail string }{
 	"maintenance-hold-old-boot-lock.patch":       {"c-maintenance-prerequisite", "old-boot-during-index"},
 	"maintenance-work-pool-hook.patch":           {"c-maintenance-prerequisite", "work-pool-capacity-auth"},

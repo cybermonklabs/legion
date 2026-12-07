@@ -321,7 +321,7 @@ func TestTheTimeNoBrokerServedIsGivenBackToTheLeasesItRanOut(t *testing.T) {
 
 // Two brokers beating at once after a gap give the time back once: both find the gap, the second
 // waits on the lock the first holds while it gives the gap back, then reads the row the first wrote
-// and finds no gap. The test holds the serving lock class (advisory.Serving()), whose key is
+// and finds no gap. The test independently holds the deployed serving key 8330019, which is
 // database-wide, until both beats wait on it; its database is its own (newServingRig), so no other
 // test's beat queues behind the holder and counts as one of the two.
 func TestTwoBeatsAtOnceGiveTheTimeBackOnce(t *testing.T) {

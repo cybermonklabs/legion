@@ -4,7 +4,7 @@
 
 Builds the maintenance and advisory-registry runtime inputs once, then runs the real-process
 driver against the head and each declared causal control.
-This supporting release exposes only `build`, `maintenance`, `locks` and `schema`.
+Its modes are `build`, `maintenance`, `locks` and `schema`.
 
 ```bash
 bash packages/envoy/scripts/audit-check.sh build \
@@ -41,13 +41,17 @@ Without it, `old-boot-during-index` is UNKNOWN, never a pass.
 The storetest-template row runs that release's real bootstrap on `postgres` under a fresh login.
 `schema` runs the merge-base broker's health, enrollment, request and renewal on the head schema.
 Both use the one `internal/testbaseline.Commit`/`releases_multiprocess_test.go` builder.
-CI selects `BASELINE_SHA` from the merge-group base or `git merge-base origin/main HEAD`.
+CI selects `BASELINE_SHA` through `.github/scripts/edited-migrations-base.sh`.
+A dispatch on main must supply `migration-base`; without it, selection fails rather than comparing HEAD with itself.
 This lock/schema identity is separate from the shared audit harness's pinned previous-serving
 image, whose exact digest remains in `testdata/audit-previous-broker-image`.
 
 The build records each binary's digest, flags and actual source root.
 The generic runner passes head `.broker.source_root` or the control's `.binary.source_root`
 as `AUDIT_SOURCE_ROOT`; controls read their own retained source, not the driver's checkout.
+Local callers without supplied binaries share one fallback build until `cmdtest.Main` ends.
+Children inherit `AUDIT_BINARIES`, so generic fixtures reuse the supplied broker instead of building an unused head.
+Copied probe modules omit only `internal/cipher/proxyrules/lean/.lake`, as the control build does.
 Head runs every required property of its mode.
 A control runs the same driver for its literal `must_fail` and `must_pass` properties, so an
 unrelated control does not repeat the 305-second observation.

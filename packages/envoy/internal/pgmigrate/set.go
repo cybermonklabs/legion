@@ -23,8 +23,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/sjawhar/envoy/migrationid"
 )
 
 // Migration is one forward migration, identified by the version its file name carries.
@@ -193,19 +191,15 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 	}
 	// Stable, so files that share a version stay in name order for the refusal that names them.
 	slices.SortStableFunc(migrations, func(a, b Migration) int { return cmp.Compare(a.Version, b.Version) })
-	var remedy string
 	for start := 0; start < len(migrations); {
 		end := start + 1
 		for end < len(migrations) && migrations[end].Version == migrations[start].Version {
 			end++
 		}
 		if end-start > 1 {
-			if remedy == "" {
-				remedy = collisionRemedy(migrations)
-			}
 			problems = append(problems, fmt.Errorf(
-				"migrations %s share version %d: a runner records a migration by its version, so it would apply the first and skip the rest as already applied; keep the version on the file that merged to main first, since a database may already have applied it, and give each of the rest %s",
-				joinNames(migrations[start:end]), migrations[start].Version, remedy))
+				"migrations %s share version %d: a runner records a migration by its version, so it would apply the first and skip the rest as already applied; keep the version on the file that merged to main first, since a database may already have applied it, and give each of the rest the UTC moment it was created, 14 digits YYYYMMDDHHMMSS (date -u +%%Y%%m%%d%%H%%M%%S)",
+				joinNames(migrations[start:end]), migrations[start].Version))
 		}
 		start = end
 	}
@@ -213,42 +207,6 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 		return nil, errors.Join(problems...)
 	}
 	return migrations, nil
-}
-
-// collisionRemedy reads the naming rule from the sorted set rather than a caller's directory or
-// a second list of runners. A recorded closing file is authoritative even before that set has a
-// timestamp; check each file alone so another name for its version cannot hide it. Otherwise a
-// timestamp identifies a mixed set, and consecutive numbers from 1 identify a numbered set. A gap
-// with neither kind of evidence leaves the rule uncertain, so name both guards instead of giving
-// advice that one of them refuses. This changes no caller and enforces neither guard in Load.
-// It runs only for a collision, once for the whole set.
-func collisionRemedy(migrations []Migration) string {
-	const timestamp = "the UTC moment it was created, 14 digits YYYYMMDDHHMMSS (date -u +%Y%m%d%H%M%S)"
-	// A timestamp has 14 digits, as migrationid's identifier rule requires
-	// (migrationid.NarrowerThanATimestamp is where that rule writes the threshold).
-	if migrations[len(migrations)-1].Version >= migrationid.NarrowerThanATimestamp {
-		return timestamp
-	}
-	version := make(map[int]string, 1)
-	previous, next := 0, 1
-	numbered := true
-	for _, migration := range migrations {
-		clear(version)
-		version[migration.Version] = migration.Name
-		if _, err := migrationid.ClosedAt(version); err == nil {
-			return timestamp
-		}
-		if migration.Version != previous {
-			if migration.Version != next {
-				numbered = false
-			}
-			previous, next = migration.Version, migration.Version+1
-		}
-	}
-	if numbered {
-		return fmt.Sprintf("the next number in this set, starting at %d, so the versions stay numbered 1 to N with no gap (pgmigratetest.CheckNumberedOneToN)", next)
-	}
-	return "a version under this set's naming guard: pgmigratetest.CheckNumberedOneToN requires the next free number on main, keeping 1 to N with no gap; migrationid.Check requires " + timestamp
 }
 
 // parseVersion reads the version a forward migration's stem begins with: a number, or a 14-digit

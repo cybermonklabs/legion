@@ -1,14 +1,6 @@
-BASELINE_STEP = "Fetch main and select the lock compatibility baseline"
+BASELINE_STEP = "Select the lock compatibility baseline"
 BASELINE_SCRIPT = '''\
-args=(--no-tags --filter=blob:none)
-[[ -f .git/shallow ]] && args+=(--unshallow)
-git fetch "${args[@]}" origin "$(git rev-parse HEAD)" '+refs/heads/main:refs/remotes/origin/main'
-if [[ -n "$MERGE_GROUP_BASE" ]]; then
-  baseline=$MERGE_GROUP_BASE
-else
-  baseline=$(git merge-base origin/main HEAD)
-fi
-git cat-file -e "$baseline^{commit}"
+baseline=$(.github/scripts/edited-migrations-base.sh)
 echo "$baseline" > "$RUNNER_TEMP/baseline-sha"
 echo "lock/schema compatibility baseline: $baseline (not the pinned audit previous-serving image)"'''
 # The broker_multiprocess filter's gate: what job broker-multiprocess reads.
@@ -33,11 +25,14 @@ GATE = gate("broker_multiprocess", "broker-multiprocess", runs=[
         (ENVOY, ["./cmd/cipherd"], "go test -tags multiprocess ./cmd/cipherd", {"tags": "multiprocess"}),
     ]),
 ], reads=reads(
+    (EDITED_MIGRATIONS_BASE, f"{at('broker-multiprocess', BASELINE_STEP)} selects and fetches the lock/schema baseline"),
+    (".github/scripts/fetch-depth-if-shallow.sh",
+     f"{at('broker-multiprocess', BASELINE_STEP)}: edited-migrations-base.sh fetches the selected baseline through it"),
     (TAGGED_TESTS, f"{at('broker-multiprocess', BROKER_MP_STEP)} takes its -run from it"),
     (f"{ENVOY}/scripts/audit-check.sh", at("broker-multiprocess", "Build the audit runtime inputs")),
     (f"{ENVOY}/scripts/audit-check.test.sh", at("broker-multiprocess", "Test the audit harness parsers")),
     (f"{ENVOY}/scripts/testdata/audit-check/**", "the shared parser regression reads the real test2json captures"),
-    (f"{ENVOY}/scripts/testdata/audit-mutants/**", "the shared core builds and judges each maintenance/R8 causal control"),
+    (f"{ENVOY}/scripts/testdata/audit-mutants/**", "the shared core builds and judges each maintenance and advisory-registry causal control"),
     (f"{ENVOY}/scripts/testdata/audit-previous-broker-image", "the shared build preserves this previous-image identity separately from BASELINE_SHA"),
 ) + service_settings_reads("broker-multiprocess") + setup_go("broker-multiprocess", f"{ENVOY}/go.mod")
   + install_gotestsum("broker-multiprocess") + go_test_events("broker-multiprocess"))

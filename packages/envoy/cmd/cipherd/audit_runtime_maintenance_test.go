@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -56,12 +57,7 @@ func runtimeProperties(t *testing.T, allowed ...string) map[string]bool {
 
 func recordRuntimeTarget(t *testing.T, e *auditEvidence, binary, module string) {
 	t.Helper()
-	code, err := os.ReadFile(filepath.Join(module, "internal/cipher/store/migrate.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	source := sha256.Sum256(code)
-	e.record("", "tested-target", auditPass, "actual target built from this head/control source, with isolated probe migrations", map[string]any{"binary_sha256": runtimeBinaryDigest(t, binary), "runner_source_sha256": hex.EncodeToString(source[:]), "source_module": module})
+	e.record("", "tested-target", auditPass, "actual target built from this head/control source, with isolated probe migrations", map[string]any{"binary_sha256": runtimeBinaryDigest(t, binary), "runner_source_sha256": runtimeBinaryDigest(t, filepath.Join(module, "internal/cipher/store/migrate.go")), "source_module": module})
 }
 
 func runtimeBinaryDigest(t *testing.T, path string) string {
@@ -106,7 +102,7 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 			completed := false
 			t.Run("actual-interrupt-and-repair", func(t *testing.T) { runInterruptedBuildRepair(t, binary); completed = true })
 			if completed {
-				e.judge("invalid-index-retry", "actual-interrupt-and-repair", true, "interrupted build is INVALID and unrecorded; the next real command repairs and records it", map[string]any{"completed": true})
+				e.record("invalid-index-retry", "actual-interrupt-and-repair", auditPass, "interrupted build is INVALID and unrecorded; the next real command repairs and records it", map[string]any{"completed": true})
 			} else {
 				e.unknown("invalid-index-retry", "actual-interrupt-and-repair", "complete actual process proof", "target scenario ended before its observations completed")
 			}
@@ -139,7 +135,7 @@ var runtimeTestTargets sync.Map
 
 type runtimeTestBuild struct {
 	sync.Once
-	path string
+	path, digest string
 }
 
 // The target is compiled from the tested source, including each mutant's code.
@@ -157,8 +153,9 @@ func runtimeTargetTests(t *testing.T, module, pkg string, names []string, causes
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("compile tested-source %s: %v\n%s", pkg, err, out)
 		}
+		build.digest = runtimeBinaryDigest(t, build.path)
 	})
-	if build.path == "" {
+	if build.path == "" || build.digest == "" {
 		t.Fatal("runtime target build incomplete")
 	}
 	quoted := make([]string, len(names))
@@ -218,7 +215,7 @@ func runtimeTargetTests(t *testing.T, module, pkg string, names []string, causes
 	if cmd.ProcessState.ExitCode() != 0 && status == auditPass {
 		return auditUnknown, map[string]any{"reason": "target process failed outside the named assertions"}
 	}
-	return status, map[string]any{"tests": verdicts, "target_sha256": runtimeBinaryDigest(t, build.path), "source_module": module}
+	return status, map[string]any{"tests": verdicts, "target_sha256": build.digest, "source_module": module}
 }
 
 func runtimeWorkPool(t *testing.T, e *auditEvidence, in auditInputs, module string) {
@@ -238,10 +235,42 @@ func runtimeWorkPool(t *testing.T, e *auditEvidence, in auditInputs, module stri
 	capacity := runtimeGrantLogCapacity(t, in.broker)
 	observed["http_work_waiters"] = capacity.work
 	observed["authenticated_request_status"] = capacity.request
+	observed["http_consumers_complete"] = !capacity.incomplete
+	if capacity.incomplete {
+		e.unknown("work-pool-capacity-auth", "compiled-target-auth-and-real-http", "every real grant-log consumer returns an HTTP status", fieldsOf(observed))
+		return
+	}
 	e.judge("work-pool-capacity-auth", "compiled-target-auth-and-real-http", status == auditPass && capacity.work == 4 && capacity.request == http.StatusOK, "four real grant-log consumers occupy only work capacity; authenticated requests retain request capacity; new work connections retain the token-minter hook", observed)
 }
 
-type grantLogCapacity struct{ work, request int }
+type grantLogCapacity struct {
+	work, request int
+	incomplete    bool
+}
+
+type grantLogResult struct {
+	status   int
+	complete bool
+}
+
+func grantLogConsumer(done chan<- grantLogResult, request func() int) {
+	result := grantLogResult{}
+	defer func() { done <- result }()
+	result.status = request()
+	result.complete = true
+}
+
+func TestGrantLogConsumerReportsIncompleteAfterGoexit(t *testing.T) {
+	t.Parallel()
+	done := make(chan grantLogResult, 1)
+	go grantLogConsumer(done, func() int {
+		runtime.Goexit()
+		return 0
+	})
+	if got := testwait.Receive(t, "grant-log consumer completion after Goexit", done); got.complete || got.status != 0 {
+		t.Fatalf("consumer completion after Goexit = %+v", got)
+	}
+}
 
 func runtimeGrantLogCapacity(t *testing.T, binary string) grantLogCapacity {
 	t.Helper()
@@ -281,12 +310,12 @@ func runtimeGrantLogCapacity(t *testing.T, binary string) grantLogCapacity {
 	client := ciphertest.NewClient(t, base, process.Addr)
 	client.UIToken = f.issuer.Mint(t, f.podKey, f.issuer.Claims(reviewer, approvalPodAudience))
 	period := url.Values{"since": {time.Now().Add(-72 * time.Hour).UTC().Format(time.RFC3339)}, "until": {time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339)}, "limit": {"1"}}
-	done := make(chan int, 4)
+	done := make(chan grantLogResult, 4)
 	for range 4 {
-		go func() {
+		go grantLogConsumer(done, func() int {
 			status, _ := client.UI(t, http.MethodGet, "/v1/grant-log?"+period.Encode(), nil)
-			done <- status
-		}()
+			return status
+		})
 	}
 	result := grantLogCapacity{}
 	auditWait(15*time.Second, func() bool {
@@ -300,8 +329,11 @@ func runtimeGrantLogCapacity(t *testing.T, binary string) grantLogCapacity {
 		t.Fatal(err)
 	}
 	for range 4 {
-		if status := testwait.Receive(t, "real grant-log consumer after work release", done); status != http.StatusOK {
-			t.Fatalf("grant-log consumer=%d", status)
+		got := testwait.Receive(t, "real grant-log consumer after work release", done)
+		if !got.complete {
+			result.incomplete = true
+		} else if got.status != http.StatusOK {
+			t.Fatalf("grant-log consumer=%d", got.status)
 		}
 	}
 	return result
