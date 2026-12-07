@@ -258,8 +258,9 @@ func (job fileJob) String() string {
 }
 
 // TwoJobsError is JobOf's refusal of a name that two or more jobs of the workflow file can make,
-// so it does not say which of them ran: Name is the name read in the file, and Jobs names each job
-// that can make it.
+// so it does not say which of them ran: Name is the name read in the file, or the whole check-run
+// name where jobs of the file can make two or more of its candidates (JobOf), and Jobs names each
+// job that can make one.
 type TwoJobsError struct {
 	Name string
 	Jobs []string
@@ -287,42 +288,82 @@ func (e *SharedJobNameError) Error() string {
 // JobOf is the job of the check run named checkRun (R5): the job a check's test part names, as
 // jobs, the jobs of the workflow file the check run's job ran at the commit of it that ran, show
 // it, or the error that says why the check run is no job's. The name is read as `<calling job> /
-// <name>`, cut at its last " / " (CalledJobSeparator), or as `<name>` alone where it holds no
-// " / ", the check run of a job of the run's own file. The file is the innermost one the run
-// called, the one the job ran, so <name> is the name of the job's check run in it, and all before
-// it is the calling job, every job of the chain of calls, outermost first.
+// <name>`, or as `<name>` alone for the check run of a job of the run's own file. <name> is the
+// name of the job's check run in the innermost file the run called, the one the job ran, and all
+// before it is the calling job, every job of the chain of calls, outermost first.
 //
-// Each job of the file has a job name or none (fileJobs), and can make <name> or not
-// (fileJob.makes); a job named by one expression alone is counted nowhere. Where exactly one job
-// can make <name>, and no other job of the file has its job name, the name maps to that job name,
-// in the check-run name in place of <name>: the whole name for a job with no matrix, and the name
-// with ` (<leg>)` removed for a leg of a matrix job. Otherwise the name maps to no job, and JobOf
-// decides why in this order:
+// A matrix value of a leg, and the name of a job in its file, can hold " / " too
+// (CalledJobSeparator), so the name does not say at which " / " <name> starts. Each " / " of the
+// name gives one candidate <name>, the text after it, and the whole name is one more; an empty
+// text is no candidate. Each job of the file has a job name or none (fileJobs), and can make a
+// candidate or not (fileJob.makes); a job named by one expression alone is counted nowhere. A
+// candidate counts once any job of the file can make it, even where the rules below would refuse
+// that candidate alone. Where no candidate counts, the name maps to no job, with an error of no
+// type of this package. Where two or more count, the name maps to no job, with a *TwoJobsError
+// that names each job that can make each of them, even where only one of them would map alone:
+// the name does not say which job ran. Where exactly one counts, it is <name>.
+//
+// Where exactly one job can make <name>, and no other job of the file has its job name, the name
+// maps to that job name, in the check-run name in place of <name>: the whole name for a job with
+// no matrix, and the name with ` (<leg>)` removed for a leg of a matrix job. Otherwise the name
+// maps to no job, and JobOf decides why in this order:
 //
 //   - where a job that can make <name> has a job name that another job of the file has too, and
 //     a matrix job is one of the jobs of that job name, a *SharedJobNameError: a check of that
 //     job name would take the results of each of them;
 //   - else, where two or more jobs can make <name>, a *TwoJobsError: two jobs with no matrix of
 //     one name among them, whose job name is the very name each makes;
-//   - else, where no job can make <name>, or the one that can has no job name (a job with no
-//     matrix whose name holds an expression), an error of no type of this package.
-//
-// The cut at the last " / " reads the name right only where neither the name of the job's check
-// run in its file nor a matrix value its leg's name carries holds " / ".
+//   - else, where the one job that can make <name> has no job name (a job with no matrix whose
+//     name holds an expression), an error of no type of this package.
 func JobOf(checkRun string, jobs Jobs) (string, error) {
 	if jobs.Problem != "" {
 		return "", fmt.Errorf("the workflow file does not say which jobs it holds: %s", jobs.Problem)
 	}
-	name := checkRun
-	if at := strings.LastIndex(checkRun, CalledJobSeparator); at >= 0 {
-		name = checkRun[at+len(CalledJobSeparator):]
+	candidates := []string{checkRun}
+	// Each byte is tried, since a " / " can start inside the one before it, as in "a / / b".
+	for at := range len(checkRun) {
+		if rest, ok := strings.CutPrefix(checkRun[at:], CalledJobSeparator); ok && rest != "" {
+			candidates = append(candidates, rest)
+		}
 	}
 	all := fileJobs(jobs)
+	// makers is each job that can make a candidate, and name the last candidate that counts, which
+	// is <name> where exactly one counts.
+	var name string
 	var makers []fileJob
-	for _, job := range all {
-		if job.makes(name) {
-			makers = append(makers, job)
+	counted := 0
+	for _, candidate := range candidates {
+		// Only an empty checkRun is an empty candidate: it stays one so that the refusal quotes it.
+		if candidate == "" {
+			continue
 		}
+		before := len(makers)
+		for _, job := range all {
+			if job.makes(candidate) {
+				makers = append(makers, job)
+			}
+		}
+		if len(makers) > before {
+			counted++
+			name = candidate
+		}
+	}
+	twoJobsRefusal := func(read string) error {
+		named := make([]string, len(makers))
+		for i, maker := range makers {
+			named[i] = maker.String()
+		}
+		return &TwoJobsError{Name: read, Jobs: named}
+	}
+	switch {
+	case counted == 0:
+		quoted := make([]string, len(candidates))
+		for i, candidate := range candidates {
+			quoted[i] = fmt.Sprintf("%q", candidate)
+		}
+		return "", fmt.Errorf("no job of the workflow file can make a check run named %s", strings.Join(quoted, " or "))
+	case counted > 1:
+		return "", twoJobsRefusal(checkRun)
 	}
 	for _, maker := range makers {
 		if maker.jobName == "" {
@@ -342,13 +383,7 @@ func JobOf(checkRun string, jobs Jobs) (string, error) {
 	}
 	switch {
 	case len(makers) > 1:
-		named := make([]string, len(makers))
-		for i, maker := range makers {
-			named[i] = maker.String()
-		}
-		return "", &TwoJobsError{Name: name, Jobs: named}
-	case len(makers) == 0:
-		return "", fmt.Errorf("no job of the workflow file can make a check run named %q", name)
+		return "", twoJobsRefusal(name)
 	case makers[0].jobName == "":
 		return "", fmt.Errorf("%q can be made only by %s, whose name holds an expression, so it has no job name to map to", name, makers[0])
 	}

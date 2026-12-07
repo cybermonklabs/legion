@@ -1,8 +1,9 @@
 # A CI job's result, and its read
 
 These two calls are part of the `dispatch` command, which the package's
-[README](../README.md) ("The `dispatch` command") describes. The jobs of `ci-results.yaml` make
-neither call: each uploads its report, and Dispatch reads the run ("A run Dispatch reads", below).
+[README](../README.md) ("The `dispatch` command") describes. Each Go test job that `ci.yaml` runs
+makes the first, `dispatch result`, through `.github/actions/dispatch-results` ("A job's own
+GitHub Actions token", below).
 
 `dispatch result --project <KEY> --check <id> --verdict pass|fail|could_not_run --commit <sha>`
 is a CI job's record of its result of a check of the spec files, and the one call that is no
@@ -122,12 +123,12 @@ and with `--json` alike).
 
 ## A run Dispatch reads
 
-`ci-results.yaml` reports its jobs' results with no results token and no `dispatch result`. Each
-of its jobs uploads its own test report as the artifact `spec-report--<job id>--<attempt>`, a zip of the one
-file `report.jsonl`, the job's `go test -json` output, kept 7 days, and Dispatch reads the run
-itself, with its own GitHub App, once the run completes. It reads a push run of
-`ci-results-push.yaml`, whose one job calls main's `ci-results.yaml`, and a scheduled run of
-`ci-results.yaml` at `main`, of a project's default repository. It hears of a run from GitHub's
+Dispatch reads a CI-results run itself, with its own GitHub App, once the run completes: a push
+run of `.github/workflows/ci-results-push.yaml`, whose one job calls main's
+`.github/workflows/ci-results.yaml`, or a scheduled run of `.github/workflows/ci-results.yaml` at
+`main`, of a project's default repository. It takes each job's test report from the run's
+artifact `spec-report--<job id>--<attempt>`, a zip of the one file `report.jsonl`, the job's
+`go test -json` output, kept 7 days. It hears of a run from GitHub's
 `workflow_run` event, and its CI reconcile pass reads each such run that no event brought: one
 created in the last 7 days at each pass, and at a process's first pass and once a day after one
 created in the last 72 days, since GitHub lets a run be re-run up to 30 days after its creation,

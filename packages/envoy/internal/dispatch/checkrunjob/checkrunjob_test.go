@@ -85,7 +85,7 @@ var envoyGoRows = []row{
 
 // R5's three steps over the repository's own ci-job-envoy-go.yaml: a leg of the matrix job named
 // by an expression maps to the job without its leg, a job with no matrix whose name ends in
-// parentheses maps to itself, a calling chain of two jobs is kept whole before the last " / ",
+// parentheses maps to itself, a calling chain of two jobs is kept whole before the job's own name,
 // and a name in parentheses that no matrix job of the file makes maps to no job.
 func TestJobOfReadsTheEnvoyGoFile(t *testing.T) {
 	t.Parallel()
@@ -343,6 +343,126 @@ func TestJobOfRefusesANameOfAJobNameOfTwoJobs(t *testing.T) {
 	_, err := JobOf("formal-models / formal-models (fixture-simulate)", ReadJobs([]byte(sharedJobNameFiles[2].yaml)))
 	if want := `"formal-models (fixture-simulate)" can be made by a job of the job name "formal-models", which is the job name of 2 jobs of the workflow file, the job with no matrix "formal-models" and the matrix job "formal-models (${{ matrix.model.id }})", so it does not say which job ran`; err == nil || err.Error() != want {
 		t.Errorf("JobOf(formal-models / formal-models (fixture-simulate)) refuses with %v; want %q", err, want)
+	}
+}
+
+// slashedLegFile is a workflow file whose matrix job build has legs whose matrix value holds
+// " / ", beside a job with no matrix, lint.
+const slashedLegFile = `
+jobs:
+  build:
+    strategy:
+      matrix:
+        target: [linux / arm64, linux / amd64]
+  lint:
+    runs-on: ubuntu-24.04
+`
+
+// slashedLegRows are names of the legs of slashedLegFile's build, of a run of the file and of runs
+// that call it, of its lint, and names that no job of the file makes.
+var slashedLegRows = []row{
+	{"push / build (linux / arm64)", "push / build"},
+	{"build (linux / arm64)", "build"},
+	{"approval / push / build (linux / amd64)", "approval / push / build"},
+	{"push / lint", "push / lint"},
+	{"push / build", ""},
+	{"push / lint (linux / arm64)", ""},
+}
+
+// A matrix value can hold " / ", and GitHub writes it in its leg's name: of the candidates JobOf
+// reads, one at each " / " and the whole name, only the one that starts at the leg's job is a
+// name a job of the file makes, so the leg maps to its job, each calling job kept whole before it.
+func TestJobOfReadsALegWhoseMatrixValueHoldsTheSeparator(t *testing.T) {
+	t.Parallel()
+	expectRows(t, slashedLegFile, slashedLegRows)
+}
+
+// twoCutsFiles are two shapes of a name two of whose candidates each count: a job with no matrix
+// named a / b beside a job with no matrix named b, and a job with no matrix named p / q, whose job
+// name the matrix job p / q has too, beside a job with no matrix named q.
+var twoCutsFiles = []ruleFile{
+	{
+		shape: "a job with no matrix named a / b beside a job with no matrix named b",
+		yaml: `
+jobs:
+  ab:
+    name: a / b
+  b:
+    runs-on: ubuntu-24.04
+  cd:
+    name: c / d
+`,
+		refused: []refusal{{"ci / a / b", twoJobs}, {"a / b", twoJobs}},
+		mapped:  []row{{"ci / b", "ci / b"}, {"b", "b"}, {"c / d", "c / d"}, {"ci / c / d", "ci / c / d"}},
+	},
+	{
+		// Alone, the candidate p / q is refused as a *SharedJobNameError, as p / q (linux) is, and
+		// the candidate q maps to the job q, as ci / q does. In p / q both count, so the name is
+		// refused as two jobs and does not map to q.
+		shape: "a job with no matrix named p / q, whose job name the matrix job p / q has too, beside a job with no matrix named q",
+		yaml: `
+jobs:
+  pq-legs:
+    name: p / q
+    strategy:
+      matrix:
+        os: [linux, darwin]
+  pq:
+    name: p / q
+  q:
+    runs-on: ubuntu-24.04
+`,
+		refused: []refusal{{"p / q", twoJobs}, {"ci / p / q", twoJobs}, {"p / q (linux)", sharedJobName}},
+		mapped:  []row{{"ci / q", "ci / q"}},
+	},
+}
+
+// A name two of whose candidates each count is refused as a *TwoJobsError that names each job
+// that can make each of them, even where one candidate alone would be refused another way: the
+// name does not say which job ran. A name of which one candidate counts still maps, the name of a
+// job whose own name holds " / " among them.
+func TestJobOfRefusesANameTwoCandidatesGiveToTwoJobs(t *testing.T) {
+	t.Parallel()
+	expectRuleFiles(t, twoCutsFiles)
+	_, err := JobOf("ci / a / b", ReadJobs([]byte(twoCutsFiles[0].yaml)))
+	if want := `"ci / a / b" can be made by 2 jobs of the workflow file, the job with no matrix "a / b" and the job with no matrix "b", so it does not say which job ran`; err == nil || err.Error() != want {
+		t.Errorf("JobOf(ci / a / b) refuses with %v; want %q", err, want)
+	}
+}
+
+// lastCut is a reading of R5 that the rows must refuse: it cuts the name at its last " / " alone,
+// and maps the text after it as JobOf maps a name that holds no " / ".
+func lastCut(checkRun string, jobs Jobs) (string, error) {
+	at := strings.LastIndex(checkRun, CalledJobSeparator)
+	if at < 0 {
+		return JobOf(checkRun, jobs)
+	}
+	job, err := JobOf(checkRun[at+len(CalledJobSeparator):], jobs)
+	if err != nil {
+		return "", err
+	}
+	return checkRun[:at+len(CalledJobSeparator)] + job, nil
+}
+
+// The rows of TestJobOfReadsALegWhoseMatrixValueHoldsTheSeparator and
+// TestJobOfRefusesANameTwoCandidatesGiveToTwoJobs tell R5's candidates from a cut at the last
+// " / " alone: lastCut reads push / build (linux / arm64) as arm64), which no job makes, and maps
+// ci / a / b and p / q to a job by b and q alone, and the rows fail it there. Rows that it passed
+// would not show that a leg whose matrix value holds " / " maps to its job, nor that a name two
+// candidates give to two jobs is refused.
+func TestALastCutFailsTheRowsOfEveryCandidate(t *testing.T) {
+	t.Parallel()
+	fails := func(wrong []string, start string) bool {
+		return slices.ContainsFunc(wrong, func(line string) bool { return strings.HasPrefix(line, start) })
+	}
+	if wrong := mismatches(slashedLegRows, ReadJobs([]byte(slashedLegFile)), lastCut); !fails(wrong, `"push / build (linux / arm64)" `) {
+		t.Errorf("the rows pass a last cut at push / build (linux / arm64); it fails only %q", wrong)
+	}
+	for i, start := range []string{`"ci / a / b" maps to "ci / a / b", error <nil>`, `"p / q" maps to "p / q", error <nil>`} {
+		file := twoCutsFiles[i]
+		if wrong := refusalMismatches(file.refused, ReadJobs([]byte(file.yaml)), lastCut); !fails(wrong, start) {
+			t.Errorf("%s: the rows pass a last cut where it maps a name to a job (%s); it fails only %q", file.shape, start, wrong)
+		}
 	}
 }
 
