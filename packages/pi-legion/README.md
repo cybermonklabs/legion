@@ -41,7 +41,8 @@ bundles every dependency except the Oh My Pi host packages (`@legion/pi-shared`,
 and `@legion/envoy-client` are inlined), `dist/THIRD_PARTY_NOTICES`, the Legion skills staged at
 `dist/skills` (both the legacy catalog and the rebuilt `legion-fast-feedback`, `legion-plan-review`,
 `legion-pr-state` and `legion-stalled-work` skills), the pinned community packages under `node_modules/`, and
-the task agents under `agents/`, which both profiles load, and `profiles/rebuilt/agents/`. The root
+the task agents under `agents/`, which both profiles load but for the legacy-only names below, and
+`profiles/rebuilt/agents/`. The root
 `agents/` preserves ordinary installs. Rebuilt launches add the rebuilt agent-only extension root first,
 so its same-name definitions win, and hide legacy-only names with the native
 `task.disabledAgents` runtime setting. Existing disabled names remain disabled. Agents

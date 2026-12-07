@@ -6,7 +6,7 @@ message from Dispatch's Agents page as that person's own turn.
 
 Legion's project setting `role_profile` selects the generated role plugin catalog.
 Omission or `legacy` loads `legion/`, with the legacy skills and agents.
-`rebuilt` loads only that role's plugins under `legion/roles/<role>/`.
+`rebuilt` loads only that role's plugins under `legion/roles/<role>/`, and a role the deployment defines loads only the implementer's Legion plugin, `legion/roles/implementer/legion/`.
 Both catalogs ship in the same package. Every role and ordinary install with Dispatch gets the dispatch-first startup text.
 
 ## Architecture
@@ -619,7 +619,7 @@ CODEX_SMOKE_CONFIG="$HOME/.config/codex/smoke.toml" \
 
 ## Skills
 
-The plugin ships thirteen skills.
+The plugin ships the skills this section names.
 `claude-envoy:using-dispatch` explains the work record, `claude-envoy:asking-well` covers questions
 for a person, and `claude-envoy:dispatch-writing-specs` covers specs and plans.
 `claude-envoy:dispatch-first` is the injected routing text.
@@ -634,7 +634,7 @@ stays their only source; the pack resolves each link into the skill's own files,
 package carries no link of this kind (`package.json`'s `prepack`, `scripts/pack-skills.sh`).
 The Codex plugin packs the same skills directory.
 With Dispatch configured, the `dispatch-first` hook puts its routing text into each session and subagent's context.
-The `hooks/hooks.json` section above describes the events.
+The `hooks/hooks.json` bullet of "Architecture" describes the events.
 
 The other root skills stay out of this plugin because they belong to Legion's roles (`packages/pi-shared/src/role-skills.json` names each role's; the partition is in `scripts/pi-plugin-prepack.sh` at the repository root).
 A phase worker on Claude Code gets them from its role's generated plugins under `legion/` (below).
@@ -647,7 +647,8 @@ Claude Code when `legion.yaml` sets `worker_backends: {<role>: claude}` (tmux ru
 `docs/deployment.md`, "Phase workers on Claude Code"). The daemon launches
 `legion claude-bridge -- claude -p …` with this package and, as plugin directories, the
 generated Legion plugin at `legion/` under `role_profile: legacy` (the default) or its role's three
-generated plugins under `legion/roles/<role>/` under `role_profile: rebuilt`, and a per-claim
+generated plugins under `legion/roles/<role>/` under `role_profile: rebuilt` (for a role the
+deployment defines, the implementer's Legion plugin alone), and a per-claim
 `CLAUDE_CONFIG_DIR`. In that pane the MCP server:
 
 - registers the session with the daemon once its transcript exists, claims the issue's Envoy role

@@ -781,9 +781,10 @@ tells nobody, even after a restart. The architect acts only when the role stays 
 than one probe interval (`probe_interval_seconds`). Under the default `legacy` profile, it then
 sends the claim and the notice to the controller in a comment that mentions the controller's
 role, and the controller files the defect of the daemon as it files a clear defect. Under
-`role_profile: rebuilt`, the architect takes it as a defect of the daemon, as its own role text
-says for a defect. Either way the report names the claim, its two log lines, the SQLSTATE and
-the constraint.
+`role_profile: rebuilt`, the architect sends the claim and the notice to the controller with the
+`legion` tool's `escalate`, as the notice says, and the operator files the defect of the daemon:
+the notice tells the operator to find the claim's two log lines in the daemon's log. Either way
+the defect names the claim, its two log lines, the SQLSTATE and the constraint.
 
 **When the memory guard of the controller's own pod ends one of the controller's programs**, the
 controller is told of that kill, as `memory-guard-kill on <PROJECT>`, under the project key as a
@@ -919,7 +920,8 @@ notices that come to it, and the controller is woken. Unless the root's `phase` 
 controller under the default `legacy` profile restarts the tree when it finds no cause or the
 cause is gone, and asks a person whether to park it when the cause stays. Under
 `role_profile: rebuilt`, it relaunches the architect with `retry`, which keeps its session, and
-asks a person whether to park the tree when the failure's cause stays. A child's own architect
+when the failure's cause stays it moves the tree to the backlog itself and names it in the daily
+view, asking no person. A child's own architect
 that failed holds nothing and wakes no controller: the architect above it is told with a
 `worker-died` and takes the child's notices, and the child's next phase start starts it again.
 What brings a root's architect back depends on where its tree stands:

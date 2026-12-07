@@ -19,9 +19,9 @@ the Envoy tools, delivery of the session's messages from the Envoy listener, the
 
 ## Dependencies
 
-- The published tarball ships `dist/envoy.js`, which inlines every dependency but the Oh My Pi host packages, `@legion/pi-shared`, `@legion/contracts` and `@legion/envoy-client` among them (`README.md`, "Published package").
+- The published tarball ships `dist/envoy.js`, which inlines every dependency but the Oh My Pi host packages: `@legion/pi-shared`, `@legion/contracts` and `@legion/envoy-client` are inlined (`README.md`, "Published package").
 
-- The skills it ships are staged from the repository's `skills/`; `scripts/pi-plugin-prepack.sh` puts each skill in exactly one of the two Oh My Pi plugins (the root `ARCHITECTURE.md`, "Skills").
+- The skills it ships are staged from the repository's `skills/`; `scripts/pi-plugin-prepack.sh` puts each skill in exactly one of the two Oh My Pi plugins (the root `ARCHITECTURE.md`, "Components", the item "Skills, in `skills/`").
 
 - Every tool schema field is built through the injected `pi.zod`:
   Oh My Pi's converter reads internals only its own Zod produces, and one field from another Zod fails the whole extension load.

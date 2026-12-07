@@ -17,7 +17,7 @@ The legacy `dispatch`, `outside-message` and `approval-review` skills remain ava
 When a person asks for an estimate, the architect and the planner put each plan task's expected working time in the task's text, in minutes or hours.
 `legion-architect/references/plan.md` states this rule, and so do the two roles' prompts under `packages/daemon/internal/prompts/`.
 Those prompts are `legacy/go/architect-common.md` and `legacy/roles/planner.md`, or `roles/architect.md` and `roles/planner.md` under `rebuilt`.
-The rules against giving a person an estimated duration name that estimate as their one exception.
+Under `legacy`, the rules against giving a person an estimated duration name that estimate as their one exception; under `rebuilt`, `roles/core/common.md` gives no time estimate unless a person asks.
 An implementer bases its pull request on another open issue's branch only when its work needs that issue's code.
 That issue must be in the same repository and no issue above its own, and the implementer's task must name `acceptance:owner`.
 The implementer's prompt states this rule: `legacy/roles/core/implementer.md`, or `roles/implementer.md` under `rebuilt`.

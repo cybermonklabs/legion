@@ -133,7 +133,8 @@ jobs:
           grep -F 'ci-fault-proxy: pass CONNECT registry.npmjs.org:443' "$log"
           : > "$log"
 
-      # This uses the role package cache, with no proof SDK or workspace node_modules in it.
+      # This uses the community skill package cache that the fetch step above filled, with no
+      # proof SDK or workspace node_modules in it.
       # The first install still exercises the proof editor's frozen dependency on a cold cache.
       - name: Frozen install behind the proxy, cold
         id: cold_install

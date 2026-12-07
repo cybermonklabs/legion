@@ -5,11 +5,13 @@ import { temporaryTmpdir } from "@legion/test-fixtures/temporary-tmpdir";
 import { COMMUNITY_PACKAGES, everyRowSkills } from "../src/role-skills";
 import { REPO_ROOT, stageSkills } from "./skills-guard";
 
-// scripts/pi-plugin-prepack.sh holds the two lists that say which of the repository's skills each
-// plugin ships. They must partition skills/ exactly: a directory in neither list ships with no
-// plugin, so a prompt that loads it fails the daemon's boot gate; one in both ships twice, and Oh My
-// Pi would discover two skills of one name. The lists are read the way the pack reads them, by
-// staging each partition, rather than by parsing the script.
+// scripts/pi-plugin-prepack.sh says which of the repository's skills each plugin ships: a pi-envoy
+// skill joins its list there, and a Legion skill joins a row of src/role-skills.json or
+// src/legacy-skills.json, which it reads for pi-legion. The two lists must partition skills/
+// exactly: a directory in neither list ships with no plugin, so a prompt that loads it fails the
+// daemon's boot gate; one in both ships twice, and Oh My Pi would discover two skills of one name.
+// The lists are read the way the pack reads them, by staging each partition, rather than by
+// parsing the script.
 //
 // `stageSkills` leaves the removal of each staging to its caller, and both stagings below would
 // run at module scope, where a throw from either would skip a removal registered after it. The

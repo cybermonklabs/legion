@@ -1119,7 +1119,8 @@ makes the same refusals:
   role loads under the default `legacy` profile, and each role's generated plugins, Legion's and
   one for each community package Legion pins, `legion/roles/<role>/<plugin>/.claude-plugin/plugin.json`
   for `<plugin>` `legion`, `superpowers` and `compound-engineering`, of which a role loads its own
-  three under `role_profile: rebuilt`.
+  three under `role_profile: rebuilt`, and a role the deployment defines the implementer's
+  `legion` alone.
   No checkout holds either: nothing commits them. An operator gets a copy two ways. Unpack the
   published package — `npm pack @sjawhar/claude-envoy` and `tar xzf` it, whose `package/`
   directory is the plugin, built from the commit that release was cut at — or, to run a tree that

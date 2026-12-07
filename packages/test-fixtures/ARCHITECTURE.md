@@ -2,7 +2,7 @@
 
 `@legion/test-fixtures` is a private workspace package of the helpers that the Bun tests of the other packages share.
 Its `package.json`'s `exports` lists the modules a test of another package imports.
-`docs/testing.md` at the repository root holds the rules these helpers serve; this package has no `AGENTS.md`.
+The files under `docs/testing/` at the repository root hold the rules these helpers serve, and `docs/testing.md` is their index; this package has no `AGENTS.md`.
 
 ## Modules (paths under `src/`)
 

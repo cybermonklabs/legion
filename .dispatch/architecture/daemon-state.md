@@ -25,7 +25,7 @@ Each Dispatch status row takes its issue's lock (`internal/issuelock`) around it
 A drop of an issue's catch-ups (`record.Store.DropCatchUps`) keeps one that carries kept decisions while a row of its telling holds a claim, so a run whose lease lapsed still settles its own telling.
 
 Migration `20261205230000_launch_profile` adds `claim_launches.role_profile` and `claim_launches.confirmed_at`.
-The claim write that adds a launch's row writes its role profile in the same statement, and nothing writes it after (`upsertClaim`).
+Whichever statement adds a launch's row first writes its role profile, and nothing writes it after: the process-start fact (`record.Store.KeepLaunch`), a final frame (`record.Store.KeepFinal`) or the claim write (`store.upsertClaim`).
 A row that an earlier release added holds null, which the controller keeper reads as `legacy`.
 The claim view reads the profile of its latest recorded launch (`store.claimSelect`).
 A newer generation that recorded no process has no launch row, so the view keeps the earlier launch's profile.

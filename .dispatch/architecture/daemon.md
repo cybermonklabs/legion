@@ -70,8 +70,8 @@ Four legacy rules against an estimated duration name that estimate as their one 
 Under `rebuilt`, `roles/core/common.md`, which every role's prompt holds, asks for no time estimate unless a person asks.
 `legacy/roles/core/implementer.md` lets the implementer base its pull request on another open issue's branch only when its work needs that issue's code.
 That issue must be in the same repository and no issue above its own, and the task's steps must name `acceptance:owner`.
-The implementer merges the default branch forward once its pull request is retargeted.
-`roles/implementer.md` gives the rebuilt implementer the same rules.
+Once that issue merges and the pull request is retargeted onto the default branch, the implementer runs the checks that need the default branch's code on a scratch merge; the retarget alone starts no pushed merge.
+`roles/implementer.md` gives the rebuilt implementer the same stacking rules, and there the retarget alone starts no merge: the implementer merges the base only for a trigger of `skill://legion-pr-state`.
 `legacy/go/architect-common.md` states the architects' rule for such stacked work whole, and a `base-merged` notice starts it.
 `legacy/roles/architect.md` and `legacy/roles/architect-root.md` point to it, and `roles/architect.md` states the rebuilt rule.
 

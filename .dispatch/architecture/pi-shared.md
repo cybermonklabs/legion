@@ -7,7 +7,8 @@ paths: [packages/pi-shared]
 The private workspace package both Oh My Pi plugins bundle (`@legion/pi-shared`): the versioned in-process interface the Envoy plugin publishes and the Legion plugin reads, and the modules both entries inline — the role-claim bridge, the injected-user-turn record, the subagent check, the host types, the jj session attribution overlay every harness's pane commits through — with the real-binary test harness and the shared skills-guard and cross-import rules.
 
 Since interface version 9, the role-claim bridge also carries the controller's `controllerProcess` flag and its `readControllerNotice` read (`src/role-claim-bridge.ts`).
-pi-envoy, pi-legion and claude-envoy read the launch's role profile from `LEGION_ROLE_PROFILE` through `src/role-profile.ts`, which also names the legacy-only agents.
+pi-legion reads the launch's role profile from `LEGION_ROLE_PROFILE` through `src/role-profile.ts`, and so does `src/legion-phase-ops.ts` for the `legion` tool's text that pi-legion and claude-envoy serve; pi-envoy does not read it.
+`src/role-profile.ts` also names the legacy-only agents, which a rebuilt pi-legion launch hides and claude-envoy's build leaves out of the rebuilt plugins.
 `src/legacy-skills.json` and `src/role-skills.json` name the two Legion skill catalogs, which `src/role-skills.ts` reads and checks once as it loads.
 `src/context-request.ts` and `src/custom-entry.ts` read a provider request and a session's custom entries; pi-envoy's per-request context and pi-legion's controller re-read both use them.
 

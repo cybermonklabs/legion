@@ -579,9 +579,8 @@ filter names scripts/sessions for.
 
 pi-legion-build runs src/skills-guard.test.ts too, so its gate (.github/ci-gates/pi-legion-build.py)
 declares what pi_legion's declares for it beside the skills: the daemon's prompts, whose skill://
-links the guard resolves, and the Legion guides under docs/site's docs, which it reads. A change to
-any of them selects the job, so a skill or prompt change that breaks the guard fails on the pull
-request, not first in the merge queue.
+links the guard resolves. A change to any of them selects the job, so a skill or prompt change
+that breaks the guard fails on the pull request, not first in the merge queue.
 
 ## pi_legion: The Dispatch e2e client that scripts/skill-scenarios/seed.ts imports
 
@@ -2649,7 +2648,7 @@ workflow's ci-ok, pending, under `pull_request_review`. Whether GitHub refuses
 workflow there. The first such approval answers it, and until it does, whoever enqueues a pull
 request labelled `large-pr` waits for its review-event ci-ok to conclude first, and enqueues
 only on success. Legion's merger enqueues with `enqueuePullRequest` and waits for a required
-check still running (packages/daemon/internal/prompts/roles/merger.md, steps 3 and 1), but
+check still running (packages/daemon/internal/prompts/legacy/roles/merger.md, steps 4 and 6), but
 Legion's own readers do not read checks as GitHub does: cistore keeps one check run per name and
 GitHubLink.tsx the newest per name, workflow and event, where GitHub's rollup reads every one of
 them, so either can show a head green that GitHub holds (dispatch://INFRA-5728). The seconds
@@ -3525,11 +3524,12 @@ needs, and a Postgres service - on ubuntu-24.04, since the Oh My Pi release ship
 The Postgres service is for controller-start-omp.test.ts's open-records cases: the controller's
 re-read of its open Dispatch records over a compaction, a restart and a refused read, and a
 person's message over a hand-over and a Dispatch outage, on a real Dispatch server built from this
-tree (packages/envoy-client/test/dispatch-stack.ts). They need the pinned
-Oh My Pi, a NATS, Go and a Postgres at once, which no other job has, and with
-LEGION_E2E_DISPATCH_STACK=1, which the test step sets, they fail rather than skip when one is
-missing. It is a slow suite (14.8 minutes at the 90th percentile as the one job it was), held back
-behind its `pi_legion` output (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
+tree (packages/envoy-client/test/dispatch-stack.ts). They need the pinned Oh My Pi, a NATS, Go
+and a Postgres at once. step-models-chain has all four too, but it runs the daemon's Go tests, not
+this suite. With LEGION_E2E_DISPATCH_STACK=1, which the test step sets, they fail rather than skip
+when one is missing. It is a slow suite (14.8 minutes at the 90th percentile as the one job it
+was), held back behind its `pi_legion` output
+(.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 pi-legion-build builds contracts, typechecks the plugin, runs the skills' guard
 (src/skills-guard.test.ts: every skill within its budget and every link resolving) and packs the
 plugin as the release does, uploading the tarball as
@@ -3595,11 +3595,11 @@ dispatch-browser.yaml starts under it. The merge job reads only the jobs named u
 caller, every artifact name starts with the id so callers that share a run share none, and
 the merge job's ci-ok report names it.
 
-A `ci_check` for the `@pr` rows uses `dispatch-browser-pr / <job>`.
-If another check of the issue needs the full lane, use `dispatch-browser / <job>` for all its
-browser checks. Name one lane per issue.
-When `full-ci` alone selected the full lane, the subset check is absent at this head but its
-name is correct. The next ordinary push after the label comes off runs the subset again.
+A `ci_check` names one browser lane per issue, as
+[The browser suite's two outputs, one per lane](#the-browser-suites-two-outputs-one-per-lane) says.
+While `lane:dispatch_browser` selects the full lane, `dispatch-browser-pr / <job>` is absent at
+the head, but its name is correct. The next ordinary push after the label comes off runs the
+subset again.
 
 The matrix is in the called workflow and cannot be here. Every leg of a matrix shares one
 job id, and .github/actions/ci-ok-report posts the failing ci-ok of a merge-group run from

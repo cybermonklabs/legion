@@ -544,15 +544,15 @@
     },
     {
       "script": "no-idle-merge.sh",
-      "needs": "the pinned Oh My Pi (LEGION_OMP_PATH), loopback PostgreSQL (LEGION_TEST_PG_DSN), go, bun with node_modules, git with remerge-diff, jj, python3, nats-server, and a model gateway (LEGION_E2E_MODEL_BASE_URL and LEGION_E2E_MODEL_KEY_COMMAND or LEGION_E2E_MODEL_KEY_FILE); runs rebuilt or legacy roles against scratch repositories, Dispatch and GitHub"
+      "needs": "the pinned Oh My Pi (LEGION_OMP_PATH), loopback PostgreSQL (LEGION_TEST_PG_DSN), go, bun with node_modules, git with remerge-diff, jj 0.38 or later, python3, and a model gateway (LEGION_E2E_MODEL_BASE_URL and LEGION_E2E_MODEL_KEY_COMMAND or LEGION_E2E_MODEL_KEY_FILE); runs rebuilt or legacy roles against scratch repositories, Dispatch and GitHub"
     },
     {
       "script": "task-skills.sh",
-      "needs": "the pinned Oh My Pi (LEGION_OMP_PATH), loopback PostgreSQL (LEGION_TEST_PG_DSN), go, bun with node_modules, git, jj, python3, nats-server, and a model gateway (LEGION_E2E_MODEL_BASE_URL and LEGION_E2E_MODEL_KEY_COMMAND or LEGION_E2E_MODEL_KEY_FILE); the check and prompt-mutation controls run real models"
+      "needs": "the pinned Oh My Pi (LEGION_OMP_PATH), loopback PostgreSQL (LEGION_TEST_PG_DSN), go, bun with node_modules, git, jj 0.38 or later, python3, and a model gateway (LEGION_E2E_MODEL_BASE_URL and LEGION_E2E_MODEL_KEY_COMMAND or LEGION_E2E_MODEL_KEY_FILE); the check and prompt-mutation controls run real models"
     },
     {
       "script": "fast-loop.sh",
-      "needs": "the pinned Oh My Pi (LEGION_OMP_PATH), loopback PostgreSQL (LEGION_TEST_PG_DSN), go, bun with node_modules, git, jj, python3, nats-server, and a model gateway (LEGION_E2E_MODEL_BASE_URL and LEGION_E2E_MODEL_KEY_COMMAND or LEGION_E2E_MODEL_KEY_FILE); allow over two hours for the model run's two full CI confirmations"
+      "needs": "the pinned Oh My Pi (LEGION_OMP_PATH), loopback PostgreSQL (LEGION_TEST_PG_DSN), go, bun with node_modules, git, jj 0.38 or later, python3, and a model gateway (LEGION_E2E_MODEL_BASE_URL and LEGION_E2E_MODEL_KEY_COMMAND or LEGION_E2E_MODEL_KEY_FILE); allow over two hours for the model run's two full CI confirmations"
     },
     {
       "script": "one-queue-trip.sh",

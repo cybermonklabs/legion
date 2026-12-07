@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# The `prepack` of both Oh My Pi plugins (packages/pi-envoy, packages/pi-legion), and the one place
-# that says which of the repository's skills/ each ships. npm and bun run `prepack` with the package
+# The `prepack` of both Oh My Pi plugins (packages/pi-envoy, packages/pi-legion), which says which
+# of the repository's skills/ each ships: a pi-envoy skill joins the list in `plugin` below, and a
+# Legion skill joins a row of packages/pi-shared/src/role-skills.json or legacy-skills.json, which
+# `plugin` reads for pi-legion. npm and bun run `prepack` with the package
 # root as the working directory, so the manifest is $PWD/package.json: the script reads the plugin's
 # name and its one extension entry from there, builds that entry into dist/, writes the notices of
 # every package the bundle inlines, stages its skills into dist/skills (pi-envoy's `omp.skills`,
@@ -17,7 +19,7 @@
 # tarball (`files` ships dist/ only), so the script refuses any other list, naming the one it found
 # and the one it requires.
 #
-# The partition lives here, keyed by package name, rather than in a manifest field the daemon's
+# The partition is keyed by package name here, rather than in a manifest field the daemon's
 # boot gate would then have to know: the Envoy plugin ships what every session uses, the reviewer's
 # pair among them since both harnesses install it, the Legion plugin what a Legion pane's
 # prompts load. The two lists must partition skills/ exactly, which

@@ -194,6 +194,10 @@ Each of these reads addresses one issue's own pull request, not a listing of ope
 For a project under `role_profile: rebuilt`, and for a legacy project with `LEGION_ALERT_TOPIC`
 set, a cancelled run of a [watched workflow](#legionyaml) also triggers one read of the
 workflow's newest runs on its branch.
+For a project under `role_profile: rebuilt`, each launch also reads its role file,
+`.legion/roles/<role>.md`, at the commit its repository's default branch stands at, and the
+controller's launch also reads the `.omp/skills` and `.claude/skills` directories of the
+project's default repository at that commit.
 Nothing else runs on a timer but the rate reading below.
 A read that finds the head
 conflicting also reads the base branch's rules, its rulesets and its classic branch protection,
@@ -278,7 +282,8 @@ and reset of the installation's REST core counter (`core_used`, `core_limit`, `c
 its GraphQL counter (`graphql_used`, `graphql_limit`, `graphql_reset`), and the daemon's own calls
 on each counter since its reset, by the code path that made them (`core_own`, `graphql_own`:
 `pull_request_reads`, `merge_state_reads`, `outbox`, `review_body`, `review_permission`,
-`default_branch`, `role_file`, `handoff_pull_request`, `token_identity`, `leak_check`, `rate_reading`, and
+`default_branch`, `role_file`, `watched_run`, `handoff_pull_request`, `token_identity`, `leak_check`,
+`rate_reading`, and
 `other` for every other call). An App on `token_command` is not read (below), so `token_identity`,
 the kind of the checks a released token is held to, shows on no line today.
 

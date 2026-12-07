@@ -42,11 +42,11 @@ Omission and explicit `legacy` select the legacy catalog. Rebuilt Oh My Pi launc
 The plugin uses the native `task.disabledAgents` runtime setting to hide legacy-only agents without removing the operator's existing disables.
 Claude Code loads the legacy generated plugin at `legion/`, or the rebuilt role's plugins at `legion/roles/<role>/`, never both.
 A Claude Code relaunch on another profile starts a fresh session, because `--resume` keeps the earlier session's system prompt (`supervise.Machine.start`).
-`Machine.launchedProfile` keeps the last started process's profile separate from a candidate launch whose session hold failed.
+`Machine.launchProfiles` keeps the profile of each try the machine built, and only a try that starts a process gives its profile to the claim (`startedProfile()`), so a candidate launch whose session hold failed leaves the claim's profile as it was.
 Oh My Pi relaunches and same-profile Claude Code relaunches still resume their sessions.
 Under `rebuilt`, a role that the deployment defines loads only the implementer's `legion` plugin, with no community skill row (`claudelaunch.Argv`).
 The operator-controller secret response carries the daemon's selection, so an inherited environment cannot choose it.
-Each launch records the profile it ran on its `claim_launches` row (`supervise.Claim.LaunchProfile`), written once in the statement that adds the row (`store.upsertClaim`); a row of an earlier release holds none and reads as legacy.
+Each launch records the profile it ran on its `claim_launches` row (`supervise.Claim.LaunchProfile`), written once by whichever statement adds the row first: the process-start fact (`record.Store.KeepLaunch`), a final frame (`record.Store.KeepFinal`) or the claim write (`store.upsertClaim`); a row of an earlier release holds none and reads as legacy.
 The controller runs the profile it was launched on until its relaunch: `controllerKeeper` compares that profile with the setting, the Sandbox runtime through the controller's address record (`legion.dev/addresses-controller`) and tmux through the `claim_launches` row, and a profile that differs relaunches the controller in its session once its turn ends (`Machine.holdRepoint`, `afterTurn`).
 After the daemon accepts a generation's ready, the keeper confirms that generation's record (`runtime.LaunchConfirmer`, `store.Store.ConfirmLaunch`), and a late ready of an earlier generation confirms nothing.
 

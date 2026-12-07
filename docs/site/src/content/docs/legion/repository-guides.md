@@ -158,4 +158,6 @@ controller the daemon launches gets them at its registration; `legion controller
 into the controller's own directory before its Oh My Pi starts.
 
 A change to a role file or a skill reaches each role launched after the change merges into the
-default branch. A role that is already running keeps the text it was launched with.
+default branch. A role that is already running keeps the text it was launched with. A role on
+Claude Code that resumes its session keeps the prompt of the launch that began that session, so
+it takes a changed role file only at its next fresh session.

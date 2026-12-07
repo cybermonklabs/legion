@@ -14,7 +14,7 @@
 
 - `src/legion-*.ts`: the Legion phase worker, which the server runs in a pane `legion claude-bridge` launched.
 
-- `scripts/build.ts`: builds the plugin's bundles.
+- `scripts/build.ts`: builds the plugin's bundles, and generates the Legion plugins under `legion/`, the legacy one and each role's under `legion/roles/<role>/` (`buildLegionPlugins`).
 
 ## Dependencies
 

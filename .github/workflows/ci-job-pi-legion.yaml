@@ -67,10 +67,9 @@ jobs:
     # beside the NATS one and waits healthy for, and its read-back and connection check, the two
     # steps after the cache restore; and the four open-records cases of
     # extensions/controller-start-omp.test.ts that the service lets run, each on a real Dispatch
-    # server built from this tree (LEGION_E2E_DISPATCH_STACK on the test step). The five
-    # request-list cases they replace took 114 s in one local run. The four are in one file, so they
-    # run in one of the four workers below and lengthen the step only where that worker becomes the
-    # slowest.
+    # server built from this tree (LEGION_E2E_DISPATCH_STACK on the test step). The four are in one
+    # file, so they run in one of the four workers below and lengthen the step only where that
+    # worker becomes the slowest.
     # The test step's first command, the package's `test:main` script, runs the package's files but
     # score.test.ts in four workers (`bun test --parallel=4 --timings=test-timings.json`; README.md,
     # "Development", says why the count is fixed and why the slowest files start first), one per
@@ -249,7 +248,7 @@ jobs:
       # The release's pack (release.yaml's pi_legion_build job), which is also this job's build: the
       # manifest pointed at the one bundle, then scripts/pi-plugin-prepack.sh, which bundles
       # legion.ts, writes dist/THIRD_PARTY_NOTICES (failing the pack on a bundled package whose
-      # license cannot be determined) and stages both catalogs' eight skills. The listing shows the
+      # license cannot be determined) and stages both catalogs' skills. The listing shows the
       # tarball ships those, its agents/, and nothing of the Envoy plugin's: no envoy.js, none of
       # its skills. The manifest declares this tree's daemon API contract as
       # `legion.daemonApiVersion` (scripts/daemon-contract.sh), as every pack writes it: the

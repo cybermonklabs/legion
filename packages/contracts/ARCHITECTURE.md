@@ -2,7 +2,7 @@
 
 `@legion/contracts` holds the shapes Legion's TypeScript and Go code share.
 It has no release of its own; its consumers bundle it.
-At run time it depends on `zod` alone, and it imports no other workspace package.
+At run time it depends on `zod` and `uuid`, and it imports no other workspace package.
 `AGENTS.md` says how to work in it, and `README.md` lists the files generated from it.
 
 ## Where each contract's source is
@@ -19,7 +19,8 @@ At run time it depends on `zod` alone, and it imports no other workspace package
 ## Modules a caller imports
 
 - A Dispatch shape goes in the `src/dispatch-api-*.ts` module of its area.
-  Callers import `src/dispatch-api.ts`, which re-exports every module, and never name a module by path.
+  Callers import `src/dispatch-api.ts`, which re-exports every area module.
+  Three modules that build no schema also have a subpath of their own, which the dashboard imports so that a value does not bring the schemas with it: `@legion/contracts/dispatch-api-constants`, `@legion/contracts/dispatch-api-graph` and `@legion/contracts/dispatch-api-limits`.
 
 - `src/legion-api.ts` mirrors the daemon's Go wire shapes by hand.
   Import it as `@legion/contracts/legion-api`, never from the barrel, so a bundle that does not speak to the daemon does not carry it.

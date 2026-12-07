@@ -7,10 +7,6 @@ Add a testing rule in a new file under [`docs/testing/`](testing/), rather than 
 Each heading below is a section this file held before its rules moved to files of their own.
 The heading stays so that a link to its anchor still lands here, and the line under it opens the rule.
 
-## Test the remedy a refusal gives
-
-Moved to [`docs/testing/test-the-remedy-a-refusal-gives.md`](testing/test-the-remedy-a-refusal-gives.md#test-the-remedy-a-refusal-gives).
-
 ## The fixtures a test takes rather than copies
 
 Moved to [`docs/testing/the-fixtures-a-test-takes-rather-than-copies.md`](testing/the-fixtures-a-test-takes-rather-than-copies.md#the-fixtures-a-test-takes-rather-than-copies).
