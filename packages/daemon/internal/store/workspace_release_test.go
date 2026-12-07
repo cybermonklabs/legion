@@ -252,6 +252,37 @@ func TestALaterNoReaderReadOfAnObservedPodIsItsLastRead(t *testing.T) {
 	}
 }
 
+// A read of an observed pod that began before the read the observation records, and that commits
+// after it, as two acts that read one pod at once can, is no later read of that pod: the
+// observation keeps no last read, so its lastReadAt never names a moment before its observedAt,
+// which the records print as a read again before the first.
+func TestAReadThatBeganBeforeAnObservedPodsFirstReadIsNotItsLastRead(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	openRunningTree(t, st)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	if told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at, PodReleaseIdleRelease)); err != nil || !told {
+		t.Fatalf("the first read of pod-a = %t, %v; want its notices queued", told, err)
+	}
+	earlier := noReaderDecline(t, "pod-a", at.Add(-30*time.Minute), PodReleaseUpdateRound)
+	earlier.NoReader.Evidence = []string{"implementer: a read that began before the first read"}
+	if told, err := st.DeclinePodReplacement(ctx, "legion", rootIssue, earlier); err != nil || told {
+		t.Fatalf("a read of pod-a that began before its first read = %t, %v; want nothing queued", told, err)
+	}
+	for _, o := range releaseRecordsOf(t, st).Observations {
+		if o.PodUID != "pod-a" {
+			continue
+		}
+		if !o.LastReadAt.IsZero() || o.LastEvidence != nil {
+			t.Fatalf("the observation of pod-a = %+v; want no last read: the read that began at %s, before the first read at %s, is no later read",
+				o, earlier.At, o.ObservedAt)
+		}
+		return
+	}
+	t.Fatal("the records hold no observation of pod-a")
+}
+
 // A person's confirmation that the workspace of a pod no path can read may go is recorded only for
 // such a pod, and holds only while nothing of the issue has moved since. It is refused for a pod no
 // read found unreadable, for a pod whose decline on record is an ordinary failed read or a read
