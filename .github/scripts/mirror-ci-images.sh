@@ -49,7 +49,7 @@
 # this kind can hold a Bun row to its label. The builds that run those bytes hold them to the
 # pin instead, and both copy .bun-version into the stage: the plugin stage of
 # packages/daemon/docker/worker.Dockerfile, whose build script refuses any Bun but the one that
-# file pins, and the web stage of packages/envoy/docker/Dockerfile, which refuses a
+# file pins, and the bun-deps stage of packages/envoy/docker/Dockerfile, which refuses a
 # `bun --version` that is not that file's content.
 #
 # It prints one line for each row the package already holds, two for each row it copies (the
@@ -141,10 +141,6 @@ for entry in (json.load(sys.stdin).get("config") or {}).get("Env") or []:
 '
 }
 
-# check_go <reference> <the Go the row's upstream tag names> <the row's upstream>: holds the
-# bytes at <reference> to the row's label, and fails naming the row where they carry another Go.
-# <reference> holds the row's digest, in the package or at the upstream, and the message names
-# it, so a refusal says which copy of those bytes was read.
 check_go() {
   local reference=$1 claimed_go=$2 upstream=$3 carried_go carries
   carried_go=$(image_go "$reference")

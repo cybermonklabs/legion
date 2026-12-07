@@ -57,6 +57,10 @@
  * <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>]
  * [--dispatch <url> <token file>]`
  *
+ * `bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller
+ * [--label <checkout>]` serves registration, ready, grants, state and health alone. The
+ * controller has no tree or issue, and its state names the Dispatch project key.
+ *
  * - The claim is `<role>` of `<issue>` in the tree of `<root>`, `<issue>` itself without `--tree`.
  *   Its issue stands in the phase its role works (daemon-pane.go's `phase`), or in `<phase>` for a
  *   role that works none (the architect, which daemon-pane.go's `phase` refuses), whose phase ends
@@ -81,11 +85,13 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { isLegionRole, roleToken } from "@legion/contracts";
+import { controllerToken, isLegionRole, legionProjectToken, roleToken } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import {
   LEGION_PHASES,
   LegionActivityRequest,
+  LegionControllerGrantRequest,
+  LegionControllerRegisterResponse,
   LegionGateRegisterRequest,
   LegionGrantRequest,
   LegionHandoffCompleteRequest,
@@ -114,22 +120,24 @@ import {
 
 const GRANT_TTL_MS = 60_000;
 const USAGE =
-  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>] [--dispatch <url> <token file>]";
+  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>] [--dispatch <url> <token file>]\n" +
+  "   or: bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller [--label <checkout>]";
 
 function refuse(message: string): never {
   console.error(message);
   process.exit(2);
 }
 
-// The command line: eight or nine words, then the options.
+// The command line: four common words, the claim, then its options.
 const words = Bun.argv.slice(2);
 const firstOption = words.findIndex((word) => word.startsWith("--"));
 const positional = firstOption < 0 ? words : words.slice(0, firstOption);
-if (positional.length < 8 || positional.length > 9) refuse(USAGE);
-const [portArg, logFile, bootTokenFile, project, issue, role, repository, defaultBranch] =
-  positional;
-/** The ninth word: the phase of a role that works none, absent for one that works a phase. */
-const phaseArg: string | undefined = positional[8];
+const [portArg, logFile, bootTokenFile, project, ...claimArgs] = positional;
+const controller = claimArgs.length === 1 && claimArgs[0] === "controller";
+if (!controller && claimArgs.length !== 4 && claimArgs.length !== 5) refuse(USAGE);
+const [issue = "", role = "", repository = "", defaultBranch = "", phaseArg] = controller
+  ? []
+  : claimArgs;
 const options: {
   tree?: string;
   issues?: string;
@@ -145,6 +153,7 @@ const take = (option: string): string => {
 };
 while (optionWords.length > 0) {
   const option = optionWords.shift() ?? "";
+  if (controller && option !== "--label") refuse(`${option} is no controller option; ${USAGE}`);
   switch (option) {
     case "--tree":
       options.tree = take(option);
@@ -163,14 +172,15 @@ while (optionWords.length > 0) {
       refuse(`${option} is no option of the stand-in; ${USAGE}`);
   }
 }
-if (!isLegionRole(role)) refuse(`${role} is not a Legion role`);
+if (!controller && !isLegionRole(role)) refuse(`${role} is not a Legion role`);
 if (phaseArg !== undefined && !LEGION_PHASES.some((phase) => phase === phaseArg)) {
   refuse(`${phaseArg} is not a phase of the daemon's (${LEGION_PHASES.join(", ")})`);
 }
 
-/** Encoded exactly as the daemon encodes it (`legion-<project>-<key>-<role>`, lower-cased),
- * since the worker claims this token on the real Envoy and Envoy rejects uppercase. */
-const ROLE_TOKEN = roleToken(project, issue, role);
+/** Encoded as the daemon encodes the claim's role token so the pane can claim it on Envoy. */
+const ROLE_TOKEN = controller
+  ? controllerToken(legionProjectToken(project, "project key"))
+  : roleToken(project, issue, role);
 /** The worker's registration secret: random, as the daemon's is, since the pane holds it and
  * scrubs it from every line it prints (`@legion/contracts/held-secrets`). */
 const SESSION_SECRET = fixtureSecret("reg");
@@ -181,9 +191,9 @@ const startedAt = new Date().toISOString();
 /** The phase the issue is in and the word of the handoff record it ends with, empty when none: the
  * phase the role works, or the one the ninth argument names, with no handoff record. */
 const [PHASE = "", HANDOFF_WORD = ""] =
-  phaseArg === undefined
-    ? runDaemonPane(DAEMON_MODULE, ["phase", role]).split("\n")
-    : [phaseArg, ""];
+  controller || phaseArg !== undefined
+    ? [phaseArg ?? "", ""]
+    : runDaemonPane(DAEMON_MODULE, ["phase", role]).split("\n");
 
 /** The label's plugin as far as the stand-in reads it: the contract its manifest states, which a
  *  manifest in a checkout leaves out from the daemon API contract cutover on. */
@@ -253,12 +263,14 @@ if (claimInWorld !== undefined && (claimInWorld.tree !== TREE || claimInWorld.ph
 }
 
 /** The issues the daemon records: the claim's, then each issue of the world in a phase. */
-const RECORDED = [
-  { key: issue, tree: TREE, phase: PHASE, status: claimInWorld?.status ?? "in_progress" },
-  ...WORLD.flatMap((each) =>
-    each.key === issue || each.phase === null ? [] : [{ ...each, phase: each.phase }]
-  ),
-];
+const RECORDED = controller
+  ? []
+  : [
+      { key: issue, tree: TREE, phase: PHASE, status: claimInWorld?.status ?? "in_progress" },
+      ...WORLD.flatMap((each) =>
+        each.key === issue || each.phase === null ? [] : [{ ...each, phase: each.phase }]
+      ),
+    ];
 
 /** The issues of the claim's tree: the claim's own, and each issue of the world in that tree. */
 const TREE_ISSUES: ReadonlySet<string> = new Set([
@@ -309,7 +321,7 @@ const stateParse = LegionStateResponse.safeParse({
   wakesWaiting: [],
   capabilities: [],
   repositories: {
-    live: [{ repo: repository, apps: { implement: true, review: true } }],
+    live: controller ? [] : [{ repo: repository, apps: { implement: true, review: true } }],
     withoutWebhookApp: [],
     caches: [],
   },
@@ -650,6 +662,19 @@ async function handle(route: string, body: unknown): Promise<Answer> {
       if (stringField(body, "bootToken") !== expectedBootToken) {
         return { response: forbidden("Invalid boot token") };
       }
+      if (controller) {
+        return {
+          response: json(
+            200,
+            LegionControllerRegisterResponse.parse({
+              claimToken: ROLE_TOKEN,
+              role: "controller",
+              generation: 1,
+              secret: SESSION_SECRET,
+            })
+          ),
+        };
+      }
       return {
         response: json(200, {
           claimToken: ROLE_TOKEN,
@@ -668,6 +693,34 @@ async function handle(route: string, body: unknown): Promise<Answer> {
       }
       return { response: new Response(null, { status: 204 }) };
     }
+    case "/legion/v1/grants": {
+      const parsed = controller
+        ? parseBody("LegionControllerGrantRequest", LegionControllerGrantRequest.safeParse(body))
+        : parseBody("LegionGrantRequest", LegionGrantRequest.safeParse(body));
+      if ("refusal" in parsed) return { response: parsed.refusal };
+      if (parsed.data.secret !== SESSION_SECRET) {
+        return { response: forbidden("Invalid session secret") };
+      }
+      const grantId = randomUUID();
+      const expiresAt = Date.now() + GRANT_TTL_MS;
+      // Only tree POST routes redeem grants.
+      if (!controller) grants.set(grantId, { expiresAt });
+      return {
+        response: json(200, { grantId, expiresAt: new Date(expiresAt).toISOString() }),
+        mintedGrantId: grantId,
+      };
+    }
+    default:
+      return controller ? noPostRoute(route) : handleTreePost(route, body);
+  }
+}
+
+function noPostRoute(route: string): Answer {
+  return { response: json(404, { error: `no route for ${route}` }) };
+}
+
+async function handleTreePost(route: string, body: unknown): Promise<Answer> {
+  switch (route) {
     case "/legion/v1/claims/activity": {
       const parsed = parseBody("LegionActivityRequest", LegionActivityRequest.safeParse(body));
       if ("refusal" in parsed) return { response: parsed.refusal };
@@ -684,20 +737,6 @@ async function handle(route: string, body: unknown): Promise<Answer> {
         return { response: forbidden("Invalid session secret") };
       }
       return { response: json(200, owedAnswer()) };
-    }
-    case "/legion/v1/grants": {
-      const parsed = parseBody("LegionGrantRequest", LegionGrantRequest.safeParse(body));
-      if ("refusal" in parsed) return { response: parsed.refusal };
-      if (parsed.data.secret !== SESSION_SECRET) {
-        return { response: forbidden("Invalid session secret") };
-      }
-      const grantId = randomUUID();
-      const expiresAt = Date.now() + GRANT_TTL_MS;
-      grants.set(grantId, { expiresAt });
-      return {
-        response: json(200, { grantId, expiresAt: new Date(expiresAt).toISOString() }),
-        mintedGrantId: grantId,
-      };
     }
     case "/legion/v1/handoff/complete": {
       const parsed = parseBody(
@@ -749,7 +788,7 @@ async function handle(route: string, body: unknown): Promise<Answer> {
     }
     default: {
       const owner = ownerBody(route, body);
-      if (owner === undefined) return { response: json(404, { error: `no route for ${route}` }) };
+      if (owner === undefined) return noPostRoute(route);
       if ("refusal" in owner) return { response: owner.refusal };
       return { response: resolveGrant(owner.data.grantId) ?? json(200, {}), logged: owner.data };
     }
@@ -773,7 +812,7 @@ async function answer(method: string, route: string, body: unknown): Promise<Ans
     }
     if (route === "/legion/v1/state") return { response: json(200, STATE) };
     const record = RECORD_ROUTE.exec(route);
-    if (record !== null) {
+    if (!controller && record !== null) {
       const held = STATE.issues?.[decodeURIComponent(record[1] ?? "")];
       return {
         response:

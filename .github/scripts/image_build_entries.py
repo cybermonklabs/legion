@@ -24,9 +24,6 @@ The steps are few and kept by hand; what each build reads is derived. A new RUN 
 build in any Dockerfile and is no step here fails the check until a row names it.
 """
 
-# The Oh My Pi packages both plugins' bundles leave out, which the build of each plugin's package
-# names (`--external`, packages/pi-envoy/package.json and packages/pi-legion/package.json), and
-# the notices both plugins' prepacks write (scripts/third-party-notices.ts, run with Bun).
 PI_PLUGIN_ARGS = ["--target", "bun"] + [
     word
     for package in ["@oh-my-pi/pi-ai", "@oh-my-pi/pi-coding-agent", "@oh-my-pi/pi-tui", "@oh-my-pi/pi-utils"]
@@ -43,8 +40,6 @@ PI_ENVOY_BUILDS = [
     PI_PLUGIN_NOTICES,
 ]
 
-# The Legion plugin's prepack runs its package's `build` (packages/pi-legion/package.json) and the
-# same notices script.
 PI_LEGION_BUILDS = [
     ("bundle", "packages/pi-legion", "extensions/legion.ts", PI_PLUGIN_ARGS),
     PI_PLUGIN_NOTICES,
@@ -59,12 +54,12 @@ CLAUDE_ENVOY_BUILDS = [
     ("reported", "packages/claude-envoy", "scripts/build.ts", ["buildBundles", "buildLegionPlugin"]),
 ]
 
-# The listener image's web stage: the contracts' Go code generator, then Vite's build of the
-# dashboard. Vite resolves `@legion/contracts` and the proof editor to their sources
-# (`packages/dispatch/web/vite.config.ts#alias`), which the `bun` condition gives Bun too. Each Web
-# Worker the page starts with `new Worker(new URL(...))` is a bundle of its own that Bun does not
-# follow from the page, so each is a row; so is the config, which Vite loads, with its packages
-# left out since `bun install` puts them in place.
+# The listener image's web stage: Vite's build of the dashboard. Vite resolves `@legion/contracts`
+# and the proof editor to their sources through each package's own exports
+# (`packages/contracts/package.json#browser` for the first), and the `bun` condition gives Bun the
+# same sources. Each Web Worker the page starts with `new Worker(new URL(...))` is a bundle of its
+# own that Bun does not follow from the page, so each is a row; so is the config, which Vite loads,
+# with its packages left out since `bun install` puts them in place.
 WEB_BUILDS = [
     ("bundle", "packages/dispatch", "web/src/main.tsx", ["--target", "browser", "--conditions", "bun"]),
     ("bundle", "packages/dispatch", "web/src/features/refs/markdown-parse.worker.ts",
@@ -78,7 +73,7 @@ STAGES = [
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "dist/envoy.js", PI_ENVOY_BUILDS),
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "dist/legion.js", PI_LEGION_BUILDS),
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "scripts/build.ts --out", CLAUDE_ENVOY_BUILDS),
-    ("packages/envoy/docker/Dockerfile", "web", "/repo", "bun run gen:go",
+    ("packages/envoy/docker/Dockerfile", "gen", "/repo", "bun run gen:go",
      [("bundle", "packages/contracts", "scripts/gen-go.ts", ["--target", "bun"])]),
     ("packages/envoy/docker/Dockerfile", "web", "/repo", "bun run build:web", WEB_BUILDS),
 ]

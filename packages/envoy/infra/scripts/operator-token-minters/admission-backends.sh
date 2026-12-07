@@ -10,6 +10,10 @@
 # GUARDED_NS_JSON: the guarded pairs' namespaces, each once, as a JSON array, made by a run's first
 # admission_power (the pairs stay as the run began), from a here-string with no printf process.
 GUARDED_NS_JSON=""
+# WEBHOOK_BACKENDS_JQ: webhook-backends.jq's text less its include line, which a program must start
+# with, for admission_power's one jq over the webhooks' list; read once, with no process.
+IFS= read -r -d '' WEBHOOK_BACKENDS_JQ <"$LIB/webhook-backends.jq" || true
+WEBHOOK_BACKENDS_JQ="${WEBHOOK_BACKENDS_JQ//include \"custom\";/}"
 # webhook_url STEP ID URL: the webhook ID, which can match a guarded namespace or a cluster-scoped
 # object (webhook-backends.jq), calls URL outside the cluster: UNKNOWN on STEP.
 webhook_url() {
@@ -39,7 +43,13 @@ webhook_service() {
   fi
   [ -z "$why" ] || unknown "$2" "the webhook $3 calls the Service $4/$5, which $why, whose holders this check cannot read"
 }
-# admission_power KUBECONFIG STEP [operator]: sets POWER_RIGHTS, the JSON array, as rights_json writes
+# crd_reads PART PROGRAM: whether the CRDs' list holds what the jq -e test PROGRAM asks: part PART of
+# admission_power's crd_parts when its one jq read it, else jq -e PROGRAM run alone, whose error
+# reaches stderr.
+crd_reads() {
+  if part_at crd_parts "$1"; then [ "${crd_parts[PART_AT]}" = true ]; else jq -e "$2" "$WORK/crds.json" >/dev/null; fi
+}
+# admission_power KUBECONFIG STEP [operator]: sets POWER_RIGHTS, the JSON array, as RIGHTS_DB holds
 # rights, of the writes that give admission power beside the admission objects' own on the cluster,
 # and prints UNKNOWN on STEP for what it cannot read. Each list it reads (the webhook configurations,
 # the CRDs, the workload allowlists, the admission policies and their bindings) and each webhook's
@@ -70,7 +80,7 @@ webhook_service() {
 #   - Backup for GKE (a CRD of gkebackup.gke.io): a restore, chosen in Google Cloud by a holder of
 #     its restore rights, recreates a backup's workloads and RBAC in the cluster, so it is UNKNOWN.
 admission_power() {
-  local kube="$1" step="$2" guarded id url urls policies allowlist sns sname engines
+  local kube="$1" step="$2" guarded id url urls policies allowlist sns sname engines merged_st engines_jq backup_jq allowlists_jq crd_parts
   POWER_RIGHTS='[]'
   # WEBHOOK_SERVICES: the Service of every webhook of the cluster's configurations ({id, ns, name}),
   # whatever the webhook's selectors or rules (webhook-backends.jq's `backends`, built by the walk
@@ -91,11 +101,19 @@ admission_power() {
   # it read before an error, so a partial list is still used, and the error is UNKNOWN.
   kubectl --kubeconfig "$kube" api-resources --namespaced=false -o name >"$WORK/cluster-resources" 2>"$WORK/cluster-resources.err" ||
     unknown "$step" "the API server's discovery of cluster-scoped resources could not be read whole, so a webhook rule on a resource it leaves out is judged as that resource's namespaced name alone: $(first_line "$WORK/cluster-resources.err")"
+  # One jq holds the webhooks' list to is_list (IS_LIST_JQ) and runs webhook-backends.jq's text on
+  # it; when it did not run whole, is_list and webhook-backends.jq run alone, each printing its own
+  # error.
+  merged_st=0
   if ! kubectl --kubeconfig "$kube" get mutatingwebhookconfigurations,validatingwebhookconfigurations -o json >"$WORK/webhooks.json" 2>"$WORK/webhooks.err"; then
     unknown "$step" "the API server refused the list of webhook configurations (it needs list on mutatingwebhookconfigurations and validatingwebhookconfigurations, container.mutatingWebhookConfigurations.list and container.validatingWebhookConfigurations.list on GKE), so no webhook's backend is reviewed: $(first_line "$WORK/webhooks.err")"
-  elif ! is_list "$WORK/webhooks.json" "$WORK/webhooks.err" ||
-    ! jq -c -L "$LIB" --argjson guarded "$guarded" --argjson table "$TABLE_JSON" --rawfile names "$WORK/api-resources" \
-      --rawfile cluster_names "$WORK/cluster-resources" -f "$LIB/webhook-backends.jq" "$WORK/webhooks.json" >"$WORK/webhooks.out" 2>"$WORK/webhooks.err"; then
+  elif { jq -c -s -L "$LIB" --argjson guarded "$guarded" --argjson table "$TABLE_JSON" --rawfile names "$WORK/api-resources" \
+      --rawfile cluster_names "$WORK/cluster-resources" \
+      'include "custom"; '"$LIST_JQ"'list_merged('"$WEBHOOK_BACKENDS_JQ"$'\n'')' \
+      "$WORK/webhooks.json" >"$WORK/webhooks.out"; } 2>"$WORK/webhooks.err" || merged_st=$?
+    [ "$merged_st" -ne "$MERGED_OK" ] && { ! is_list "$WORK/webhooks.json" "$WORK/webhooks.err" ||
+      ! jq -c -L "$LIB" --argjson guarded "$guarded" --argjson table "$TABLE_JSON" --rawfile names "$WORK/api-resources" \
+        --rawfile cluster_names "$WORK/cluster-resources" -f "$LIB/webhook-backends.jq" "$WORK/webhooks.json" >"$WORK/webhooks.out" 2>"$WORK/webhooks.err"; }; then
     unknown "$step" "the API server's list of webhook configurations could not be read, so no webhook's backend is reviewed: $(first_line "$WORK/webhooks.err")"
   elif jq -n -r '[inputs] | if length == 1 then .[0] else error("not one value") end
     | (.rights | tojson), (.backends | tojson), (.urls | length), (.urls[] | [.id, .url] | @tsv),
@@ -125,24 +143,39 @@ admission_power() {
       webhook_service "$kube" "$step" "$id" "$sns" "$sname"
     done 7< <(jq -r '.services | unique_by([.ns, .name])[] | [.id, .ns, .name] | @tsv' "$WORK/webhooks.out")
   fi
-  if ! kubectl --kubeconfig "$kube" get customresourcedefinitions -o json >"$WORK/crds.json" 2>"$WORK/crds.err"; then
-    unknown "$step" "the API server refused the list of custom resource definitions (it needs list on customresourcedefinitions, container.customResourceDefinitions.list on GKE), so a policy engine's cluster-scoped resources are not reviewed: $(first_line "$WORK/crds.err")"
-  elif ! is_list "$WORK/crds.json" "$WORK/crds.err" || ! jq -c '
+  # The CRDs' list is read three times below (the policy engines' rights, Backup for GKE, the
+  # workload allowlists), each read its own program's text. One jq holds the list to is_list and
+  # prints the three as PART_JQ's parts (crd_parts); when it did not run whole, is_list runs alone,
+  # and so does each read whose part failed, at its place, each printing its own error.
+  # shellcheck disable=SC2016 # jq programs, whose $g, $e and $p are jq's
+  engines_jq='
       def engine: . as $g | any("kyverno.io", "gatekeeper.sh", "kubewarden.io"; . as $e | $g == $e or ($g | endswith("." + $e)))
         or test("polic(y|ies)"; "i");
       [.items[] | select(.spec.scope == "Cluster") | .spec.group as $g | select($g | engine)
       | .spec.names.plural as $p | ("create", "update", "patch")
       | {verb: ., group: $g, resource: $p, sub: "", ns: "", name: "", label: "\(.) \($p).\($g) cluster-wide, a policy engine'"'"'s resource"}
-      | . + {key: ([.verb, .group, .resource, .sub, .ns, .name] | join("|"))}]' "$WORK/crds.json" >"$WORK/engines.json" 2>"$WORK/crds.err"; then
+      | . + {key: ([.verb, .group, .resource, .sub, .ns, .name] | join("|"))}]'
+  backup_jq='any(.items[]; .spec.group == "gkebackup.gke.io")'
+  allowlists_jq='any(.items[]; .spec.group == "auto.gke.io" and .spec.names.plural == "workloadallowlists")'
+  crd_parts=() merged_st=0
+  if ! kubectl --kubeconfig "$kube" get customresourcedefinitions -o json >"$WORK/crds.json" 2>"$WORK/crds.err"; then
+    unknown "$step" "the API server refused the list of custom resource definitions (it needs list on customresourcedefinitions, container.customResourceDefinitions.list on GKE), so a policy engine's cluster-scoped resources are not reviewed: $(first_line "$WORK/crds.err")"
+  elif { jq -r -c -s "$PART_JQ$LIST_JQ"'
+      list_merged(
+        part('"$engines_jq"'), part('"$backup_jq"'), part('"$allowlists_jq"')
+      )' "$WORK/crds.json" >"$WORK/crds-parts.out"; } 2>"$WORK/crds.err" || merged_st=$?
+    [ "$merged_st" -ne "$MERGED_OK" ] || mapfile -t crd_parts <"$WORK/crds-parts.out"
+    ! part_at crd_parts 0 &&
+      { ! is_list "$WORK/crds.json" "$WORK/crds.err" || ! jq -c "$engines_jq" "$WORK/crds.json" >"$WORK/engines.json" 2>"$WORK/crds.err"; }; then
     unknown "$step" "the API server's list of custom resource definitions could not be read, so a policy engine's cluster-scoped resources are not reviewed: $(first_line "$WORK/crds.err")"
   else
     # jq wrote one line, the one array its one input (is_list) makes; the shell reads it, so the
     # build starts no subshell.
-    IFS= read -r engines <"$WORK/engines.json" || true
+    if part_at crd_parts 0; then engines="${crd_parts[PART_AT]}"; else IFS= read -r engines <"$WORK/engines.json" || true; fi
     join_rights POWER_RIGHTS "$POWER_RIGHTS" "$engines"
-    ! jq -e 'any(.items[]; .spec.group == "gkebackup.gke.io")' "$WORK/crds.json" >/dev/null ||
+    ! crd_reads 1 "$backup_jq" ||
       unknown "$step" "Backup for GKE is installed (the gkebackup.gke.io API), so a restore can recreate a backup's workloads and RBAC here, chosen in Google Cloud by a holder of its restore rights, which this check does not read"
-    if [ "${3:-}" = operator ] && jq -e 'any(.items[]; .spec.group == "auto.gke.io" and .spec.names.plural == "workloadallowlists")' "$WORK/crds.json" >/dev/null; then
+    if [ "${3:-}" = operator ] && crd_reads 2 "$allowlists_jq"; then
       join_rights POWER_RIGHTS "$POWER_RIGHTS" "$(jq -n -c '[("create", "update", "patch")
         | {verb: ., group: "auto.gke.io", resource: "allowlistsynchronizers", sub: "", ns: "", name: "",
            label: "\(.) allowlistsynchronizers.auto.gke.io cluster-wide, which install the workload allowlists Autopilot admits privileged pods by"}
@@ -174,21 +207,26 @@ admission_power() {
 # discovery lists, comma-separated) names, as admission_power says; GUARDED is the JSON array of the
 # guarded namespaces.
 param_rights() {
-  local policy kind api resource namespaced pns pname path namespaces more
+  local policy kind api resource namespaced pns pname path namespaces more merged_st=0 policies_jq
   if ! kubectl --kubeconfig "$1" get "$3" -o json >"$WORK/policies.json" 2>"$WORK/policies.err"; then
     unknown "$2" "the API server refused the list of admission policies and their bindings (it needs list on $3), so a policy's parameter objects are not reviewed: $(first_line "$WORK/policies.err")"
     return
   fi
   # The unit separator, not a tab: read merges a run of tabs, and the namespace or name may be empty.
   # The bindings are read before the loop: an answer that is not a list would loop over nothing and
-  # read as no parameter to review (is_list says why an empty one passes jq).
-  if ! is_list "$WORK/policies.json" "$WORK/policies.err" || ! jq -r '.items as $all
+  # read as no parameter to review (is_list says why an empty one passes jq). One jq holds the list
+  # to is_list (IS_LIST_JQ) and reads them; when it did not run whole, is_list and that read run alone.
+  # shellcheck disable=SC2016 # a jq program, whose $all, $b and $p are jq's
+  policies_jq='.items as $all
     | $all[] | select(.kind | endswith("PolicyBinding")) | . as $b
     | first($all[] | select((.kind + "Binding") == $b.kind and .metadata.name == $b.spec.policyName)) as $p
     | select($p.spec.paramKind != null and $b.spec.paramRef != null)
     | ["\($p.kind) \($p.metadata.name)", $p.spec.paramKind.apiVersion, $p.spec.paramKind.kind,
-       ($b.spec.paramRef.namespace // ""), ($b.spec.paramRef.name // "")] | join("\u001f")' "$WORK/policies.json" \
-    >"$WORK/policies.rec" 2>"$WORK/policies.err"; then
+       ($b.spec.paramRef.namespace // ""), ($b.spec.paramRef.name // "")] | join("\u001f")'
+  { jq -r -s "$LIST_JQ"'list_merged('"$policies_jq"$'\n'')' \
+    "$WORK/policies.json" >"$WORK/policies.rec"; } 2>"$WORK/policies.err" || merged_st=$?
+  if [ "$merged_st" -ne "$MERGED_OK" ] && { ! is_list "$WORK/policies.json" "$WORK/policies.err" ||
+    ! jq -r "$policies_jq" "$WORK/policies.json" >"$WORK/policies.rec" 2>"$WORK/policies.err"; }; then
     unknown "$2" "the API server's list of admission policies and their bindings could not be read, so a policy's parameter objects are not reviewed: $(first_line "$WORK/policies.err")"
     return
   fi

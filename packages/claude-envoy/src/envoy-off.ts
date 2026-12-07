@@ -29,7 +29,7 @@ export function inboundOffChannelSession(options: {
     async follow() {
       throw new Error(`inbound messages are off for this session: ${why}`)
     },
-    unfollow: async () => [],
+    unfollow: async () => ({ removed: [] }),
     // No heartbeat runs, so no role is ever regained, nothing is advertised for a change to
     // reach, no mod event has a router here to read it, and no row of a delivery was ever
     // recorded: this session takes no inbound message at all.
@@ -38,8 +38,6 @@ export function inboundOffChannelSession(options: {
     observe: () => undefined,
     messageOf: () => undefined,
     async rememberRole(role) {
-      // A stopping session keeps no role: a claim the listener granted after the stop began is
-      // not held here and leaves no record.
       if (stopping()) return
       await writePersistedRole(roleStateFile(stateDirectory, identity.id), {
         session_id: identity.id,
@@ -55,10 +53,6 @@ export function inboundOffChannelSession(options: {
   }
 }
 
-/**
- * The MCP server, as `serverInfo`, of a session whose Envoy is off: no tool, every call refused
- * with `refusal`, and nothing subscribed, until stdin ends or a signal stops it.
- */
 export async function serveEnvoyOff(
   serverInfo: { readonly name: string; readonly version: string },
   refusal: string,

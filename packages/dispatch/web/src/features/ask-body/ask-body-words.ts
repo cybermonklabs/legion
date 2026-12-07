@@ -150,6 +150,7 @@ export const ASK_HAND_ON_WORDS = Object.freeze({
   hand_to: "Hand this question to",
   handed_on_by: "handed on by",
   handing_on: "Handing on…",
+  /** The row that heads the people, which no pick takes. */
   nobody: "Nobody",
 } as const);
 

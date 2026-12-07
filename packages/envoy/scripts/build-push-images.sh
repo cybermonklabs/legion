@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 
-# The shared Dockerfile builds from the repo root: its bun stage bakes the
-# dispatch SPA and regenerates the Go contracts from the whole workspace.
+# The shared Dockerfile builds from the repo root: its Bun stages bake the
+# dispatch SPA and regenerate the Go contracts from the workspace.
 cd "$(dirname "$0")/../../.."
 
 # The tag is also the LEGION_COMMIT build argument, which the Dockerfile refuses unless it is a
