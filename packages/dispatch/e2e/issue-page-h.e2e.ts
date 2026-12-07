@@ -1304,8 +1304,12 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     // TWO's picker offers no row for the priority it inherits from ONE, once it has read the
     // priorities: that relation is ONE's to take off.
     await advancesRow.getByRole("button", { name: priorityTriggerName(two, false) }).click();
-    await expect(priorityPicker(page)).toBeVisible();
-    await expect(priorityPicker(page)).not.toContainText(ANSWER_LINES.loading_priorities);
+    // The picker's text box names the panel's message as its description, and the message says
+    // the priorities are loading until they have been read. The listbox holds only options, so
+    // with none left to offer it is empty.
+    const prioritySearch = page.getByRole("combobox", { name: CONTROL_LABELS.priority_to_advance });
+    await expect(prioritySearch).toBeVisible();
+    await expect(prioritySearch).not.toHaveAccessibleDescription(ANSWER_LINES.loading_priorities);
     await expect(
       priorityPicker(page).getByRole("option", { name: PRIORITY_TITLE }),
       "TWO can remove the priority it inherits from ONE"
