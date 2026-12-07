@@ -11,6 +11,7 @@ import (
 // the value, which can hold a pasted credential, and an origin is taken as written. The control is
 // the origin row: a resolver that refused every value would fail it.
 func TestEdgeHopSettingsRefuseADispatchURLThatIsNoOrigin(t *testing.T) {
+	t.Parallel()
 	settings := func(dispatchURL string) func(string) string {
 		values := map[string]string{
 			edgeHopIssuerEnv:         "https://issuer.example",

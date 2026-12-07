@@ -64,7 +64,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/serverwait"
 )
@@ -92,6 +91,12 @@ const (
 	agentTokenPrefix       = "dsp_"
 	agentTokenSecretLength = 43
 )
+
+// scopeRead is the scope whoami names for a read-only token, the value of model.ScopeRead
+// (internal/dispatch/model). It is not imported from there: the broker links this package, and
+// internal/dispatch/model would add modules to the broker binary that its module list does not
+// name (cmd/cipher, TestTheBrokerBinaryLinksItsListedModules).
+const scopeRead = "read"
 
 // ErrNotAgentToken is a bearer that is not a Dispatch agent token's shape, `dsp_` and 43 base64url
 // characters. Dispatch is not asked about it.
@@ -295,7 +300,7 @@ func refusal(answer whoamiAnswer, projects []string) string {
 		return "the answer names a session, as a broker-issued token's does"
 	case answer.ProjectScope != nil:
 		return "the answer names a project scope, as a broker-issued token's does"
-	case slices.Contains(answer.Scopes, model.ScopeRead):
+	case slices.Contains(answer.Scopes, scopeRead):
 		return "the token is read-only"
 	case len(projects) == 0:
 		return "the token sees no project"
