@@ -43,9 +43,9 @@ const ON_PAGE = {
 } as const;
 
 /**
- * The one mark a rewrite leaves on an ask's card, under who asked and when (after them in a
- * decision block's header): **Rewriting…** while a person's Rewrite runs, **Rewritten** once a
- * rewrite is in place, and **Rewrite failed** when Dispatch did not apply one. Rewritten shows
+ * The one mark a rewrite leaves on an ask's card, on the card's first line after who asked and
+ * when (`AskHeader`'s `badge`): **Rewriting…** while a person's Rewrite runs, **Rewritten** once
+ * a rewrite is in place, and **Rewrite failed** when Dispatch did not apply one. Rewritten shows
  * the original wording in place and reads **Original** until it is pressed again (`toggleKey`,
  * where the surface has one); Rewrite failed tries again (`onRetry`, and `r`), and why it failed
  * is its tooltip alone. `onRetry` is absent where nothing can be rewritten again from the page. A

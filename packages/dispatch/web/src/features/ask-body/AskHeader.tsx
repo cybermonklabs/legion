@@ -59,8 +59,8 @@ export interface AskHeaderProps {
   /** The indexed ask row. A decision block drawn from a past version, or copied from another
    *  document, has none and shows only the fields its own attributes hold. */
   ask?: Ask;
-  /** Optional badge drawn on a line of its own under the card's first line and above its
-   *  question words (`RewriteBadge`), excluded from Quote reply selections. */
+  /** Optional badge drawn on the card's first line, after the time, in the part that holds who
+   *  asked and when (`RewriteBadge`), excluded from Quote reply selections. */
   badge?: ReactNode;
   /** What the hosting decision block's own attributes say, where the header is a block's. */
   block?: AskHeaderBlock;
@@ -543,24 +543,27 @@ const LED = {
 
 /** Each element's classes where nothing leads the first line (a decision block's card, whose
  *  frame draws the kind and the question), by the element each stands on; an element it does
- *  not name takes none of its own there. From 32rem of body the end stands alone at the row's
- *  right, as wide as what it holds and at most three quarters of the row, and under 32rem it
- *  takes the row's width from its left. */
+ *  not name takes none of its own there. The end takes the row's whole width at every width,
+ *  who asked and when at its left and the label and the copy control held at its right
+ *  (`ml-auto`), so the room between them is the line's own: a rewrite's badge after the time
+ *  takes it, and moves neither part. */
 const UNLED: Readonly<Partial<Record<keyof typeof LED, string>>> = {
   asker: "@max-[32rem]/ask-body:grow @max-[32rem]/ask-body:basis-[min-content]",
-  end: "flex max-w-[75%] items-start justify-end gap-x-1 @max-[32rem]/ask-body:max-w-full @max-[32rem]/ask-body:basis-full @max-[32rem]/ask-body:justify-start",
+  end: "flex basis-full items-start gap-x-1",
+  label: "ml-auto",
   left: "flex min-w-0 flex-wrap items-start gap-x-3",
   nameAndTime: "@max-[32rem]/ask-body:flex-wrap",
-  row: "flex flex-wrap items-baseline justify-end gap-x-3 @max-[32rem]/ask-body:justify-start",
+  row: "flex flex-wrap",
 };
 
 /**
  * The ask body's first line: what the host leads with (`leading`: an approval request's mark and
  * the urgency word a caller asked for beside the kind, the kind's tag in the colour `NodeRow.tsx`'s
- * `RowMargin` draws a question's tag in), then who asked and when, then the state label and the
- * copy control, on a line of their own above the question's words (`children`), which take the
- * row's whole width at every width of the body. In a document's ask block the block's frame draws
- * the question and the kind, so the line holds the rest alone.
+ * `RowMargin` draws a question's tag in), then who asked and when, with a rewrite's badge after
+ * the time (`badge`), then the state label and the copy control, on a line of their own above
+ * the question's words (`children`), which take the row's whole width at every width of the body.
+ * In a document's ask block the block's frame draws the question and the kind, so the line holds
+ * the rest alone.
  *
  * Outside `NoTooltips` the asker's name is what gives up width first, cut with its tooltip;
  * inside it no title gives back what an ellipsis cut, and a name and an instant are values,
@@ -574,21 +577,23 @@ const UNLED: Readonly<Partial<Record<keyof typeof LED, string>>> = {
  * inside the part before them, as the end's own comment below says. The rule reads the body's
  * own box (`@container/ask-body` on the ask body's root), never the window's: at 1440 px the
  * margin's body is about 320 px wide. Who asked and when are one part, narrow and wide
- * (`data-ask-card-asked`): the time never stands apart from who asked. Outside `NoTooltips` the
- * time is held whole and the asker's name gives up the width the time needs, down to its floor,
- * before the time moves under it; inside, the time is a value that breaks anywhere as the name
- * does, and the part's one flex line keeps the two together. Each word of the body's on it, and
- * each dot between two parts, carries the mark of the body's words on its own element
- * (`AskHeaderProps.marks`); the line itself carries none.
+ * (`data-ask-card-asked`): the time never stands apart from who asked, and the badge never
+ * stands apart from the time. Outside `NoTooltips` the time and the badge are held whole and the
+ * asker's name gives up the width they need, down to its floor, before they move under it;
+ * inside, the time is a value that breaks anywhere as the name does, and the part's one flex
+ * line keeps the three together. Each word of the body's on it, and each dot between two parts,
+ * carries the mark of the body's words on its own element (`AskHeaderProps.marks`); the line
+ * itself carries none.
  *
  * Every part of the end centres the words of its first line on the height of the copy control's
  * box (`--copy-box`, 32 px on a desktop and the 44 px touch box under 1280 px): the label and the
  * copy control stand on a line that tall, who asked and when take it as their own line's height,
  * and the kind leaves above its words half of what it leaves of that height. So the kind, who
  * asked, the time and the label stand on one baseline beside the box: a 24 px line beside a
- * 32 px box put the label's words 4 px under the name's, 10 px beside a 44 px box. Each dot
- * between two parts belongs to the part after it (`SEPARATOR`), so a part that moves to a line
- * of its own never leaves a bare dot behind it or starts its line with one.
+ * 32 px box put the label's words 4 px under the name's, 10 px beside a 44 px box. The badge
+ * stands in a box of that height in every one of its states, so none of them changes the line's
+ * height. Each dot between two parts belongs to the part after it (`SEPARATOR`), so a part that
+ * moves to a line of its own never leaves a bare dot behind it or starts its line with one.
  */
 function CardAskHeader({
   agentNames = "live",
@@ -718,6 +723,15 @@ function CardAskHeader({
           never shrinks below what its name's floor, its control and its live link take, so none
           of them is drawn over another.
 
+          A rewrite's badge (`badge`) stands in who asked and when's part, after the time and in
+          the time's own box, so the two never stand apart and the line wraps them as one, led or
+          not: it takes the room the line leaves after the time, and where the line leaves too
+          little, outside `NoTooltips` the asker's name gives up width first, down to its floor,
+          and then the time and the badge move under the name together; inside it the name and
+          the time wrap to leave the badge its width. Its box is the copy control's height in
+          every state it draws, so a badge that appears, or changes its state, leaves the line's
+          height as it was, and the end's `data-quote-skip` keeps it out of a Quote reply.
+
           Where something leads, the end is the row's first line at every width of the body
           (`basis-full`), and the question's words stand under it across the row's whole width
           (`AskBody.tsx`), a failed copy's line between the two. The label and the copy control
@@ -742,11 +756,11 @@ function CardAskHeader({
           reader reads.
 
           Where nothing leads (a decision block's card, whose frame draws the kind and the
-          question) the end's two parts stand side by side and who asked holds the copy
-          control's line: from 32rem of body the end stands alone at the row's right
-          (`justify-end`), as wide as what it holds and at most three quarters of the row
-          (`max-w-[75%]`), and under 32rem it takes the row's width, the label following who
-          asked and when where they fit beside it (`justify-start`).
+          question) the end's two parts stand side by side across the row's whole width at every
+          width of the body (`basis-full`): who asked and when at its left, holding the copy
+          control's line, and the label and the copy control held at its right (`ml-auto`). So
+          the room between them is the line's own, and a rewrite's badge after the time takes it
+          and moves neither part.
 
           20rem is the one width for both, and each side of it is a measure. Under it a phone's
           44 px touch boxes leave a short name no room beside the kind, the label and the copy
@@ -754,7 +768,7 @@ function CardAskHeader({
           310 px of body, cut "Planner" to 29 of its 45 px there. The margin card's body, 323 px
           at every window from 1280 px, stands above it, where the desktop's boxes hold the
           whole line. The order a screen reader reads is the page's: the kind, who asked, when,
-          the label, the copy control, then the question's words. */}
+          the rewrite's badge, the label, the copy control, then the question's words. */}
       <div
         className={`min-w-0 text-xs leading-(--copy-box) ${layout("end")} ${tooltips ? `shrink-0 whitespace-nowrap ${textMutedOnSurface}` : ON_PAGE.quiet}`}
         data-ask-card-end=""
@@ -804,16 +818,29 @@ function CardAskHeader({
                 className={`flex min-w-0 grow gap-x-3 ${CLIPPED_START} ${tooltips ? `items-center ${layout("nameAndTime")}` : "items-start"}`}
               >
                 {named}
-                {/* The time and the dot before it go together: where the time moves under the
-                    asker's name, its dot stays out of the line it starts. Under 32rem of body it
-                    says its short form, with the whole instant in its tooltip as in its long
-                    form; inside `NoTooltips` it is a value that wraps. */}
+                {/* The time, the dot before it and the rewrite's badge after it go together:
+                    where the time moves under the asker's name, its dot stays out of the line it
+                    starts and the badge goes with it. Under 32rem of body the time says its
+                    short form, with the whole instant in its tooltip as in its long form; inside
+                    `NoTooltips` it is a value that wraps. */}
                 <span className={`flex items-start ${tooltips ? "shrink-0" : "min-w-0"}`}>
                   {separator}
                   {tooltips ? (
                     <Timestamp at={ask.created_at} className="shrink-0" shortUnder="ask-body" />
                   ) : (
                     <Timestamp at={ask.created_at} className={WRAPPING_WORDS} />
+                  )}
+                  {badge == null ? null : (
+                    // A box of the copy control's height whatever the badge's state, its badge
+                    // centred in it: Rewriting…'s 20 px pill and a pressable state's button, a
+                    // 44 px tap target where the box is 44 px too (`styles.css`), both stand
+                    // inside the line's height. The badge decides in its own render whether it
+                    // draws (`RewriteBadge` draws nothing with no rewrite), so the box takes
+                    // itself out of the layout while it holds nothing (`empty:hidden`) and a card
+                    // with no badge keeps no room for one.
+                    <span className="ml-1 flex h-(--copy-box) shrink-0 items-center empty:hidden">
+                      {badge}
+                    </span>
                   )}
                 </span>
               </span>
@@ -837,14 +864,6 @@ function CardAskHeader({
           </span>
         )}
       </div>
-      {badge == null ? null : (
-        <div
-          className="flex basis-full justify-end @max-[32rem]/ask-body:justify-start empty:hidden"
-          data-quote-skip=""
-        >
-          {badge}
-        </div>
-      )}
       {failureLine}
       {children}
     </div>

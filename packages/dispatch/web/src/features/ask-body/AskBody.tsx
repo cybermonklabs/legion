@@ -203,10 +203,10 @@ export interface AskBodyProps {
  * An open ask starts with a bullet in the question's colour, as `NodeRow.tsx` draws a question's
  * bullet, beside the body's own layout: a first line holding the kind's tag (in the colour
  * `NodeRow.tsx`'s `RowMargin` draws a question's tag in), who asked (whose popover holds the
- * session's copy handles and every session the answer reaches, `AskAsker`) and when, the state
- * label and the copy control on a line of their own (`AskHeader`, the one header every place
- * draws an ask's fields through), the rewrite's badge under it, the question's words under it
- * across the row's whole width, and under the words everything else the body draws. In a
+ * session's copy handles and every session the answer reaches, `AskAsker`) and when with the
+ * rewrite's badge after the time, the state label and the copy control on a line of their own
+ * (`AskHeader`, the one header every place draws an ask's fields through), the question's words
+ * under it across the row's whole width, and under the words everything else the body draws. In a
  * document's ask block the block's frame draws the question and its kind, so the body draws
  * neither, and no bullet; its first line keeps who asked and when. The answer box always stands
  * in place under the options, in the ask's one answer area (`AskAnswerArea`), with the card's
@@ -668,11 +668,12 @@ export function AskBody({
   const rest = (
     <>
       {/* The one header every place draws an ask's fields through: the kind, who asked (whose
-          popover holds the session's handles and recipients, `AskAsker`) and when, the state
-          label and the copy control on the row's first line, the rewrite's badge under it, and
-          the question's words on the line under that, across the row's whole width (`basis-full`,
-          `CardAskHeader`). In a decision block the agent's original wording stands in place of
-          the document's text while the reader views it (`data-ask-original`). */}
+          popover holds the session's handles and recipients, `AskAsker`) and when with the
+          rewrite's badge after the time, the state label and the copy control on the row's
+          first line, and the question's words on the line under it, across the row's whole
+          width (`basis-full`, `CardAskHeader`). In a decision block the agent's original
+          wording stands in place of the document's text while the reader views it
+          (`data-ask-original`). */}
       <AskHeader
         agentNames={agentNames}
         ask={displayedAsk}
