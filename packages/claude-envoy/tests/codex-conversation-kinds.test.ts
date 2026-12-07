@@ -505,6 +505,57 @@ test("shows an older rollout's compaction_summary item as a compaction", async (
   })
 })
 
+// Codex 0.154.0 renders a full context as one developer message: the model switch goes first and
+// a personality spec joins the bundle (core/src/session/mod.rs:4082-4118), each item with its own
+// kind (core/src/context_manager/updates.rs:12-30). Only the prompt-bearing items lose their words.
+const bundledInstructions = [
+  [
+    "a model switch first",
+    ["model_switch.instructions", "permissions.instructions", "collaboration_mode.instructions"],
+    0,
+  ],
+  [
+    "a personality spec last",
+    ["host_skills.instructions", "permissions.instructions", "personality.spec_instructions"],
+    2,
+  ],
+] as const
+test.each(bundledInstructions)(
+  "shows the public instructions of one developer message that bundles %s, without the prompt's words",
+  async (_label, kinds, prompt) => {
+    const words: Record<string, string> = {
+      "model_switch.instructions":
+        "<model_switch>\nThe user was previously using a different model.\n\nSYSTEM_PROMPT_PRIVATE model switch\n</model_switch>",
+      "personality.spec_instructions":
+        "<personality_spec> Future messages should adhere to the following personality: \nSYSTEM_PROMPT_PRIVATE personality </personality_spec>",
+      "permissions.instructions":
+        "<permissions instructions>\nBUNDLED-PERMISSIONS-WORDS\n</permissions instructions>",
+      "collaboration_mode.instructions":
+        "<collaboration_mode>BUNDLED-COLLABORATION-WORDS</collaboration_mode>",
+      "host_skills.instructions":
+        "<skills_instructions>\nBUNDLED-SKILLS-WORDS\n</skills_instructions>",
+    }
+    const frames = await rowsFor([
+      {
+        type: "response_item",
+        payload: {
+          type: "message",
+          id: "bundled-instructions",
+          role: "developer",
+          content: kinds.map((kind) => ({ type: "input_text", text: words[kind] })),
+          internal_chat_message_metadata_passthrough: { content_item_kinds: [...kinds] },
+        },
+      },
+    ])
+    const shown = JSON.stringify(frames)
+    for (const [index, kind] of kinds.entries()) {
+      const marker = /BUNDLED-[A-Z]+-WORDS/.exec(words[kind] ?? "")?.[0]
+      if (index === prompt) expect(shown).not.toContain("SYSTEM_PROMPT_PRIVATE")
+      else expect(shown).toContain(marker)
+    }
+  },
+)
+
 test("drops a hook Send's expected tag rather than tagging a later identical terminal message", async () => {
   const wrapper = inboxContext([{ content: "repeat", dispatchMessageId: "hook-send" }])
   const frames = await rowsFor(
