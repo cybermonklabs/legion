@@ -1,7 +1,8 @@
 name: API record container channel probe
 
 # Temporary channel probe, deleted with api-record-proof* after the parent reads the real logs.
-# Push this trigger file separately only AFTER the host proof has ended.
+# Push this trigger file separately only AFTER the host proof has ended. Pushed again after the
+# recorder's channel learned the runner's pipe (3dc204c3), whose container path keeps fd 1.
 # The production image has curl and Node, not gh; use its curl helper without installing a client.
 # why: .github/ci-notes/api-record.md#temporary-real-run-proofs
 on:
