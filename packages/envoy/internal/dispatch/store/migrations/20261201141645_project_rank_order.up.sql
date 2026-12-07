@@ -17,5 +17,5 @@
 -- row, so nothing existing is refused or rewritten, and no lock is taken on projects.
 create table project_rank_orders (
   project_key text primary key,
-  rank_order text not null check (rank_order in ('priority_first', 'board_rank_alone'))
+  rank_order text check (rank_order in ('priority_first', 'board_rank_alone'))
 );

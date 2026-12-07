@@ -36,7 +36,7 @@
 -- ACCESS EXCLUSIVE on projects.
 create table if not exists project_rank_orders (
   project_key text primary key,
-  rank_order text not null check (rank_order in ('priority_first', 'board_rank_alone'))
+  rank_order text check (rank_order in ('priority_first', 'board_rank_alone'))
 );
 
 insert into project_rank_orders (project_key, rank_order)
