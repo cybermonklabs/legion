@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -29,11 +30,15 @@ import (
 // of any notification topic, and the request of a JetStream publish of one too, so what it is
 // handed tells a send that went nowhere from one that went out over core NATS. The listener's
 // client reads the deployed subjects every 100 ms (newNotDeployedRig), or every refresh a row gives
-// (newNotDeployedRigReading), beside the reads a judgement makes, on a ticker of its own and within
-// a wait of nats.go's, neither of which a clock of the module reaches, and the rig waits for each
-// such read it needs through the shared wait (awaitDeployedCapture). The client's JetStream
-// requests and each read of the subjects wait to the shared give-up (answeredRequests); its own
-// timers, its start's hang guard (startGuardAtGiveUp) among them, its bound on an acknowledgement
+// (newNotDeployedRigReading), beside the reads a judgement makes, each period armed on the client's
+// own clock (clientClock, bus.WithClock) and each read within a wait of nats.go's. Nothing but the
+// rig moves that clock before the give-up (heldToTheGiveUp): where a row needs the client to have
+// read a narrowing or a restore, the rig waits until the client has armed its next period there,
+// moves the clock to it and waits for that read through the shared wait (awaitDeployedCapture). A
+// row brings at most two such reads, so the clock moves 200 ms at most, short of the client's
+// bounds on it that a row needs held: its start's hang guard (startGuardAtGiveUp), the time left to
+// the give-up, and a core publish's 5 s (publishBound). Its JetStream requests and each read of the
+// subjects wait to the shared give-up (answeredRequests); its bound on an acknowledgement
 // and the rig's routes are held to the give-up (heldToTheGiveUp), and a row that keeps a role's
 // message holds the delivery configuration's clock there too, so the keep's window
 // (roleKeepPublishWindow) and its read of the role's holder end when the bus answers them. So no
@@ -47,6 +52,14 @@ type notDeployedRig struct {
 	js       natsgo.JetStreamContext
 	received *natsgo.Subscription
 	conn     *natsgo.Conn
+
+	// clientClock is the listener's client's own clock (bus.WithClock), which nothing but the rig
+	// moves before the give-up (heldToTheGiveUp): the client arms each period of its reads of the
+	// deployed subjects there, refresh apart, and nextRead is the period armed next, the one
+	// awaitDeployedCapture moves the clock to.
+	clientClock *clocktest.Fake
+	refresh     time.Duration
+	nextRead    time.Time
 }
 
 func newNotDeployedRig(t *testing.T) *notDeployedRig {
@@ -55,17 +68,21 @@ func newNotDeployedRig(t *testing.T) *notDeployedRig {
 }
 
 // newNotDeployedRigReading is newNotDeployedRig whose listener's client reads the deployed subjects
-// every refresh on its own, beside the reads a judgement makes.
+// every refresh of its clock (clientClock), which nothing but the rig moves before the give-up
+// (awaitDeployedCapture), beside the reads a judgement makes.
 func newNotDeployedRigReading(t *testing.T, refresh time.Duration) *notDeployedRig {
 	t.Helper()
 	url := testnats.URL(t)
+	clientClock := heldToTheGiveUp(t)
 	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithStreamSubjectsRefresh(refresh),
-		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+		bus.WithClock(clientClock), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	rig := &notDeployedRig{senderLimitRig: newSenderLimitRigOn(t, client, url)}
+	// The client's reads start on clientClock's moment as it connects, which nothing has moved yet,
+	// so its first period is a refresh after that moment.
+	rig := &notDeployedRig{senderLimitRig: newSenderLimitRigOn(t, client, url), clientClock: clientClock, refresh: refresh, nextRead: clientClock.Now().Add(refresh)}
 	rig.deps.clock = heldToTheGiveUp(t)
 	rig.limit(1, 1)
 	rig.conn = testnats.Connect(t, url)
@@ -81,7 +98,7 @@ func newNotDeployedRigReading(t *testing.T, refresh time.Duration) *notDeployedR
 func (rig *notDeployedRig) narrow(t *testing.T, topic string) natsgo.StreamConfig {
 	t.Helper()
 	original := bustest.NarrowStream(t, rig.js, nil)
-	awaitDeployedCapture(t, rig.harness.client, topic, false)
+	rig.awaitDeployedCapture(t, topic, false)
 	return original
 }
 
@@ -89,18 +106,25 @@ func (rig *notDeployedRig) narrow(t *testing.T, topic string) natsgo.StreamConfi
 func (rig *notDeployedRig) restore(t *testing.T, original natsgo.StreamConfig, topic string) {
 	t.Helper()
 	bustest.RestoreStream(t, rig.js, original)
-	awaitDeployedCapture(t, rig.harness.client, topic, true)
+	rig.awaitDeployedCapture(t, topic, true)
 }
 
-// awaitDeployedCapture waits until client's last read of the deployed stream's subjects answers
+// awaitDeployedCapture waits until the listener client's last read of the deployed subjects answers
 // captures for topic (bus.Client.DeployedStreamCaptures). It is the control that what a test does
 // next is judged on the list it just deployed: a client that still holds the list before a
 // narrowing publishes through JetStream, and a test of the refusal after a narrowing proves nothing
-// until the client has read it. The client reads the subjects every 100 ms (newNotDeployedRig).
-func awaitDeployedCapture(t *testing.T, client *bus.Client, topic string, captures bool) {
+// until the client has read it. It brings that read itself: the client's periodic one
+// (bus.Client.followDeployedSubjects), armed on clientClock a refresh after the read before it and
+// only once that read has ended, so the rig waits until the client has armed it
+// (clocktest.Fake.AwaitArmedAt) and moves clientClock there: the read starts after the narrowing or
+// the restore the row made before this call.
+func (rig *notDeployedRig) awaitDeployedCapture(t *testing.T, topic string, captures bool) {
 	t.Helper()
+	rig.clientClock.AwaitArmedAt(t, "the listener's client's next read of the deployed subjects", rig.nextRead)
+	rig.clientClock.Set(rig.nextRead)
+	rig.nextRead = rig.nextRead.Add(rig.refresh)
 	testwait.Eventually(t, fmt.Sprintf("the listener's client to read a deployed list where %s is captured=%t", topic, captures), func() bool {
-		return client.DeployedStreamCaptures(topic) == captures
+		return rig.harness.client.DeployedStreamCaptures(topic) == captures
 	})
 }
 
@@ -113,7 +137,7 @@ func (rig *notDeployedRig) narrowKeptLane(t *testing.T, role string) (string, na
 	t.Helper()
 	kept := bus.KeptRoleSubject(role)
 	original := bustest.NarrowStream(t, rig.js, func(subject string) bool { return !bus.SubjectContains(subject, kept) })
-	awaitDeployedCapture(t, rig.harness.client, kept, false)
+	rig.awaitDeployedCapture(t, kept, false)
 	if !rig.harness.client.DeployedStreamCaptures(bus.LegionWakeTopic) {
 		t.Fatalf("the narrowed stream does not capture %s, so a wake the refused send raised would be refused too and the checks below could not see it", bus.LegionWakeTopic)
 	}
@@ -316,7 +340,7 @@ func TestASendToAStoppedSessionWhileTheDeployedStreamLacksItsSubjectCostsNothing
 	rig := newNotDeployedRig(t)
 	rig.recorded(t, target, nil)
 	original := bustest.NarrowStream(t, rig.js, func(subject string) bool { return bus.SubjectContains(subject, bus.LegionWakeTopic) })
-	awaitDeployedCapture(t, rig.harness.client, agent, false)
+	rig.awaitDeployedCapture(t, agent, false)
 	if !rig.harness.client.DeployedStreamCaptures(bus.LegionWakeTopic) {
 		t.Fatalf("the narrowed stream does not capture %s, so a wake would be refused and the check below could not see one", bus.LegionWakeTopic)
 	}
@@ -370,7 +394,7 @@ func TestASendToAStoppedLegionAgentWhileTheDeployedStreamLacksTheHandoffSubjectA
 	// routes and the delivery both, so this sets the clock of that one.
 	rig.deps.handoff.clock = heldToTheGiveUp(t)
 	original := bustest.NarrowStream(t, rig.js, func(subject string) bool { return !bus.SubjectContains(subject, handoff) })
-	awaitDeployedCapture(t, rig.harness.client, handoff, false)
+	rig.awaitDeployedCapture(t, handoff, false)
 	if own := contracts.LegacyAgentSubject(agent); !rig.harness.client.DeployedStreamCaptures(own) {
 		t.Fatalf("the narrowed stream does not capture %s, so the refusal below could be the send's own subject's and not the hand-off's", own)
 	}
