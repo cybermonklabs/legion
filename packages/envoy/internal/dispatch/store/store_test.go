@@ -331,6 +331,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"post_body_history",
 		"issue_sessions",
 		"issue_sessions_fill",
+		"document_nodes_owed",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select tablename
@@ -405,7 +406,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_artifact_created",
 		"issues_node_unmarked",
 		"artifacts_node_unmarked",
-		"graph_nodes_artifact_live",
 		"events_catch_up",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `

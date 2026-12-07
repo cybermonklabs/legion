@@ -1531,8 +1531,7 @@ var requiredGraphIndexes = []requiredGraphIndex{
 // nodes at proposed under one issue (api/node_state.go, issueProposedQuery), which holds the few
 // rows at that state alone, and graph_nodes_interaction_live the sweep's read of the runs past the
 // hour whose row is gone (api/going.go, goingRowlessRuns), which holds the interaction nodes of
-// the source going_requests not gone, about an hour of runs. graph_nodes_artifact_live is the ids
-// of the live document nodes that graphcensus.OrphanedDocumentNodes reads alone (20261207024208).
+// the source going_requests not gone, about an hour of runs.
 var laterGraphNodesIndexes = []requiredGraphIndex{
 	{
 		name: "graph_nodes_project", table: "graph_nodes",
@@ -1546,10 +1545,6 @@ var laterGraphNodesIndexes = []requiredGraphIndex{
 		name: "graph_nodes_interaction_live", table: "graph_nodes",
 		keys:      "made_at",
 		predicate: "kind = 'interaction' and state <> 'gone' and attributes->>'source' = 'going_requests'",
-	},
-	{
-		name: "graph_nodes_artifact_live", table: "graph_nodes",
-		keys: "id", predicate: "kind = 'artifact' and state <> 'gone'",
 	},
 }
 

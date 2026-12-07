@@ -533,8 +533,11 @@ type objectPassDebt struct {
 // the document states it (api's removeArtifact), under the removal's own event, and nothing beneath
 // it, so the store keeps every statement it held and the history of a removed document is one
 // whichever build served the removal; a node whose row a create of this build commits meanwhile is
-// left, since the sweep reads under its lock of the node whether a row stands. The lenses on such a
-// document are stale, and the stale sweep below takes them gone.
+// left, since the sweep reads under its lock of the node whether a row stands. The sweep reads
+// only the addresses document_nodes_owed holds, which a trigger on artifacts owes it for each
+// delete of an issue's document whichever build sends it and this build's own removal clears in
+// its transaction (graphcensus's OrphanedDocumentNodes), so with nothing owed it reads one empty
+// table. The lenses on such a document are stale, and the stale sweep below takes them gone.
 //
 // Then, in one transaction of its own, it states gone every lens whose recorded row no longer
 // stands at its document's address, each with its whole part_of subtree (graphcensus's
@@ -555,12 +558,20 @@ type objectPassDebt struct {
 // finishes clears, so no row is left without its node, no node without its row and no stale lens
 // live. A node the sweep leaves is logged with the reason.
 //
+// It logs each pass it runs as a line of its own, `dispatch: block index object pass`, also when
+// the pass wrote nothing: seconds=, the pass's time from WriteOwedObjectNodes through the stale
+// sweep, and the rows each step wrote, object_nodes=, marked= (the issue and document rows whose
+// own node stands that it marked), orphans_gone= and stale_lenses_gone=, with more=, whether it
+// stopped with work left. So the time of a pass at a server's start is read from that server's own
+// log; a tick that runs no pass logs no such line.
+//
 // The pass and the sweep stay for good: a rollback to any earlier release, and a write an older
 // build makes in any later roll, still reach them.
 func (s *Service) writeObjectNodesAnotherBuildWrote(ctx context.Context, tick *BlockIndexTick, debt objectPassDebt) (more bool, err error) {
 	if !debt.owed {
 		return false, nil
 	}
+	started := time.Now()
 	pass, passErr := graphcensus.WriteOwedObjectNodes(ctx, s.store, objectPassBatches)
 	tick.ObjectNodes = int(pass.Rows)
 	more = pass.More
@@ -588,6 +599,9 @@ func (s *Service) writeObjectNodesAnotherBuildWrote(ctx context.Context, tick *B
 	} else {
 		tick.StaleLensesGone = staleLensesGone
 	}
+	s.log().Info("dispatch: block index object pass", "seconds", time.Since(started).Seconds(),
+		"object_nodes", tick.ObjectNodes, "marked", pass.Marked, "orphans_gone", tick.OrphansGone,
+		"stale_lenses_gone", tick.StaleLensesGone, "more", more)
 	switch err := errors.Join(failed...); {
 	case err != nil:
 		return more, fmt.Errorf("write the nodes of the rows another build wrote: %w", err)

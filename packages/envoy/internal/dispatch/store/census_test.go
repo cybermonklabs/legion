@@ -1540,28 +1540,58 @@ func TestCensusAdmitsTheObjectMarkerMigrationsAtAnyTableSize(t *testing.T) {
 	}
 }
 
-// The two partial indexes of dispatch://INFRA-7740/spec R3 through which the object pass's orphan
-// sweep reads the live document nodes (graph_nodes_artifact_live) and the decisions step's
-// catch-up reads the events of its types (events_catch_up).
+// The partial index of dispatch://INFRA-7740/spec R3 through which the decisions step's catch-up
+// reads the events of its types (events_catch_up).
+const catchUpEventsIndexVersion = 20261207024209
+
+// The census admits the catch-up index migration at any size of events. It is one marked,
+// non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS (concurrentIndexOf), so over a database at the
+// version before it, with the limit at one byte, so events is over it, it has no refusal and
+// carries the concurrent build's exemption over events. Only the entry is read, never the verdict
+// of the whole set, for the reason TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape
+// gives.
+func TestCensusAdmitsTheCatchUpIndexAtAnyTableSize(t *testing.T) {
+	t.Parallel()
+	_, entries := indexCensus(t, "events", migrationBefore(t, catchUpEventsIndexVersion), catchUpEventsIndexVersion, catchUpEventsIndexVersion)
+	if entry := entries[catchUpEventsIndexVersion]; len(entry.Refusals) != 0 || !entry.ConcurrentIndex {
+		t.Errorf("%s at a table limit of 1 byte: refusals %q, concurrent index %v; want no refusal and the concurrent build admitted",
+			entry.Migration.Name, entry.Refusals, entry.ConcurrentIndex)
+	}
+}
+
+// The queue of the document nodes the orphan sweep owes a read (dispatch://INFRA-7740/spec R3):
+// the table with its trigger on artifacts, and the seed of the orphans that stand before it.
 const (
-	liveDocumentNodesIndexVersion = 20261207024208
-	catchUpEventsIndexVersion     = 20261207024209
+	orphanQueueVersion     = 20261207024210
+	orphanQueueSeedVersion = 20261207024211
 )
 
-// The census admits both index migrations at any size of their tables. Each is one marked,
-// non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS (concurrentIndexOf), so over a database at the
-// version before them, with the limit at one byte, so graph_nodes and events are each over it,
-// neither has a refusal and each carries the concurrent build's exemption over its own table. Only
-// each entry is read, never the verdict of the whole set, for the reason
-// TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape gives.
-func TestCensusAdmitsTheLiveDocumentNodesAndCatchUpIndexesAtAnyTableSize(t *testing.T) {
+// The census admits the orphan queue's two migrations at any size of artifacts and of the tables
+// the seed reads. orphanQueueVersion is a create table, a create function and a create trigger on
+// artifacts, none of which reads a row, so over a database at the version before it, with the
+// limit at one byte, so artifacts is over it, it has no refusal and carries the catalog-only
+// exemption. orphanQueueSeedVersion inserts into the queue alone, which holds no row at deploy, and
+// only reads graph_nodes, artifacts and issues, which the census does not count as touched, so it
+// has no refusal either. Only each entry is read, never the verdict of the whole set, for the
+// reason TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape gives.
+func TestCensusAdmitsTheOrphanQueueMigrationsAtAnyTableSize(t *testing.T) {
 	t.Parallel()
-	for version, table := range map[int]string{liveDocumentNodesIndexVersion: "graph_nodes", catchUpEventsIndexVersion: "events"} {
-		_, entries := indexCensus(t, table, migrationBefore(t, liveDocumentNodesIndexVersion), catchUpEventsIndexVersion, version)
-		if entry := entries[version]; len(entry.Refusals) != 0 || !entry.ConcurrentIndex {
-			t.Errorf("%s at a table limit of 1 byte: refusals %q, concurrent index %v; want no refusal and the concurrent build admitted",
-				entry.Migration.Name, entry.Refusals, entry.ConcurrentIndex)
-		}
+	report, at, queue := pendingCensus(t, migrationBefore(t, orphanQueueVersion), orphanQueueSeedVersion, orphanQueueVersion,
+		pgmigrate.CensusOptions{TableLimit: 1})
+	if len(queue.Refusals) != 0 || queue.TableSizeExemption != "create table and create function and create trigger" {
+		t.Errorf("%s at a table limit of 1 byte: refusals %q, exemption %q; want no refusal and the catalog-only exemption as create table and create function and create trigger",
+			queue.Migration.Name, queue.Refusals, queue.TableSizeExemption)
+	}
+	if !slices.ContainsFunc(queue.Tables, func(touched pgmigrate.TableCensus) bool {
+		return touched.Name == "artifacts" && touched.Exists && touched.Bytes > 1
+	}) {
+		t.Errorf("%s touches %+v, want artifacts among them above the 1 byte limit; report:\n%s", queue.Migration.Name, queue.Tables, reportText(report))
+	}
+	if at+1 >= len(report.Pending) || report.Pending[at+1].Migration.Version != orphanQueueSeedVersion {
+		t.Fatalf("%d is not pending right after %d; report:\n%s", orphanQueueSeedVersion, orphanQueueVersion, reportText(report))
+	}
+	if seed := report.Pending[at+1]; len(seed.Refusals) != 0 {
+		t.Errorf("%s at a table limit of 1 byte: refusals %q, want none; it touches %+v", seed.Migration.Name, seed.Refusals, seed.Tables)
 	}
 }
 

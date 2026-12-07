@@ -160,6 +160,10 @@ const tables = [
   "refs_grammar_owed",
   "block_grammar_owed",
   "doc_compaction_owed",
+  // The addresses the orphan sweep owes a read (migration 20261207024210) carry no foreign key
+  // either. The reset's own delete of artifacts queues each issue document's address through that
+  // migration's trigger, and the reset's repeat delete pass empties what the trigger wrote.
+  "document_nodes_owed",
   // The kept answers of keyed writes under the logins every scenario reuses, with their steps
   // (`on delete cascade`), which name event ids and last_seq values the reset restarts.
   "request_keys",

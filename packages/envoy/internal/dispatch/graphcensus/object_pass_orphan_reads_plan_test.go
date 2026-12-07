@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -19,55 +17,45 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The seed of TestTheObjectPassOrphanSweepReadsNoHeapRowOfGraphNodes: orphanPlanIssues issues,
-// each with its node, orphanPlanDocs documents with their rows and live nodes, as this build's
-// writers leave them, and orphanPlanGone document nodes stated gone with no row, as a removal
-// leaves them; and orphanPlanOrphans live document nodes at an issue's address with no row behind
-// them, as a removal by the release before this one leaves them. So the sweep answers the orphans
-// alone, and reads every live document node to find them, as it does on a deployment that holds
-// none; and the gone nodes are rows a read of the document nodes' rows reads and drops, as such a
-// read drops each removed document's node on any deployment.
+// The seed of TestTheObjectPassOrphanSweepReadsTheQueueAlone: orphanPlanIssues issues, each with
+// its node, orphanPlanDocs documents with their rows and live nodes, as this build's writers leave
+// them, and orphanPlanGone document nodes stated gone with no row, as this build's removal leaves
+// them, which owes the sweep nothing. So the store owes the sweep nothing, and a read of every live
+// document node reads a table the size of the seed to find that.
 const (
-	orphanPlanIssues  = 2000
-	orphanPlanDocs    = 2
-	orphanPlanGone    = 1
-	orphanPlanOrphans = 5
+	orphanPlanIssues = 1000
+	orphanPlanDocs   = 2
+	orphanPlanGone   = 1
 )
 
 // orphanPlanLimit is the limit the block-index tick sweeps with: docs' orphanedNodesSwept and one
 // more, which tells the tick whether it left any.
 const orphanPlanLimit = 21
 
-// liveDocumentNodesIndex is the partial index of the live document nodes' ids (migration
-// 20261207024208), which the sweep reads as an index-only scan and the control drops.
-const liveDocumentNodesIndex = "graph_nodes_artifact_live"
+// orphanQueue is the table the sweep reads the addresses it owes a read from (migration
+// 20261207024210).
+const orphanQueue = "document_nodes_owed"
 
-// TestTheObjectPassOrphanSweepReadsNoHeapRowOfGraphNodes holds the object pass's sweep of the
-// orphaned document nodes (OrphanedDocumentNodes, which the block-index tick runs after
-// WriteOwedObjectNodes on each pass) to reading graph_nodes through an index-only scan of
-// graph_nodes_artifact_live alone, which fetches no row from the table: at production-10x, the
-// sweep read each of 222,360 document nodes' rows to test its state, 0.361 s to 3.874 s by what
-// was in memory, and through the index-only scan 0.094 s to 0.119 s. Any other read of graph_nodes
-// - an index scan of graph_nodes_pkey, whose key is (kind, id), a sequential or a bitmap heap scan,
-// or an index-only scan that fetched rows from the table - reads the nodes' rows and fails, naming
-// the read.
+// TestTheObjectPassOrphanSweepReadsTheQueueAlone holds the object pass's sweep of the orphaned
+// document nodes (OrphanedDocumentNodes, which the block-index tick runs after
+// WriteOwedObjectNodes on each pass), with nothing owed, to reading document_nodes_owed alone and
+// no row or index of graph_nodes: through graph_nodes_pkey, reading every live document node, the
+// sweep took 1,254.574 ms at a real server start on production-10x with no orphan to find. Any read
+// that runs of another relation - graph_nodes through any of its indexes, or artifacts and issues,
+// which the probe of a queued address reads - fails, naming the read. A node the analyzed plan
+// shows as never executed reads nothing, so only the nodes that ran are judged.
 //
-// The seed is read first, through the sweep itself on a transaction that keeps the statement it
-// sent (explaintest.RecordedTx), and it must answer the seed's orphans, so the plans below are of
-// the statement the sweep builds and of a read that finds rows. graph_nodes is vacuumed until
-// every page of it is all-visible, as autovacuum keeps a table that is written, since an
-// index-only scan reads the visibility map in place of the table and fetches a row only from a
-// page the map does not mark. Then, with hash and merge joins off and under each plan-cache mode,
-// the statement is explained from its start, as the tick runs it, and every read of graph_nodes in
-// the analyzed plan must be such an index-only scan, and one of them must run. The control is the
-// same statement with graph_nodes_artifact_live dropped inside the explaining transaction, as the
-// database stood before its migration: it must plan, run, and fail the check under both modes with
-// a read of the nodes' rows that ran.
-func TestTheObjectPassOrphanSweepReadsNoHeapRowOfGraphNodes(t *testing.T) {
+// The seed is read first, through the sweep itself on a transaction that keeps every statement it
+// sent (explaintest.RecordedTx), and it must answer no orphan, so the plans below are of the
+// statements the sweep builds over a store that owes it nothing. Then, with hash and merge joins
+// off and under each plan-cache mode, each statement is explained from its start, as the tick runs
+// it. The control is the sweep's read of every live document node, by the predicate the sweep
+// tests (orphanedDocumentNode): it must plan, run, and fail the check under both modes.
+func TestTheObjectPassOrphanSweepReadsTheQueueAlone(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	pool := database.Pool
-	orphans := seedOrphanPlan(t, database)
+	seedOrphanPlan(t, database)
 
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -81,87 +69,68 @@ func TestTheObjectPassOrphanSweepReadsNoHeapRowOfGraphNodes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sweep the orphaned document nodes: %v", err)
 	}
-	if !slices.Equal(orphaned, orphans) {
-		t.Fatalf("the sweep answered %q, want the %d orphans the seed wrote, %q, so the plans below would be of a read that finds other nodes",
-			orphaned, len(orphans), orphans)
+	if len(orphaned) != 0 {
+		t.Fatalf("the sweep answered %q over a store that owes it nothing, so the plans below would be of a read that finds orphans", orphaned)
 	}
-	statement := recorded.Holding(t, "from graph_nodes n")
+	if len(recorded.Sent) == 0 {
+		t.Fatal("the sweep sent no statement, so the check holds of nothing")
+	}
 
-	dropped := []explaintest.Statement{{SQL: "drop index if exists " + liveDocumentNodesIndex}}
-	// Every transaction a plan is read in runs under the shared wait's bound: the control's drop
-	// index waits for every lock on graph_nodes, and one held for ever fails it there.
+	control := explaintest.Statement{SQL: `
+		select n.id from graph_nodes n
+		where n.kind = '` + graphstore.KindArtifact + `' and ` + orphanedDocumentNode("n") + `
+		order by n.id
+		limit $1
+	`, Args: []any{orphanPlanLimit}}
+	// Every transaction a plan is read in runs under the shared wait's bound.
 	ctx = testwait.Context(t)
 	for _, mode := range explaintest.PlanCacheModes {
-		reads := sweepReads(t, explaintest.ExplainAfter(t, ctx, pool, nil, statement, mode, "json"))
-		switch {
-		case len(reads.rows) > 0:
-			t.Errorf("the orphan sweep under %s reads graph_nodes rows from the table:\n  %s\nplan:\n%s", mode,
-				strings.Join(reads.rows, "\n  "), explaintest.ExplainAfter(t, ctx, pool, nil, statement, mode, "text"))
-		case reads.indexOnlyLoops == 0:
-			t.Errorf("the orphan sweep under %s runs no index-only scan of %s, so the check holds of nothing:\n%s", mode,
-				liveDocumentNodesIndex, explaintest.ExplainAfter(t, ctx, pool, nil, statement, mode, "text"))
-		default:
-			t.Logf("the orphan sweep under %s:\n  %s", mode, strings.Join(reads.indexOnly, "\n  "))
+		for index, statement := range recorded.Sent {
+			subject := fmt.Sprintf("statement %d of the orphan sweep under %s", index+1, mode)
+			plan := explaintest.ExplainAfter(t, ctx, pool, nil, statement, mode, "json")
+			requireTheQueueAlone(t, subject, plan)
+			t.Logf("%s:\n%s", subject, explaintest.Outline(t, plan))
 		}
-
-		control := sweepReads(t, explaintest.ExplainAfter(t, ctx, pool, dropped, statement, mode, "json"))
-		if control.rowsLoops == 0 {
-			t.Errorf("the orphan sweep with %s dropped, the control, runs no read of graph_nodes rows under %s, so the check cannot tell a read of the nodes' rows from an index-only scan:\n%s",
-				liveDocumentNodesIndex, mode, explaintest.ExplainAfter(t, ctx, pool, dropped, statement, mode, "text"))
-		} else {
-			t.Logf("the orphan sweep with %s dropped under %s fails the check, as the control must:\n  %s", liveDocumentNodesIndex, mode,
-				strings.Join(control.rows, "\n  "))
-		}
+		subject := "the read of every live document node under " + mode
+		plan := explaintest.ExplainAfter(t, ctx, pool, nil, control, mode, "json")
+		explaintest.RequireControlFails(t, subject, "the control", "a read of the queue alone from a read of the document nodes", plan,
+			func(t testing.TB) { requireTheQueueAlone(t, subject, plan) })
 	}
 }
 
-// nodeReads is what sweepReads found of a plan's reads of graph_nodes: each index-only scan of
-// graph_nodes_artifact_live that fetched no row from the table (indexOnly) and each other read,
-// which reads the nodes' rows (rows), as a failure or a log names it, and how many times the reads
-// of each ran in all.
-type nodeReads struct {
-	indexOnly, rows           []string
-	indexOnlyLoops, rowsLoops float64
-}
-
-// sweepReads judges every node of plan, one "Plan" node of EXPLAIN (ANALYZE, FORMAT JSON), that
-// reads graph_nodes: an Index Only Scan of graph_nodes_artifact_live with no heap fetch reads no
-// row of the table; anything else - a scan of another index, a sequential or a bitmap heap scan,
-// or an index-only scan that fetched rows from the table - reads the nodes' rows.
-func sweepReads(t *testing.T, plan json.RawMessage) nodeReads {
+// requireTheQueueAlone fails t, through Errorf, for each node of plan, one "Plan" node of EXPLAIN
+// (ANALYZE, FORMAT JSON), that ran and reads any relation but document_nodes_owed, a Bitmap Index
+// Scan read as its bitmap heap scan's relation (explaintest.ScanReads), and where no node that ran
+// reads document_nodes_owed, since the check then holds of nothing. A node that never ran (0 loops)
+// reads nothing.
+func requireTheQueueAlone(t testing.TB, subject string, plan json.RawMessage) {
 	t.Helper()
-	var reads nodeReads
-	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Relation != "graph_nodes" {
+	queued := 0.0
+	for _, read := range explaintest.ScanReads(t, plan) {
+		switch {
+		case read.Node.Loops == 0:
+			continue
+		case read.Relation == orphanQueue:
+			queued += read.Node.Loops
 			continue
 		}
-		read := fmt.Sprintf("%s ran %.0f time(s), %.0f row(s) and %.0f removed by its filter each", node, node.Loops, node.Rows, node.RowsRemovedByFilter)
-		if node.Type == "Index Only Scan" {
-			read += fmt.Sprintf(", %.0f fetched from the table", node.HeapFetches)
-		}
-		if node.Type == "Index Only Scan" && node.Index == liveDocumentNodesIndex && node.HeapFetches == 0 {
-			reads.indexOnly = append(reads.indexOnly, read)
-			reads.indexOnlyLoops += node.Loops
-			continue
-		}
-		reads.rows = append(reads.rows, read+": the sweep reads graph_nodes rows from the table, not "+liveDocumentNodesIndex+" alone")
-		reads.rowsLoops += node.Loops
+		t.Errorf("%s runs %s %.0f time(s), a read of %s: with nothing owed the sweep reads %s alone, and no row or index of graph_nodes\nplan:\n%s",
+			subject, read.Node, read.Node.Loops, read.Relation, orphanQueue, explaintest.Outline(t, plan))
 	}
-	return reads
+	if queued == 0 {
+		t.Errorf("%s runs no read of %s, so the check holds of nothing\nplan:\n%s", subject, orphanQueue, explaintest.Outline(t, plan))
+	}
 }
 
-// seedOrphanPlan writes the seed TestTheObjectPassOrphanSweepReadsNoHeapRowOfGraphNodes reads (the
-// constants above say what it holds), analyzes the tables the sweep plans over, and vacuums
-// graph_nodes until each of its pages is all-visible (vacuumUntilAllVisible). The nodes go in
-// before the rows that name them, as every writer of this build writes them. It answers the
-// orphans' addresses in address order, as the sweep answers them.
-func seedOrphanPlan(t *testing.T, database *store.Store) []string {
+// seedOrphanPlan writes the seed TestTheObjectPassOrphanSweepReadsTheQueueAlone reads (the
+// constants above say what it holds) and analyzes the tables the sweep plans over. The nodes go in
+// before the rows that name them, as every writer of this build writes them.
+func seedOrphanPlan(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	var nodes []graphstore.Node
-	var orphans []string
 	for issue := 1; issue <= orphanPlanIssues; issue++ {
 		key := fmt.Sprintf("OPO-%d", issue)
 		nodes = append(nodes, graphstore.IssueNode(key, "OPO", alice, at))
@@ -173,13 +142,7 @@ func seedOrphanPlan(t *testing.T, database *store.Store) []string {
 			gone.State = graphstore.StateGone
 			nodes = append(nodes, gone)
 		}
-		if issue <= orphanPlanOrphans {
-			orphan := graphstore.ArtifactRefKey(key, "OPO", "", "orphan")
-			nodes = append(nodes, graphstore.ArtifactNode(orphan, "OPO", "", alice, at))
-			orphans = append(orphans, orphan)
-		}
 	}
-	slices.Sort(orphans)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `insert into projects (key, name, default_assignee) values ('OPO', 'Object pass orphans', 'alice')`); err != nil {
 			return fmt.Errorf("seed project OPO: %w", err)
@@ -212,49 +175,7 @@ func seedOrphanPlan(t *testing.T, database *store.Store) []string {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, `analyze issues, artifacts`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `analyze issues, artifacts, graph_nodes, `+orphanQueue); err != nil {
 		t.Fatalf("analyze the seeded tables: %v", err)
 	}
-	vacuumUntilAllVisible(t, database.Pool, "graph_nodes")
-	return orphans
-}
-
-// vacuumUntilAllVisible vacuums and analyzes table, as autovacuum keeps a table that is written,
-// until pg_class counts every page of it all-visible in the visibility map, which an index-only
-// scan reads in place of the table. One vacuum can leave a page unmarked while another test's
-// transaction on the same server is still open (it then cannot judge the page's rows visible to
-// every transaction), so the vacuum runs again until every page is marked.
-//
-// A vacuum marks a page all-visible only where each row's committed hint is set, and the hint of a
-// row whose transaction committed asynchronously waits for that commit to be flushed, as the test
-// servers' synchronous_commit off leaves the seed's writes for a moment. A synchronous commit
-// flushes the log past every commit before it, but only where its transaction wrote to the log: a
-// temporary table's catalog rows are such a write, and the commit drops the table
-// (delivery's requireTheNamedJobsReadIsIndexOnly).
-func vacuumUntilAllVisible(t *testing.T, pool *store.Pool, table string) {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the synchronous commit: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	for _, statement := range []string{`set local synchronous_commit = on`, `create temporary table log_flush () on commit drop`} {
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit synchronously: %v", err)
-	}
-	testwait.Until(t, "every page of "+table+" all-visible", func() (string, bool) {
-		if _, err := pool.Exec(ctx, `vacuum (freeze, analyze) `+table); err != nil {
-			t.Fatalf("vacuum %s: %v", table, err)
-		}
-		var pages, visible int
-		if err := pool.QueryRow(ctx, `select relpages, relallvisible from pg_class where oid = $1::regclass`, table).Scan(&pages, &visible); err != nil {
-			t.Fatalf("read the visibility of %s: %v", table, err)
-		}
-		return fmt.Sprintf("%d of %d pages all-visible", visible, pages), pages > 0 && pages == visible
-	})
 }
