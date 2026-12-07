@@ -635,24 +635,24 @@
           "use": "quint-test"
         },
         {
-          "family": "measure-4681-approved",
-          "path": "tests/models/plan-workflow/m4681_approved_{shard}.qnt",
+          "family": "measure-3193-approved",
+          "path": "tests/models/plan-workflow/m3193_approved_{shard}.qnt",
           "shards": 1,
           "timeout": "5400s",
           "depth": "deep",
           "use": "tlc-main"
         },
         {
-          "family": "measure-4681-variant",
-          "path": "tests/models/plan-workflow/m4681_variant_{shard}.qnt",
+          "family": "measure-3193-variant",
+          "path": "tests/models/plan-workflow/m3193_variant_{shard}.qnt",
           "shards": 1,
           "timeout": "5400s",
           "depth": "deep",
           "use": "tlc-main"
         },
         {
-          "family": "measure-4681-variant2",
-          "path": "tests/models/plan-workflow/m4681_variant2_{shard}.qnt",
+          "family": "measure-3193-variant2",
+          "path": "tests/models/plan-workflow/m3193_variant2_{shard}.qnt",
           "shards": 1,
           "timeout": "5400s",
           "depth": "deep",
