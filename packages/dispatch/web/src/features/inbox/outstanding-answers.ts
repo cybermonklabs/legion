@@ -260,42 +260,61 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
   );
 }
 
+/** Whether a press of the reader's has taken `askId` out of a list of the reader's open asks
+ *  answered at `listedAt` (`useAsksTakenOut`). */
+export type AskTakenOut = (askId: string, listedAt: number) => boolean;
+
+/** One press that took its ask out of the Inbox's read, and when it landed: undefined while it is
+ *  still out. */
+interface TakenOutPress {
+  readonly askId: string;
+  readonly landedAt: number | undefined;
+}
+
 /**
- * The asks a press of the reader's has taken out of the Inbox's read - an answer, a decline -
- * each with when its press landed, undefined while one is still out (`outstandingAnswerWrite`).
- * A surface that lists the reader's open asks from another read, as the margin's Needs you does
- * from its owner's list, leaves an ask out while its press is out, and after it lands until that
- * read has answered again, as the Inbox's read is held until Dispatch has taken the press. A
+ * The test (`AskTakenOut`) of whether a press of the reader's has taken an ask out of the Inbox's
+ * read - an answer, a decline (`outstandingAnswerWrite`) - for a surface that lists the reader's
+ * open asks from another read, as the margin's Needs you does from its owner's list, answered at
+ * `listedAt`. The ask is out while its press is out, and after it lands until that read has
+ * answered again (a `listedAt` after the landing), as the Inbox's read is held until Dispatch has
+ * taken the press. Of two presses of one ask, one still out decides, else the latest landing. A
  * press that took nothing out has no `onMutate` result, so it is not one of them.
  */
-export function useAsksTakenOut(): ReadonlyMap<string, number | undefined> {
-  const taken = useMutationState({
+export function useAsksTakenOut(): AskTakenOut {
+  const presses = useMutationState({
     filters: {
       exact: true,
       mutationKey: OUTSTANDING_ANSWER_KEY,
       predicate: ({ state }) => state.status === "pending" || state.status === "success",
     },
-    select: ({ state }) => {
+    select: ({ state }): TakenOutPress | undefined => {
       const before = state.context as InboxRowsBefore;
       const press = state.variables as KeyedPress<AskPress> | undefined;
       if (before === undefined || press === undefined) return undefined;
-      return `${press.variables.ask.id} ${state.status === "success" ? (before.landedAt ?? 0) : ""}`;
+      return {
+        askId: press.variables.ask.id,
+        landedAt: state.status === "success" ? (before.landedAt ?? 0) : undefined,
+      };
     },
   });
-  const key = taken.filter((entry) => entry !== undefined).join("\n");
-  return useMemo(() => {
-    const asks = new Map<string, number | undefined>();
-    for (const entry of key === "" ? [] : key.split("\n")) {
-      const [askId = "", at = ""] = entry.split(" ");
-      const landed = at === "" ? undefined : Number(at);
-      const held = asks.get(askId);
-      if (!asks.has(askId)) asks.set(askId, landed);
-      else if (held !== undefined && (landed === undefined || landed > held)) {
-        asks.set(askId, landed);
+  // `useMutationState` hands back the array it held while every press reads as it did, so the
+  // test is made again only when a press starts, lands or goes.
+  return useMemo<AskTakenOut>(() => {
+    const landings = new Map<string, number | undefined>();
+    for (const press of presses) {
+      if (press === undefined) continue;
+      const held = landings.get(press.askId);
+      if (!landings.has(press.askId)) landings.set(press.askId, press.landedAt);
+      else if (held !== undefined && (press.landedAt === undefined || press.landedAt > held)) {
+        landings.set(press.askId, press.landedAt);
       }
     }
-    return asks;
-  }, [key]);
+    return (askId, listedAt) => {
+      if (!landings.has(askId)) return false;
+      const landed = landings.get(askId);
+      return landed === undefined || landed >= listedAt;
+    };
+  }, [presses]);
 }
 
 /** The reader's answers in the Inbox around a card (`useOutstandingAnswerWrites`). Each Inbox

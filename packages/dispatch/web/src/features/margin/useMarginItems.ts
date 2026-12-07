@@ -490,13 +490,10 @@ export function useMarginItems(
     const shown = (ask: Ask) => ask.state === "open" && isInBlock(ask.anchor, blockFilterId);
     if (!everyOpenAsk) return answeredAsks.asks.filter(shown);
     const visible = new Set(answeredAsks.asks.map((ask) => ask.id));
-    const out = (ask: Ask) => {
-      if (visible.has(ask.id) || !takenOut.has(ask.id)) return false;
-      const landed = takenOut.get(ask.id);
-      return landed === undefined || landed >= listedAt;
-    };
     return inInboxOrder(
-      answeredAsks.all.filter((ask) => shown(ask) && !out(ask)),
+      answeredAsks.all.filter(
+        (ask) => shown(ask) && (visible.has(ask.id) || !takenOut(ask.id, listedAt))
+      ),
       comments.data ?? []
     );
   }, [
