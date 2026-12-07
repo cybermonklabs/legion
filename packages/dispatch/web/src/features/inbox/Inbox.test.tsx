@@ -2519,21 +2519,38 @@ const viewOwnSendOrders = (["Answer", "Reply"] as const).flatMap((send) =>
   )
 );
 
-/** The pointer travelling over the list, inside the rows' own root, a move every 50 ms, well inside
- *  the motion hold's settle time (`useMotionHold`), so the hold keeps the rows it drew. Each move
- *  settles inside async act: a commit it flushes can start the next card's recipients read. The
- *  returned call waits for every move, then leaves the list so the hold adopts the read it kept. */
+/** The motion hold's settle time, `useMotionHold`'s default `settleMs`: a timer of this length that
+ *  a pointer move over the list sets is the hold's own. */
+const MOTION_HOLD_SETTLE_MS = 400;
+
+/** The pointer travelling over the list, inside the rows' own root, until the returned call leaves
+ *  it. Its one move arms the motion hold (`useMotionHold`), and the test holds the settle timer
+ *  that move sets in place of the clock: that timer never runs, so the hold keeps the rows it drew
+ *  however long a step takes, under any load, and takes in the read it kept exactly when the
+ *  returned call leaves the list. Only the timers of the settle time that the move itself sets are
+ *  held; every other timer stays real. No interval runs, so nothing is left to clear. */
 async function travelOverList(): Promise<() => Promise<void>> {
-  await act(async () => travel());
-  let travelled = Promise.resolve();
-  const moving = setInterval(() => {
-    travelled = travelled.then(async () => {
-      await act(async () => travel());
-    });
-  }, 50);
+  const realTimeout = window.setTimeout.bind(window);
+  let held = 0;
+  await act(async () => {
+    const settleTimer = spyOn(window, "setTimeout").mockImplementation(((
+      handler: TimerHandler,
+      delay?: number,
+      ...rest: unknown[]
+    ) => {
+      if (delay !== MOTION_HOLD_SETTLE_MS) return realTimeout(handler, delay, ...rest);
+      held += 1;
+      // An id no real timer has, so the hold's own clear of it clears nothing else.
+      return -held;
+    }) as typeof window.setTimeout);
+    try {
+      travel();
+    } finally {
+      settleTimer.mockRestore();
+    }
+  });
+  if (held === 0) throw new Error("the pointer's move armed no motion hold over the list");
   return async () => {
-    clearInterval(moving);
-    await travelled;
     await act(async () => rest());
   };
 }
