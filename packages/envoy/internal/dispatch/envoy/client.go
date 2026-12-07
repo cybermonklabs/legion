@@ -750,7 +750,7 @@ func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []str
 		var refused listenerwire.APIError
 		if response.StatusCode == http.StatusConflict && json.NewDecoder(response.Body).Decode(&refused) == nil &&
 			refused.Code == listenerwire.CodeStreamRefused && refused.Error != "" {
-			return nil, errors.New(refused.Error)
+			return nil, listenerRefusal(response, refused.Error)
 		}
 		return nil, unavailableStatus(response.StatusCode,
 			fmt.Errorf("%w: POST /v1/interests/unsubscribe returned %d", ErrUnavailable, response.StatusCode))

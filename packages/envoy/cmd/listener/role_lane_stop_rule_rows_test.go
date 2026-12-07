@@ -21,19 +21,8 @@ import (
 // inside the stop's window (roleForwarder.keepBy) ends with one ERROR line that names its event id,
 // its message id and its role, and one count on the delivery outcome counter, stop_unstored only
 // where every forward and keep of it had an answer that proves no copy was stored - a stream
-// refusal other than 10158, or a publish that sent nothing - and stop_unknown otherwise. Only
-// stop_unstored publishes delivery_failed. These rows name no symbol the stop rule adds: the line,
-// the labels and the message id's attribute are written out, so each builds against the lane
-// before the rule and fails there for the reason it names.
-
-// The three labels of the stop rule's counts on the delivery outcome counter, as /metrics and the
-// lines' delivery_status name them, written out for the rows that build before the rule
-// (role_lane_stop_process_test.go's too).
-const (
-	stopUnstoredStatus = "stop_unstored"
-	stopUnknownStatus  = "stop_unknown"
-	stopUntakenStatus  = "stop_untaken"
-)
+// refusal other than 10158, a publish that sent nothing, or no responders - and stop_unknown
+// otherwise. Only stop_unstored publishes delivery_failed.
 
 // notSentForward is a forward that left nothing on the wire: its connection was not back before
 // its window ended (bus.ErrNotSent, the publish's own answer to a wait for a reconnect that ran out).
@@ -99,15 +88,15 @@ func assertStopRuleEnd(t *testing.T, harness listenerDeliveryHarness, item contr
 		t.Fatalf("the stop rule's line for %s is %v, want it at ERROR naming delivery_status %s, role %s, msg_id %s and reason %s:\n%s",
 			item.EventID, end, want, role, bus.KeptMsgID(item.DedupeKey, role), roleKeptAtShutdown, logs)
 	}
-	other := stopUnknownStatus
-	if want == stopUnknownStatus {
-		other = stopUnstoredStatus
+	other := roleStopUnknownStatus
+	if want == roleStopUnknownStatus {
+		other = roleStopUnstoredStatus
 	}
 	body := metricsBody(t, harness)
 	if got, others := counterValue(t, body, deliveredSeries(want)), counterValue(t, body, deliveredSeries(other)); got != 1 || others != -1 {
 		t.Fatalf("the delivery outcome counter counts %s %d and %s %d (-1: never counted), want 1 and none:\n%s", want, got, other, others, body)
 	}
-	if forwarded := countLogged(logs, forwardedLine, item.EventID); forwarded != 0 {
+	if forwarded := countLogged(logs, hourForwardLine, item.EventID); forwarded != 0 {
 		t.Fatalf("the message ended under the stop rule and was reported forwarded %d times:\n%s", forwarded, logs)
 	}
 	assertNothingKept(t, harness.client, role)
@@ -141,7 +130,7 @@ func TestAHeldMessageTheStreamRefusedAtEachAttemptEndsAtTheStopAsUnstored(t *tes
 	if len(held) != 1 || !strings.Contains(fmt.Sprint(held[0]["error"]), bus.ErrStreamFull.Error()) {
 		t.Fatalf("held lines %v, want one naming the full stream:\n%s", held, harness.logs.String())
 	}
-	assertStopRuleEnd(t, harness, item, role, stopUnstoredStatus)
+	assertStopRuleEnd(t, harness, item, role, roleStopUnstoredStatus)
 	assertDeliveryException(t, probe, item, "delivery_failed")
 	noException(t, probe)
 }
@@ -170,7 +159,45 @@ func TestAHeldMessageWhosePublishesSentNothingEndsAtTheStopAsUnstored(t *testing
 	coreNATSDeliveryHandler(cfg)(msg)
 	stopAfterHolds(t, cfg.roleForwards, answered)
 
-	assertStopRuleEnd(t, harness, item, role, stopUnstoredStatus)
+	assertStopRuleEnd(t, harness, item, role, roleStopUnstoredStatus)
+	assertDeliveryException(t, probe, item, "delivery_failed")
+	noException(t, probe)
+}
+
+// A clustered stream changing its leader answers a forward no responders: the server writes that
+// 503 only when no subscription took the publish, so no stream stored the forward
+// (forwardProvesNoCopy), and the lane holds the message for another attempt. A held message whose
+// every forward was answered so, and whose keep at the stop no stream answered either
+// (nats.ErrNoStreamResponse, nats.go's answer once its retries of no responders run out), is known
+// unstored: it ends with the stop rule's one ERROR line, the count stop_unstored and not
+// stop_unknown, and one delivery_failed exception, which tells its sender the message is lost.
+func TestAHeldMessageAnsweredNoRespondersAtEachAttemptEndsAtTheStopAsUnstored(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const role = "no-responders-at-each-attempt"
+	claimFor(t, harness, role, "ses_no_responders")
+	noResponders := fmt.Errorf("%w: %w", bus.ErrForwardNotStored, natsgo.ErrNoResponders)
+	var forwards atomic.Int32
+	answered := make(chan struct{})
+	cfg := harness.config
+	cfg.forwardRole = countingForward(func(context.Context, string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error) {
+		return func() (bus.StoredAck, error) { return bus.StoredAck{}, noResponders }, nil
+	}, &forwards, 2, answered)
+	cfg.keepPublish = func(context.Context, string, contracts.Envelope, string) (bus.StoredAck, error) {
+		return bus.StoredAck{}, natsgo.ErrNoStreamResponse
+	}
+	cfg = wireTestRoleForwarder(t, cfg)
+	probe := exceptionProbe(t, harness.client)
+	item, msg := laneMessage(t, role, "no-responders-at-each-attempt")
+
+	coreNATSDeliveryHandler(cfg)(msg)
+	stopAfterHolds(t, cfg.roleForwards, answered)
+
+	held := linesIn(harness.logs.String(), roleHeldLine, map[string]any{"event_id": item.EventID})
+	if len(held) != 1 || !strings.Contains(fmt.Sprint(held[0]["error"]), natsgo.ErrNoResponders.Error()) {
+		t.Fatalf("held lines %v, want one naming no responders:\n%s", held, harness.logs.String())
+	}
+	assertStopRuleEnd(t, harness, item, role, roleStopUnstoredStatus)
 	assertDeliveryException(t, probe, item, "delivery_failed")
 	noException(t, probe)
 }
@@ -202,7 +229,7 @@ func TestAHeldMessageWhoseForwardOutcomeIsUnknownEndsAtTheStopAsUnknown(t *testi
 	cfg.roleForwards.keepHeldNow()
 	cfg.roleForwards.settled(t)
 
-	assertStopRuleEnd(t, harness, item, role, stopUnknownStatus)
+	assertStopRuleEnd(t, harness, item, role, roleStopUnknownStatus)
 	noException(t, probe)
 }
 
@@ -273,7 +300,7 @@ func TestAHeldMessageWhoseKeepOutcomeIsUnknownEndsAtTheStopAsUnknown(t *testing.
 			cfg.roleForwards.keepHeldNow()
 			cfg.roleForwards.settled(t)
 
-			assertStopRuleEnd(t, harness, item, role, stopUnknownStatus)
+			assertStopRuleEnd(t, harness, item, role, roleStopUnknownStatus)
 			logs := harness.logs.String()
 			held, ended := errorLinesOf(logs[:stoppedAt], item.EventID), errorLinesOf(logs[stoppedAt:], item.EventID)
 			if len(held) != 1 || held[0]["msg"] != roleHeldLine || len(ended) != 1 || ended[0]["msg"] != roleHeldUnkeptLine {
@@ -345,7 +372,7 @@ func TestAHeldMessageWhoseForwardIsStillInProcessEndsAtTheStopAsUnknown(t *testi
 			cfg.roleForwards.keepHeldNow()
 			cfg.roleForwards.settled(t)
 
-			assertStopRuleEnd(t, harness, item, role, stopUnknownStatus)
+			assertStopRuleEnd(t, harness, item, role, roleStopUnknownStatus)
 			noException(t, probe)
 		})
 	}

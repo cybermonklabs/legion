@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -127,5 +128,54 @@ func TestAWithdrawalReadsPlaceIsDroppedOnceTheDuplicateWindowHasPassed(t *testin
 	}
 	if again := read(first); again["next_sequence"] != left["next_sequence"] {
 		t.Fatalf("the first frame's read once its place was dropped stopped before %v, want %v: it starts at the frame again", again["next_sequence"], left["next_sequence"])
+	}
+}
+
+// A read that leaves its place drops every place left a whole duplicate window
+// (contracts.DeliveryDuplicateWindow) or more before it and keeps every place left later, however
+// far apart the places were left, and a place whose read stops again keeps the time it was first
+// left. The next read of a kept place starts where its last read stopped, and that of a dropped
+// place at its frame (from). Here a place left half a window after the first outlives the read
+// that drops the first, and a read a nanosecond short of a window after it, and is dropped by the
+// read a whole window after it was first left, beside places left later, which stay.
+func TestAWithdrawalReadDropsOnlyThePlacesLeftAWholeDuplicateWindowBeforeIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		start time.Time
+	}{
+		{"the listener's clock", time.Unix(1_800_000_000, 0)},
+		{"a clock starting at zero", time.Time{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const window = contracts.DeliveryDuplicateWindow
+			scans := newWithdrawalScans()
+			places := func(ids ...string) []uint64 {
+				next := make([]uint64, len(ids))
+				for i, id := range ids {
+					next[i] = scans.from(id, 1)
+				}
+				return next
+			}
+			want := func(when string, got, want []uint64) {
+				t.Helper()
+				if !slices.Equal(got, want) {
+					t.Fatalf("%s, the next reads start at %v, want %v (1: the frame, a place dropped)", when, got, want)
+				}
+			}
+
+			scans.stopped("first", 10, row.start)
+			scans.stopped("second", 20, row.start.Add(window/2))
+			scans.stopped("second", 21, row.start.Add(window-time.Nanosecond))
+			scans.stopped("third", 30, row.start.Add(window+time.Nanosecond))
+			want("a whole window after the first was left", places("first", "second", "third"), []uint64{1, 21, 30})
+
+			scans.stopped("fourth", 40, row.start.Add(window/2+window-time.Nanosecond))
+			want("a nanosecond short of a window after the second was first left", places("second", "third", "fourth"), []uint64{21, 30, 40})
+
+			scans.stopped("fifth", 50, row.start.Add(window/2+window))
+			want("a whole window after the second was first left", places("second", "third", "fourth", "fifth"), []uint64{1, 30, 40, 50})
+		})
 	}
 }

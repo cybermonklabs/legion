@@ -293,10 +293,12 @@ const streamFullPrefix = "envoy: the message bus refused the message because its
 // (bus.StreamRefusesMessage: a message or headers past the stream's maxima, a message too large for
 // the store, a sealed stream): a send, a publish, and the KV writes that go through writeStoreError
 // (POST /v1/roles/set, a session's registration, the interest routes, a session's clean stop,
-// DELETE /v1/sessions/<id>). It is neither the
-// bus-unavailable 503, since the bus answered, nor the full stream's, since no room makes the
-// stream take this message: it is refused however often and whenever it is sent, so the answer is
-// a 409 with no Retry-After. No client of ours sends it again at once: envoy-client sends a request
+// DELETE /v1/sessions/<id>), for which it is a sealed bucket, headers past the stream's maximum or
+// the store's refusal: a value past its bucket's largest value is bus.ErrTooLarge
+// (bus.KeyValue.tooLarge), which writeNATSError answers 413. It is neither the bus-unavailable
+// 503, since the bus answered, nor the full stream's, since no room makes the stream take this
+// message: it is refused however often and whenever it is sent, so the answer is a 409 with no
+// Retry-After. No client of ours sends it again at once: envoy-client sends a request
 // again only on a 5xx or a 408 (packages/envoy-client/src/transport.ts) and its tools show the 409
 // to the model, the Legion daemon ends the row it published with one ERROR
 // (notify.ErrStreamRefused, packages/daemon/internal/notify), Dispatch's send client reports it as
@@ -307,12 +309,13 @@ const streamFullPrefix = "envoy: the message bus refused the message because its
 // gives a 503, from one second doubling to thirty, since a session that stopped on it would only be
 // launched again into the same refusal (claimRoleAgainOnBusy,
 // packages/pi-shared/src/legion-claim-core.ts). Each lands once an operator unseals the bucket. 413
-// stays this listener's own payload bound (bus.ErrTooLarge), checked before anything is sent, and a
-// sealed or re-configured stream is not the caller's bytes being wrong. A publish to a role with no
-// live holder whose keep the stream refuses that way is not this answer: the keep is that route's
-// own give-up, and a keep a rule refuses is its no-holder 404 (roleSend.noHolder). The answer
-// carries listenerwire.CodeStreamRefused, which is what a caller reads it by; these words are for a
-// person reading the answer, and no caller matches them.
+// stays bus.ErrTooLarge's: this listener's own payload bound, checked before anything is sent, and
+// a KV value past its bucket's largest value; a sealed or re-configured stream is not the caller's
+// bytes being wrong. A publish to a role with no live holder whose keep the stream refuses that way
+// is not this answer: the keep is that route's own give-up, and a keep a rule refuses is its
+// no-holder 404 (roleSend.noHolder). The answer carries listenerwire.CodeStreamRefused, which is
+// what a caller reads it by; these words are for a person reading the answer, and no caller
+// matches them.
 const streamRefusedPrefix = "envoy: the message bus stream refused the message, and refuses it however often it is sent"
 
 // storedCopyUnreadablePrefix opens the body of the 503 a send, a topic publish or a role send is
@@ -456,7 +459,7 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 		prefix = streamFullPrefix
 	case inProcess:
 		prefix = earlierAttemptInProcessPrefix
-	case notSent(err):
+	case subjectNotDeployed(err):
 		prefix = notSentPrefix
 	}
 	if !stored && !full && !inProcess {
@@ -495,10 +498,10 @@ func mayHaveStored(err error) bool {
 	return errors.Is(err, bus.ErrUnacknowledged)
 }
 
-// notSent reports whether a send or publish that failed with err sent nothing: the bus refused its
-// message before anything went out (bus.ErrSubjectNotDeployed) and no earlier send of it went out
-// unanswered (mayHaveStored).
-func notSent(err error) bool {
+// subjectNotDeployed reports whether a send or publish that failed with err sent nothing because
+// the bus refused its message before anything went out (bus.ErrSubjectNotDeployed), and no earlier
+// send of it went out unanswered (mayHaveStored).
+func subjectNotDeployed(err error) bool {
 	return errors.Is(err, bus.ErrSubjectNotDeployed) && !mayHaveStored(err)
 }
 

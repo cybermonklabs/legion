@@ -3318,12 +3318,7 @@ func TestListenerDeliveryHandler_RoleForwardPublishErrorIsHeldAndForwardedAgain(
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const role = "forward-publish-error"
-	if err := harness.sessions.Put("ses_unreachable", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
-		t.Fatalf("register holder: %v", err)
-	}
-	if _, err := harness.registry.SetRole("ses_unreachable", "test-machine", role, false); err != nil {
-		t.Fatalf("claim role: %v", err)
-	}
+	claimFor(t, harness, role, "ses_unreachable")
 	const failures = 2
 	var forwards atomic.Int32
 	var msgIDs sync.Map
@@ -3341,18 +3336,10 @@ func TestListenerDeliveryHandler_RoleForwardPublishErrorIsHeldAndForwardedAgain(
 	cfg = wireTestRoleForwarder(t, cfg)
 	forwarder = cfg.roleForwards
 	handler := coreNATSDeliveryHandler(cfg)
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "forward-publish-error")
-	item.Payload = `{"type":"worker-queued"}`
-	probe, err := harness.client.Conn.SubscribeSync("notifications.envoy.exceptions." + item.Topic)
-	if err != nil {
-		t.Fatalf("subscribe exception probe: %v", err)
-	}
-	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	if err := harness.client.Conn.Flush(); err != nil {
-		t.Fatalf("flush exception probe: %v", err)
-	}
+	_, msg := laneMessage(t, role, "forward-publish-error")
+	probe := exceptionProbe(t, harness.client)
 
-	handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	handler(msg)
 	cfg.roleForwards.settled(t)
 
 	if got := forwards.Load(); got != failures+1 {
@@ -3366,15 +3353,13 @@ func TestListenerDeliveryHandler_RoleForwardPublishErrorIsHeldAndForwardedAgain(
 	if ids != 1 {
 		t.Fatalf("the forwards went out under %d Nats-Msg-Ids, want one, so the stream keeps one copy", ids)
 	}
-	if message, err := probe.NextMsg(250 * time.Millisecond); !errors.Is(err, natsgo.ErrTimeout) {
-		t.Fatalf("a held message published an exception (or the probe failed): %v %v", message, err)
-	}
+	noException(t, probe)
 	logs := harness.logs.String()
 	heldLines := linesIn(logs, roleHeldLine, nil)
 	if len(heldLines) != 1 || heldLines[0]["level"] != "ERROR" || heldLines[0]["attempt"] != float64(1) {
 		t.Fatalf("held lines %v, want one at ERROR for the first attempt and none for the %d after it:\n%s", heldLines, failures-1, logs)
 	}
-	if strings.Count(logs, `"msg":"listener role forwarded"`) != 1 || strings.Contains(logs, `"msg":"listener role forward failed"`) {
+	if strings.Count(logs, `"msg":"`+hourForwardLine+`"`) != 1 || strings.Contains(logs, `"msg":"listener role forward failed"`) {
 		t.Fatalf("want one forwarded line and no failed line:\n%s", logs)
 	}
 }
@@ -3389,12 +3374,7 @@ func TestListenerDeliveryHandler_RoleMessageHeldAtShutdownIsKept(t *testing.T) {
 	// Not parallel: roleForwarder.keepHeldNow gives the final forward and keep a shared 1.75 s deadline.
 	harness := newListenerDeliveryHarness(t)
 	const role = "held-at-shutdown"
-	if err := harness.sessions.Put("ses_held_at_shutdown", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
-		t.Fatalf("register holder: %v", err)
-	}
-	if _, err := harness.registry.SetRole("ses_held_at_shutdown", "test-machine", role, false); err != nil {
-		t.Fatalf("claim role: %v", err)
-	}
+	claimFor(t, harness, role, "ses_held_at_shutdown")
 	failed := make(chan struct{}, 1)
 	cfg := harness.config
 	cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
@@ -3406,17 +3386,16 @@ func TestListenerDeliveryHandler_RoleMessageHeldAtShutdownIsKept(t *testing.T) {
 	})
 	cfg = wireTestRoleForwarder(t, cfg)
 	handler := coreNATSDeliveryHandler(cfg)
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "held-at-shutdown")
-	item.Payload = `{"type":"worker-queued"}`
+	_, msg := laneMessage(t, role, "held-at-shutdown")
 
-	handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	handler(msg)
 	testwait.Receive(t, "the forward of the message the lane took", failed)
 	cfg.roleForwards.stopHolding()
 	cfg.roleForwards.keepHeldNow()
 	cfg.roleForwards.settled(t)
 
 	logs := harness.logs.String()
-	kept := logRecordsNamed(logs, "listener kept role message for the role's next holder", role)
+	kept := logRecordsNamed(logs, keptLine, role)
 	if len(kept) != 1 || kept[0]["reason"] != string(roleKeptAtShutdown) {
 		t.Fatalf("the kept lines for role %s are %v, want one naming the reason %s:\n%s", role, kept, roleKeptAtShutdown, logs)
 	}
@@ -3445,12 +3424,7 @@ func TestListenerDeliveryHandler_RoleMessageHeldToItsBoundIsForwardedOnceMoreUnt
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const role = "held-to-bound"
-	if err := harness.sessions.Put("ses_held_to_bound", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
-		t.Fatalf("register holder: %v", err)
-	}
-	if _, err := harness.registry.SetRole("ses_held_to_bound", "test-machine", role, false); err != nil {
-		t.Fatalf("claim role: %v", err)
-	}
+	claimFor(t, harness, role, "ses_held_to_bound")
 	var clock atomic.Int64
 	clock.Store(time.Now().UnixNano())
 	var forwards atomic.Int32
@@ -3467,17 +3441,16 @@ func TestListenerDeliveryHandler_RoleMessageHeldToItsBoundIsForwardedOnceMoreUnt
 	})
 	cfg = wireTestRoleForwarder(t, cfg)
 	handler := coreNATSDeliveryHandler(cfg)
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "held-to-bound")
-	item.Payload = `{"type":"worker-queued"}`
+	item, msg := laneMessage(t, role, "held-to-bound")
 
-	handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	handler(msg)
 	cfg.roleForwards.settled(t)
 
 	logs := harness.logs.String()
-	if kept := logRecordsNamed(logs, "listener kept role message for the role's next holder", role); len(kept) != 0 {
+	if kept := logRecordsNamed(logs, keptLine, role); len(kept) != 0 {
 		t.Fatalf("the kept lines for role %s are %v, want none: the forward that pinned the message may be stored:\n%s", role, kept, logs)
 	}
-	if got := countLogged(logs, "listener role forwarded", item.EventID); got != 1 {
+	if got := countLogged(logs, hourForwardLine, item.EventID); got != 1 {
 		t.Fatalf("the message was forwarded %d times, want once: its last forward once more at the bound:\n%s", got, logs)
 	}
 	if held := strings.Count(logs, `"msg":"`+roleHeldLine+`"`); held != 1 {
@@ -3507,12 +3480,7 @@ func TestListenerDeliveryHandler_TheLaneHandlerWaitsForASlotWhileEveryOneIsHeld(
 		role  = "held-to-capacity"
 		limit = 3
 	)
-	if err := harness.sessions.Put("ses_held_to_capacity", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
-		t.Fatalf("register holder: %v", err)
-	}
-	if _, err := harness.registry.SetRole("ses_held_to_capacity", "test-machine", role, false); err != nil {
-		t.Fatalf("claim role: %v", err)
-	}
+	claimFor(t, harness, role, "ses_held_to_capacity")
 	var down atomic.Bool
 	down.Store(true)
 	cfg := harness.config
@@ -3558,22 +3526,16 @@ func TestListenerDeliveryHandler_TheLaneHandlerWaitsForASlotWhileEveryOneIsHeld(
 	testwait.Receive(t, "the fourth message to take a slot after the held ones ended", fourth)
 	forwarder.settled(t)
 	for _, item := range items {
-		if got := countLogged(harness.logs.String(), "listener role forwarded", item.EventID); got != 1 {
+		if got := countLogged(harness.logs.String(), hourForwardLine, item.EventID); got != 1 {
 			t.Fatalf("message %s was forwarded %d times, want once:\n%s", item.EventID, got, harness.logs.String())
 		}
 	}
 }
 
-// countLogged counts the JSON records in logs whose msg is name and whose event_id is eventID.
+// countLogged counts the JSON records in logs whose msg is name and whose event_id is eventID
+// (linesIn).
 func countLogged(logs, name, eventID string) int {
-	count := 0
-	for line := range strings.SplitSeq(logs, "\n") {
-		var record map[string]any
-		if json.Unmarshal([]byte(line), &record) == nil && record["msg"] == name && record["event_id"] == eventID {
-			count++
-		}
-	}
-	return count
+	return len(linesIn(logs, name, map[string]any{"event_id": eventID}))
 }
 
 // TestListenerDeliveryHandler_RoleForwardRefusesUnadvertisedDeliveryMode proves the role lane
@@ -3711,7 +3673,7 @@ func TestListenerDeliveryHandler_RoleForwardDedupeSkipsCapabilityRecheckOnRedeli
 }
 
 // A forward error ends the message only under a rule no other attempt changes; every other error
-// leaves the stream's copy unknown, and the lane holds the message and forwards it again
+// leaves the delivery unfinished, and the lane holds the message and forwards it again
 // (roleForwardEnded). Each case fails the first forward with its error and lets a second one be
 // stored: an ending error is delivery_failed with one forward made, and a holding error is
 // delivered by the second forward with no exception. The stream's answers are wrapped as the bus's
@@ -3723,13 +3685,6 @@ func TestListenerDeliveryHandler_RoleForwardDedupeSkipsCapabilityRecheckOnRedeli
 // receipt_timeout.
 func TestListenerDeliveryHandler_RoleForwardFailureEndsOnlyUnderARule(t *testing.T) {
 	t.Parallel()
-	answered := func(status, code int, description string, names ...error) error {
-		var err error = &natsgo.APIError{Code: status, ErrorCode: natsgo.ErrorCode(code), Description: description}
-		for _, name := range names {
-			err = fmt.Errorf("%w: %w", name, err)
-		}
-		return fmt.Errorf("%w: %w", bus.ErrForwardNotStored, err)
-	}
 	noResponders := fmt.Errorf("%w: %w", bus.ErrForwardNotStored, natsgo.ErrNoResponders)
 	cases := []struct {
 		name       string
@@ -3748,17 +3703,17 @@ func TestListenerDeliveryHandler_RoleForwardFailureEndsOnlyUnderARule(t *testing
 		{"a publish not known to have been accepted", fmt.Errorf("%w: %w", bus.ErrForwardNotStored, bus.ErrPublishUnconfirmed), false, false},
 		{"no responders for a subject the stream captures, as a leader change answers", noResponders, false, false},
 		{"no responders for a subject the stream does not capture", noResponders, true, true},
-		{"a full stream", answered(503, 10077, "maximum bytes exceeded", bus.ErrStreamFull), false, false},
-		{"an id still in process under an earlier publish", answered(409, 10158, "duplicate message id is in process", bus.ErrDuplicateInProcess), false, false},
-		{"a store failure of a message limit", answered(503, 10077, "maximum messages exceeded"), false, false},
-		{"a closed store", answered(503, 10077, "store is closed"), false, false},
-		{"insufficient resources", answered(503, 10023, "insufficient resources"), false, false},
-		{"an account past its limits", answered(400, 10002, "resource limits exceeded for account"), false, false},
-		{"a clustered stream's sequence mismatch", answered(503, 10063, "expected stream sequence does not match"), false, false},
-		{"a message past the stream's maximum size", answered(400, 10054, "message size exceeds maximum allowed"), false, true},
-		{"headers past 64 KiB", answered(400, 10097, "header size exceeds maximum allowed of 64k"), false, true},
-		{"a message too large for the store", answered(503, 10077, "message too large"), false, true},
-		{"a sealed stream", answered(400, 10109, "invalid operation on sealed stream"), false, true},
+		{"a full stream", streamAnswered(503, 10077, "maximum bytes exceeded", bus.ErrStreamFull), false, false},
+		{"an id still in process under an earlier publish", streamAnswered(409, 10158, "duplicate message id is in process", bus.ErrDuplicateInProcess), false, false},
+		{"a store failure of a message limit", streamAnswered(503, 10077, "maximum messages exceeded"), false, false},
+		{"a closed store", streamAnswered(503, 10077, "store is closed"), false, false},
+		{"insufficient resources", streamAnswered(503, 10023, "insufficient resources"), false, false},
+		{"an account past its limits", streamAnswered(400, 10002, "resource limits exceeded for account"), false, false},
+		{"a clustered stream's sequence mismatch", streamAnswered(503, 10063, "expected stream sequence does not match"), false, false},
+		{"a message past the stream's maximum size", streamAnswered(400, 10054, "message size exceeds maximum allowed"), false, true},
+		{"headers past 64 KiB", streamAnswered(400, 10097, "header size exceeds maximum allowed of 64k"), false, true},
+		{"a message too large for the store", streamAnswered(503, 10077, "message too large"), false, true},
+		{"a sealed stream", streamAnswered(400, 10109, "invalid operation on sealed stream"), false, true},
 		{"a refused envelope", fmt.Errorf("forward: %w", bus.ErrRefused), false, true},
 		{"a denied subject", fmt.Errorf("forward: %w", bus.ErrPublishDenied), false, true},
 	}
@@ -3799,14 +3754,7 @@ func TestListenerDeliveryHandler_RoleForwardFailureEndsOnlyUnderARule(t *testing
 			handler := coreNATSDeliveryHandler(cfg)
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "forward-error-kind-"+role)
 			item.Payload = `{"type":"worker-queued"}`
-			probe, err := harness.client.Conn.SubscribeSync("notifications.envoy.exceptions." + item.Topic)
-			if err != nil {
-				t.Fatalf("subscribe exception probe: %v", err)
-			}
-			t.Cleanup(func() { _ = probe.Unsubscribe() })
-			if err := harness.client.Conn.Flush(); err != nil {
-				t.Fatalf("flush exception probe: %v", err)
-			}
+			probe := exceptionProbe(t, harness.client)
 
 			handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
 			cfg.roleForwards.settled(t)
@@ -3821,13 +3769,11 @@ func TestListenerDeliveryHandler_RoleForwardFailureEndsOnlyUnderARule(t *testing
 					t.Fatalf("want one failed line and no held line:\n%s", logs)
 				}
 			} else {
-				if message, err := probe.NextMsg(250 * time.Millisecond); !errors.Is(err, natsgo.ErrTimeout) {
-					t.Fatalf("a held message published an exception (or the probe failed): %v %v", message, err)
-				}
+				noException(t, probe)
 				if got := forwards.Load(); got != 2 {
 					t.Fatalf("forward attempts = %d, want 2: the held message is forwarded again", got)
 				}
-				if strings.Count(logs, `"msg":"`+roleHeldLine+`"`) != 1 || strings.Count(logs, `"msg":"listener role forwarded"`) != 1 || strings.Contains(logs, `"msg":"listener role forward failed"`) {
+				if strings.Count(logs, `"msg":"`+roleHeldLine+`"`) != 1 || strings.Count(logs, `"msg":"`+hourForwardLine+`"`) != 1 || strings.Contains(logs, `"msg":"listener role forward failed"`) {
 					t.Fatalf("want one held line, one forwarded line and no failed line:\n%s", logs)
 				}
 			}

@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// These rows name no symbol this change added, so each builds against the forwarder before it and
-// fails there for the reason it names.
-
 // A forward still queued behind its holder's worker when the listener stops is not made: it parks
 // with its slot, as a held message does, and is kept on its role's kept lane once the lane has
 // drained (keepHeldNow). The worker's first forward blocks in its publish, so the other four queue
@@ -32,12 +29,7 @@ func TestForwardsQueuedBehindAHoldersWorkerAtShutdownAreKeptAfterTheDrain(t *tes
 		holder   = "ses_queued_at_shutdown"
 		messages = 5
 	)
-	if err := harness.sessions.Put(holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
-		t.Fatalf("register holder: %v", err)
-	}
-	if _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
-		t.Fatalf("claim role: %v", err)
-	}
+	claimFor(t, harness, role, holder)
 	release := make(chan struct{})
 	var forwards atomic.Int32
 	cfg := harness.config
@@ -52,9 +44,9 @@ func TestForwardsQueuedBehindAHoldersWorkerAtShutdownAreKeptAfterTheDrain(t *tes
 	handler := coreNATSDeliveryHandler(cfg)
 	items := make([]contracts.Envelope, messages)
 	for i := range items {
-		items[i] = listenerTestEnvelope(contracts.RoleTopicPrefix+role, fmt.Sprintf("queued-at-shutdown-%d", i))
-		items[i].Payload = `{"type":"worker-queued"}`
-		handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, items[i])})
+		var msg *natsgo.Msg
+		items[i], msg = laneMessage(t, role, fmt.Sprintf("queued-at-shutdown-%d", i))
+		handler(msg)
 	}
 	queued := func() int {
 		forwarder.mu.Lock()
@@ -86,11 +78,11 @@ func TestForwardsQueuedBehindAHoldersWorkerAtShutdownAreKeptAfterTheDrain(t *tes
 	forwarder.settled(t)
 
 	logs := harness.logs.String()
-	if got := countLogged(logs, "listener role forwarded", items[0].EventID); got != 1 {
+	if got := countLogged(logs, hourForwardLine, items[0].EventID); got != 1 {
 		t.Fatalf("the first message was forwarded %d times, want 1:\n%s", got, logs)
 	}
 	for i, item := range items[1:] {
-		kept := linesIn(logs, "listener kept role message for the role's next holder", map[string]any{"event_id": item.EventID})
+		kept := linesIn(logs, keptLine, map[string]any{"event_id": item.EventID})
 		if len(kept) != 1 || kept[0]["reason"] != string(roleKeptAtShutdown) {
 			t.Fatalf("queued message %d %s: kept lines %v, want one naming %s:\n%s", i+1, item.EventID, kept, roleKeptAtShutdown, logs)
 		}
@@ -150,21 +142,15 @@ func TestARoleMessageWhoseStoredForwardLostItsAcknowledgementIsStoredOnceWhenThe
 		first  = "ses_first_holder"
 		second = "ses_second_holder"
 	)
-	if err := harness.sessions.Put(first, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
-		t.Fatalf("register the first holder: %v", err)
-	}
-	if _, err := harness.registry.SetRole(first, "test-machine", role, false); err != nil {
-		t.Fatalf("claim role: %v", err)
-	}
+	claimFor(t, harness, role, first)
 	var forwards atomic.Int32
 	cfg := harness.config
 	cfg.forwardRole = forwardLosingTheFirstAcknowledgement(harness.client, &forwards, func() { moveRole(t, harness, role, second) })
 	cfg = wireTestRoleForwarder(t, cfg)
 	handler := coreNATSDeliveryHandler(cfg)
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "moved-during-a-hold")
-	item.Payload = `{"type":"worker-queued"}`
+	_, msg := laneMessage(t, role, "moved-during-a-hold")
 
-	handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	handler(msg)
 	cfg.roleForwards.settled(t)
 
 	if got := forwards.Load(); got != 2 {
@@ -192,12 +178,7 @@ func TestAMessageWhoseForwardMayBeStoredEndsWithThatForwardAtTheStop(t *testing.
 		first  = "ses_first_at_the_stop"
 		second = "ses_second_at_the_stop"
 	)
-	if err := harness.sessions.Put(first, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
-		t.Fatalf("register the first holder: %v", err)
-	}
-	if _, err := harness.registry.SetRole(first, "test-machine", role, false); err != nil {
-		t.Fatalf("claim role: %v", err)
-	}
+	claimFor(t, harness, role, first)
 	var forwarder *roleForwarder
 	var forwards atomic.Int32
 	cfg := harness.config
@@ -208,10 +189,9 @@ func TestAMessageWhoseForwardMayBeStoredEndsWithThatForwardAtTheStop(t *testing.
 	cfg = wireTestRoleForwarder(t, cfg)
 	forwarder = cfg.roleForwards
 	handler := coreNATSDeliveryHandler(cfg)
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "stopped-during-a-hold")
-	item.Payload = `{"type":"worker-queued"}`
+	item, msg := laneMessage(t, role, "stopped-during-a-hold")
 
-	handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	handler(msg)
 	testwait.Until(t, "the first forward and the stop", func() (string, bool) {
 		made, stopped := forwards.Load(), forwarder.stopped()
 		return fmt.Sprintf("forwards %d, stopped %t", made, stopped), made == 1 && stopped
@@ -225,7 +205,7 @@ func TestAMessageWhoseForwardMayBeStoredEndsWithThatForwardAtTheStop(t *testing.
 	if atFirst != 1 || atSecond != 0 {
 		t.Fatalf("the stream holds %d copies for the first holder and %d for the second, want 1 and 0:\n%s", atFirst, atSecond, harness.logs.String())
 	}
-	if got := countLogged(harness.logs.String(), "listener role forwarded", item.EventID); got != 1 {
+	if got := countLogged(harness.logs.String(), hourForwardLine, item.EventID); got != 1 {
 		t.Fatalf("the message was forwarded %d times by its line, want 1: the last forward is acknowledged as the duplicate it is:\n%s", got, harness.logs.String())
 	}
 }

@@ -263,7 +263,7 @@ func TestPublishConfirmedReadsTheStateBeforeThePublish(t *testing.T) {
 	// No span of its own: an answer can come late on a loaded machine with nothing wrong. forgedWait,
 	// since publishConfirmed reads a context with no deadline (-timeout 0) as a spent window.
 	ctx := forgedWait(t)
-	err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, answered, false)
+	err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, answered)
 	if !errors.Is(err, ErrPublishDenied) {
 		t.Fatalf("a publish the server denied while it ran returned %v, want ErrPublishDenied", err)
 	}
@@ -354,6 +354,7 @@ func TestAForwardsWaitReturnsTheStreamsVerdict(t *testing.T) {
 // control is a forward no acknowledgement answers, whose wait after the same cancel is
 // ErrForwardNotStored wrapping the cancel.
 func TestAForwardsAcknowledgementDeliveredBeforeItsCancelSettlesIt(t *testing.T) {
+	t.Parallel()
 	start := func(t *testing.T, ack string) (*PendingForward, context.CancelFunc) {
 		t.Helper()
 		ctx, cancel := context.WithCancel(context.Background())
@@ -391,6 +392,7 @@ func TestAForwardsAcknowledgementDeliveredBeforeItsCancelSettlesIt(t *testing.T)
 // nats.ErrNoResponders. The control is a read that returns the window's own error, which next
 // answers as the window's end once no delivered reply is left.
 func TestAForwardsNoRespondersAnswerAtItsWindowsEndIsKept(t *testing.T) {
+	t.Parallel()
 	conn := answeringServer(t, "", "")
 	pending := func(t *testing.T) (*PendingForward, context.CancelFunc) {
 		t.Helper()
@@ -401,7 +403,7 @@ func TestAForwardsNoRespondersAnswerAtItsWindowsEndIsKept(t *testing.T) {
 		t.Cleanup(func() { _ = replies.Unsubscribe() })
 		window, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		t.Cleanup(cancel)
-		return &PendingForward{replies: replies, window: window, stopped: context.Background(), cancel: cancel}, cancel
+		return &PendingForward{replies: replies, window: window, caller: context.Background(), cancel: cancel}, cancel
 	}
 
 	answered, end := pending(t)

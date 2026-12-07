@@ -18,12 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The process rows of the stop rule (c-stop-process): each starts a listener process
-// (startRoleLaneListeners) against a NATS server behind the stall proxy (startStallProxy), has its
-// role lane hold role messages, stops it with SIGTERM, as a deploy does, and reads what the
-// stopped process left: the stream, the role's kept lane, each session's relay, the listener's
-// lines, the delivery exceptions, and the delivery outcome counter, which the process's last line
-// carries (shutdownListener), since the stop counts its ends once /metrics no longer serves.
+// The process rows of the stop rule: each starts a listener process (startRoleLaneListeners)
+// against a NATS server behind the stall proxy (startStallProxy), has its role lane hold role
+// messages, stops it with SIGTERM, as a deploy does, and reads what the stopped process left: the
+// stream, the role's kept lane, each session's relay, the listener's lines, the delivery
+// exceptions, and the delivery outcome counter, which the process's last line carries
+// (shutdownListener), since the stop counts its ends once /metrics no longer serves.
 //
 // The Legion daemon's notice consumer (packages/daemon/internal/daemon/notice_exceptions.go) is
 // in another Go module, under internal/, which this package cannot import, so no row runs it
@@ -176,7 +176,7 @@ func (r *stopRig) stopCounts(output string) map[string]int64 {
 	}
 	r.t.Logf("the stopped listener's delivery outcome counter:\n%s", strings.TrimSpace(delivered))
 	counts := map[string]int64{}
-	for _, status := range []string{stopUnstoredStatus, stopUnknownStatus, stopUntakenStatus} {
+	for _, status := range []string{roleStopUnstoredStatus, roleStopUnknownStatus, roleStopUntakenStatus} {
 		counts[status] = counterValue(r.t, delivered, fmt.Sprintf(`envoy_messages_delivered_total{delivery_status=%q}`, status))
 	}
 	return counts
@@ -189,7 +189,7 @@ func (r *stopRig) endsOf(item contracts.Envelope) (kept, forwarded int, stopRule
 		switch record["msg"] {
 		case keptLine:
 			kept++
-		case forwardedLine:
+		case hourForwardLine:
 			forwarded++
 		case roleHeldUnkeptLine:
 			stopRule = append(stopRule, record)
@@ -370,10 +370,10 @@ func TestAListenerProcessStoppedWithAFullStreamEndsEachKnownUnstoredMessageUnder
 			t.Fatalf("message %s ended kept %d times, forwarded %d times and under the stop rule %d times, want under the stop rule once; its lines: %v",
 				item.EventID, kept, forwarded, len(stopRule), listenerEventRecords(r.listener, item.EventID))
 		}
-		r.requireStopRuleLine(item, stopRule[0], stopUnstoredStatus)
+		r.requireStopRuleLine(item, stopRule[0], roleStopUnstoredStatus)
 	}
-	if counts := r.stopCounts(output); counts[stopUnstoredStatus] != stopRowMessages || counts[stopUnknownStatus] != -1 || counts[stopUntakenStatus] != -1 {
-		t.Fatalf("the delivery outcome counter counts %v (-1: never counted), want %s %d and nothing else of the stop rule", counts, stopUnstoredStatus, stopRowMessages)
+	if counts := r.stopCounts(output); counts[roleStopUnstoredStatus] != stopRowMessages || counts[roleStopUnknownStatus] != -1 || counts[roleStopUntakenStatus] != -1 {
+		t.Fatalf("the delivery outcome counter counts %v (-1: never counted), want %s %d and nothing else of the stop rule", counts, roleStopUnstoredStatus, stopRowMessages)
 	}
 	exceptions := r.publishedExceptions()
 	excepted := map[string]int{}
@@ -403,7 +403,7 @@ func TestAListenerProcessStoppedWithAFullStreamEndsEachKnownUnstoredMessageUnder
 // not stalled: each is forwarded before the stop. That message ends with one ERROR line and the
 // count stop_unknown of 1, and the listener publishes no exception at all; the holder's relay
 // delivers the copy the stream stored once. A listener that counts every stop end as unstored
-// (plant K14) publishes delivery_failed for it.
+// publishes delivery_failed for it.
 func TestAListenerProcessStoppedWhileAForwardsOutcomeIsUnknownSendsNoDeliveryFailed(t *testing.T) {
 	// Not parallel: each held message ends under the stop's 1.75 s deadline (roleForwarder.keepBy), which listener processes beside it would spend.
 	r := newStopRig(t, "stop-forward-unknown", nil, true)
@@ -429,15 +429,15 @@ func TestAListenerProcessStoppedWhileAForwardsOutcomeIsUnknownSendsNoDeliveryFai
 		t.Fatalf("the message whose forward's outcome is unknown ended kept %d times, forwarded %d times and under the stop rule %d times, want under the stop rule once; its lines: %v",
 			kept, forwarded, len(stopRule), listenerEventRecords(r.listener, unknown.EventID))
 	}
-	r.requireStopRuleLine(unknown, stopRule[0], stopUnknownStatus)
+	r.requireStopRuleLine(unknown, stopRule[0], roleStopUnknownStatus)
 	for _, item := range items[1:] {
 		if kept, forwarded, stopRule := r.endsOf(item); kept != 0 || forwarded != 1 || len(stopRule) != 0 {
 			t.Fatalf("message %s ended kept %d times, forwarded %d times and under the stop rule %d times, want forwarded once; its lines: %v",
 				item.EventID, kept, forwarded, len(stopRule), listenerEventRecords(r.listener, item.EventID))
 		}
 	}
-	if counts := r.stopCounts(output); counts[stopUnknownStatus] != 1 || counts[stopUnstoredStatus] != -1 || counts[stopUntakenStatus] != -1 {
-		t.Fatalf("the delivery outcome counter counts %v (-1: never counted), want %s 1 and nothing else of the stop rule", counts, stopUnknownStatus)
+	if counts := r.stopCounts(output); counts[roleStopUnknownStatus] != 1 || counts[roleStopUnstoredStatus] != -1 || counts[roleStopUntakenStatus] != -1 {
+		t.Fatalf("the delivery outcome counter counts %v (-1: never counted), want %s 1 and nothing else of the stop rule", counts, roleStopUnknownStatus)
 	}
 	if exceptions := r.publishedExceptions(); len(exceptions) != 0 {
 		t.Fatalf("the listener published %d delivery exceptions, want none: %v", len(exceptions), exceptions)
@@ -462,7 +462,7 @@ func TestAListenerProcessStoppedWhileAForwardsOutcomeIsUnknownSendsNoDeliveryFai
 // all; the other 11 are kept once the stall is lifted. Once the stopped listener is gone, a session
 // that takes the role through another listener is handed the role's kept lane, and its relay
 // delivers each kept copy once, that message's among them. A listener that counts every stop end
-// as unstored (plant K14) publishes delivery_failed for it.
+// as unstored publishes delivery_failed for it.
 func TestAListenerProcessStoppedWhileAKeepsOutcomeIsUnknownSendsNoDeliveryFailed(t *testing.T) {
 	// Not parallel: each held message ends under the stop's 1.75 s deadline (roleForwarder.keepBy), which listener processes beside it would spend.
 	r := newStopRig(t, "stop-keep-unknown", nil, false)
@@ -489,12 +489,12 @@ func TestAListenerProcessStoppedWhileAKeepsOutcomeIsUnknownSendsNoDeliveryFailed
 		t.Fatalf("the message whose keep's outcome is unknown ended kept %d times, forwarded %d times and under the stop rule %d times, want under the stop rule once; its lines: %v",
 			kept, forwarded, len(stopRule), listenerEventRecords(r.listener, unknown.EventID))
 	}
-	r.requireStopRuleLine(unknown, stopRule[0], stopUnknownStatus)
+	r.requireStopRuleLine(unknown, stopRule[0], roleStopUnknownStatus)
 	for _, item := range items[1:] {
 		r.requireKeptOnce(item)
 	}
-	if counts := r.stopCounts(output); counts[stopUnknownStatus] != 1 || counts[stopUnstoredStatus] != -1 || counts[stopUntakenStatus] != -1 {
-		t.Fatalf("the delivery outcome counter counts %v (-1: never counted), want %s 1 and nothing else of the stop rule", counts, stopUnknownStatus)
+	if counts := r.stopCounts(output); counts[roleStopUnknownStatus] != 1 || counts[roleStopUnstoredStatus] != -1 || counts[roleStopUntakenStatus] != -1 {
+		t.Fatalf("the delivery outcome counter counts %v (-1: never counted), want %s 1 and nothing else of the stop rule", counts, roleStopUnknownStatus)
 	}
 	if exceptions := r.publishedExceptions(); len(exceptions) != 0 {
 		t.Fatalf("the listener published %d delivery exceptions, want none: %v", len(exceptions), exceptions)
@@ -553,16 +553,16 @@ func TestAListenerProcessStoppedWithRoleMessagesItsDrainLeavesUntakenCountsThem(
 	output := r.stop()
 
 	undrained := linesIn(output, roleLaneUndrainedLine, nil)
-	if len(undrained) != 1 || undrained[0]["level"] != "ERROR" || undrained[0]["delivery_status"] != stopUntakenStatus {
-		t.Fatalf("the drain's lines are %v, want one at ERROR as %s:\n%s", undrained, stopUntakenStatus, output)
+	if len(undrained) != 1 || undrained[0]["level"] != "ERROR" || undrained[0]["delivery_status"] != roleStopUntakenStatus {
+		t.Fatalf("the drain's lines are %v, want one at ERROR as %s:\n%s", undrained, roleStopUntakenStatus, output)
 	}
 	pending, _ := undrained[0]["pending"].(float64)
 	if pending < 1 {
 		t.Fatalf("the drain left %v messages untaken, want some: the handler was held past it:\n%s", undrained[0]["pending"], output)
 	}
 	counts := r.stopCounts(output)
-	if counts[stopUntakenStatus] != int64(pending) || counts[stopUnstoredStatus] != -1 {
-		t.Fatalf("the delivery outcome counter counts %v (-1: never counted), want %s %d, the drain's own count, and no %s", counts, stopUntakenStatus, int64(pending), stopUnstoredStatus)
+	if counts[roleStopUntakenStatus] != int64(pending) || counts[roleStopUnstoredStatus] != -1 {
+		t.Fatalf("the delivery outcome counter counts %v (-1: never counted), want %s %d, the drain's own count, and no %s", counts, roleStopUntakenStatus, int64(pending), roleStopUnstoredStatus)
 	}
 	untaken, unended := 0, 0
 	for _, item := range items {
@@ -577,7 +577,7 @@ func TestAListenerProcessStoppedWithRoleMessagesItsDrainLeavesUntakenCountsThem(
 		case kept+forwarded+len(stopRule) == 0:
 			unended++
 		case len(stopRule) == 1:
-			r.requireStopRuleLine(item, stopRule[0], stopUnknownStatus)
+			r.requireStopRuleLine(item, stopRule[0], roleStopUnknownStatus)
 		default:
 			t.Errorf("message %s ended kept %d times, forwarded %d times and under the stop rule %d times, want under the stop rule once", item.EventID, kept, forwarded, len(stopRule))
 		}

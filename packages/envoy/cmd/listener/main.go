@@ -987,6 +987,11 @@ type webhookRoute struct {
 // (webhook.BodyBudget), by route path, so a sustained fill of the budget shows as a rate.
 const webhookBodyRefusedMetric = "envoy_webhook_body_refused_total"
 
+// messagesDeliveredMetric is the delivery outcome counter, by delivery_status: the name main
+// registers it under and the name the shutdown's last line reads its series by
+// (metrics.Registry.Text), which answers nothing for a name it does not know.
+const messagesDeliveredMetric = "envoy_messages_delivered_total"
+
 // webhookRoutes lists the webhook routes the configuration enables. main registers the paths
 // before NATS is up, so they answer 503 while it connects, and builds the handlers once NATS and,
 // for the GitHub route, the CI store are open.
@@ -1447,7 +1452,7 @@ func main() {
 		edge = grant
 	}
 	messagesReceived := met.NewCounter("envoy_messages_received_total", "Total messages received by the listener")
-	messagesDelivered := met.NewCounter("envoy_messages_delivered_total", "Total message delivery attempts")
+	messagesDelivered := met.NewCounter(messagesDeliveredMetric, "Total message delivery attempts")
 	messagesNAKed := met.NewCounter("envoy_messages_naked_total", "Total messages NAK'd for retry")
 	// What a box under load does to its sessions, counted where it happens: the records the
 	// session reaper took away and the messages they still had stored, the sends this listener
@@ -2573,6 +2578,6 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 	// stop_untaken on envoy_messages_delivered_total) once the HTTP server, which serves /metrics,
 	// has stopped, so no scrape reads them: the last line carries the counter's series as /metrics
 	// would serve them.
-	logger.Info("envoy-listener shutdown complete", slog.String("delivered", string(parts.metrics.Text("envoy_messages_delivered_total"))))
+	logger.Info("envoy-listener shutdown complete", slog.String("delivered", string(parts.metrics.Text(messagesDeliveredMetric))))
 	os.Exit(1)
 }

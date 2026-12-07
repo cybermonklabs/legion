@@ -376,7 +376,7 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, subjec
 	}
 	replied := false
 	defer func() { endReplies(replies, replied && lifeCurrent(life)) }()
-	err = c.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Reply: inbox, Data: data}, conn.PublishMsg, false)
+	err = c.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Reply: inbox, Data: data}, conn.PublishMsg)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		return nil, err
 	}
@@ -457,7 +457,7 @@ func (c *Client) RequestCore(ctx context.Context, subject, reply string, header 
 	}
 	replied := false
 	defer func() { endReplies(subscription, replied && lifeCurrent(life)) }()
-	err = c.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Reply: reply, Header: header}, conn.PublishMsg, false)
+	err = c.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Reply: reply, Header: header}, conn.PublishMsg)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		return nil, err
 	}

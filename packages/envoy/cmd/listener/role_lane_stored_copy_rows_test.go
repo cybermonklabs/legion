@@ -1,15 +1,13 @@
 package main
 
-// The rows of six faults a read-only review found in the role lane's paths for a stored copy of a
-// role message: a read for a frame's withdrawal mark that ran out its bound, a withdrawal while the
-// role's claim still names the holder, and the session relay's send of a withdrawn frame to a
+// These rows check the role lane's paths for a stored copy of a role message: a read for a frame's
+// withdrawal mark that ran out its bound, a withdrawal while the role's claim still names the
+// holder, and the session relay's send of a withdrawn frame to a
 // holder that claimed its role back; a keep after a forward once more whose outcome is unknown; a
 // delivery_failed for a message an earlier forward of which may be stored; a duplicate whose
 // withdrawal read failed and that was then resolved to another holder; and a withdrawal after an
-// acknowledgement that ran past the stop. Each names no symbol its fix adds, so it builds against
-// the lane before the fix and fails there for the reason it names. The row of a keep a rule
-// refuses at the stop holds the stop's branch of the refusal's end (roleForwarder.endRefused),
-// which those fixes added; its control is the head with that branch publishing the exception.
+// acknowledgement that ran past the stop. The row of a keep a rule refuses at the stop holds the
+// stop's branch of the refusal's end (roleForwarder.endRefused).
 
 import (
 	"context"
@@ -248,8 +246,8 @@ func TestAMessageWhoseForwardOnceMoreAtTheStopIsUnknownIsNotKept(t *testing.T) {
 		t.Fatalf("the kept lane holds %d copies of %s, want the take-over's alone:\n%s", copies, item.EventID, rig.harness.logs.String())
 	}
 	ends := linesIn(rig.harness.logs.String(), roleHeldUnkeptLine, map[string]any{"event_id": item.EventID})
-	if len(ends) != 1 || ends[0]["delivery_status"] != stopUnknownStatus {
-		t.Fatalf("the stop rule's lines for %s are %v, want one naming %s:\n%s", item.EventID, ends, stopUnknownStatus, rig.harness.logs.String())
+	if len(ends) != 1 || ends[0]["delivery_status"] != roleStopUnknownStatus {
+		t.Fatalf("the stop rule's lines for %s are %v, want one naming %s:\n%s", item.EventID, ends, roleStopUnknownStatus, rig.harness.logs.String())
 	}
 }
 
@@ -292,7 +290,7 @@ func TestALaterRefusalOfAMessageWhoseEarlierForwardMayBeStoredSendsNoDeliveryFai
 	if failed := countLogged(logs, "listener role forward failed", item.EventID); failed != 0 {
 		t.Fatalf("the message ended as a failed forward %d times, want none: its first forward may be stored:\n%s", failed, logs)
 	}
-	assertStopRuleEnd(t, rig.harness, item, role, stopUnknownStatus)
+	assertStopRuleEnd(t, rig.harness, item, role, roleStopUnknownStatus)
 	noException(t, probe)
 }
 
@@ -406,7 +404,7 @@ func TestAnAcknowledgedForwardWhoseWithdrawalStallsAtTheStopEndsBeforeTheDrainsW
 	ended := time.Now()
 
 	logs := harness.logs.String()
-	if got := countLogged(logs, "listener role forwarded", item.EventID) + endsOf(logs, item.EventID); got != 1 {
+	if got := countLogged(logs, hourForwardLine, item.EventID) + endsOf(logs, item.EventID); got != 1 {
 		t.Fatalf("the message ended %d times, want once: forwarded, kept, or the line that it was not:\n%s", got, logs)
 	}
 	if ended.After(waitEnds) {
@@ -552,8 +550,8 @@ func TestARefusedKeepAtTheStopOfAMessageWhoseEarlierForwardMayBeStoredEndsUnderT
 		t.Fatalf("the lane made %d forwards, want 2: the first and the same one once more before the pin drops:\n%s", got, logs)
 	}
 	ends := linesIn(logs, roleHeldUnkeptLine, map[string]any{"event_id": item.EventID})
-	if len(ends) != 1 || ends[0]["level"] != "ERROR" || ends[0]["delivery_status"] != stopUnknownStatus || !strings.Contains(fmt.Sprint(ends[0]["error"]), bus.ErrPublishDenied.Error()) {
-		t.Fatalf("the stop rule's lines for %s are %v, want one at ERROR naming %s and the grant's refusal:\n%s", item.EventID, ends, stopUnknownStatus, logs)
+	if len(ends) != 1 || ends[0]["level"] != "ERROR" || ends[0]["delivery_status"] != roleStopUnknownStatus || !strings.Contains(fmt.Sprint(ends[0]["error"]), bus.ErrPublishDenied.Error()) {
+		t.Fatalf("the stop rule's lines for %s are %v, want one at ERROR naming %s and the grant's refusal:\n%s", item.EventID, ends, roleStopUnknownStatus, logs)
 	}
 	var atTheStop []string
 	for line := range strings.SplitSeq(logs[stoppedAt.Load():], "\n") {
@@ -566,8 +564,8 @@ func TestARefusedKeepAtTheStopOfAMessageWhoseEarlierForwardMayBeStoredEndsUnderT
 		t.Fatalf("the message logged %d ERROR lines after the stop, %q, want one, the stop rule's:\n%s", len(atTheStop), atTheStop, logs)
 	}
 	body := metricsBody(t, r.harness)
-	if unknown, unstored := counterValue(t, body, deliveredSeries(stopUnknownStatus)), counterValue(t, body, deliveredSeries(stopUnstoredStatus)); unknown != 1 || unstored != -1 {
-		t.Fatalf("the delivery outcome counter counts %s %d and %s %d (-1: never counted), want 1 and none:\n%s", stopUnknownStatus, unknown, stopUnstoredStatus, unstored, body)
+	if unknown, unstored := counterValue(t, body, deliveredSeries(roleStopUnknownStatus)), counterValue(t, body, deliveredSeries(roleStopUnstoredStatus)); unknown != 1 || unstored != -1 {
+		t.Fatalf("the delivery outcome counter counts %s %d and %s %d (-1: never counted), want 1 and none:\n%s", roleStopUnknownStatus, unknown, roleStopUnstoredStatus, unstored, body)
 	}
 	if failed := countLogged(logs, "listener role holder is not live", item.EventID) + countLogged(logs, "listener role forward failed", item.EventID); failed != 0 {
 		t.Fatalf("the message ended as a failure %d times beside the stop rule, want none: a copy of it may be stored:\n%s", failed, logs)
@@ -614,7 +612,7 @@ func TestAMessagePinnedToAHolderWithNoRecordHoldsItsSlotUntilTheRecordIsBack(t *
 	waitFor(t, "the lane to say its slots are full", func() bool {
 		return len(linesIn(r.harness.logs.String(), roleLaneFullLine, nil)) == 1
 	})
-	if ended := countLogged(r.harness.logs.String(), "listener role forwarded", first.EventID) + endsOf(r.harness.logs.String(), first.EventID); ended != 0 {
+	if ended := countLogged(r.harness.logs.String(), hourForwardLine, first.EventID) + endsOf(r.harness.logs.String(), first.EventID); ended != 0 {
 		t.Fatalf("the first message ended %d times while its holder had no record, want none:\n%s", ended, r.harness.logs.String())
 	}
 	if err := r.harness.sessions.Put(r.first, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
@@ -625,7 +623,7 @@ func TestAMessagePinnedToAHolderWithNoRecordHoldsItsSlotUntilTheRecordIsBack(t *
 
 	logs := r.harness.logs.String()
 	for _, item := range []contracts.Envelope{first, second} {
-		if got := countLogged(logs, "listener role forwarded", item.EventID); got != 1 {
+		if got := countLogged(logs, hourForwardLine, item.EventID); got != 1 {
 			t.Fatalf("message %s was forwarded %d times, want once:\n%s", item.EventID, got, logs)
 		}
 		if got := endsOf(logs, item.EventID); got != 0 {

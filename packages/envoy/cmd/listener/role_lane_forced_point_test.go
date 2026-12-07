@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -31,8 +32,8 @@ import (
 // the server stores a forward whose window ended before its flush was answered; and "lose" writes
 // that one operation nowhere and passes every byte after it, so the connection stays up, the
 // client's flush is answered, and the server never sees that publish: a forward lost on its way
-// with no fault the client can see but the acknowledgement that does not come. "lose" is row 130's
-// forced point (TestRoleLaneForwardsOneRoleWithoutDelayingAnother); the other three are
+// with no fault the client can see but the acknowledgement that does not come. "lose" is the
+// forced point of TestRoleLaneForwardsOneRoleWithoutDelayingAnother; the other three are
 // TestRoleLaneForcedPointDeliversEveryRoleMessage's.
 const forcedPointModeEnv = "ROLE_LANE_FORCED_MODE"
 
@@ -145,7 +146,7 @@ func startProxyOf(t *testing.T, uri, mode string, answers bool) *forcedProxy {
 	if err != nil || server.Host == "" {
 		t.Fatalf("read the NATS URL %q: %v", uri, err)
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the forced-point proxy: %v", err)
 	}
@@ -278,13 +279,13 @@ func (p *forcedProxy) join(client net.Conn) {
 
 // roleOutcomeLines are the lines that end the role lane's handling of one message.
 var roleOutcomeLines = map[string]bool{
-	"listener role forwarded":                               true,
-	"listener role forward failed":                          true,
-	"listener kept role message for the role's next holder": true,
-	"listener role has no holder":                           true,
-	"listener role holder is not live":                      true,
-	"listener role dedupe skip":                             true,
-	"listener skip role echo":                               true,
+	hourForwardLine:                    true,
+	"listener role forward failed":     true,
+	keptLine:                           true,
+	"listener role has no holder":      true,
+	"listener role holder is not live": true,
+	"listener role dedupe skip":        true,
+	"listener skip role echo":          true,
 }
 
 // listenerEventRecords returns the listener's JSON records that name eventID.
@@ -417,9 +418,9 @@ func TestRoleLaneForcedPointDeliversEveryRoleMessage(t *testing.T) {
 		forwarded, kept, failed := false, false, false
 		for _, record := range listenerEventRecords(listener, eventID) {
 			switch record["msg"] {
-			case "listener role forwarded":
+			case hourForwardLine:
 				forwarded = true
-			case "listener kept role message for the role's next holder":
+			case keptLine:
 				kept = true
 			case "listener role forward failed":
 				failed = true
@@ -518,9 +519,9 @@ func TestRoleLaneForcedPointDeliversEveryRoleMessage(t *testing.T) {
 	topic := contracts.RoleTopicPrefix + role
 	onRole := func(record map[string]any) bool { return record["topic"] == topic }
 	received := countRecords(listener, "listener received", onRole)
-	forwarded := countRecords(listener, "listener role forwarded", onRole)
+	forwarded := countRecords(listener, hourForwardLine, onRole)
 	failed := countRecords(listener, "listener role forward failed", onRole)
-	kept := countRecords(listener, "listener kept role message for the role's next holder", onRole)
+	kept := countRecords(listener, keptLine, onRole)
 	t.Logf("mode %q, forced point reached %d time(s): published %d; listener received %d, forwarded %d, forward failed %d, kept %d; stream stores %d on the holder's agent subject and %d on the role's kept lane; relay delivered %d, live frames %d, delivery exceptions %d; envoy_role_forwards_outstanding %d",
 		mode, proxy.firedCount(), messages, received, forwarded, failed, kept, stored, keptLane, len(relayed), len(live), len(excepted), metricValue(t.Context(), t, listener, "envoy_role_forwards_outstanding"))
 	for i, item := range published {

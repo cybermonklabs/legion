@@ -21,25 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The first four rows of this file. TestAForwardWhoseOutcomeComesLateInTheDrainsWaitEndsBeforeIt names no
-// symbol the stop context's rounds added, so it builds against the forwarder before them and fails
-// there for the reason it names. TestAHeldRetryInItsClaimReadAtTheStopEndsBeforeTheDrainsWait and
-// TestAForwardResolvedAgainOnItsWorkerAtTheStopEndsBeforeTheDrainsWait read the claim through the
-// delivery configuration's claim store (cfg.claims, added at 106f8d769f), and the first of them
-// checks the cut keep's line (roleKeepCutLine, added at 106f8d769f); their controls are the head
-// with the delivery off the handler under context.Background() - the hold timer's, then publish's,
-// as it was at 106f8d769f for a queued forward resolved again.
-// TestAKeepARuleRefusesAtTheStopIsLoggedAsAFailure holds that a keep a rule refuses while the stop
-// cancels its caller is logged at ERROR, and its control that one whose failure holds the message
-// is the cut line at INFO; it fails at 106f8d769f, which logged both at INFO.
-//
-// The last three rows hold that the stop cuts a forward in flight. TestAForwardWhoseAcknowledgementIsLateAtTheStopEndsForwarded
-// and TestAForwardWhosePublishIsHeldAtTheStopEndsWithTheMessageBehindIt stand in for the bus with a
-// seam that waits as it does, until its context or its window ends; their control is the head with
-// the worker's forward under context.Background(), as at 9e1535310a, where each ends with an ERROR
-// that a message was not kept. TestARoleForwardOverTheBusEndsAtItsContextsCancel drives the real
-// forward (startRoleForward over the bus), whose control is its uncancelled forward.
-
 // keepThatNeverAnswers is a keep whose publish NATS never answers: it waits for its context to
 // end and fails with the context's error, as a keep over a connection whose replies are lost does.
 func keepThatNeverAnswers(ctx context.Context, _ string, _ contracts.Envelope, _ string) (bus.StoredAck, error) {
@@ -190,7 +171,7 @@ func TestAStopDuringTheDeployedStreamReadEndsTheReadAtTheStop(t *testing.T) {
 	if got := countLogged(logs, "listener role forward failed", item.EventID); got != 0 {
 		t.Fatalf("the message was given up as a failed forward %d times, want it held:\n%s", got, logs)
 	}
-	if got := countLogged(logs, "listener role forwarded", item.EventID); got != 1 || endsOf(logs, item.EventID) != 0 {
+	if got := countLogged(logs, hourForwardLine, item.EventID); got != 1 || endsOf(logs, item.EventID) != 0 {
 		t.Fatalf("the message was forwarded once more %d times and kept or not %d times, want forwarded once: the read the stop should cut ran on past the stop's share:\n%s", got, endsOf(logs, item.EventID), logs)
 	}
 	if ended.After(waitEnds) {
@@ -327,7 +308,7 @@ func TestAForwardResolvedAgainOnItsWorkerAtTheStopEndsBeforeTheDrainsWait(t *tes
 	close(release)
 	testwait.Receive(t, "the queued forward's resolution again to start its claim read", claims.entered)
 	waitFor(t, "the first message to end forwarded", func() bool {
-		return countLogged(harness.logs.String(), "listener role forwarded", first.EventID) == 1
+		return countLogged(harness.logs.String(), hourForwardLine, first.EventID) == 1
 	})
 	forwarder.stopHolding()
 	waitEnds := forwarder.keepHeldNow()
@@ -382,9 +363,6 @@ func TestAKeepARuleRefusesAtTheStopIsLoggedAsAFailure(t *testing.T) {
 		})
 	}
 }
-
-// forwardedLine is the line of a role forward the stream acknowledged (finishRoleForward).
-const forwardedLine = "listener role forwarded"
 
 // noErrorLines fails t when logs holds a record at ERROR: a forward the stop cut ends forwarded
 // or kept, and neither is an error.
@@ -454,7 +432,7 @@ func TestAForwardWhoseAcknowledgementIsLateAtTheStopEndsForwarded(t *testing.T) 
 	if len(made) != 2 || made[0] != made[1] {
 		t.Fatalf("the lane made the forwards %v, want two under one Nats-Msg-Id: the cut one and its forward once more to the same holder:\n%s", made, logs)
 	}
-	if got := countLogged(logs, forwardedLine, item.EventID); got != 1 {
+	if got := countLogged(logs, hourForwardLine, item.EventID); got != 1 {
 		t.Fatalf("the message was forwarded %d times, want once, by its forward once more:\n%s", got, logs)
 	}
 	if got := endsOf(logs, item.EventID); got != 0 {
@@ -594,7 +572,7 @@ func TestAForwardWhosePublishIsHeldAtTheStopEndsWithTheMessageBehindIt(t *testin
 	if len(made) != 2 || made[0] != made[1] {
 		t.Fatalf("the lane made the forwards %v, want two under one Nats-Msg-Id: the cut publish and its forward once more, and none of the message behind it:\n%s", made, logs)
 	}
-	if got := countLogged(logs, forwardedLine, first.EventID); got != 1 {
+	if got := countLogged(logs, hourForwardLine, first.EventID); got != 1 {
 		t.Fatalf("the first message was forwarded %d times, want once, by its forward once more:\n%s", got, logs)
 	}
 	if got := countLogged(logs, keptLine, behind.EventID); got != 1 {

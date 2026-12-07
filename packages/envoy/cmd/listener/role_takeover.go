@@ -160,12 +160,21 @@ func warnTakeoverUnrecorded(logger *logging.Logger, role, claimant string, err e
 // own dedupe key (takenFrameDedupeKey) and message id (takenFrameMsgID).
 const keptFrameMark = ":frame:"
 
+// frameForwardKey is the dedupe key of a frame stored on a session's own subject without the
+// forward mark (contracts.RoleForwardDedupePrefix): the key a takeover's copy of the frame
+// (takenFrameDedupeKey), its message id (takenFrameMsgID) and its withdrawal mark (withdrawnFrame)
+// are made from, so every writer of the copy or the mark and every reader of the mark names the
+// frame by the one key.
+func frameForwardKey(dedupeKey string) string {
+	return strings.TrimPrefix(dedupeKey, contracts.RoleForwardDedupePrefix)
+}
+
 // takenFrameMsgID is the message id the copy of the frame stored at seq goes to role's kept lane
-// under: bus.KeptMsgID of the frame's dedupe key without the forward mark, then keptFrameMark and
-// seq. A second copy of the same frame - by a pass that stopped, by the sweep, by another listener,
-// or by the relay of a previous holder that came back - is a duplicate the stream stores once, and
-// the sequence keeps the id apart from every earlier kept copy of the same message, so no copy is
-// dropped as a repeat of one that went to another holder.
+// under: bus.KeptMsgID of the frame's dedupe key without the forward mark (frameForwardKey), then
+// keptFrameMark and seq. A second copy of the same frame - by a pass that stopped, by the sweep, by
+// another listener, or by the relay of a previous holder that came back - is a duplicate the stream
+// stores once, and the sequence keeps the id apart from every earlier kept copy of the same
+// message, so no copy is dropped as a repeat of one that went to another holder.
 func takenFrameMsgID(dedupeKey, role string, seq uint64) string {
 	return bus.KeptMsgID(dedupeKey, role) + keptFrameMark + strconv.FormatUint(seq, 10)
 }
@@ -956,7 +965,7 @@ func takenFrame(data []byte, role, previous string, handover bool) (roleFrame, t
 // the walk tells Dispatch of its end as it tells of the copy it was forwarded from
 // (bus.KeptCopyDispatchDelivery).
 func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, seq uint64) (bus.StoredAck, error) {
-	key := strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
+	key := frameForwardKey(item.DedupeKey)
 	kept := item
 	kept.DedupeKey = takenFrameDedupeKey(key, seq)
 	msgID := takenFrameMsgID(key, role, seq)
@@ -1046,10 +1055,11 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 // message id that a takeover pass's copy and the session relay's copy of that frame take
 // (takenFrameMsgID, keepTakenRoleFrame), and reports whether it withdrew the frame. It reads no
 // claim: each caller reads one first and publishes the mark only while it names a session other
-// than the frame's holder, or none (decision D) - withdrawLateForward, and the role lane's end of
-// a message pinned to a holder whose session has no record, before the message's keep or its
-// forward to another holder (judgeStoredForward). So the stream decides, in its own store of
-// whichever comes first, which one stands:
+// than the frame's holder, or none, since a holder the claim still names reads the frame from its
+// own subject - withdrawLateForward, and the role lane's end of a message pinned to a holder whose
+// session has no record, before the message's keep or its forward to another holder
+// (judgeStoredForward). So the stream decides, in its own store of whichever comes first, which
+// one stands:
 //   - A mark stored first leaves no copy of the frame to store while the stream remembers the id
 //     (contracts.DeliveryDuplicateWindow, 72 hours, longer than any takeover record's life,
 //     takeoverRecordLife): withdrawn. The sender's retry, or the role lane's next forward, resolves
@@ -1079,7 +1089,7 @@ func publishWithdrawalMark(ctx context.Context, cfg listenerDeliveryHandlerConfi
 	if cfg.edge != nil {
 		return false, errors.New("an edge listener cannot write a withdrawal mark")
 	}
-	key := strings.TrimPrefix(forwarded.DedupeKey, contracts.RoleForwardDedupePrefix)
+	key := frameForwardKey(forwarded.DedupeKey)
 	mark := withdrawnFrame(forwarded, key, seq)
 	subject := bus.KeptRoleSubject(role)
 	msgID := takenFrameMsgID(key, role, seq)
@@ -1291,12 +1301,12 @@ func relayFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	if err != nil || dedupeKey == "" {
 		return false, nil
 	}
-	return withdrawalMarkAfter(ctx, cfg, strings.TrimPrefix(dedupeKey, contracts.RoleForwardDedupePrefix), frame.role, seq, eventID)
+	return withdrawalMarkAfter(ctx, cfg, frameForwardKey(dedupeKey), frame.role, seq, eventID)
 }
 
 // relayCopyFrame is the session relay's copy of a frame (keepTakenRoleFrame) within
 // roleKeepPublishWindow, armed on the delivery configuration's clock as a keep's is
-// (keepRoleMessage), or the error the relayCopy seam forces.
+// (keepRoleMessageAt), or the error the relayCopy seam forces.
 func relayCopyFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, seq uint64) error {
 	if refuse := cfg.takeoverFaults.faults().relayCopy; refuse != nil {
 		if err := refuse(role, seq); err != nil {

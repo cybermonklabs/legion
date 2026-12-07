@@ -218,6 +218,7 @@ func TestStartRequestStoredToIsBoundedByItsWindowWhenTheFlushTimesOut(t *testing
 // answer can end the wait first. The control is the same forward with no cancel, which waits out its
 // window and ends without the cancel's error.
 func TestAForwardsWaitEndsAtItsContextsCancel(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	client, err := bus.ConnectOwningStream([]string{uri})
 	if err != nil {
@@ -268,6 +269,7 @@ func TestAForwardsWaitEndsAtItsContextsCancel(t *testing.T) {
 // forward arrive, and the row cancels then. The control is a context cancelled before the call,
 // whose forward is never published and is ErrNotSent.
 func TestAForwardsPublishEndsAtItsContextsCancel(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	proxy := testnats.StartProxy(t, uri)
 	client, err := bus.ConnectOwningStream([]string{proxy.URL()})
@@ -296,7 +298,7 @@ func TestAForwardsPublishEndsAtItsContextsCancel(t *testing.T) {
 		_, err := client.StartRequestStoredTo(ctx, subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window)
 		published <- err
 	}()
-	if _, err := arrived.NextMsgWithContext(t.Context()); err != nil {
+	if _, err := arrived.NextMsgWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("the forward never reached the server: %v", err)
 	}
 	started := time.Now()

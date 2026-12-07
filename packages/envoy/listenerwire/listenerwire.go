@@ -172,7 +172,9 @@ const CodeMalformedRecord = "malformed_record"
 // CodeStreamRefused is the code of the 409 a send, a publish or a store write gets when the message
 // bus stream refuses the message itself, however often it is sent: a message or headers past the
 // stream's maxima, a message too large for the store, a sealed stream (bus.StreamRefusesMessage),
-// with no send of it that may have stored it. A caller reads the refusal by this code, never by the
+// with no send of it that may have stored it. A store write gets it for a sealed bucket, headers
+// past the stream's maximum or the store's refusal; a value past its bucket's largest value is the
+// listener's 413 instead (bus.ErrTooLarge). A caller reads the refusal by this code, never by the
 // error's words: the Legion daemon ends the outbox row it published (notify.ErrStreamRefused), and
 // a Legion session's role claim is made again on the wait it gives a 503
 // (claimRoleAgainOnBusy, packages/pi-shared/src/legion-claim-core.ts, whose STREAM_REFUSED_CODE a

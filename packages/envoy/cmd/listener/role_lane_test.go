@@ -513,8 +513,8 @@ func TestRoleLaneForwardsAndStoresEachRoleMessageOnceAcrossTwoListeners(t *testi
 // "role lane: <n> of 400 messages received", which c-field-shape reads
 // (scripts/e2e/role-lane-field-shape.sh). With ROLE_LANE_P99_REPORT_ONLY set and not empty, the
 // row prints its p99 verdict as "p99 verdict (reported only): ..." and does not fail on it; with
-// it unset or empty, the p99 bound fails the row. With ROLE_LANE_FORCED_MODE=lose, row 130's
-// forced control, each listener runs behind a forced-point proxy of its own (forcedProxy), armed
+// it unset or empty, the p99 bound fails the row. With ROLE_LANE_FORCED_MODE=lose, the forced
+// control, each listener runs behind a forced-point proxy of its own (forcedProxy), armed
 // at its first forward to the live holder's agent subject, which it loses: a lane that gives up a
 // forward whose acknowledgement never came loses that message, and the row stops at the
 // gathering's wait.

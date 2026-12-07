@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -16,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// These rows name no symbol this change added, so each builds against the head before it
-// (cdcd3a8d77) and fails there for the reason it names.
 
 // pinRig is one listener's role lane over a delivery harness whose role is claimed by first, a
 // live session.
@@ -31,12 +27,7 @@ type pinRig struct {
 func newPinRig(t *testing.T, role, first string) pinRig {
 	t.Helper()
 	harness := newListenerDeliveryHarness(t)
-	if err := harness.sessions.Put(first, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
-		t.Fatalf("register %s: %v", first, err)
-	}
-	if _, err := harness.registry.SetRole(first, "test-machine", role, false); err != nil {
-		t.Fatalf("claim %s for %s: %v", role, first, err)
-	}
+	claimFor(t, harness, role, first)
 	return pinRig{harness: harness, role: role, first: first}
 }
 
@@ -86,9 +77,8 @@ func (r pinRig) deliver(t *testing.T, eventID string, forward func(context.Conte
 	cfg := r.harness.config
 	cfg.forwardRole = forward
 	cfg = wireTestRoleForwarder(t, cfg)
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+r.role, eventID)
-	item.Payload = `{"type":"worker-queued"}`
-	coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	item, msg := laneMessage(t, r.role, eventID)
+	coreNATSDeliveryHandler(cfg)(msg)
 	cfg.roleForwards.settled(t)
 	return item
 }
@@ -239,9 +229,10 @@ func TestAPinnedMessageWhoseHolderIsGoneReachesTheNewHolder(t *testing.T) {
 // copies the first holder's copy now; a successor's claim would write one whose passes copy it
 // beside the kept one. So before the pin drops the same forward is made once more, which the
 // stream drops as the duplicate it is, and its copy is withdrawn, since the claim names no session
-// (decision D): the kept copy is the message's only one. A lane that kept the pin forwards it to the
-// first holder's subject again and keeps nothing, so no later holder ever gets it. A claim that
-// still names the holder keeps the pin instead
+// and a frame is withdrawn only while the claim names another session or none: the kept copy is
+// the message's only one. A lane that kept the pin forwards it to the first holder's subject again
+// and keeps nothing, so no later holder ever gets it. A claim that still names the holder keeps
+// the pin instead
 // (TestAHolderWhoseRecordIsLostWhileItKeepsItsClaimReceivesTheMessageOnce).
 func TestAPinnedMessageWhoseHolderIsGoneWithNoSuccessorIsKept(t *testing.T) {
 	t.Parallel()
@@ -252,7 +243,7 @@ func TestAPinnedMessageWhoseHolderIsGoneWithNoSuccessorIsKept(t *testing.T) {
 		r.deleteClaim(t)
 	}))
 
-	kept := linesIn(r.harness.logs.String(), "listener kept role message for the role's next holder", map[string]any{"event_id": item.EventID})
+	kept := linesIn(r.harness.logs.String(), keptLine, map[string]any{"event_id": item.EventID})
 	if len(kept) != 1 || kept[0]["reason"] != string(roleKeptUnclaimed) {
 		t.Fatalf("kept lines %v, want one naming %s:\n%s", kept, roleKeptUnclaimed, r.harness.logs.String())
 	}
@@ -288,9 +279,8 @@ func TestAPinnedMessageWhoseHolderIsGoneIsKeptAtTheStop(t *testing.T) {
 	})
 	cfg = wireTestRoleForwarder(t, cfg)
 	forwarder = cfg.roleForwards
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+r.role, "pin-stored-gone-stop")
-	item.Payload = `{"type":"worker-queued"}`
-	coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	item, msg := laneMessage(t, r.role, "pin-stored-gone-stop")
+	coreNATSDeliveryHandler(cfg)(msg)
 	testwait.Until(t, "the first forward and the stop", func() (string, bool) {
 		made, stopped := forwards.Load(), forwarder.stopped()
 		return fmt.Sprintf("forwards %d, stopped %t", made, stopped), made == 1 && stopped
@@ -298,7 +288,7 @@ func TestAPinnedMessageWhoseHolderIsGoneIsKeptAtTheStop(t *testing.T) {
 	forwarder.keepHeldNow()
 	forwarder.settled(t)
 
-	kept := linesIn(r.harness.logs.String(), "listener kept role message for the role's next holder", map[string]any{"event_id": item.EventID})
+	kept := linesIn(r.harness.logs.String(), keptLine, map[string]any{"event_id": item.EventID})
 	if len(kept) != 1 || kept[0]["reason"] != string(roleKeptAtShutdown) {
 		t.Fatalf("kept lines %v, want one naming %s:\n%s", kept, roleKeptAtShutdown, r.harness.logs.String())
 	}

@@ -10,7 +10,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -44,12 +43,7 @@ func TestRoleLaneDrainKeepsEveryMessageWhileEverySlotIsHeld(t *testing.T) {
 		limit    = 8
 		messages = 40
 	)
-	if err := harness.sessions.Put("ses_drain_every_slot", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
-		t.Fatalf("register holder: %v", err)
-	}
-	if _, err := harness.registry.SetRole("ses_drain_every_slot", "test-machine", role, false); err != nil {
-		t.Fatalf("claim role: %v", err)
-	}
+	claimFor(t, harness, role, "ses_drain_every_slot")
 	cfg := harness.config
 	cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
 		return fmt.Errorf("%w: the connection was not back before the window ended", bus.ErrNotSent)
@@ -86,7 +80,7 @@ func TestRoleLaneDrainKeepsEveryMessageWhileEverySlotIsHeld(t *testing.T) {
 	// stream stores the keeps on the kept lane in the order they were made, and its sequence says
 	// so to the message.
 	keptAt := func(item contracts.Envelope) uint64 {
-		kept := linesIn(logs, "listener kept role message for the role's next holder", map[string]any{"event_id": item.EventID})
+		kept := linesIn(logs, keptLine, map[string]any{"event_id": item.EventID})
 		if len(kept) != 1 {
 			t.Fatalf("message %s has kept lines %v, want one:\n%s", item.EventID, kept, logs)
 		}
@@ -106,7 +100,7 @@ func TestRoleLaneDrainKeepsEveryMessageWhileEverySlotIsHeld(t *testing.T) {
 		}
 	}
 	for i, item := range published {
-		kept := linesIn(logs, "listener kept role message for the role's next holder", map[string]any{"role": role, "event_id": item.EventID})
+		kept := linesIn(logs, keptLine, map[string]any{"role": role, "event_id": item.EventID})
 		if len(kept) != 1 || kept[0]["reason"] != string(roleKeptAtShutdown) {
 			t.Fatalf("message %d %s: kept lines %v, want one naming %s:\n%s", i, item.EventID, kept, roleKeptAtShutdown, logs)
 		}
@@ -170,12 +164,7 @@ func TestAHeldRoleMessageIsKeptOnlyOnceTheLaneHasDrained(t *testing.T) {
 	// Not parallel: roleForwarder.keepHeldNow gives the parked message's keep a shared 1.75 s deadline.
 	harness := newListenerDeliveryHarness(t)
 	const role = "parked-until-drained"
-	if err := harness.sessions.Put("ses_parked", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
-		t.Fatalf("register holder: %v", err)
-	}
-	if _, err := harness.registry.SetRole("ses_parked", "test-machine", role, false); err != nil {
-		t.Fatalf("claim role: %v", err)
-	}
+	claimFor(t, harness, role, "ses_parked")
 	cfg := harness.config
 	cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
 		return fmt.Errorf("%w: the connection was not back before the window ended", bus.ErrNotSent)
@@ -183,10 +172,9 @@ func TestAHeldRoleMessageIsKeptOnlyOnceTheLaneHasDrained(t *testing.T) {
 	forwarder := newRoleForwarderLimited(cfg, 1)
 	cfg.roleForwards = forwarder
 	handler := coreNATSDeliveryHandler(cfg)
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "parked-until-drained")
-	item.Payload = `{"type":"worker-queued"}`
+	item, msg := laneMessage(t, role, "parked-until-drained")
 
-	handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	handler(msg)
 	waitFor(t, "the message to be held", func() bool {
 		return countLogged(harness.logs.String(), roleHeldLine, item.EventID) >= 1
 	})
@@ -205,7 +193,7 @@ func TestAHeldRoleMessageIsKeptOnlyOnceTheLaneHasDrained(t *testing.T) {
 		t.Fatal("the parked messages were released to keep before the lane drained")
 	default:
 	}
-	if kept := countLogged(harness.logs.String(), "listener kept role message for the role's next holder", item.EventID); kept != 0 {
+	if kept := countLogged(harness.logs.String(), keptLine, item.EventID); kept != 0 {
 		t.Fatalf("the held message was kept %d times after the stop, before the lane drained:\n%s", kept, harness.logs.String())
 	}
 	if outstanding := forwarder.outstanding(); outstanding != 1 {
@@ -216,7 +204,7 @@ func TestAHeldRoleMessageIsKeptOnlyOnceTheLaneHasDrained(t *testing.T) {
 	forwarder.keepHeldNow()
 	forwarder.settled(t)
 
-	kept := linesIn(harness.logs.String(), "listener kept role message for the role's next holder", map[string]any{"event_id": item.EventID})
+	kept := linesIn(harness.logs.String(), keptLine, map[string]any{"event_id": item.EventID})
 	if len(kept) != 1 || kept[0]["reason"] != string(roleKeptAtShutdown) {
 		t.Fatalf("the kept lines for %s are %v, want one naming %s:\n%s", item.EventID, kept, roleKeptAtShutdown, harness.logs.String())
 	}

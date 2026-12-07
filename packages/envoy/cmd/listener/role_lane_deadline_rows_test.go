@@ -19,23 +19,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// These rows name no symbol this change added, so each builds against the forwarder before it and
-// fails there for the reason it names. The row that needs the stop's own shares is in
-// role_lane_stop_share_test.go.
+// The row that needs the stop's own shares is in role_lane_stop_share_test.go.
 
 // keptLine is the line of a message the role lane kept on its role's kept lane
 // (keepRoleLaneMessage).
 const keptLine = "listener kept role message for the role's next holder"
 
-// claimFor registers holder as a live session and gives it role.
+// claimFor registers holder as a live session and gives it role (claimRoleWith).
 func claimFor(t *testing.T, harness listenerDeliveryHarness, role, holder string) {
 	t.Helper()
-	if err := harness.sessions.Put(holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
-		t.Fatalf("register %s: %v", holder, err)
-	}
-	if _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
-		t.Fatalf("claim %s for %s: %v", role, holder, err)
-	}
+	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 }
 
 // laneMessage is one role message on role's lane, which every forward path takes as a new message.
@@ -201,7 +194,7 @@ func TestAHeldMessageWhoseWaitEndsPastItsBoundMakesNoForward(t *testing.T) {
 			if got := forwards.Load(); got != 1 {
 				t.Fatalf("the lane made %d forwards, want only the first: none starts past the hold bound:\n%s", got, logs)
 			}
-			if got := countLogged(logs, "listener role forwarded", item.EventID); got != 0 {
+			if got := countLogged(logs, hourForwardLine, item.EventID); got != 0 {
 				t.Fatalf("the message was forwarded %d times past its bound, want none:\n%s", got, logs)
 			}
 			kept := linesIn(logs, keptLine, map[string]any{"event_id": item.EventID})
@@ -215,8 +208,8 @@ func TestAHeldMessageWhoseWaitEndsPastItsBoundMakesNoForward(t *testing.T) {
 				t.Fatalf("kept lines %v, want none: the forward that pinned the message may be stored:\n%s", kept, logs)
 			}
 			ends := linesIn(logs, roleHeldUnkeptLine, map[string]any{"event_id": item.EventID})
-			if len(ends) != 1 || ends[0]["delivery_status"] != stopUnknownStatus || ends[0]["no_forward"] == nil {
-				t.Fatalf("the stop rule's lines %v, want one naming %s and why no forward was made:\n%s", ends, stopUnknownStatus, logs)
+			if len(ends) != 1 || ends[0]["delivery_status"] != roleStopUnknownStatus || ends[0]["no_forward"] == nil {
+				t.Fatalf("the stop rule's lines %v, want one naming %s and why no forward was made:\n%s", ends, roleStopUnknownStatus, logs)
 			}
 		})
 	}
@@ -261,7 +254,7 @@ func TestAForwardQueuedPastItsBoundIsKeptNotMade(t *testing.T) {
 	if got := forwards.Load(); got != 1 {
 		t.Fatalf("the lane made %d forwards, want only the first, started inside the bound:\n%s", got, logs)
 	}
-	if got := countLogged(logs, "listener role forwarded", first.EventID); got != 1 {
+	if got := countLogged(logs, hourForwardLine, first.EventID); got != 1 {
 		t.Fatalf("the first message was forwarded %d times, want 1:\n%s", got, logs)
 	}
 	if kept := linesIn(logs, keptLine, map[string]any{"event_id": second.EventID, "reason": string(roleKeptPastHoldBound)}); len(kept) != 1 {

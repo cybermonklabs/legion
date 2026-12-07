@@ -349,7 +349,9 @@ func kvAnswer(key any, err error) error {
 
 // jsStreamMessageExceedsMaximum is nats-server's code for a message larger than its stream takes
 // (JSStreamMessageExceedsMaximumErr): for a bucket, a value past the bucket's largest value
-// (nats.KeyValueConfig.MaxValueSize). nats.go names no constant for it.
+// (nats.KeyValueConfig.MaxValueSize). nats.go v1.55.0's nats package, whose *nats.APIError the bus
+// reads it from, names no constant for it; its jetstream package names it as a code of its own
+// ErrorCode type (jetstream.JSErrCodeStreamMessageExceedsMaximum).
 const jsStreamMessageExceedsMaximum = 10054
 
 // MaxPayload is the largest message, headers and value together, that the server this handle's

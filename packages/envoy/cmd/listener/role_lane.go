@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -196,6 +197,20 @@ type roleHeld struct {
 // stored was withdrawn, or the pinned holder's copy reaches nobody and was withdrawn first.
 func (h *roleHeld) unpin() {
 	h.pinned, h.resolvedAt, h.frameUnsettled = "", time.Time{}, false
+}
+
+// pin pins the message to forward's holder, with the resolution of that forward, once the outcome
+// of forward is unknown and it may be stored: every later attempt is that forward again
+// (pinnedForward), until unpin.
+func (h *roleHeld) pin(forward roleForward) {
+	h.pinned, h.resolvedAt = forward.sessionID, forward.resolvedAt
+}
+
+// pinnedForward is item's forward to the holder the message is pinned to (pinned), carrying the
+// resolution of the forward that set the pin (resolvedAt) and the message's place among the
+// messages the lane holds: the same forward again, under the same Nats-Msg-Id (roleForward.msgID).
+func (h roleHeld) pinnedForward(item contracts.Envelope) roleForward {
+	return roleForward{item: item, sessionID: h.pinned, resolvedAt: h.resolvedAt, held: h}
 }
 
 // copyPossible reports whether an earlier answer to a forward or a keep of the message left a
@@ -572,10 +587,11 @@ const roleStoredCopyLine = "listener judged a role forward's stored copy by its 
 // through a takeover, and the role's claim is read first. A claim that still names the holder
 // leaves the copy as it is, neither withdrawn nor counted delivered (errPinnedHolderClaims): the
 // holder reads its own subject once its record is back, and a mark under its own claim would
-// strand the copy (decision D), so the message stays held, pinned to it, with no keep and no
-// forward to another holder while the claim names it. While the claim names another session and
-// an unfinished takeover record of the role from that holder stands (takeoverCopiesFrom), a copy
-// stored in time is that takeover's to copy and the message's delivery. Main's takeover delivers
+// strand the copy, so a frame is withdrawn only while the role's claim names another session or
+// none: the message stays held, pinned to it, with no keep and no forward to another holder while
+// the claim names it. While the claim names another session and an unfinished takeover record of
+// the role from that holder stands (takeoverCopiesFrom), a copy stored in time is that takeover's
+// to copy and the message's delivery. Main's takeover delivers
 // none otherwise - with the claim naming none no record exists, and with no unfinished record no
 // pass copies anything - and a successor's later claim writes a record whose passes would copy the
 // copy beside the message's keep. So the copy is withdrawn first (publishWithdrawalMark), and the
@@ -592,15 +608,18 @@ const roleStoredCopyLine = "listener judged a role forward's stored copy by its 
 // judgement under way and the message parks for the stop's end, and the share of the stop's
 // deadline at that end (forwardPinnedOnceMore), so no step of it outlives that share.
 func judgeStoredForward(ctx context.Context, cfg listenerDeliveryHandlerConfig, forward roleForward, ack bus.StoredAck, holderGone bool) (storedVerdict, error) {
+	meets := forward.meetsEarlierFrame(ack, holderGone)
+	var late bool
+	if !meets {
+		if late = forwardStoredLate(cfg, forward); !late && !holderGone {
+			return storedDelivered, nil
+		}
+	}
 	role, _ := roleOfLaneTopic(forward.item.Topic)
 	subject := contracts.LegacyAgentSubject(forward.sessionID)
 	forwarded := forward.forwarded()
-	if forward.meetsEarlierFrame(ack, holderGone) {
+	if meets {
 		return storedDelivered, forwardPastLateFrame(ctx, cfg, role, subject, forwarded, forward.msgID(subject), ack.Sequence)
-	}
-	late := forwardStoredLate(cfg, forward)
-	if !late && !holderGone {
-		return storedDelivered, nil
 	}
 	if late && ack.Duplicate {
 		readCtx, cancelRead := context.WithTimeout(ctx, roleForwardTimeout)
@@ -713,7 +732,7 @@ func (f *roleForwarder) finishStored(forward roleForward, ack bus.StoredAck) {
 	case err != nil:
 		f.cfg.attemptCache.Clear(forward.item.DedupeKey, forward.sessionID)
 		held.frameUnsettled = held.frameUnsettled || forward.meetsEarlierFrame(ack, false)
-		held.pinned, held.resolvedAt = forward.sessionID, forward.resolvedAt
+		held.pin(forward)
 		f.hold(forward.item, forward.sessionID, held, err)
 	case verdict == storedWithdrawn:
 		f.cfg.attemptCache.Clear(forward.item.DedupeKey, forward.sessionID)
@@ -745,16 +764,12 @@ func (f *roleForwarder) finishStored(forward roleForward, ack bus.StoredAck) {
 // a forward runs past the stop, and its message parks at once, with all of keepBy's share for its
 // end.
 func (f *roleForwarder) finish(forward roleForward, err error) {
-	readWindow := roleForwardTimeout
-	if f.stopped() {
-		readWindow = 0
-	}
-	if err != nil && !roleForwardEnded(f.stopCtx, f.cfg.readStreamCaptures, contracts.LegacyAgentSubject(forward.sessionID), err, readWindow) {
+	if err != nil && !roleForwardEnded(f.stopCtx, f.cfg.readStreamCaptures, contracts.LegacyAgentSubject(forward.sessionID), err, f.streamReadWindow()) {
 		f.cfg.attemptCache.Clear(forward.item.DedupeKey, forward.sessionID)
 		held := forward.held
 		held.forwardAnswered(err)
 		if forwardMayBeStored(err) {
-			held.pinned, held.resolvedAt = forward.sessionID, forward.resolvedAt
+			held.pin(forward)
 		}
 		f.hold(forward.item, forward.sessionID, held, err)
 		return
@@ -763,14 +778,24 @@ func (f *roleForwarder) finish(forward roleForward, err error) {
 	f.release()
 }
 
+// streamReadWindow is the window of the read of the deployed stream that can end a forward for good
+// (roleForwardEnded): roleForwardTimeout while the listener runs, and none once it has stopped
+// (stopHolding), so no read is made after the stop and the message holds and parks.
+func (f *roleForwarder) streamReadWindow() time.Duration {
+	if f.stopped() {
+		return 0
+	}
+	return roleForwardTimeout
+}
+
 // endForward reports forward's end, err from its publish or its wait, as finishRoleForward does,
 // for a forward the stream acknowledged or one an error ends for good (roleForwardEnded). A
 // refusal under a rule proves that this forward stored nothing, and nothing of an earlier one: a
 // message an earlier answer of which left a stored copy possible (roleHeld.copyPossible) is not
-// reported lost (R6). While the listener runs it ends as a failed forward with no exception
-// (finishRoleForward), and at the stop under the stop rule, as stop_unknown with its one ERROR line
-// (endUnderTheStopRule). Every other refusal is the delivery_failed a stale holder is answered
-// with.
+// reported lost (R6 of dispatch://INFRA-8449). While the listener runs it ends as a failed forward
+// with no exception (finishRoleForward), and at the stop under the stop rule, as stop_unknown with
+// its one ERROR line (endUnderTheStopRule). Every other refusal is the delivery_failed a stale
+// holder is answered with.
 func (f *roleForwarder) endForward(forward roleForward, err error) {
 	if err != nil && f.stopped() && forward.held.copyPossible() {
 		f.endRefusedAtTheStop(forward.item, forward.held, err)
@@ -782,10 +807,11 @@ func (f *roleForwarder) endForward(forward roleForward, err error) {
 // endRefused ends item, which a rule refused on its way to a holder - a keep a rule refuses, or a
 // holder that does not take its delivery mode - with outcome, its end and the exception that tells
 // its sender, as endForward ends a forward's refusal: a message an earlier answer of which left a
-// stored copy possible (roleHeld.copyPossible) publishes no exception (R6), since the refusal
-// proves nothing of that copy, which its holder may read. While the listener runs it ends as
-// outcome says with no exception, and at the stop under the stop rule as stop_unknown, with cause,
-// the refusal, on its line. An outcome with no exception - an echo, a repeat - ends as it is.
+// stored copy possible (roleHeld.copyPossible) publishes no exception (R6 of
+// dispatch://INFRA-8449), since the refusal proves nothing of that copy, which its holder may
+// read. While the listener runs it ends as outcome says with no exception, and at the stop under
+// the stop rule as stop_unknown, with cause, the refusal, on its line. An outcome with no
+// exception - an echo, a repeat - ends as it is.
 func (f *roleForwarder) endRefused(item contracts.Envelope, held roleHeld, cause error, outcome deliveryOutcome) {
 	if outcome.exceptionReason != "" && held.copyPossible() {
 		if f.stopped() {
@@ -800,12 +826,11 @@ func (f *roleForwarder) endRefused(item contracts.Envelope, held roleHeld, cause
 // endRefusedAtTheStop ends item, refused under a rule at the stop with cause while a stored copy
 // of it may stand, under the stop rule (endUnderTheStopRule), as stop_unknown.
 func (f *roleForwarder) endRefusedAtTheStop(item contracts.Envelope, held roleHeld, cause error) {
-	role, _ := roleOfLaneTopic(item.Topic)
 	attrs := []slog.Attr{slog.String("reason", string(roleKeptAtShutdown)), slog.Int("attempts", held.attempts)}
 	if cause != nil {
 		attrs = append(attrs, slog.String("error", cause.Error()))
 	}
-	f.endUnderTheStopRule(item, held, role, cause, attrs)
+	f.endUnderTheStopRule(item, held, cause, attrs)
 }
 
 // forwardMayBeStored reports whether a forward that ended on err, which no rule ends
@@ -817,10 +842,14 @@ func (f *roleForwarder) endRefusedAtTheStop(item contracts.Envelope, held roleHe
 // may one a send of which went out unanswered (mayHaveStored). A forward that left nothing on the
 // wire otherwise (bus.ErrNotSent: the window spent before the publish, the connection not back,
 // the reply inbox not subscribed, nats.go's refusal to write it) was not stored. Nor was one the
-// stream answered with its error, or one the server answered no responders: nothing took it.
-// Every other error - a flush that failed or ran out after the publish, a publish not known to
-// have been accepted, an acknowledgement that did not come, a reply read that failed - leaves it
-// unknown, so the forward may have been stored.
+// stream answered with its error, or one the server answered no responders: the server writes
+// that 503 only when no subscription took the publish (nats-server v2.15.1, server/client.go,
+// processInboundClientMsg, under !didDeliver), so no stream stored it, and nats.go's JetStream
+// publish retries that status alone before it answers nats.ErrNoStreamResponse (nats.go v1.55.0,
+// js.go, PublishMsg) - the rule the stop rule reads too (forwardProvesNoCopy). Every other error
+// - a flush that failed or ran out after the publish, a publish not known to have been accepted,
+// an acknowledgement that did not come, a reply read that failed - leaves it unknown, so the
+// forward may have been stored.
 func forwardMayBeStored(err error) bool {
 	if errors.Is(err, bus.ErrDuplicateInProcess) || earlierAttemptInProcess(err) || mayHaveStored(err) {
 		return true
@@ -833,8 +862,9 @@ func forwardMayBeStored(err error) bool {
 }
 
 // pinnedHolderStands reports whether the session a held message is pinned to still has a session
-// record, read within ctx and roleHolderReadTimeout from the leader of the session bucket's stream
-// (session.SessionRegistry.RefreshFromLeader), never from this listener's cache of it, which
+// record, read within ctx and roleHolderReadTimeout, timed on the configuration's clock (cfg.clk),
+// from the leader of the session bucket's stream (bucketSessionEntry,
+// session.SessionRegistry.RefreshFromLeader), never from this listener's cache of it, which
 // trails a deletion, nor from whichever copy of the bucket a direct get reaches, which can answer
 // a record it has not applied yet as missing. A session with a record has its own consumer, which
 // delivers a copy the stream stored on its agent subject; a session without one has none, so a
@@ -843,9 +873,7 @@ func forwardMayBeStored(err error) bool {
 // holder a second copy of a message the pinned holder already has. nats.ErrKeyNotFound is the
 // registry's word that no record stands; any other error is a read that did not answer.
 func pinnedHolderStands(ctx context.Context, cfg listenerDeliveryHandlerConfig, sessionID string) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, roleHolderReadTimeout)
-	defer cancel()
-	_, err := cfg.sessions.RefreshFromLeader(ctx, sessionID)
+	_, err := bucketSessionEntry(ctx, cfg.clk(), cfg.sessions, sessionID, roleHolderReadTimeout)
 	switch {
 	case err == nil:
 		return true, nil
@@ -934,8 +962,8 @@ type streamCapturesRead func(ctx context.Context, subject string, window time.Du
 // session has no record while the role's claim still names it, whose copy is neither withdrawn nor
 // counted delivered (errPinnedHolderClaims), held until the holder's record is back, the claim
 // moves, or the stop. At the stop each ends under the stop rule as stop_unknown. No keep or forward
-// to another holder is made while its last forward's outcome is unknown (R5), at the cost of a
-// slot held that long.
+// to another holder is made while its last forward's outcome is unknown (R5 of
+// dispatch://INFRA-8449), at the cost of a slot held that long.
 //
 // A listener that stops makes no further attempt: the message parks, and keeps once the lane's own
 // client has drained (keepHeldNow), so the handler's keeps of the messages the subscription still
@@ -1015,14 +1043,7 @@ func (f *roleForwarder) keepWhenTheLaneHasDrained(item contracts.Envelope, holde
 // roleHoldDelay is the wait before a held message's next delivery attempt, after attempts holds:
 // roleHoldFirst, doubled for each hold after the first, at most roleHoldMax.
 func roleHoldDelay(attempts int) time.Duration {
-	delay := roleHoldFirst
-	for range attempts - 1 {
-		if delay >= roleHoldMax {
-			return roleHoldMax
-		}
-		delay *= 2
-	}
-	return min(delay, roleHoldMax)
+	return kvwatch.Backoff{First: roleHoldFirst, Max: roleHoldMax}.Wait(attempts - 1)
 }
 
 // roleKeepRefusedLine is the WARN line of a role message the lane stopped holding, or took after
@@ -1041,12 +1062,12 @@ const roleKeepRefusedLine = "listener role message refused by its keep"
 // A message a forward of which may already be stored (roleHeld.pinned) makes that forward once more
 // first (forwardPinnedOnceMore), and is kept only once that forward's copy is withdrawn, which
 // drops the pin: no path keeps a message, or forwards it to another holder, while the outcome of
-// its last forward is unknown (R5). A forward once more that ended the message ends it. One that
-// leaves the outcome unknown again - an answer that settles nothing, a read of the pinned holder's
-// record that failed, a stop that leaves no time for a forward, a duplicate window that would end
-// before it - makes no keep: at the stop the message ends under the stop rule as stop_unknown
-// (endUnderTheStopRule), with that forward's line, and at the hold bound it is held again for its
-// forward once more (hold, roleHeld.atBound).
+// its last forward is unknown (R5 of dispatch://INFRA-8449). A forward once more that ended the
+// message ends it. One that leaves the outcome unknown again - an answer that settles nothing, a
+// read of the pinned holder's record that failed, a stop that leaves no time for a forward, a
+// duplicate window that would end before it - makes no keep: at the stop the message ends under
+// the stop rule as stop_unknown (endUnderTheStopRule), with that forward's line, and at the hold
+// bound it is held again for its forward once more (hold, roleHeld.atBound).
 //
 // Every other message is kept once on its role's kept lane (keepRoleLaneMessage), which the role's
 // next live holder is handed by a handover of any listener. A message the stop can keep nowhere -
@@ -1080,7 +1101,7 @@ func (f *roleForwarder) keepHeld(item contracts.Envelope, held roleHeld, reason 
 			return
 		case pinnedUnknown:
 			if reason == roleKeptAtShutdown {
-				f.endUnderTheStopRule(item, held, role, unknown, attrs)
+				f.endUnderTheStopRule(item, held, unknown, attrs)
 				f.releaseHeld(held)
 				return
 			}
@@ -1108,7 +1129,7 @@ func (f *roleForwarder) keepHeld(item contracts.Envelope, held roleHeld, reason 
 	}
 	switch {
 	case reason == roleKeptAtShutdown && (keepFailureHolds(err) || stopRuleEnds):
-		f.endUnderTheStopRule(item, held, role, err, attrs)
+		f.endUnderTheStopRule(item, held, err, attrs)
 		f.releaseHeld(held)
 	case !keepFailureHolds(err):
 		f.endRefused(item, held, err, deliveryOutcome{
@@ -1181,7 +1202,7 @@ func (f *roleForwarder) forwardPinnedOnceMore(ctx context.Context, item contract
 		stands, err = pinnedHolderStands(share, f.cfg, held.pinned)
 	}
 	if err == nil {
-		forward := roleForward{item: item, sessionID: held.pinned, resolvedAt: held.resolvedAt, held: held}
+		forward := held.pinnedForward(item)
 		subject := contracts.LegacyAgentSubject(held.pinned)
 		window := forwardWindow(share, f.cfg.client)
 		var ack bus.StoredAck
@@ -1225,15 +1246,11 @@ func (f *roleForwarder) forwardPinnedOnceMore(ctx context.Context, item contract
 // on the message held again (roleHeld.forwardAnswered; roleHeld.mayBeStored for a copy the stream
 // stored).
 func (f *roleForwarder) settleBeforeTheDrop(ctx context.Context, item contracts.Envelope, held roleHeld) bool {
-	forward := roleForward{item: item, sessionID: held.pinned, resolvedAt: held.resolvedAt, held: held}
+	forward := held.pinnedForward(item)
 	subject := contracts.LegacyAgentSubject(held.pinned)
 	ack, err := f.cfg.forwardAndWait(ctx, subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout)
 	if err != nil {
-		readWindow := roleForwardTimeout
-		if f.stopped() {
-			readWindow = 0
-		}
-		if roleForwardEnded(ctx, f.cfg.readStreamCaptures, subject, err, readWindow) {
+		if roleForwardEnded(ctx, f.cfg.readStreamCaptures, subject, err, f.streamReadWindow()) {
 			f.endForward(forward, err)
 			f.releaseHeld(held)
 			return false

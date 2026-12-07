@@ -159,7 +159,7 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 		{"a spent deadline", past, context.DeadlineExceeded},
 		{"a cancelled context", cancelled, context.Canceled},
 	} {
-		err = client.publishConfirmed(ended.ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, publish, false)
+		err = client.publishConfirmed(ended.ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, publish)
 		want := `bus: window elapsed before the publish to "` + subject + `" was flushed: ` + ended.err.Error()
 		if err == nil || err.Error() != want || !errors.Is(err, ended.err) || !errors.Is(err, ErrNotSent) || !errors.Is(err, ErrWindowEndedBeforePublish) {
 			t.Fatalf("publishConfirmed with %s = %v, want %q wrapping %v, ErrNotSent and ErrWindowEndedBeforePublish", ended.name, err, want, ended.err)
@@ -183,7 +183,7 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 		<-short.Done()
 		late++
 		return conn.PublishMsg(msg)
-	}, false)
+	})
 	if late != 1 {
 		t.Fatalf("publishConfirmed with a deadline that passes during the publish called publish %d times, want 1", late)
 	}
@@ -194,7 +194,7 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 	// No span of its own: an answer can come late on a loaded machine with nothing wrong. forgedWait,
 	// since publishConfirmed reads a context with no deadline (-timeout 0) as a spent window.
 	live := forgedWait(t)
-	if err := client.publishConfirmed(live, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, publish, false); err != nil {
+	if err := client.publishConfirmed(live, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, publish); err != nil {
 		t.Fatalf("publishConfirmed with a deadline ahead: %v", err)
 	}
 	if published != 1 {
@@ -232,7 +232,7 @@ func TestAPublishWhoseStateReadItsContextEndedIsAWindowEndedBeforeThePublish(t *
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, conn.PublishMsg, false); err != nil {
+		if err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, conn.PublishMsg); err != nil {
 			t.Fatalf("control: a core publish %s answered %v, want nil", when, err)
 		}
 	}
@@ -241,7 +241,7 @@ func TestAPublishWhoseStateReadItsContextEndedIsAWindowEndedBeforeThePublish(t *
 	hold.HoldReconnect(t, conn)
 	answerByName(t, hold, conn, []heldRow{
 		atBound("publishConfirmed", waitEnded, func(ctx context.Context) error {
-			err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, publish, false)
+			err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, publish)
 			if !errors.Is(err, ErrWindowEndedBeforePublish) {
 				return fmt.Errorf("%w, which is not ErrWindowEndedBeforePublish", err)
 			}
@@ -263,10 +263,12 @@ func TestAPublishWhoseStateReadItsContextEndedIsAWindowEndedBeforeThePublish(t *
 // does not send again under a Nats-Msg-Id: the publish went out, and its subscribers receive it,
 // so publishConfirmed flushes it to the window's deadline and confirms it, and a caller that gives
 // back what it took for the send (the send route's rate-limit take) gives back nothing. The
-// control is a forward's flush (cut), which the same cancel ends with the cancel's error, not
-// marked ErrNotSent, since the publish was made. The publish stand-in cancels once its publish has
-// returned, so the cancel lands between the publish and its flush, which no span of time decides.
+// control is a forward's flush (publishForwardConfirmed), which the same cancel ends with the
+// cancel's error, not marked ErrNotSent, since the publish was made. The publish stand-in cancels
+// once its publish has returned, so the cancel lands between the publish and its flush, which no
+// span of time decides.
 func TestACancelAfterThePublishCutsOnlyAForwardsFlush(t *testing.T) {
+	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -274,19 +276,19 @@ func TestACancelAfterThePublishCutsOnlyAForwardsFlush(t *testing.T) {
 	t.Cleanup(client.Close)
 	conn := client.Conn
 	const subject = "notifications.team.cancelled-after-publish"
-	publishThenCancel := func(cut bool) error {
+	publishThenCancel := func(publishWith func(context.Context, *nats.Conn, *nats.Msg, func(*nats.Msg) error) error) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		return client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, func(msg *nats.Msg) error {
+		return publishWith(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, func(msg *nats.Msg) error {
 			err := conn.PublishMsg(msg)
 			cancel()
 			return err
-		}, cut)
+		})
 	}
-	if err := publishThenCancel(false); err != nil {
+	if err := publishThenCancel(client.publishConfirmed); err != nil {
 		t.Fatalf("a publish whose caller cancelled after it was made = %v, want nil: the cancel cut its flush", err)
 	}
-	if err := publishThenCancel(true); !errors.Is(err, context.Canceled) || errors.Is(err, ErrNotSent) {
+	if err := publishThenCancel(client.publishForwardConfirmed); !errors.Is(err, context.Canceled) || errors.Is(err, ErrNotSent) {
 		t.Fatalf("a forward whose caller cancelled after its publish = %v, want the cancel's error, not ErrNotSent", err)
 	}
 }

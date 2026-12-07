@@ -40,6 +40,13 @@ type keptPublishAnswer struct {
 	KeptUntil   int64  `json:"kept_until"`
 }
 
+// keepRoleMessage is the keep a test makes of item on role's kept lane: keepRoleMessageAt with its
+// failure line at ERROR (keepFailureAtError), the level of every keep that answers a sender
+// (keepForNextHolder).
+func keepRoleMessage(parent context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope) (keptRoleCopy, error) {
+	return keepRoleMessageAt(parent, cfg, role, item, keepFailureAtError)
+}
+
 // readKeptRoleMessage reads the copy the stream holds on role's kept subject, and reports false
 // when it holds none.
 func readKeptRoleMessage(t *testing.T, client *bus.Client, role string) (contracts.Envelope, bool) {

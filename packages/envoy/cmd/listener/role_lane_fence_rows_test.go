@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -58,15 +57,13 @@ func TestAQueuedForwardPastTheFenceGoesToTheRolesHolderNow(t *testing.T) {
 	}
 	cfg = wireTestRoleForwarder(t, cfg)
 	handler := coreNATSDeliveryHandler(cfg)
-	first := listenerTestEnvelope(contracts.RoleTopicPrefix+r.role, "fence-stale-first")
-	first.Payload = `{"type":"worker-queued"}`
-	queued := listenerTestEnvelope(contracts.RoleTopicPrefix+r.role, "fence-stale-queued")
-	queued.Payload = `{"type":"worker-queued"}`
+	first, firstMsg := laneMessage(t, r.role, "fence-stale-first")
+	queued, queuedMsg := laneMessage(t, r.role, "fence-stale-queued")
 
-	handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, first)})
+	handler(firstMsg)
 	// The handler resolves and queues before it returns, so the second message is queued behind
 	// the first's forward, on the clock's first reading.
-	handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, queued)})
+	handler(queuedMsg)
 	moveRole(t, r.harness, r.role, second)
 	clock.advance(roles.ForwardFenceAge)
 	close(release)

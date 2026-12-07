@@ -468,7 +468,7 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 // stream stored it (storeKeptRoleCopy), and stores nothing new. A keep that kept nothing under a
 // rule - one this send's keep flag turned off, one under a role token no claim can name, a
 // refused envelope, a denied subject, or a stream that refuses the message itself with no earlier
-// send unanswered, each logged by keepRoleMessage or keepForNextHolder - is answered as a send
+// send unanswered, each logged by keepRoleMessageAt or keepForNextHolder - is answered as a send
 // that kept nothing is, since the sender's own fallback must run when the message was not kept:
 // writeRoleHolderError's 404 (unclaimed or holder_lapsed), which the Legion daemon reads as
 // notify.ErrNoHolder, recorded role_unclaimed or role_lapsed, with its refusal exception
@@ -566,7 +566,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		} else if kept, err := keepForNextHolder(context.Background(), *s.d.delivery, s.role, s.item); err == nil {
 			s.kept(result, kept)
 			return
-		} else if notSent(err) || keepUnanswered(err) {
+		} else if subjectNotDeployed(err) || keepUnanswered(err) {
 			// The keep stored nothing: it costs nothing, its wake included, unless an earlier
 			// forward may have stored the message (senderCharge.keepFailed).
 			s.record.charge.keepFailed(err)
@@ -597,9 +597,9 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 // refused before it sent anything, because the deployed stream does not capture that lane, as a
 // read of its subjects made for the question confirms (keptLaneRefusal, or the keep's own publish,
 // bus.Client.PublishStoredAck), is the not-sent 503 with Retry-After: 1, recorded
-// subject_not_deployed (requestRecord.refuseBusUnavailable, notSent). A keep whose publish went
-// through JetStream and no stream answered, as no such read confirmed that the stream does not
-// capture the lane (keepUnanswered), is the bus-unavailable 503 with Retry-After: 1 under
+// subject_not_deployed (requestRecord.refuseBusUnavailable, subjectNotDeployed). A keep whose
+// publish went through JetStream and no stream answered, as no such read confirmed that the stream
+// does not capture the lane (keepUnanswered), is the bus-unavailable 503 with Retry-After: 1 under
 // busUnansweredPrefix, recorded bus_unavailable.
 func (s *roleSend) keepNotSent(err error) {
 	s.record.refuseBusUnavailable(s.w, err)
@@ -909,7 +909,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 		handoffAsked: request.Handoff, arrived: arrived, warnings: warnings}
 	// The sender is stamped before the holder is resolved, so the copy a keep stores carries the
 	// sender's title, roles and directory exactly as the forward of a live delivery does: the
-	// envelope is kept as it is here (keepRoleMessage), and the holder that is handed it later
+	// envelope is kept as it is here (keepRoleMessageAt), and the holder that is handed it later
 	// reads the same stamp this send's own 202 names.
 	send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
 	budget, cancelBudget := d.clk().WithDeadline(ctx, arrived.Add(listenerSendRequestBudget))

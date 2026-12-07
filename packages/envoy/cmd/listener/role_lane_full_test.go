@@ -9,7 +9,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/session"
 )
 
 // A lane whose forward slots are all held says so once, at ERROR, when its handler first has to
@@ -25,12 +24,7 @@ func TestAFullRoleLaneLogsOneErrorWhenItFillsAndOneWhenItHasRoom(t *testing.T) {
 		role  = "full-lane"
 		limit = 4
 	)
-	if err := harness.sessions.Put("ses_full_lane", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
-		t.Fatalf("register holder: %v", err)
-	}
-	if _, err := harness.registry.SetRole("ses_full_lane", "test-machine", role, false); err != nil {
-		t.Fatalf("claim role: %v", err)
-	}
+	claimFor(t, harness, role, "ses_full_lane")
 	var up atomic.Bool
 	cfg := harness.config
 	cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
@@ -79,7 +73,7 @@ func TestAFullRoleLaneLogsOneErrorWhenItFillsAndOneWhenItHasRoom(t *testing.T) {
 		t.Fatalf("room lines %v, want one at ERROR:\n%s", room, logs)
 	}
 	for _, item := range items {
-		if got := countLogged(logs, "listener role forwarded", item.EventID); got != 1 {
+		if got := countLogged(logs, hourForwardLine, item.EventID); got != 1 {
 			t.Fatalf("message %s was forwarded %d times, want once:\n%s", item.EventID, got, logs)
 		}
 	}

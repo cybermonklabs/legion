@@ -57,8 +57,8 @@ func TestAPinnedMessageTheStopLeavesNoTimeToForwardEndsAtOnceUnderTheStopRule(t 
 		t.Fatalf("the lane made %d forwards, want only the one in flight at the stop:\n%s", got, logs)
 	}
 	ends := linesIn(logs, roleHeldUnkeptLine, map[string]any{"event_id": item.EventID})
-	if len(ends) != 1 || ends[0]["delivery_status"] != stopUnknownStatus || ends[0]["no_forward"] != errStopLeftNoForward.Error() {
-		t.Fatalf("the stop rule's lines %v, want one naming %s and that the stop left no time for a forward:\n%s", ends, stopUnknownStatus, logs)
+	if len(ends) != 1 || ends[0]["delivery_status"] != roleStopUnknownStatus || ends[0]["no_forward"] != errStopLeftNoForward.Error() {
+		t.Fatalf("the stop rule's lines %v, want one naming %s and that the stop left no time for a forward:\n%s", ends, roleStopUnknownStatus, logs)
 	}
 	if kept := linesIn(logs, keptLine, map[string]any{"event_id": item.EventID}); len(kept) != 0 {
 		t.Fatalf("kept lines %v, want none: the forward that pinned the message may be stored:\n%s", kept, logs)

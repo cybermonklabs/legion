@@ -187,7 +187,7 @@ type listenerDeliveryHandlerConfig struct {
 	// that is open, so every copy of the configuration reads that one answer. A test rig sets an
 	// answer of its own, and may set it again over an earlier one.
 	consumerGrant *consumerGrantAnswer
-	// keepPublish is the stored publish a keep (keepRoleMessage) and a takeover's copy
+	// keepPublish is the stored publish a keep (keepRoleMessageAt) and a takeover's copy
 	// (keepTakenRoleFrame) make onto a role's kept lane: main.go sets it to
 	// client.PublishStoredAck, and so does every test that builds a config, while a test that
 	// answers that publish itself replaces it on its copy.
@@ -269,7 +269,7 @@ type listenerDeliveryHandlerConfig struct {
 	// publishPastInProcess) for the keep's publish (storeKeptRoleCopy), a handover's copy to the
 	// successor (handOverDirectFrame) and a takeover's copy and withdrawal mark
 	// (keepTakenRoleFrame, withdrawLateForward), the window of a keep and of the session relay's
-	// copy of a frame (roleKeepPublishWindow: keepRoleMessage, relayCopyFrame), and the kept-role
+	// copy of a frame (roleKeepPublishWindow: keepRoleMessageAt, relayCopyFrame), and the kept-role
 	// sweep's loop, which reads the time and waits for each pass on it (startKeptRoleSweep,
 	// startSweep). It is nil in main.go
 	// and in every test that does not drive time, and clk reads it as clock.Real then. A test
@@ -816,9 +816,9 @@ func keepFailureHolds(err error) bool {
 //
 // A refused keep that ends its message under the stop rule logs its failure at DEBUG, so the stop
 // rule's line is the message's one ERROR (roleForwarder.resolutionKeepLevel).
-func resolveCoreRoleHolder(ctx context.Context, cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role string, held roleHeld) (string, session.SessionEntry, roleResolution, error, error) {
+func resolveCoreRoleHolder(ctx context.Context, cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role string, held roleHeld) (sessionID string, holder session.SessionEntry, resolution roleResolution, cause, keepErr error) {
 	resolved, err := roles.ResolveHolder(ctx, roleLaneClaims{cfg.roleClaimStore(), cfg.clk()}, roleHolderSessions{cfg.sessions, cfg.clk()}, role)
-	sessionID := resolved.Holder
+	sessionID = resolved.Holder
 	// Every error the resolution returns is a *roles.ReadError naming the read that failed.
 	// One that is not would still be a read that failed, so it is logged as the claim read with
 	// its own error rather than left without a step to branch on.
@@ -831,7 +831,6 @@ func resolveCoreRoleHolder(ctx context.Context, cfg listenerDeliveryHandlerConfi
 			return sessionID, resolved.Entry, roleHolderLive, nil, nil
 		}
 		// The keep's refusal, when a keep was made, is what the refusal's end names.
-		var keepErr error
 		if reason, keepable := roleKeptReason(resolved); keepable {
 			keepErr = keepRoleLaneMessage(ctx, cfg, role, item, reason, sessionID, cfg.roleForwards.resolutionKeepLevel(held))
 			if keepErr == nil {
@@ -863,7 +862,7 @@ func resolveCoreRoleHolder(ctx context.Context, cfg listenerDeliveryHandlerConfi
 	}
 	switch failure.Step {
 	case roles.ClaimRead:
-		keepErr := keepRoleLaneMessage(ctx, cfg, role, item, roleClaimUnread, "", laneKeepFailureEndedAtError)
+		keepErr = keepRoleLaneMessage(ctx, cfg, role, item, roleClaimUnread, "", laneKeepFailureEndedAtError)
 		if keepErr == nil {
 			cfg.logger.Warn("listener role holder lookup failed, so the message was kept until a claim read answers",
 				slog.String("role", role),
@@ -1014,7 +1013,7 @@ func deliverRoleMessage(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		}
 		if stands {
 			cfg.attemptCache.Record(item.DedupeKey, held.pinned)
-			cfg.roleForwards.enqueue(roleForward{item: item, sessionID: held.pinned, resolvedAt: held.resolvedAt, held: held})
+			cfg.roleForwards.enqueue(held.pinnedForward(item))
 			return
 		}
 		if !cfg.roleForwards.settleBeforeTheDrop(ctx, item, held) {
@@ -1029,9 +1028,7 @@ func deliverRoleMessage(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	sessionID, holder, resolution, cause, keepErr := resolveCoreRoleHolder(ctx, cfg, item, role, held)
 	switch resolution {
 	case roleMessageHeld:
-		if keepErr != nil {
-			held.keepAnswered(keepErr)
-		}
+		held.keepAnswered(keepErr)
 		cfg.roleForwards.hold(item, sessionID, held, cause)
 		return
 	case roleMessageEnded:
@@ -1129,10 +1126,10 @@ func refusedRoleForwardOutcome(verdict forwardVerdict, item contracts.Envelope, 
 // like a stale holder or an unadvertised/unreadable delivery mode; no claim is no_holder. A refusal
 // of a message an earlier answer of which left a stored copy possible (roleHeld.copyPossible: a
 // pin, or mayBeStored) publishes no exception: the refusal proves nothing of that copy, which its
-// holder may read, so the message is not reported lost (R6); at the stop such a message ends under
-// the stop rule instead (roleForwarder.endForward). Every other failure leaves the stream's copy
-// unknown - any other answer of the stream, a no-responders answer for a subject it captures, a
-// lost acknowledgement, a spent window - and the lane's forwarder holds the message for another
+// holder may read, so the message is not reported lost (R6 of dispatch://INFRA-8449); at the stop
+// such a message ends under the stop rule instead (roleForwarder.endForward). Every other failure
+// ends nothing - any other answer of the stream, a no-responders answer for a subject it captures,
+// a lost acknowledgement, a spent window - and the lane's forwarder holds the message for another
 // attempt instead (roleForwarder.finish). A failure clears the attempt, so a re-send is forwarded
 // again; a delivered forward records the dedupe entry.
 func finishRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForward, err error, attrs ...slog.Attr) {

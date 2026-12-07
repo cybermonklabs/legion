@@ -273,7 +273,7 @@ func (rec *requestRecord) refuseWith(w http.ResponseWriter, status int, outcome 
 // stream (bus.ErrStreamFull), a stored copy that could not be read back (errStoredCopyUnread), a
 // late frame whose withdrawal could not be settled (errLateFrameUnsettled), a request that ended
 // while an earlier publish under its message id was still in process (earlierAttemptInProcess),
-// and a message the bus refused before it sent anything (notSent).
+// and a message the bus refused before it sent anything (subjectNotDeployed).
 func (rec *requestRecord) refuseBusUnavailable(w http.ResponseWriter, err error) {
 	status := writeBusUnavailable(w, err)
 	outcome := outcomeBusUnavailable
@@ -294,7 +294,7 @@ func (rec *requestRecord) refuseBusUnavailable(w http.ResponseWriter, err error)
 		outcome = outcomePublishDenied
 	case earlierAttemptInProcess(err):
 		outcome = outcomeEarlierAttemptInProcess
-	case notSent(err):
+	case subjectNotDeployed(err):
 		outcome = outcomeSubjectNotDeployed
 	}
 	rec.write(status, outcome)

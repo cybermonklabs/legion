@@ -3395,10 +3395,8 @@ func (c *Client) ReadDeployedStreamCaptures(ctx context.Context, topic string, t
 	ask := c.AskDeployedSubjects()
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	if c.subjectsReadSince(ctx, ask.seq) == nil {
-		return c.DeployedStreamCaptures(topic), false
-	}
-	return c.DeployedStreamCaptures(topic), true
+	read = c.subjectsReadSince(ctx, ask.seq) != nil
+	return c.DeployedStreamCaptures(topic), read
 }
 
 // ReachesNoSession reports whether a topic a caller names would deliver to no session at all: a
@@ -3528,7 +3526,9 @@ func storedRefusal(err error) error {
 // (JSStreamMessageExceedsMaximumErr, jsStreamMessageExceedsMaximum), its headers past 64 KiB
 // (JSStreamHeaderExceedsMaximumErr), a stream sealed for good (JSStreamSealedErr), and the store's
 // refusal of a message too large for a block (JSStreamStoreFailedF with the store's ErrMsgTooLarge
-// text). nats.go names none.
+// text). nats.go v1.55.0's nats package, whose *nats.APIError the bus reads these codes from, names
+// none of them; its jetstream package names the first alone, as a code of its own ErrorCode type
+// (jetstream.JSErrCodeStreamMessageExceedsMaximum).
 const (
 	jsStreamHeaderExceedsMaximum = 10097
 	jsStreamSealed               = 10109
@@ -4122,7 +4122,7 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 		return err
 	}
 	conn := c.Connection()
-	return c.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: data}, conn.PublishMsg, false)
+	return c.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: data}, conn.PublishMsg)
 }
 
 // ForwardMsgID is the Nats-Msg-Id of an envelope whose dedupe key is dedupeKey
@@ -4214,13 +4214,13 @@ func (c *Client) StartRequestStoredTo(ctx context.Context, subject string, item 
 		Data:    data,
 		Header:  nats.Header{nats.MsgIdHdr: []string{msgID}},
 	}
-	err = c.publishConfirmed(window, conn, forward, conn.PublishMsg, true)
+	err = c.publishForwardConfirmed(window, conn, forward, conn.PublishMsg)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		cancel()
 		endReplies(replies, false)
 		return nil, err
 	}
-	return &PendingForward{replies: replies, life: life, window: window, stopped: ctx, cancel: cancel, unconfirmed: err}, nil
+	return &PendingForward{replies: replies, life: life, window: window, caller: ctx, cancel: cancel, unconfirmed: err}, nil
 }
 
 // PendingForward is a forward StartRequestStoredTo published, whose replies Wait reads.
@@ -4231,11 +4231,11 @@ type PendingForward struct {
 	// Wait ends replies (endReplies).
 	life <-chan struct{}
 	// window is the forward's window: its deadline, and its caller's context, whose cancel ends
-	// the wait. stopped is that caller's context alone, which tells its end from the window's, and
+	// the wait. caller is that caller's context alone, which tells its end from the window's, and
 	// cancel releases window once the wait ends.
-	window  context.Context
-	stopped context.Context
-	cancel  context.CancelFunc
+	window context.Context
+	caller context.Context
+	cancel context.CancelFunc
 	// unconfirmed is publishConfirmed's error for a publish it could not confirm, which the
 	// stream's acknowledgement may still overrule; nil when it confirmed the publish.
 	unconfirmed error
@@ -4273,15 +4273,14 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 	replied := false
 	defer f.cancel()
 	defer func() { endReplies(f.replies, replied && lifeCurrent(f.life)) }()
+	var stopped error
 	for {
 		response, err := f.next(f.replies.NextMsgWithContext)
-		if err != nil && f.stopped.Err() != nil && errors.Is(err, f.window.Err()) {
+		if err != nil && f.caller.Err() != nil && errors.Is(err, f.window.Err()) {
 			// The caller's context ended, and no reply is left to read: the forward ends now,
 			// whatever its window has left.
-			if f.unconfirmed != nil {
-				return StoredAck{}, fmt.Errorf("%w: %w: %w", ErrForwardNotStored, f.stopped.Err(), f.unconfirmed)
-			}
-			return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, f.stopped.Err())
+			stopped = f.caller.Err()
+			break
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			break
@@ -4315,10 +4314,14 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 		}
 		return StoredAck{Sequence: ack.Seq, Duplicate: ack.Duplicate}, nil
 	}
-	if f.unconfirmed != nil {
-		return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, f.unconfirmed)
+	err := ErrForwardNotStored
+	if stopped != nil {
+		err = fmt.Errorf("%w: %w", err, stopped)
 	}
-	return StoredAck{}, ErrForwardNotStored
+	if f.unconfirmed != nil {
+		err = fmt.Errorf("%w: %w", err, f.unconfirmed)
+	}
+	return StoredAck{}, err
 }
 
 // next is the forward's next reply, read with read (the replies' NextMsgWithContext; a parameter so

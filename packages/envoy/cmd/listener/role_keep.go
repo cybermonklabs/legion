@@ -141,7 +141,7 @@ const (
 // configuration's clock (listenerDeliveryHandlerConfig.clk), on which the keep's pauses run too, and
 // shown to nats.go as a deadline it can read (clock.WithShownTimeout): on the real clock it is the
 // window itself, and on a test's fake it ends only where the test moves the fake.
-// keepRoleMessage and the session relay's copy of a frame (relayCopyFrame) take it.
+// keepRoleMessageAt and the session relay's copy of a frame (relayCopyFrame) take it.
 const roleKeepPublishWindow = 2 * time.Second
 
 // roleKeepDrainWindow bounds one walk of a role's kept lane, which runs off the claim route, the
@@ -264,7 +264,7 @@ const (
 const roleKeepFailedLine = "listener kept role message publish failed"
 
 // roleKeepCutLine is logged at INFO in place of roleKeepFailedLine when the keep's caller cut it
-// (keepRoleMessage): the stop cancels a delivery off the lane's handler, which holds the message
+// (keepRoleMessageAt): the stop cancels a delivery off the lane's handler, which holds the message
 // and keeps it again under the stop's deadline, so the keep it cut lost nothing.
 const roleKeepCutLine = "listener kept role message publish cut by its caller; the message is held"
 
@@ -525,7 +525,7 @@ func roleKeptReason(result roles.Resolution) (roleKeepReason, bool) {
 	return "", false
 }
 
-// keptRoleCopy is what a keep left on a role's kept lane for a message (keepRoleMessage): the
+// keptRoleCopy is what a keep left on a role's kept lane for a message (keepRoleMessageAt): the
 // copy the stream holds for it, which is the one the keep's answer and lines name.
 type keptRoleCopy struct {
 	// item is the envelope the stream holds: the one this keep stored, or, for a repeat of a
@@ -548,29 +548,6 @@ type keptRoleCopy struct {
 // bus.Client.PublishStoredAck in the listener, and a function of the test's own where a test
 // stands in for an answer of the stream's.
 type keptRolePublish func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error)
-
-// keepRoleMessage stores item on role's kept lane, the copy the role's next live holder is handed
-// (drainKeptRole), within roleKeepPublishWindow and parent, whichever ends first, and returns what the
-// lane holds for it, or the keep's failure (storeKeptRoleCopy), which a caller answering a sender
-// reads: a keep whose publish went unacknowledged may have stored the copy (bus.ErrUnacknowledged).
-// parent is the caller's bound on the whole of its own end: the role lane's stop deadline for a
-// message it held (roleForwarder.keepHeld), the forwarder's stop context for a delivery off the
-// lane's handler (a held message's retry, a queued forward resolved again; roleForwarder.stopCtx),
-// and context.Background() for every caller with none. The window runs on the delivery's clock
-// (cfg.clk). A keep that failed is logged here, the one failure line both give-up paths write (the
-// publish route's noHolder and the role lane's keepRoleLaneMessage), so neither carries a copy of
-// it; the error goes back to the caller, which decides from it whether the message is held for
-// another attempt (resolveCoreRoleHolder). A keep the caller cut itself - its context cancelled,
-// as the stop cancels a delivery off the lane's handler - with a failure that holds the message
-// (keepFailureHolds) is no failure of the keep's: the caller holds the message and keeps it again,
-// so the line is roleKeepCutLine at INFO rather than roleKeepFailedLine at ERROR. A keep a rule
-// refused for good is logged at ERROR even then: the caller gives the message up, and this line is
-// where the refusal's text appears. keepRoleMessage is the keep of every caller that answers a
-// sender (keepForNextHolder), whose failure line is at ERROR; the role lane, whose own lines end
-// or hold the message, gives its keep's failure line the level it decides (keepRoleMessageAt).
-func keepRoleMessage(parent context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope) (keptRoleCopy, error) {
-	return keepRoleMessageAt(parent, cfg, role, item, keepFailureAtError)
-}
 
 // keepFailureLevel is the level of a keep's failure line (roleKeepFailedLine) by the keep's
 // failure, which its caller chooses by what else it logs of the message (keepRoleMessageAt).
@@ -599,9 +576,26 @@ func laneKeepFailure(err error) slog.Level {
 // message ends with that one ERROR line.
 func laneKeepFailureEndedAtError(error) slog.Level { return slog.LevelDebug }
 
-// keepRoleMessageAt is keepRoleMessage with its failure line, roleKeepFailedLine, logged at the
-// level failed gives the failure; a keep the caller cut that holds the message is roleKeepCutLine at
-// INFO whatever failed gives.
+// keepRoleMessageAt stores item on role's kept lane, the copy the role's next live holder is handed
+// (drainKeptRole), within roleKeepPublishWindow and parent, whichever ends first, and returns what
+// the lane holds for it, or the keep's failure (storeKeptRoleCopy), which a caller answering a
+// sender reads: a keep whose publish went unacknowledged may have stored the copy
+// (bus.ErrUnacknowledged). parent is the caller's bound on the whole of its own end: the role
+// lane's stop deadline for a message it held (roleForwarder.keepHeld), the forwarder's stop context
+// for a delivery off the lane's handler (a held message's retry, a queued forward resolved again;
+// roleForwarder.stopCtx), and context.Background() for every caller with none. The window runs on
+// the delivery's clock (cfg.clk). A keep that failed is logged here, roleKeepFailedLine at the level
+// failed gives the failure, the one failure line both give-up paths write (the publish route's
+// noHolder and the role lane's keepRoleLaneMessage), so neither carries a copy of it; the error
+// goes back to the caller, which decides from it whether the message is held for another attempt
+// (resolveCoreRoleHolder). A keep the caller cut itself - its context cancelled, as the stop
+// cancels a delivery off the lane's handler - with a failure that holds the message
+// (keepFailureHolds) is no failure of the keep's: the caller holds the message and keeps it again,
+// so the line is roleKeepCutLine at INFO whatever failed gives. A keep a rule refused for good is
+// logged at failed's level even then: the caller gives the message up, and this line is where the
+// refusal's text appears. Every caller that answers a sender (keepForNextHolder) logs the failure
+// at ERROR (keepFailureAtError); the role lane, whose own lines end or hold the message, gives its
+// keep's failure line the level it decides (laneKeepFailure, laneKeepFailureEndedAtError).
 func keepRoleMessageAt(parent context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, failed keepFailureLevel) (keptRoleCopy, error) {
 	ctx, cancel := clock.WithShownTimeout(cfg.clk(), parent, roleKeepPublishWindow)
 	defer cancel()
@@ -757,7 +751,7 @@ func heldKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 
 // keepForNextHolder keeps item for role's next live holder and hands the lane to whoever holds the
 // role now (runKeptRoleDrain), and returns what it kept, or why it kept nothing
-// (keepRoleMessage). It is the one keep both give-up paths take - the publish route's
+// (keepRoleMessageAt). It is the one keep both give-up paths take - the publish route's
 // (roleSend.noHolder) and the role lane's (keepRoleLaneMessage) - so no give-up path can store a
 // copy without offering it to the role's current holder: a holder whose claim landed, or who
 // answered again, while the keep's caller was resolving the holder it did not find. The handover
@@ -886,7 +880,7 @@ var errEdgeKeepsNothing = errors.New("an edge listener keeps no role message: it
 // nothing returns why (keepForNextHolder), and its caller decides what the message's end is
 // (resolveCoreRoleHolder), and at which level the keep's failure line is logged by what else it
 // logs of the message (failed: laneKeepFailure, laneKeepFailureEndedAtError). ctx bounds the keep
-// with its own window (keepRoleMessage).
+// with its own window (keepRoleMessageAt).
 func keepRoleLaneMessage(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, reason roleKeepReason, holder string, failed keepFailureLevel) error {
 	kept, err := keepForNextHolderAt(ctx, cfg, role, item, failed)
 	if err != nil {
@@ -1690,7 +1684,7 @@ func noRecordWithdrawal(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		return false, nil
 	}
 	marked := frameRole(frame, role)
-	key := strings.TrimPrefix(frame.DedupeKey, contracts.RoleForwardDedupePrefix)
+	key := frameForwardKey(frame.DedupeKey)
 	withdrawn, err := withdrawalMarkAfter(ctx, cfg, key, marked, seq, frame.EventID)
 	if err == nil && withdrawn && marked != role {
 		return false, errLateFrameKeyConflict
@@ -1766,11 +1760,13 @@ const roleWithdrawalScanBoundLine = "listener read its bound of a role's kept la
 // stored before its entry was first left, so by then the stream no longer answers a forward under
 // the frame's id as its duplicate, and neither the walk nor the lane meets the frame again; a later
 // relay delivery of it starts its read at the frame again, which costs reads and loses nothing. So
-// the map holds only the scans left within one window. Every method of a nil withdrawalScans keeps
-// nothing.
+// the map holds only the scans left within one window. oldest is at or before the time every entry
+// was first left, so a read that leaves an entry while no entry can be a window old walks no map.
+// Every method of a nil withdrawalScans keeps nothing.
 type withdrawalScans struct {
-	mu    sync.Mutex
-	scans map[string]withdrawalScan
+	mu     sync.Mutex
+	scans  map[string]withdrawalScan
+	oldest time.Time
 }
 
 // withdrawalScan is one frame's entry in withdrawalScans: the sequence its next read starts at,
@@ -1796,21 +1792,31 @@ func (s *withdrawalScans) from(msgID string, first uint64) uint64 {
 }
 
 // stopped records that a read for the frame whose mark takes msgID stopped before next, at now,
-// and drops every entry left a whole duplicate window before now.
+// and drops every entry left a whole duplicate window before now. No entry can be that old while
+// oldest is not, so the entries are walked only then, and oldest is set again from those left.
 func (s *withdrawalScans) stopped(msgID string, next uint64, now time.Time) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for id, scan := range s.scans {
-		if now.Sub(scan.since) >= contracts.DeliveryDuplicateWindow {
-			delete(s.scans, id)
+	if now.Sub(s.oldest) >= contracts.DeliveryDuplicateWindow {
+		oldestSet := false
+		for id, scan := range s.scans {
+			if now.Sub(scan.since) >= contracts.DeliveryDuplicateWindow {
+				delete(s.scans, id)
+			} else if !oldestSet || scan.since.Before(s.oldest) {
+				s.oldest = scan.since
+				oldestSet = true
+			}
 		}
 	}
 	scan, ok := s.scans[msgID]
 	if !ok {
 		scan.since = now
+		if len(s.scans) == 0 || now.Before(s.oldest) {
+			s.oldest = now
+		}
 	}
 	scan.next = next
 	s.scans[msgID] = scan

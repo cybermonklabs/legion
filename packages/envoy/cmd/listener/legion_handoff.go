@@ -238,8 +238,8 @@ func (h *legionHandoff) mayHandOff(target legionHandoffTarget) bool {
 // subject (bus.ErrSubjectNotDeployed), as while a hub move's quiesce narrows the stream, as a read
 // of its subjects made for the hand-off's publish confirms (bus.Client.PublishRetained), is such
 // an error: its publish costs the sender nothing (senderCharge.published), and each route answers
-// it the not-sent 503 recorded subject_not_deployed (writeBusUnavailable, notSent), as it answers
-// its own publish refused so.
+// it the not-sent 503 recorded subject_not_deployed (writeBusUnavailable, subjectNotDeployed), as
+// it answers its own publish refused so.
 func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHandoffTarget, record *requestRecord, sender requestSender, item *contracts.Envelope) (handed *legionHandedOff, duplicate bool, err error) {
 	target.envelope = *item
 	handed, err = h.handOffToLegion(ctx, target)

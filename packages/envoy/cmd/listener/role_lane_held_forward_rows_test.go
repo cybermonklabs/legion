@@ -1,6 +1,6 @@
 package main
 
-// A held role message whose last forward's outcome the lane did not learn, on main's take-over
+// A held role message whose last forward's outcome the lane did not learn, on the take-over
 // record of a moved role (takeoverRecordLife, one hour) and its resolution fence
 // (roles.ForwardFenceAge): the pinned retry obeys the fence, a late forward is withdrawn as the
 // publish route withdraws one (withdrawLateForward), and no path keeps the message or forwards it
@@ -132,7 +132,7 @@ func deleteSessionRecord(t *testing.T, rig *crashRig, sessionID string) {
 	})
 }
 
-// P1. A held forward of a role that moved, inside the take-over record's hour, stays the same
+// A held forward of a role that moved, inside the take-over record's hour, stays the same
 // forward to the former holder: the message's first forward to A was stored after B's claim and
 // its acknowledgement was lost, and the lane's clock moves on, short of the fence, before the next
 // attempt. That attempt goes to A again under the same message id, which the stream drops as the
@@ -167,7 +167,7 @@ func TestAHeldForwardOfAMovedRoleReachesTheCurrentHolderOnceBeforeTheTakeOverRec
 	}
 }
 
-// P2. A held forward of a role that moved recovers past the fence after B's take-over record has
+// A held forward of a role that moved recovers past the fence after B's take-over record has
 // ended: A keeps its session record and its consumer and has no relay, the message's first forward
 // to A waited inside the listener while B claimed the role and the record's passes ended it, and
 // then the stream stored it with its acknowledgement lost. The next attempt is the pinned forward,
@@ -211,7 +211,7 @@ func TestAHeldForwardOfAMovedRoleReachesTheCurrentHolderOnceAfterTheTakeOverReco
 	}
 }
 
-// P3. Past the fence, a held forward whose former holder's relay copied it ends forwarded: the
+// Past the fence, a held forward whose former holder's relay copied it ends forwarded: the
 // message's first forward to A waited inside the listener while B claimed the role and the lane's
 // clock passed the fence and the forward's wait, and the stream then stored it on A's subject with
 // its acknowledgement lost. A's relay reads that frame, copies it to the role's kept lane, whose
@@ -266,7 +266,7 @@ func TestAHeldForwardWhoseFormerHoldersRelayCopiedItEndsForwardedOnce(t *testing
 	}
 }
 
-// P4. A pinned forward past the fence is not made to its holder as a delivery and is never queued
+// A pinned forward past the fence is not made to its holder as a delivery and is never queued
 // pinned again: inside the take-over record's hour but past the resolution's fence, the message's
 // first forward to A (no relay) waited inside the listener while B claimed the role and the lane's
 // clock passed the fence and the forward's wait, and the stream then stored it with its
@@ -310,7 +310,7 @@ func TestAPinnedForwardPastTheFenceIsWithdrawnAndResolvedAgain(t *testing.T) {
 	requireOneCopyOn(t, rig, b, item.EventID, false, "the lane's forward to "+b)
 }
 
-// P5. A forward the stream stored past its fence is no failure of the message: the forward to A
+// A forward the stream stored past its fence is no failure of the message: the forward to A
 // waited inside the listener while B claimed the role and the lane's clock passed the fence and
 // the forward's wait, and the stream then stored it on A's subject and acknowledged it. The lane
 // withdraws that late frame and forwards the message to B, which receives it once, and no
@@ -346,7 +346,7 @@ func TestAForwardStoredPastItsFenceIsHeldAndReachesTheCurrentHolderWithNoExcepti
 	requireOneCopyOn(t, rig, b, item.EventID, false, "the lane's forward to "+b)
 }
 
-// O1. A message whose last forward's outcome is unknown is forwarded once more before it is kept:
+// A message whose last forward's outcome is unknown is forwarded once more before it is kept:
 // the stream stored its forward to its holder A, whose relay delivers it, the acknowledgement was
 // lost, and the listener stopped before the next attempt. At the stop the held message makes that
 // same forward once more, which the stream answers as the duplicate it is, so the message ends
@@ -375,7 +375,7 @@ func TestAMessageWhoseLastForwardIsUnknownIsForwardedOnceMoreBeforeItIsKept(t *t
 	}
 }
 
-// O2. A message whose last forward's outcome is unknown is forwarded once more before it goes to
+// A message whose last forward's outcome is unknown is forwarded once more before it goes to
 // another holder: its forward to A stored nothing and answered no outcome, A's session record was
 // deleted and B claimed the role meanwhile, which wrote B's takeover record of A. The next attempt
 // finds A with no record and first makes that same forward once more, under the same message id to
@@ -422,7 +422,7 @@ func TestAMessageWhoseLastForwardIsUnknownIsForwardedOnceMoreBeforeItGoesToAnoth
 	}
 }
 
-// O3. A held message past its hold bound is forwarded once more before it is kept: the stream
+// A held message past its hold bound is forwarded once more before it is kept: the stream
 // stored its forward to its holder A, whose relay delivers it, the acknowledgement was lost, and
 // the lane's clock reached the hold bound (roleHoldBound) before the next attempt, still inside
 // the stream's duplicate window. The keep under held_past_bound first makes that forward once
@@ -441,7 +441,7 @@ func TestAHeldMessagePastItsBoundIsForwardedOnceMoreBeforeItIsKept(t *testing.T)
 	// The message ends forwarded, or kept, or with the line that it was not kept.
 	waitFor(t, "the held message to end", func() bool {
 		logs := rig.harness.logs.String()
-		return countLogged(logs, "listener role forwarded", item.EventID)+endsOf(logs, item.EventID) > 0
+		return countLogged(logs, hourForwardLine, item.EventID)+endsOf(logs, item.EventID) > 0
 	})
 	rig.cfg().roleForwards.settled(t)
 

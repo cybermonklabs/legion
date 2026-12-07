@@ -45,27 +45,14 @@ func TestRoleLaneHoldsAForwardAFullStreamRefusesUntilItHasRoom(t *testing.T) {
 		role   = "full-stream"
 		holder = "ses_full_stream"
 	)
-	if err := harness.sessions.Put(holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
-		t.Fatalf("register holder: %v", err)
-	}
-	if _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
-		t.Fatalf("claim role: %v", err)
-	}
+	claimFor(t, harness, role, holder)
 	bustest.FillStream(t, harness.client)
 	cfg := wireTestRoleForwarder(t, harness.config)
 	handler := coreNATSDeliveryHandler(cfg)
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "full-stream")
-	item.Payload = `{"type":"worker-queued"}`
-	probe, err := harness.client.Conn.SubscribeSync(bus.ExceptionTopicPrefix + item.Topic)
-	if err != nil {
-		t.Fatalf("subscribe exception probe: %v", err)
-	}
-	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	if err := harness.client.Conn.Flush(); err != nil {
-		t.Fatalf("flush exception probe: %v", err)
-	}
+	item, msg := laneMessage(t, role, "full-stream")
+	probe := exceptionProbe(t, harness.client)
 
-	handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	handler(msg)
 	waitFor(t, "the forward a full stream refused to be held", func() bool {
 		for _, record := range linesIn(harness.logs.String(), roleHeldLine, map[string]any{"event_id": item.EventID}) {
 			if strings.Contains(fmt.Sprint(record["error"]), bus.ErrStreamFull.Error()) {
@@ -78,15 +65,13 @@ func TestRoleLaneHoldsAForwardAFullStreamRefusesUntilItHasRoom(t *testing.T) {
 	cfg.roleForwards.settled(t)
 
 	logs := harness.logs.String()
-	if countLogged(logs, "listener role forwarded", item.EventID) != 1 || strings.Contains(logs, `"msg":"listener role forward failed"`) {
+	if countLogged(logs, hourForwardLine, item.EventID) != 1 || strings.Contains(logs, `"msg":"listener role forward failed"`) {
 		t.Fatalf("want one forwarded line and no failed line:\n%s", logs)
 	}
 	if stored := storedOnSubjects(t, harness.client, contracts.LegacyAgentSubject(holder), holder); stored != 1 {
 		t.Fatalf("the holder's agent subject holds %d copies, want 1", stored)
 	}
-	if message, err := probe.NextMsg(250 * time.Millisecond); !errors.Is(err, natsgo.ErrTimeout) {
-		t.Fatalf("a held message published an exception (or the probe failed): %v %v", message, err)
-	}
+	noException(t, probe)
 }
 
 // A publish to a role with no live holder whose keep fails on NATS - here a full stream - is
@@ -158,12 +143,7 @@ func TestRoleLaneHoldsForwardsALeaderChangeAnswersNoResponders(t *testing.T) {
 		role   = "leader-change"
 		holder = "ses_leader_change"
 	)
-	if err := harness.sessions.Put(holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
-		t.Fatalf("register holder: %v", err)
-	}
-	if _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
-		t.Fatalf("claim role: %v", err)
-	}
+	claimFor(t, harness, role, holder)
 	cfg := wireTestRoleForwarder(t, harness.config)
 	handler := coreNATSDeliveryHandler(cfg)
 	admin := testnats.Connect(t, cluster.URL())
@@ -214,9 +194,8 @@ func TestRoleLaneHoldsForwardsALeaderChangeAnswersNoResponders(t *testing.T) {
 		if got.Sent >= 300 && got.NoResponders >= 3 {
 			return got, true
 		}
-		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, fmt.Sprintf("leader-change-%d", sent))
-		item.Payload = `{"type":"worker-queued"}`
-		handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+		_, msg := laneMessage(t, role, fmt.Sprintf("leader-change-%d", sent))
+		handler(msg)
 		sent++
 		return got, false
 	})
@@ -255,18 +234,10 @@ func TestRoleLaneHoldsAMessageWhoseKeepFailedOnNATS(t *testing.T) {
 	}
 	cfg = wireTestRoleForwarder(t, cfg)
 	handler := coreNATSDeliveryHandler(cfg)
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-on-a-full-stream")
-	item.Payload = `{"type":"worker-queued"}`
-	probe, err := harness.client.Conn.SubscribeSync(bus.ExceptionTopicPrefix + item.Topic)
-	if err != nil {
-		t.Fatalf("subscribe exception probe: %v", err)
-	}
-	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	if err := harness.client.Conn.Flush(); err != nil {
-		t.Fatalf("flush exception probe: %v", err)
-	}
+	item, msg := laneMessage(t, role, "kept-on-a-full-stream")
+	probe := exceptionProbe(t, harness.client)
 
-	handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	handler(msg)
 	waitFor(t, "the message whose keep a full stream refused to be held", func() bool {
 		for _, record := range linesIn(harness.logs.String(), roleHeldLine, map[string]any{"event_id": item.EventID}) {
 			if strings.Contains(fmt.Sprint(record["error"]), bus.ErrStreamFull.Error()) {
@@ -286,16 +257,14 @@ func TestRoleLaneHoldsAMessageWhoseKeepFailedOnNATS(t *testing.T) {
 		t.Fatalf("ERROR lines for %s over %d keeps: %v, want the first hold's alone:\n%s", item.EventID, keeps.Load(), errorLines, harness.logs.String())
 	}
 
-	kept := linesIn(harness.logs.String(), "listener kept role message for the role's next holder", map[string]any{"role": role})
+	kept := linesIn(harness.logs.String(), keptLine, map[string]any{"role": role})
 	if len(kept) != 1 || kept[0]["reason"] != string(roleKeptUnclaimed) {
 		t.Fatalf("the kept lines for role %s are %v, want one naming %s:\n%s", role, kept, roleKeptUnclaimed, harness.logs.String())
 	}
 	if strings.Contains(harness.logs.String(), `"msg":"listener role has no holder"`) {
 		t.Fatalf("a message whose keep failed on NATS was given up as no_holder:\n%s", harness.logs.String())
 	}
-	if message, err := probe.NextMsg(250 * time.Millisecond); !errors.Is(err, natsgo.ErrTimeout) {
-		t.Fatalf("a held message published an exception (or the probe failed): %v %v", message, err)
-	}
+	noException(t, probe)
 }
 
 // A held role message the listener's stop cannot keep either - the stream is full - leaves no copy
@@ -312,12 +281,7 @@ func TestARoleMessageHeldAtShutdownThatCannotBeKeptIsLoggedAtError(t *testing.T)
 		role   = "unkept-at-shutdown"
 		holder = "ses_unkept_at_shutdown"
 	)
-	if err := harness.sessions.Put(holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
-		t.Fatalf("register holder: %v", err)
-	}
-	if _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
-		t.Fatalf("claim role: %v", err)
-	}
+	claimFor(t, harness, role, holder)
 	var forwards atomic.Int32
 	cfg := harness.config
 	cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
@@ -326,11 +290,10 @@ func TestARoleMessageHeldAtShutdownThatCannotBeKeptIsLoggedAtError(t *testing.T)
 	})
 	cfg = wireTestRoleForwarder(t, cfg)
 	handler := coreNATSDeliveryHandler(cfg)
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "unkept-at-shutdown")
-	item.Payload = `{"type":"worker-queued"}`
+	item, msg := laneMessage(t, role, "unkept-at-shutdown")
 	probe := exceptionProbe(t, harness.client)
 
-	handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	handler(msg)
 	testwait.Until(t, "the lane's third attempt at the held message", func() (int32, bool) {
 		made := forwards.Load()
 		return made, made >= 3
@@ -380,11 +343,10 @@ func TestAKeepASealedStreamRefusesEndsTheMessage(t *testing.T) {
 	}
 	cfg := wireTestRoleForwarder(t, harness.config)
 	handler := coreNATSDeliveryHandler(cfg)
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-on-a-sealed-stream")
-	item.Payload = `{"type":"worker-queued"}`
+	item, msg := laneMessage(t, role, "kept-on-a-sealed-stream")
 	probe := exceptionProbe(t, harness.client)
 
-	handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	handler(msg)
 	assertDeliveryException(t, probe, item, "no_holder")
 	cfg.roleForwards.settled(t)
 	if held := countLogged(harness.logs.String(), roleHeldLine, item.EventID); held != 0 {
@@ -411,7 +373,7 @@ func TestAForwardASealedStreamRefusesIsAnsweredAtOnce(t *testing.T) {
 		role   = "forward-on-a-sealed-stream"
 		holder = "ses_sealed_forward"
 	)
-	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
+	claimFor(t, harness, role, holder)
 	deps := harness.publishDeps(t)
 	var forwards atomic.Int32
 	delivery := *deps.delivery
@@ -447,13 +409,12 @@ func TestARoleMessageTakenAfterTheStopIsKeptWithoutAResolution(t *testing.T) {
 	cfg := wireTestRoleForwarder(t, harness.config)
 	handler := coreNATSDeliveryHandler(cfg)
 	cfg.roleForwards.stopHolding()
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "taken-after-the-stop")
-	item.Payload = `{"type":"worker-queued"}`
+	_, msg := laneMessage(t, role, "taken-after-the-stop")
 
-	handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	handler(msg)
 	cfg.roleForwards.settled(t)
 
-	kept := linesIn(harness.logs.String(), "listener kept role message for the role's next holder", map[string]any{"role": role})
+	kept := linesIn(harness.logs.String(), keptLine, map[string]any{"role": role})
 	if len(kept) != 1 || kept[0]["reason"] != string(roleKeptAtShutdown) {
 		t.Fatalf("the kept lines for role %s are %v, want one naming %s:\n%s", role, kept, roleKeptAtShutdown, harness.logs.String())
 	}
@@ -469,11 +430,10 @@ func TestARoleMessageTakenAfterTheStopThatNoKeepTakesIsDeliveryFailed(t *testing
 	cfg := wireTestRoleForwarder(t, harness.config)
 	handler := coreNATSDeliveryHandler(cfg)
 	cfg.roleForwards.stopHolding()
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "unkeepable-after-the-stop")
-	item.Payload = `{"type":"worker-queued"}`
+	item, msg := laneMessage(t, role, "unkeepable-after-the-stop")
 	probe := exceptionProbe(t, harness.client)
 
-	handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	handler(msg)
 	assertDeliveryException(t, probe, item, "delivery_failed")
 	cfg.roleForwards.settled(t)
 
