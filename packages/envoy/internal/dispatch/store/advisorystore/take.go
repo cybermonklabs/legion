@@ -276,9 +276,7 @@ func (t Take) Try(ctx context.Context, q RowQuerier) (bool, error) {
 // PollTry tries once in a caller's polling loop, which owns its schedule and logs, on conn with
 // pgx.QueryExecModeExec: one round trip that names no prepared statement, for a connection whose
 // statement cache a reset empties. False answers do not emit separate waits: the grant is timed
-// from started (before the first try). It takes a connection, not a RowQuerier, so no type of the
-// module implements one only to carry the mode, which every static guard that follows an interface
-// call would then follow too.
+// from started (before the first try).
 func (t Take) PollTry(ctx context.Context, conn *pgx.Conn, started time.Time) (bool, error) {
 	return t.try(ctx, conn, started, pgx.QueryExecModeExec)
 }
