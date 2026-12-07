@@ -58,9 +58,9 @@ const (
 	// refs_forms_owed under, and previousRefsFormsDecisionsLease the one the release that added
 	// that reading drains its forms queues under. This build runs its reference drains, the forms
 	// queues' and the one-source queue's, under docs.RefsDrainsLease, a name no earlier release
-	// takes (cmd/dispatch's README, "Its lease has a new name"), so a row that holds the forms
-	// drain of a database a process of the release before serves holds every name (formsLeases),
-	// whichever of those two releases the previous build is.
+	// takes (cmd/dispatch's README, "That lease is named apart from the releases before this
+	// one"), so a row that holds the forms drain of a database a process of the release before
+	// serves holds every name (formsLeases), whichever of those two releases the previous build is.
 	previousRefsFormsLease          = "refs-forms"
 	previousRefsFormsDecisionsLease = "refs-forms-decisions"
 

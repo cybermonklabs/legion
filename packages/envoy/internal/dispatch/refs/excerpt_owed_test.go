@@ -580,11 +580,11 @@ func TestMarkStaleExcerptsLeavesADocumentOwedWholeAsItIs(t *testing.T) {
 }
 
 // refsTriggersBeforeTheOwedRow is every trigger on refs the schema of dispatch://INFRA-7790
-// (9329b4b176af) holds, beside the one dispatch://INFRA-7366 adds for its own queue:
-// refs_excerpts_owed_notify (migration 0153), which announces each mention left owed,
-// refs_forms_owed_delete (migration 20261117025906), which owes the forms queue each source whose
-// edges a delete removes, and refs_one_source_owed_insert (migration 20261203001005), which owes
-// the one-source queue each source whose edges an insert writes.
+// (9329b4b176af) holds, beside the one-source queue's trigger: refs_excerpts_owed_notify
+// (migration 0153), which announces each mention left owed, refs_forms_owed_delete (migration
+// 20261117025906), which owes the forms queue each source whose edges a delete removes, and
+// refs_one_source_owed_insert (migration 20261203001005), which owes the one-source queue each
+// source whose edges an insert writes.
 var refsTriggersBeforeTheOwedRow = []string{"refs_excerpts_owed_notify", "refs_forms_owed_delete", "refs_one_source_owed_insert"}
 
 // This change adds no trigger to refs (R2): every trigger pg_trigger holds on refs, its internal

@@ -511,14 +511,18 @@ var RefsFormsOwed = OwedQueue{table: "refs_forms_owed", name: "refs forms"}
 // the source owed.
 var RefsOneSourceOwed = OwedQueue{table: "refs_one_source_owed", name: "refs one-source"}
 
-// DrainedQueues is the queues the reference drains drain and a write of this build settles
-// together: the forms queue and the one-source queue, each owed by a trigger on a write any
-// build makes and settled only where this build indexed the source's whole text. It is the one
-// list of them: every statement that settles them is built from it (settleQueues), and so is
-// the orphan sweep's delete (sweepOrphans), so a queue added here is settled wherever those
-// are. The whole grammar's queue is not among them - every build settles it, and its `scope`
-// rows name no source's own text - and neither is the block grammar's, which the block index
-// drains.
+// DrainedQueues is the queues a write of this build settles together, in one statement: the
+// forms queue and the one-source queue, each owed by a trigger on a write any build makes and
+// settled only where this build indexed the source's whole text. The reference drains drain four
+// queues, these two and the Decisions page's live and bootstrap queues (RefsDecisionsFormsOwed,
+// RefsDecisionsFormsSeedOwed). Those two are not in this list: the delete from the forms queue
+// relays its row into the live queue at the end of its statement, so their delete must come in a
+// later statement than the forms delete (settleDecisionsFormsStatement). It is the one list of
+// the queues settled together: every statement that settles them is built from it
+// (settleQueues), and so is the orphan sweep's delete (sweepOrphans), so a queue added here is
+// settled wherever those are. The whole grammar's queue is not among them - every build settles
+// it, and its `scope` rows name no source's own text - and neither is the block grammar's, which
+// the block index drains.
 var DrainedQueues = []OwedQueue{RefsFormsOwed, RefsOneSourceOwed}
 
 // settleQueues is the delete of what each queue named holds for one source, each a CTE of the
