@@ -1,7 +1,6 @@
 package pgmigratetest
 
 import (
-	"encoding/json"
 	"reflect"
 	"strconv"
 	"strings"
@@ -91,8 +90,11 @@ func TestTheRealSupersedePairIsTheCandidatesNWithTheBasesL(t *testing.T) {
 	if len(probes) == 0 {
 		t.Fatal("the selected case has no consumer probe")
 	}
-	if uses, err := json.Marshal(probes[0].Expected["uses"]); err != nil || string(uses) != "9007199254740993" {
-		t.Errorf("the probe expects uses %s (%v), want 9007199254740993, every digit of the case file's", uses, err)
+	if err := SupersedeJSONMatch(probes[0].Expected, []byte(`{"label": "first", "uses": 9007199254740993, "written_at": "2026-12-07T00:00:00Z"}`)); err != nil {
+		t.Errorf("the probe expects %s, which does not match an answer of uses 9007199254740993: %v", probes[0].Expected, err)
+	}
+	if err := SupersedeJSONMatch(probes[0].Expected, []byte(`{"label": "first", "uses": 9007199254740992}`)); err == nil {
+		t.Errorf("the probe expects %s, which matches uses 9007199254740992, the float64 rounding of 9007199254740993: want every digit of the case file's", probes[0].Expected)
 	}
 }
 
@@ -221,5 +223,67 @@ func TestTheRealSupersedePairRefusesCaseDataThatIsNoCase(t *testing.T) {
 				t.Errorf("SelectSupersedePair returned %+v beside its refusal", pair)
 			}
 		})
+	}
+}
+
+// supersedeStore is a store package's one file, holding what both migration-only programs call.
+const supersedeStore = "package store\n\ntype Store struct{}\n\nfunc Open() {}\n\nfunc (s *Store) Migrate() {}\n\nfunc (s *Store) MigrateThrough() {}\n"
+
+// supersedeTree is one side of a selection at commit, its migrations files.
+func supersedeTree(commit string, files map[string]string) SupersedeTree {
+	migrations := map[string][]byte{}
+	for name, text := range files {
+		migrations[name] = []byte(text)
+	}
+	return SupersedeTree{
+		Source:     SupersedeSource{Commit: commit, Module: "example.com/envoy"},
+		Migrations: migrations, Store: map[string][]byte{"store.go": []byte(supersedeStore)},
+	}
+}
+
+// The manifest carries its case's checksum, the identity a prepared database or a probe's answer is
+// cached under, beside the case's text, and holds the text to it on every read: the case read back
+// from a manifest has its file's checksum, and a manifest whose case text changed after select is
+// refused, even with its id made again. A supplied version 0 selects no pair, never the synthetic
+// one.
+func TestTheRealSupersedePairKeepsItsCaseIdentityInItsManifest(t *testing.T) {
+	t.Parallel()
+	base := supersedeTree("base", map[string]string{widgetsName: widgets, labelsName: labels})
+	candidate := supersedeTree("candidate", map[string]string{widgetsName: widgets, labelsName: labels, labelsKeptName: labelsKept()})
+	cases := fstest.MapFS{"7.json": {Data: []byte(widgetCase)}}
+	version := 7
+	f, err := NewSupersedeFixture(base, candidate, &version, cases)
+	if err != nil {
+		t.Fatalf("NewSupersedeFixture = %v, want the pair of %s and %s", err, labelsKeptName, labelsName)
+	}
+	text, err := f.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := ReadSupersedeFixture(text)
+	if err != nil {
+		t.Fatalf("ReadSupersedeFixture of the manifest NewSupersedeFixture encoded = %v", err)
+	}
+	if got, want := read.Case().Checksum(), pgmigrate.Checksum([]byte(widgetCase)); got != want || read.ID != f.ID {
+		t.Errorf("the manifest read back holds the case sha256:%s under the id %s, want sha256:%s, its file's, under %s", got, read.ID, want, f.ID)
+	}
+	if err := SupersedeJSONMatch(read.Case().ConsumerProbes[0].Expected, []byte(`{"label": "first", "uses": 9007199254740993}`)); err != nil {
+		t.Errorf("the probe read back from the manifest lost a digit of the case file's: %v", err)
+	}
+	forged := read
+	forged.CaseFile.Text = strings.Replace(forged.CaseFile.Text, `'first'`, `'forged'`, 1)
+	if forged.ID, err = forged.identity(); err != nil {
+		t.Fatal(err)
+	}
+	forgedText, err := forged.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadSupersedeFixture(forgedText); err == nil || !strings.Contains(err.Error(), f.CaseFile.Checksum) {
+		t.Errorf("ReadSupersedeFixture of a manifest whose case text changed = %v, want a refusal naming the checksum %s", err, f.CaseFile.Checksum)
+	}
+	zero := 0
+	if pair, err := NewSupersedeFixture(base, candidate, &zero, cases); err == nil || !strings.Contains(err.Error(), "version 0") {
+		t.Errorf("NewSupersedeFixture of version 0 = %s pair, %v; want a refusal naming version 0", pair.Pair, err)
 	}
 }

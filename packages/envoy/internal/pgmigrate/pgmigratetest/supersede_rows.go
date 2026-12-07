@@ -3,6 +3,9 @@ package pgmigratetest
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -56,6 +59,54 @@ drop table if exists supersede_rows_marker;
 		landedName:      landed,
 		supersedingName: "-- pgmigrate:supersedes " + identity(landedName, landed).String() + "\n" + superseding,
 	}
+}
+
+// supersedeRowsSuffixes are what SupersedeRowsNames puts after each version: before's, L's and N's.
+var supersedeRowsSuffixes = [3]string{"_supersede_rows.up.sql", "_supersede_old_keys.up.sql", "_supersede_new_keys.up.sql"}
+
+// isSupersedeRowsFile says whether name is one SupersedeRowsNames could have named: a set that
+// holds one was staged already, so versions read from it are no real set's.
+func isSupersedeRowsFile(name string) bool {
+	for _, suffix := range supersedeRowsSuffixes {
+		if strings.HasSuffix(name, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// SupersedeRowsNames are the names SupersedeRowsFiles takes beside sets, each a set pgmigrate.Load
+// read in version order: before, L and N at the three UTC seconds after the newest version any set
+// holds, so each is a 14-digit timestamp version above every real version of every set, the base's
+// and the candidate's both. The two-build rollback test and the fixture command name the files
+// here alone. It refuses when no set holds a migration, or when the newest version is no UTC
+// timestamp.
+func SupersedeRowsNames(sets ...[]pgmigrate.Migration) ([3]string, error) {
+	newest := 0
+	for _, set := range sets {
+		if len(set) > 0 {
+			newest = max(newest, set[len(set)-1].Version)
+		}
+	}
+	if newest == 0 {
+		return [3]string{}, fmt.Errorf("name the synthetic supersede files: no set holds a migration to name them above")
+	}
+	const timestamp = "20060102150405"
+	newestTime, err := time.Parse(timestamp, strconv.Itoa(newest))
+	if err != nil {
+		return [3]string{}, fmt.Errorf("name the synthetic supersede files: parse the newest migration version %d as a UTC timestamp: %w", newest, err)
+	}
+	var names [3]string
+	previous := newest
+	for i := range names {
+		digits := newestTime.Add(time.Duration(i+1) * time.Second).UTC().Format(timestamp)
+		version, err := strconv.Atoi(digits)
+		if err != nil || len(digits) != 14 || version <= previous {
+			return [3]string{}, fmt.Errorf("name the synthetic supersede files: version %q must be a 14-digit UTC timestamp greater than %d and %d: %v", digits, previous, newest, err)
+		}
+		names[i], previous = digits+supersedeRowsSuffixes[i], version
+	}
+	return names, nil
 }
 
 // supersedeRowsValues names the logical rows all three histories hold. Their
@@ -116,6 +167,6 @@ func SupersedeRowsCase() SupersedeCase {
 		// Every member is a constant, and the one raw JSON value is the literal [].
 		panic(fmt.Sprintf("encode SupersedeRowsCase: %v", err))
 	}
-	c.checksum = pgmigrate.Checksum(text)
+	c.checksum, c.text = pgmigrate.Checksum(text), text
 	return c
 }

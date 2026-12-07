@@ -26,13 +26,14 @@ import (
 //	  "assertions": [{"name": "<what it holds>", "query": "<SQL answering one JSON value>", "expected": <JSON>}],
 //	  "effects": [{"effect": "<what L creates, changes or writes>", "readers": ["<path> <function>"], "probe": "<probe name>"}],
 //	  "consumer_setup": "<SQL; optional>",
-//	  "consumer_probes": [{"name": "<probe name>", "path": "/api/<a read>", "expected": {"<member>": <JSON>}}]
+//	  "consumer_probes": [{"name": "<probe name>", "path": "/api/<a read>", "expected": <JSON>}]
 //	}
 //
 // A history is prepared (PrepareSuperseded) with its seed, the assertions are read once the head
 // has migrated the database, and only then does the consumer setup run and the release holding L
 // answer the probes. A failed assertion stops neither: a broken skip must still reach the release
-// holding L.
+// holding L. PrepareSupersedeWitness, Observe and Finalize run them in that order, and only the
+// verdict passes or fails the history.
 type SupersedeCase struct {
 	// Seeds write the case's rows in each history's form.
 	Seeds SupersedeSeeds `json:"seeds"`
@@ -43,17 +44,22 @@ type SupersedeCase struct {
 	Effects []SupersedeEffect `json:"effects,omitempty"`
 	// ConsumerSetup writes what the probes' reads need beyond the migrated rows, such as a record
 	// in a table L created that a read returns. It runs after the assertions, into the objects the
-	// migrations left. It must never create an object, since N must keep every effect of L that the
-	// release holding L reads, and never write a row the assertions found missing, since a migration
-	// that lost the row must fail. Nothing but its author and its review holds it to that.
+	// migrations left. It must never create or change an object, since N must keep every effect of
+	// L that the release holding L reads, and never write a row the assertions found missing, since
+	// a migration that lost the row must fail. The witness refuses a setup that adds, drops or
+	// renames a schema, relation, column, function or standalone type, changes a column's type or
+	// changes a schema_migrations row (supersedeConsumerSetup); every other rule here only its author
+	// and its review hold it to.
 	ConsumerSetup string `json:"consumer_setup,omitempty"`
 	// ConsumerProbes are the reads of the release holding L that show it still serves on N's
 	// schema, each named for the effects that cite it. Every registered case has at least one;
 	// SupersedeRowsCase has none, since the synthetic pair's controls are its marker and its skip
 	// rows.
 	ConsumerProbes []SupersedeProbe `json:"consumer_probes,omitempty"`
-	// checksum is Checksum's answer.
+	// checksum is Checksum's answer, and text the JSON text it is the sha256 of, which a fixture's
+	// manifest carries so that the case's identity survives its transport (SupersedeFixture).
 	checksum string
+	text     []byte
 }
 
 // SupersedeSeeds write a case's rows, as SQL text, in the form each history leaves them.
@@ -67,9 +73,11 @@ type SupersedeSeeds struct {
 	New string `json:"new"`
 }
 
-// SupersedeAssertion is one named check of the migrated rows: Query answers one row of one json or
-// jsonb value, which must equal Expected as JSON values are equal, member order and white space
-// aside, and each number by its exact decimal value. Expected keeps the case file's own text, so a
+// SupersedeAssertion is one named check of the migrated rows: Query answers exactly one row of one
+// json or jsonb value, which must be the JSON value Expected is (SupersedeJSONEqual: member order
+// and white space aside, and each number by its exact decimal value); a second row or column fails
+// the assertion. A query that answers SQL NULL answers no JSON value, and fails even an expected
+// null: write coalesce where no row is the answer. Expected keeps the case file's own text, so a
 // number keeps every digit it was written with.
 type SupersedeAssertion struct {
 	Name     string          `json:"name"`
@@ -94,13 +102,17 @@ type SupersedeEffect struct {
 // SupersedeProbe is one GET request to the release holding L, named for the effects that cite it.
 // It reads what an effect of L holds that the release reads, or named rows of the table L changed;
 // a health read reads neither and is no probe. Path is the request's path and query on that
-// release's address. The answer is 200 with a JSON object that holds each member Expected names
-// with a value equal to Expected's, as SupersedeAssertion compares; a member Expected does not
-// name, such as a time the server writes, is not compared.
+// release's address, beginning with one "/". The answer is 200 with a JSON value that matches
+// Expected, any JSON value, as SupersedeJSONMatch compares: an object holds each member Expected
+// declares, at every depth and in the objects of an ordered array too, with a matching value; a
+// member Expected does not declare, such as a time the server writes, is not compared; an array
+// has Expected's length and order; and a number, a string, a boolean and null are equal, each
+// number by its exact decimal value. An empty object matches only the empty object, and a member
+// the answer leaves out is not one it writes null.
 type SupersedeProbe struct {
-	Name     string                     `json:"name"`
-	Path     string                     `json:"path"`
-	Expected map[string]json.RawMessage `json:"expected"`
+	Name     string          `json:"name"`
+	Path     string          `json:"path"`
+	Expected json.RawMessage `json:"expected"`
 }
 
 // Checksum is the sha256, in lower-case hex, of the JSON text the case was read from: its file's
@@ -173,14 +185,10 @@ func SelectSupersedePair(base, candidate []pgmigrate.Migration, version int, cas
 	return pair, nil
 }
 
-// readSupersedeCase reads superseding's case from cases, the file named for its version: one JSON
-// object of SupersedeCase's members alone. It holds the case to its shape and its references, and
-// to nothing its SQL or its citations say: at least one assertion, each with its name, its query
-// and its expected value; at least one effect, each with its text and its readers, empty or not,
-// and naming a declared probe; and probes of distinct names, each with its path and at least one
-// expected member.
+// readSupersedeCase reads superseding's case from cases, the file named for its version, and holds
+// it to a case's form (parseSupersedeCase).
 func readSupersedeCase(cases fs.FS, superseding pgmigrate.Migration) (SupersedeCase, error) {
-	name := strconv.Itoa(superseding.Version) + ".json"
+	name := supersedeCaseFile(superseding)
 	text, err := fs.ReadFile(cases, name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return SupersedeCase{}, fmt.Errorf("no case data is registered for %s: add internal/pgmigrate/pgmigratetest/supersede_cases/%s with its seeds, assertions, effects and consumer probes", superseding.Name, name)
@@ -188,6 +196,21 @@ func readSupersedeCase(cases fs.FS, superseding pgmigrate.Migration) (SupersedeC
 	if err != nil {
 		return SupersedeCase{}, fmt.Errorf("read the case data of %s: %w", superseding.Name, err)
 	}
+	return parseSupersedeCase(name, superseding, text)
+}
+
+// supersedeCaseFile is the name of superseding's case file in supersede_cases.
+func supersedeCaseFile(superseding pgmigrate.Migration) string {
+	return strconv.Itoa(superseding.Version) + ".json"
+}
+
+// parseSupersedeCase reads text, the case file name of superseding, as one JSON object of
+// SupersedeCase's members alone. It holds the case to its shape and its references, and to nothing
+// its SQL or its citations say: at least one assertion, each with its name, its query and its
+// expected value; at least one effect, each with its text and its readers, empty or not, and naming
+// a declared probe; and probes of distinct names, each with its name, a path that begins with one
+// "/" and its expected value. A fixture's manifest reads its case again here (ReadSupersedeFixture).
+func parseSupersedeCase(name string, superseding pgmigrate.Migration, text []byte) (SupersedeCase, error) {
 	decoder := json.NewDecoder(bytes.NewReader(text))
 	decoder.DisallowUnknownFields()
 	var c SupersedeCase
@@ -208,8 +231,11 @@ func readSupersedeCase(cases fs.FS, superseding pgmigrate.Migration) (SupersedeC
 	}
 	probes := make(map[string]bool, len(c.ConsumerProbes))
 	for i, probe := range c.ConsumerProbes {
-		if probe.Name == "" || probe.Path == "" || len(probe.Expected) == 0 {
-			problems = append(problems, fmt.Sprintf(`consumer probe %d needs "name", "path" and a member of "expected"`, i+1))
+		if probe.Name == "" || len(probe.Expected) == 0 {
+			problems = append(problems, fmt.Sprintf(`consumer probe %d needs "name" and "expected"`, i+1))
+		}
+		if !strings.HasPrefix(probe.Path, "/") || strings.HasPrefix(probe.Path, "//") {
+			problems = append(problems, fmt.Sprintf(`consumer probe %d (%q) needs a "path" that begins with one "/", the path and query of a read on the release's own address`, i+1, probe.Name))
 		}
 		if probes[probe.Name] {
 			problems = append(problems, fmt.Sprintf("consumer probe %q is declared twice", probe.Name))
@@ -233,6 +259,6 @@ func readSupersedeCase(cases fs.FS, superseding pgmigrate.Migration) (SupersedeC
 	if len(problems) > 0 {
 		return SupersedeCase{}, fmt.Errorf("the case data %s of %s is no case: %s", name, superseding.Name, strings.Join(problems, "; "))
 	}
-	c.checksum = pgmigrate.Checksum(text)
+	c.checksum, c.text = pgmigrate.Checksum(text), slices.Clone(text)
 	return c, nil
 }

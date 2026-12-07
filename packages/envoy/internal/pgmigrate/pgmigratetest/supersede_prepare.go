@@ -35,9 +35,10 @@ type SupersedeSteps struct {
 // PrepareSuperseded brings a database to h in the order a deployment reaches it: the earlier
 // release's migrations through h's version, none where it is zero, its rows, then the head, which
 // applies N and skips L where L is pending; or, for the empty history, the head and then the head's
-// rows. The database is empty, or migrated by a release older than h's. The store's three-way test
-// and the two-build rollback test both prepare their databases here, so the order and the pairing
-// of each history with its rows are written once.
+// rows. The database is empty, or migrated by a release older than h's. The store's three-way test,
+// the two-build rollback test and the supersede-fixture command (PrepareSupersedeWitness) all
+// prepare their databases here, so the order and the pairing of each history with its rows are
+// written once.
 func PrepareSuperseded(ctx context.Context, h SupersedeHistory, steps SupersedeSteps) error {
 	if h.headFirst {
 		if err := steps.Head(ctx); err != nil {

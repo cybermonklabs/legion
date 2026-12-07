@@ -5,17 +5,14 @@
 // repository with git archive and built where it was extracted. Build overlays add the shared
 // fixture's before to both old releases, and L to the L-only release, without changing their
 // readers. The head is this tree with before, L and N, added the same way. Neither tree's files
-// on disk are written.
+// on disk are written. The extraction, the fixture's names, the overlays, the base's build
+// environment and its migration-only program are pgmigratetest's, which the supersede-fixture
+// command builds CI's fixture with too.
 
 package main
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -44,61 +41,6 @@ import (
 // or naming no commit that is a base of this tree, it fails.
 const migrationBaseVariable = "DISPATCH_MIGRATION_BASE"
 
-// storeMigrations is where both trees hold the store's migrations, under packages/envoy.
-const storeMigrations = "internal/dispatch/store/migrations"
-
-// baseMigrateThroughPackage is the package, under packages/envoy, of the base's migration-only
-// program. Its one file comes from its build's overlay alone (baseMigrateThroughSource), so no
-// tree holds it, and it imports the store of the tree it is built in, the base's, and nothing else
-// of Dispatch.
-const baseMigrateThroughPackage = "cmd/dispatch-supersede-migrate-through"
-
-// baseMigrateThroughSource is that program: store.Open and Store.MigrateThrough over DATABASE_URL,
-// the migration-only preparation every other test of an earlier schema uses, and no server. The
-// base's server cannot start on a database it migrated only through the version before L once
-// its code reads what L makes, so the row prepares that prefix with the base's own runner here.
-const baseMigrateThroughSource = `// Command dispatch-supersede-migrate-through migrates DATABASE_URL through the version its
-// one argument names, with the store of the tree it is built in, and starts nothing else
-// (cmd/dispatch/twobuild_supersede_builds_test.go builds it from an overlay).
-package main
-
-import (
-	"context"
-	"fmt"
-	"os"
-	"strconv"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-)
-
-func main() { os.Exit(run()) }
-
-func run() int {
-	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: dispatch-supersede-migrate-through <version>")
-		return 2
-	}
-	version, err := strconv.Atoi(os.Args[1])
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "version %q: %v\n", os.Args[1], err)
-		return 2
-	}
-	ctx := context.Background()
-	database, err := store.Open(ctx, os.Getenv("DATABASE_URL"))
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "open the database: %v\n", err)
-		return 1
-	}
-	defer database.Pool.Close()
-	if err := database.MigrateThrough(ctx, version); err != nil {
-		fmt.Fprintf(os.Stderr, "migrate through %d: %v\n", version, err)
-		return 1
-	}
-	fmt.Printf("migrated through %d\n", version)
-	return 0
-}
-`
-
 // supersedeRelease is one build the row boots: what a log line and a failure call it, its
 // binary, the web app it serves, and the commit its /healthz names, empty for this tree's
 // unstamped builds, whose /healthz names null.
@@ -126,12 +68,12 @@ func supersedeRowsBuildsOf(t *testing.T, page string) supersedeRowsBuilds {
 	t.Helper()
 	root, base := migrationBase(t)
 	baseTree := extractBase(t, root, base)
-	thisTreeStore, err := filepath.Abs(filepath.Join("..", "..", storeMigrations))
+	thisTreeStore, err := filepath.Abs(filepath.Join("..", "..", pgmigratetest.SupersedeStoreMigrations))
 	if err != nil {
 		t.Fatal(err)
 	}
-	baseStore := filepath.Join(baseTree, storeMigrations)
-	newest := 0
+	baseStore := filepath.Join(baseTree, pgmigratetest.SupersedeStoreMigrations)
+	var sets [][]pgmigrate.Migration
 	for _, dir := range []string{baseStore, thisTreeStore} {
 		set, err := pgmigrate.Load(os.DirFS(filepath.Dir(dir)), filepath.Base(dir))
 		if err != nil {
@@ -140,28 +82,11 @@ func supersedeRowsBuildsOf(t *testing.T, page string) supersedeRowsBuilds {
 		if len(set) == 0 {
 			t.Fatalf("%s holds no migrations", dir)
 		}
-		newest = max(newest, set[len(set)-1].Version)
+		sets = append(sets, set)
 	}
-
-	const timestamp = "20060102150405"
-	newestTime, err := time.Parse(timestamp, strconv.Itoa(newest))
+	names, err := pgmigratetest.SupersedeRowsNames(sets...)
 	if err != nil {
-		t.Fatalf("parse newest migration version %d as a UTC timestamp: %v", newest, err)
-	}
-	var versions [3]int
-	previous := newest
-	for i := range versions {
-		digits := newestTime.Add(time.Duration(i+1) * time.Second).UTC().Format(timestamp)
-		version, err := strconv.Atoi(digits)
-		if err != nil || len(digits) != 14 || version <= previous {
-			t.Fatalf("fixture version %q must be a 14-digit UTC timestamp greater than %d and %d: %v", digits, previous, newest, err)
-		}
-		versions[i], previous = version, version
-	}
-	names := []string{
-		fmt.Sprintf("%d_supersede_rows.up.sql", versions[0]),
-		fmt.Sprintf("%d_supersede_old_keys.up.sql", versions[1]),
-		fmt.Sprintf("%d_supersede_new_keys.up.sql", versions[2]),
+		t.Fatal(err)
 	}
 	files := pgmigratetest.SupersedeRowsFiles(names[0], names[1], names[2])
 	dir := t.TempDir()
@@ -194,9 +119,12 @@ func supersedeRowsBuildsOf(t *testing.T, page string) supersedeRowsBuilds {
 	}
 	builds.head = supersedeRelease{name: "this tree's head, holding before, L and N", webDist: page}
 	builds.head.binary = timed(builds.head.name, func() string {
-		return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch-supersede-head", Flags: []string{"-overlay", fixtureOverlay(t, "head", thisTreeStore, dir, names, nil)}})
+		return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch-supersede-head", Flags: []string{"-overlay", fixtureOverlay(t, "head", thisTreeStore, files, names[:], nil)}})
 	})
-	baseEnv := baseBuildEnv(t, baseTree)
+	baseEnv, err := pgmigratetest.SupersedeTreeEnv(baseTree, os.Environ())
+	if err != nil {
+		t.Fatalf("the base's builds: %v", err)
+	}
 	stamp := []string{"-ldflags", "-X main.buildCommit=" + base}
 	builds.plainBase = supersedeRelease{
 		name:    "the base " + base + "'s server, holding before alone and neither L nor N",
@@ -206,7 +134,7 @@ func supersedeRowsBuildsOf(t *testing.T, page string) supersedeRowsBuilds {
 	builds.plainBase.binary = timed(builds.plainBase.name, func() string {
 		return cmdtest.BuildCommand(t, cmdtest.Command{
 			Name: "envoy-dispatch-base-before", Dir: baseTree, Target: "./cmd/dispatch", Env: baseEnv,
-			Flags: append([]string{"-overlay", fixtureOverlay(t, "the base's before-only server", baseStore, dir, names[:1], nil)}, stamp...),
+			Flags: append([]string{"-overlay", fixtureOverlay(t, "the base's before-only server", baseStore, files, names[:1], nil)}, stamp...),
 		})
 	})
 	builds.landedBase = supersedeRelease{
@@ -217,22 +145,35 @@ func supersedeRowsBuildsOf(t *testing.T, page string) supersedeRowsBuilds {
 	builds.landedBase.binary = timed(builds.landedBase.name, func() string {
 		return cmdtest.BuildCommand(t, cmdtest.Command{
 			Name: "envoy-dispatch-base-landed", Dir: baseTree, Target: "./cmd/dispatch", Env: baseEnv,
-			Flags: append([]string{"-overlay", fixtureOverlay(t, "the base's server", baseStore, dir, names[:2], nil)}, stamp...),
+			Flags: append([]string{"-overlay", fixtureOverlay(t, "the base's server", baseStore, files, names[:2], nil)}, stamp...),
 		})
 	})
-	program := filepath.Join(t.TempDir(), "main.go")
-	if err := os.WriteFile(program, []byte(baseMigrateThroughSource), 0o644); err != nil {
-		t.Fatalf("write the base's migration-only program: %v", err)
+	// The base's migration-only program imports the store of the module the base's go.mod declares,
+	// and the base must hold what it calls, or the row fails naming the function.
+	goMod, err := os.ReadFile(filepath.Join(baseTree, "go.mod"))
+	if err != nil {
+		t.Fatalf("read the base's go.mod: %v", err)
 	}
+	module, err := pgmigratetest.SupersedeModulePath(goMod)
+	if err != nil {
+		t.Fatalf("the base's go.mod: %v", err)
+	}
+	store, err := pgmigratetest.SupersedeStoreFiles(baseTree)
+	if err != nil {
+		t.Fatalf("the base: %v", err)
+	}
+	if err := pgmigratetest.CheckSupersedeStoreAPI(store, false); err != nil {
+		t.Fatalf("the base %s: %v", base, err)
+	}
+	program := map[string]string{filepath.Join(baseTree, pgmigratetest.SupersedeOldDriverPackage, "main.go"): pgmigratetest.SupersedeDriverSource(module, false)}
 	builds.migrateThrough = timed("the base's migration-only program", func() string {
 		return cmdtest.BuildCommand(t, cmdtest.Command{
-			Name: "dispatch-supersede-migrate-through-base", Dir: baseTree, Target: "./" + baseMigrateThroughPackage, Env: baseEnv,
-			Flags: []string{"-overlay", fixtureOverlay(t, "the base's migration-only program", baseStore, dir, names[:2],
-				map[string]string{filepath.Join(baseTree, baseMigrateThroughPackage, "main.go"): program})},
+			Name: "dispatch-supersede-migrate-through-base", Dir: baseTree, Target: "./" + pgmigratetest.SupersedeOldDriverPackage, Env: baseEnv,
+			Flags: []string{"-overlay", fixtureOverlay(t, "the base's migration-only program", baseStore, files, names[:2], program)},
 		})
 	})
-	t.Logf("builds: %s; %s; %s; both base servers stamped %s; the base's migration-only program %s, the store of %s with before and L",
-		builds.head.name, builds.plainBase.name, builds.landedBase.name, base, builds.migrateThrough, base)
+	t.Logf("builds: %s; %s; %s; both base servers stamped %s; the base's migration-only program %s, the store of %s (module %s) with before and L",
+		builds.head.name, builds.plainBase.name, builds.landedBase.name, base, builds.migrateThrough, base, module)
 	return builds
 }
 
@@ -285,7 +226,7 @@ func migrationBase(t *testing.T) (string, string) {
 // supersedeGit runs git in dir, which a test names (docs/testing.md, "A test that starts jj or
 // git names a working directory"), and answers its trimmed standard output.
 func supersedeGit(dir string, args ...string) (string, error) {
-	var stderr bytes.Buffer
+	var stderr strings.Builder
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
 	cmd.Stderr = &stderr
@@ -297,47 +238,19 @@ func supersedeGit(dir string, args ...string) (string, error) {
 }
 
 // extractBase writes packages/envoy of commit, as git archive answers it, under a directory of the
-// test's own, and answers that packages/envoy. It holds its own go.work, so it builds as a module of
-// its own, as the server image builds it.
+// test's own, and answers that packages/envoy (pgmigratetest.ExtractSupersedeSource). It holds its
+// own go.work, so it builds as a module of its own, as the server image builds it.
 func extractBase(t *testing.T, root, commit string) string {
 	t.Helper()
 	started := time.Now()
-	dir := t.TempDir()
-	archive := exec.Command("git", "archive", commit, "packages/envoy")
-	archive.Dir = root
-	extract := exec.Command("tar", "-x", "-C", dir)
-	pipe, err := archive.StdoutPipe()
+	extracted, err := pgmigratetest.ExtractSupersedeSource(root, commit, t.TempDir())
 	if err != nil {
-		t.Fatalf("read the tree of %s: %v", commit, err)
-	}
-	defer pipe.Close()
-	// The archive's stdout is the pipe tar reads, so its own failure is read from its stderr alone.
-	var problems strings.Builder
-	archive.Stderr = &problems
-	extract.Stdin = pipe
-	if err := extract.Start(); err != nil {
-		t.Fatalf("extract the tree of %s: %v", commit, err)
-	}
-	if err := archive.Start(); err != nil {
-		_ = pipe.Close()
-		_ = extract.Process.Kill()
-		_ = extract.Wait()
-		t.Fatalf("read the tree of %s: %v", commit, err)
-	}
-	archiveErr := archive.Wait()
-	_ = pipe.Close()
-	extractErr := extract.Wait()
-	if archiveErr != nil {
-		t.Fatalf("read the tree of %s: %v\n%s", commit, archiveErr, problems.String())
-	}
-	if extractErr != nil {
-		t.Fatalf("extract the tree of %s: %v", commit, extractErr)
+		t.Fatal(err)
 	}
 	tree, err := supersedeGit(root, "rev-parse", commit+":packages/envoy")
 	if err != nil {
 		t.Fatal(err)
 	}
-	extracted := filepath.Join(dir, "packages", "envoy")
 	t.Logf("the base's source: git archive %s packages/envoy (tree %s), extracted unchanged into %s in %s",
 		commit, tree, extracted, time.Since(started).Round(time.Millisecond))
 	return extracted
@@ -350,100 +263,44 @@ func extractBase(t *testing.T, root, commit string) string {
 // applies its own texts and the head accepts those rows through replaces lines.
 func sharedMigrationDifferences(t *testing.T, base, baseStore, thisTreeStore string) []string {
 	t.Helper()
-	baseFiles, baseDigest := migrationFilesOf(t, baseStore)
-	thisTreeFiles, thisTreeDigest := migrationFilesOf(t, thisTreeStore)
-	var differ, added, removed []string
+	var files [2]map[string][]byte
+	for i, dir := range []string{baseStore, thisTreeStore} {
+		read, err := pgmigratetest.SupersedeMigrationFiles(os.DirFS(dir), ".")
+		if err != nil {
+			t.Fatalf("read %s: %v", dir, err)
+		}
+		files[i] = read
+	}
+	differ, added, removed := pgmigratetest.SupersedeSharedDifferences(files[0], files[1])
 	shared := 0
-	for name, text := range baseFiles {
-		mine, ok := thisTreeFiles[name]
-		if !ok {
-			removed = append(removed, name)
-			continue
-		}
-		shared++
-		if !bytes.Equal(mine, text) {
-			differ = append(differ, name)
+	for name := range files[0] {
+		if _, ok := files[1][name]; ok {
+			shared++
 		}
 	}
-	for name := range thisTreeFiles {
-		if _, ok := baseFiles[name]; !ok {
-			added = append(added, name)
-		}
-	}
-	slices.Sort(differ)
-	slices.Sort(added)
-	slices.Sort(removed)
 	t.Logf("real migrations: the base %s holds %d files (digest %s), this tree %d (digest %s); %d shared files, differing: %v; this tree's alone: %v; the base's alone: %v",
-		base, len(baseFiles), baseDigest, len(thisTreeFiles), thisTreeDigest, shared, differ, added, removed)
+		base, len(files[0]), pgmigratetest.SupersedeMigrationsDigest(files[0]), len(files[1]), pgmigratetest.SupersedeMigrationsDigest(files[1]), shared, differ, added, removed)
 	return differ
 }
 
-// migrationFilesOf reads every file of dir, and their SHA-256 over each name, length and bytes in
-// name order, as store.MigrationsDigest digests the embedded set.
-func migrationFilesOf(t *testing.T, dir string) (map[string][]byte, string) {
+// fixtureOverlay writes a go build -overlay file that adds each of names, the fixture files of
+// files, to the migrations directory migrations, and each path of more with its text, and answers
+// its path (pgmigratetest.WriteSupersedeOverlay). It fails the test when a path it would add exists
+// on disk: an overlay that replaced a real file would change the tree it builds.
+func fixtureOverlay(t *testing.T, build, migrations string, files map[string]string, names []string, more map[string]string) string {
 	t.Helper()
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("read %s: %v", dir, err)
+	add := maps.Clone(more)
+	if add == nil {
+		add = map[string]string{}
 	}
-	files := make(map[string][]byte, len(entries))
-	h := sha256.New()
-	for _, entry := range entries {
-		text, err := os.ReadFile(filepath.Join(dir, entry.Name()))
-		if err != nil {
-			t.Fatalf("read %s: %v", entry.Name(), err)
-		}
-		files[entry.Name()] = text
-		fmt.Fprintf(h, "%s\x00%d\x00", entry.Name(), len(text))
-		h.Write(text)
-	}
-	return files, hex.EncodeToString(h.Sum(nil))
-}
-
-// fixtureOverlay writes a go build -overlay file that adds each of names, written in dir, to the
-// migrations directory migrations, and each path of more with its file, and answers its path. It
-// fails the test when a path it would add exists on disk: an overlay that replaced a real file
-// would change the tree it builds.
-func fixtureOverlay(t *testing.T, build, migrations, dir string, names []string, more map[string]string) string {
-	t.Helper()
-	replace := make(map[string]string, len(names)+len(more))
 	for _, name := range names {
-		replace[filepath.Join(migrations, name)] = filepath.Join(dir, name)
+		add[filepath.Join(migrations, name)] = files[name]
 	}
-	maps.Copy(replace, more)
-	for path := range replace {
-		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("%s's overlay would replace %s, which exists on disk (%v): it may only add files", build, path, err)
-		}
-	}
-	overlay, err := json.Marshal(map[string]map[string]string{"Replace": replace})
+	overlay, err := pgmigratetest.WriteSupersedeOverlay(t.TempDir(), add)
 	if err != nil {
-		t.Fatalf("marshal %s's overlay: %v", build, err)
+		t.Fatalf("%s's overlay: %v", build, err)
 	}
-	file := filepath.Join(t.TempDir(), "overlay.json")
-	if err := os.WriteFile(file, overlay, 0o644); err != nil {
-		t.Fatalf("write %s's overlay: %v", build, err)
-	}
-	return file
-}
-
-// baseBuildEnv is the environment the base's builds run go in: this process's, with GOWORK naming
-// the base tree's own go.work, and it fails the test unless go then reads the base tree as its one
-// module, so no inherited setting builds this tree in its place.
-func baseBuildEnv(t *testing.T, baseTree string) []string {
-	t.Helper()
-	env := slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "GOWORK=") })
-	env = append(env, "GOWORK="+filepath.Join(baseTree, "go.work"))
-	list := exec.Command("go", "list", "-m", "-f", "{{.Dir}}")
-	list.Dir, list.Env = baseTree, env
-	out, err := list.Output()
-	if err != nil {
-		t.Fatalf("list the modules the base's builds read: %v", err)
-	}
-	if modules := strings.Fields(string(out)); len(modules) != 1 || filepath.Clean(modules[0]) != filepath.Clean(baseTree) {
-		t.Fatalf("the base's builds would read the modules %q, not the base's tree %s alone", modules, baseTree)
-	}
-	return env
+	return overlay
 }
 
 // migrateThroughWithBase runs the base's migration-only program over url through version, and
