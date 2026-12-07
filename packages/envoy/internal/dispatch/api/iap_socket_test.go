@@ -9,10 +9,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
@@ -246,13 +248,43 @@ func TestALiveSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong(t *testing
 
 // iapDocumentRig is a Dispatch behind IAP serving document sockets: the API and the document
 // service share one IAP identity, as cmd/dispatch hands them one, which a test may swap
-// (switched), and the sockets re-check their caller every heartbeat.
+// (switched), and the sockets re-check their caller every heartbeat. The document service the API
+// mounts records the request context it serves each socket on (servedDocuments).
 type iapDocumentRig struct {
 	iap        iapSocketKeys
 	switched   *switchedIdentity
 	server     *httptest.Server
 	sockets    *servedSockets
+	documents  *servedDocuments
 	artifactID string
+}
+
+// servedDocuments records the first document socket's request context as the document service
+// receives it: the context the API's heartbeat ends (whileCallerResolves).
+type servedDocuments struct {
+	*docs.Service
+	mu    sync.Mutex
+	first context.Context
+}
+
+func (d *servedDocuments) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	d.mu.Lock()
+	if d.first == nil {
+		d.first = r.Context()
+	}
+	d.mu.Unlock()
+	d.Service.ServeHTTP(w, r)
+}
+
+// served is the first document socket's request context.
+func (d *servedDocuments) served(t *testing.T) context.Context {
+	t.Helper()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.first == nil {
+		t.Fatal("the document service has served no socket")
+	}
+	return d.first
 }
 
 // newIAPDocumentRig starts the rig with its server's heartbeats on clk and its IAP verifier
@@ -276,9 +308,10 @@ func newIAPDocumentRig(t *testing.T, heartbeat time.Duration, clk, judged clock.
 		PeerWriteDeadline: giveUp, CloseFrameDeadline: giveUp,
 	})
 	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
+	rig.documents = &servedDocuments{Service: documents}
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: rig.switched, AgentTokens: sharedAgentTokens(t, "agent-token"),
-		ServerURL: testServerURL, Docs: documents, Events: broker, StreamHeartbeat: heartbeat, Clock: clk,
+		ServerURL: testServerURL, Docs: rig.documents, Events: broker, StreamHeartbeat: heartbeat, Clock: clk,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
@@ -342,37 +375,18 @@ func (rig *iapDocumentRig) openDocument(t *testing.T, headers http.Header) *sync
 // TestALiveSocketBehindIAPRotatesWhenItsUpgradesAssertionExpires.
 func TestADocumentSocketBehindIAPReopensWhenItsUpgradesAssertionExpires(t *testing.T) {
 	t.Parallel()
-	const heartbeat = time.Second
-	fake := clocktest.New(time.Now())
-	opened := fake.Now()
-	judged := clocktest.New(time.Now())
-	rig := newIAPDocumentRig(t, heartbeat, fake, judged)
-	const lifetime = 3 * time.Second
-	expiring := rig.iap.expiring(t, lifetime)
-	short := rig.openDocument(t, expiring)
-	long := rig.openDocument(t, rig.iap.assertion(t, judged.Now().Add(9*time.Minute)))
-
-	// The verifier admits the short assertion until its exp plus the skew, up to a second beyond
-	// lifetime past judged's present (TestALiveSocketBehindIAPRotatesWhenItsUpgradesAssertionExpires);
-	// the row moves judged a second past the moment the assertion itself names.
-	judged.Set(rig.iap.pastExpiry(t, expiring))
-	// Both sockets, the short and the control, arm the first heartbeat before the clock moves to it.
-	next := driveHeartbeats(t, fake, opened.Add(heartbeat), 1, heartbeat, 2)
-	testwait.Receive(t, "the document socket whose upgrade's assertion expired to close", short.connection().Ended)
-	if code := short.connection().CloseFrame(); code != contracts.DocumentAdmissionRevokedCloseCode {
-		t.Fatalf("the document socket whose upgrade's assertion expired ended with close frame %d (0 for none), want a close frame of %d, on which the provider reconnects",
-			code, contracts.DocumentAdmissionRevokedCloseCode)
-	}
+	short, long, rig, fake, next := iapDocumentEnd(t)
+	awaitDocumentSocketEnded(t, short)
 	// Three more heartbeats, each a check of the control that returned with it still resolving
 	// (driveHeartbeats); the barrier below then shows it still answers.
-	driveHeartbeats(t, fake, next, 3, heartbeat, 1)
+	driveHeartbeats(t, fake, next, 3, time.Second, 1)
 	select {
 	case <-long.connection().Ended:
 		t.Fatalf("control: the document socket on a nine-minute assertion ended with %d", long.connection().CloseCode())
 	default:
 	}
 	long.barrier(t)
-	rig.openDocument(t, rig.iap.assertion(t, judged.Now().Add(9*time.Minute))).barrier(t)
+	rig.openDocument(t, rig.iap.assertion(t, rig.iap.clock.Now().Add(9*time.Minute))).barrier(t)
 }
 
 // The document socket's side of the same rule: an expired assertion that IAP's keys no longer
@@ -454,4 +468,62 @@ func TestOnlyAnExpiredCredentialRotatesASocket(t *testing.T) {
 			}
 		})
 	}
+}
+
+// iapDocumentEnd opens two document sockets of a rig's document through IAP, behind the API's real
+// mount: short, whose upgrade's assertion the row expires, and long, on a nine-minute one.
+// The heartbeats are on the server's clock and the assertion's expiry on the verifier's, two
+// fakes the row moves: the verifier's a second past the short assertion's exp and skew
+// (pastExpiry), then the heartbeats' to the first heartbeat, which meets it.
+// It returns once the API's heartbeat has ended short's request, so whatever a test does next
+// comes after that end. The wait's only bound is the test binary's deadline (testwait.Receive).
+// The rig, heartbeat clock and next heartbeat let the reopen test check the surviving socket.
+func iapDocumentEnd(t *testing.T) (short, long *syncedPeer, rig *iapDocumentRig, fake *clocktest.Fake, next time.Time) {
+	t.Helper()
+	const heartbeat = time.Second
+	fake = clocktest.New(time.Now())
+	opened := fake.Now()
+	judged := clocktest.New(time.Now())
+	rig = newIAPDocumentRig(t, heartbeat, fake, judged)
+	expiring := rig.iap.expiring(t, 3*time.Second)
+	short = rig.openDocument(t, expiring)
+	ended := rig.documents.served(t)
+	long = rig.openDocument(t, rig.iap.assertion(t, judged.Now().Add(9*time.Minute)))
+	judged.Set(rig.iap.pastExpiry(t, expiring))
+	// Both sockets arm the first heartbeat before the clock moves to it.
+	next = driveHeartbeats(t, fake, opened.Add(heartbeat), 1, heartbeat, 2)
+	testwait.Receive(t, "the API's end of the request of the document socket whose upgrade's assertion expired", ended.Done())
+	if cause := context.Cause(ended); !errors.Is(cause, errCredentialExpired) {
+		t.Fatalf("the request of the document socket whose upgrade's assertion expired ended with %v, want the API's %v", cause, errCredentialExpired)
+	}
+	return short, long, rig, fake, next
+}
+
+// awaitDocumentSocketEnded waits for peer's socket to end, bounded only by the test binary's
+// deadline (testwait.Receive), and fails unless the server's close frame carried the code the
+// provider reconnects on.
+func awaitDocumentSocketEnded(t *testing.T, peer *syncedPeer) {
+	t.Helper()
+	testwait.Receive(t, "the end of the document socket whose upgrade's assertion expired", peer.connection().Ended)
+	if code := peer.connection().CloseFrame(); code != contracts.DocumentAdmissionRevokedCloseCode {
+		t.Fatalf("the document socket whose upgrade's assertion expired ended with close frame %d (0 for none), want %d, on which the provider reconnects",
+			code, contracts.DocumentAdmissionRevokedCloseCode)
+	}
+}
+
+// From the end of a document socket's request on - here the API's, when the assertion its upgrade
+// carried expires - the socket carries no room update, however late the document server acts on
+// the end (docs/socket_end.go). The row runs behind the API's real mount, so the end reaches the
+// document service through every layer production puts between them. An edit made on the other
+// socket once short's request has ended must not reach short's page: its document never holds that
+// edit's mark, though the room does. The barrier is the control: it returns only once the room
+// holds long's edit. The edit is made after the test has seen the end.
+func TestADocumentSocketWhoseAssertionExpiredGetsNoRoomUpdateAfterItsEnd(t *testing.T) {
+	t.Parallel()
+	short, long, _, _, _ := iapDocumentEnd(t)
+	mark := "afterend" + uuid.NewString()
+	long.appendParagraph(t, mark)
+	long.barrier(t)
+	awaitDocumentSocketEnded(t, short)
+	short.assertTextLacks(t, mark)
 }

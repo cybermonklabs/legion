@@ -1327,6 +1327,12 @@ func TagGitHubCalls(handler http.HandlerFunc) http.HandlerFunc {
 // context of its own for the pool (store.ErrNestedAcquire), and it resolves on a context detached
 // from the access-log line, which names the caller the socket was admitted as (accesslog.Detached).
 //
+// From the cancel on, whatever its cause - the refusal's, which has none, or the expiry's below - a
+// document socket carries no room update, only the message already going out and the close, and
+// the room takes no message its page completes, whenever that message began: the document service
+// reads this request's context itself, as well as the socket's own, each time it decides a frame
+// either way (docs/socket_end.go).
+//
 // A refusal that is only the credential's own life ending (identity.ErrCredentialExpired: an IAP
 // assertion, which lives about ten minutes while IAP signs a fresh one for every request it
 // passes, that IAP's key set still verifies and whose person is still admitted) cancels the

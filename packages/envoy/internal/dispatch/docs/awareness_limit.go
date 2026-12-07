@@ -82,6 +82,14 @@ const (
 	hocuspocusAwareness = 1
 )
 
+func beginsMessage(opcode byte) bool {
+	return opcode == gws.TextMessage || opcode == gws.BinaryMessage
+}
+
+func isDataFrame(opcode byte) bool {
+	return beginsMessage(opcode) || opcode == continuationFrame
+}
+
 // noAwarenessChange is an awareness update naming no client - y-protocols' encoding of an update
 // over no clients, a count of zero - which ygo applies and broadcasts as no change, and which a
 // browser's provider reads as no change too, emitting nothing and answering nothing.
@@ -98,12 +106,17 @@ const (
 	// limitSkipping: an awareness message past maxAwarenessMessageBytes; its bytes are discarded
 	// and ygo is given an awareness message naming no client in its place.
 	limitSkipping
+	// limitRefusing: a message the page began once the socket had ended (socketEnd); its bytes
+	// are discarded and ygo is given nothing in its place.
+	limitRefusing
 )
 
 // awarenessLimitWriter is a document socket's response writer: the connection ygo's websocket
 // upgrade hijacks through it is an awarenessLimitConn, which holds the socket to
-// maxAwarenessClientsPerSocket awareness clients. The upgrade reads the socket either through
-// that connection or through the hijacked buffered reader, as gorilla's version decides.
+// maxAwarenessClientsPerSocket awareness clients, over a socketEndConn, which keeps the socket's
+// end (socket_end.go) on what ygo writes, as the filter keeps it on what the page sends. The
+// upgrade reads the socket either through that connection or through the hijacked buffered
+// reader, as gorilla's version decides.
 // v1.5.4-0.20240701034025-d67f41855da4, the version this module's go.mod requires, resets that
 // reader onto the connection the hijack returned, as v1.5.3 does (bufioReaderSize, its
 // server.go:187-191, 327-337). gorilla from commit 8915bad (v1.5.4-0.20240701034119-8915bad18b75)
@@ -115,6 +128,7 @@ type awarenessLimitWriter struct {
 	http.ResponseWriter
 	room   string
 	logger *slog.Logger
+	end    *socketEnd
 }
 
 func (w *awarenessLimitWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
@@ -122,6 +136,7 @@ func (w *awarenessLimitWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	conn = &socketEndConn{Conn: conn, end: w.end}
 	// What the HTTP server read past the request and has not handed on - a client that sent a
 	// frame without waiting for the upgrade's answer - is the socket's first bytes, and the
 	// reset below drops the buffer holding them. So the filter is given them to read first.
@@ -131,7 +146,7 @@ func (w *awarenessLimitWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 		head, _ := buffers.Reader.Peek(held)
 		pending = bytes.Clone(head)
 	}
-	filtered := newAwarenessLimitConn(conn, w.room, pending, w.logger)
+	filtered := newAwarenessLimitConn(conn, w.room, pending, w.logger, w.end)
 	buffers.Reader.Reset(filtered)
 	return filtered, buffers, nil
 }
@@ -141,10 +156,13 @@ func (w *awarenessLimitWriter) Unwrap() http.ResponseWriter { return w.ResponseW
 
 // awarenessLimitConn is a document socket's connection under ygo's websocket reader. It reads the
 // frames the socket's peer sends and hands ygo an awareness message holding only the clients the
-// socket may hold; every other message reaches ygo as it arrived.
+// socket may hold; a message begun once the socket has ended (end), none at all; a message the
+// page completes once the socket has ended, never its last byte; and every other message as it
+// arrived.
 type awarenessLimitConn struct {
 	net.Conn
 	room string
+	end  *socketEnd
 	// logger is the service's, as the socket's writer was handed it (awarenessLimitWriter), and
 	// resolved at each line (logTo).
 	logger *slog.Logger
@@ -166,23 +184,51 @@ type awarenessLimitConn struct {
 	// key is the masking key of the frame last read; the rewritten frames reuse it, as a frame a
 	// client sends must be masked (gorilla/websocket conn.go:861).
 	key [4]byte
+	// completing is set while the bytes on out and through end a message: the frame they carry is
+	// the final frame of a data message. Read holds back that message's last byte, the one whose
+	// arrival lets ygo apply the message, until it has it from the page and has asked end.
+	completing bool
+	// abandoned is set once Read has dropped a message's last byte because the socket had ended:
+	// ygo's reader is then part way through that message, so no byte may reach it again, and Read
+	// discards what the page sends until ygo closes the connection.
+	abandoned bool
 }
 
 // newAwarenessLimitConn is the filter over conn, reading pending - what the upgrade's hijack
-// held of the socket already (Hijack) - before conn itself, and writing its lines to logger.
-func newAwarenessLimitConn(conn net.Conn, room string, pending []byte, logger *slog.Logger) *awarenessLimitConn {
+// held of the socket already (Hijack) - before conn itself, writing its lines to logger, and
+// keeping end on what the page sends.
+func newAwarenessLimitConn(conn net.Conn, room string, pending []byte, logger *slog.Logger, end *socketEnd) *awarenessLimitConn {
 	var source io.Reader = conn
 	if len(pending) > 0 {
 		source = io.MultiReader(bytes.NewReader(pending), conn)
 	}
-	return &awarenessLimitConn{Conn: conn, room: room, logger: logger, live: make(map[uint64]struct{}), src: bufio.NewReader(source)}
+	return &awarenessLimitConn{Conn: conn, room: room, end: end, logger: logger, live: make(map[uint64]struct{}), src: bufio.NewReader(source)}
 }
 
 // Read hands ygo the rewritten stream: it reads whole frames from the socket until it has bytes
 // for ygo, as the socket's own reads would block until a frame arrives.
+//
+// A message is applied once ygo's reader has its last byte, and no message the page completes
+// after the socket's end may be applied, whenever that message began (socket_end.go). So Read
+// decides each message at its completion: it hands over every byte of a message's final frame
+// but the last, takes that last byte off the page, and only then asks end. A socket that has not
+// ended gets the byte, and ygo the message. A socket that has ended does not: the message stays
+// incomplete in ygo's reader for good, Read hands over nothing more, and it discards what the
+// page sends until ygo closes the connection. This also discards the page's close reply, so the
+// closing handshake waits out ygo's five-second timeout unless the transport ends first.
 func (c *awarenessLimitConn) Read(p []byte) (int, error) {
+	if c.abandoned {
+		return 0, c.discard()
+	}
 	for c.out.Len() == 0 && c.through == 0 {
 		if err := c.readFrame(); err != nil {
+			return 0, err
+		}
+	}
+	if c.completing {
+		if left := int64(c.out.Len()) + c.through; left > 1 {
+			p = p[:min(int64(len(p)), left-1)]
+		} else if err := c.completeMessage(); err != nil {
 			return 0, err
 		}
 	}
@@ -195,6 +241,35 @@ func (c *awarenessLimitConn) Read(p []byte) (int, error) {
 	read, err := c.src.Read(p)
 	c.through -= int64(read)
 	return read, err
+}
+
+// completeMessage takes the message's last byte and releases it only while the socket is live.
+func (c *awarenessLimitConn) completeMessage() error {
+	if c.through == 1 {
+		last, err := c.src.ReadByte()
+		if err != nil {
+			return err
+		}
+		c.through = 0
+		c.out.WriteByte(last)
+	}
+	if c.end.refusesMessage() {
+		logTo(c.logger).Debug("dispatch: drop a message a document socket's page completed after the socket ended", "room", c.room)
+		c.out.Reset()
+		c.abandoned = true
+		return c.discard()
+	}
+	c.completing = false
+	return nil
+}
+
+// discard reads and drops what the page sends until the connection ends, and returns how it
+// ended: the read error, or io.EOF for a source that ended without one.
+func (c *awarenessLimitConn) discard() error {
+	if _, err := io.Copy(io.Discard, c.src); err != nil {
+		return err
+	}
+	return io.EOF
 }
 
 // readFrame reads the next websocket frame the socket sent and puts what ygo is to read of it on
@@ -212,6 +287,23 @@ func (c *awarenessLimitConn) readFrame() error {
 	opcode := header[0] & 0x0f
 	final := header[0]&finalFrame != 0
 	starts := opcode == gws.BinaryMessage
+	// What this frame puts on out and through ends a message when it is the final frame of a data
+	// message, whatever the filter makes of it; Read decides that message at its last byte.
+	c.completing = final && isDataFrame(opcode)
+	if beginsMessage(opcode) && c.mode != limitPassing && payload >= 0 && c.end.refusesMessage() {
+		// The socket has ended: a message the page begins now, binary or text (ygo reads either),
+		// reaches ygo as nothing, and so do the frames that continue it. That holds in every mode
+		// but limitPassing. In limitPassing gorilla has read the open message's first frame, which
+		// the filter passed without FIN (pass), so it refuses a new data frame itself ("data before
+		// FIN", gorilla/websocket conn.go:853-856). In every other mode the filter has handed gorilla
+		// nothing of the message it holds open (deciding, collecting, skipping or refusing it), so
+		// gorilla would take a new data frame as a message of its own: one a page could send after
+		// a non-final frame to slip an edit past the end. Whatever the filter held of that open
+		// message is dropped with it.
+		logTo(c.logger).Debug("dispatch: drop a message a document socket's page began after the socket ended", "room", c.room)
+		c.message = c.message[:0]
+		return c.refuse(payload, final)
+	}
 	if payload < 0 || header[1]&maskedFrame == 0 || (!starts && opcode != continuationFrame) || starts == (c.mode != limitIdle) {
 		// A control frame, a text frame, a frame a client left unmasked, a frame out of order or
 		// one whose length does not fit an int64: ygo's own reader answers each as it does today,
@@ -231,6 +323,8 @@ func (c *awarenessLimitConn) readFrame() error {
 		return nil
 	case limitSkipping:
 		return c.skip(payload, final)
+	case limitRefusing:
+		return c.refuse(payload, final)
 	case limitAwareness:
 		return c.collect(payload, final)
 	default:
@@ -315,13 +409,29 @@ func (c *awarenessLimitConn) collect(n int64, final bool) error {
 // with its final frame, where ygo is given an awareness message naming no client in its place
 // (writeAwareness), which it applies and broadcasts as no change.
 func (c *awarenessLimitConn) skip(n int64, final bool) error {
-	c.mode = limitSkipping
+	if err := c.drop(limitSkipping, n, final); err != nil {
+		return err
+	}
+	if final {
+		c.writeAwareness(nil)
+	}
+	return nil
+}
+
+// refuse reads n more bytes of a message the page began after the socket ended, and the frames
+// after it, and hands ygo none of it.
+func (c *awarenessLimitConn) refuse(n int64, final bool) error {
+	return c.drop(limitRefusing, n, final)
+}
+
+// drop discards n payload bytes and remembers mode until the message's final frame.
+func (c *awarenessLimitConn) drop(mode awarenessLimitMode, n int64, final bool) error {
+	c.mode = mode
 	if _, err := io.CopyN(io.Discard, c.src, n); err != nil {
 		return err
 	}
 	if final {
 		c.mode = limitIdle
-		c.writeAwareness(nil)
 	}
 	return nil
 }
@@ -447,7 +557,8 @@ func frameHeaderLength(header []byte) int {
 // framePayloadLength is the payload length the frame header names, or -1 when it names one past
 // what an int64 holds (RFC 6455 keeps the top bit of a 64-bit length clear). It is the one place
 // a frame's length is decoded: the awareness filter's read of what a socket sends
-// (awarenessLimitConn.readFrame) takes it from here.
+// (awarenessLimitConn.readFrame) and the socket's end's read of what ygo writes
+// (socketEnd.decide) take it from here.
 func framePayloadLength(header []byte) int64 {
 	switch length := int64(header[1] &^ maskedFrame); length {
 	case 126:
