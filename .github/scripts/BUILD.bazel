@@ -1,3 +1,4 @@
+load("//bazel/bun:defs.bzl", "bun_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "NESTED_BAZEL_ENV", "NESTED_BAZEL_ENV_INHERIT", "harness_test", "step_test")
 
@@ -7,7 +8,8 @@ load("//bazel/sh:defs.bzl", "NESTED_BAZEL_ENV", "NESTED_BAZEL_ENV_INHERIT", "har
 # runs it and what it tests. The harness takes its root from
 # its own path (BASH_SOURCE[0]), so in its runfiles tree it reads the files declared here and no
 # other. Gazelle leaves this directory alone (//:BUILD.bazel excludes it), since its Go file is a
-# scanner that ci_citations.py runs, not a package of a module.
+# scanner that ci_citations.py runs, not a package of a module. Its one Bun test file,
+# ci-run-expressions.test.ts, is bun_test_ci_run_expressions's.
 #
 # Not targets, each named in bazel/test-inventory.sh's EXCLUDED with the reason:
 # check-fragment-contracts.test.sh and daemon-api-contract-merge-order.test.sh, which no job runs.
@@ -328,6 +330,26 @@ harness_test(
         "test-lib.sh",
         "//:.github/ci-notes/README.md",
     ],
+)
+
+# Job test (unit test/test): the expressions of ci.yaml that a check reads in a requested test run
+# (`bun test ./.github/scripts/ci-run-expressions.test.ts` from the root; a bare
+# `.github/scripts/...` is a name filter, and Bun's search for one skips dot directories),
+# evaluated with GitHub's own expression library: the workflow's group and run-name, the deep
+# job's group and pr-title's if:, beside tests-closed.yaml's group and large-pr-lanes.yaml's call
+# of ci.yaml. .github/scripts is in no workspace, so the run installs from the root manifest alone,
+# whose devDependencies hold @actions/expressions and yaml.
+bun_test(
+    name = "bun_test_ci_run_expressions",
+    srcs = ["ci-run-expressions.test.ts"],
+    bun_args = ["./.github/scripts/ci-run-expressions.test.ts"],
+    data = [
+        "//:.github/workflows/ci.yaml",
+        "//:.github/workflows/large-pr-lanes.yaml",
+        "//:.github/workflows/tests-closed.yaml",
+    ],
+    directory = "",
+    script = None,
 )
 
 # Job test: the Postgres service settings and their read-back.

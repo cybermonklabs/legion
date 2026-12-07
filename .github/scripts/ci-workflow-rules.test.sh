@@ -5,7 +5,9 @@
 # key and path
 # pairs between the fill workflows and every restore (14), no merge-group workflow but ci.yaml
 # (15), the job shapes ci-ok's accounting reads (16), the go test lines of a job that runs the
-# results action (18) and the results workflows (19).
+# results action (18) and the results workflows (19); and, at the end, the planned gate of five
+# jobs (Decision 39) and pr-title's condition (Decision 41), which rule 16 holds, and the
+# merge-group terms of the merge queue's replacement run.
 #
 # Each case builds a miniature
 # repository under a temporary directory, the router fixture() writes, and runs the real
@@ -1773,5 +1775,495 @@ run_check "$root"
 check "fails when no line of the job is on the list" "$(is "$status" 1)"
 check "naming the job and the list" \
   "$(has "$out" "::error file=.github/workflows/results.yaml::.github/workflows/results.yaml job go-checks runs ./.github/actions/dispatch-results, and no run: step of it runs a line of the list a job that runs it $list")"
+
+# ---------------------------------------------------------------------------------------------------
+# The planned gate (Decision 39, dispatch://INFRA-7843/comment/06785a70-8741-4c25-a402-97d6a61b45fb,
+# as Decision 41 amends it): changes publishes <job>_planned for each of shard, browser, lint,
+# browser-report and priority-conflicts, and each of those five jobs reads its own output, exactly as
+# `needs.changes.outputs.<job id with _ for ->_planned == 'true'`, as a positive top-level && conjunct
+# of its if:. Rule 16 and ci-ok-classes.jq accept that one form there, with the five jobs in a class
+# of their own, and refuse it inside ||, under a negation, in any other form or on any other job, and
+# a gate that reads another job's output. Each negative control runs the same fixture under a copy
+# of ci-ok-classes.jq (classes_copy): the program the tree holds, with its output changed after it
+# has run, so the copy is that program whatever its own text becomes.
+rerun_term="(github.event_name != 'merge_group' || github.run_attempt == '1')"
+draft_term='!github.event.pull_request.draft'
+
+# planned_job <root> <job> <needs> <if> [<matrix output>]: appends a job ci-ok judges with those
+# needs: and if:, its entries changes' <matrix output> when given, ending with the ci-ok report.
+planned_job() {
+  local matrix=""
+  if [ -n "${5:-}" ]; then
+    matrix=$'\n    strategy:\n      fail-fast: false\n      matrix:\n        entry: ${{ fromJSON(needs.changes.outputs.'"$5"') }}'
+  fi
+  cat >> "$1/.github/workflows/ci.yaml" <<YAML
+  $2:
+    needs: $3
+    if: $4
+    runs-on: ubuntu-24.04$matrix
+    steps:
+      - name: Run what the plan gives this job
+        run: echo $2
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          changes: \${{ toJSON(needs.changes) }}
+          job-status: \${{ job.status }}
+YAML
+}
+
+# add_outputs <root> <output...>: changes publishing each <output> it does not publish already, each
+# from its select step.
+add_outputs() {
+  python3 - "$1/.github/workflows/ci.yaml" "${@:2}" <<'PY'
+import sys
+
+path, *names = sys.argv[1:]
+lines = open(path, encoding="utf-8").read().split("\n")
+at = next(i for i in range(lines.index("  changes:") + 1, len(lines)) if lines[i] == "    outputs:") + 1
+end = at
+while end < len(lines) and lines[end].startswith("      "):
+    end += 1
+held = {line.strip().split(":", 1)[0] for line in lines[at:end]}
+lines[end:end] = [f"      {name}: ${{{{ steps.select.outputs.{name} }}}}" for name in names if name not in held]
+open(path, "w", encoding="utf-8").write("\n".join(lines))
+PY
+}
+
+# verdict_needs <root> <job...>: the verdict job, ci-ok, needing each <job> it does not need already.
+verdict_needs() {
+  python3 - "$1/.github/workflows/ci.yaml" "${@:2}" <<'PY'
+import sys
+
+path, *jobs = sys.argv[1:]
+lines = open(path, encoding="utf-8").read().split("\n")
+at = next(i for i in range(lines.index("  ci-ok:") + 1, len(lines)) if lines[i].startswith("    needs: ["))
+needed = [job.strip() for job in lines[at].split("[", 1)[1].rstrip("]").split(",")]
+lines[at] = f"    needs: [{', '.join(needed + [job for job in jobs if job not in needed])}]"
+open(path, "w", encoding="utf-8").write("\n".join(lines))
+PY
+}
+
+# job_if <root> <job> <if>: the job's if: line made `if: <if>`.
+job_if() {
+  python3 - "$1/.github/workflows/ci.yaml" "$2" "$3" <<'PY'
+import re
+import sys
+
+path, job, condition = sys.argv[1:]
+lines = open(path, encoding="utf-8").read().split("\n")
+start = lines.index(f"  {job}:")
+end = next((i for i in range(start + 1, len(lines)) if re.match(r"  \S", lines[i])), len(lines))
+at = next(i for i in range(start + 1, end) if lines[i].startswith("    if:"))
+lines[at] = f"    if: {condition}"
+open(path, "w", encoding="utf-8").write("\n".join(lines))
+PY
+}
+
+# planned_fixture <name>: the router fixture with the five jobs a plan starts, each gated on its own
+# output: shard and browser, matrices of changes' outputs, appended; lint, the fixture's own, made a
+# matrix; browser-report and priority-conflicts, appended; and the verdict needing each. changes
+# publishes the matrices and the six _planned outputs, and image_planned. Echoes the root.
+planned_fixture() {
+  local root output
+  root=$(fixture "$1")
+  add_outputs "$root" shard browser lint shard_planned browser_planned lint_planned browser_report_planned \
+    priority_conflicts_planned pr_title_planned image_planned
+  job_if "$root" lint "\${{ needs.changes.outputs.lint_planned == 'true' && $rerun_term }}"
+  replace "$root/.github/workflows/ci.yaml" $'  lint:\n    needs: changes\n' \
+    $'  lint:\n    needs: changes\n    strategy:\n      fail-fast: false\n      matrix:\n        entry: ${{ fromJSON(needs.changes.outputs.lint) }}\n'
+  verdict_needs "$root" shard browser browser-report priority-conflicts
+  for output in shard browser; do
+    planned_job "$root" "$output" changes \
+      "\${{ $draft_term && needs.changes.outputs.${output}_planned == 'true' && $rerun_term }}" "$output"
+  done
+  planned_job "$root" browser-report "[changes, shard, browser]" \
+    "\${{ !cancelled() && needs.changes.outputs.browser_report_planned == 'true' && $draft_term && $rerun_term }}"
+  planned_job "$root" priority-conflicts changes \
+    "\${{ !cancelled() && needs.changes.outputs.priority_conflicts_planned == 'true' && $draft_term && $rerun_term }}"
+  echo "$root"
+}
+
+# classes_copy <root> <jq filter>: the fixture's ci-ok-classes.jq made the real program followed by
+# <filter>, which reads the program's output, with the workflow as $doc.
+classes_copy() {
+  local program="$1/.github/scripts/ci-ok-classes.jq"
+  rm "$program"
+  {
+    printf 'def real_classes:\n'
+    cat "$script_dir/ci-ok-classes.jq"
+    printf '\n;\n. as $doc | real_classes | %s\n' "$2"
+  } > "$program"
+}
+# A copy that accepts a _planned output wherever it stands and whichever job's it is: each job
+# whose only tested outputs are _planned ones leaves unclassified for always_run.
+accepts_gate='reduce ((.unclassified // {}) | to_entries[] | select(.value | all(test("_planned$")))) as $e
+  (.; del(.unclassified[$e.key]) | .always_run += [$e.key])'
+# A copy that refuses the planned gate: each job but the exempt ones whose if: tests a _planned
+# output is taken out of every class and made unclassified, with those outputs.
+refuses_gate='(($doc.env.CI_OK_EXEMPT // "[]") | fromjson) as $exempt
+  | reduce (($doc.jobs // {}) | to_entries[] | select(.key as $job | $exempt | index($job) | not)
+      | {job: .key, outputs: ([(.value.if // "") | tostring
+          | match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+_planned)"; "g") | .captures[0].string] | unique)}
+      | select(.outputs | length > 0)) as $gated
+    (.; with_entries(if (.value | type) == "array" then .value |= map(select(. != $gated.job))
+                     elif (.value | type) == "object" then .value |= del(.[$gated.job]) else . end)
+        | .unclassified[$gated.job] = $gated.outputs)'
+
+# classes_of <root>: ci-ok-classes.jq's output over the fixture's ci.yaml, as ci_ok_classes.py, rule
+# 16's reader, runs it.
+classes_of() {
+  (cd "$1" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+import json
+from pathlib import Path
+
+import ci_ok_classes
+import yaml
+
+document = yaml.safe_load(open(".github/workflows/ci.yaml", encoding="utf-8"))
+print(json.dumps(ci_ok_classes.classes(document, Path(".github/scripts/ci-ok-classes.jq"))))
+')
+}
+# class_of <classes> <job>: each class of that output that holds <job>, one a line.
+class_of() {
+  jq -r --arg job "$2" 'to_entries[] | select(((.value | type) == "array" and (.value | index($job) != null))
+    or ((.value | type) == "object" and (.value | has($job)))) | .key' <<<"$1"
+}
+
+gated_jobs=(shard browser lint browser-report priority-conflicts)
+
+echo "case: rule 16 accepts each of the five jobs' own planned gate, a positive top-level && conjunct of its if:"
+# Negative control: the same fixture under a copy of ci-ok-classes.jq that refuses the gate fails.
+root=$(planned_fixture planned-gates)
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+for job in "${gated_jobs[@]}"; do
+  check "  and refuses nothing of $job's if:" "$(is "$(has "$out" "job $job's if:")" false)"
+done
+root=$(planned_fixture planned-gates-refused)
+classes_copy "$root" "$refuses_gate"
+run_check "$root"
+check "negative control: under a copy of ci-ok-classes.jq that refuses the planned gate, it fails" \
+  "$(is "$status" 1)"
+
+echo "case: ci-ok-classes.jq puts the five gated jobs in a class of their own"
+# Each of the five is in one class, neither always_run nor unclassified, which holds neither app nor
+# image, whose if:s test no output of changes: ci-ok counts it only when its gate is true. Negative
+# control: the copy that refuses the gate, which leaves each unclassified.
+got=$(classes_of "$work/planned-gates")
+for job in "${gated_jobs[@]}"; do
+  classes=$(class_of "$got" "$job")
+  check "$job is in a class of its own (it is in: $(tr '\n' ' ' <<<"$classes"))" \
+    "$([ -n "$classes" ] && [ "$(wc -l <<<"$classes")" -eq 1 ] && [ "$classes" != always_run ] \
+      && [ "$classes" != unclassified ] && [ "$(class_of "$got" app)" != "$classes" ] \
+      && [ "$(class_of "$got" image)" != "$classes" ] && echo true || echo false)"
+done
+got=$(classes_of "$work/planned-gates-refused")
+for job in "${gated_jobs[@]}"; do
+  check "negative control: the copy that refuses the gate leaves $job unclassified" \
+    "$(is "$(class_of "$got" "$job")" unclassified)"
+done
+
+echo "case: rule 16 and ci-ok-classes.jq refuse the planned gate in any other place"
+# Each form starts its job while its own gate is false, or reads another job's gate: inside a ||, at
+# the top and nested; under a negation; another comparison, the bare output and a function of it;
+# the form on a job none of the five is; and a gate that reads another job's output. Each is
+# refused, naming the job and the output, and ci-ok-classes.jq leaves the job unclassified. The
+# forms stand on jobs that run no matrix (priority-conflicts, browser-report, image), so rule 16's
+# reading of the if: is the one rule that refuses them; the next case holds a matrix job. Negative
+# control: the same fixture under a copy of ci-ok-classes.jq that accepts a _planned output wherever
+# it stands and whichever job's it is, which passes each.
+pc_planned="needs.changes.outputs.priority_conflicts_planned"
+gate_forms=(
+  "the gate at the top of a ||@@priority-conflicts@@priority_conflicts_planned@@\${{ $pc_planned == 'true' || github.event_name == 'schedule' && $rerun_term }}"
+  "the gate inside a ||@@priority-conflicts@@priority_conflicts_planned@@\${{ !cancelled() && ($pc_planned == 'true' || github.event_name == 'schedule') && $draft_term && $rerun_term }}"
+  "the gate under a negation@@priority-conflicts@@priority_conflicts_planned@@\${{ !cancelled() && !($pc_planned == 'true') && $draft_term && $rerun_term }}"
+  "another comparison of the output@@priority-conflicts@@priority_conflicts_planned@@\${{ !cancelled() && $pc_planned != 'false' && $draft_term && $rerun_term }}"
+  "the bare output@@priority-conflicts@@priority_conflicts_planned@@\${{ !cancelled() && $pc_planned && $draft_term && $rerun_term }}"
+  "a function of the output@@priority-conflicts@@priority_conflicts_planned@@\${{ !cancelled() && contains($pc_planned, 'true') && $draft_term && $rerun_term }}"
+  "the form on image, none of the five@@image@@image_planned@@\${{ needs.changes.outputs.image_planned == 'true' && github.event_name == 'pull_request' && $rerun_term }}"
+  "priority-conflicts' gate reading browser-report's output@@priority-conflicts@@browser_report_planned@@\${{ !cancelled() && needs.changes.outputs.browser_report_planned == 'true' && $draft_term && $rerun_term }}"
+  "browser-report's gate reading priority-conflicts' output@@browser-report@@priority_conflicts_planned@@\${{ !cancelled() && $pc_planned == 'true' && $draft_term && $rerun_term }}"
+)
+n=0
+for form in "${gate_forms[@]}"; do
+  n=$((n + 1))
+  label=${form%%@@*} rest=${form#*@@}
+  job=${rest%%@@*} rest=${rest#*@@}
+  output=${rest%%@@*} given=${rest#*@@}
+  root=$(planned_fixture "planned-form-$n")
+  job_if "$root" "$job" "$given"
+  run_check "$root"
+  check "$label: fails, naming job $job and $output" \
+    "$([ "$status" -eq 1 ] && [ "$(has "$out" "job $job's if:")" = true ] && [ "$(has "$out" "$output")" = true ] \
+      && echo true || echo false)"
+  check "  and ci-ok-classes.jq leaves $job unclassified" "$(is "$(class_of "$(classes_of "$root")" "$job")" unclassified)"
+  classes_copy "$root" "$accepts_gate"
+  run_check "$root"
+  check "  negative control: under a copy of ci-ok-classes.jq that accepts it, it passes" "$(is "$status" 0)"
+done
+
+echo "case: a matrix job whose gate is false does not expand"
+# shard's entries are changes' shard output, [] on a run whose plan holds none of shard's work, and
+# GitHub fails a job whose matrix has no entry; only the job's own gate, a positive top-level &&
+# conjunct of its if:, skips it before its matrix expands. A matrix job with no gate of its own, and
+# one whose gate stands behind a ||, which starts it on a merge group whatever its plan, are
+# refused, naming the job and its gate. Negative control: the rule as it stands at 4e46160e, which
+# reads a job's if: and not its matrix, and passes the first.
+for copy in ungated behind-or; do
+  case $copy in
+    ungated) given="\${{ $draft_term && $rerun_term }}" label="shard with no gate of its own" ;;
+    behind-or)
+      given="\${{ $draft_term && (needs.changes.outputs.shard_planned == 'true' || github.event_name == 'merge_group') && $rerun_term }}"
+      label="shard's gate behind a ||"
+      ;;
+  esac
+  root=$(planned_fixture "planned-matrix-$copy")
+  job_if "$root" shard "$given"
+  run_check "$root"
+  check "$label: fails, naming job shard and its gate shard_planned" \
+    "$([ "$status" -eq 1 ] && [ "$(has "$out" "job shard")" = true ] && [ "$(has "$out" "shard_planned")" = true ] \
+      && echo true || echo false)"
+done
+
+# set_pr_title <root> <needs> <if>: the fixture's pr-title job with `needs: <needs>` (none when
+# empty) and `if: <if>`, its other lines as they were, and changes publishing pr_title_planned.
+set_pr_title() {
+  python3 - "$1/.github/workflows/ci.yaml" "$2" "$3" <<'PY'
+import re
+import sys
+
+path, needs, condition = sys.argv[1:]
+lines = open(path, encoding="utf-8").read().split("\n")
+start = lines.index("  pr-title:")
+end = next((i for i in range(start + 1, len(lines)) if re.match(r"  \S", lines[i])), len(lines))
+block = [line for line in lines[start + 1:end] if not line.startswith("    needs:")]
+at = next(i for i, line in enumerate(block) if line.startswith("    if:"))
+block[at] = f"    if: {condition}"
+if needs:
+    block.insert(at, f"    needs: {needs}")
+lines[start + 1:end] = block
+open(path, "w", encoding="utf-8").write("\n".join(lines))
+PY
+  add_outputs "$1" pr_title_planned
+}
+dispatch_term="(github.event_name != 'workflow_dispatch' || (needs.changes.result == 'success' && needs.changes.outputs.pr_title_planned == 'true'))"
+
+echo "case: pr-title, needing changes, runs after a failed and after a skipped changes on a pull request and on a merge group's re-run attempt"
+# Decision 41 (dispatch://INFRA-7843/comment/0ab01999-69e7-402a-b2d9-ffff5cd39e51): pr-title takes
+# no planned gate. It needs changes, and its if: holds !cancelled(), which starts it whatever changes
+# concluded, its d679cfeb draft term, and a term that reads the plan on a dispatch alone; so on every
+# pull-request and merge-group event its condition is the one at d679cfeb, a re-run attempt (where
+# changes skips) and a failed changes included. It stays in CI_OK_EXEMPT, which rule 16 does not
+# classify. ci-run-expressions.test.ts evaluates the real file's if: in each of those states.
+# Negative controls: the job with the plain planned gate, and with Decision 41's terms but no
+# !cancelled(), whose implicit success() skips it after a failed or a skipped changes: each is
+# refused, naming pr-title's if:.
+root=$(fixture pr-title-decision-41)
+set_pr_title "$root" changes "\${{ !cancelled() && $draft_term && $dispatch_term }}"
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "  and refuses nothing of pr-title" "$(is "$(has "$out" "job pr-title")" false)"
+for copy in plain no-cancelled; do
+  case $copy in
+    plain) given="\${{ $draft_term && needs.changes.outputs.pr_title_planned == 'true' }}" label="the plain planned gate" ;;
+    no-cancelled) given="\${{ $draft_term && $dispatch_term }}" label="Decision 41's terms without !cancelled()" ;;
+  esac
+  root=$(fixture "pr-title-decision-41-$copy")
+  set_pr_title "$root" changes "$given"
+  run_check "$root"
+  check "negative control: $label fails, naming pr-title's if:" \
+    "$([ "$status" -eq 1 ] && [ "$(has "$out" "job pr-title carries \`if: $given\`")" = true ] && echo true || echo false)"
+done
+
+echo "case: pr-title skips on a dispatch that did not plan it"
+# On a dispatch pr-title starts only when changes succeeded and planned it. Each if: below starts it
+# on a dispatch that did not: the d679cfeb if: with no need of changes, which runs on every dispatch;
+# Decision 41's terms with no dispatch term; and a dispatch term that reads the plan and not changes'
+# result, which starts it after a changes that published its plan and then failed. Each is refused,
+# naming pr-title's if:. Negative control: Decision 41's if:, which the case above passes.
+for copy in d679cfeb no-dispatch-term no-result; do
+  case $copy in
+    d679cfeb) needs="" given="\${{ $draft_term }}" label="the d679cfeb if: with no need of changes" ;;
+    no-dispatch-term) needs=changes given="\${{ !cancelled() && $draft_term }}" label="no dispatch term" ;;
+    no-result)
+      needs=changes
+      given="\${{ !cancelled() && $draft_term && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.pr_title_planned == 'true') }}"
+      label="a dispatch term without changes' result"
+      ;;
+  esac
+  root=$(fixture "pr-title-dispatch-$copy")
+  set_pr_title "$root" "$needs" "$given"
+  run_check "$root"
+  check "$label: fails, naming pr-title's if:" \
+    "$([ "$status" -eq 1 ] && [ "$(has "$out" "job pr-title carries \`if: $given\`")" = true ] && echo true || echo false)"
+done
+
+# ---------------------------------------------------------------------------------------------------
+# The merge-group terms (spec v44, "The merge-group terms"; plan #workflow-verdict): rule 30 of
+# edbe0750's ci_workflow_rules.py (check_merge_group_terms, MERGE_GROUP_TEST, GROUP_BASE_READ) on
+# #7520's layout, where ci.yaml calls no workflow. changes publishes merge_group_base and
+# merge_group_event_base on a validated replacement alone. Each job ci-ok judges, and each step of
+# one, whose condition runs it only on a positive `github.event_name == 'merge_group'` test also
+# holds `|| needs.changes.outputs.merge_group_base != ''`, the marker term, and each read of
+# github.event.merge_group.base_sha falls back with `|| needs.changes.outputs.merge_group_base`; rule
+# 16 and ci-ok-classes.jq accept the marker term. The re-run guard
+# `(github.event_name != 'merge_group' || github.run_attempt == '1')` is no positive test and holds
+# on a replacement, so it needs no term. The exceptions are the jobs CI_OK_EXEMPT names, ci-ok's own
+# steps and the ci-ok-report action, matched by file, job and step, never by a name alone. The cases
+# are edbe0750's check-ci-filters.test.sh's, written for this layout.
+marker_term="needs.changes.outputs.merge_group_base != ''"
+group_base="\${{ github.event.merge_group.base_sha || needs.changes.outputs.merge_group_base }}"
+bare_base="\${{ github.event.merge_group.base_sha }}"
+group_step="Read the group's base"
+hold_step="Hold a failing verdict until this group is the front of the queue"
+mg_only="\${{ !cancelled() && github.event_name == 'merge_group' && github.run_attempt == '1' }}"
+
+# group_fixture <name>: the router fixture whose changes job publishes the replacement's two base
+# outputs. Echoes the root.
+group_fixture() {
+  local root
+  root=$(fixture "$1")
+  add_outputs "$root" merge_group_base merge_group_event_base
+  echo "$root"
+}
+
+# group_job <root> <if>: a job ci-ok judges, mg-job, with that if:, and the verdict needing it.
+group_job() {
+  verdict_needs "$1" mg-job
+  planned_job "$1" mg-job changes "$2"
+}
+
+# first_step <root> <job> <name> <if or ''> <BASE or ''>: a step that echoes $BASE, made the first of
+# <job>'s steps.
+first_step() {
+  python3 - "$1/.github/workflows/ci.yaml" "$2" "$3" "$4" "$5" <<'PY'
+import sys
+
+path, job, name, condition, base = sys.argv[1:]
+lines = open(path, encoding="utf-8").read().split("\n")
+start = lines.index(f"  {job}:")
+at = next(i for i in range(start + 1, len(lines)) if lines[i] == "    steps:")
+step = [f"      - name: {name}"]
+if condition:
+    step.append(f"        if: {condition}")
+if base:
+    step += ["        env:", f"          BASE: {base}"]
+step.append('        run: echo "$BASE"')
+lines[at + 1:at + 1] = step
+open(path, "w", encoding="utf-8").write("\n".join(lines))
+PY
+}
+
+# report_action <root>: the ci-ok-report action, which every judged job ends with, holding a step
+# that runs on a merge group alone and reads the group's base with no fallback.
+report_action() {
+  mkdir -p "$1/.github/actions/ci-ok-report"
+  cat > "$1/.github/actions/ci-ok-report/action.yml" <<'YAML'
+name: Report ci-ok
+description: Posts the failing ci-ok of a merge-group run its own job's result decides.
+inputs:
+  changes:
+    description: The changes job's result and outputs.
+    required: true
+  job-status:
+    description: The job's status.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Read the group's base
+      if: github.event_name == 'merge_group'
+      shell: bash
+      env:
+        BASE: ${{ github.event.merge_group.base_sha }}
+      run: echo "$BASE"
+YAML
+}
+
+# group_refused <case> <job> <step or ''>: the check over the last root refuses, naming the job, the
+# step and the marker's output.
+group_refused() {
+  check "$1: fails" "$(is "$status" 1)"
+  check "  names job $2" "$(has "$out" "job $2")"
+  [ -z "$3" ] || check "  names its step" "$(has "$out" "$3")"
+  check "  names the marker's output" "$(has "$out" "merge_group_base")"
+}
+
+echo "case: the merge-group term rule accepts the marker term on a judged job"
+# Negative control: rule 16 as it stands at 4e46160e, which leaves every job whose if: tests an
+# output of changes unclassified and refuses it.
+root=$(group_fixture group-term-job)
+group_job "$root" "\${{ (github.event_name == 'merge_group' || $marker_term) && github.run_attempt == '1' }}"
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "  and ci-ok-classes.jq leaves mg-job classified" \
+  "$([[ $(class_of "$(classes_of "$root")" mg-job) != *unclassified* ]] && echo true || echo false)"
+
+echo "case: the merge-group term rule accepts the marker term on a step of a judged job, and a read of the group's base with its fallback"
+# Negative control: the three cases below, each of which takes one of them away and is refused.
+root=$(group_fixture group-term-step)
+first_step "$root" app "$group_step" "github.event_name == 'merge_group' || $marker_term" "$group_base"
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: the merge-group term rule refuses a judged job that runs only on a merge group, without the marker term"
+# Negative control: the rule as it stands at 4e46160e, none, which passes it.
+root=$(group_fixture group-term-job-missing)
+group_job "$root" "github.event_name == 'merge_group' && github.run_attempt == '1'"
+run_check "$root"
+group_refused "a job" mg-job ""
+
+echo "case: the merge-group term rule refuses a step of a judged job that runs only on a merge group, without the marker term"
+# Negative control: a rule that reads the conditions of jobs alone (4e46160e's, which reads none).
+root=$(group_fixture group-term-step-missing)
+first_step "$root" app "$group_step" "github.event_name == 'merge_group'" ""
+run_check "$root"
+group_refused "a step of app" app "$group_step"
+
+echo "case: the merge-group term rule refuses a read of the group's base with no fallback"
+# Negative control: a rule that reads conditions alone (4e46160e's, which reads none).
+root=$(group_fixture group-term-read)
+first_step "$root" app "$group_step" "" "$bare_base"
+run_check "$root"
+group_refused "a read in a step of app" app "$group_step"
+
+echo "case: the merge-group term rule needs no term beside the re-run guard"
+# Every job of the fixture holds the guard, which is no positive test of merge_group. Negative
+# control: a rule that reads any test of merge_group as positive refuses this fixture.
+root=$(group_fixture group-term-rerun)
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: the merge-group term rule's exceptions: a job CI_OK_EXEMPT names, ci-ok's own steps and the ci-ok-report action"
+# private-names, which CI_OK_EXEMPT names, runs on a positive merge-group test in the fixture already;
+# cancel is a merge-group-only job CI_OK_EXEMPT names that reads the group's base; a step of ci-ok
+# runs on a merge group alone and reads it, as ci-ok's hold step does; and the ci-ok-report action
+# holds a step that does both. Negative controls: the same terms on a judged job and on a step of
+# one, refused above, and the name of ci-ok's step on a step of another job, refused below.
+root=$(group_fixture group-term-exceptions)
+cancel_job "$root"
+replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" \
+  "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\", \"cancel\"]'"
+first_step "$root" cancel "$group_step" "" "$bare_base"
+first_step "$root" ci-ok "$hold_step" "$mg_only" "$bare_base"
+report_action "$root"
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: the merge-group term rule excuses no step by its name alone"
+# The name of ci-ok's hold step, and of private-names' step, on steps of judged jobs that run on a
+# merge group alone and read the group's base with no fallback: each is refused, since an exception
+# is a step of its own job and file. Negative control: the case above, which passes the same step
+# in ci-ok.
+root=$(group_fixture group-term-name-only)
+first_step "$root" app "$hold_step" "$mg_only" "$bare_base"
+run_check "$root"
+group_refused "ci-ok's hold step's name on a step of app" app "$hold_step"
+root=$(group_fixture group-term-name-only-names)
+first_step "$root" image "Check the tree's names" "github.event_name == 'merge_group'" "$bare_base"
+run_check "$root"
+group_refused "private-names' step's name on a step of image" image "Check the tree's names"
 
 summary "rules 12 to 19 of check-workflow-files.sh"
