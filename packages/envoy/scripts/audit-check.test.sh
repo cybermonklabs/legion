@@ -7,7 +7,7 @@ set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/audit-check-test.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
-for name in test_verdict property_status head_property_status aggregate_status declaration_valid control_verdict patch_headers; do
+for name in test_verdict property_status head_property_status aggregate_status declaration_valid control_verdict patch_headers failure_sites; do
 	definition="$(sed -n "/^$name() {/,/^}/p" "$script_dir/audit-check.sh")"
 	[[ -n "$definition" ]] || { printf 'FAIL: missing function %s\n' "$name"; exit 1; }
 	eval "$definition"
@@ -110,6 +110,20 @@ check 'FAIL in any listing group wins over UNKNOWN' test "$(aggregate_status UNK
 check 'a missing listing group leaves the property UNKNOWN' test "$(aggregate_status PASS "$(head_property_status "$work/group-missing.jsonl" unknown shared)")" = UNKNOWN
 check 'a listing group pass without its scenario-complete leaves the property UNKNOWN' test "$(aggregate_status PASS "$(head_property_status "$work/group-unfinished.jsonl" pass shared)")" = UNKNOWN
 check 'a property no group judged is UNKNOWN' test "$(aggregate_status)" = UNKNOWN
+# A failed test's failure sites keep its own output lines' file:line and none of their text.
+cat >"$work/failed-setup.jsonl" <<'EOF'
+{"Action":"run","Test":"TestParent/setup"}
+{"Action":"output","Test":"TestParent/setup","Output":"    driver_test.go:94: the startup drain did not finish: caller-text-sentinel\n"}
+{"Action":"output","Test":"TestParent/setup","Output":"    rig_test.go:361: second line\n"}
+{"Action":"output","Test":"TestParent/setup","Output":"a line with no site\n"}
+{"Action":"fail","Test":"TestParent/setup"}
+{"Action":"run","Test":"TestParent/fine"}
+{"Action":"output","Test":"TestParent/fine","Output":"    driver_test.go:120: a log of a passing test\n"}
+{"Action":"pass","Test":"TestParent/fine"}
+EOF
+sites="$(failure_sites "$work/failed-setup.jsonl")"
+check "a failed test's failure sites are its lines' file:line" test "$sites" = '[{"test":"TestParent/setup","at":"driver_test.go:94"},{"test":"TestParent/setup","at":"rig_test.go:361"}]'
+check 'failure sites hold none of the output text' refused grep -q sentinel <<<"$sites"
 status=0
 bash "$script_dir/audit-check.sh" nonexistent >"$work/usage" 2>&1 || status=$?
 check 'an undelivered mode is a usage error' test "$status" = 2

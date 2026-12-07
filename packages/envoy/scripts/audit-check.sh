@@ -321,6 +321,15 @@ build_mode() (
 	printf 'AUDIT_BINARIES=%s\nAUDIT_DRIVER=%s\nAUDIT_PREVIOUS_BROKER=%s\nAUDIT_CONTROLS=%s\n' "$out/head" "$driver" "$previous" "$controls"
 )
 
+# failure_sites names, for each test that failed in a child's test2json events, the file:line that
+# each of its own output lines begins with, and nothing of their text: the evidence keeps no
+# output, so this is where a failed setup step is found in the source.
+failure_sites() { # <test2json events>
+	jq -s -c '[.[] | select(.Action == "fail" and .Test != null) | .Test] as $failed |
+		[.[] | select(.Action == "output" and .Test != null) | .Test as $test | select(any($failed[]; . == $test)) |
+			(.Output | capture("^ +(?<at>[A-Za-z0-9_]+\\.go:[0-9]+): ")? // empty) | {test: $test, at: .at}] | unique | .[:200]' "$1"
+}
+
 # All scenario and control runs use this same event/property runner. A control
 # requests only its declared causal/must-pass properties, avoiding repeated 305s
 # old-boot runs for unrelated mutants. Head must judge every property of its mode.
@@ -340,6 +349,7 @@ run_child() { # <broker> <client> <driver> <label> <out> <source> <test> <proper
 		go tool test2json -t -p github.com/sjawhar/envoy/cmd/cipherd "$driver" \
 		-test.v=test2json -test.run "^$test\$" -test.timeout "${child_timeout:-15m}") >"$work/events.jsonl" 2>"$work/stderr" || status=$?
 	jq -c 'select(.Action != "output")' "$work/events.jsonl" >"$out/events.jsonl" || status=3
+	failure_sites "$work/events.jsonl" >"$out/failure-sites.json" || printf '[]\n' >"$out/failure-sites.json"
 	CHILD_VERDICT="$(test_verdict "$out/events.jsonl" github.com/sjawhar/envoy/cmd/cipherd "$test")" || CHILD_VERDICT=unknown
 	jq -n --arg test "$CHILD_VERDICT" --argjson exit "$status" --argjson seconds "$((SECONDS-start))" '{test:$test,exit:$exit,seconds:$seconds}' >"$out/run.json" || { rm -rf "$work"; return 1; }
 	rm -rf "$work"
