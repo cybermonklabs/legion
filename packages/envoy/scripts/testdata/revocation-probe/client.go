@@ -33,12 +33,13 @@ import (
 // The OAuth words the broker's token endpoint takes, as cmd/cipherd's own tests spell them: the
 // library keeps them in a package its users cannot import.
 const (
-	exchangeGrantType   = "urn:ietf:params:oauth:grant-type:token-exchange"
-	deviceCodeGrantType = "urn:ietf:params:oauth:grant-type:device_code"
-	refreshGrantType    = "refresh_token"
-	formContentType     = "application/x-www-form-urlencoded"
-	batchPath           = "/v1/oauth/introspect/batch"
-	revokePath          = "/v1/oauth/revoke"
+	exchangeGrantType       = "urn:ietf:params:oauth:grant-type:token-exchange"
+	deviceCodeGrantType     = "urn:ietf:params:oauth:grant-type:device_code"
+	refreshGrantType        = "refresh_token"
+	formContentType         = "application/x-www-form-urlencoded"
+	batchPath               = "/v1/oauth/introspect/batch"
+	revokePath              = "/v1/oauth/revoke"
+	deviceAuthorizationPath = "/v1/oauth/device_authorization"
 )
 
 // issuer is the cluster's and the sign-in's OIDC issuer, oidctest's, served in this process: the
@@ -80,6 +81,10 @@ type broker struct {
 	metrics string
 	proxy   string
 	client  *http.Client
+	// edge is the broker's edge listener, edgeURL the address its callers name in their request
+	// objects (BROKER_EDGE_URL) and edgeLoginURL the page its device authorizations send a person
+	// to (BROKER_EDGE_MACHINE_LOGIN_URL); each "" for a broker the script started with no edge.
+	edge, edgeURL, edgeLoginURL string
 }
 
 func newBroker(role brokerRole) *broker {
@@ -87,7 +92,8 @@ func newBroker(role brokerRole) *broker {
 	transport.Proxy = nil
 	transport.MaxIdleConnsPerHost = 1024
 	return &broker{base: strings.TrimRight(role.URL, "/"), metrics: role.Metrics, proxy: role.Proxy,
-		client: &http.Client{Timeout: 60 * time.Second, Transport: transport}}
+		client: &http.Client{Timeout: 60 * time.Second, Transport: transport},
+		edge:   strings.TrimRight(role.Edge, "/"), edgeURL: role.EdgeURL, edgeLoginURL: role.EdgeMachineLoginURL}
 }
 
 // answer is one HTTP answer: its status, headers and body, and the body as a JSON object, which
@@ -285,23 +291,32 @@ type deviceLogin struct {
 	userCode   string
 }
 
+// deviceForm is the device authorization form of a machine login of host for who, as
+// agent-secrets-helper sends it: a compact request object key signs for audience, with a jti
+// record.Sign draws for it alone, and key's thumbprint as dpop_jkt.
+func deviceForm(key *ecdsa.PrivateKey, audience, who, host string) (url.Values, error) {
+	thumbprint, err := proof.Thumbprint(&key.PublicKey)
+	if err != nil {
+		return nil, err
+	}
+	request, err := record.Sign(key, audience, []record.AuthorizationDetail{{Type: record.KindLauncherCredential, Identifier: host}}, "", who, nil, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	return url.Values{"client_id": {oauthwire.ClientID}, "scope": {oauthwire.Scope}, "dpop_jkt": {thumbprint}, "request": {request}}, nil
+}
+
 // authorize starts a machine login of host for who, as agent-secrets-helper does.
 func (b *broker) authorize(ctx context.Context, who, host string) (deviceLogin, error) {
 	key, err := proof.NewKey()
 	if err != nil {
 		return deviceLogin{}, err
 	}
-	thumbprint, err := proof.Thumbprint(&key.PublicKey)
+	form, err := deviceForm(key, b.base, who, host)
 	if err != nil {
 		return deviceLogin{}, err
 	}
-	request, err := record.Sign(key, b.base, []record.AuthorizationDetail{{Type: record.KindLauncherCredential, Identifier: host}}, "", who, nil, time.Now())
-	if err != nil {
-		return deviceLogin{}, err
-	}
-	got, err := b.postForm(ctx, "/v1/oauth/device_authorization", url.Values{
-		"client_id": {oauthwire.ClientID}, "scope": {oauthwire.Scope}, "dpop_jkt": {thumbprint}, "request": {request},
-	}, "", nil)
+	got, err := b.postForm(ctx, deviceAuthorizationPath, form, "", nil)
 	if err != nil {
 		return deviceLogin{}, err
 	}
@@ -310,6 +325,27 @@ func (b *broker) authorize(ctx context.Context, who, host string) (deviceLogin, 
 		return deviceLogin{}, fmt.Errorf("the device authorization answered %d %s", got.status, got.code())
 	}
 	return login, nil
+}
+
+// edgeBalancer is the address the edge's load balancer appends to X-Forwarded-For after its
+// caller's: the same for every caller, so the edge keys no bucket on it.
+const edgeBalancer = "10.0.0.1"
+
+// edgeForwardedFor is the X-Forwarded-For line the edge's load balancer writes for a caller at
+// client: the client's address second-to-last, the entry every bucket of the edge keys on and
+// without which edgeFormGate refuses the request REQUEST_INVALID, then the balancer's own.
+func edgeForwardedFor(client string) string {
+	return client + ", " + edgeBalancer
+}
+
+// edgeDeviceAuthorization posts form to POST /v1/oauth/device_authorization at the broker's edge
+// listener, as the edge's load balancer forwards the request of a caller at client.
+func (b *broker) edgeDeviceAuthorization(ctx context.Context, client string, form url.Values) (answer, error) {
+	if b.edge == "" {
+		return answer{}, errors.New("brokers.json names no edge listener for this broker")
+	}
+	edge := &broker{base: b.edge, client: b.client}
+	return edge.postForm(ctx, deviceAuthorizationPath, form, "", http.Header{"X-Forwarded-For": {edgeForwardedFor(client)}})
 }
 
 // approveLogin looks the login up by its user code and approves it as who, as Dispatch's

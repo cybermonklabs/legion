@@ -41,6 +41,10 @@ var tokensRows = []string{
 	"tokens.cross.baseline-holder-candidate-broker",
 	"tokens.proof.compact-accepted",
 	"tokens.proof.json-refused",
+	"tokens.edge.workspace-corrupt",
+	"tokens.edge.workspace-valid",
+	"tokens.edge.outside-forged",
+	"tokens.edge.outside-valid",
 	"tokens.principal.person",
 	"tokens.principal.workload",
 	"tokens.principal.baseline-parity",
@@ -98,6 +102,9 @@ type tokensWorld struct {
 	jobUID     string
 	adaSession string
 	leeSession string
+	// snapshot reads the candidate database's tables for the edge rows; nil reads them through
+	// REVOCATION_PROBE_DATABASE_URL (snapshotTables). A test sets a stand-in's.
+	snapshot func(context.Context) (map[string]tableState, error)
 }
 
 func runTokens(ctx context.Context, rep *report, o options) error {
@@ -182,6 +189,10 @@ func runTokens(ctx context.Context, rep *report, o options) error {
 	leeUndeadlinedFrom := time.Now()
 
 	staged, stagedAt := w.stageKey(ctx)
+	// The edge rows run seconds after the stack came up, before any row enrolls a pod or opens a
+	// request, so the broker's sweeper finds nothing lapsed, overdue or past its expiry to change
+	// between a snapshot of their tables and the next.
+	w.edgeRows(ctx)
 	w.crossRows(ctx)
 	w.proofRows(ctx)
 	w.principalRows(ctx)
@@ -606,6 +617,24 @@ func proofJTI(compact string) string {
 	return claims.JTI
 }
 
+// corruptSignature is compact with the first bit of its signature flipped, as the module's
+// jwstest.BadSignature makes the shared JWS table's "bad signature" row (a package of test helpers,
+// which this command does not link): the protected header and the payload are as signed, so the
+// compact parse still reads every claim, the jti and login_hint among them, and the signature
+// verifies under no key.
+func corruptSignature(compact string) (string, error) {
+	parts := strings.Split(compact, ".")
+	if len(parts) != 3 {
+		return "", errors.New("not a compact JWS of three segments")
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil || len(signature) == 0 {
+		return "", errors.New("its signature segment is not one or more bytes of unpadded base64url")
+	}
+	signature[0] ^= 0x80
+	return parts[0] + "." + parts[1] + "." + base64.RawURLEncoding.EncodeToString(signature), nil
+}
+
 // selfPath is the session route proofRows sends its proofs to. Its session authentication
 // (sessionAuth, through server.sessionCaller) hands the Proof header to proof.Verifier.Verify,
 // whose first step, before it reads any claim, enrollment or jti, is Cipher's shared JWS routine,
@@ -679,6 +708,352 @@ func (w *tokensWorld) proofRows(ctx context.Context) {
 	w.rep.check("tokens.proof.compact-accepted", err == nil && accepted,
 		"the compact control: a fresh compact session proof of the same enrollment, sent to GET "+selfPath+" after the two JSON forms, answers 200 naming that enrollment, a pod",
 		fmt.Sprintf("it answered %s, naming its own pod enrollment: %t; %s", answers["compact"], accepted, errText(err)), nil)
+}
+
+// --- The edge's login-hint gate, through the compiled broker's edge listener ------------------------
+
+// edgeBurst is the per-address burst of the edge's device route, 10 requests. It is written here,
+// not read from the code under test (api.DefaultLauncherLimits), so each Workspace row sends one
+// request more than the burst whatever the broker's limit says, and a broker whose Workspace
+// refusal spends that bucket fails tokens.edge.workspace-valid.
+const edgeBurst = 10
+
+// The edge rows' callers, each the client address the edge's load balancer names second-to-last
+// in X-Forwarded-For (edgeForwardedFor), which every bucket of the edge keys on: the two Workspace
+// rows and the burst after them share one, and the two outside rows have their own. edgeHost is
+// the machine every edge login names.
+const (
+	edgeWorkspaceClient = "203.0.113.21"
+	edgeOutsideClient   = "203.0.113.22"
+	edgeHost            = "revocation-edge-host"
+)
+
+// userCodeShape is the shape of every user code the broker's provider mints.
+var userCodeShape = regexp.MustCompile(`^[0-9A-Z]{4}-[0-9A-Z]{4}$`)
+
+// edgeRefused is whether got is the edge's 400 invalid_request naming the broker's code.
+func edgeRefused(got answer, code string) bool {
+	return got.status == http.StatusBadRequest && got.text("error") == "invalid_request" && got.text("code") == code
+}
+
+// edgeWorkspaceRefused is whether got is the edge gate's refusal of a person of the Workspace.
+func edgeWorkspaceRefused(got answer) bool {
+	return edgeRefused(got, "EDGE_WORKSPACE_LOGIN")
+}
+
+// edgeForgedRefused is whether got is the device handler's refusal of a request object whose
+// signature does not verify: 400 invalid_request REQUEST_INVALID, its description the full
+// verifier's words (jws.Verify), so the refusal is the handler's and not the gate's.
+func edgeForgedRefused(got answer) bool {
+	return edgeRefused(got, "REQUEST_INVALID") && strings.Contains(got.text("error_description"), "signature does not verify")
+}
+
+// edgeAuthorized is whether got is a device authorization the edge opened: 200 with a device
+// code, a user code of the provider's shape, and the edge's own page (BROKER_EDGE_MACHINE_LOGIN_URL)
+// as its verification_uri.
+func edgeAuthorized(got answer, verificationURI string) bool {
+	return got.status == http.StatusOK && got.text("device_code") != "" && userCodeShape.MatchString(got.text("user_code")) &&
+		verificationURI != "" && got.text("verification_uri") == verificationURI
+}
+
+// edgeOutcome names got by its status and the error and code its body carries, never by the
+// device code or user code it holds.
+func edgeOutcome(got answer) string {
+	return strings.TrimSpace(fmt.Sprintf("%d %s %s", got.status, got.text("error"), got.text("code")))
+}
+
+// tally is how many of answers had each outcome (edgeOutcome), in words, "none" for no answer.
+func tally(answers []answer) string {
+	counts := map[string]int{}
+	for _, got := range answers {
+		counts[edgeOutcome(got)]++
+	}
+	words := make([]string, 0, len(counts))
+	for outcome, n := range counts {
+		words = append(words, fmt.Sprintf("%d answered %s", n, outcome))
+	}
+	if len(words) == 0 {
+		return "none"
+	}
+	return strings.Join(sortStrings(words), ", ")
+}
+
+// countOf is how many of answers hold.
+func countOf(answers []answer, holds func(answer) bool) int {
+	n := 0
+	for _, got := range answers {
+		if holds(got) {
+			n++
+		}
+	}
+	return n
+}
+
+// firstAnswer is answers' first, the zero answer for none.
+func firstAnswer(answers []answer) answer {
+	if len(answers) == 0 {
+		return answer{}
+	}
+	return answers[0]
+}
+
+// tableState is one table of the candidate's database as a snapshot reads it: its row count, and
+// the MD5 of its rows' text in order, "" for an empty table and for one whose content is not read.
+type tableState struct {
+	rows   int64
+	digest string
+}
+
+func (s tableState) String() string {
+	if s.digest == "" {
+		return fmt.Sprintf("%d rows", s.rows)
+	}
+	return fmt.Sprintf("%d rows, md5 %s", s.rows, s.digest)
+}
+
+// servingTable is the serving clock's table (enroll.ServingClock): a serving broker moves its own
+// row's beat every BROKER_SWEEP_SECONDS whatever any caller does, so a snapshot reads its row
+// count and not its content.
+const servingTable = "broker_serving"
+
+// snapshotTables reads every table in the current schema of the database at databaseURL, the one
+// the candidate broker writes (REVOCATION_PROBE_DATABASE_URL), in one read-only transaction: each
+// table by its row count and the MD5 of its rows' text, as the edge's in-process test reads the
+// broker's tables, and servingTable by its row count alone.
+func snapshotTables(ctx context.Context, databaseURL string) (map[string]tableState, error) {
+	if databaseURL == "" {
+		return nil, errors.New("the script passed no REVOCATION_PROBE_DATABASE_URL")
+	}
+	conn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("connect to the candidate's database: %w", err)
+	}
+	defer conn.Close(ctx)
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, fmt.Errorf("begin the snapshot: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var schema string
+	if err := tx.QueryRow(ctx, `select current_schema()`).Scan(&schema); err != nil {
+		return nil, fmt.Errorf("read the current schema: %w", err)
+	}
+	listed, err := tx.Query(ctx, `select tablename from pg_tables where schemaname = $1 order by tablename`, schema)
+	if err != nil {
+		return nil, fmt.Errorf("list the tables of %s: %w", schema, err)
+	}
+	tables, err := pgx.CollectRows(listed, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("list the tables of %s: %w", schema, err)
+	}
+	if len(tables) == 0 {
+		return nil, fmt.Errorf("the schema %s holds no tables", schema)
+	}
+	state := make(map[string]tableState, len(tables))
+	for _, table := range tables {
+		content := `coalesce(md5(string_agg(t::text, E'\n' order by t::text)), '')`
+		if table == servingTable {
+			content = `''`
+		}
+		var read tableState
+		query := "select count(*), " + content + " from " + pgx.Identifier{schema, table}.Sanitize() + " as t"
+		if err := tx.QueryRow(ctx, query).Scan(&read.rows, &read.digest); err != nil {
+			return nil, fmt.Errorf("read the table %s: %w", table, err)
+		}
+		state[table] = read
+	}
+	return state, nil
+}
+
+// tables is a snapshot of the candidate's database: w.snapshot's where a test sets one, else
+// snapshotTables' through REVOCATION_PROBE_DATABASE_URL.
+func (w *tokensWorld) tables(ctx context.Context) (map[string]tableState, error) {
+	if w.snapshot != nil {
+		return w.snapshot(ctx)
+	}
+	return snapshotTables(ctx, w.o.databaseURL)
+}
+
+// changedTables names, in name order, each table whose state differs between before and after or
+// that only one of them holds, with both states.
+func changedTables(before, after map[string]tableState) []string {
+	var changed []string
+	for table, was := range before {
+		if now, ok := after[table]; !ok {
+			changed = append(changed, fmt.Sprintf("%s (%s -> absent)", table, was))
+		} else if now != was {
+			changed = append(changed, fmt.Sprintf("%s (%s -> %s)", table, was, now))
+		}
+	}
+	for table, now := range after {
+		if _, ok := before[table]; !ok {
+			changed = append(changed, fmt.Sprintf("%s (absent -> %s)", table, now))
+		}
+	}
+	return sortStrings(changed)
+}
+
+// edgeCaller sends the edge rows' device authorizations to a broker's edge, and remembers every
+// jti they carried, so a row can say that each of its requests carried one no request before it
+// did: each request object is signed apart, by a key of its own (deviceForm).
+type edgeCaller struct {
+	b    *broker
+	jtis map[string]bool
+}
+
+// send signs a fresh request object of a machine login of edgeHost for who, signed for the
+// address the edge's callers name (BROKER_EDGE_URL), corrupts its signature when corrupt
+// (corruptSignature), and posts it from client. It answers the edge's answer and whether the
+// object's jti was non-empty and new.
+func (c *edgeCaller) send(ctx context.Context, client, who string, corrupt bool) (answer, bool, error) {
+	key, err := proof.NewKey()
+	if err != nil {
+		return answer{}, false, err
+	}
+	form, err := deviceForm(key, c.b.edgeURL, who, edgeHost)
+	if err != nil {
+		return answer{}, false, err
+	}
+	if corrupt {
+		corrupted, err := corruptSignature(form.Get("request"))
+		if err != nil {
+			return answer{}, false, err
+		}
+		form.Set("request", corrupted)
+	}
+	jti := proofJTI(form.Get("request"))
+	fresh := jti != "" && !c.jtis[jti]
+	c.jtis[jti] = true
+	got, err := c.b.edgeDeviceAuthorization(ctx, client, form)
+	return got, fresh, err
+}
+
+// burst sends n requests for who from client, each corrupted when corrupt, and answers their
+// answers and how many carried a fresh jti. It stops at the first request that could not be sent.
+func (c *edgeCaller) burst(ctx context.Context, client, who string, corrupt bool, n int) ([]answer, int, error) {
+	answers, fresh := make([]answer, 0, n), 0
+	for range n {
+		got, isFresh, err := c.send(ctx, client, who, corrupt)
+		if err != nil {
+			return answers, fresh, err
+		}
+		answers = append(answers, got)
+		if isFresh {
+			fresh++
+		}
+	}
+	return answers, fresh, nil
+}
+
+// edgeTrial is what one step of an edge row observed between two snapshots of the candidate's
+// tables: each answer, how many requests carried a fresh jti, the two snapshots and the tables
+// that changed between them.
+type edgeTrial struct {
+	answers       []answer
+	fresh         int
+	before, after map[string]tableState
+	changed       []string
+	err           error
+}
+
+// aroundTables snapshots the candidate's tables right before and right after send.
+func (w *tokensWorld) aroundTables(ctx context.Context, send func() ([]answer, int, error)) edgeTrial {
+	var t edgeTrial
+	if t.before, t.err = w.tables(ctx); t.err != nil {
+		return t
+	}
+	if t.answers, t.fresh, t.err = send(); t.err != nil {
+		return t
+	}
+	if t.after, t.err = w.tables(ctx); t.err == nil {
+		t.changed = changedTables(t.before, t.after)
+	}
+	return t
+}
+
+// rose is how many rows table gained between the trial's two snapshots.
+func (t edgeTrial) rose(table string) int64 {
+	return t.after[table].rows - t.before[table].rows
+}
+
+// edgeRows drives the candidate's edge: POST /v1/oauth/device_authorization on the listener
+// BROKER_EDGE_LISTEN_ADDR binds, with otherwise valid compact request objects signed for
+// BROKER_EDGE_URL, each of a key and a jti of its own, each forwarded as the edge's load balancer
+// forwards a request (edgeForwardedFor). The edge's gate reads the login_hint with the compact
+// parse alone (record.ClaimedLoginHint) and refuses a person of the Workspace (ada, on
+// BROKER_SIGNIN_DOMAIN) EDGE_WORKSPACE_LOGIN before any bucket is spent or any row is written, a
+// request whose signature is corrupted among them. The hint authenticates nobody, so a corrupted
+// outside-Workspace request passes the gate to the device handler, whose full verification
+// refuses it with nothing written, and a valid one reaches the device-authorization flow. Each
+// table check reads every table of the candidate's database right before and right after the
+// requests it judges (snapshotTables).
+func (w *tokensWorld) edgeRows(ctx context.Context) {
+	b := w.candidate
+	caller := &edgeCaller{b: b, jtis: map[string]bool{}}
+	n := edgeBurst + 1
+	unchanged := fmt.Sprintf("no table of the candidate's database changes (%s compared by its row count, the rest by row count and content)", servingTable)
+	workspaceDetail := func(t edgeTrial) map[string]any {
+		return map[string]any{"client": edgeWorkspaceClient, "login_hint": ada, "requests": n, "fresh_jtis": t.fresh,
+			"answers": tally(t.answers), "changed_tables": t.changed}
+	}
+
+	corrupt := w.aroundTables(ctx, func() ([]answer, int, error) { return caller.burst(ctx, edgeWorkspaceClient, ada, true, n) })
+	w.rep.check("tokens.edge.workspace-corrupt",
+		corrupt.err == nil && countOf(corrupt.answers, edgeWorkspaceRefused) == n && corrupt.fresh == n && len(corrupt.changed) == 0,
+		fmt.Sprintf("%d compact requests for %s, the Workspace's, each with its signature corrupted and a jti of its own, sent from one client (%s) to the edge's device route, all answer 400 invalid_request EDGE_WORKSPACE_LOGIN, never REQUEST_INVALID nor 429 RATE_LIMITED, before any bucket is spent; %s", n, ada, edgeWorkspaceClient, unchanged),
+		fmt.Sprintf("%s; %d fresh jtis of %d; tables changed: [%s] %s", tally(corrupt.answers), corrupt.fresh, n, strings.Join(corrupt.changed, "; "), errText(corrupt.err)),
+		workspaceDetail(corrupt))
+
+	valid := w.aroundTables(ctx, func() ([]answer, int, error) { return caller.burst(ctx, edgeWorkspaceClient, ada, false, n) })
+	// The same client's whole burst after both Workspace rows, each request for an outside person
+	// of its own, so no person's own bucket is spent twice: a Workspace refusal that spent the
+	// address's bucket leaves fewer than edgeBurst of these served.
+	var after []answer
+	afterFresh := 0
+	errAfter := valid.err
+	for i := range edgeBurst {
+		if errAfter != nil {
+			break
+		}
+		var got answer
+		var fresh bool
+		if got, fresh, errAfter = caller.send(ctx, edgeWorkspaceClient, fmt.Sprintf("after-refusal-%d@outside.example", i), false); errAfter == nil {
+			after = append(after, got)
+			if fresh {
+				afterFresh++
+			}
+		}
+	}
+	served := countOf(after, func(got answer) bool { return edgeAuthorized(got, b.edgeLoginURL) })
+	detail := workspaceDetail(valid)
+	detail["after_burst"] = map[string]any{"requests": edgeBurst, "served": served, "fresh_jtis": afterFresh, "answers": tally(after)}
+	w.rep.check("tokens.edge.workspace-valid",
+		errAfter == nil && countOf(valid.answers, edgeWorkspaceRefused) == n && valid.fresh == n && len(valid.changed) == 0 &&
+			served == edgeBurst && afterFresh == edgeBurst,
+		fmt.Sprintf("%d valid compact requests for %s from the same client (%s) all answer 400 invalid_request EDGE_WORKSPACE_LOGIN, and %s; then %d valid requests from that client, each for an outside person of its own, all answer 200 with a device code, a user code and the edge's verification_uri %s: neither Workspace row spent the address's bucket", n, ada, edgeWorkspaceClient, unchanged, edgeBurst, b.edgeLoginURL),
+		fmt.Sprintf("%s; %d fresh jtis of %d; tables changed: [%s]; then the %d outside requests: %s, %d served as device authorizations; %s",
+			tally(valid.answers), valid.fresh, n, strings.Join(valid.changed, "; "), edgeBurst, tally(after), served, errText(errAfter)),
+		detail)
+
+	const forgedPerson, validPerson = "forged@outside.example", "valid@outside.example"
+	forged := w.aroundTables(ctx, func() ([]answer, int, error) { return caller.burst(ctx, edgeOutsideClient, forgedPerson, true, 1) })
+	got := firstAnswer(forged.answers)
+	w.rep.check("tokens.edge.outside-forged",
+		forged.err == nil && edgeForgedRefused(got) && forged.fresh == 1 && len(forged.changed) == 0,
+		fmt.Sprintf("a compact request for %s, outside the Workspace, with its signature corrupted and a fresh jti, sent from another client (%s), passes the edge's gate and fails the device handler's full verification: 400 invalid_request REQUEST_INVALID, its description \"signature does not verify\", not EDGE_WORKSPACE_LOGIN; read right before and right after it, %s, so it creates no device authorization, credential or other authority state", forgedPerson, edgeOutsideClient, unchanged),
+		fmt.Sprintf("it answered %s (%q); fresh jti %t; tables changed: [%s] %s", edgeOutcome(got), got.text("error_description"), forged.fresh == 1, strings.Join(forged.changed, "; "), errText(forged.err)),
+		map[string]any{"client": edgeOutsideClient, "login_hint": forgedPerson, "answer": edgeOutcome(got), "changed_tables": forged.changed})
+
+	opened := w.aroundTables(ctx, func() ([]answer, int, error) { return caller.burst(ctx, edgeOutsideClient, validPerson, false, 1) })
+	got = firstAnswer(opened.answers)
+	requests, codes := opened.rose("credential_requests"), opened.rose("oauth_device_codes")
+	w.rep.check("tokens.edge.outside-valid",
+		opened.err == nil && edgeAuthorized(got, b.edgeLoginURL) && opened.fresh == 1 && requests == 1 && codes == 1,
+		fmt.Sprintf("a valid compact request for %s from that client (%s) reaches the device-authorization flow: 200 with a device code, a user code of the provider's shape and the edge's verification_uri %s, and the candidate's database records the login, credential_requests and oauth_device_codes each one row more", validPerson, edgeOutsideClient, b.edgeLoginURL),
+		fmt.Sprintf("it answered %s with a device code %t, a user code of the provider's shape %t and verification_uri %q; credential_requests rose by %d and oauth_device_codes by %d; fresh jti %t; %s",
+			edgeOutcome(got), got.text("device_code") != "", userCodeShape.MatchString(got.text("user_code")), got.text("verification_uri"), requests, codes, opened.fresh == 1, errText(opened.err)),
+		map[string]any{"client": edgeOutsideClient, "login_hint": validPerson, "answer": edgeOutcome(got),
+			"credential_requests_rose": requests, "oauth_device_codes_rose": codes})
 }
 
 // --- Typed principals: a person's pod and a service's pod, through the real flows --------------------

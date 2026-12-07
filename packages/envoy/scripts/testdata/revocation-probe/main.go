@@ -15,11 +15,11 @@
 // One run is a handshake with the script. The probe starts its stand-ins and writes, into --dir,
 // broker-<role>.env (the settings each broker role takes from the stand-ins, one NAME=value a
 // line) and ready; the script starts the brokers with those settings and writes brokers.json (each
-// role's URL, metrics URL, proxy address and pid, and the introspection clock's offset file); the
-// probe then runs the mode's rows. Each row is one JSON line appended to --summary and one PASS or
-// FAIL line on standard output. A row the mode expects and never reported is written as FAIL at
-// the end, so a cut-off run never reads as a pass. It exits 0 when every row passed, 1 when one
-// did not, and 2 on a usage error.
+// role's URL, metrics URL, proxy address, pid and edge, and the introspection clock's offset
+// file); the probe then runs the mode's rows. Each row is one JSON line appended to --summary and
+// one PASS or FAIL line on standard output. A row the mode expects and never reported is written
+// as FAIL at the end, so a cut-off run never reads as a pass. It exits 0 when every row passed, 1
+// when one did not, and 2 on a usage error.
 //
 // No line it prints or writes is a credential: tokens, proofs, placeholders and values stay in
 // this process's memory, and an answer is reported by its status, its code and the fields a row
@@ -56,9 +56,9 @@ var buildCommit string
 // The controls REVOCATION_CHECK_CONTROL names, which the script passes as --control. Each makes
 // one row of its check fail; the rows of a run without one must all pass. receipt-validity,
 // undercounted-peak and short-steady are builds of this probe (renewerValidity above and the
-// patches the script applies), shared-bucket, watch-16s and json-jws builds of the broker and
-// baseline the baseline broker in the candidate's place, all the script's; the other three are
-// this process's.
+// patches the script applies), shared-bucket, watch-16s, json-jws, edge-gate-verify and
+// edge-trust-hint builds of the broker and baseline the baseline broker in the candidate's place,
+// all the script's; the other three are this process's.
 const (
 	controlNone             = ""
 	controlReceiptValidity  = "receipt-validity"
@@ -71,6 +71,8 @@ const (
 	controlHeaderShim       = "header-shim"
 	controlWatch16s         = "watch-16s"
 	controlJSONJWS          = "json-jws"
+	controlEdgeGateVerify   = "edge-gate-verify"
+	controlEdgeTrustHint    = "edge-trust-hint"
 )
 
 // options is what the command line says.
@@ -136,7 +138,7 @@ func run(args []string) int {
 	}
 	known := []string{controlNone, controlReceiptValidity, controlSharedBucket, controlUndercountedPeak, controlShortSteady,
 		controlIntrospect503, controlIntrospectHang, controlBaseline, controlHeaderShim, controlWatch16s,
-		controlJSONJWS}
+		controlJSONJWS, controlEdgeGateVerify, controlEdgeTrustHint}
 	if !slices.Contains(known, o.control) {
 		fmt.Fprintf(os.Stderr, "revocation-probe: --control %q is none of %s\n", o.control, strings.Join(known[1:], ", "))
 		return 2
@@ -312,12 +314,18 @@ func runCleanups() {
 // --- The handshake with the script --------------------------------------------------------------
 
 // brokerRole is one broker the script started, as brokers.json names it: its URL, metrics URL,
-// proxy address and process id, whose CPU time tenfold mode reads from /proc.
+// proxy address and process id, whose CPU time tenfold mode reads from /proc, and for tokens
+// mode's candidate its edge: the edge listener's URL, the address the edge's callers name
+// (BROKER_EDGE_URL) and the page its device authorizations send a person to
+// (BROKER_EDGE_MACHINE_LOGIN_URL), each "" for a role started with no edge.
 type brokerRole struct {
-	URL     string `json:"url"`
-	Metrics string `json:"metrics"`
-	Proxy   string `json:"proxy"`
-	PID     int    `json:"pid"`
+	URL                 string `json:"url"`
+	Metrics             string `json:"metrics"`
+	Proxy               string `json:"proxy"`
+	PID                 int    `json:"pid"`
+	Edge                string `json:"edge"`
+	EdgeURL             string `json:"edge_url"`
+	EdgeMachineLoginURL string `json:"edge_machine_login_url"`
 }
 
 // stackFile is brokers.json.

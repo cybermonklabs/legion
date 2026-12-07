@@ -1977,7 +1977,8 @@ creates anything.
 | `TMPDIR` | Where the work directory is made. |
 
 It needs `go`, `git`, `jq`, `psql` and `curl` on `PATH`, `tar` in tokens mode, and `patch` for the
-`receipt-validity`, `json-jws`, `shared-bucket`, `undercounted-peak`, `short-steady` and `watch-16s` controls.
+`receipt-validity`, `json-jws`, `edge-gate-verify`, `edge-trust-hint`, `shared-bucket`,
+`undercounted-peak`, `short-steady` and `watch-16s` controls.
 
 ### Production check and isolated proof
 
@@ -2070,8 +2071,9 @@ from this checkout, and one built on the baseline commit's own module, as
 4. It starts each broker, one at a time, on loopback ports of the kernel's choice, in an environment
    of those settings and its own. No `BROKER_`, `KUBERNETES_`, `CIPHER_` or `REVOCATION_` variable
    of the caller's reaches the broker. It waits for the broker's own `broker listening`,
-   `broker metrics listening` and (airlock mode) `airlock proxy listening` lines and for `/healthz`,
-   then names every broker to the probe in `brokers.json`.
+   `broker metrics listening`, (airlock mode) `airlock proxy listening` and (tokens mode's
+   candidate) `broker edge listening` lines and for `/healthz`, then names every broker to the
+   probe in `brokers.json`.
 5. It waits for the probe within `REVOCATION_CHECK_RUN_SECONDS`, and notes any broker that exits
    during the run.
 6. It stops every process, drops every database it created, and removes the builds. After a run
@@ -2113,6 +2115,23 @@ answer's `as_of`, except lee, whom it answers not held with no deadline once lee
 issued, so the gate holds lee uncheckable. The in-process batch test sets up its uncheckable
 person the same way.
 
+The candidate alone also has the broker's edge. The script sets `BROKER_EDGE_LISTEN_ADDR` to a
+loopback port of the kernel's choice, `BROKER_EDGE_URL` to `http://edge.broker.example` (an origin
+other than `BROKER_PUBLIC_URL`'s) and `BROKER_EDGE_MACHINE_LOGIN_URL` to
+`http://dispatch.edge.broker.example/credentials/machine`. It reads the edge's address from the
+`broker edge listening` line and names all three in `brokers.json` (`edge`, `edge_url`,
+`edge_machine_login_url`). The edge rows send `POST /v1/oauth/device_authorization` to that
+listener, with compact request objects signed for `BROKER_EDGE_URL`. Each request object has a key
+and a `jti` of its own. Each request carries `X-Forwarded-For: <client>, 10.0.0.1`, so the client is
+the second-to-last entry, where the edge reads its caller's address. A corrupted signature is the
+signature's first bit flipped, as the shared JWS table's `bad signature` row makes it. The
+Workspace is `BROKER_SIGNIN_DOMAIN`, `example.com`. The edge rows run seconds after the stack is up,
+before any row enrolls a pod or opens a request. They read every table in the current schema of
+the candidate's database through `REVOCATION_PROBE_DATABASE_URL`, each by its row count and the
+MD5 of its rows' text, right before and right after the requests a row judges. `broker_serving`
+is read by its row count alone, because the serving clock moves its beat every
+`BROKER_SWEEP_SECONDS` whatever any caller does.
+
 | Row | Passes when |
 | --- | --- |
 | `tokens.issuer-keys.add` | `issuer-keys add` stages a key, and `list` reads it as staged beside the active key. |
@@ -2126,6 +2145,10 @@ person the same way.
 | `tokens.cross.baseline-holder-candidate-broker` | The baseline's holder, against the candidate broker, reads its additive answer: `verified`. |
 | `tokens.proof.json-refused` | `GET /v1/enrollments/self`, whose first reader of the `Proof` header is Cipher's shared JWS routine (`proof.Verifier.Verify` calls `jws.Verify` before it reads any claim, enrollment or jti), refuses a session proof of an enrollment the probe makes itself in each JSON serialization, flattened and general: 401 `PROOF_INVALID`, `proof invalid: not a single compact ES256 JWS`. The compact control of the same enrollment on the same route answers 200. Each of the three proofs is fresh and otherwise valid, with a jti of its own, so a broker whose shared routine takes JSON answers the JSON forms 200. The token endpoint's refusal of a JSON DPoP proof is the OAuth library's, made before Cipher's reread, so the row sends none. |
 | `tokens.proof.compact-accepted` | That compact control, sent after the two JSON forms, answers 200 naming its own pod enrollment. It replaces the token endpoint's compact exchange, which every exchange of the run already sends, because the JSON row's control must be on the JSON row's route and enrollment. |
+| `tokens.edge.workspace-corrupt` | 11 compact requests for `ada@example.com`, a person of the Workspace, each with its signature corrupted, all from client `203.0.113.21`, all answer 400 `invalid_request` `EDGE_WORKSPACE_LOGIN`, never `REQUEST_INVALID` or 429. The edge's gate reads the hint with the compact parse alone, so it refuses them before any bucket is spent. No table changes between the snapshots before and after them. 11 is the literal per-address burst, 10, plus one, written in the probe and not read from the broker's limits. |
+| `tokens.edge.workspace-valid` | 11 valid compact requests for `ada@example.com` from the same client are refused the same way, and no table changes. Then 10 valid requests from that client, each for an outside person of its own (`after-refusal-<i>@outside.example`, so no person's own bucket of 5 runs dry), all answer 200 with a device code, a user code and the edge's `verification_uri`. So neither Workspace row spent the address's bucket. |
+| `tokens.edge.outside-forged` | A compact request for `forged@outside.example`, outside the Workspace, with its signature corrupted, from client `203.0.113.22`, passes the gate and fails the device handler's full verification: 400 `invalid_request` `REQUEST_INVALID`, its description `signature does not verify`, not `EDGE_WORKSPACE_LOGIN`. No table changes between the snapshots right before and right after it, so it creates no device authorization, credential or other authority state. |
+| `tokens.edge.outside-valid` | A valid compact request for `valid@outside.example` from that client reaches the device-authorization flow: 200 with a device code, a user code of the provider's shape and `verification_uri` `BROKER_EDGE_MACHINE_LOGIN_URL`. `credential_requests` and `oauth_device_codes` each hold one row more after it. |
 | `tokens.principal.person` | A pod that `BROKER_POD_OPERATORS` maps to ada acts for ada: her agent-tier secret granted, her human-tier one pending, the service's denied, and its enrollment names her. |
 | `tokens.principal.workload` | A pod that `BROKER_SERVICES` binds acts for its service: the service's secret granted, ada's pending, and its enrollment names no person. |
 | `tokens.principal.baseline-parity` | The same flows on the baseline broker give the same outcomes. |
@@ -2249,7 +2272,9 @@ A build, setup or transport failure (`<mode>.stack`, `<mode>.setup`) is not the 
 | Mode | `REVOCATION_CHECK_CONTROL` | What changes | Rows that must fail |
 | --- | --- | --- | --- |
 | tokens, tenfold | `receipt-validity` | The probe is built with `testdata/revocation-probe/controls/receipt-validity.patch`, applied to `internal/ciphertoken` through `go build -overlay`, and with `-X main.renewerValidity=receipt`. The probe's `ciphertoken.Verifier` and its batch renewer then count validity from the answer's arrival. | tokens: `tokens.validity.delay-3s`, `tokens.validity.delay-4.9s`, `tokens.validity.exhausted`. tenfold: `tenfold.*.revocation.scalar`, `tenfold.*.revocation.batch`. |
-| tokens | `json-jws` | The candidate's broker, and the `cipherd` the probe runs `issuer-keys` with, are built from this checkout with `controls/json-jws.patch`, applied to `internal/cipher/jws` through `go build -overlay`. They take `CIPHER_BINARY`'s place, and the identity row names them `<CIPHER_COMMIT> with controls/json-jws.patch`. `jws.Verify` then parses with `jose.ParseSigned`, which takes either JSON serialization, in place of `jose.ParseSignedCompact`. The baseline broker and both holders are unchanged. | `tokens.proof.json-refused`, while `tokens.proof.compact-accepted` still passes. |
+| tokens | `json-jws` | The candidate's broker, and the `cipherd` the probe runs `issuer-keys` with, are built from this checkout with `controls/json-jws.patch`, applied to `internal/cipher/jws` through `go build -overlay`. They take `CIPHER_BINARY`'s place, and the identity row names them `<CIPHER_COMMIT> with controls/json-jws.patch`. The shared compact parser that `jws.Parse` and `jws.Verify` both call then parses with `jose.ParseSigned`, which takes either JSON serialization, in place of `jose.ParseSignedCompact`. The baseline broker and both holders are unchanged. | `tokens.proof.json-refused`, while `tokens.proof.compact-accepted` still passes. |
+| tokens | `edge-gate-verify` | The candidate's broker, and the `cipherd` the probe runs `issuer-keys` with, are built as for `json-jws`, with `controls/edge-gate-verify.patch` applied to `internal/cipher/record`. `record.ClaimedLoginHint` then reads the hint through `verifiedRequest`, so the edge's gate verifies the signature before it refuses: a Workspace request with a corrupted signature passes the gate, spends the address's bucket and is refused `REQUEST_INVALID` by the handler. | `tokens.edge.workspace-corrupt`. `tokens.edge.workspace-valid` fails with it, since the corrupted requests spent the bucket its burst needs. |
+| tokens | `edge-trust-hint` | The same, with `controls/edge-trust-hint.patch` applied to `internal/cipher/api`. The device handler then opens a device authorization for every request whose login hint the compact parse reads (`record.ClaimedLoginHint`), without calling `Deps.DeviceLogin`, which verifies the request object: a forged outside-Workspace request answers 200 and writes a row to `oauth_device_codes`. | `tokens.edge.outside-forged`. `tokens.edge.outside-valid` fails with it, since its login then writes no `credential_requests` row. Rows that approve a machine login opened under this build can fail too. |
 | airlock | `baseline` | `CIPHER_BASELINE_BINARY` runs in the candidate's place. | One or more of `airlock.mint.*`, `airlock.evict.*` and `airlock.etag.grant-isolation`. |
 | airlock | `header-shim` | The probe adds `Cipher-Proxy-Values-Removed` to every 407 that has none, and deletes nothing. | `airlock.evict.http1` and `airlock.evict.http2`: the call after the eviction then carries a removal header that the `broker_airlock_value_entries` gauge did not fall by. `airlock.evict.unknown-placeholder`: its 407 then carries a removal header, where the row requires none (`airlock.go`, `unknownPlaceholderRow`). |
 | airlock | `watch-16s` | The candidate's broker is built from this checkout with `controls/watch-16s.patch`, applied to `internal/cipher/proxy` through `go build -overlay`, so its watch reads each carried grant every 16 s. The probe phases on that interval the same way, so the read after the revocation begins more than 15 s after its send. | `airlock.ws.revoked-closes`. |

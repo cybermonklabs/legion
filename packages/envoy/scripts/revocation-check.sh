@@ -30,6 +30,22 @@
 # every process, drop every database and remove the builds. The work directory is removed after a
 # run that passed and kept, with every process's log, after one that did not.
 #
+# Tokens mode also gives its candidate broker the broker's edge (BROKER_EDGE_LISTEN_ADDR on a
+# loopback port of the kernel's choice, BROKER_EDGE_URL http://edge.broker.example and
+# BROKER_EDGE_MACHINE_LOGIN_URL http://dispatch.edge.broker.example/credentials/machine), reads its
+# address from the broker's "broker edge listening" line and names it in brokers.json. The probe
+# drives the edge's POST /v1/oauth/device_authorization with compact request objects signed for
+# BROKER_EDGE_URL, each with a jti of its own, every request carrying X-Forwarded-For
+# "<client>, 10.0.0.1" as the edge's load balancer writes it: tokens.edge.workspace-corrupt (11
+# requests for a person of the Workspace, each signature corrupted, all 400 EDGE_WORKSPACE_LOGIN),
+# tokens.edge.workspace-valid (11 valid ones refused the same way, then 10 outside-Workspace logins
+# from the same client all served), tokens.edge.outside-forged (an outside-Workspace request with
+# its signature corrupted, 400 REQUEST_INVALID from full verification) and
+# tokens.edge.outside-valid (a valid one, 200 and one row more in each of credential_requests and
+# oauth_device_codes). Each refusal must change no table of the candidate's database, which the
+# probe reads in full right before and right after it (broker_serving, the serving clock's beat,
+# by its row count alone).
+#
 # Inputs, all variables:
 #   CIPHER_BINARY              the candidate cipherd: a Go build of cmd/cipherd that records its
 #                              commit (-ldflags "-X main.buildCommit=<sha>", else vcs.revision) and
@@ -79,6 +95,18 @@
 #                              internal/cipher/jws: the shared routine takes either JSON
 #                              serialization (jose.ParseSigned); tokens.proof.json-refused, while
 #                              tokens.proof.compact-accepted still passes.
+#            edge-gate-verify  the candidate's broker and issuer-keys built as json-jws is, with
+#                              controls/edge-gate-verify.patch over internal/cipher/record: the
+#                              edge's gate reads the login hint only of a request object whose
+#                              signature verifies (ClaimedLoginHint through verifiedRequest), so a
+#                              corrupted Workspace request passes it and spends the address's
+#                              bucket; tokens.edge.workspace-corrupt (and the burst
+#                              tokens.edge.workspace-valid sends after it).
+#            edge-trust-hint   the same, with controls/edge-trust-hint.patch over
+#                              internal/cipher/api: the device handler opens a device authorization
+#                              for any hint the gate reads, without verifying the request object;
+#                              tokens.edge.outside-forged (and tokens.edge.outside-valid, whose
+#                              login then writes no credential request).
 #   airlock  baseline          CIPHER_BASELINE_BINARY in the candidate's place; the airlock.mint.*,
 #                              airlock.evict.* or airlock.etag.grant-isolation rows.
 #            header-shim       the probe adds Cipher-Proxy-Values-Removed to every 407 that carries
@@ -176,27 +204,38 @@ if [ "$MODE" = production ]; then
 fi
 case "$MODE" in
 tokens)
-  CONTROLS="receipt-validity json-jws"
+  CONTROLS="receipt-validity json-jws edge-gate-verify edge-trust-hint"
   ROLES=(candidate baseline)
+  EDGE_ROLE=candidate
   RUN_DEFAULT=2400
   ;;
 airlock)
   CONTROLS="baseline header-shim watch-16s"
   ROLES=(candidate)
+  EDGE_ROLE=""
   RUN_DEFAULT=1500
   ;;
 tenfold)
   CONTROLS="receipt-validity shared-bucket undercounted-peak short-steady introspect-503 introspect-timeout"
   ROLES=(candidate-a candidate-b)
+  EDGE_ROLE=""
   RUN_DEFAULT=3600
   ;;
 production-proof)
   CONTROLS="baseline"
   ROLES=(candidate)
+  EDGE_ROLE=""
   RUN_DEFAULT=1200
   ;;
 *) usage ;;
 esac
+# The broker's edge, which tokens mode gives its candidate role alone for the edge rows, on a
+# loopback port of the kernel's choice: BROKER_EDGE_URL is the address the rows' request objects
+# name, on an origin other than BROKER_PUBLIC_URL's as config.Load requires, and
+# BROKER_EDGE_MACHINE_LOGIN_URL the page its device authorizations name. Neither host is ever
+# resolved: the probe sends to the edge listener's own address.
+EDGE_URL=http://edge.broker.example
+EDGE_MACHINE_LOGIN_URL=http://dispatch.edge.broker.example/credentials/machine
 if [ -n "$CONTROL" ] && [[ " $CONTROLS " != *" $CONTROL "* ]]; then
   refuse "REVOCATION_CHECK_CONTROL=$CONTROL is no control of $MODE mode; its controls are: $CONTROLS"
 fi
@@ -209,7 +248,7 @@ fi
 
 tools=(go git jq psql curl)
 [ "$MODE" != tokens ] || tools+=(tar)
-case "$CONTROL" in receipt-validity | shared-bucket | undercounted-peak | short-steady | watch-16s | json-jws) tools+=(patch) ;; esac
+case "$CONTROL" in receipt-validity | shared-bucket | undercounted-peak | short-steady | watch-16s | json-jws | edge-gate-verify | edge-trust-hint) tools+=(patch) ;; esac
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || refuse "$tool is required on PATH"
 done
@@ -469,18 +508,19 @@ watch-16s)
   CANDIDATE_ROLE_IDENTITY="$CIPHER_COMMIT with controls/watch-16s.patch"
   WATCH_SOURCE="$SRC/watch-16s/tree/packages/envoy/internal/cipher/proxy/proxy.go"
   ;;
-json-jws)
+json-jws | edge-gate-verify | edge-trust-hint)
   # The candidate role's broker runs this build in CIPHER_BINARY's place, and so does the probe's
   # issuer-keys on its database (--cipher-binary below); the baseline broker and both holders are
-  # the check's own.
-  echo "revocation-check: building the json-jws control's broker from this checkout..." >&2
-  control_overlay json-jws ||
-    stack_failed "controls/json-jws.patch does not apply to this checkout's internal/cipher/jws"
-  (cd "$ENVOY_DIR" && go build -overlay "$SRC/json-jws/overlay.json" -ldflags "-X main.buildCommit=$CIPHER_COMMIT" \
-    -o "$BIN/cipherd-json-jws" ./cmd/cipherd) ||
-    stack_failed "the json-jws control's broker did not build from this checkout"
-  CANDIDATE_ROLE_BINARY="$BIN/cipherd-json-jws"
-  CANDIDATE_ROLE_IDENTITY="$CIPHER_COMMIT with controls/json-jws.patch"
+  # the check's own. json-jws patches internal/cipher/jws, edge-gate-verify internal/cipher/record
+  # and edge-trust-hint internal/cipher/api.
+  echo "revocation-check: building the $CONTROL control's broker from this checkout..." >&2
+  control_overlay "$CONTROL" ||
+    stack_failed "controls/$CONTROL.patch does not apply to this checkout"
+  (cd "$ENVOY_DIR" && go build -overlay "$SRC/$CONTROL/overlay.json" -ldflags "-X main.buildCommit=$CIPHER_COMMIT" \
+    -o "$BIN/cipherd-$CONTROL" ./cmd/cipherd) ||
+    stack_failed "the $CONTROL control's broker did not build from this checkout"
+  CANDIDATE_ROLE_BINARY="$BIN/cipherd-$CONTROL"
+  CANDIDATE_ROLE_IDENTITY="$CIPHER_COMMIT with controls/$CONTROL.patch"
   ;;
 baseline)
   CANDIDATE_ROLE_BINARY="$BASELINE_BINARY"
@@ -607,6 +647,9 @@ start_broker() {
     if [ -n "${ROLE_CLOCK[$role]}" ]; then
       export BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE="${ROLE_CLOCK[$role]}"
     fi
+    if [ "$role" = "$EDGE_ROLE" ]; then
+      export BROKER_EDGE_LISTEN_ADDR=127.0.0.1:0 BROKER_EDGE_URL="$EDGE_URL" BROKER_EDGE_MACHINE_LOGIN_URL="$EDGE_MACHINE_LOGIN_URL"
+    fi
     exec "${ROLE_BINARY[$role]}"
   ) >"${BROKER_LOG[$role]}" 2>&1 &
   BROKER_PID[$role]=$!
@@ -666,9 +709,15 @@ for role in "${ROLES[@]}"; do
     await_logged "$role" "airlock proxy listening" 30 || stack_failed "$WHY"
     proxy="$LOGGED"
   fi
+  edge="" edge_url="" edge_login_url=""
+  if [ "$role" = "$EDGE_ROLE" ]; then
+    await_logged "$role" "broker edge listening" 30 || stack_failed "$WHY"
+    edge="http://$LOGGED" edge_url="$EDGE_URL" edge_login_url="$EDGE_MACHINE_LOGIN_URL"
+  fi
   await_health "$role" "$url" || stack_failed "$WHY"
   brokers_json="$(jq -c --arg role "$role" --arg url "$url" --arg metrics "$metrics" --arg proxy "$proxy" \
-    --argjson pid "${BROKER_PID[$role]}" '. + {($role): {url: $url, metrics: $metrics, proxy: $proxy, pid: $pid}}' <<<"$brokers_json")"
+    --arg edge "$edge" --arg edge_url "$edge_url" --arg edge_login_url "$edge_login_url" --argjson pid "${BROKER_PID[$role]}" \
+    '. + {($role): {url: $url, metrics: $metrics, proxy: $proxy, pid: $pid, edge: $edge, edge_url: $edge_url, edge_machine_login_url: $edge_login_url}}' <<<"$brokers_json")"
 done
 jq -n --argjson brokers "$brokers_json" --arg clock "$CLOCK_FILE" '{brokers: $brokers, clock_offset_file: $clock}' \
   >"$PROBE_DIR/brokers.json.next"

@@ -1,15 +1,21 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +23,8 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
 func TestRevocationPhaseRejectsLateSend(t *testing.T) {
@@ -293,5 +301,277 @@ func TestBucketDrainContinuesDuringControls(t *testing.T) {
 	}
 	if flowing.Load() != 4 {
 		t.Fatalf("drain continued during %d of 4 control requests, want every control", flowing.Load())
+	}
+}
+
+// TestCorruptSignatureKeepsTheClaimsAndBreaksTheSignature holds the edge rows' corruption to the
+// shared table's "bad signature" row: the first bit of the signature flipped and nothing else, so
+// the gate's compact parse still reads the object's login_hint and jti while full verification
+// refuses it.
+func TestCorruptSignatureKeepsTheClaimsAndBreaksTheSignature(t *testing.T) {
+	t.Parallel()
+	const audience, hint = "http://edge.broker.example", "ada@example.com"
+	key, err := proof.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	form, err := deviceForm(key, audience, hint, edgeHost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compact := form.Get("request")
+	corrupted, err := corruptSignature(compact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	was, now := strings.Split(compact, "."), strings.Split(corrupted, ".")
+	if len(now) != 3 || now[0] != was[0] || now[1] != was[1] {
+		t.Fatal("the corruption changed the protected header or the payload")
+	}
+	signed, errSigned := base64.RawURLEncoding.DecodeString(was[2])
+	flipped, errFlipped := base64.RawURLEncoding.DecodeString(now[2])
+	if errSigned != nil || errFlipped != nil || len(flipped) != len(signed) || flipped[0] != signed[0]^0x80 || !bytes.Equal(flipped[1:], signed[1:]) {
+		t.Fatal("the corruption is not the signature's first bit flipped alone")
+	}
+	if back, err := corruptSignature(corrupted); err != nil || back != compact {
+		t.Fatalf("flipping the bit again = %v, want the signed object back", err)
+	}
+	if jti := proofJTI(corrupted); jti == "" || jti != proofJTI(compact) {
+		t.Fatal("the corrupted object does not carry the signed object's jti")
+	}
+	if got := record.ClaimedLoginHint(corrupted); got != hint {
+		t.Fatalf("the gate's compact parse reads %q from the corrupted object, want %q", got, hint)
+	}
+	if _, err := record.VerifyRequestObject(compact, audience, time.Minute, time.Now()); err != nil {
+		t.Fatalf("the signed control does not verify: %v", err)
+	}
+	if _, err := record.VerifyRequestObject(corrupted, audience, time.Minute, time.Now()); !errors.Is(err, record.ErrRequestInvalid) || !strings.Contains(err.Error(), "signature does not verify") {
+		t.Fatalf("full verification of the corrupted object = %v, want ErrRequestInvalid naming the signature", err)
+	}
+	again, err := deviceForm(key, audience, hint, edgeHost)
+	if err != nil || proofJTI(again.Get("request")) == proofJTI(compact) {
+		t.Fatalf("two request objects share a jti: %v", err)
+	}
+	for _, input := range []string{"", "a.b", "a.b.c.d", "a.b.", "a.b.!!!"} {
+		if _, err := corruptSignature(input); err == nil {
+			t.Errorf("corruptSignature(%q) answered no error", input)
+		}
+	}
+}
+
+func TestEdgeRowPredicates(t *testing.T) {
+	t.Parallel()
+	if edgeBurst != 10 {
+		t.Fatalf("edge burst %d, want literal 10", edgeBurst)
+	}
+	if got := edgeForwardedFor("203.0.113.21"); got != "203.0.113.21, 10.0.0.1" {
+		t.Fatalf("X-Forwarded-For %q, want the client second-to-last", got)
+	}
+	const page = "http://dispatch.edge.broker.example/credentials/machine"
+	answerOf := func(status int, body string) answer {
+		return answer{status: status, body: []byte(body), parsed: &parsedBody{}}
+	}
+	for name, row := range map[string]struct {
+		got                       answer
+		workspace, forged, opened bool
+	}{
+		"the gate's Workspace refusal":           {answerOf(400, `{"error":"invalid_request","code":"EDGE_WORKSPACE_LOGIN"}`), true, false, false},
+		"full verification's refusal":            {answerOf(400, `{"error":"invalid_request","code":"REQUEST_INVALID","error_description":"REQUEST_INVALID: request object invalid: signature does not verify"}`), false, true, false},
+		"a device authorization":                 {answerOf(200, `{"device_code":"d","user_code":"BCDF-GHJK","verification_uri":"`+page+`"}`), false, false, true},
+		"429 RATE_LIMITED":                       {answerOf(429, `{"error":"invalid_request","code":"RATE_LIMITED"}`), false, false, false},
+		"the Workspace code on 403":              {answerOf(403, `{"error":"invalid_request","code":"EDGE_WORKSPACE_LOGIN"}`), false, false, false},
+		"the Workspace code under another error": {answerOf(400, `{"error":"access_denied","code":"EDGE_WORKSPACE_LOGIN"}`), false, false, false},
+		"the form gate's REQUEST_INVALID":        {answerOf(400, `{"error":"invalid_request","code":"REQUEST_INVALID","error_description":"REQUEST_INVALID: no X-Forwarded-For line"}`), false, false, false},
+		"200 without a device code":              {answerOf(200, `{"user_code":"BCDF-GHJK","verification_uri":"`+page+`"}`), false, false, false},
+		"200 with a user code of another shape":  {answerOf(200, `{"device_code":"d","user_code":"bcdf-ghjk","verification_uri":"`+page+`"}`), false, false, false},
+		"200 naming the API's page":              {answerOf(200, `{"device_code":"d","user_code":"BCDF-GHJK","verification_uri":"http://127.0.0.1/credentials/machine"}`), false, false, false},
+		"no answer":                              {answer{}, false, false, false},
+	} {
+		if got := edgeWorkspaceRefused(row.got); got != row.workspace {
+			t.Errorf("%s: read as the Workspace refusal %t, want %t", name, got, row.workspace)
+		}
+		if got := edgeForgedRefused(row.got); got != row.forged {
+			t.Errorf("%s: read as full verification's refusal %t, want %t", name, got, row.forged)
+		}
+		if got := edgeAuthorized(row.got, page); got != row.opened {
+			t.Errorf("%s: read as a device authorization %t, want %t", name, got, row.opened)
+		}
+	}
+	if edgeAuthorized(answerOf(200, `{"device_code":"d","user_code":"BCDF-GHJK"}`), "") {
+		t.Error("a 200 naming no page passed for a broker with no edge page")
+	}
+
+	before := map[string]tableState{"audit": {}, "credential_requests": {rows: 2, digest: "a"}, servingTable: {rows: 1}}
+	if changed := changedTables(before, maps.Clone(before)); len(changed) != 0 {
+		t.Errorf("an unchanged snapshot read as changed: %v", changed)
+	}
+	after := maps.Clone(before)
+	delete(after, "audit")
+	after["credential_requests"] = tableState{rows: 2, digest: "b"}
+	after["oauth_device_codes"] = tableState{rows: 1, digest: "c"}
+	want := []string{"audit (0 rows -> absent)", "credential_requests (2 rows, md5 a -> 2 rows, md5 b)", "oauth_device_codes (absent -> 1 rows, md5 c)"}
+	if changed := changedTables(before, after); !slices.Equal(changed, want) {
+		t.Errorf("changed tables %q, want %q", changed, want)
+	}
+	if got := (edgeTrial{before: before, after: after}).rose("oauth_device_codes"); got != 1 {
+		t.Errorf("oauth_device_codes rose by %d, want 1", got)
+	}
+}
+
+func TestBrokerReadsItsEdgeFromBrokersJSON(t *testing.T) {
+	t.Parallel()
+	var stack stackFile
+	if err := json.Unmarshal([]byte(`{"brokers": {
+		"candidate": {"url": "http://127.0.0.1:1", "edge": "http://127.0.0.1:2/", "edge_url": "http://edge.broker.example",
+			"edge_machine_login_url": "http://dispatch.edge.broker.example/credentials/machine"},
+		"baseline": {"url": "http://127.0.0.1:3", "edge": "", "edge_url": "", "edge_machine_login_url": ""}}}`), &stack); err != nil {
+		t.Fatal(err)
+	}
+	candidate, baseline := newBroker(stack.Brokers["candidate"]), newBroker(stack.Brokers["baseline"])
+	if candidate.edge != "http://127.0.0.1:2" || candidate.edgeURL != "http://edge.broker.example" ||
+		candidate.edgeLoginURL != "http://dispatch.edge.broker.example/credentials/machine" {
+		t.Fatalf("the candidate's edge read as %q %q %q", candidate.edge, candidate.edgeURL, candidate.edgeLoginURL)
+	}
+	if baseline.edge != "" {
+		t.Fatalf("the baseline read an edge %q", baseline.edge)
+	}
+	if _, err := baseline.edgeDeviceAuthorization(context.Background(), edgeOutsideClient, nil); err == nil {
+		t.Fatal("a broker with no edge sent to one")
+	}
+}
+
+// edgeStand is a stand-in for the broker's edge device route as the edge rows meet it. Its gate
+// reads the client from X-Forwarded-For and refuses a Workspace hint (record.ClaimedLoginHint)
+// before the client's bucket of edgeBurst is spent; its handler verifies the request object in
+// full (record.VerifyRequestObject) before it records a credential request and a device code. A
+// control makes it that control's broker: edge-gate-verify reads the hint only of an object that
+// verifies, and edge-trust-hint opens a device authorization for any hint without verifying the
+// object. It notes each request the rows should never send: not the load balancer's form, or a
+// jti sent before.
+type edgeStand struct {
+	control, audience, page string
+
+	mu              sync.Mutex
+	spent           map[string]int
+	jtis            map[string]bool
+	requests, codes int64
+	faults          []string
+}
+
+func (s *edgeStand) serve(w http.ResponseWriter, r *http.Request) {
+	reply := func(status int, body map[string]string) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(body)
+	}
+	refuse := func(status int, code, words string) {
+		reply(status, map[string]string{"error": "invalid_request", "code": code, "error_description": code + ": " + words})
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	hops := strings.Split(r.Header.Get("X-Forwarded-For"), ", ")
+	if r.Method != http.MethodPost || r.URL.Path != deviceAuthorizationPath || len(hops) != 2 || hops[1] != edgeBalancer || r.ParseForm() != nil {
+		s.faults = append(s.faults, fmt.Sprintf("%s %s from %q", r.Method, r.URL.Path, r.Header.Get("X-Forwarded-For")))
+		refuse(http.StatusBadRequest, "REQUEST_INVALID", "not the edge's form")
+		return
+	}
+	compact := r.PostForm.Get("request")
+	if jti := proofJTI(compact); jti == "" || s.jtis[jti] {
+		s.faults = append(s.faults, "a request object with no jti or a jti sent before")
+	} else {
+		s.jtis[jti] = true
+	}
+	_, invalid := record.VerifyRequestObject(compact, s.audience, time.Minute, time.Now())
+	hint := record.CanonicalLogin(record.ClaimedLoginHint(compact))
+	if s.control == controlEdgeGateVerify && invalid != nil {
+		hint = ""
+	}
+	if strings.HasSuffix(hint, "@example.com") {
+		refuse(http.StatusBadRequest, "EDGE_WORKSPACE_LOGIN", "a person of the Workspace")
+		return
+	}
+	s.spent[hops[0]]++
+	if s.spent[hops[0]] > edgeBurst {
+		refuse(http.StatusTooManyRequests, "RATE_LIMITED", "too many requests")
+		return
+	}
+	if s.control != controlEdgeTrustHint || hint == "" {
+		if invalid != nil {
+			refuse(http.StatusBadRequest, "REQUEST_INVALID", invalid.Error())
+			return
+		}
+		s.requests++
+	}
+	s.codes++
+	reply(http.StatusOK, map[string]string{"device_code": randomText(8), "user_code": "BCDF-GHJK", "verification_uri": s.page})
+}
+
+func (s *edgeStand) snapshot(context.Context) (map[string]tableState, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return map[string]tableState{
+		"credential_requests": {rows: s.requests, digest: fmt.Sprint(s.requests)},
+		"oauth_device_codes":  {rows: s.codes, digest: fmt.Sprint(s.codes)},
+		servingTable:          {rows: 1},
+	}, nil
+}
+
+// TestEdgeRowsFailEachControl drives the four edge rows against a stand-in edge: all pass on the
+// edge as it is, a gate that verifies the signature fails the corrupted-signature Workspace row
+// (and the burst after it, whose bucket that row spent), and a handler that trusts the gate's
+// hint fails the forged-hint row (and the valid outside row, which then records no credential
+// request).
+func TestEdgeRowsFailEachControl(t *testing.T) {
+	t.Parallel()
+	const audience, page = "http://edge.broker.example", "http://dispatch.edge.broker.example/credentials/machine"
+	rows := []string{"tokens.edge.workspace-corrupt", "tokens.edge.workspace-valid", "tokens.edge.outside-forged", "tokens.edge.outside-valid"}
+	for _, run := range []struct {
+		name, control string
+		failing       []string
+	}{
+		{"no control", controlNone, nil},
+		{controlEdgeGateVerify, controlEdgeGateVerify, rows[:2]},
+		{controlEdgeTrustHint, controlEdgeTrustHint, rows[2:]},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			t.Parallel()
+			stand := &edgeStand{control: run.control, audience: audience, page: page, spent: map[string]int{}, jtis: map[string]bool{}}
+			server := httptest.NewServer(http.HandlerFunc(stand.serve))
+			defer server.Close()
+			path := filepath.Join(t.TempDir(), "rows.jsonl")
+			rep, err := newReport("tokens", run.control, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := &tokensWorld{rep: rep, snapshot: stand.snapshot,
+				candidate: newBroker(brokerRole{URL: "http://127.0.0.1:1", Edge: server.URL, EdgeURL: audience, EdgeMachineLoginURL: page})}
+			w.edgeRows(context.Background())
+			rep.close()
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			passed := map[string]bool{}
+			for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+				var result row
+				if err := json.Unmarshal([]byte(line), &result); err != nil {
+					t.Fatal(err)
+				}
+				passed[result.Row] = result.Pass
+			}
+			if len(passed) != len(rows) {
+				t.Fatalf("the edge rows reported %v, want each of %v once", passed, rows)
+			}
+			for _, id := range rows {
+				if want := !slices.Contains(run.failing, id); passed[id] != want {
+					t.Errorf("%s passed %t, want %t", id, passed[id], want)
+				}
+			}
+			stand.mu.Lock()
+			defer stand.mu.Unlock()
+			if len(stand.faults) != 0 {
+				t.Errorf("the rows sent requests the edge rows never send: %v", stand.faults)
+			}
+		})
 	}
 }
