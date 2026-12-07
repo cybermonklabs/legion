@@ -24,6 +24,7 @@ A test that let git or jj inherit them read and pushed the pod's own work: the s
   The directory sits in the user's cache (`legion-fixtureenv/<hash of the two programs>`), shared by every test binary that reads the same two programs; a git or jj on `PATH` that cannot be read that way fails the `TestMain`, naming it, and off Linux, which alone has that `/proc`, Guard leaves `PATH`'s git and jj as they are.
 
 - A Bun suite that means git or jj itself runs the binary that `git` or `jj` on `PATH` runs, `gitBinary(dir)` or `jjBinary(dir)` (`@legion/test-fixtures/version-control-tools`), by its path, and hands that path to the code under test as well (an argument, or a directory of its own first on the child's `PATH`), never the bare name.
+  Both read the running binary from `/proc`; on a machine with none (macOS), they answer the first `git` or `jj` on `PATH`, so a wrapper still answers in the tool's place.
   A developer's machine and a Legion pod put their own wrappers of these tools first on `PATH`, and a wrapper's hooks and checks then decide the row: the dotfiles git shim gives every commit hooks that refuse it where the shim cannot read its term list, which failed every row of `scripts/conflicts/__tests__/analyse.test.ts`.
   A suite that needs other behaviour of a tool puts a stand-in of its own first on the `PATH` it hands the child, as `daemon-pane.test.ts` in `packages/pi-legion/scripts/skill-scenarios` does for gh.
 
