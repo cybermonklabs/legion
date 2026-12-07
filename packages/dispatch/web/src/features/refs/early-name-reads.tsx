@@ -196,7 +196,8 @@ function readTreeBlock(
 }
 
 /** The nodes of Proof's schema that are text blocks, whose children are inline content: each is
- *  one of a body's blocks to the paint, which draws the links of each (`readTreeBlock`). */
+ *  one of a body's blocks to the paint, which draws the links of each but a code block
+ *  (`readTreeBlock`). */
 const TEXT_BLOCKS: ReadonlySet<string> = new Set(["paragraph", "heading", ...CODE_BLOCKS]);
 
 /**
