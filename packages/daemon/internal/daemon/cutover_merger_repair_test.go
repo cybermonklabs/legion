@@ -82,14 +82,15 @@ const cutoverStoredSeq = 5
 
 // cutoverWait bounds each wait of this test on the daemon's own work after its boot: a launch, a
 // registration, an outbox row's tries, an idle pass, the record of a design's news. The longest of
-// those is a merger's start that a closed design gate held: once the gate opens the test makes the
-// row due, and the row's backoff timer or the outbox's sweep, every outboxLease (30 seconds), runs
-// it. A try of that row that read the gate closed just before the test opened it can still record
-// its retry after the test made the row due, which puts the row back on its backoff, up to the
-// outbox's 64 seconds (record.RetryBackoff), so the bound stays above that. It is the bound a
-// fault is reported at, so a slow machine is no failure, and a start that never comes fails here
-// rather than at the package's deadline. cutoverPoll is how often a wait asks: most questions are a
-// read of the daemon's claims over its API or of its database.
+// those is E's merger start, which its tree's closed design gate held and then Dispatch's withheld
+// approval (withholdApproval): once Dispatch answers again the test makes the row due, and the
+// row's backoff timer or the outbox's sweep (cutoverOutboxSweep) runs it. A try of that row that
+// read the approval withheld just before the test let it go can still record its retry after the
+// test made the row due, which puts the row back on its backoff, up to the outbox's 64 seconds
+// (record.RetryBackoff), so the bound stays above that. It is the bound a fault is reported at, so
+// a slow machine is no failure, and a start that never comes fails here rather than at the
+// package's deadline. cutoverPoll is how often a wait asks: most questions are a read of the
+// daemon's claims over its API or of its database.
 const (
 	cutoverWait = 90 * time.Second
 	cutoverPoll = 100 * time.Millisecond
@@ -200,10 +201,12 @@ const cutoverOutboxSweep = time.Second
 // runtime that also answers what the idle release asks of a pod, since the boot turns the idle
 // release on only for such a runtime (attachIdleRelease) and the second half needs it. Its
 // Dispatch is liveDispatch, which records every message the daemon posts and lists every issue
-// at a sequence below the one the record stores (cutoverStoredSeq). A claim's process is
-// cutoverAgent, which says hello on the worker stream with the launch's boot token, registers and
-// says ready over the claim routes as the plugin does, records every task it is given, and ends
-// each prompt's turn at once, once it has reported the turn's activity as the plugin does.
+// at a sequence below the one the record stores (cutoverStoredSeq), behind a front that answers
+// the read of a document's approval the test withholds as a Dispatch that cannot answer
+// (withholdApproval). A claim's process is cutoverAgent, which says hello on the worker stream
+// with the launch's boot token, registers and says ready over the claim routes as the plugin
+// does, records every task it is given, and ends each prompt's turn at once, once it has reported
+// the turn's activity as the plugin does.
 //
 // The first boot:
 //
@@ -217,7 +220,14 @@ const cutoverOutboxSweep = time.Second
 //     the test opens the gate. The opening approves version 2 of the spec over the version 1 the
 //     upgrade recorded the merger's phase as having taken (20261119203047_design_news), so the
 //     merger also gets the news of that version once (dispatch://INFRA-175), and its start waits
-//     until what changed is recorded (mergerWaitsForTheDesignGate).
+//     until what changed is recorded (mergerWaitsForTheDesignGate). The news-only start that
+//     tells it resumes the merger, and the merging start runs only once the result of that
+//     news turn is recorded: the test withholds Dispatch's approval, which the merging start
+//     reads last and the news-only start never reads, until then (withholdApproval). A merging
+//     task that took the news's place while the news turn ran, before its result said it ran,
+//     would leave the news owed again, which the daemon tells a second time (store's
+//     RetireDelivery: told twice, never not at all), so without that order the count would read
+//     the outbox's timing rather than the daemon's rule.
 //   - A's merger is relaunched and gets exactly one task, the merging task; G's merger claim is
 //     resumed and gets exactly one task, the same merging task. That is the architect's case,
 //     decision D8 of the plan: no start the boot makes gives either a second merging task. The
@@ -319,27 +329,38 @@ func TestTheCutoverStartsTheMergersTheOldBuildLeftStopped(t *testing.T) {
 		}
 	}
 
-	// E: the gate holds the start the repair owed, and the start goes on once the gate opens and
-	// what changed in the version it approved is recorded.
+	// E: the gate holds the start the repair owed, and the start goes on once the gate opens, what
+	// changed in the version it approved is recorded, and the merger's turn of that news has ended.
 	rig.await(t, "E's merger start held by its tree's closed design gate", func() bool {
 		return strings.Contains(rig.startWaits(t, rig.e.key), "design gate")
 	})
 	if launched := rig.launches(rig.e.merger, 0); len(launched) != 0 {
 		t.Fatalf("E's merger was launched by %v while its tree's design gate was closed, want no start", cutoverMethods(launched))
 	}
+	// The opening owes E's merger the news of version 2, which the reconcile's news-only start
+	// tells it once what changed is recorded, a reconcile the entry sweep's backstop queues
+	// (cutoverEntrySweep). That start resumes the merger. Its merging start must come after the
+	// result of that news turn is recorded (the test's doc comment says why), so Dispatch withholds
+	// its approval of the spec until then: the read of it is the merging start's last fence before
+	// it acts (designGateStandsInDispatch), and the news-only start reads the record alone
+	// (mergerHeldOnTheRecord).
 	approved := 2
+	rig.withholdApproval("spec-" + rig.e.key)
 	rig.board.approve("spec-"+rig.e.key, approved, 2)
 	putOutboxGate(t, rig.pool, rig.records, record.DesignGate{Issue: rig.e.key, Step: record.DesignStepSpec, ArtifactID: "spec-" + rig.e.key,
 		LatestVersion: 2, ApprovedVersion: &approved, EverOpened: true})
+	rig.connect(t, rig.e)
+	rig.await(t, "the result of E's merger's turn of the news of version 2 to be recorded", func() bool {
+		return rig.newsTold(t, rig.e.key) >= approved
+	})
 	// The held start waits on its row's backoff, up to the outbox's 64 seconds
-	// (record.RetryBackoff). Made due here, behind the daemon, it runs when its lane wakes: at the
-	// backoff timer the lane armed for the old due time, or at the outbox's next sweep. It then waits
-	// for the news of version 2 to be recorded, which the entry sweep's backstop queues
-	// (cutoverEntrySweep).
+	// (record.RetryBackoff). Made due here, behind the daemon, once Dispatch answers again, it runs
+	// when its lane wakes: at the backoff timer the lane armed for the old due time, or at the
+	// outbox's next sweep.
+	rig.withholdApproval("")
 	if _, err := rig.pool.Exec(ctx, "update outbox set next_at = now() where issue = $1 and kind = 'supervise'", rig.e.key); err != nil {
 		t.Fatalf("let the backoff of E's merger start go: %v", err)
 	}
-	rig.connect(t, rig.e)
 	rig.settled(t, rig.e)
 	rig.toldOnceWithNews(t, rig.e, 2)
 
@@ -443,8 +464,11 @@ type cutoverRig struct {
 	// upgraded is the merger's phase row of each root as the upgrade left it, before any boot,
 	// by the root's key.
 	upgraded map[string]cutoverMergerRow
+	// mu guards agents, every process of each claim, and withheld, the document whose approval
+	// Dispatch does not answer while the test withholds it (withholdApproval), "" for none.
 	mu       sync.Mutex
 	agents   map[claim.Token][]*cutoverAgent
+	withheld string
 }
 
 // cutoverIssue is one root of the old record: its key, its pull request's number and head, and
@@ -508,7 +532,9 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 		engine: workflow.New(record.NewStore(), engineConfig(cfg, "", nil), quietLogger()),
 		board:  newLiveDispatch(t, cfg.Project), agents: map[claim.Token][]*cutoverAgent{}, upgraded: map[string]cutoverMergerRow{}}
 	rig.board.lists = true
-	rig.cfg.DispatchURL = rig.board.url
+	front := httptest.NewServer(http.HandlerFunc(rig.serveDispatch))
+	t.Cleanup(front.Close)
+	rig.cfg.DispatchURL = front.URL
 	for i, issue := range []*cutoverIssue{&rig.a, &rig.g, &rig.e, &rig.d, &rig.op, &rig.b, &rig.n, &rig.c, &rig.te, &rig.s} {
 		key := cfg.Project + "-" + strconv.Itoa(i+1)
 		*issue = cutoverIssue{key: key, number: 400 + i + 1, head: fmt.Sprintf("%040x", 0xa11ce00000+i+1), merger: rig.token(t, key, claim.RoleMerger)}
@@ -840,6 +866,33 @@ func (r *cutoverRig) await(t *testing.T, what string, condition func() bool) {
 	testwait.WithinPolling(t, testwait.Bounded(t, cutoverWait, time.Second), cutoverPoll, what, condition)
 }
 
+// withholdApproval has Dispatch answer every read of the approval of artifact as a Dispatch that
+// cannot answer does, 503, until it is called again with another document, or with "" for none.
+// That read is the last fence a merger's start reads before it acts, and one that fails holds the
+// start on its row's backoff and does nothing more, where one that showed the approval not
+// standing would also queue the gate seed that closes the record's gate
+// (designGateStandsInDispatch). A merger's news-only start reads the record alone
+// (mergerHeldOnTheRecord), so it goes on meanwhile.
+func (r *cutoverRig) withholdApproval(artifact string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.withheld = artifact
+}
+
+// serveDispatch is Dispatch as the rig's daemon reaches it: the board, but for the read of the
+// approval of the document the test withholds (withholdApproval), which it answers 503. The reads
+// of that document's changes and reviews, under its path, are the board's.
+func (r *cutoverRig) serveDispatch(w http.ResponseWriter, req *http.Request) {
+	r.mu.Lock()
+	withheld := r.withheld
+	r.mu.Unlock()
+	if withheld != "" && req.Method == http.MethodGet && req.URL.Path == "/api/v1/artifacts/"+withheld {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	r.board.ServeHTTP(w, req)
+}
+
 // token is role's claim token on issue.
 func (r *cutoverRig) token(t *testing.T, issue string, role claim.Role) claim.Token {
 	t.Helper()
@@ -944,10 +997,11 @@ func (r *cutoverRig) toldOnce(t *testing.T, issue cutoverIssue) {
 // the approved design its phase is owed, which names the command that reads version of the
 // issue's spec. The start the repair owed hands the merger work it was already on, so it carries
 // no news (record.SuperviseRequest.Entry); the reconcile's news-only start
-// (record.SuperviseRequest.News) is what tells it, and the two run in whichever order the
-// outbox's backoff gives them. The daemon's own delivery of a relaunch's record is no task and is
-// not counted (cutoverAgent.told); a news-only start that takes its place carries the record's
-// sentence in front of the news, and is counted as the news.
+// (record.SuperviseRequest.News) is what tells it. The check takes the two in either order; this
+// test runs the merging start only once the news turn's result is recorded (withholdApproval,
+// newsTold). The daemon's own delivery of a relaunch's record is no task and is not counted
+// (cutoverAgent.told); a news-only start that takes its place carries the record's sentence in
+// front of the news, and is counted as the news.
 func (r *cutoverRig) toldOnceWithNews(t *testing.T, issue cutoverIssue, version int) {
 	t.Helper()
 	task := resumeTaskOf(t, r.pool, r.engine, issue.key)
@@ -1012,6 +1066,22 @@ func (r *cutoverRig) startWaits(t *testing.T, issue string) string {
 		t.Fatalf("read the wait of %s's merger start: %v", issue, err)
 	}
 	return waits
+}
+
+// newsTold is the latest version of the spec a holder of issue was told for good, 0 for none:
+// the highest the records of issue's holders store (design_news_told). A credit is folded into
+// the record by the write of the result that says the turn of the task carrying it ran (store's
+// foldDesignNews), so this is the record of that result. Before then the credit counts in what the
+// daemon reads as told (design_news_told_in) but not here, and it ends with its delivery where a
+// newer task takes that delivery's place first, which leaves the news owed again.
+func (r *cutoverRig) newsTold(t *testing.T, issue string) int {
+	t.Helper()
+	var version int
+	if err := r.pool.QueryRow(context.Background(), `select coalesce(max((versions ->> $3)::int), 0) from design_news_told
+		where issue = $1 and audience = $2`, issue, string(record.AudienceHolder), string(record.DesignStepSpec)).Scan(&version); err != nil {
+		t.Fatalf("read the spec version %s's holders were told: %v", issue, err)
+	}
+	return version
 }
 
 // bootsApplied is how many boots' own facts (intake.DaemonBooted, applied as the daemon's
