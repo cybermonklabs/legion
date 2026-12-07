@@ -46,7 +46,7 @@ const (
 	// fail naming census_locked.
 	noLockTimeout = "no-lock-timeout"
 	// totalShort makes each pass's total line read totalShortBy bytes less than
-	// pg_database_size (shortRow): the census test must fail on requireTheTables's total message,
+	// pg_database_size (totalRow): the census test must fail on requireTheTables's total message,
 	// naming the first day it compares.
 	totalShort = "total-short"
 )
