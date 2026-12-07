@@ -552,11 +552,11 @@ func TestCIRequestedBaselineRequiresBackgroundCoverage(t *testing.T) {
 	firstHour := func(e *crEvidence) time.Time { return e.run.T0.Add(10 * time.Minute) }
 	kill := func(e *crEvidence) time.Time { return e.run.Kill.SignalAt }
 	afterKill := func(e *crEvidence) time.Time { return e.run.Kill.SignalAt.Add(10 * time.Minute) }
-	// takeover replaces the new lease holder's passes after the kill with the two the base run
-	// logged: its first pass, 5 minutes from just after the kill, with no held head (a
+	// takeover replaces the new lease holder's passes after the kill with the two passes a recorded
+	// baseline run logged: its first pass, 5 minutes from just after the kill, with no held head (a
 	// process keeps its retry waits in its own memory), and a second, holding 73 heads, whose line
 	// comes 360 ms after the window ends and which ran for second. Both requests of the window fall
-	// in the second pass when it ran 5 minutes, as they did in that run.
+	// in the second pass when it ran 5 minutes, as they did in that baseline run.
 	takeover := func(second time.Duration) func(*crEvidence) {
 		return func(e *crEvidence) {
 			at := e.run.Kill.SignalAt
