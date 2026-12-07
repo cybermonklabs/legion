@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -310,8 +311,11 @@ func TestTheOneWriterRecordsParticipationAndDelivery(t *testing.T) {
 			Visibility: graphstore.VisibilityAuthor, State: graphstore.StateLive,
 			MadeAt: now, MadeBy: alice, SourceEvent: graphstore.NoEvent,
 		}
-		if err := graphstore.Write(ctx, tx, []graphstore.Node{note}, nil); err != nil {
-			t.Fatalf("write a node reserved for its author: %v", err)
+		// The store's writers take a node reserved for its author only of a kind the read registry
+		// flags (graphstore.AdmitAuthorOnly), and a comment is none, so the test seeds the rows such
+		// a write would have stored.
+		if err := graphseedtest.SeedAuthorOnly(ctx, tx, note); err != nil {
+			t.Fatalf("seed a node reserved for its author: %v", err)
 		}
 		delivered := func(login string) graphstore.Tuple {
 			return graphstore.Tuple{

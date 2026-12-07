@@ -597,10 +597,17 @@ func documentRefs(t *testing.T, database *store.Store, document string) string {
 // added to the tree and not named here fails until someone says what it reads, which is the
 // question that tells a writer from a repair.
 var indexPasses = map[string]string{
-	"api/comment_actions.go#commentActionAs":        "the request naming the action and the comment it acts on",
-	"api/comment_actions.go#editCommentAs":          "the edit request's own body",
-	"api/comment_actions.go#reopenCommentAs":        "the reopen request",
-	"api/comment_create.go#writeComment":            "the create request's own body",
+	"api/comment_actions.go#commentActionAs": "the request naming the action and the comment it acts on",
+	"api/comment_actions.go#reopenCommentAs": "the reopen request",
+	"api/comment_create.go#writeComment":     "the create request's own body",
+	// An edit of a comment's words writes its row from the request's body, and, made for a run,
+	// restates the comment's node from that row it locked and caused by its own event, so the
+	// run's change of the comment is named (changed_by_run), as an edit of an ask's words names
+	// the ask's. The ask's edit also appends what the index of its new words stated under the
+	// ask.edited it appended (graphstore.QueueCaused). Neither reads a row of either side to decide
+	// what the other says.
+	"api/comment_actions.go#editCommentAs":          "the edit request's own body, the comment's row it locked and the comment's own event",
+	"api/asks.go#rewordAsk":                         "the edit request's own body, the ask's row it locked and the ask's own event, the ask.edited it appended",
 	"api/comment_delivery.go#answerCommentDelivery": "the reply a delivery recorded",
 	// The comment's row and its node, and what it states under its comment.created, which the
 	// comment route and the comment an issue write leaves both queue: each reads the comment its
@@ -627,11 +634,13 @@ var indexPasses = map[string]string{
 	// part in the message's thread (graphstore.QueueToPerson), from the mentions its own index
 	// states and the thread root it read; a delete states, under each receipt, what its settle left
 	// on the row of each pending send it settled (graphstore.QueueAttempted), as every write of an
-	// attempt's row does (below). Each reads the request and the post it locked, never one side of a
-	// projection to mend the other: the clear of the post's row is clearDeletedPostBody's, above.
-	"api/message_corrections.go#editMessageAs":   "the edit request's own body, the message it locked, the root of that message's thread and the message.edited it appended",
-	"api/message_corrections.go#deleteMessageAs": "the delete request, the message it locked and its pending sends, and the receipts and the message.deleted it appended",
-	"api/comment_delete.go#deleteCommentAs":      "the delete request, the comment it locked and its pending sends, and the receipts and the comment.deleted it appended",
+	// attempt's row does (below). Each, made for a run, restates the post's node from the row it
+	// locked, caused by its own event, so the run's change of the post is named (changed_by_run).
+	// Each reads the request and the post it locked, never one side of a projection to mend the
+	// other: the clear of the post's row is clearDeletedPostBody's, above.
+	"api/message_corrections.go#editMessageAs":   "the edit request's own body, the message's row it locked, the root of that message's thread and the message.edited it appended",
+	"api/message_corrections.go#deleteMessageAs": "the delete request, the message's row it locked and its pending sends, and the receipts and the message.deleted it appended",
+	"api/comment_delete.go#deleteCommentAs":      "the delete request, the comment's row it locked and its pending sends, and the receipts and the comment.deleted it appended",
 	// A delivery attempt's settle states the session it reached (graphstore.QueueReached).
 	"api/comment_delivery.go#completeCommentDelivery": "the delivery attempt the sender settles",
 	"api/message_delivery.go#completeMessageDelivery": "the delivery attempt the sender settles",
@@ -703,10 +712,64 @@ var indexPasses = map[string]string{
 	// event of the first copy that hangs from it.
 	"api/broadcasts.go#queue":      "the pages of the broadcast's recipients its read phase planned",
 	"api/broadcasts.go#queueCause": "the page a copy hangs from and the event of that copy",
+	// The nodes of the reasoning kinds - a lens, its findings, a risk and a
+	// constraint - written with their tuples and their author in one store write (graphstore.Write)
+	// from the request alone: they have no projection row, so there is no side of one to read. It
+	// reads each parent's row again under the issue's row only to refuse a parent gone since the
+	// route found it (refuseGoneParents), which decides no fact it writes.
+	"api/reasoning_write.go#writeReasoningNodes": "the request's nodes and tuples, its credential, the project of the issue it names and the state of each node it writes under",
+	// One pointer tuple out of a node of an issue, appended, retracted or retargeted through the
+	// store's writer from the request alone: the tuple has no projection row either. It reads the
+	// node's row again under the issue's row only to refuse a node gone since the route found it.
+	"api/reasoning_write.go#writeReasoningPointer": "the request's tuple, the node it goes out of and the far ends it names",
+	// One node's state, written or settled through the store's writer from the request and the
+	// node's own row: the state is a base attribute of the node, which no projection row holds. A
+	// node taken gone takes its whole part_of subtree gone in the same write, each node from its own
+	// row, which the write reads through the current part_of tuples (graphstore.WriteState).
+	"api/reasoning_write.go#writeNodeState": "the request's state, the node's own row, the rows of every node under a node it takes gone, and the issue it stands under",
+	// An issue's own field write made for a run: the issue's node, restated from the write's own
+	// fields and the issue's row it locked, and caused by the issue's own event, so the run's change
+	// of the issue is named (changed_by_run). It reads no row of either side to decide what the
+	// other says.
+	"api/issue_patch.go#writeIssue": "the write's own fields (the PATCH's body, or a status change step's), the issue's row it locked and the issue's own event",
+	// A run of the command bar: its interaction node, its author's node and their tuples, written
+	// from the POST alone before the going_requests row that projects them, and each frame's value,
+	// written from the frame its writer hands it before the going_events row that projects it.
+	// Neither reads a row of either side to decide what the other should say.
+	"api/going.go#recordGoingRequest": "the POST's question, its project and the credential it proved",
+	"api/going.go#appendGoingEvent":   "the frame its writer hands it and the run's last sequence",
+	// The one writer of a run's node from its row (graphstore.WriteRun), for a run a pod of the
+	// release before recorded with no node: the first frame this build writes of such a run writes
+	// it first (lockGoingRun), and the backfill writes it for each such run it finds
+	// (writeOwedRun). Its input is that going_requests row's own content and the run's going_events
+	// rows, as the other backfill passes read each pre-store row's own, and a run whose node is
+	// already written it leaves alone rather than mending.
+	"api/going.go#lockGoingRun":            "one going_requests row an earlier build recorded with no node, and that run's going_events rows",
+	"graphcensus/backfill.go#writeOwedRun": "one going_requests row an earlier build recorded with no node, and that run's going_events rows",
+	// The sweep of a run an hour after it was asked (goRunGone): it moves the state of the run's
+	// interaction node alone, from the node as the store holds it, to gone, and then deletes the
+	// run's rows. Its input is the run's age, which its row or its node gives, and the node itself;
+	// it reads no row of either side to decide what the other should say, and mends neither.
+	"api/going.go#goRunGone": "the interaction node of a run more than an hour old, as the store holds it, and the run's going_requests row",
+	// The backfill's passes over what a process of the release before writes of a run during a
+	// roll: the frames it appended with no value, whose input is each going_events row's own
+	// content, found by an anti-join with the run's frame values and stated from the row, never
+	// read back; and a run whose row it deleted, whose input is that the row is gone and the node
+	// as the store holds it, of which it moves the state alone, never mending a row from the store.
+	// Beside them, the retraction of each prevented_by a process of the release before left
+	// asserted at a check it dropped or at a check of a document it retired: the store's own
+	// relations, read as the store reads them now (refs.PreventionRetractions), with no projection
+	// read to mend another.
+	"graphcensus/backfill.go#writeRunFrames":        "each going_events row an earlier build appended with no frame value, and the run's node row it takes first",
+	"graphcensus/backfill.go#writeGoneRun":          "the interaction node whose going_requests row an earlier build deleted, and that the row is gone",
+	"graphcensus/backfill.go#writeEndedPreventions": "the prevented_by tuples the store asserts now at a check whose block node is gone or whose document is retired",
 	// A document's retirement states its artifact node gone, keeping every other fact of the
-	// node, and appends that fact under the document.retired event it appends (graphstore.Caused).
-	"docs/retire.go#retireDocument":   "the document the caller retires and the document.retired event it appended",
-	"docs/retire.go#writeRetiredNode": "the retired document's row and the node the store holds of it",
+	// node, retracts each prevented_by the store asserts at a block of the document - the store's
+	// own relations, which no projection holds, retracted because nobody runs a retired document's
+	// checks (retiredPreventions) - and appends those facts under the document.retired event it
+	// appends (graphstore.Caused).
+	"docs/retire.go#retireDocument":   "the document the caller retires, the prevented_by tuples the store asserts at its blocks, and the document.retired event it appended",
+	"docs/retire.go#writeRetiredNode": "the retired document's row, the node the store holds of it and the facts its caller states beside it",
 	// A person's Keep of an agent's decision states its kept_by and kept_text_sum on the decision's
 	// node and writes their projection row, decision_keeps, from the request and the decision the
 	// person read. It reads the kept_by the node holds only to retract one naming another person,
@@ -724,9 +787,13 @@ var indexPasses = map[string]string{
 	// version's index pass (removalsOf), and queued on their own for a version no pass plans.
 	"docs/removed_by.go#queueRemovals": "the answered asks a person's own write took the blocks of out and the person it was made for",
 	// The removal of an untouched document states its node gone before its row goes, caused by
-	// the artifact.removed event it appends; and the Inbox rows its own delete removed state, as a
-	// person's read state does, the marks they held (graphstore.FromPerson).
-	"api/artifact_removal.go#removeArtifact": "the document the request removes, the Inbox rows its own delete removed and the event it appended",
+	// the artifact.removed event it appends, with each changed_by_run the node states now
+	// retracted - the store's own relations, retracted because the document they name has gone;
+	// and the Inbox rows its own delete removed state, as a person's read state does, the marks
+	// they held (graphstore.FromPerson). The lenses on the document that the delete leaves stale go
+	// gone with all beneath them, read as the stale lenses on its node (refs.StaleLensesOn) and what
+	// stands beneath each (graphstore.WriteState), where it read one standing there.
+	"api/artifact_removal.go#removeArtifact": "the document the request removes, the changed_by_run its node states, the lenses that stand on its node, the Inbox rows its own delete removed, and the event it appended",
 	// The block index's cause: what a version's index pass stated, appended under the event
 	// that recorded the version once it is appended (graphstore.QueueCaused), which reads no
 	// projection and mends nothing.
@@ -791,12 +858,34 @@ var indexPasses = map[string]string{
 	// gone at an issue's address that no artifacts row stands behind (graphcensus'
 	// OrphanedDocumentNodes), which it locks and reads again to find it still so under that lock.
 	// The artifact.removed event naming the address is only the cause it states the node gone
-	// under, and the sentinel where there is none, as this build's removal does. It reads no
-	// projected table, and the store only to state the store's own next fact, so it is no repair.
+	// under, and the sentinel where there is none, as this build's removal does. It states nothing
+	// beneath the node gone: the stale lenses on the document are StateStaleLensesGone's. It reads
+	// no projected table, and the store only to state the store's own next fact, so it is no repair.
 	"graphcensus/orphans.go#StateOrphanedGone": "each document node not gone at an issue's address that no artifacts row stands behind, the store's row of that node, and the artifact.removed event naming the address as its cause",
-	"graphstore/arms.go#nodeArm":               "the nodes its caller states",
-	"graphstore/arms.go#claimArms":             "the claims its caller states",
-	"graphstore/arms.go#tupleInsert":           "the tuples its caller states",
+	// The block-index tick's sweep that states every stale lens gone, after its orphan sweep: what
+	// decides is the lens's own recorded row (graphstore.AttributeArtifactID) against the artifacts
+	// row at its document's address (refs.StaleSQL), the lens's own fact and the address's own row,
+	// neither of which is the other side of a projection, and what stands under each stale lens goes
+	// gone with it from its own row (graphstore.WriteState). It mends nothing, so it is no repair.
+	"graphcensus/orphans.go#StateStaleLensesGone": "each lens's recorded row and the artifacts row at its document's address, the rows of every node beneath each stale one, and the database's clock",
+	// The store's own record, beside its write of a lens's part_of, of the row of the document the
+	// lens is placed on (graphstore.AttributeArtifactID): the lens's part_of the write states, the
+	// artifacts row at the address of the document it names - a document's id, or the address before
+	// the `#` of a block's id - the identity of the document, which no node of the store carries, and
+	// the value the lens's row held. It states the lens's own next fact from its own placement, and
+	// mends neither side of a projection, so it is no repair.
+	"graphstore/lens_row.go#queueLensArtifactIDs": "the part_of tuples the write places lenses by, the artifacts row at the address of the document each names, and the artifact_id each lens holds",
+	"graphstore/arms.go#nodeArm":                  "the nodes its caller states",
+	"graphstore/arms.go#claimArms":                "the claims its caller states",
+	"graphstore/arms.go#tupleInsert":              "the tuples its caller states",
+	// The two seeds other packages' tests share (graphstoretest), which no deployment builds. Each
+	// writes rows the store's writers refuse - a node reserved for its author of a kind no read
+	// registry flags, the type of a kind only a test writes - from the nodes or the names its test
+	// hands it. SeedAuthorOnly reads the store's own row of each node only to know whether to
+	// insert it or move its visibility, never a projection, so neither mends one side from the
+	// other.
+	"graphstore/graphseedtest/graphseedtest.go#SeedAuthorOnly": "the nodes its test hands it, and whether the store holds each",
+	"graphstore/graphseedtest/graphseedtest.go#SeedSupertags":  "the type names its test hands it",
 	// A node write (queueNodes): the insert of the nodes the store lacks, which locks the ones it
 	// holds, and the move of the ones it holds. The move reads each row it moves, in the snapshot
 	// taken once the insert holds them all, to say which base attributes the write moved: it reads
@@ -808,7 +897,11 @@ var indexPasses = map[string]string{
 	// attributes of the node rows its node write marked and moves them onto the write's cause,
 	// which it reads off those rows' marks (graphstore's nodeMarks). It reads the store's own rows
 	// its write just wrote, no projection, and mends nothing.
-	"graphstore/write.go#queueAppendStatement": "the tuples its caller states and the node rows its own node write marked",
+	"graphstore/append.go#queueAppendStatement": "the tuples its caller states and the node rows its own node write marked",
+	// queueChangedByRun, the last statement of an append made for a run, appends the changed_by_run
+	// each node the write changed owes the run, reading only whether the node already holds an
+	// asserted one to that run's interaction, which the store's own tuples say: no projection.
+	"graphstore/append.go#queueChangedByRun": "the changed_by_run tuples the write owes its run, and the newest changed_by_run each node holds to that run",
 	// FillScopes states the project of a node an earlier build stored with none: it locks and
 	// updates the rows of the nodes its caller names, reading of each only whether it carries a
 	// project already and its own made_at, made_by and cause, which the fact it states takes. The
@@ -831,8 +924,11 @@ var indexPasses = map[string]string{
 	// decided by the render that does not hold them, as the parents' plan reads the parents the
 	// store asserts to state the render's. Of each block the render no longer holds, the plan reads
 	// the copied_from its node states (heldCopiedFrom), only to retract it with the block: the
-	// render decides which blocks go, and the relation no row projects goes with them.
-	"refs/blocks.go#Queue":                  "the version's render, each decision's stored decided_by, the copied_from each block the render drops states, and where another release indexed the document since the store stated it, what the store still asserts against that render",
+	// render decides which blocks go, and the relation no row projects goes with them. It also
+	// retracts the pointer tuples at each block the render drops (retractGonePointers), which it
+	// reads off the store: the store's own relations, which no projection holds, retracted because
+	// the render no longer holds their block, so it mends neither side from the other.
+	"refs/blocks.go#Queue":                  "the version's render, each decision's stored decided_by, the copied_from each block the render drops states, where another release indexed the document since the store stated it, what the store still asserts against that render, and the pointer tuples the store holds at each block the render drops",
 	"refs/block_nodes.go#queueBlockParents": "the version's render",
 	"refs/block_nodes.go#queueBlockRefs":    "the version's render, and each decision's stored decided_by",
 	// The move of each surviving block_refs row whose pair the version's render hangs on another
@@ -903,8 +999,8 @@ var indexPasses = map[string]string{
 	"refs/rebuild.go#replaceInTx": "the source's stored text",
 	// Each site that appends what an item's index stated under the event of the write that
 	// indexed it (graphstore.QueueCaused, graphstore.Caused). The ask transition, the reopen's
-	// restore, the approval carry's answer and the settlement, listed above, are such sites too.
-	"api/asks.go#rewordAsk":                            "the edit request and the ask.edited it appended",
+	// restore, the approval carry's answer, the settlement and the ask's edit, listed above, are
+	// such sites too.
 	"docs/approval_ask.go#rewriteApprovalAsk":          "the rewording a request or a version move wrote and the ask.edited it appended",
 	"docs/decided_wording.go#restoreWordings":          "the decided wording the restore wrote back",
 	"cmd/dispatch-seed/write_items.go#stateAtSentinel": "the seed's own plan",

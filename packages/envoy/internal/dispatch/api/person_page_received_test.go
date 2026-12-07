@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -23,7 +24,7 @@ import (
 // from its comment, ask or message to that person (inboxwrite.Record, through
 // graphstore.ToPerson), with no session of theirs in between. carol is reached by a mention alone
 // (dispatch://person/<login>, inboxwrite.Write.ReachesMentioned): she writes nothing and holds no
-// session, so the received arm's read of the person's own node (personNodesTied) is the one way
+// session, so the received arm's read of the person's own node (personNodeTies) is the one way
 // anything is on her page.
 //
 // In order:
@@ -273,8 +274,9 @@ func requireDeliveredToPerson(t *testing.T, database *store.Store, kind, id, log
 }
 
 // reserveForItsAuthor moves the comment's node to visibility author, as a later release's
-// author-private write marks one: the store's own writer writes the node as it stands with that
-// visibility (graphstore.Write), and states the attribute beside it, in one transaction.
+// author-private write marks one. The store's writers admit a node reserved for its author only of
+// a kind the read registry flags (graphstore.AdmitAuthorOnly), and a comment is none, so the test
+// seeds the rows such a write would have stored (graphseedtest.SeedAuthorOnly), in one transaction.
 func reserveForItsAuthor(ctx context.Context, database *store.Store, comment string) error {
 	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		node, found, err := graphstore.ReadNode(ctx, tx, graphstore.KindComment, comment)
@@ -284,8 +286,7 @@ func reserveForItsAuthor(ctx context.Context, database *store.Store, comment str
 		if !found {
 			return fmt.Errorf("the store holds no node of the comment")
 		}
-		node.Visibility = graphstore.VisibilityAuthor
-		return graphstore.Write(ctx, tx, []graphstore.Node{node}, nil)
+		return graphseedtest.SeedAuthorOnly(ctx, tx, node)
 	})
 }
 

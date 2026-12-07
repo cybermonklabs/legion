@@ -17,8 +17,11 @@ import (
 // of the rule that read who wrote the node (AuthorOf) parted from it: a node made by a session
 // alice owns is alice's, and the read shows it to her, so a tuple to her is appended; a node made
 // by bob's actor carrying alice as its owner is alice's too, and the read hides it from bob, so a
-// tuple to bob is refused.
+// tuple to bob is refused. This package's tests load no read registry, so the test admits the
+// comment kind as one that takes a node reserved for its author (admitAuthorOnlyFor), as the
+// registry's init does for the kinds it flags.
 func TestANodeReservedForItsAuthorReachesThePersonItsMakerProvedAndNoOther(t *testing.T) {
+	admitAuthorOnlyFor(t, KindComment)
 	database := storetest.Open(t)
 	ctx := context.Background()
 	at := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)

@@ -52,17 +52,20 @@ var heldRelations = []string{
 
 // admittedView is not in heldRelations: long reads leave the view free above the census's cut,
 // so `create or replace view graph_edges` taking ACCESS EXCLUSIVE on it is admitted by name for
-// the five restatements in expectedGraphEdgesRestatements below.
+// the six restatements in expectedGraphEdgesRestatements below.
 const admittedView = "graph_edges"
 
-// expectedGraphEdgesRestatements are the exact five audited migrations admitted to take a granted
-// ACCESS EXCLUSIVE lock on admittedView.
+// expectedGraphEdgesRestatements are the exact six audited migrations admitted to take a granted
+// ACCESS EXCLUSIVE lock on admittedView: the five this change's own line wrote, and the one that
+// restates the view last over this line's arms and cybermonklabs/legion#4193's class `store` and
+// lens_block arm, each only re-stating the view in a short transaction of its own.
 var expectedGraphEdgesRestatements = []string{
 	"20261126045001_graph_edges_message_tuples.up.sql",
 	"20261126045002_graph_edges_comment_tuples.up.sql",
 	"20261126045003_graph_edges_item_block_tuples.up.sql",
 	"20261126045004_graph_edges_identity_mentions.up.sql",
 	"20261126045005_graph_edges_identity_and_tuple_arm_filter.up.sql",
+	"20261126050008_graph_edges_one_inbox_and_store_class.up.sql",
 }
 
 // olderMigrationsPath holds the frozen list of `<sha256>  <name>` entries for the forward
@@ -71,9 +74,11 @@ var expectedGraphEdgesRestatements = []string{
 // base is audited by default without updating a list.
 const olderMigrationsPath = "testdata/one_inbox_older_migrations.txt"
 
-// readOlderMigrations reads the frozen base migration digests from olderMigrationsPath, keyed by
-// file name, failing on missing files, malformed lines, empty lists or duplicate entries.
-func readOlderMigrations(t *testing.T) map[string]string {
+// readOneInboxOlderMigrations reads the frozen base migration digests from olderMigrationsPath,
+// keyed by file name, failing on missing files, malformed lines, empty lists or duplicate entries.
+// The migration lock audit's own list (migration_locks_test.go's readOlderMigrations) is another
+// file in another line format.
+func readOneInboxOlderMigrations(t *testing.T) map[string]string {
 	t.Helper()
 	raw, err := os.ReadFile(olderMigrationsPath)
 	if err != nil {
@@ -152,13 +157,13 @@ type migrationLockAudit struct {
 // on every existing relation in heldRelations. An observer connection polls pg_locks (granted or
 // not) so an ACCESS EXCLUSIVE lock that queues behind the reader is caught and named rather than
 // hidden by `l.granted` or a bare timeout. It also asserts that granted ACCESS EXCLUSIVE on
-// admittedView (graph_edges) is held by exactly the five expected restatements and no other
+// admittedView (graph_edges) is held by exactly the six expected restatements and no other
 // audited migration, and logs every lock at SHARE UPDATE EXCLUSIVE or above on pre-existing
 // relations.
 func TestOneInboxMigrationsTakeNoAccessExclusiveOnHeldRelations(t *testing.T) {
 	t.Parallel()
 	migrations := shippedMigrations(t)
-	older := readOlderMigrations(t)
+	older := readOneInboxOlderMigrations(t)
 	audited := make(map[string]bool)
 	for _, m := range migrations {
 		if !migrationMatchesOlder(m, older) {

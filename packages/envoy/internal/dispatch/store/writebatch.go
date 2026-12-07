@@ -28,6 +28,11 @@ import (
 // so undoes every statement of the batch, or on the pool as a transaction of its own that commits
 // at the batch's end (SendCommitting), where nothing can undo it: such a batch may read an answer
 // only through Observe, and every other callback is refused before anything is sent.
+//
+// A batch is built for the context its transaction serves (NewWriteBatch) and carries the run of
+// the command bar that context names (Run), so a writer that queues on it reads the run off the
+// batch rather than off a context of its own: every statement of one write phase is made for one
+// run, or for none. The zero WriteBatch is made for no run.
 type WriteBatch struct {
 	batch pgx.Batch
 	// reads is the read each statement queued so far makes of its result, in statement order.
@@ -35,7 +40,36 @@ type WriteBatch struct {
 	// builds holds, beside each statement queued, the function that builds its arguments when
 	// Send reaches it (QueueBuilt), and nil for a statement queued with its arguments.
 	builds []func() ([]any, error)
+	run    string
 }
+
+// runContextKey is the context key WithRun carries a run under.
+type runContextKey struct{}
+
+// WithRun is ctx carrying run, the uuid of a run of the command bar - its interaction node's id,
+// in the lowercase form Postgres writes a uuid as text - for which every write made on that
+// context is made: a batch built for it carries the run (NewWriteBatch), and the graph store's
+// writers name each node such a write changes as changed by it. It is the one way a run reaches
+// a write. Its caller has proved the run live and the caller's own (api's withinGoingRun); nothing
+// here asks either again. The empty run is no run, so WithRun(ctx, "") takes a run off ctx.
+func WithRun(ctx context.Context, run string) context.Context {
+	return context.WithValue(ctx, runContextKey{}, run)
+}
+
+// RunOf is the run ctx carries (WithRun), and the empty string where it carries none.
+func RunOf(ctx context.Context) string {
+	run, _ := ctx.Value(runContextKey{}).(string)
+	return run
+}
+
+// NewWriteBatch is an empty write phase built for ctx: its writes are made for the run ctx
+// carries (RunOf), which the batch keeps for every statement queued on it (Run).
+func NewWriteBatch(ctx context.Context) WriteBatch {
+	return WriteBatch{run: RunOf(ctx)}
+}
+
+// Run is the run of the command bar the batch's writes are made for, the empty string for none.
+func (b *WriteBatch) Run() string { return b.run }
 
 // queuedRead is how a statement's result is read: dropped, handed to an Exec callback, handed to
 // a QueryRow or Query callback, whose error refuses the write, or observed (Observe).
@@ -384,10 +418,10 @@ func (b *WriteBatch) refuse(kind queuedRead, why string) error {
 	return nil
 }
 
-// RunWrite runs write's statements in tx at once, as a batch of their own (Send): what a write
-// step does in a transaction that queues no write phase.
+// RunWrite runs write's statements in tx at once, as a batch of their own (Send) built for ctx
+// (NewWriteBatch): what a write step does in a transaction that queues no write phase.
 func RunWrite(ctx context.Context, tx pgx.Tx, write func(*WriteBatch) error) error {
-	var batch WriteBatch
+	batch := NewWriteBatch(ctx)
 	if err := write(&batch); err != nil {
 		return batch.SendFailed(ctx, tx, err)
 	}
@@ -395,11 +429,11 @@ func RunWrite(ctx context.Context, tx pgx.Tx, write func(*WriteBatch) error) err
 }
 
 // RunCommitting runs write's statements on pool as one batch that commits at its end
-// (SendCommitting): a write of its own transaction whose statements are all known before any of
-// them runs. A write that fails while it queues sends nothing, since whatever it queued before
-// would commit.
+// (SendCommitting), built for ctx (NewWriteBatch): a write of its own transaction whose
+// statements are all known before any of them runs. A write that fails while it queues sends
+// nothing, since whatever it queued before would commit.
 func RunCommitting(ctx context.Context, pool *Pool, write func(*WriteBatch) error) error {
-	var batch WriteBatch
+	batch := NewWriteBatch(ctx)
 	if err := write(&batch); err != nil {
 		return err
 	}

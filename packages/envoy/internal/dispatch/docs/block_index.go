@@ -95,14 +95,16 @@ type BlockIndexTick struct {
 	Comments     int
 	AnotherBuild bool
 	// ObjectNodes is how many issues, documents, asks and messages whose row named no node the
-	// tick wrote the node of and OrphansGone how many document nodes whose row another build removed
-	// it stated gone, while this build owed the object pass (writeObjectNodesAnotherBuildWrote), and
-	// InboxRows how many rows of the inbox's caches another build left unmarked it marked then, with
-	// the declines and the sessions the events it read are or name whose write it gave
-	// (readEventsAfterCursor).
-	ObjectNodes int
-	OrphansGone int
-	InboxRows   int // kept for one release: inbox-roll-catch-up
+	// tick wrote the node of, OrphansGone how many document nodes whose row another build removed
+	// it stated gone, and StaleLensesGone how many nodes of stale lenses - each lens whose recorded
+	// row no longer stands at its document's address, and everything under it - it stated gone,
+	// while this build owed the object pass (writeObjectNodesAnotherBuildWrote), and InboxRows how
+	// many rows of the inbox's caches another build left unmarked it marked then, with the declines
+	// and the sessions the events it read are or name whose write it gave (readEventsAfterCursor).
+	ObjectNodes     int
+	OrphansGone     int
+	StaleLensesGone int
+	InboxRows       int // kept for one release: inbox-roll-catch-up
 	// OwedDocuments, OwedTexts, OwedItems and OwedItemBlocks are what is still owed after the tick.
 	OwedDocuments  int
 	OwedTexts      int
@@ -205,7 +207,7 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 	}
 	if tick.Documents > 0 || tick.Items > 0 || tick.ItemBlocks > 0 || tick.Texts > 0 ||
 		tick.Windows > 0 || tick.Retired > 0 || tick.Events > 0 || tick.Marked > 0 || tick.Comments > 0 ||
-		tick.ObjectNodes > 0 || tick.OrphansGone > 0 || tick.InboxRows > 0 ||
+		tick.ObjectNodes > 0 || tick.OrphansGone > 0 || tick.StaleLensesGone > 0 || tick.InboxRows > 0 ||
 		tick.AnotherBuild != logged.AnotherBuild || tick.LiveAhead != logged.LiveAhead ||
 		tick.OwedDocuments != logged.OwedDocuments || tick.OwedItems != logged.OwedItems ||
 		tick.OwedItemBlocks != logged.OwedItemBlocks || tick.OwedTexts != logged.OwedTexts ||
@@ -217,17 +219,18 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 		// changes - the drain reaching it, or a new backlog starting - and not as it ages.
 		// events= is how many events the tick read after its build's event cursor, marked= and
 		// comments= the documents it marked owed and the comments it gave their nodes from those
-		// events, object_nodes=, orphans_gone= and inbox_rows= the rows the object pass gave their
-		// nodes, the orphaned document nodes it stated gone, and the inbox cache rows another build
-		// left unmarked it marked with the declines and sessions the events it read gave their
-		// writes, and another_build= whether a live server process of another build served, which
-		// decides nothing of which events the tick reads and makes it owe the object pass
+		// events, object_nodes=, orphans_gone=, stale_lenses_gone= and inbox_rows= the rows the
+		// object pass gave their nodes, the orphaned document nodes it stated gone, the nodes of
+		// stale lenses it stated gone, and the inbox cache rows another build left unmarked it
+		// marked with the declines and sessions the events it read gave their writes, and
+		// another_build= whether a live server process of another build served, which decides
+		// nothing of which events the tick reads and makes it owe the object pass
 		// (readEventsAfterCursor).
 		s.log().Info("dispatch: block index", "documents", tick.Documents, "items", tick.Items,
 			"item_blocks", tick.ItemBlocks, "texts", tick.Texts, "windows", tick.Windows,
 			"retired", tick.Retired, "events", tick.Events, "marked", tick.Marked,
 			"comments", tick.Comments, "object_nodes", tick.ObjectNodes, "orphans_gone", tick.OrphansGone,
-			"inbox_rows", tick.InboxRows,
+			"stale_lenses_gone", tick.StaleLensesGone, "inbox_rows", tick.InboxRows,
 			"another_build", tick.AnotherBuild, "owed_documents", tick.OwedDocuments,
 			"owed_items", tick.OwedItems, "owed_item_blocks", tick.OwedItemBlocks,
 			"owed_texts", tick.OwedTexts, "live_ahead", tick.LiveAhead,
@@ -1110,8 +1113,9 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 // nothing, and a mark of a higher rule written in between stays.
 //
 // settle is the forms queue's row the caller drains with this index (drainFormsDocument), nil for
-// the block index's own batch; the row is of refs_forms_owed, refs_decisions_forms_owed or
-// refs_decisions_forms_seed_owed. It is read under the document owner's lock, after every check
+// the block index's own batch; the row is of refs_forms_owed, refs_decisions_forms_owed,
+// refs_decisions_forms_seed_owed or refs_store_forms_owed. It is read under the document owner's
+// lock, after every check
 // above, and the index runs for it only while it holds the enqueued_at it was listed with
 // (refs.StillOwed): a row this index did
 // not run for - a document another process indexed first, one whose live text is ahead, one whose

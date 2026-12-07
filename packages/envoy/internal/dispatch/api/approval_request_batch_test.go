@@ -169,15 +169,16 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 //  20. one batch: the whole write phase, sent back to back - the ask's node, in its document's
 //     project, which costs no read of its own since the document was read with its project, and
 //     its author's (graphstore.AskFacts), in the statements of the store's node write
-//     (graphstore.QueueNodes), the ask row naming its node, its block state and the part rows of
-//     its question and options, the references and the row the ask owes the grammar's re-index
-//     queue, deleted with them (refs.Replacement.Queue), the ask.opened event with its payload
-//     and the issue's last_seq, the reference stamps, the ask's authored_by and the base
-//     attributes the node write stated, appended under that event (graphstore.QueueCaused), the
-//     author's follow and its followed_by (asks.PlanFollowNewAsk), what the parts and the
-//     citations state, the request's record in its thread - the requester's participates_in and
-//     the participates_in and delivered_to of the person it waits on (inboxwrite.Recording.Queue)
-//     - and the approval as the request leaves it;
+//     (graphstore.QueueNodes: the read of the supertags the nodes are typed by, the insert, the
+//     check that no node moves project, and the move), the ask row naming its node, its block
+//     state and the part rows of its question and options, the references and the row the ask
+//     owes the grammar's re-index queue, deleted with them (refs.Replacement.Queue), the
+//     ask.opened event with its payload and the issue's last_seq, the reference stamps, the ask's
+//     authored_by and the base attributes the node write stated, appended under that event
+//     (graphstore.QueueCaused), the author's follow and its followed_by (asks.PlanFollowNewAsk),
+//     what the parts and the citations state, the request's record in its thread - the
+//     requester's participates_in and the participates_in and delivered_to of the person it
+//     waits on (inboxwrite.Recording.Queue) - and the approval as the request leaves it;
 //  21. commit;
 //  22. the display trees of the texts the ask.opened event carries - its question and both option
 //     labels - stored in one statement by the publish path (storeEventDisplayTrees);

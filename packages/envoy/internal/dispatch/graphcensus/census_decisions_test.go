@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -21,6 +22,12 @@ import (
 // unmarkedAskKinds are the ask tie kinds whose rows the earlier release
 // wrote with no node, in the order the census reads them.
 var unmarkedAskKinds = []string{graphstore.TupleFollowedBy, "ask_parent", "ask_anchor", "ask_answer"}
+
+// tupleArmProbe is graph_edges' tuple arm's probe of graph_tuples_as_of_out for one node, keyed by
+// its id and its kind: the node's column, n.kind, or the kind the read's holders name, which the
+// planner carries into the probe in its place, with the kinds the arm admits beside it where the
+// planner states them there too.
+var tupleArmProbe = regexp.MustCompile(`^graph_tuples_as_of_out \((\(from_kind = ANY \('\{[a-z_,]+\}'::text\[\]\)\) AND )?\(from_kind = (n\.kind|'[a-z_]+'::text)\) AND \(from_id = n\.id\)\)$`)
 
 // The rule that a tie kind holding no row and no node is no refusal is for a
 // store nothing of that kind was written to. An asks table and an ask_followers table whose rows
@@ -150,15 +157,86 @@ func TestTheCensusLeavesOutAMovedToIntoADocumentThatOwesItsBlockIndex(t *testing
 	}
 }
 
-// A moved_to into an ask resolves only to a live ask node, as a copied_from does: the heading of a
-// section that cites an answered ask a person removed from its spec takes one moved_to to that
+// censusLens is the lens writeCensusLens writes.
+const censusLens = "00000000-0000-4000-8000-0000000004a1"
+
+// writeCensusLens writes the lens censusLens at state under CORE-1 through the store's writer,
+// with the tuples beside it: its first write states its part_of, and a write of a lens the store
+// holds moves its state alone, as the state route's write does.
+func writeCensusLens(t *testing.T, database *store.Store, state string, tuples ...graphstore.Tuple) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the lens's write: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	at := time.Now().UTC()
+	node, held, err := graphstore.ReadNode(ctx, tx, graphstore.KindLens, censusLens)
+	if err != nil {
+		t.Fatalf("read the lens %s: %v", censusLens, err)
+	}
+	if !held {
+		node = graphstore.Node{Kind: graphstore.KindLens, ID: censusLens, Supertag: graphstore.KindLens,
+			Visibility: graphstore.VisibilityProject, Project: "CORE"}
+		tuples = append(tuples, graphstore.Tuple{FromKind: graphstore.KindLens, FromID: censusLens, Kind: graphstore.TuplePartOf,
+			ToKind: graphstore.KindIssue, ToID: "CORE-1"})
+	}
+	node.State, node.MadeAt, node.MadeBy, node.SourceEvent = state, at, censusWriter, graphstore.NoEvent
+	node.KeepsCause, node.Changed = held, held
+	for index := range tuples {
+		tuples[index].At, tuples[index].Who, tuples[index].SourceEvent, tuples[index].Asserted = at, censusWriter, graphstore.NoEvent, true
+	}
+	if err := graphstore.Write(ctx, tx, []graphstore.Node{node}, tuples); err != nil {
+		t.Fatalf("write the lens %s %s: %v", censusLens, state, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the lens's write: %v", err)
+	}
+}
+
+// The pre-mortem conversion moves the address of the document it retires to the lens it wrote in
+// its place (api.ConvertPremortem): one moved_to from the document's address, kind artifact at its
+// ref_key, to that lens. The census reads that far end resolved while the lens stands, as
+// graphstore.MovedTo reads it, so the agreeing store with a converted document reads moved_to
+// tuples=1 unresolved=0, no difference, and passes. Once the lens is gone the same tuple's far end
+// resolves to nothing that stands, and the census refuses.
+func TestTheCensusResolvesADocumentsMoveToItsLens(t *testing.T) {
+	database := storetest.Open(t)
+	seeded := seedAgreeingStore(t, database)
+	writeCensusLens(t, database, graphstore.StateLive, graphstore.Tuple{
+		FromKind: graphstore.KindArtifact, FromID: seeded.document.refKey, Kind: graphstore.TupleMovedTo,
+		ToKind: graphstore.KindLens, ToID: censusLens,
+	})
+
+	report := storeCensusOf(t, database)
+	var printed strings.Builder
+	report.Write(&printed)
+	moved := storeOnlyKind(t, report, graphstore.TupleMovedTo)
+	line := "census: store-only kind=moved_to tuples=1 unresolved=0 left_out=0\n"
+	if moved.Tuples != 1 || moved.Unresolved != 0 || report.Differences() != 0 || report.Refused() || !strings.Contains(printed.String(), line) {
+		t.Fatalf("a document's move to the lens that stands reads %+v, %d difference(s) and refused=%t, want %q, none and a pass:\n%s",
+			moved, report.Differences(), report.Refused(), line, printed.String())
+	}
+
+	writeCensusLens(t, database, graphstore.StateGone)
+	report = storeCensusOf(t, database)
+	moved = storeOnlyKind(t, report, graphstore.TupleMovedTo)
+	if moved.Tuples != 1 || moved.Unresolved != 1 || !report.Refused() {
+		t.Fatalf("a document's move to a lens that is gone reads %+v and refused=%t, want it unresolved and a refusal",
+			moved, report.Refused())
+	}
+}
+
+// A moved_to into an ask resolves only to an ask node that is not gone, as a copied_from does: the
+// heading of a section that cites an answered ask a person removed from its spec takes one moved_to to that
 // ask's node (R9), and a citation of the heading resolves through it. Over the agreeing store and
 // one ask the backfill marked, a moved_to from a heading address into that ask's live node reads
 // tuples=1 unresolved=0 left_out=0, and the census passes. Once the ask's node is stated gone
 // through the store's writer, its asks row still standing, the same far end does not resolve, and
 // the census refuses. A census that resolved such a far end by the asks row alone would read it
 // resolved both times.
-func TestTheCensusResolvesAMovedToIntoAnAskOnlyToALiveAskNode(t *testing.T) {
+func TestTheCensusResolvesAMovedToIntoAnAskOnlyToAnAskNodeNotGone(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seeded := seedAgreeingStore(t, database)
@@ -279,10 +357,12 @@ func requireKeyedTupleReads(t *testing.T, keys *explaintest.IndexKeys, what stri
 // each one, and the probe of each node's tuples of those kinds. graph_edges' answer of each tie the
 // census holds it to (graphEdgesOut) is read node by node, through exactly two probes of
 // graph_tuples, each keyed by the node's id: the view's tuple arm on graph_tuples_as_of_out, keyed
-// by the node's kind and its id, and the arm over an item's blocks on graph_tuples_current, keyed
-// by (block, the node's id, the tie's kind). That second arm is migration 20261126045003's: it
-// answers a block at an item's address under a from_kind it reads off the address
-// (comment_block, message_block, ask_block), and PostgreSQL drops an arm from a plan only where
+// by the node's kind and its id - the kind as the node's column, or as the kinds the tie's holders
+// name where the planner carries them into the probe (tupleArmProbe) - and the arm over an item's
+// blocks on graph_tuples_current, keyed by (block, the node's id, the tie's kind). That second arm
+// is migration 20261126045003's: it answers a block at an item's address under a from_kind it reads
+// off the address (comment_block, message_block, ask_block), and PostgreSQL drops an arm from a
+// plan only where
 // the read's value and the arm's are both constants, so a read that binds from_kind as each node's
 // kind keeps it; the reply arms render their kind as the constant replies_to (20261126045001,
 // 20261126045002), and every other kind's read drops them. A third probe, or one not keyed by the
@@ -353,13 +433,10 @@ func TestTheCensusReadsTheStoresLogThroughItsIndexes(t *testing.T) {
 			}
 		}
 		slices.Sort(probes)
-		want := []string{
-			"graph_tuples_as_of_out ((from_kind = n.kind) AND (from_id = n.id))",
-			"graph_tuples_current ((from_kind = 'block'::text) AND (from_id = n.id) AND (kind = '" + kind + "'::text))",
-		}
-		if !slices.Equal(probes, want) {
-			t.Errorf("graph_edges' %s reads graph_tuples through %q, want exactly the tuple arm's and the item block arm's probes %q, each keyed by the node's id: %s",
-				held.name, probes, want, plan)
+		if len(probes) != 2 || !tupleArmProbe.MatchString(probes[0]) ||
+			probes[1] != "graph_tuples_current ((from_kind = 'block'::text) AND (from_id = n.id) AND (kind = '"+kind+"'::text))" {
+			t.Errorf("graph_edges' %s reads graph_tuples through %q, want exactly the tuple arm's probe of graph_tuples_as_of_out keyed by the node's kind and id (%s) and the item block arm's keyed by (block, the node's id, %s): %s",
+				held.name, probes, tupleArmProbe, kind, plan)
 		}
 	}
 	slices.Sort(edges)

@@ -88,7 +88,7 @@ func QueueToPerson(b *store.WriteBatch, tuples []Tuple) {
 	for _, tuple := range tuples {
 		person, end, err := personEnds(&tuple)
 		if err != nil {
-			queueRefused(b, err)
+			queueRefusal(b, err)
 			return
 		}
 		if !AddressFits(person) || !AddressFits(end[1]) {
@@ -107,7 +107,7 @@ func QueueToPerson(b *store.WriteBatch, tuples []Tuple) {
 	}
 	arms, params, _, err := writeArms(1, persons, stated, nil, true)
 	if err != nil {
-		queueRefused(b, err)
+		queueRefusal(b, err)
 		return
 	}
 	read, args := reservedForAuthorRead(len(params)+1, ends)
@@ -185,7 +185,8 @@ graph_relations_appended as (
 // ReservedForAuthorRead is a read over rows, a common-table expression of the caller's statement
 // answering ToPersonRows, of the first tuple ToPerson would refuse (ErrReservedForAuthor): one
 // whose other end is a node the store holds at VisibilityAuthor and whose person is not the author
-// that node's made_by proved (the one rule in SQL, AuthorIsSQL, as ToPerson asks it in Go through
+// that node's made_by proved (the one rule in SQL, AuthorIsSQL, handed the person as the author an
+// acting credential carries under "author" (ActingCredential), as ToPerson asks it in Go through
 // AuthorIsPerson). It answers (kind, from_kind, from_id, to_kind, to_id, person), no row where
 // none would be refused, for the caller's callback to refuse with RefuseReservedForAuthor; the
 // caller makes it the query of the statement whose arms append the same rows (ToPersonArms),
@@ -200,7 +201,7 @@ func ReservedForAuthorRead(rows string) string {
 		                           case when stated.kind = '` + TupleParticipatesIn + `' then stated.to_id else stated.from_id end as id) other
 		join graph_nodes n on n.kind = other.kind and n.id = other.id
 		where n.visibility = '` + VisibilityAuthor + `'
-		  and not ` + AuthorIsSQL(`n.made_by`, `jsonb_build_object('kind', '`+authorPerson+`', 'id', person.login)`) + `
+		  and not ` + AuthorIsSQL(`n.made_by`, `jsonb_build_object('author', jsonb_build_object('kind', '`+authorPerson+`', 'id', person.login))`) + `
 		limit 1`
 }
 

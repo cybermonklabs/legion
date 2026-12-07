@@ -28,5 +28,6 @@ package refstest
 // own (docs.TestGraphEdgesLosesEveryArmOverAMovedKind).
 func BacklinkKinds() []string {
 	return []string{"artifact", "ask", "ask_block", "block", "comment", "comment_block", "component",
-		"delivery_attempt", "issue", "message", "message_block", "page", "person", "role", "session"}
+		"constraint", "delivery_attempt", "interaction", "issue", "lens", "lens_block", "lens_kind", "message",
+		"message_block", "page", "person", "risk", "role", "session"}
 }

@@ -382,7 +382,12 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // (refs.CommentsNamingNoNode, graphcensus.BlockRowsStatement, the node write of
 // refs.CommentWrite.Queue). Those columns move no row in or out of what a pass owes, and no build
 // of rule 1 has shipped with the statements before them, so the rule stays 1 and its digest is
-// re-recorded rather than raised.
+// re-recorded rather than raised. It was re-recorded again when the store's write path
+// (graphstore.QueueWrite) began reading the types of the nodes it writes (queueSupertagCheck),
+// which refs.CommentWrite.Queue now sends first, renumbering the statements after it, while its
+// node move and its append changed in whitespace alone: that read writes nothing and refuses a
+// comment write only where the store holds no live supertag row of comment, person or session,
+// rows migration 20261109051232 seeds, so it too moves no row in or out of what a pass owes.
 //
 // It was re-recorded again when main's #4883 made store.LatestEventID a scalar subquery,
 // `(select currval(...))`, which the node write of refs.CommentWrite.Queue names as each comment
@@ -408,19 +413,27 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 //
 // It was re-recorded once more when the digest came to fold each statement's whitespace and to
 // cover OwedMarkListed and the revision fence's statement, which both read store_owed_rule: no
-// statement moved a row in or out of what a pass owes.
+// statement moved a row in or out of what a pass owes. The digest recorded then on this change,
+// 2f925616f2b946b6c37e9949f50a72ff2ced0050ac34426c0b14efe0b7a0e3cb, holds that change and the
+// supertag read above together: the statements are the folded ones with that read added before
+// the node write of refs.CommentWrite.Queue, and nothing else.
 //
 // A change of words that keeps every statement's rows keeps the rule, and records its digest in
 // place of the rule's old one, with the test that proves the rows unchanged. Rule 1's digest moved
 // once so, from 127c62eb231428cab90c580dacb6d4ceda4f8137e4ac91b2924e982e7e5357ea, main's before
-// #5491, and from 62acb9e403b4ee1c6df6a6612723f37403a8eb94040d669e5d58b35946ff3954, #5491's own
-// before the hint below, whose statements also read the project columns above: the backfill's
-// block selection (graphcensus.BlockRowsStatement) wrote its version lookups `caused as
-// materialized (`, a planner hint that runs them once per batch, which changes the statement's plan
-// and not its rows (graphcensus' TestTheBlockBatchAnswersTheSameRowsWithItsLookupsMaterializedOrNot
-// walks a seed with the word and without it, under both plan-cache modes, and holds the two to the
-// same rows). The documents a pass of rule 1 marks are the same, so a build of either text beside
-// the other reads rule 1's cursors, horizons and marks as its own rightly.
+// #5491, from 62acb9e403b4ee1c6df6a6612723f37403a8eb94040d669e5d58b35946ff3954, #5491's own
+// before the hint below, whose statements also read the project columns above, and from the
+// digest above on this change, whose statements also hold the supertag read: the backfill's block
+// selection (graphcensus.BlockRowsStatement) wrote its version lookups `caused as materialized (`,
+// a planner hint that runs them once per batch, which changes the statement's plan and not its
+// rows (graphcensus' TestTheBlockBatchAnswersTheSameRowsWithItsLookupsMaterializedOrNot walks a
+// seed with the word and without it, under both plan-cache modes, and holds the two to the same
+// rows). The documents a pass of rule 1 marks are the same, so a build of either text beside the
+// other reads rule 1's cursors, horizons and marks as its own rightly. Rule 1's digest below holds
+// the word and the supertag read together: the statements are the ones of the digest above with
+// the word added, which are #4173's branch's with the word,
+// c5a0294efa51da0e1fa6da286c3ec33c8020b2a7e807acd39bdb064022f72af3, with the supertag read added,
+// and nothing else.
 //
 // Rule 2 is the rule of the release that states a block's mentions of the people, agents'
 // sessions and roles it names: its block identity pass marks owed each document a build of rule 1
@@ -433,10 +446,13 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // mentions. Rule 2's digest moved once as rule 1's did, from
 // 23bd13f3603018371d0ca156980c0d030e18a196907626c7df578d65e9db8322, when its statements took the
 // same `materialized` lookups of graphcensus.BlockRowsStatement, which keep its rows: the
-// documents a pass of rule 2 marks are the same.
+// documents a pass of rule 2 marks are the same. It moved again, from
+// 9e7f55f401e8060e5becbcd9383b266cbe2b808a1596157184d6e8b79e6e8a5e, #4182's branch's, when the
+// supertag read above (queueSupertagCheck) joined the statements of refs.CommentWrite.Queue, which
+// moves no row in or out of what a pass owes, and no build of rule 2 has shipped.
 var markingStatementDigests = map[int]string{
-	1: "c5a0294efa51da0e1fa6da286c3ec33c8020b2a7e807acd39bdb064022f72af3",
-	2: "9e7f55f401e8060e5becbcd9383b266cbe2b808a1596157184d6e8b79e6e8a5e",
+	1: "2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700",
+	2: "c43634b489cfc0d6927ad358ee4faaf43eb43219f031ff88f9eb14d0f177adc9",
 }
 
 // The marking rule is held to the statements whose results decide which documents a build marks

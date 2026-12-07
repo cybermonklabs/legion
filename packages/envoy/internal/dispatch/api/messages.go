@@ -505,7 +505,8 @@ func planMessageNode(
 		row.Page = page
 	}
 	write := messageStoreWrite{starter: starter}
-	write.node = graphstore.MessageNode(row.ID, project, parties, author, at)
+	// The message is the node this write makes (graphstore.Created).
+	write.node = graphstore.Created(graphstore.MessageNode(row.ID, project, parties, author, at))
 	nodes, tuples, projected := graphstore.MessageFacts([]graphstore.Node{write.node}, nil, row, author, at, graphstore.NoEvent)
 	if pageHeld {
 		// The page is this transaction's already: MessageFacts' part_of names it, and its node is

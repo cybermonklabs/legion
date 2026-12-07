@@ -83,13 +83,13 @@ func QueueFromPerson(b *store.WriteBatch, made time.Time, tuples []Tuple) {
 	written := make(map[string]struct{}, len(tuples))
 	for _, tuple := range tuples {
 		if tuple.FromKind != KindPerson || !isMark(tuple.Kind) || tuple.ToKind == KindValue {
-			queueRefused(b, fmt.Errorf("FromPerson appends %s from a person to a node, not %s %s/%s -> %s/%s",
+			queueRefusal(b, fmt.Errorf("FromPerson appends %s from a person to a node, not %s %s/%s -> %s/%s",
 				strings.Join(markKinds[:], ", "), tuple.Kind, tuple.FromKind, tuple.FromID, tuple.ToKind, tuple.ToID))
 			return
 		}
 		tuple.FromID = model.CanonicalLogin(tuple.FromID)
 		if tuple.FromID == "" {
-			queueRefused(b, fmt.Errorf("%s -> %s/%s names no person", tuple.Kind, tuple.ToKind, tuple.ToID))
+			queueRefusal(b, fmt.Errorf("%s -> %s/%s names no person", tuple.Kind, tuple.ToKind, tuple.ToID))
 			return
 		}
 		if !AddressFits(tuple.FromID) || !AddressFits(tuple.ToID) {
@@ -106,7 +106,7 @@ func QueueFromPerson(b *store.WriteBatch, made time.Time, tuples []Tuple) {
 	}
 	arms, params, _, err := writeArms(1, persons, stated, nil, true)
 	if err != nil {
-		queueRefused(b, err)
+		queueRefusal(b, err)
 		return
 	}
 	b.Queue(fmt.Sprintf("append %d mark from a person", len(stated)), "with "+arms+"\nselect 1", params...)
@@ -148,7 +148,7 @@ func MarkedIn(query string, arg any) Marked {
 // encoded, fails Send rather than this call, which answers nothing (QueueWrite).
 func QueueMarksEnded(b *store.WriteBatch, kind, toKind, toID string, people Marked, at time.Time, who model.Actor, event int64) {
 	if !isMark(kind) || toKind == KindValue {
-		queueRefused(b, fmt.Errorf("QueueMarksEnded retracts %s from a person to a node, not %s -> %s/%s",
+		queueRefusal(b, fmt.Errorf("QueueMarksEnded retracts %s from a person to a node, not %s -> %s/%s",
 			strings.Join(markKinds[:], ", "), kind, toKind, toID))
 		return
 	}

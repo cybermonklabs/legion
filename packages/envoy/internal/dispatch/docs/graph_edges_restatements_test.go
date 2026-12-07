@@ -25,16 +25,19 @@ const (
 )
 
 // graphEdgesHeads are the restatements two lines of migrations each ended with before they were
-// merged, each re-stating the whole view from its own arm list: the one that moved the asks into
-// the store and keeps only the kinds the tuple arm renders before it sorts them, and the one that
-// moved the messages, the comments' pointers and every item's blocks into the store and added the
-// identity arm. The last restatement states both, and the view it leaves answers exactly what the
-// two answered between them. A later merge of two such lines names its own two heads here. The
-// second line's migrations are numbered after the first's (20261126045001 to 20261126045005 after
-// 20261125163554), so the union is the last migration of the two.
+// merged, each re-stating the whole view from its own arm list: the one that moved the messages,
+// the comments' pointers and every item's blocks into the store and added the identity arm, over
+// the earlier merge of the asks' line, which keeps only the kinds the tuple arm renders before it
+// sorts them (cybermonklabs/legion#4182); and the one that added the tuple arm's class `store`
+// and the arm answering a finding's relations as `lens_block` over the asks' line alone
+// (cybermonklabs/legion#4193). The last restatement states both, and the view it leaves answers
+// exactly what the two answered between them. A later merge of two such lines names its own two
+// heads here. The last restatement is numbered after both lines' migrations
+// (20261126050008_graph_edges_one_inbox_and_store_class after 20261126045005 and
+// 20261126050007), so the union is the last migration of the two.
 var graphEdgesHeads = []string{
-	"20261125163554_graph_edges_asks_and_tuple_arm_filter.up.sql",
-	"20261126045004_graph_edges_identity_mentions.up.sql",
+	"20261126045005_graph_edges_identity_and_tuple_arm_filter.up.sql",
+	"20261126050007_graph_edges_store_class_last.up.sql",
 }
 
 // restatedViewName is the view a restatement's own statement is created as beside graph_edges.

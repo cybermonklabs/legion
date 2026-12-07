@@ -22,7 +22,7 @@ import (
 func TestDeliveryAttemptIsAResolvedNodeKind(t *testing.T) {
 	t.Parallel()
 	kind := graphstore.KindDeliveryAttempt
-	if loader, ok := nodeRegistry[kind]; !ok || loader == nil {
+	if entry, ok := nodeRegistry[kind]; !ok || entry.load == nil {
 		t.Errorf("nodeRegistry carries no loader for %q, so no read of the graph resolves a delivery attempt", kind)
 	}
 	if !slices.Contains(nodeKinds, kind) {

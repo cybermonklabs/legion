@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -283,14 +284,21 @@ type meInboxSeed struct {
 	database *store.Store
 }
 
-// node writes one live node of kind, made by author at at.
+// node writes one live node of kind, made by author at at. The store's writers take a node
+// reserved for its author only of a kind the read registry flags (graphstore.AdmitAuthorOnly), so a
+// node at visibility author is seeded as the rows such a write would have stored
+// (graphseedtest.SeedAuthorOnly).
 func (seed meInboxSeed) node(kind, id, visibility string, author model.Actor, at time.Time) {
 	seed.t.Helper()
+	node := graphstore.Node{
+		Kind: kind, ID: id, Supertag: kind, Visibility: visibility, State: graphstore.StateLive,
+		MadeAt: at, MadeBy: author, SourceEvent: graphstore.NoEvent,
+	}
 	seed.write(func(ctx context.Context, tx pgx.Tx) error {
-		return graphstore.Write(ctx, tx, []graphstore.Node{{
-			Kind: kind, ID: id, Supertag: kind, Visibility: visibility, State: graphstore.StateLive,
-			MadeAt: at, MadeBy: author, SourceEvent: graphstore.NoEvent,
-		}}, nil)
+		if visibility == graphstore.VisibilityAuthor {
+			return graphseedtest.SeedAuthorOnly(ctx, tx, node)
+		}
+		return graphstore.Write(ctx, tx, []graphstore.Node{node}, nil)
 	})
 }
 

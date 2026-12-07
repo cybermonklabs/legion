@@ -87,6 +87,12 @@ var subcommands = []subcommand{
 	{"backfill-files", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return backfillFiles(ctx, args, env.get("DATABASE_URL"), strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")), files.Open, stdout)
 	}},
+	{"lens-kind-add", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return lensKindAdd(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
+	{"premortem-convert", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return premortemConvert(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
 	{"keyword-versions-restore", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return keywordVersionsRestore(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
@@ -415,10 +421,14 @@ func backfillBlockIDs(ctx context.Context, databaseURL, specRoots string, origin
 // the one inbox moves but the mention tuples for the rows a build before it wrote - the
 // messages, the comment pointers, an item's blocks, links and citations, the delivery attempts,
 // what an ask, an answer and a decline owe, and the six read-state tables - in batches, one
-// transaction each (graphcensus.Backfill). It appends no event of its own: a fact whose row's own
-// event cannot be found carries the store's sentinel as its cause. It is safe to run again: a row
-// that already carries its marker is left alone, so a run interrupted anywhere carries on from
-// where it stopped, and the run exits 1 while any kind still owes a row.
+// transaction each (graphcensus.Backfill). It also retracts each prevented_by a process of the
+// release before left asserted at a check it dropped or at a check of a document it retired,
+// which this build retracts when it drops or retires one, and prints how many on its
+// `kind=prevented_by_retracted` line. It appends no event of its own: a fact whose row's own event
+// cannot be found carries the store's sentinel as its cause. It is safe to run again: a row that
+// already carries its marker is left alone, and a tuple already retracted is read no more, so a
+// run interrupted anywhere carries on from where it stopped, and the run exits 1 while any kind
+// still owes a row.
 //
 // A block's parent is left to the block index: the run marks each document it touched owed
 // one, and `census --store` reads a difference on every backfilled block until that

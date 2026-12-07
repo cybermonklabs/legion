@@ -806,8 +806,8 @@ func (r *seedRun) commentStoreWrite(from, to int, hasAnswers bool) (nodes []grap
 			}
 		}
 		var node graphstore.Node
-		node, tuples = graphstore.CommentFacts(tuples, comment.ID, seedAuthor, comment.CreatedAt, graphstore.NoEvent, anchor, owner,
-			r.itemProject(comment.Issue, comment.Document), nil)
+		node, tuples = graphstore.CommentFacts(tuples, comment.ID, seedAuthor, comment.CreatedAt, graphstore.NoEvent,
+			anchor, owner, r.itemProject(comment.Issue, comment.Document), nil)
 		nodes = append(nodes, node)
 		held := r.commentPointers(comment, hasAnswers)
 		var stored bool

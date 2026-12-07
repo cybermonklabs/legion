@@ -36,8 +36,12 @@ const (
 // the marker, the list answers the three mentions, and its plan - sequential scans off, as every
 // plan test here reads one, and analyzed, so each search says what it read - holds:
 //   - no read of graph_tuples whole, and every search of it a search of graph_tuples_as_of_in
-//     keyed by (to_kind, to_id) and naming the person's address;
+//     keyed by (to_kind, to_id) and naming the person's address, as a literal or as the value the
+//     read computes once from it (readEdgeRows compares the far end with `(select $1::text)`, an
+//     init plan of the plan), but the stale-lens walk's;
 //   - one search of the identity arm, bound by kind = 'mentions', reading the three mentions;
+//   - the stale-lens walk's searches (StaleLensesOn), keyed by each citer the list answers, reading
+//     no tuple, since no comment here stands under a lens;
 //   - every other search - the tuple arm's and the item block arm's; the reply arms, whose far
 //     kind is a literal, are no part of the plan - reading no tuple: the rows its index answered
 //     and its filter refused are none.
@@ -73,15 +77,30 @@ func TestAPersonsListKeysEveryReadOfTheStoreOnThePerson(t *testing.T) {
 		t.Fatalf("acquire a connection for the plan: %v", err)
 	}
 	defer connection.Release()
-	plan := analyzedPlan(t, connection, recorder.statements[0], recorder.arguments[0]...)
+	statement := recorder.statements[0]
+	if !strings.Contains(statement, "g.to_id = (select $1::text)") || len(recorder.arguments[0]) == 0 ||
+		recorder.arguments[0][0] != listedPerson {
+		t.Fatalf("the list of %s compares the far end as %q with arguments %v, want g.to_id = (select $1::text) with $1 the person's address, so the init plan below is that address",
+			listedPerson, statement, recorder.arguments[0])
+	}
+	plan := analyzedPlan(t, connection, statement, recorder.arguments[0]...)
 	if explaintest.SeqScansRelation(t, plan, "graph_tuples") {
 		t.Errorf("the list of %s reads graph_tuples whole:\n%s", listedPerson, plan)
 	}
 	keys := explaintest.NewIndexKeys(database.Pool)
 	person := "(to_id = '" + listedPerson + "'::text)"
+	computedPerson := "(to_id = (InitPlan "
 	identity := 0
 	for _, node := range explaintest.Nodes(t, plan) {
 		if !strings.HasPrefix(node.Index, "graph_tuples") {
+			continue
+		}
+		read := (node.Rows + node.RowsRemovedByFilter) * node.Loops
+		if strings.Contains(node.IndexCond, "from_id = stale_walk.id") {
+			if read != 0 {
+				t.Errorf("the stale-lens walk's search %q reads %.0f tuples, want none: no comment the list answers stands under a lens:\n%s",
+					node.IndexCond, read, plan)
+			}
 			continue
 		}
 		if strings.Contains(node.IndexCond, "(kind = '"+graphstore.TupleRepliesTo+"'::text)") {
@@ -90,12 +109,11 @@ func TestAPersonsListKeysEveryReadOfTheStoreOnThePerson(t *testing.T) {
 			continue
 		}
 		if node.Index != "graph_tuples_as_of_in" || !explaintest.CondNamesFirstKey(node.IndexCond, keys.FirstKey(t, node.Index)) ||
-			!strings.Contains(node.IndexCond, person) {
+			!(strings.Contains(node.IndexCond, person) || strings.Contains(node.IndexCond, computedPerson)) {
 			t.Errorf("the list of %s reads %s under %q, want a search of graph_tuples_as_of_in keyed by (to_kind, to_id) and naming %s:\n%s",
 				listedPerson, node, node.IndexCond, person, plan)
 			continue
 		}
-		read := (node.Rows + node.RowsRemovedByFilter) * node.Loops
 		if strings.Contains(node.IndexCond, "(kind = '"+graphstore.TupleMentions+"'::text)") {
 			identity++
 			if read != float64(len(mentioning)) {
