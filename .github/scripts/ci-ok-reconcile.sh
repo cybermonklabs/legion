@@ -137,7 +137,7 @@ while read -r id status was marker; do
       continue
       ;;
   esac
-  if gh_read gh api --silent --method PATCH "repos/$GITHUB_REPOSITORY/check-runs/$id" --input "$body"; then
+  if gh_read gh api --silent --method PATCH "repos/$GITHUB_REPOSITORY/check-runs/$id" --input "$body" >&2; then
     echo "set ci-ok check run $id from $was to $CONCLUSION"
     reconciled=$((reconciled + 1))
   else

@@ -109,6 +109,7 @@ func runReportSkips(args []string, stdout, stderr io.Writer) int {
 	configs := flags.String("configurations", "", "the configuration file the plan was made from (.github/ci/configurations.json)")
 	results := flags.String("results", "", "the directory the shard jobs' results artifacts were downloaded into: each in a directory of its name, or the one artifact that matched extracted into it")
 	root := flags.String("root", defaultRoot(), "the root of the checkout")
+	annotations := flags.String("annotations", "", "the file report-skips' own workflow commands go to, which the step prints after Bazel's output has left its stop-commands block")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -116,6 +117,12 @@ func runReportSkips(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "bazel-shards report-skips: takes --plan, --configurations and --results, and no argument\n%s", usage)
 		return 2
 	}
+	notes, closeNotes, err := annotationsTo(*annotations, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "bazel-shards report-skips: %v\n", err)
+		return 2
+	}
+	defer closeNotes()
 	file, err := configurations.Read(fromWorkingDirectory(*configs))
 	if err != nil {
 		fmt.Fprintf(stderr, "bazel-shards report-skips: %v\n", err)
@@ -142,7 +149,7 @@ func runReportSkips(args []string, stdout, stderr io.Writer) int {
 	failed := 0
 	for _, s := range skipSuites {
 		if err := r.report(s); err != nil {
-			fmt.Fprintf(stderr, "::error::bazel-shards report-skips: %s (%s): %v\n", s.name, s.configuration, err)
+			fmt.Fprintf(notes, "::error::bazel-shards report-skips: %s (%s): %v\n", s.name, s.configuration, err)
 			failed++
 		}
 	}

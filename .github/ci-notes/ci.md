@@ -234,6 +234,18 @@ A run from a fork restores no Actions cache, and a run that cannot read the buck
 A run that reads a `-trimpath` go-notices entry ends well inside both limits.
 The issue's replay measures what each entry takes cold and warm (dispatch://INFRA-7803/spec, R10).
 
+## Every Bazel step's output is text, not workflow commands
+
+The changes job's plan step, the "Run this entry's configuration groups" step of the shard, browser and lint jobs, and browser-report's two Bazel steps run their `bazel run` under `ci_log_guard` (`.github/scripts/ci-log-guard.sh`), inside a stop-commands block: the runner acts on no line of what Bazel prints there.
+Bazel's output can hold a server's reply: a failed fetch of an external repository prints the fetcher's own words, and a `go_repository`'s carries go's `server response:` lines, a module proxy's body; a remote cache's error can quote what the cache answered; and `--test_output=errors` prints each failed target's test.log, where a target that reaches the network (bun_lock_check's install, actionlint's pull of its image, check_daemon_api_contract's fetch, testcontainers_links' go list) leaves what its server answered.
+`.github/scripts/check-log-guard.sh` holds every `bazel` command a step runs to this, as it holds go, git and the other clients of its NETWORK.
+
+The lines the job's own tools write to annotate the run stay annotations.
+bazel-shards' `run` and `report-skips` write their own `::error::` lines (a failed configuration group, a failed collection, a failed skip report) into the file `--annotations` names, and the step prints that file on stderr once the block has ended (`tools/bazelci/cmd/bazel-shards`'s package doc).
+A failed target's own `::error`, `::warning` and `::group` lines become text in the step's log: check_workflow_files' and the lint checks' `::error file=…` lines, and the tool fallback proof's `::group::` lines, among them.
+Bazel prints them in the same test.log as any server's reply the target met, and no line of that log says whose it is, so no step can print them after the block without printing the server's too.
+The job's results artifact keeps each target's test.log as it was.
+
 ## What the lint job runs
 
 The lint job's entry is the lint configurations of `.github/ci/configurations.json`, both on arm64: the configuration named `lint`, and the one named `lint-base`.
@@ -251,6 +263,7 @@ So the remote cache serves a check's result only for the files it read, and in a
 | `//.github/scripts:check_ci_images_tree`, `:check_ci_tools`, `:check_action_pins` | the image rows, the tool rows and the action pins, every buildx step's `cleanup: false` among them (#why-every-buildx-step-skips-the-builders-teardown) |
 | `//.github/scripts:check_plugin_names`, `:check_kept_for_one_release`, `:check_fireevent_reasons`, `:check_readers_place` | the plugin names, the things kept for one release, the fireEvent reasons and the reader's place |
 | `//.github/scripts:check_release_credentials`, `:release_push_fold_orphans` | the release workflows' credentials and the changelog fragments' packages |
+| `//.github/scripts:check_log_guard` | Check every network command a step runs is guarded or allowed with its reason (#every-bazel-steps-output-is-text-not-workflow-commands, `docs/research/ci-log-guard-audit.md`) |
 | `//.github/scripts:gofmt_check` | Check the Go daemon's formatting |
 | `//.github/scripts:check_legion_release_paths`, `:go_release_notices` | the legion release's version paths, and the Go release archives' notices and cross builds |
 | `//.github/scripts:quality_class_check` | Check every tracked path has a quality class |

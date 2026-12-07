@@ -144,7 +144,7 @@ label() {
       # A large pull request without the label gets no approval-time run, so a write GitHub
       # refused at every attempt fails the step: the rule would otherwise lapse unseen.
       if ! gh_read gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$number/labels" \
-        -f "labels[]=$LABEL" --silent; then
+        -f "labels[]=$LABEL" --silent >&2; then
         echo "::error::GitHub refused the label $LABEL on #$number at every attempt gh-read.sh made, so an approval of it would run no slow suite before the merge queue; it has $size"
         exit 1
       fi
@@ -153,7 +153,7 @@ label() {
     false/true)
       # A label left on costs one approval-time run and blocks nothing, so a refusal only warns.
       if ! gh_read gh api --method DELETE "repos/$GITHUB_REPOSITORY/issues/$number/labels/$LABEL" \
-        --silent; then
+        --silent >&2; then
         echo "::warning::GitHub refused to take $LABEL off #$number at every attempt gh-read.sh made, so its next approval runs the slow suites although it has $size"
         return 0
       fi
@@ -260,8 +260,12 @@ conclude() {
 # 2026-11-28 this route at 100 to a page answered HTTP 502 after 11 s on both tries for the 122
 # jobs of run 46179591750, where each of its five pages at 30 answered in 0.9 to 4.9 s.
 read_jobs() {
-  gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?filter=latest&per_page=30" \
-    --jq '.jobs[] | [.name, .status, (.conclusion // "-"), (.run_attempt | tostring), .html_url] | @tsv' && return 0
+  local jobs
+  if jobs=$(gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?filter=latest&per_page=30" \
+    --jq '.jobs[] | [.name, .status, (.conclusion // "-"), (.run_attempt | tostring), .html_url] | @tsv'); then
+    [ -z "$jobs" ] || printf '%s\n' "$jobs"
+    return 0
+  fi
   echo "::warning::GitHub refused run $1's jobs at every attempt gh-read.sh made; reading again in $HOLD_POLL s" >&2
   return 1
 }

@@ -54,12 +54,15 @@ cd "$(dirname "$0")/../.."
 
 # shellcheck source=.github/scripts/ci-tools.sh
 . .github/scripts/ci-tools.sh
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. .github/scripts/ci-log-guard.sh
 
 manifest=.github/ci-tools.yaml
 rows=(jj jj-aarch64)
 
 if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-  git fetch --no-tags --depth=1 --filter=blob:none origin "$base"
+  # git prints the server's remote: lines and error text: they stay text (ci-log-guard.sh).
+  ci_log_guard git fetch --no-tags --depth=1 --filter=blob:none origin "$base"
 fi
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
@@ -162,9 +165,13 @@ for row in "${changed[@]}"; do
     made_by=$(jq -r '[.[].verificationResult.signature.certificate.subjectAlternativeName] | unique | join(", ")' <<<"$found" || true)
     echo "::error::jj-pin-attestation: $row: the attestation of $asset (sha256 $sha256) verifies for $repo on $ref, but another workflow made it: its identity is ${made_by:-one gh does not name}, and this row holds it to $identity" >&2
   elif grep -q 'expected SourceRepositoryRef' <<<"$second"; then
-    echo "::error::jj-pin-attestation: $row: the attestation of $asset (sha256 $sha256) was made by a run on another ref than $ref, which this row holds it to: $(grep -m 1 'expected SourceRepositoryRef' <<<"$second")" >&2
+    # gh's lines can carry the server's text, and a carriage return in one quoted below would end
+    # the ::error:: line and start another the runner reads as a command, so none is kept.
+    mismatch=$(grep -m 1 'expected SourceRepositoryRef' <<<"$second")
+    echo "::error::jj-pin-attestation: $row: the attestation of $asset (sha256 $sha256) was made by a run on another ref than $ref, which this row holds it to: ${mismatch//$'\r'/ }" >&2
   else
     last=$(grep -v '^[[:space:]]*$' <<<"$answer" | tail -n 1 || true)
+    last=${last//$'\r'/ }
     echo "::error::jj-pin-attestation: $row: the attestation of $asset (sha256 $sha256) does not verify for $repo: gh attestation verify exited $verify_status: ${last:-and printed nothing}" >&2
   fi
 done

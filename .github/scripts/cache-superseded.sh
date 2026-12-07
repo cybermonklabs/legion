@@ -59,7 +59,7 @@ delete() {
       exit 1
     fi
     echo "Deleting $1 entry $id, $2"
-    gh_wait_reset gh cache delete "$id"
+    gh_wait_reset gh cache delete "$id" >&2
   done
 }
 

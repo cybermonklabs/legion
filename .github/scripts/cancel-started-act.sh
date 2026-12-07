@@ -53,7 +53,7 @@ started_act() {
   while read -r act id; do
     [ "$act" = cancel ] || continue
     gh_wait_reset gh api --silent --method POST \
-      "repos/$GITHUB_REPOSITORY/actions/runs/$id/force-cancel" ||
+      "repos/$GITHUB_REPOSITORY/actions/runs/$id/force-cancel" >&2 ||
       echo "::warning::force-cancel of run $id failed; it may have completed already"
   done <<<"$acts"
 }
@@ -142,8 +142,9 @@ removal_act() {
     echo "cancel $id"
     refused=0
     gh_wait_reset --stderr "$words" gh api --silent --method POST \
-      "repos/$GITHUB_REPOSITORY/actions/runs/$id/force-cancel" < /dev/null || refused=$?
-    cat "$words" >&2
+      "repos/$GITHUB_REPOSITORY/actions/runs/$id/force-cancel" < /dev/null >&2 || refused=$?
+    # gh's words, bare in the file, stay text in the log (ci-log-guard.sh, which gh-read.sh sources).
+    ci_log_guard_stderr cat "$words" >&2
     if [ "$refused" = 0 ]; then
       echo "cancelled $id"
       continue
@@ -237,7 +238,10 @@ report_read() {
     return 0
   fi
   cat "$report_dir/words" >&2
-  words=$(grep -v '^[[:space:]]*$' "$report_dir/words" | tail -n 1) || true
+  # gh's last words, past the markers of gh-read.sh's blocks, with no carriage return that could
+  # end report_unknown's line and start another.
+  words=$(grep -v -e '^[[:space:]]*$' -e '^::stop-commands::' -e '^::[0-9a-f]\{32\}::$' "$report_dir/words" | tail -n 1) || true
+  words=${words//$'\r'/ }
   report_unknown "$what refused: ${words:-gh printed nothing}"
 }
 

@@ -79,8 +79,10 @@ mkdir -p "$work/bin" "$work/stage" "$work/origin"
 {
   printf '#!/usr/bin/env bash\nwork=%q\nfixtures=%q\n' "$work" "$fixtures"
   cat <<'GH'
-# The stand-in gh: <work>/stage/attestation is genuine, altered or none, and each call is answered
-# as gh 2.98.0 answers it for that attestation and these flags (the harness's header says how).
+# The stand-in gh: <work>/stage/attestation is genuine, altered, none or planted, and each call is
+# answered as gh 2.98.0 answers it for that attestation and these flags (the harness's header says
+# how); planted answers what a case wrote to <work>/stage/planted.{out,err,status}, an answer no
+# capture holds.
 set -euo pipefail
 refuse() {
   printf 'unexpected: %s\n' "$*" >> "$work/gh-calls"
@@ -114,6 +116,11 @@ answer() {
 case $(cat "$work/stage/attestation") in
   none) answer no-attestation ;;
   altered) answer does-not-verify ;;
+  planted)
+    cat "$work/stage/planted.out"
+    cat "$work/stage/planted.err" >&2
+    exit "$(cat "$work/stage/planted.status")"
+    ;;
 esac
 [ "$repo" = cli/cli ] || refuse "${call[@]}"
 made_by=$(jq -r '.[0].verificationResult.signature.certificate.subjectAlternativeName' "$fixtures/verified-json.out")
@@ -222,7 +229,8 @@ run_case() {
   git_fixture -C "$work/$name/author" push -q "$origin" HEAD:refs/heads/main
   git_fixture clone -q --depth 1 --branch main "file://$origin" "$checkout"
   mkdir -p "$checkout/.github/scripts" "$work/$name/runner-temp"
-  cp "$script_dir/jj-pin-attestation.sh" "$script_dir/ci-tools.sh" "$checkout/.github/scripts/"
+  cp "$script_dir/jj-pin-attestation.sh" "$script_dir/ci-tools.sh" "$script_dir/ci-log-guard.sh" \
+    "$checkout/.github/scripts/"
   printf '%s\n' "$attestation" > "$work/stage/attestation"
   : > "$work/gh-calls"
   : > "$work/curl-calls"
@@ -325,6 +333,18 @@ check "and names the field the row lacks" \
   "$(contains "$out" "^::error::jj-pin-attestation: jj-aarch64: the row's source_ref is '', and a changed pin's row names the ref that workflow publishes from")"
 check "before any read: no archive fetched" "$(is "$curl_calls" "")"
 check "and gh asked nothing" "$(is "$gh_calls" "")"
+
+echo "case: gh's words that carry a carriage return stay on the refusal's own line"
+# A server's text in gh's last line, planted: kept whole, its carriage return would end the
+# ::error:: line and start one the runner reads as a command.
+: > "$work/stage/planted.out"
+printf 'Error: verifying\r::warning::planted\n' > "$work/stage/planted.err"
+echo 1 > "$work/stage/planted.status"
+run_case planted planted "${old[@]}" cli/cli 2.98.0 address "${cli_from[@]}"
+check "exits 1" "$(is "$status" 1)"
+check "keeps no carriage return of gh's words" "$(is "$(grep -c $'\r' <<<"$out" || true)" 0)"
+check "and quotes gh's line on the refusal's own line" \
+  "$(contains "$out" "^::error::jj-pin-attestation: jj: the attestation of .* does not verify for cli/cli: gh attestation verify exited 1: Error: verifying ::warning::planted$")"
 
 echo "case: a changed pin whose release has no attestation fails and names the release"
 # Its control: an overlay that passes every pin fails it.

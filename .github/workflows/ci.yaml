@@ -127,8 +127,10 @@ jobs:
         timeout-minutes: 3
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
+        # The script's stderr, git's replies from the server among them, stays text (ci-log-guard.sh).
         run: |
-          base=$(.github/scripts/edited-migrations-base.sh)
+          . .github/scripts/ci-log-guard.sh
+          base=$(ci_log_guard_stderr .github/scripts/edited-migrations-base.sh)
           base=$(git rev-parse --verify "$base^{commit}")
           echo "sha=$base" >> "$GITHUB_OUTPUT"
           mode='head'
@@ -162,6 +164,7 @@ jobs:
       # Event policy changes membership alone; base and normalized mode reach the plan as flags.
       # why: .github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request
       # why: .github/ci-notes/ci.md#the-plan-places-each-shard-label-by-its-cold-seconds
+      # why: .github/ci-notes/ci.md#every-bazel-steps-output-is-text-not-workflow-commands
       - name: Plan the required targets for this run into shard, browser and lint jobs
         id: plan
         timeout-minutes: 15
@@ -173,7 +176,8 @@ jobs:
         run: |
           # No OIDC request variable in this Bazel command's build events (setup-bazel's Go SDK step).
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-          bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- plan \
+          . .github/scripts/ci-log-guard.sh
+          ci_log_guard bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- plan \
             --configurations .github/ci/configurations.json --cold-seconds .github/ci/cold-seconds.tsv \
             --shards-x64 6 --shards-arm64 5 --event-name "$GITHUB_EVENT_NAME" --event-path "$GITHUB_EVENT_PATH" \
             --out "$RUNNER_TEMP/shard-plan.json" --summary "$GITHUB_STEP_SUMMARY" \
@@ -304,19 +308,20 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
       # The settings the service's command: line asks for, read back from the server; why each one
-      # is .github/scripts/postgres-service-settings.sh's header.
+      # is .github/scripts/postgres-service-settings.sh's header. Its fetch's replies stay text.
       - name: Read the service's settings back
         timeout-minutes: 2
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
-        run: .github/scripts/postgres-service-settings.sh "$POSTGRES_CONTAINER" postgres
+        run: . .github/scripts/ci-log-guard.sh && ci_log_guard bash .github/scripts/postgres-service-settings.sh "$POSTGRES_CONTAINER" postgres
       # why: .github/ci-notes/ci.md#why-every-shard-job-starts-a-second-postgres
       - name: Start a Postgres that preloads pg_stat_statements
         timeout-minutes: 3
         run: |
-          docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 -c shared_preload_libraries=pg_stat_statements -c max_connections=200
+          . .github/scripts/ci-log-guard.sh
+          ci_log_guard docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 -c shared_preload_libraries=pg_stat_statements -c max_connections=200
           for _ in $(seq 1 60); do docker exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1 && break; sleep 2; done
           docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show shared_preload_libraries' | grep -qx pg_stat_statements
       - name: Download the shard plan
@@ -347,6 +352,7 @@ jobs:
           JOB: ${{ github.job }}
           ENTRY: ${{ matrix.entry.entry }}
         run: |
+          . .github/scripts/ci-log-guard.sh
           plan=$RUNNER_TEMP/shard-plan/shard-plan.json
           reads=$(jq -r --arg job "$JOB" --arg entry "$ENTRY" '[.[$job][] | select(.entry == $entry) | .groups[]]
             | (if any(.[]; .configuration == "x86-64-worker-image" or any(.flags[]; . == "--workspace_status_command=bazel/go/contract-order-status.sh")) then "order" else empty end),
@@ -356,10 +362,10 @@ jobs:
           head=$(git rev-parse HEAD)
           base=$(jq -r .ci_base_sha "$plan")
           if grep -qx order <<<"$reads"; then
-            git fetch --filter=blob:none --unshallow origin "$head" refs/heads/main:refs/remotes/origin/main
+            ci_log_guard git fetch --filter=blob:none --unshallow origin "$head" refs/heads/main:refs/remotes/origin/main
           fi
           if grep -qx base <<<"$reads" && ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-            .github/scripts/fetch-depth-if-shallow.sh --depth=1 --filter=blob:none --no-tags origin "$base"
+            ci_log_guard .github/scripts/fetch-depth-if-shallow.sh --depth=1 --filter=blob:none --no-tags origin "$base"
           fi
           grep -qx stamp <<<"$reads" || exit 0
           stamp=$(bash scripts/daemon-contract-order.sh --stamp "$head")
@@ -384,6 +390,7 @@ jobs:
           key: formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-airlock:${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: 'formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-airlock:'
       # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
+      # why: .github/ci-notes/ci.md#every-bazel-steps-output-is-text-not-workflow-commands
       - name: Run this entry's configuration groups
         env:
           ENTRY: ${{ matrix.entry.entry }}
@@ -395,12 +402,17 @@ jobs:
           # The stamp the step above read, empty in an entry without x86-64-worker-image.
           LEGION_CONTRACT_ORDER: ${{ steps.history.outputs.stamp }}
         # No OIDC request variable in these Bazel commands' build events (setup-bazel's Go SDK step).
-        run: >-
-          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
-          bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- run
-          --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job shard --entry "$ENTRY"
-          --keep "$RUNNER_TEMP/bazel-kept" --results "$RUNNER_TEMP/bazel-results"
-          --cache "$RUNNER_TEMP/bazel-cache" --disk-cache "$RUNNER_TEMP/bazel-new" ${AUDIT:+--audit}
+        run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          . .github/scripts/ci-log-guard.sh
+          notes="$RUNNER_TEMP/bazel-shards-annotations" status=0
+          ci_log_guard bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- run \
+            --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job shard --entry "$ENTRY" \
+            --keep "$RUNNER_TEMP/bazel-kept" --results "$RUNNER_TEMP/bazel-results" \
+            --cache "$RUNNER_TEMP/bazel-cache" --disk-cache "$RUNNER_TEMP/bazel-new" ${AUDIT:+--audit} \
+            --annotations "$notes" || status=$?
+          [ ! -f "$notes" ] || cat "$notes" >&2
+          exit "$status"
       - name: Collect the shard driver invocation
         if: always()
         env:
@@ -506,17 +518,23 @@ jobs:
           path: ${{ runner.temp }}/shard-plan
       # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
       - *git_history
+      # why: .github/ci-notes/ci.md#every-bazel-steps-output-is-text-not-workflow-commands
       - name: Run this entry's configuration groups
         env:
           ENTRY: ${{ matrix.entry.entry }}
           AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
         # No OIDC request variable in these Bazel commands' build events (setup-bazel's Go SDK step).
-        run: >-
-          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
-          bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- run
-          --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job browser --entry "$ENTRY"
-          --keep "$RUNNER_TEMP/bazel-kept" --results "$RUNNER_TEMP/bazel-results"
-          --cache "$RUNNER_TEMP/bazel-cache" --disk-cache "$RUNNER_TEMP/bazel-new" ${AUDIT:+--audit}
+        run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          . .github/scripts/ci-log-guard.sh
+          notes="$RUNNER_TEMP/bazel-shards-annotations" status=0
+          ci_log_guard bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- run \
+            --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job browser --entry "$ENTRY" \
+            --keep "$RUNNER_TEMP/bazel-kept" --results "$RUNNER_TEMP/bazel-results" \
+            --cache "$RUNNER_TEMP/bazel-cache" --disk-cache "$RUNNER_TEMP/bazel-new" ${AUDIT:+--audit} \
+            --annotations "$notes" || status=$?
+          [ ! -f "$notes" ] || cat "$notes" >&2
+          exit "$status"
       - name: Collect the browser driver invocation
         if: always()
         env:
@@ -602,17 +620,23 @@ jobs:
           path: ${{ runner.temp }}/shard-plan
       # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
       - *git_history
+      # why: .github/ci-notes/ci.md#every-bazel-steps-output-is-text-not-workflow-commands
       - name: Run this entry's configuration groups
         env:
           ENTRY: ${{ matrix.entry.entry }}
           AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
         # No OIDC request variable in these Bazel commands' build events (setup-bazel's Go SDK step).
-        run: >-
-          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
-          bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- run
-          --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job lint --entry "$ENTRY"
-          --keep "$RUNNER_TEMP/bazel-kept" --results "$RUNNER_TEMP/bazel-results"
-          --cache "$RUNNER_TEMP/bazel-cache" --disk-cache "$RUNNER_TEMP/bazel-new" ${AUDIT:+--audit}
+        run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          . .github/scripts/ci-log-guard.sh
+          notes="$RUNNER_TEMP/bazel-shards-annotations" status=0
+          ci_log_guard bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- run \
+            --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job lint --entry "$ENTRY" \
+            --keep "$RUNNER_TEMP/bazel-kept" --results "$RUNNER_TEMP/bazel-results" \
+            --cache "$RUNNER_TEMP/bazel-cache" --disk-cache "$RUNNER_TEMP/bazel-new" ${AUDIT:+--audit} \
+            --annotations "$notes" || status=$?
+          [ ! -f "$notes" ] || cat "$notes" >&2
+          exit "$status"
       - name: Collect the lint driver invocation
         if: always()
         env:
@@ -646,7 +670,7 @@ jobs:
         name: Build the quality report
         if: ${{ !cancelled() && github.event_name == 'pull_request' && vars.QUALITY_REPORT != 'off' }}
         continue-on-error: true
-        run: go -C tools/quality/cmd/quality build .
+        run: . .github/scripts/ci-log-guard.sh && ci_log_guard go -C tools/quality/cmd/quality build .
       # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       - id: quality-report
         name: Report each tool's findings on the base and the head
@@ -769,13 +793,15 @@ jobs:
       # The shard and browser jobs' results are ci-ok's to judge, which needs both; this reads the
       # merged report alone, so the merge gates nothing the targets do not.
       # why: .github/ci-notes/ci.md#the-browser-report-job
+      # why: .github/ci-notes/ci.md#every-bazel-steps-output-is-text-not-workflow-commands
       - name: Merge the browser targets' blob reports and read them
         env:
           AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
         # No OIDC request variable in this Bazel command's build events (setup-bazel's Go SDK step).
         run: >-
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
-          bazel run --config=ci ${AUDIT:+--config=audit} //packages/dispatch:e2e_report_merge --
+          . .github/scripts/ci-log-guard.sh &&
+          ci_log_guard bazel run --config=ci ${AUDIT:+--config=audit} //packages/dispatch:e2e_report_merge --
           "$RUNNER_TEMP/browser-report" "$RUNNER_TEMP/results-shard" "$RUNNER_TEMP/results-browser"
       - name: Collect the report invocation
         if: always()
@@ -798,16 +824,21 @@ jobs:
         with:
           name: shard-plan
           path: ${{ runner.temp }}/shard-plan
+      # why: .github/ci-notes/ci.md#every-bazel-steps-output-is-text-not-workflow-commands
       - name: Count the database skips of the arm64 shards' Go tests
         if: ${{ !cancelled() }}
         env:
           AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
         # No OIDC request variable in this Bazel command's build events (setup-bazel's Go SDK step).
-        run: >-
-          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
-          bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- report-skips
-          --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --configurations .github/ci/configurations.json
-          --results "$RUNNER_TEMP/results-shard-arm64"
+        run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          . .github/scripts/ci-log-guard.sh
+          notes="$RUNNER_TEMP/report-skips-annotations" status=0
+          ci_log_guard bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- report-skips \
+            --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --configurations .github/ci/configurations.json \
+            --results "$RUNNER_TEMP/results-shard-arm64" --annotations "$notes" || status=$?
+          [ ! -f "$notes" ] || cat "$notes" >&2
+          exit "$status"
       - name: Collect the skip report invocation
         if: ${{ !cancelled() }}
         env:
@@ -998,7 +1029,8 @@ jobs:
           persist-credentials: false
       - name: Warn about added changelog fragments
         run: |
-          base=$(.github/scripts/edited-migrations-base.sh)
+          . .github/scripts/ci-log-guard.sh
+          base=$(ci_log_guard_stderr .github/scripts/edited-migrations-base.sh)
           .github/scripts/check-changelog-fragments.py "$base" HEAD
 
   # why: .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top

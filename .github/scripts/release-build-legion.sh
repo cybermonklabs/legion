@@ -64,8 +64,13 @@ release_ldflags() {
   printf '%s' "-X main.revision=$1 -X main.release=$2 -X main.piLegionVersion=$3 -X main.piEnvoyVersion=$4 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$5"
 }
 
+# go prints a module proxy's reply on stderr when a fetch of a module fails, so the build runs
+# inside a stop-commands block (ci-log-guard.sh, beside this script). The list and modules modes
+# leave go's words bare, for check-legion-release-paths.sh, which reads them from a file.
 go_build() {
-  for_target "$1" go -C packages/daemon build -buildvcs=false -ldflags "$2" -o "$3" ./cmd/legion
+  # shellcheck source=.github/scripts/ci-log-guard.sh
+  . "$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/ci-log-guard.sh"
+  for_target "$1" ci_log_guard go -C packages/daemon build -buildvcs=false -ldflags "$2" -o "$3" ./cmd/legion
 }
 
 build() {
@@ -82,7 +87,7 @@ build() {
     mkdir -p "out/$dir"
     go_build "$target" "$flags" "$GITHUB_WORKSPACE/out/$dir/legion"
     (cd packages/daemon && for_target "$target" \
-      ../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/out/$dir/THIRD_PARTY_NOTICES" ./cmd/legion)
+      ci_log_guard ../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/out/$dir/THIRD_PARTY_NOTICES" ./cmd/legion)
     tar czf "assets/$dir.tar.gz" -C out "$dir"
   done
 }

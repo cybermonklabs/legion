@@ -29,6 +29,9 @@ absolute() {
 package=$1
 binary=$(absolute "$2") module_cache=$(absolute "$3") build_cache=$(absolute "$4")
 module="$(dirname "${BASH_SOURCE[0]}")/../../packages/envoy"
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$script_dir/ci-log-guard.sh"
 
 mkdir -p "$module_cache" "$build_cache" "$(dirname "$binary")"
 cd "$module"
@@ -43,7 +46,10 @@ cd "$module"
 #   cannot run.
 # - GOMODCACHE and GOCACHE: the action's own caches, so an entry holds this build alone and never
 #   the caller's.
-env -u GOOS -u GOARCH \
+# go prints a module proxy's reply on stderr when a fetch of a module fails, so the build runs
+# inside a stop-commands block (ci-log-guard.sh beside this script, which GitHub fetches whole for a
+# caller in another repository too).
+ci_log_guard env -u GOOS -u GOARCH \
   GOWORK=off GOTOOLCHAIN=local GOFLAGS= GOENV=off \
   GOMODCACHE="$module_cache" GOCACHE="$build_cache" \
   go build -buildvcs=false -o "$binary" "$package"

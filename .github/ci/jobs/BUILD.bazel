@@ -42,6 +42,7 @@ filegroup(
     srcs = [
         "//.github/actions/architecture-check:all_files",
         "//.github/scripts:build-envoy-command.sh",
+        "//.github/scripts:ci-log-guard.sh",
         "//packages/envoy:go.mod",
         "//packages/envoy:go.sum",
     ],
@@ -156,6 +157,7 @@ filegroup(
         ":ci_tools",
         "//:bazel_pins",
         "//.github/actions/setup-bazel:all_files",
+        "//.github/scripts:ci-log-guard.sh",
     ],
 )
 
@@ -173,6 +175,7 @@ filegroup(
     srcs = [
         "//.github/actions/spec-check:all_files",
         "//.github/scripts:build-envoy-command.sh",
+        "//.github/scripts:ci-log-guard.sh",
         "//packages/envoy:go.mod",
         "//packages/envoy:go.sum",
     ],
@@ -324,6 +327,7 @@ job_steps_test(
         ":action_install_crane",
         ":action_setup_bazel",
         ":check_ci_images",
+        "//.github/scripts:ci-log-guard.sh",
         "//.github/scripts:mirror-ci-images.sh",
         "//.github/scripts:mirror-ci-tools.sh",
     ],
@@ -800,6 +804,7 @@ job_steps_test(
         ":action_install_changie",
         ":action_setup_bazel",
         ":action_setup_bun",
+        "//.github/scripts:ci-log-guard.sh",
         "//.github/scripts:gh-read.sh",
         "//.github/scripts:gh-read.test.sh",
         "//.github/scripts:test-lib.sh",

@@ -105,12 +105,13 @@ jobs:
         env:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
-        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+        run: . .github/scripts/ci-log-guard.sh && ci_log_guard bash .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       # The program checks that name this job, as one JSON array. With none, every later step is
       # skipped: no test and no artifact.
       - id: checks
         run: |
-          go run ./packages/envoy/cmd/spec-check checks --dir .dispatch/spec --job go-checks > "$RUNNER_TEMP/checks.json"
+          . .github/scripts/ci-log-guard.sh
+          ci_log_guard_stderr go run ./packages/envoy/cmd/spec-check checks --dir .dispatch/spec --job go-checks > "$RUNNER_TEMP/checks.json"
           count=$(jq length "$RUNNER_TEMP/checks.json")
           echo "count=$count" >> "$GITHUB_OUTPUT"
           if [ "$count" = 0 ]; then
@@ -122,10 +123,13 @@ jobs:
       # words rule 19 (j) of check-workflow-files.sh reads against rule 18's list of go test lines: a
       # -json report with no -v. The report holds every package's stream, and the log its test
       # output; each package runs after another's failure too, so the report holds every result.
+      # go prints a module proxy's reply on stderr, so go's words and the test output go to the
+      # log inside one stop-commands block (.github/scripts/ci-log-guard.sh).
       - id: tests
         if: ${{ steps.checks.outputs.count != '0' }}
         run: |
           set -o pipefail
+          . .github/scripts/ci-log-guard.sh
           mkdir -p "$RUNNER_TEMP/spec-report"
           : > "$RUNNER_TEMP/spec-report/report.jsonl"
           mapfile -t rows < <(jq -r 'map(select(.runner == "go") | .selector | split(" ")) | group_by(.[0]) | .[] | "\(.[0][0])\t\(map(.[1]) | unique | join("|"))"' "$RUNNER_TEMP/checks.json")
@@ -133,11 +137,11 @@ jobs:
           for row in "${rows[@]}"; do
             package=${row%%$'\t'*}
             names=${row#*$'\t'}
-            if ! dir=$(go list -f '{{.Dir}}' -- "$package"); then
+            if ! dir=$(ci_log_guard_stderr go list -f '{{.Dir}}' -- "$package"); then
               status=1
               continue
             fi
-            go -C "$dir" test -json -count=1 -run "^($names)\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj 'select(.Action=="output") | .Output' || status=1
+            { go -C "$dir" test -json -count=1 -run "^($names)\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj 'select(.Action=="output") | .Output'; } 2>&1 | ci_log_guard cat || status=1
           done
           exit "$status"
       # The report, the one file report.jsonl of artifact
@@ -216,12 +220,13 @@ jobs:
       # no model refuses to run.
       - id: select
         run: |
-          go run ./packages/envoy/cmd/spec-check checks --dir .dispatch/spec --job formal-models > "$RUNNER_TEMP/checks.json"
+          . .github/scripts/ci-log-guard.sh
+          ci_log_guard_stderr go run ./packages/envoy/cmd/spec-check checks --dir .dispatch/spec --job formal-models > "$RUNNER_TEMP/checks.json"
           jq -r 'map(select(.runner == "models") | .selector | split(" ")[0]) | unique | .[]' "$RUNNER_TEMP/checks.json" > "$RUNNER_TEMP/models.txt"
           mapfile -t models < "$RUNNER_TEMP/models.txt"
           legs='[]'
           if [ "${#models[@]}" != 0 ]; then
-            go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models
+            ci_log_guard go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models
             args=()
             for model in "${models[@]}"; do args+=("--model=$model"); done
             legs=$("$RUNNER_TEMP/models" select --depth "$MODELS_DEPTH" "${args[@]}")

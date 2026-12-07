@@ -258,6 +258,17 @@ self-contained dist bundle, and scripts/pi-plugin-prepack.sh refuses to pack any
 omp.extensions. Nothing restores the manifest: this job's tree is discarded, and no job commits
 a version, so the committed manifest keeps whatever it last held.
 
+## Why the packed tarball's repository url is checked in the build jobs
+
+Read repository.url back out of the tarball the publish job will hand npm, not out of the
+working tree: npm refuses a publish with provenance whose url is not the publishing
+repository's, and this catches that here rather than in the job holding the credentials.
+pi_legion_build's step of the same name is pi_envoy_build's check, over that package's
+tarball: the packed manifest, which is what npm verifies the provenance against, must name the
+publishing repository. Before that, pi_legion_build rewrites its manifest's repository.url as
+pi_envoy_build does, for the reason .github/scripts/release-pi-envoy-manifest-repository.sh
+gives; this job's tree is discarded, so the committed manifest keeps its repository.
+
 ## What the Envoy plugin's changelog step renders
 
 This release's own changelog entries, which publish writes into the GitHub release's body.
@@ -272,6 +283,12 @@ artifact before it downloads it.
 First, before setup-bun, as pi_envoy_build's version step is, and releasing again a tag
 an earlier attempt pushed for this commit as that step does, over the paths
 $PI_LEGION_VERSION_ARGS names (the workflow's `env:` says why each is there).
+
+## Why pi_legion_build writes the contract number
+
+The committed manifest declares no contract number: the pack writes the one of this tree
+(scripts/daemon-contract.sh), which the prepack's bundle inlines with the rest of the
+manifest, as it writes the version.
 
 ## What the Legion plugin's changelog step renders
 
@@ -380,6 +397,8 @@ package starts from the run's commit (`git checkout --force --detach
 committed: `release-push.sh tag` tags $GITHUB_SHA itself, which main already holds, and
 `tagged` finds a tag only on HEAD. So no package's steps move main, and a re-run of this job
 reads the same tags its first attempt pushed.
+Each tarball the job downloads goes under the runner's temporary directory, outside the
+checkout, so no package's reset of the checkout removes it and no git command sees it.
 
 ## Why the publish job holds each of its scopes
 
@@ -400,6 +419,20 @@ sjawhar-pi-legion-1.2.3.tgz); release-push.sh handed refuses a version that is n
 an artifact that is not exactly that one regular file, and prints the tag. The "pi-envoy: Publish to npm" and "pi-envoy: Create GitHub release" steps
 take the name's stem and spell the `.tgz` themselves, so each reads as the publish of a
 tarball (check-release-credentials.sh allows `npm publish` of nothing else).
+
+## The inline stop-commands block
+
+Five steps of this workflow define `ci_log_guard_stderr` inline: the publish job's "pi-envoy:
+Publish to npm", "pi-legion: Publish to npm", "claude-envoy: Publish to npm" and "codex-envoy:
+Publish to npm", and worker_image_release's "Tag the worker image with the legion version". Each
+runs in a job that holds release credentials, and .github/scripts/check-release-credentials.sh
+keeps such a job from running any script of this repository, so the step cannot source
+.github/scripts/ci-log-guard.sh. The inline copy writes the same block as that library: a fresh
+token from /dev/urandom, both markers on stderr, and the end marker on a line of its own after the
+command exits. So the registry's reply that npm copies to the log, the reply of a failed `npm
+view` that the codex-envoy step prints after its own `::error::` line, and the registry's error
+that imagetools prints, stay text. .github/scripts/ci-log-guard.test.sh reads each inline
+definition out of .github/workflows/release.yaml and drives it with the forms a server can plant.
 
 ## Why the deploy key reaches the Envoy plugin's tag push alone
 
@@ -450,6 +483,12 @@ manifest records no release and the tags alone say what was published. ok=true o
 both plugins are in one of those states; otherwise legion is not released and
 worker_image_attest does not attest the image on main, so neither links a plugin version
 npm lacks.
+
+The step's `pair_member <build result> <skip> <release outcome> <released version> <tag prefix>`
+prints the version npm carries for the package, or nothing when its release did not publish.
+The step's own dispatch is which of the three a run is in; release-push.sh pair-version turns
+that answer into a version, reading the newest tag for a package that released nothing in this
+run.
 
 ## Why legion is released only once both plugins are on npm
 
@@ -530,6 +569,8 @@ the `if:` of a job calling worker-image.yaml as an image gate and refuses one th
 job's outputs or the ref. Off main (a workflow_dispatch from a branch) publish skips and the
 image is attested, as a branch dispatch's image always was; on a branch named `Main` or `MAIN`,
 which that `github.ref` comparison takes for main, publish skips and the image is not attested.
+The call holds the same scopes as worker_image, for the same reason: the grant must cover every
+`permissions:` block worker-image.yaml declares, the build's this call skips included.
 
 ## Why the attest call is handed the image repository
 

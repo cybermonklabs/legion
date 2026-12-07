@@ -110,7 +110,7 @@ done
 # The deadline, from the run's creation. The read runs with no limit for gh-read.sh to wait
 # within, so a spent budget refuses it at once rather than holding the group until a reset.
 start=$(date +%s)
-if created=$(unset JOB_TIMEOUT_MINUTES STEP_TIMEOUT_MINUTES
+if created=$(unset JOB_TIMEOUT_MINUTES STEP_TIMEOUT_MINUTES; \
   gh_read gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at) \
   && created_at=$(date -u -d "$created" +%s 2>/dev/null); then
   deadline=$((created_at + CI_OK_HOLD_AGE_SECONDS))

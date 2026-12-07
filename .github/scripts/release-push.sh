@@ -1015,7 +1015,12 @@ case "$command" in
     # re-run, or a second run on this commit, reuses it instead of failing to
     # make it. Nothing is committed and nothing is written: the tag names the
     # commit the run started on, and the tags record every version.
-    git fetch --tags origin
+    # git prints the server's remote: lines and its error reply, so the fetch runs inside a
+    # stop-commands block (ci-log-guard.sh, beside this script), as each git fetch and push of
+    # this script does.
+    # shellcheck source=.github/scripts/ci-log-guard.sh
+    source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
+    ci_log_guard git fetch --tags origin
     if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
       tagged_commit=$(git rev-parse "$tag^{commit}")
       if [ "$tagged_commit" != "$sha" ]; then
@@ -1083,10 +1088,14 @@ case "$command" in
         on_exit_remove "$npm_out"
         npm_err=$(mktemp)
         on_exit_remove "$npm_err"
+        # npm's answer is the registry's text, so each answer printed below goes inside a
+        # stop-commands block of its own, after this command's own ::error:: line.
         if npm view --json "$first_npm" version >"$npm_out" 2>"$npm_err"; then
           prev_version=$(jq -er 'if type == "string" then . else error("no version string") end' "$npm_out") || {
             echo "::error::release-push.sh version: npm view --json $first_npm answered no version string, so the version npm carries is unknown; its answer follows" >&2
-            cat "$npm_out" >&2
+            # shellcheck source=.github/scripts/ci-log-guard.sh
+            source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
+            ci_log_guard cat "$npm_out"
             exit 1
           }
         else
@@ -1095,7 +1104,9 @@ case "$command" in
             prev_version=0.0.0
           else
             echo "::error::release-push.sh version: npm view $first_npm failed with ${npm_code:-no error code in its JSON answer}, not E404, so the version npm carries is unknown; npm's own output follows" >&2
-            cat "$npm_out" "$npm_err" >&2
+            # shellcheck source=.github/scripts/ci-log-guard.sh
+            source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
+            ci_log_guard cat "$npm_out" "$npm_err"
             exit 1
           fi
         fi
@@ -1188,6 +1199,8 @@ case "$command" in
     head=$(git rev-parse HEAD)
     # shellcheck source=.github/scripts/gh-read.sh
     source "$(dirname -- "${BASH_SOURCE[0]}")/gh-read.sh"
+    # shellcheck source=.github/scripts/ci-log-guard.sh
+    source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
     # Each in a command substitution, so a gh or jq failure fails the command.
     runs=$(gh_wait_reset gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" \
       --branch "$branch" --limit 50 --json databaseId,number,headSha,status)
@@ -1195,7 +1208,7 @@ case "$command" in
       '.[] | select(.status != "completed" and .number > $self) | "\(.databaseId) \(.headSha)"' <<< "$runs")
     # The branch is fetched after the list, so every run the list names has its commit here; a
     # commit still missing counts as not holding HEAD, and a run is started.
-    git fetch -q origin "refs/heads/$branch"
+    ci_log_guard git fetch -q origin "refs/heads/$branch"
     while read -r id sha; do
       { [[ $id =~ ^[0-9]+$ ]] && is_commit_sha "$sha"; } || continue
       if git merge-base --is-ancestor "$head" "$sha" 2>/dev/null; then
@@ -1272,13 +1285,13 @@ case "$command" in
       # .github/scripts/check-pr-text.sh at the merge is what holds that half.
       leak_guard 'the release create' "$@" -- "$tag" "$title" "${notes[@]}"
       gh_wait_reset gh release create "$tag" "$@" --repo "$repo" --title "$title" "${notes[@]}" \
-        --verify-tag
+        --verify-tag >&2
       exit 0
     fi
     case $is_draft in
       true)
         leak_guard 'the asset upload to the draft release' "$@" --
-        gh_wait_reset gh release upload "$tag" "$@" --repo "$repo" --clobber || {
+        gh_wait_reset gh release upload "$tag" "$@" --repo "$repo" --clobber >&2 || {
           echo "::error::Uploading this run's assets to the draft release $tag failed; the draft is left unpublished."
           exit 1
         }
@@ -1290,7 +1303,7 @@ case "$command" in
           exit 1
         }
         leak_guard 'the draft release publish' -- "$draft"
-        gh_wait_reset gh release edit "$tag" --repo "$repo" --draft=false || {
+        gh_wait_reset gh release edit "$tag" --repo "$repo" --draft=false >&2 || {
           echo "::error::Publishing the draft release $tag failed; it holds this run's assets and is still a draft."
           exit 1
         }
@@ -1299,7 +1312,7 @@ case "$command" in
       false)
         if [ "$upload_to_published" = true ]; then
           leak_guard 'the asset upload to the published release' "$@" --
-          gh_wait_reset gh release upload "$tag" "$@" --repo "$repo" --clobber || {
+          gh_wait_reset gh release upload "$tag" "$@" --repo "$repo" --clobber >&2 || {
             echo "::error::Uploading this run's assets to the published release $tag failed."
             exit 1
           }
@@ -1371,7 +1384,7 @@ case "$command" in
     fi
     # The bytes of $new are the release's public body after this edit.
     leak_guard 'the release-section body write' -- "$(<"$new")"
-    gh_wait_reset gh release edit "$tag" --repo "$repo" --notes-file "$new"
+    gh_wait_reset gh release edit "$tag" --repo "$repo" --notes-file "$new" >&2
     echo "Wrote the $heading section into the body of release $tag"
     ;;
   push-tag)
@@ -1380,7 +1393,9 @@ case "$command" in
     # the tag name is the whole of what this write puts on GitHub.
     leak_guard 'the tag push' -- "$tag"
     deploy_key_env
-    git push "$remote" "refs/tags/$tag"
+    # shellcheck source=.github/scripts/ci-log-guard.sh
+    source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
+    ci_log_guard git push "$remote" "refs/tags/$tag"
     ;;
   push-pin)
     [ $# -eq 2 ] || fail_error "usage: release-push.sh push-pin <tag>"
@@ -1415,12 +1430,14 @@ case "$command" in
     # the whole of what this write puts on GitHub.
     leak_guard 'the pin branch push' -- "$branch" "$content" "$messages"
     deploy_key_env
+    # shellcheck source=.github/scripts/ci-log-guard.sh
+    source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
     head=$(git rev-parse HEAD)
     listed=0
-    held=$(git ls-remote --exit-code "$remote" "refs/heads/$branch") || listed=$?
+    held=$(ci_log_guard_stderr git ls-remote --exit-code "$remote" "refs/heads/$branch") || listed=$?
     case $listed in
       0)
-        git fetch -q "$remote" "refs/heads/$branch"
+        ci_log_guard git fetch -q "$remote" "refs/heads/$branch"
         if git merge-base --is-ancestor "$head" FETCH_HEAD; then
           echo "$branch already holds $head (it is at ${held%%$'\t'*}): nothing is pushed"
           exit 0
@@ -1429,7 +1446,7 @@ case "$command" in
       2) ;;
       *) fail_error "the branches of $GITHUB_REPOSITORY could not be listed (git ls-remote exited $listed)" ;;
     esac
-    git push "$remote" "HEAD:refs/heads/$branch"
+    ci_log_guard git push "$remote" "HEAD:refs/heads/$branch"
     ;;
   check-built)
     [ $# -eq 2 ] || fail_error "usage: release-push.sh check-built <tar>"
