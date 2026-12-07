@@ -1,0 +1,40 @@
+# The called half of oidc-claims-probe.yaml (INFRA-6586): a matrix job named by an expression, so
+# its check run is named as the result route must read it.
+name: OIDC claims probe (called)
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  legs:
+    name: probe (leg ${{ matrix.leg }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        leg: [1]
+    permissions:
+      contents: read
+      checks: read
+      id-token: write
+    steps:
+      - name: Print the token's claims and its check run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          token=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=dispatch-claims-probe" | jq -r .value)
+          echo "::add-mask::$token"
+          payload=$(printf '%s' "$token" | cut -d. -f2 | tr '_-' '/+')
+          case $(( ${#payload} % 4 )) in 2) payload="$payload==" ;; 3) payload="$payload=" ;; esac
+          claims=$(printf '%s' "$payload" | base64 -d)
+          printf '%s\n' "$claims" | jq -S .
+          id=$(printf '%s' "$claims" | jq -r '.check_run_id // empty')
+          if [ -n "$id" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/check-runs/$id" --jq '{name, head_sha}'
+          else
+            echo "the token carries no check_run_id"
+          fi
