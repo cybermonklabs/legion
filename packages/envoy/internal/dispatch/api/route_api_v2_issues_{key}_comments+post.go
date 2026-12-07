@@ -18,13 +18,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"201 the comment with ask_waiting_on and advice beside it; a repeat under its Idempotency-Key answers the " +
 			"comment as it stands, its owed mentions sent again. 400 INVALID_COMMENT, MENTION_INPUT or TURN_REQUIRES_ASK " +
 			"for a comment it refuses, 400 CAP_EXCEEDED past a bound, 409 ROUTE_CHANGED when the issue's route moves under " +
-			"the write, 404 ISSUE_NOT_FOUND. " + replyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
+			"the write, 404 ISSUE_NOT_FOUND. A new anchor in a retired document of the issue, which takes no new text, on a " +
+			"quote or a mark_id the document holds, is 409 DOCUMENT_RETIRED and writes nothing; in the issue's decisions " +
+			"document once it is retired it is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec. " +
+			replyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
 		Handler:  s.createIssueCommentV2,
 		Resource: "comments", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: commentInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: commentWriteResponse{}, Advice: writeAdvice{}, Refusals: anchorRefusalAnswers()},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		Replay:   replayRecovered(s, s.replayComment),
-		Refusals: commentWriteRefusals(issueMissingRefusal, issueClosedRefusal, anchorDocumentMissingRefusal),
+		Refusals: commentWriteRefusals(issueMissingRefusal, issueClosedRefusal, anchorDocumentMissingRefusal, retiredDocumentWriteRefusal, retiredDecisionsRefusal),
 	}
 })

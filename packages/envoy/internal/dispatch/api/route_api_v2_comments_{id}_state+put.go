@@ -18,7 +18,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"reached no verdict); an anchor the document no longer holds is recorded orphaned and refused. {state: " +
 			"rejected} rejects a suggestion, which needs the person scope, and removes its mark. Accepting an " +
 			"unanchored suggestion, and accepting or rejecting a comment with no suggestion, are 400 " +
-			"INVALID_SUGGESTION. A " +
+			"INVALID_SUGGESTION. Accepting or rejecting a suggestion in a retired document, which takes no new text, is " +
+			"409 DOCUMENT_RETIRED and writes nothing, the suggestion left pending; in an issue's decisions document once " +
+			"it is retired it is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec. A " +
 			"suggestion already accepted or rejected is a thread resolved by whoever decided it: accepting, rejecting or " +
 			"resolving it is 409 ALREADY_ACTIONED, but for the body equal to its state from the person who decided it. A " +
 			"body equal to the comment's present state, from the caller who set it, answers 200 and writes nothing (an " +
@@ -45,7 +47,8 @@ var _ = declareRow(func(s *server) routeRow {
 		IDs:    v2CommentIDs(),
 		Reread: (*server).rereadComment,
 		// A state projects the margin record again, and an accept writes the suggestion's
-		// replacement into the document (docs.AcceptSuggestion), a reject takes its mark out.
+		// replacement into the document (docs.AcceptSuggestion), a reject takes its mark out; a
+		// retired document refuses both of those writes.
 		Refusals: documentContentRefusals(
 			undeclaredKeyRefusal, commentMissingRefusal, commentInvalidRefusal, issueClosedRefusal, postDeletedRefusal,
 			editLostRefusal,
@@ -53,6 +56,7 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.SuggestionDecided, Code: apicode.AlreadyActioned},
 			apicode.Refusal{Condition: apicode.SuggestionMarkGone, Code: apicode.AnchorOrphaned},
 			apicode.Refusal{Condition: apicode.AcceptRefused, Code: apicode.InvalidOp},
+			retiredDocumentWriteRefusal, retiredDecisionsRefusal,
 		),
 	}
 })
