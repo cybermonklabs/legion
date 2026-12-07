@@ -16,7 +16,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"which pull requests each merge group held and the outcome of each pull-request head that ended.",
 		Handler:  s.mergeBotNotBuilt,
 		Query:    mergeBotDayQuery{},
-		Shape:    routeShape{Status: http.StatusOK, Response: mergeBotShadowV2{}},
+		Shape:    routeShape{Status: http.StatusOK, Response: mergeBotShadowV2{}, Also: mergeBotNotBuiltAnswers},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, mergeBotNotBuiltRefusal},
 	}
 })
