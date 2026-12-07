@@ -839,7 +839,8 @@ func valueTupleOf(node Node, attribute, value string) Tuple {
 // writeReasoningNodes). What the row carries is the object its typed attributes encode to
 // (encodeAttributes), so an attribute its struct leaves out of that object states nothing, and
 // attributes that do not declare the node's supertag are refused. Every such attribute is a string
-// attribute of its type, so its value is the text itself.
+// attribute of its type, and a value that is no string is refused (carriedValues), so its value is
+// the text itself.
 func AttributeTuples(node Node) ([]Tuple, error) {
 	carried, err := carriedValues(node.Supertag, node.Attributes)
 	if err != nil {
@@ -847,7 +848,7 @@ func AttributeTuples(node Node) ([]Tuple, error) {
 	}
 	tuples := make([]Tuple, 0, len(carried))
 	for _, attribute := range slices.Sorted(maps.Keys(carried)) {
-		tuples = append(tuples, valueTupleOf(node, attribute, fmt.Sprint(carried[attribute])))
+		tuples = append(tuples, valueTupleOf(node, attribute, carried[attribute]))
 	}
 	return tuples, nil
 }

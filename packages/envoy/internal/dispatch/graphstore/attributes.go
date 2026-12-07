@@ -86,67 +86,86 @@ type InteractionAttributes struct {
 
 func (InteractionAttributes) HasSupertag(name string) bool { return name == KindInteraction }
 
-// AnyAttributes reads a node of any supertag this package has an attribute struct for into that
-// struct, as a read of that one struct reads it: the read of nodes whose types the reader does not
-// know in advance - the nodes beneath a root that a write into gone takes with it (nodesBeneath),
-// a node a request writes the state of by its address. No node holds it as its Attributes, and no
-// write encodes it.
-type AnyAttributes struct{}
-
-func (AnyAttributes) HasSupertag(name string) bool {
-	for _, shape := range storeAttributeShapes {
-		if shape.declares(name) {
-			return true
-		}
-	}
-	return false
+// attributeShape is an attribute struct as a node read decodes a row into it: the supertags the
+// struct declares and the strict decode of a row into it (attributeShapeOf). A read picks the shape
+// for the supertag of each node it reads (shapePick) and decodes through it (decodeNodeAttributes).
+type attributeShape interface {
+	declares(supertag string) bool
+	decode(raw []byte, allowUnknown bool) (Attributes, error)
 }
 
-// attributeShape is one attribute struct of this package as AnyAttributes reads it: the
-// supertags it declares and the strict decode of a row into it.
-type attributeShape struct {
-	declares func(string) bool
-	decode   func(raw []byte, allowUnknown bool) (Attributes, error)
-}
+// attributeShapeOf is attribute struct A as an attributeShape.
+type attributeShapeOf[A Attributes] struct{}
 
-// storeAttributeShapes is every attribute struct of this package, each declaring its own
-// supertags; no supertag is declared by two (pmdoc/schemanodes' TestEverySupertagHasATypedStruct).
-var storeAttributeShapes = [...]attributeShape{
-	attributeShapeOf[NoAttributes](), attributeShapeOf[LensAttributes](), attributeShapeOf[RiskAttributes](),
-	attributeShapeOf[ConstraintAttributes](), attributeShapeOf[LensKindAttributes](), attributeShapeOf[InteractionAttributes](),
-}
-
-func attributeShapeOf[A Attributes]() attributeShape {
+func (attributeShapeOf[A]) declares(supertag string) bool {
 	var shape A
-	return attributeShape{declares: shape.HasSupertag, decode: func(raw []byte, allowUnknown bool) (Attributes, error) {
-		var decoded A
-		if err := decodeAttributes(raw, &decoded, allowUnknown); err != nil {
-			return nil, err
-		}
-		return decoded, nil
-	}}
+	return shape.HasSupertag(supertag)
 }
 
-// decodeNodeAttributes decodes the attributes column of a node of supertag into A, refusing a
-// supertag A does not declare, or, where A is AnyAttributes, into the struct of this package that
-// declares it.
-func decodeNodeAttributes[A Attributes](supertag string, raw []byte, allowUnknown bool) (Attributes, error) {
+func (attributeShapeOf[A]) decode(raw []byte, allowUnknown bool) (Attributes, error) {
 	var decoded A
-	if _, anyShape := Attributes(decoded).(AnyAttributes); anyShape {
-		for _, shape := range storeAttributeShapes {
-			if shape.declares(supertag) {
-				return shape.decode(raw, allowUnknown)
-			}
-		}
-		return nil, fmt.Errorf("no attribute struct of graphstore declares supertag %q", supertag)
-	}
-	if !decoded.HasSupertag(supertag) {
-		return nil, fmt.Errorf("%T does not declare supertag %q", decoded, supertag)
-	}
 	if err := decodeAttributes(raw, &decoded, allowUnknown); err != nil {
 		return nil, err
 	}
 	return decoded, nil
+}
+
+// storeAttributeShapes is every attribute struct of this package, each declaring its own
+// supertags: what a read of a node of any supertag (ReadAnyNode, ScanAnyNode) decodes it into. No
+// supertag of the migrated store is declared by two of them, nor by one of them and one of
+// pmdoc/schemanodes' (that package's TestEverySupertagHasATypedStruct, which counts these through
+// AttributeStructsDeclaring).
+var storeAttributeShapes = [...]attributeShape{
+	attributeShapeOf[NoAttributes]{}, attributeShapeOf[LensAttributes]{}, attributeShapeOf[RiskAttributes]{},
+	attributeShapeOf[ConstraintAttributes]{}, attributeShapeOf[LensKindAttributes]{}, attributeShapeOf[InteractionAttributes]{},
+}
+
+// AttributeStructsDeclaring answers how many of this package's attribute structs declare supertag
+// (storeAttributeShapes): one for a supertag ReadAnyNode decodes, none for one it refuses.
+func AttributeStructsDeclaring(supertag string) int {
+	count := 0
+	for _, shape := range storeAttributeShapes {
+		if shape.declares(supertag) {
+			count++
+		}
+	}
+	return count
+}
+
+// shapePick answers the shape a read decodes the attributes of a node of supertag through, or
+// refuses the node: pickShapeOf for a read of one struct's attributes, pickStoreShape for a read
+// of a node of any supertag.
+type shapePick func(supertag string) (attributeShape, error)
+
+// pickShapeOf is A's shape, for a supertag A declares.
+func pickShapeOf[A Attributes](supertag string) (attributeShape, error) {
+	shape := attributeShapeOf[A]{}
+	if !shape.declares(supertag) {
+		var undeclared A
+		return nil, fmt.Errorf("%T does not declare supertag %q", undeclared, supertag)
+	}
+	return shape, nil
+}
+
+// pickStoreShape is the shape of the struct of this package that declares supertag
+// (storeAttributeShapes).
+func pickStoreShape(supertag string) (attributeShape, error) {
+	for _, shape := range storeAttributeShapes {
+		if shape.declares(supertag) {
+			return shape, nil
+		}
+	}
+	return nil, fmt.Errorf("no attribute struct of graphstore declares supertag %q", supertag)
+}
+
+// decodeNodeAttributes decodes the attributes column of a node of supertag through the shape pick
+// answers for it: the one decode of every node read.
+func decodeNodeAttributes(pick shapePick, supertag string, raw []byte, allowUnknown bool) (Attributes, error) {
+	shape, err := pick(supertag)
+	if err != nil {
+		return nil, err
+	}
+	return shape.decode(raw, allowUnknown)
 }
 
 // AttributeReadOption changes how graph reads decode the attributes column.
@@ -309,20 +328,21 @@ func encodeAttributes(supertag string, attributes Attributes) ([]byte, error) {
 	if attributes == nil {
 		return []byte("{}"), nil
 	}
-	if _, anyShape := attributes.(AnyAttributes); anyShape || !attributes.HasSupertag(supertag) {
+	if !attributes.HasSupertag(supertag) {
 		return nil, fmt.Errorf("%T does not declare supertag %q", attributes, supertag)
 	}
 	return json.Marshal(attributes)
 }
 
 // carriedValues is each attribute the row of a node of supertag holds of attributes, by name: the
-// object encodeAttributes writes of them, each value as JSON reads it back.
-func carriedValues(supertag string, attributes Attributes) (map[string]any, error) {
+// object encodeAttributes writes of them, each value the string JSON reads back. A value that is
+// no string is refused.
+func carriedValues(supertag string, attributes Attributes) (map[string]string, error) {
 	encoded, err := encodeAttributes(supertag, attributes)
 	if err != nil {
 		return nil, err
 	}
-	var carried map[string]any
+	var carried map[string]string
 	if err := json.Unmarshal(encoded, &carried); err != nil {
 		return nil, err
 	}

@@ -335,7 +335,11 @@ func writtenNodes(t *testing.T, database *store.Store) []graphstore.Node {
 		case schemanodes.KindAttribute:
 			held, err = graphstore.NodesOfKind[schemanodes.AttributeAttributes](ctx, database.Pool, kind)
 		default:
-			held, err = graphstore.NodesOfKind[graphstore.AnyAttributes](ctx, database.Pool, kind)
+			var rows pgx.Rows
+			rows, err = database.Pool.Query(ctx, `select `+graphstore.NodeColumnsOf(`n`)+` from graph_nodes n where n.kind = $1`, kind)
+			if err == nil {
+				held, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphstore.Node, error) { return graphstore.ScanAnyNode(row) })
+			}
 		}
 		if err != nil {
 			t.Fatalf("read the %s nodes: %v", kind, err)

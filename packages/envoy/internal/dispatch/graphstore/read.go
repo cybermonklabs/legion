@@ -235,12 +235,27 @@ func History(ctx context.Context, q store.Queryer, fromKind, fromID, kind string
 }
 
 // ReadNode answers one node row, the projection of its tuples, and whether the store holds it.
+// Its attributes are decoded strictly into A (scanNode).
 func ReadNode[A Attributes](ctx context.Context, q store.Queryer, kind, id string, options ...AttributeReadOption) (Node, bool, error) {
-	node, err := scanNode[A](q.QueryRow(ctx, `
+	return readNode(ctx, q, kind, id, pickShapeOf[A], slices.Contains(options, AllowUnknownAttributes))
+}
+
+// ReadAnyNode is ReadNode of a node whose supertag the reader does not know in advance - a node a
+// request writes the state of by its address - its attributes decoded strictly into the struct of
+// this package that declares its supertag (storeAttributeShapes), as ReadNode of that struct
+// decodes them.
+func ReadAnyNode(ctx context.Context, q store.Queryer, kind, id string) (Node, bool, error) {
+	return readNode(ctx, q, kind, id, pickStoreShape, false)
+}
+
+// readNode is ReadNode and ReadAnyNode, each decoding the attributes through the shape pick
+// answers for the node's supertag (scanNode).
+func readNode(ctx context.Context, q store.Queryer, kind, id string, pick shapePick, allowUnknown bool) (Node, bool, error) {
+	node, err := scanNode(q.QueryRow(ctx, `
 		select `+nodeColumns+`
 		from graph_nodes
 		where kind = $1 and id = $2
-	`, kind, id), slices.Contains(options, AllowUnknownAttributes))
+	`, kind, id), pick, allowUnknown)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Node{}, false, nil
 	}
@@ -275,13 +290,15 @@ func NodesOfKind[A Attributes](ctx context.Context, q store.Queryer, kind string
 	return scanNodesOfKind[A](rows, kind, slices.Contains(options, AllowUnknownAttributes))
 }
 
-// QueueNodesOfKind queues NodesOfKind's read of kind, each node's attributes decoded strictly into
-// A, on batch, for a reader that sends it in one round trip beside reads of its own, and sets nodes
-// to what it answers once the caller's batch results are read (pgx.BatchResults.Close), which
-// answers its error.
-func QueueNodesOfKind[A Attributes](batch *pgx.Batch, kind string, nodes *[]Node) {
+// QueueNodesOfKind queues NodesOfKind's read of kind on batch, for a reader that sends it in one
+// round trip beside reads of its own, and sets nodes to what it answers once the caller's batch
+// results are read (pgx.BatchResults.Close), which answers its error. Each node's attributes are
+// decoded into A as NodesOfKind decodes them under the options options answers when this read's
+// result is read, after the result of every read queued before it on batch, so such a read can
+// decide them (pmdoc/schemanodes' StoreTypesIn reads the block schema's version so).
+func QueueNodesOfKind[A Attributes](batch *pgx.Batch, kind string, nodes *[]Node, options func() []AttributeReadOption) {
 	batch.Queue(nodesOfKind, kind).Query(func(rows pgx.Rows) error {
-		read, err := scanNodesOfKind[A](rows, kind, false)
+		read, err := scanNodesOfKind[A](rows, kind, slices.Contains(options(), AllowUnknownAttributes))
 		*nodes = read
 		return err
 	})
@@ -308,13 +325,13 @@ const nodesOfKind = `
 // planner proves the predicate of graph_tuples_as_of_in for an end the walk reads off a row it
 // reached, and walks that index from each such end. WriteState reads what stands beneath each node
 // it takes gone so, through withBeneath. Each node's attributes are read into the struct its
-// supertag has (AnyAttributes), so the write into gone writes them back as the store holds them.
+// supertag has (ScanAnyNode), so the write into gone writes them back as the store holds them.
 func nodesBeneath(ctx context.Context, q store.Queryer, kind, id string) ([]Node, error) {
 	rows, err := q.Query(ctx, nodesBeneathStatement, kind, id, StateGone)
 	if err != nil {
 		return nil, fmt.Errorf("read the nodes beneath %s/%s: %w", kind, id, err)
 	}
-	beneath, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Node, error) { return ScanNode[AnyAttributes](row) })
+	beneath, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Node, error) { return ScanAnyNode(row) })
 	if err != nil {
 		return nil, fmt.Errorf("read the nodes beneath %s/%s: %w", kind, id, err)
 	}
@@ -381,7 +398,7 @@ func scanNodesOfKind[A Attributes](rows pgx.Rows, kind string, allowUnknown bool
 	defer rows.Close()
 	var nodes []Node
 	for rows.Next() {
-		node, err := scanNode[A](rows, allowUnknown)
+		node, err := scanNode(rows, pickShapeOf[A], allowUnknown)
 		if err != nil {
 			return nil, err
 		}
@@ -399,13 +416,20 @@ func scanNodesOfKind[A Attributes](rows pgx.Rows, kind string, allowUnknown bool
 // A null project_key is the empty Project, and a null parties nil Parties. Its attributes are
 // decoded strictly into A (scanNode).
 func ScanNode[A Attributes](row pgx.Row, more ...any) (Node, error) {
-	return scanNode[A](row, false, more...)
+	return scanNode(row, pickShapeOf[A], false, more...)
 }
 
-// scanNode is ScanNode, its attributes decoded into A, or, for AnyAttributes, into the struct the
-// node's supertag has (decodeNodeAttributes); allowUnknown lets the decode skip a key A does not
-// declare (AllowUnknownAttributes).
-func scanNode[A Attributes](row pgx.Row, allowUnknown bool, more ...any) (Node, error) {
+// ScanAnyNode is ScanNode of a node whose supertag the reader does not know in advance, its
+// attributes decoded strictly into the struct of this package that declares its supertag, as
+// ReadAnyNode decodes them.
+func ScanAnyNode(row pgx.Row, more ...any) (Node, error) {
+	return scanNode(row, pickStoreShape, false, more...)
+}
+
+// scanNode is ScanNode and ScanAnyNode, its attributes decoded through the shape pick answers for
+// the node's supertag (decodeNodeAttributes); allowUnknown lets the decode skip a key the shape
+// does not declare (AllowUnknownAttributes).
+func scanNode(row pgx.Row, pick shapePick, allowUnknown bool, more ...any) (Node, error) {
 	var node Node
 	var attributes, madeBy []byte
 	var project *string
@@ -416,7 +440,7 @@ func scanNode[A Attributes](row pgx.Row, allowUnknown bool, more ...any) (Node, 
 	if project != nil {
 		node.Project = *project
 	}
-	decoded, err := decodeNodeAttributes[A](node.Supertag, attributes, allowUnknown)
+	decoded, err := decodeNodeAttributes(pick, node.Supertag, attributes, allowUnknown)
 	if err != nil {
 		return Node{}, fmt.Errorf("decode attributes of node %s/%s: %w", node.Kind, node.ID, err)
 	}

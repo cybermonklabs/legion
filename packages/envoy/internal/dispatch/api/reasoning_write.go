@@ -516,7 +516,7 @@ func writeNodeState(ctx context.Context, tx pgx.Tx, write nodeStateWrite) (graph
 	if _, err := lockIssueOwner(ctx, tx, write.issue); err != nil {
 		return graphstore.Node{}, "", err
 	}
-	node, held, err := graphstore.ReadNode[graphstore.AnyAttributes](ctx, tx, write.target.end.kind, write.target.end.id)
+	node, held, err := graphstore.ReadAnyNode(ctx, tx, write.target.end.kind, write.target.end.id)
 	switch {
 	case err != nil:
 		return graphstore.Node{}, "", err

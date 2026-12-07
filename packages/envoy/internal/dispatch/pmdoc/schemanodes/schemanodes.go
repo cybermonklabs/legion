@@ -120,23 +120,46 @@ func Read(ctx context.Context, db Beginner) (pmdoc.BlockSchema, error) {
 	}
 	// The transaction reads only, so its end is a rollback whatever happened.
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	var highest *int
-	if err := tx.QueryRow(ctx, `
+	var version int
+	batch := &pgx.Batch{}
+	queueSchemaVersion(batch, &version)
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return pmdoc.BlockSchema{}, err
+	}
+	return read(ctx, tx, version, schemaReadOptions(version))
+}
+
+// queueSchemaVersion queues on batch the read of the block schema's version - the highest version
+// a block type the store holds at any state but gone carries, 0 where it holds none - and sets
+// version to it once the batch's results are read, before the result of any read queued after it
+// on batch is read.
+func queueSchemaVersion(batch *pgx.Batch, version *int) {
+	batch.Queue(`
 		select max((attributes->>'version')::int)
 		from graph_nodes
 		where kind = $1 and state <> $2 and coalesce((attributes->>'block_type')::boolean, false)
-	`, KindSupertag, graphstore.StateGone).Scan(&highest); err != nil {
-		return pmdoc.BlockSchema{}, fmt.Errorf("read the block schema version: %w", err)
-	}
-	var version int
-	if highest != nil {
-		version = *highest
-	}
-	var options []graphstore.AttributeReadOption
+	`, KindSupertag, graphstore.StateGone).QueryRow(func(row pgx.Row) error {
+		var highest *int
+		if err := row.Scan(&highest); err != nil {
+			return fmt.Errorf("read the block schema version: %w", err)
+		}
+		if highest != nil {
+			*version = *highest
+		}
+		return nil
+	})
+}
+
+// schemaReadOptions is the options the supertag and attribute nodes of a store whose block schema
+// is at version are read under, by Read and StoreTypesIn alike. A version above the one this build
+// was built at is a store a newer build migrated, whose type nodes may carry a key this build does
+// not declare, so their read skips such a key (graphstore.AllowUnknownAttributes); at any other
+// version it is strict.
+func schemaReadOptions(version int) []graphstore.AttributeReadOption {
 	if version > pmdoc.BuiltSchemaVersion() {
-		options = []graphstore.AttributeReadOption{graphstore.AllowUnknownAttributes}
+		return []graphstore.AttributeReadOption{graphstore.AllowUnknownAttributes}
 	}
-	return read(ctx, tx, version, options)
+	return nil
 }
 
 type Beginner interface {

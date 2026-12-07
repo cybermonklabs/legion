@@ -217,7 +217,7 @@ func TestALensTakenGoneTakesItsFindingsAndRisksGone(t *testing.T) {
 	// stored is the state the store's row holds of the node it keys by kind and id.
 	stored := func(kind, id string) string {
 		t.Helper()
-		node, held, err := graphstore.ReadNode[graphstore.AnyAttributes](ctx, rig.database.Pool, kind, id)
+		node, held, err := graphstore.ReadAnyNode(ctx, rig.database.Pool, kind, id)
 		if err != nil || !held {
 			t.Fatalf("read %s %s: held %t, %v", kind, id, held, err)
 		}

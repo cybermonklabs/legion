@@ -333,7 +333,7 @@ func TestTheStaleLensSweepTakesTheStoreLockOrder(t *testing.T) {
 		t.Errorf("the stale lens sweep queued behind %s, want %s: the owner lock, the node rows in ascending (kind, id), then the state tuples", got, want)
 	}
 	for _, node := range []struct{ kind, id string }{{refs.BlockNodeKind, finding}, {graphstore.KindLens, lens}, {graphstore.KindRisk, risk}} {
-		held, _, err := graphstore.ReadNode[graphstore.AnyAttributes](ctx, database.Pool, node.kind, node.id)
+		held, _, err := graphstore.ReadAnyNode(ctx, database.Pool, node.kind, node.id)
 		if err != nil || held.State != graphstore.StateGone {
 			t.Errorf("after the sweep the node %s/%s is %+v (%v), want it gone: the run the test followed is not one that committed", node.kind, node.id, held, err)
 		}

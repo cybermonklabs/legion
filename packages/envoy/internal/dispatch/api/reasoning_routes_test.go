@@ -814,7 +814,7 @@ func TestAChildIsNeverWiderThanItsParent(t *testing.T) {
 	risk := map[string]any{"lens": hidden.Address, "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard."}
 	stored := func(kind, id string) string {
 		t.Helper()
-		node, held, err := graphstore.ReadNode[graphstore.AnyAttributes](context.Background(), rig.database.Pool, kind, id)
+		node, held, err := graphstore.ReadAnyNode(context.Background(), rig.database.Pool, kind, id)
 		if err != nil || !held {
 			t.Fatalf("read the stored visibility of %s %s: held %t, %v", kind, id, held, err)
 		}

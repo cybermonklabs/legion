@@ -18,10 +18,7 @@ const futureAttributeKey = "future_attribute_key"
 func TestEverySupertagHasATypedStruct(t *testing.T) {
 	ctx := context.Background()
 	pool := storetest.Open(t).Pool
-	shapes := [...]graphstore.Attributes{
-		graphstore.NoAttributes{}, graphstore.LensAttributes{}, graphstore.RiskAttributes{}, graphstore.ConstraintAttributes{},
-		graphstore.LensKindAttributes{}, graphstore.InteractionAttributes{}, SupertagAttributes{}, AttributeAttributes{},
-	}
+	shapes := [...]graphstore.Attributes{SupertagAttributes{}, AttributeAttributes{}}
 	rows, err := pool.Query(ctx, `
 		select name from (
 			select id as name from graph_nodes where kind = 'supertag'
@@ -37,7 +34,7 @@ func TestEverySupertagHasATypedStruct(t *testing.T) {
 		t.Fatalf("read the migrated store's supertags: %v, %v", names, err)
 	}
 	for _, name := range names {
-		var count int
+		count := graphstore.AttributeStructsDeclaring(name)
 		for _, shape := range shapes {
 			if shape.HasSupertag(name) {
 				count++
@@ -65,8 +62,7 @@ func TestEverySupertagHasATypedStruct(t *testing.T) {
 		case KindAttribute:
 			_, held, err = graphstore.ReadNode[AttributeAttributes](ctx, pool, node.Kind, node.ID)
 		default:
-			// Every other node is read into the struct graphstore holds for its supertag.
-			_, held, err = graphstore.ReadNode[graphstore.AnyAttributes](ctx, pool, node.Kind, node.ID)
+			_, held, err = graphstore.ReadAnyNode(ctx, pool, node.Kind, node.ID)
 		}
 		if err != nil || !held {
 			t.Errorf("read %s/%s (supertag %s): held %t, %v", node.Kind, node.ID, node.Supertag, held, err)
@@ -88,6 +84,23 @@ func TestANewerSchemaStoreInstallsAtTheBuiltVersion(t *testing.T) {
 	// The install can ignore the unknown key, but the ordinary graph read must still see it.
 	if _, _, err := graphstore.ReadNode[AttributeAttributes](ctx, pool, KindAttribute, "callout/kind"); err == nil || !strings.Contains(err.Error(), futureAttributeKey) {
 		t.Fatalf("read the unmodified row directly: %v, want an error naming %q", err, futureAttributeKey)
+	}
+}
+
+func TestStoreTypesInReadsAStoreANewerBuildMigrated(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	ctx := context.Background()
+	plantFutureSchemaAttribute(t, ctx, pool, "callout")
+	if err := InstallFromStore(ctx, pool); err != nil {
+		t.Fatalf("install the newer block schema: %v", err)
+	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := StoreTypesIn(ctx, tx); err != nil {
+		t.Fatalf("StoreTypesIn on a newer store: %v", err)
 	}
 }
 

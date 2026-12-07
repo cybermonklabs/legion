@@ -151,13 +151,13 @@ func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) e
 }
 
 // staleLenses reads the row of each stale lens that is not gone (refs.StaleSQL), as
-// graphstore.ScanNode reads a lens's row (graphstore.LensAttributes): each lens that records a
-// document's row (graphstore.AttributeArtifactID) whose row no longer stands at the address of the
-// document it stands on, with the key of the issue that address names, `<issue key>/<slug>`, whose
-// owner lock every writer under the lens takes (api's lockIssueOwner). Only a lens that records a
-// row can be stale itself, so the read keeps those before it walks; every node under one is stale
-// with it and is taken with it as graphstore.WriteState takes what stands beneath a node it takes
-// gone. It reads the lenses of the store, through the primary key of graph_nodes.
+// graphstore.ScanNode reads a node row: each lens that records a document's row
+// (graphstore.AttributeArtifactID) whose row no longer stands at the address of the document it
+// stands on, with the key of the issue that address names, `<issue key>/<slug>`, whose owner lock
+// every writer under the lens takes (api's lockIssueOwner). Only a lens that records a row can be
+// stale itself, so the read keeps those before it walks; every node under one is stale with it and
+// is taken with it as graphstore.WriteState takes what stands beneath a node it takes gone. It
+// reads the lenses of the store, through the primary key of graph_nodes.
 var staleLenses = `
 	select ` + graphstore.NodeColumnsOf(`stale`) + `, split_part(split_part(placed.to_id, '#', 1), '/', 1)
 	from graph_nodes stale

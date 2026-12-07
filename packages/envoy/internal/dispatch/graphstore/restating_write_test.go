@@ -218,7 +218,7 @@ func requireBaseLog(
 	state, visibility string, states, visibilities []string,
 ) {
 	t.Helper()
-	row, held, err := ReadNode[baseLogAttributes](ctx, database.Pool, node.Kind, node.ID)
+	row, held, err := ReadNode[authorOnlyTestAttributes](ctx, database.Pool, node.Kind, node.ID)
 	if err != nil || !held {
 		t.Fatalf("read node %s/%s: held %t, %v", node.Kind, node.ID, held, err)
 	}
@@ -248,13 +248,4 @@ func requireBaseLog(
 				node.Kind, node.ID, attribute.name, stated, attribute.want)
 		}
 	}
-}
-
-// baseLogAttributes is what requireBaseLog reads a row as: a node of a kind NoAttributes declares,
-// or of the kind this package's tests admit as one reserved for its author (authorOnlyTestKind),
-// neither of which carries an attribute.
-type baseLogAttributes struct{}
-
-func (baseLogAttributes) HasSupertag(name string) bool {
-	return name == authorOnlyTestKind || NoAttributes{}.HasSupertag(name)
 }

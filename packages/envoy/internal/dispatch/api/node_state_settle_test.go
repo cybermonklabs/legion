@@ -117,7 +117,7 @@ func storedNodeOf(t *testing.T, database *store.Store, address string) graphstor
 	if !ok {
 		t.Fatalf("decode the node address %s", address)
 	}
-	node, held, err := graphstore.ReadNode[graphstore.AnyAttributes](context.Background(), database.Pool, refs.StoredKindOf(kind), id)
+	node, held, err := graphstore.ReadAnyNode(context.Background(), database.Pool, refs.StoredKindOf(kind), id)
 	if err != nil || !held {
 		t.Fatalf("read the row of %s: held %t, %v", address, held, err)
 	}

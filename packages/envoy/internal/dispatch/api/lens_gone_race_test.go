@@ -22,7 +22,7 @@ func holdGone(t *testing.T, rig reasoningRig, name string, target stateTarget, p
 		t.Fatalf("begin the gone of %s: %v", target.address, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	held, found, err := graphstore.ReadNode[graphstore.AnyAttributes](ctx, tx, target.end.kind, target.end.id)
+	held, found, err := graphstore.ReadAnyNode(ctx, tx, target.end.kind, target.end.id)
 	if err != nil || !found {
 		t.Fatalf("read the %s %s: found %t, %v", target.kind, target.address, found, err)
 	}

@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// authorOnlyTestAttributes is what a node of authorOnlyTestKind carries: no attribute.
-type authorOnlyTestAttributes struct{}
-
-func (authorOnlyTestAttributes) HasSupertag(name string) bool { return name == authorOnlyTestKind }
-
 // TestTheStoreRefusesAuthorOnAKindItDoesNotAdmit holds every node write of the store to the kinds
 // the read registry admits as ones that may hold a node reserved for its author
 // (spec requirement r-node-visibility): a node at visibility author of any other kind

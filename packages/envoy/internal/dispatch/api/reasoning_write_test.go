@@ -98,7 +98,7 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 	}
 	requireNode := func(t *testing.T, kind, id, visibility string, madeBy model.Actor) graphstore.Node {
 		t.Helper()
-		node, found, err := graphstore.ReadNode[graphstore.AnyAttributes](ctx, database.Pool, kind, id)
+		node, found, err := graphstore.ReadAnyNode(ctx, database.Pool, kind, id)
 		if err != nil || !found {
 			t.Fatalf("read %s/%s: found %t, %v", kind, id, found, err)
 		}
@@ -312,7 +312,7 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 			{finding, map[string]string{graphstore.AttributeText: "The index is the risk."}},
 		} {
 			node := written.node
-			stored, found, err := graphstore.ReadNode[graphstore.AnyAttributes](ctx, database.Pool, node.kind, node.id)
+			stored, found, err := graphstore.ReadAnyNode(ctx, database.Pool, node.kind, node.id)
 			if err != nil || !found {
 				t.Fatalf("read %s/%s: found %t, %v", node.kind, node.id, found, err)
 			}
@@ -405,7 +405,7 @@ func requireFarEnds(t *testing.T, database *store.Store, kind, id, tupleKind str
 // nodeHeld is whether the store holds the node kind/id, at any state.
 func nodeHeld(t *testing.T, database *store.Store, kind, id string) bool {
 	t.Helper()
-	_, found, err := graphstore.ReadNode[graphstore.AnyAttributes](context.Background(), database.Pool, kind, id)
+	_, found, err := graphstore.ReadAnyNode(context.Background(), database.Pool, kind, id)
 	if err != nil {
 		t.Fatalf("read %s/%s: %v", kind, id, err)
 	}

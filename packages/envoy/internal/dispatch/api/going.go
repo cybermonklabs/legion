@@ -832,11 +832,11 @@ func goRunGone(ctx context.Context, pool *store.Pool, id string) (goingRunGone, 
 	}
 	// lockGoingRun answers nil only where this transaction holds the node's row, so the read below
 	// finds it.
-	node, _, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, tx, graphstore.KindInteraction, id)
+	node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, tx, graphstore.KindInteraction, id)
 	if err != nil {
 		return goingRunGone{}, err
 	}
-	if attributes, _ := node.Attributes.(graphstore.InteractionAttributes); attributes.Source != graphstore.SourceGoingRequests {
+	if !held || node.Attributes.(graphstore.InteractionAttributes).Source != graphstore.SourceGoingRequests {
 		return goingRunGone{}, nil
 	}
 	var done goingRunGone
