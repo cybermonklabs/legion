@@ -105,7 +105,8 @@ type ObservedInputs struct {
 // role whose phase entry and given entry each issue's view carries is the role that works its
 // current phase (its running step's open run there, record.Issue.RunWorkerAt, or the role of
 // that phase on today's line where none runs), the phase entry is the one that role's open run
-// raised, and the two handshake times beside them are that role's claim's,
+// raised, or the architect's own phases row's, since the architect runs no step, and the two
+// handshake times beside them are that role's claim's,
 // but for a tree's own root, whose times are its architect's claim's in every phase
 // (supervise.Claim.Handshake).
 func Project(ctx context.Context, in Inputs) (api.State, error) {
@@ -388,8 +389,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// since that role keeps its entry and is sent nothing.
 		// The phase entry is the one the start of that role's open run raised (record.Run.Entry,
 		// record.RunOfRole, the run whose claim's given entry is read beside it), and 0 where the
-		// role works no open run: a role no start has opened a run for, the architect at
-		// admitted among them.
+		// role works no open run. The architect runs no step and its entry stays on its own phases
+		// row (spec R17): it is read there, at admitted and at its acceptance alike, whose run's
+		// start raises no entry.
 		role := issue.RunWorkerAt(runs, "", issue.Phase)
 		workerEntry := func(role claim.Role) claimEntry {
 			if run, works := record.RunOfRole(runs, issue.Key, role); works {
@@ -405,7 +407,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			}
 			return entries[token]
 		}
-		if role != "" {
+		if role == claim.RoleArchitect {
+			view.PhaseEntry, view.GivenEntry = record.PhaseRowOf(rows, role).Entry, workerEntry(role).given
+		} else if role != "" {
 			run, _ := record.RunOfRole(runs, issue.Key, role)
 			view.PhaseEntry, view.GivenEntry = run.Entry.Entry, workerEntry(role).given
 		}

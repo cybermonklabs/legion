@@ -162,8 +162,8 @@ func putOwnerClaim(t *testing.T, st *store.Store, token claim.Token, tree, issue
 func seedAcceptanceRun(t *testing.T, pool *store.Pool, key, task string, starts int64, agent claim.Token, run record.StepRun, started time.Time) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `insert into step_starts (issue, generation, task, kind, place, starts, claim, run, started_at,
-		record, entry, branch)
-		values ($1, 1, $2, 'step', 5, $3, $4, $5, $6, jsonb_build_object('generation', 1), 0, 'legion/' || $1)`,
+		record, entry, branch, role)
+		values ($1, 1, $2, 'step', 5, $3, $4, $5, $6, jsonb_build_object('generation', 1), 0, 'legion/' || $1, 'architect')`,
 		key, task, starts, string(agent), string(run), started); err != nil {
 		t.Fatalf("seed run %d of %s's acceptance: %v", starts, key, err)
 	}

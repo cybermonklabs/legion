@@ -192,8 +192,8 @@ func stepVariantWayBackProblems(t *testing.T, block string) []string {
 	}
 	for _, issue := range issues {
 		start := stepVariantKeptStart()
-		if _, err := store.Pool().Exec(ctx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch)
-			values ($1, 1, $2, $3, $4, 1, $5, $6, 'open', $7, 0, 'legion/' || $1)`, issue, start.Task, start.Kind, start.Step, start.Agent, start.StartedAt, kept); err != nil {
+		if _, err := store.Pool().Exec(ctx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
+			values ($1, 1, $2, $3, $4, 1, $5, $6, 'open', $7, 0, 'legion/' || $1, $8)`, issue, start.Task, start.Kind, start.Step, start.Agent, start.StartedAt, kept, start.Role); err != nil {
 			t.Fatalf("keep the start of %s: %v", issue, err)
 		}
 	}

@@ -113,7 +113,7 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 // work the implementer's step. A later change of the role's run does not move it, and the pause's
 // read of the row names the same claim (record's pauseHeldClaim). For a hook prompt and a
 // phase-ended message it is the claim of the open run the row's role works (pods.RunRoleSQL, the
-// rule record.Run.Role reads, and workflow's roleWorker), the first in task order, else the role's
+// role record.Run.Role reads, and workflow's roleWorker), the first in task order, else the role's
 // own claim, whose token names the role's own agent (claim.NewToken, `legion-<project>-<issue,
 // lower case>-<role>`), whatever role that claim is on now. A claim takes the role of each step its
 // agent runs, so a claim on the row's role need not be the claim the row reaches: a row whose
@@ -1124,7 +1124,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 }
 
 // runWorkers is the claim of each open run of issue as tx reads it, keyed by the role that works
-// the run (pods.RunRoleSQL, the rule record.Run.Role reads), the first in task, kind and place
+// the run (pods.RunRoleSQL, the role record.Run.Role reads), the first in task, kind and place
 // order where a role works two, and nil where the issue has none open. The idle view carries them
 // (pods.IdleView.Runs), and the worker of a role's step is the claim of the open run the role works,
 // as every reader of a role's worker reads it (workflow's roleWorker).

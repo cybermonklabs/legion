@@ -124,11 +124,11 @@ var (
 func (s rollBackStore) row(key, kind string, place int, run string) {
 	s.t.Helper()
 	at := fmt.Sprintf("%s %d", kind, place)
-	s.exec(fmt.Sprintf(`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch)
+	s.exec(fmt.Sprintf(`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
 		values ('%[1]s', 1, 'default', '%[2]s', %[3]d, 2, 'agent of %[1]s', '2026-11-17T01:00:00Z', '%[4]s',
 		jsonb_strip_nulls(jsonb_build_object('id', md5('%[1]s %[2]s %[3]d')::uuid, 'task', 'default', 'step', %[3]d, 'kind', '%[2]s',
 			'role', '%[5]s', 'type', nullif('%[6]s', ''), 'agent', 'agent of %[1]s', 'generation', 1, 'started_at', '2026-11-17T01:00:00Z')),
-		0, 'legion/%[1]s')`,
+		0, 'legion/%[1]s', case when '%[2]s' = 'step' and %[3]d = 5 then 'architect' else '%[5]s' end)`,
 		key, kind, place, run, stepRole[at], stepType[at]))
 }
 
@@ -636,9 +636,9 @@ func TestTheWayBackOfTheStepRecordsKeepsEveryOtherRow(t *testing.T) {
 	for _, seed := range []string{
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 			values ('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'testing', 1, 'testing', 'A', 1)`,
-		`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch)
-			values ('LEGION-208', 1, 'default', 'step', 3, 4, 'legion-legion-legion-208-tester', '2026-11-17T01:00:00Z', 'open', '{"id": "kept"}', 3, 'legion/LEGION-208'),
-			('LEGION-208', 1, 'default', 'step', 2, 2, 'legion-legion-legion-208-implementer', '2026-11-17T00:00:00Z', 'ended', null, 2, 'legion/LEGION-208')`,
+		`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
+			values ('LEGION-208', 1, 'default', 'step', 3, 4, 'legion-legion-legion-208-tester', '2026-11-17T01:00:00Z', 'open', '{"id": "kept"}', 3, 'legion/LEGION-208', 'tester'),
+			('LEGION-208', 1, 'default', 'step', 2, 2, 'legion-legion-legion-208-implementer', '2026-11-17T00:00:00Z', 'ended', null, 2, 'legion/LEGION-208', 'implementer')`,
 		`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 			('step_record', 'LEGION-208', '{"id": "a start not yet written"}', 3, now() + interval '1 minute', 'Dispatch answered 503'),
 			('supervise', 'LEGION-208', '{"op": "start"}', 0, now(), ''),

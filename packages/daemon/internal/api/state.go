@@ -1001,7 +1001,8 @@ type Issue struct {
 	// PhaseEntry is the number of the phase entry the role of the issue's current phase stands on,
 	// the entry the start of that role's open run raised (record.Run.Entry; the role is
 	// record.Issue.RunWorkerAt's at that phase: the role of its running step's open run, at step
-	// the role of the running step, StepRole, and the architect at admitted), and GivenEntry the
+	// the role of the running step, StepRole), or, for the architect, which runs no step, the entry
+	// of its own phases row, and GivenEntry the
 	// entry of the last task that role's claim was queued (supervise.Claim.GivenEntry). The daemon
 	// sends the entry's own work to a role whose given number is below the entry its row names, on
 	// every admission pass and on a sweep of its own each minute (workflow.OwedEntry, admit's
@@ -1015,7 +1016,7 @@ type Issue struct {
 	// written for one would never close. GivenEntry alone is absent where it is 0, which is a role
 	// the daemon holds no claim row of — the start is what creates the claim — and one whose claim
 	// has been queued no task carrying an entry; PhaseEntry alone is absent where it is 0, a role
-	// that works no open run there, the architect at admitted among them. They are keys of the
+	// that works no open run there and a role no entry was raised for. They are keys of the
 	// issue and not of PhaseView because a phases row exists for a role whose claim row does not,
 	// where PhaseView.Claim is a required value no reader parses empty.
 	PhaseEntry int64 `json:"phaseEntry,omitempty"`

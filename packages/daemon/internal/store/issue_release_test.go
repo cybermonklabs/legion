@@ -18,11 +18,18 @@ import (
 
 // seedRunningRoot is the state an idle release binds to, and the opposite of a close's: the
 // root's issue row in the workflow at generation, not lingering, standing in implementing as its
-// walk leaves it there (putRunIssue): the task default at the implementer's step, the planner's
-// run ended and the implementer's run open.
+// walk leaves it there (seedRunningRootAt): the task default at the implementer's step, the
+// planner's run ended and the implementer's run open.
 func seedRunningRoot(t *testing.T, store *Store, generation int) {
 	t.Helper()
-	putRunIssue(t, store, record.Issue{Key: rootIssue, Tree: rootIssue, Project: "LEGION", Title: "root", Phase: phase.Implementing,
+	seedRunningRootAt(t, store, generation, phase.Implementing)
+}
+
+// seedRunningRootAt is seedRunningRoot standing at at (putRunIssue): on the task default where the
+// generation has no plan rows, and in the plan a test wrote first otherwise.
+func seedRunningRootAt(t *testing.T, store *Store, generation int, at phase.Phase) {
+	t.Helper()
+	putRunIssue(t, store, record.Issue{Key: rootIssue, Tree: rootIssue, Project: "LEGION", Title: "root", Phase: at,
 		Generation: uint64(generation), Status: "in_progress", Rank: "A", LastDispatchSeq: 1})
 }
 
@@ -30,10 +37,16 @@ func seedRunningRoot(t *testing.T, store *Store, generation int) {
 // shape a release authorizes and a close does not.
 func openRunningTree(t *testing.T, store *Store) {
 	t.Helper()
+	openRunningTreeAt(t, store, phase.Implementing)
+}
+
+// openRunningTreeAt is openRunningTree with its root standing at at (seedRunningRootAt).
+func openRunningTreeAt(t *testing.T, store *Store, at phase.Phase) {
+	t.Helper()
 	if _, err := store.OpenTreeLifecycle(context.Background(), "legion", rootIssue, "workflow"); err != nil {
 		t.Fatalf("open lifecycle of %s: %v", rootIssue, err)
 	}
-	seedRunningRoot(t, store, 1)
+	seedRunningRootAt(t, store, 1, at)
 }
 
 // markRelease is the mark ReleaseIdleIssue leaves, written by hand so a fence can be tested on

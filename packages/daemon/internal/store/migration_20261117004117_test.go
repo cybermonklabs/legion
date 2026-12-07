@@ -21,8 +21,8 @@ func TestStepStartsRefusesAPlaceNoStepHas(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 	insert := func(task, kind string, place, starts int) error {
-		_, err := store.Pool().Exec(ctx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, run, entry, branch)
-			values ('LEGION-208', 1, $1, $2, $3, $4, 'legion-legion-legion-208-implementer', 'ended', 0, 'legion/LEGION-208')`, task, kind, place, starts)
+		_, err := store.Pool().Exec(ctx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, run, entry, branch, role)
+			values ('LEGION-208', 1, $1, $2, $3, $4, 'legion-legion-legion-208-implementer', 'ended', 0, 'legion/LEGION-208', 'implementer')`, task, kind, place, starts)
 		return err
 	}
 	for _, taken := range []struct {
@@ -51,8 +51,8 @@ func TestStepStartsRefusesAPlaceNoStepHas(t *testing.T) {
 		}
 	}
 	var pgErr *pgconn.PgError
-	if _, err := store.Pool().Exec(ctx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, run, entry, branch)
-		values ('LEGION-208', 1, 'default', 'step', 2, 1, '', 'ended', 0, 'legion/LEGION-208')`); !errors.As(err, &pgErr) || pgErr.Code != "23514" {
+	if _, err := store.Pool().Exec(ctx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, run, entry, branch, role)
+		values ('LEGION-208', 1, 'default', 'step', 2, 1, '', 'ended', 0, 'legion/LEGION-208', 'implementer')`); !errors.As(err, &pgErr) || pgErr.Code != "23514" {
 		t.Errorf("a run of no claim = %v; want the table's check to refuse it (23514)", err)
 	}
 }

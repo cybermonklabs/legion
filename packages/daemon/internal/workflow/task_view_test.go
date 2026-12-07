@@ -162,10 +162,9 @@ func TestATaskThatPassesItsLastStepIsDoneAndTheIssueGoesOn(t *testing.T) {
 // in_progress, over the needs_review it showed; and a's implementation that passes takes a to its
 // review and leaves the issue in implementing, where b now stands, writing no needs_review.
 //
-// The fault it catches is the issue that takes one task's phase as its own (its control: the
-// transition's write of the copy read for the task with the store's PutIssue, which its refusal of
-// such a copy refuses; and with that refusal taken off as well, the issue reads reviewing, a's
-// phase, after a's move).
+// The fault it catches is the issue that takes one task's phase as its own (its control: putScope
+// writing the issue at the moving task's own standing, TaskScope.standing, in place of where its
+// tasks put it, tasksStanding, under which the issue reads reviewing, a's phase, after a's move).
 func TestAWriteOfAViewWritesTheIssuesDerivedPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

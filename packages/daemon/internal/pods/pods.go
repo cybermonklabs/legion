@@ -236,14 +236,15 @@ func StartWaitsForPodSQL(row string) string {
 
 // StepRoleSQL is the role of the step an issue stands at, over key and generation, SQL expressions
 // of the issue's key and of its run's generation, read from the issue's step-run rows
-// (step_starts): the role that works the run (RunRoleSQL) of the open run of a step (kind 'step')
-// of that generation, the first in task id order, since a held task's run stays open while its
-// hold stands; else the latest run of the step a stopped task stands at (plan_tasks.state
-// 'stopped', at its place), whose run its stop ended, since a stopped task keeps its place; and
-// the empty string where the generation holds no such run: no act yet, a step that waits for its
-// agent, whose run its delivered start opens (nothing of it has started, as the issue's running
-// steps leave it out, RunningColumn), its retro or its merge. The subquery finds one row at most
-// whatever the plan's count of tasks.
+// (step_starts): the role the run's step runs as (RunRoleSQL), which the run stores, of the open
+// run of a step (kind 'step') of that generation, the first in task id order, since a held task's
+// run stays open while its hold stands; else the latest run of the step a stopped task stands at
+// (plan_tasks.state 'stopped', at its place), whose run its stop ended, since a stopped task keeps
+// its place; and the empty string where the generation holds no such run: no act yet, a step that
+// waits for its agent, whose run its delivered start opens (nothing of it has started, as the
+// issue's running steps leave it out, RunningColumn), its retro or its merge. The subquery finds
+// one row at most whatever the plan's count of tasks. A later version of the plan that puts
+// another role at the run's place, or takes its step off the line, leaves the run's role as it is.
 //
 // It is the one function of that role, and both its readers embed this text: the issue's own read,
 // which computes the role the state route serves (record's observedStepRoleColumn,
@@ -258,21 +259,27 @@ func StepRoleSQL(key, generation string) string {
 		order by r.run = 'open' desc, r.task, r.starts desc limit 1), '')`
 }
 
-// RunRoleSQL is the role that works a run of a step, over row, the SQL name of its step_starts
-// row: the merger for a merge, the implementer for a retro, the issue's own architect for a step of
-// the key owner (the owner's acceptance, record.OwnerClaim), and the role of the plan_steps row at
-// the run's place at its generation otherwise; the empty string for a step no plan step names.
+// RunRoleSQL is the role a run's step runs as, over row, the SQL name of its step_starts row: the
+// role the run stores (step_starts.role), which the statement that inserts the run writes from the
+// plan rows in force at its start and no write changes after (record.Postgres.StartRun, by the
+// database function step_run_role of store migration 20261207052831, the one statement of the rule
+// record.PlaceRole states): the merger for a merge, the implementer for a retro, the issue's own
+// architect for a step of the key owner (the owner's acceptance, record.OwnerClaim), the role of the
+// plan step at the run's place otherwise, and on the task default of a generation with no plan rows
+// the role of its place on today's line. A later version of the plan that puts another role at the
+// run's place, or takes its step off the line, so leaves the run the role it ran as: the claim
+// cannot give it, since the agent of a key on a step of one role can run a step of another. It is
+// the empty string for a run no plan step named when that migration filled it.
 //
-// It is the one statement of that rule, and every reader of it embeds this text: the record's read
-// of a run (record.Run.Role), and through it the open run of a role (record.Postgres.OpenRunOfRole),
-// and the store's idle view of the claims that work the open runs of an issue (store's runWorkers,
-// IdleView.Runs) and of the claim a kept message is for (store's heldMessageForNoClaimThisPodAnswers).
-// It lives here because store and record import neither each other, and both import this package.
+// It is the one read of that role, and every reader of it embeds this text: the record's read of a
+// run (record.Run.Role), and through it the open run of a role (record.Postgres.OpenRunOfRole) and
+// the phase of a run (record.Postgres.RunPhase, StepStands), the step role of an issue
+// (StepRoleSQL), and the store's idle view of the claims that work the open runs of an issue
+// (store's runWorkers, IdleView.Runs) and of the claim a kept message is for (store's
+// heldMessageForNoClaimThisPodAnswers). It lives here because store and record import neither each
+// other, and both import this package.
 func RunRoleSQL(row string) string {
-	return `(case ` + row + `.kind when 'merge' then 'merger' when 'retro' then 'implementer' else coalesce(
-		(select case when step.agent_key = 'owner' then 'architect' else step.role end from plan_steps step
-			where step.issue = ` + row + `.issue and step.generation = ` + row + `.generation and step.task = ` + row + `.task
-			and step.position = ` + row + `.place), '') end)`
+	return row + `.role`
 }
 
 // RunningRow is one task of an issue's plan rows as the read of its steps gives it (RunningColumn,

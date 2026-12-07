@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
 // runStart is the start of a run of place by agent at at, at generation 1, raising no entry, whose
@@ -413,6 +415,85 @@ func TestTheRunOfAClaimIsItsOpenRunElseItsLatestAtTheGeneration(t *testing.T) {
 		if run, ran := ofClaim(tx, 1, "legion-legion-legion-1-tester"); ran {
 			t.Fatalf("the run of a claim that ran nothing = %+v, want none", run.Ref)
 		}
+	})
+}
+
+// A run keeps the role its step ran as, which its start wrote from the plan rows in force then
+// (StartRun), whatever a later version of the plan does to its place: version 1 of LEGION-1's plan
+// puts the tester at step 2 of task a, whose start opens the tester's run; version 2 puts the
+// reviewer at that place and the tester after it, and version 3 takes the place off the task's
+// line. Through each version the run reads the tester as its role (Run.Role), it is the open run
+// of the tester's role and of no reviewer's (OpenRunOfRole), the tester's completion is of testing
+// (RunPhase), the step stands at testing and not at reviewing (StepStands), and the issue's step
+// role is the tester (pods.StepRoleSQL); and once the run has ended, a late completion of it is
+// still of testing.
+//
+// The fault it catches is a reader of the role of a run that takes the plan rows in force rather
+// than the run's own role (its control: internal/pods/pods.go's RunRoleSQL body
+// "return row + `.role`" read as
+// "return `step_run_role(` + row + `.issue, ` + row + `.generation, ` + row + `.task, ` + row + `.kind, ` + row + `.place)`",
+// under which the run reads the reviewer once version 2 is in force).
+func TestARunKeepsItsRoleWhenALaterVersionChangesItsPlace(t *testing.T) {
+	st := migratedStore(t)
+	store := NewStore()
+	const tester claim.Token = "legion-legion-legion-1-tester"
+	testing2 := StepPlace{Task: "a", Kind: PlaceStep, Place: 2}
+	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
+	// give writes version of LEGION-1's plan at generation 1: its one task a, running at step 2,
+	// with a step of each of roles in order.
+	give := func(tx pgx.Tx, version int, roles ...string) {
+		t.Helper()
+		v := PlanVersion{Issue: "LEGION-1", Generation: 1, Version: version, ArtifactID: "doc", Source: PlanSourceOwner,
+			GivenBy: "legion-legion-legion-1-architect", GivenAt: at}
+		task := PlanTask{Issue: "LEGION-1", Generation: 1, Task: "a", PlanVersion: version, BlockText: "Build the widget.", State: TaskRunning,
+			Place: TaskPlace{Kind: PlaceStep, Position: 2}}
+		steps := make([]PlanStep, len(roles))
+		for i, role := range roles {
+			steps[i] = PlanStep{Issue: "LEGION-1", Generation: 1, Task: "a", Position: i + 1, Role: role, Type: BuiltinDeployment.Roles[role].Type}
+		}
+		must(t, store.PutPlan(t.Context(), tx, v, []PlanTask{task}, steps))
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		give(tx, 1, "implementer", "tester", "reviewer")
+		run := start(t, tx, "LEGION-1", testing2, tester, at)
+		reads := func(when string, open bool) {
+			t.Helper()
+			latest, ran, err := store.LatestRun(t.Context(), tx, "LEGION-1", testing2)
+			if err != nil || !ran || latest.Ref != run.Ref || latest.Role != claim.RoleTester {
+				t.Fatalf("the run of task a's step 2 %s = %+v of %q, %t, %v; want the tester's run %+v, of the tester", when, latest.Ref, latest.Role, ran, err, run.Ref)
+			}
+			if p, ran, err := store.RunPhase(t.Context(), tx, "LEGION-1", 1, tester); err != nil || !ran || p != phase.Testing {
+				t.Fatalf("the phase of the tester's completion %s = %q, %t, %v; want testing, the phase its run ran as", when, p, ran, err)
+			}
+			if !open {
+				return
+			}
+			for p, want := range map[phase.Phase]bool{phase.Testing: true, phase.Reviewing: false} {
+				if stands, err := store.StepStands(t.Context(), tx, "LEGION-1", 1, tester, p); err != nil || stands != want {
+					t.Fatalf("whether the tester's step stands at %s %s = %t, %v; want %t", p, when, stands, err, want)
+				}
+			}
+			for role, want := range map[claim.Role]bool{claim.RoleTester: true, claim.RoleReviewer: false} {
+				if got, ran, err := store.OpenRunOfRole(t.Context(), tx, "LEGION-1", role); err != nil || ran != want || ran && got.Ref != run.Ref {
+					t.Fatalf("the %s's open run %s = %+v, %t, %v; want the tester's run: %t", role, when, got.Ref, ran, err, want)
+				}
+			}
+			var role string
+			if err := tx.QueryRow(t.Context(), `select `+pods.StepRoleSQL("$1::text", "$2::bigint"), "LEGION-1", int64(1)).Scan(&role); err != nil ||
+				role != string(claim.RoleTester) {
+				t.Fatalf("the step role of LEGION-1 %s = %q, %v; want the tester, its open run's", when, role, err)
+			}
+		}
+		reads("at its start", true)
+		if run.Role != claim.RoleTester {
+			t.Fatalf("the start answered the run of %q, want the tester's, the role of its place in version 1", run.Role)
+		}
+		give(tx, 2, "implementer", "reviewer", "tester")
+		reads("once version 2 puts the reviewer at its place", true)
+		give(tx, 3, "implementer")
+		reads("once version 3 takes its place off the task's line", true)
+		end(t, tx, run.Ref)
+		reads("once it ended", false)
 	})
 }
 

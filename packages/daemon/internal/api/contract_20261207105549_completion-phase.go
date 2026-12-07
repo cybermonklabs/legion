@@ -7,11 +7,12 @@ import "github.com/sjawhar/legion/daemon/internal/phase"
 // gains `completionPhase` (`api.Issue.CompletionPhase`): the phase of the run that claim runs, or
 // last ran, at the issue's generation (record.Store.RunPhase), read as the phase of that run's
 // place on its task's line: `retro` at a retro, `merging` at a merge, and at a step the phase the
-// plan step's role runs as, `planning`, `implementing`, `testing` or `reviewing`, `accepting` for
-// the key owner's acceptance, and `step` for a role the deployment defines. It is absent where the
-// caller names no claim, where the claim it names runs no run at the issue's generation, and from
-// every issue of `GET /legion/v1/state`, which names no claim. The completion route reads a
-// completion against that same phase (`POST /legion/v1/handoff/complete`, answerCompletion), and
+// role the run started as runs as, `planning`, `implementing`, `testing` or `reviewing`,
+// `accepting` for the key owner's acceptance, and `step` for a role the deployment defines. It is
+// absent where the caller names no claim, where the claim it names runs no run at the issue's
+// generation, and from every issue of `GET /legion/v1/state`, which names no claim. The completion
+// route reads a completion against that same phase (`POST /legion/v1/handoff/complete`,
+// answerCompletion), and
 // so does the workflow (its reportedPhase). Why: a phase the issue's phase and the claim's role
 // alone decided (phase.Of, and pi-shared's completedPhase, which mirrored it) is no answer for an
 // issue whose plan runs several tasks, nor for a role that works more than one step of a plan; the

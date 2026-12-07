@@ -10,25 +10,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // Each issue carries the entry the role of its current phase stands on and the entry that role
 // was given, in every shape the claim of that role can be in: a live claim level with its entry,
 // a claim the daemon suspended behind it, a retired claim behind it, and a role the daemon holds
-// no claim row of at all, which was given nothing. The given number is the claim's and not the
-// phases row's: LEGION-30's row names a token of an earlier run, and the number served is the
-// one held by the claim of the worker on that role's step (record.WorkerClaim), here the role's
-// own claim, since no row runs a step of a plan; that is the claim the admission pass weighs
-// (admit's resumeSlottedWorkers).
+// no claim row of at all, which was given nothing. The entry is the one the start of that role's
+// open run raised (record.Run.Entry), the start that raised the role's row to the same number, so
+// the store holds that run beside the rows (storedRuns). The given number is the claim's and not
+// the phases row's: LEGION-30's row names a token of an earlier run, and the number served is the
+// one held by the claim of that open run (record.RunOfRole), here the role's own claim, which the
+// start names; that is the claim the admission pass weighs (admit's resumeSlottedWorkers).
 //
 // The row of a role the issue has moved past is read by nothing: LEGION-20's planner stands on
-// an entry of its own and the issue's view carries its implementer's. At step the two numbers are
-// the role's of the issue's running step, which the plan names and no phase does: LEGION-70's
-// checker.
+// an entry of its own, whose run the move ended, and the issue's view carries its implementer's.
+// At step the two numbers are the role's of the issue's running step, which the plan names and
+// no phase does: LEGION-70's checker.
 func TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven(t *testing.T) {
 	const project = "LEGION"
 	issue := func(key string, p phase.Phase, status string) record.Issue {
@@ -60,6 +62,20 @@ func TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven(t *testing.T) {
 			"LEGION-60": {{Issue: "LEGION-60", Role: claim.RoleImplementer, Claim: realToken("LEGION-60", claim.RoleImplementer), Entry: 5}},
 			"LEGION-70": {{Issue: "LEGION-70", Role: "checker", Claim: realToken("LEGION-70", "checker"), Entry: 2}},
 		},
+		runs: storedRuns(t,
+			openRun{key: "LEGION-20", task: "a", line: []claim.Role{claim.RolePlanner, claim.RoleImplementer}, place: 2,
+				token: realToken("LEGION-20", claim.RoleImplementer), entry: 4},
+			openRun{key: "LEGION-30", task: "a", line: []claim.Role{claim.RoleImplementer, claim.RoleTester}, place: 2,
+				token: realToken("LEGION-30", claim.RoleTester), entry: 3},
+			openRun{key: "LEGION-40", task: "a", line: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, place: 2,
+				token: realToken("LEGION-40", claim.RoleReviewer), entry: 2},
+			openRun{key: "LEGION-50", task: "a", line: []claim.Role{claim.RolePlanner, claim.RoleImplementer}, place: 1,
+				token: realToken("LEGION-50", claim.RolePlanner), entry: 1},
+			// A hold keeps the run of the step it holds open.
+			openRun{key: "LEGION-60", task: "a", line: []claim.Role{claim.RolePlanner, claim.RoleImplementer}, place: 2,
+				token: realToken("LEGION-60", claim.RoleImplementer), entry: 5},
+			openRun{key: "LEGION-70", task: "a", line: []claim.Role{"checker"}, place: 1, token: realToken("LEGION-70", "checker"), entry: 2},
+		),
 	}
 	claims := []supervise.Claim{
 		{Token: realToken("LEGION-20", claim.RolePlanner), Issue: "LEGION-20", Role: claim.RolePlanner, State: supervise.StateIdle,
@@ -252,6 +268,20 @@ func TestARootCarriesItsArchitectHandshakeOfThisRunInEveryPhase(t *testing.T) {
 			"LEGION-100": {row("LEGION-100", claim.RoleImplementer, 2)},
 			"LEGION-110": {row("LEGION-110", claim.RoleImplementer, 1)},
 		},
+		// The open run of each phase role's step, whose start raised its row's entry. The architect
+		// has none whose start raised its entry, which stays on its row alone: it runs no step at
+		// admitted, and the start of its acceptance raises none.
+		runs: storedRuns(t,
+			openRun{key: "LEGION-72", generation: 2, task: "a", line: []claim.Role{claim.RolePlanner, claim.RoleImplementer}, place: 1,
+				token: realToken("LEGION-72", claim.RolePlanner), entry: 1},
+			openRun{key: "LEGION-74", generation: 2, task: "a", line: []claim.Role{claim.RolePlanner, claim.RoleImplementer}, place: 1,
+				token: realToken("LEGION-74", claim.RolePlanner), entry: 1},
+			// A hold keeps the run of the step it holds open.
+			openRun{key: "LEGION-100", generation: 2, task: "a", line: []claim.Role{claim.RolePlanner, claim.RoleImplementer}, place: 2,
+				token: realToken("LEGION-100", claim.RoleImplementer), entry: 2},
+			openRun{key: "LEGION-110", generation: 2, task: "a", line: []claim.Role{claim.RolePlanner, claim.RoleImplementer}, place: 2,
+				token: realToken("LEGION-110", claim.RoleImplementer), entry: 1},
+		),
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: project, Claims: []supervise.Claim{
 		// The root waiting on a person after its architect's first turn registered its gate.
@@ -315,58 +345,90 @@ func realToken(key string, role claim.Role) claim.Token {
 	return token
 }
 
-// storedRuns is the open runs of key as a store reads them once its tester's step, step 2 of a
-// plan of one task, task-2, whose steps are `implementer tester`, at generation 1, runs under
-// token: a run is built only by a read of the store, so the fake store of these tests is handed
-// what a real one read.
-func storedRuns(t *testing.T, key string, token claim.Token) []record.Run {
+// openRun is one open run of a step a test's store holds (storedRuns): the run the start of the
+// step at place, from 1, of task leaves (record.Store.StartRun), task being the one task of the
+// plan of the issue key at generation, whose steps are the roles of line in order. The run names
+// token, the claim its start names, and entry, the phase entry that start raised beside its role's
+// row (record.RunEntry, workflow's enter).
+type openRun struct {
+	key        string
+	generation uint64
+	task       string
+	line       []claim.Role
+	place      int
+	token      claim.Token
+	entry      int64
+}
+
+// storedRuns is the open runs of opened as a store reads them once each is started, each issue's
+// plan given and its run started an hour before projectedAt, on a clone of the package's migrated
+// template (testpg.CloneStore): a run is built only by a read of the store, so the fake store of
+// these tests is handed what a real one read.
+func storedRuns(t *testing.T, opened ...openRun) []record.Run {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Database(t, "legion_projection_stored_runs"))
-	if err != nil {
-		t.Fatalf("open the store: %v", err)
-	}
-	t.Cleanup(st.Close)
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	st := testpg.CloneStore(t, "legion_projection_stored_runs")
 	at := projectedAt.Add(-time.Hour)
 	records := record.NewStore()
+	keys := make([]string, 0, len(opened))
 	var runs []record.Run
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
-			GivenBy: token, GivenAt: at}
-		task := record.PlanTask{Issue: key, Generation: 1, Task: "task-2", PlanVersion: 1, BlockText: "Build the widget.",
-			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
-		steps := []record.PlanStep{
-			{Issue: key, Generation: 1, Task: "task-2", Position: 1, Role: "implementer", Type: "implementation"},
-			{Issue: key, Generation: 1, Task: "task-2", Position: 2, Role: "tester", Type: "testing"},
+		for _, run := range opened {
+			keys = append(keys, run.key)
+			v := record.PlanVersion{Issue: run.key, Generation: run.generation, Version: 1, ArtifactID: "plan-artifact",
+				Source: record.PlanSourceOwner, GivenBy: run.token, GivenAt: at}
+			task := record.PlanTask{Issue: run.key, Generation: run.generation, Task: run.task, PlanVersion: 1, BlockText: "Build the widget.",
+				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: run.place}}
+			steps := make([]record.PlanStep, len(run.line))
+			for i, role := range run.line {
+				steps[i] = record.PlanStep{Issue: run.key, Generation: run.generation, Task: run.task, Position: i + 1, Role: string(role),
+					Type: stepType(role)}
+			}
+			if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
+				return err
+			}
+			place := task.Place.StepPlace(run.task)
+			if _, err := records.StartRun(ctx, tx, run.key, place, record.RunStart{Claim: run.token, Generation: run.generation,
+				StartedAt: at, Entry: record.RunEntry{Entry: run.entry},
+				Record: func(record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(run.token),
+						Generation: run.generation, StartedAt: &at}
+				}}); err != nil {
+				return err
+			}
 		}
-		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
-			return err
-		}
-		place := task.Place.StepPlace("task-2")
-		if _, err := records.StartRun(ctx, tx, key, place, record.RunStart{Claim: token, Generation: 1, StartedAt: at,
-			Record: func(record.StepRef) record.StepRecord {
-				return record.StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(token), Generation: 1, StartedAt: &at}
-			}}); err != nil {
-			return err
-		}
-		runs, err = records.OpenRuns(ctx, tx, []string{key})
+		var err error
+		runs, err = records.OpenRuns(ctx, tx, keys)
 		return err
 	}); err != nil {
-		t.Fatalf("start the tester's step of %s under %s: %v", key, token, err)
+		t.Fatalf("start the runs %+v: %v", opened, err)
 	}
-	if len(runs) != 1 || runs[0].Role != claim.RoleTester {
-		t.Fatalf("the open runs of %s = %+v, want the tester's", key, runs)
+	if len(runs) != len(opened) {
+		t.Fatalf("the open runs = %+v, want one for each of %+v", runs, opened)
+	}
+	for _, want := range opened {
+		role := want.line[want.place-1]
+		if run, open := record.RunOfRole(runs, want.key, role); !open || run.Claim != want.token || run.Entry.Entry != want.entry {
+			t.Fatalf("the open runs = %+v, want %s's %s run under %s at entry %d", runs, want.key, role, want.token, want.entry)
+		}
 	}
 	return runs
 }
 
+// stepType is the type of role's work as a plan step names it (record.PlanStep.Type): a role of
+// Legion's own its built-in type (record.BuiltinDeployment), and review for a role a deployment
+// defines, such as a checker.
+func stepType(role claim.Role) plan.Type {
+	if def, builtin := record.BuiltinDeployment.Roles[string(role)]; builtin {
+		return def.Type
+	}
+	return plan.TypeReview
+}
+
 // Two claims hold the tester's role of a child at testing: the agent of a key, whose claim the
-// open run of the tester's step names, and the tester's own claim of an earlier version of the
-// plan, listed after it. The entry given and the handshake the view shows are the step's
-// worker's, whichever claim of the role comes last.
+// open run of the tester's step names, the run whose start raised the entry the view shows, and
+// the tester's own claim of an earlier version of the plan, listed after it. The entry given and
+// the handshake the view shows are the step's worker's, whichever claim of the role comes last.
 func TestAnIssueShowsTheEntryItsStepsWorkerWasGiven(t *testing.T) {
 	const project = "LEGION"
 	queued, confirmed := projectedAt.Add(-6*time.Minute), projectedAt.Add(-5*time.Minute)
@@ -384,7 +446,8 @@ func TestAnIssueShowsTheEntryItsStepsWorkerWasGiven(t *testing.T) {
 		phases: map[string][]record.PhaseRow{
 			"LEGION-20": {{Issue: "LEGION-20", Role: claim.RoleTester, Claim: keyed, Entry: 5, StepTask: "task-2"}},
 		},
-		runs: storedRuns(t, "LEGION-20", keyed),
+		runs: storedRuns(t, openRun{key: "LEGION-20", generation: 1, task: "task-2",
+			line: []claim.Role{claim.RoleImplementer, claim.RoleTester}, place: 2, token: keyed, entry: 5}),
 	}
 	claims := []supervise.Claim{
 		{Token: keyed, Issue: "LEGION-20", Role: claim.RoleTester, State: supervise.StateWorking, Session: "ses_keyed",

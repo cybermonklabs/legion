@@ -19,13 +19,13 @@
 --
 -- The row holds the run's issue, its generation, the document and the version of the plan in force
 -- at its generation (plan_artifact and plan_version, issue_plans at the run's generation, '' and 0
--- for the project's default steps), the task, the step (kind and place), the claim that runs it,
--- its branch and its pull request. It holds no tree. agent already held a claim token, so it is
--- renamed claim, and the check step_starts_claim_check refuses an empty one: every start writes
--- its full claim in the statement that inserts the run. A merge that GitHub made before any merger
--- started writes no run (workflow's startNamedStep), since no agent ran it; the pull request's
--- merged state records it. The branch is the task's (plan_tasks.branch), else the issue's
--- (claim.IssueBranch), and the run names its pull request by (issue, branch), the key
+-- for the project's default steps), the task, the step (kind and place), the role its step runs as,
+-- the claim that runs it, its branch and its pull request. It holds no tree. agent already held a
+-- claim token, so it is renamed claim, and the check step_starts_claim_check refuses an empty one:
+-- every start writes its full claim in the statement that inserts the run. A merge that GitHub
+-- made before any merger started writes no run (workflow's startNamedStep), since no agent ran it;
+-- the pull request's merged state records it. The branch is the task's (plan_tasks.branch), else
+-- the issue's (claim.IssueBranch), and the run names its pull request by (issue, branch), the key
 -- pull_requests has (20261202072700_pull_requests_by_task): pr_repo and pr_number are null until
 -- that pull request is read, and a start, and each write of that pull request
 -- (record.Store.PutPullRequest), write them on the open runs of (issue, branch) at the issue's
@@ -39,22 +39,38 @@
 -- whose worker it does not start, a retro opened after a close) stores 0 and empty texts. phases
 -- keeps its own entry columns, which every reader of an entry still reads.
 --
+-- Each run stores the role its step runs as, role, which its start writes in the statement that
+-- inserts the run, from the plan rows in force at that start, and which no write changes after
+-- (record.Store.StartRun, record.Run.Role): the merger at a merge, the implementer at a retro, and
+-- at a step the issue's own architect where the plan step at the run's task and place, at its
+-- generation, names the key owner (the owner's acceptance, record.OwnerClaim), else the role that
+-- plan step names, and on the task default of a generation with no plan rows the role of its place
+-- on today's line (record.TodaysSteps); '' for a step no plan step names. The function
+-- step_run_role is the one statement of that rule, the rule record.PlaceRole states for a place:
+-- the start calls it, and so does the fill below. So a run keeps the role it ran as when a later
+-- version of the plan puts another role at its place or takes its step off the task's line, and
+-- every reader of the role of a run reads the run's own (pods.RunRoleSQL), the phase a completion
+-- is of among them (record.Store.RunPhase): the claim cannot give it, since the agent of a key on a
+-- step of one role can run a step of another, and the plan rows give only the version in force.
+--
 -- The fill. Every row the table holds is the latest run of its place, since the release before
 -- kept no other; the earlier runs are in Dispatch's step records alone. Each row keeps its count,
 -- its mark, its moment, its kept record and its told marks. Its generation is the one its kept
--- record names, else its issue's. Its claim is the agent it holds, and where that is '' (a merge
--- GitHub had made, which the release before started with no agent, and the run its boot opened for
--- such a merge), the claim of the role that works the step, built as claim.NewToken builds it, from
--- issues.project as claim.ProjectToken spells it and the issue key in lower case: the merger's for
--- a merge, the implementer's for a retro, the issue's own architect's for the owner's acceptance
--- (record.OwnerClaim, the plan step of the key owner), else the role of the plan step at the place,
--- and on the task default with no plan step, the role of that place on today's line. A row whose
--- claim none of these gives, one of no issue or of no step, stops the migration at the column's
--- not-null rule, which names the row, rather than take a claim it cannot tell. A run
--- of the issue's current generation takes the entry of the phases row of its step (the role that
--- works it, at its task and place), and every other run 0. Its plan is the version in force at its
--- generation, its branch the task's or the issue's, and a run of the issue's current generation
--- names the pull request of its branch where one is stored.
+-- record names, else its issue's. Its role is the one step_run_role gives it from the plan rows in
+-- force at the upgrade, which this file writes first for an issue with none (below): the merger's
+-- for a merge, the implementer's for a retro, the issue's own architect's for the owner's
+-- acceptance, else the role of the plan step at its place, or on the task default of an earlier
+-- generation with no plan rows the role of its place on today's line; and '' where no plan step
+-- names its step, as for a step a later version took off its task's line, whose role no row holds
+-- now. Its claim is the agent it holds, and where that is '' (a merge GitHub had made, which the
+-- release before started with no agent, and the run its boot opened for such a merge), the claim
+-- of that role, built as claim.NewToken builds it, from issues.project as claim.ProjectToken spells
+-- it and the issue key in lower case. A row whose claim none of these gives, one of no issue or of
+-- no step, stops the migration at the column's not-null rule, which names the row, rather than take
+-- a claim it cannot tell. A run of the issue's current generation takes the entry of the phases
+-- row of its step (the role that works it, at its task and place), and every other run 0. Its plan
+-- is the version in force at its generation, its branch the task's or the issue's, and a run of
+-- the issue's current generation names the pull request of its branch where one is stored.
 --
 -- A run with no plan rows gets a plan of one task. Each issue with a step_starts row of its current
 -- generation, or a phases row its current generation handed work (phases.entry_given_generation),
@@ -127,15 +143,18 @@
 -- ON_ERROR_STOP=1. It folds step_starts back to one row for each place, keeping the latest run of
 -- each (the highest starts), drops the index of the open runs, renames claim back to agent and its
 -- index back to step_starts_running_agent, writes the key (issue, task, kind, place) again, drops
--- every column this file adds to step_starts and to issues (issue_state), writes claim_agent_from_steps back as
+-- every column this file adds to step_starts, the role of each run among them, and to issues
+-- (issue_state), drops the function step_run_role, writes claim_agent_from_steps back as
 -- 20261203110224_claim_session_agent wrote it, adds again the seven columns of plan_tasks this
 -- file drops, with the checks 20261204000100_task_held wrote, empty on every task ('' and, for
 -- children_wait_readmission, null), as the release before writes a task that holds no start, and
--- deletes this migration's version row, so the
--- roll forward runs this file again. 20261117064152_step_starts_roll_forward, which a later
--- rollback's way back re-arms, then reads the table it was written for. What the fold costs is the
--- earlier runs of each place, which the release before keeps no row of: Dispatch keeps their step
--- records, and the roll forward writes one row for each place again. What the columns cost is the
+-- deletes this migration's version row, so the roll forward runs this file again.
+-- 20261117064152_step_starts_roll_forward, which a later rollback's way back re-arms, then reads
+-- the table it was written for. What the fold costs is the earlier runs of each place, which the
+-- release before keeps no row of: Dispatch keeps their step records, and the roll forward writes
+-- one row for each place again. What the role costs is the role a run ran as where a later version
+-- of the plan changed it: the release before reads the role of a run from the plan rows in force,
+-- and the roll forward fills it from those again. What the columns of plan_tasks cost is the
 -- parent each task's block names, which the way back does not restore, since no row of this
 -- release holds it: the release before reads parent_ref only to refuse a later version that
 -- changes a running task's parent (its heldPlan, plan.RunningChange), so it reads each task as one
@@ -164,7 +183,8 @@
 -- alter table step_starts drop column if exists generation, drop column if exists entry, drop column if exists entry_task,
 --   drop column if exists given_task, drop column if exists entry_from, drop column if exists entry_moved_back,
 --   drop column if exists plan_artifact, drop column if exists plan_version, drop column if exists branch,
---   drop column if exists pr_repo, drop column if exists pr_number;
+--   drop column if exists pr_repo, drop column if exists pr_number, drop column if exists role;
+-- drop function if exists step_run_role(text, bigint, text, text, integer);
 -- create or replace function claim_agent_from_steps(claim_issue text, claim_token text) returns text language sql stable as $$
 --   select case when p.agent_key <> '' then 'key:' || p.agent_key else 'step:' || p.position || ':' || p.task end
 --   from plan_steps p
@@ -275,7 +295,26 @@ alter table step_starts
   add column plan_version integer not null default 0,
   add column branch text not null default '',
   add column pr_repo text,
-  add column pr_number integer;
+  add column pr_number integer,
+  add column role text not null default '';
+
+-- The role a run's step runs as, the one statement of that rule: the fill below writes each run's
+-- by it, from the plan rows in force now, and each start writes its run's in the insert
+-- (record.Store.StartRun). The merger at a merge, the implementer at a retro, and at a step the
+-- issue's own architect where the plan step at the run's task and place, at its generation, names
+-- the key owner, else the role that step names; on the task default of a generation with no plan
+-- rows, the role of its place on today's line (record.TodaysSteps, record.PlaceRole); '' for a step
+-- no plan step names.
+create function step_run_role(run_issue text, run_generation bigint, run_task text, run_kind text, run_place integer)
+  returns text language sql stable as $$
+  select case run_kind when 'merge' then 'merger' when 'retro' then 'implementer' else coalesce(
+      (select case when step.agent_key = 'owner' then 'architect' else step.role end from plan_steps step
+        where step.issue = run_issue and step.generation = run_generation and step.task = run_task and step.position = run_place),
+      case when run_task = 'default' and not exists (select 1 from issue_plans plan
+          where plan.issue = run_issue and plan.generation = run_generation)
+        then (array['planner', 'implementer', 'tester', 'reviewer', 'architect'])[run_place] end,
+      '') end
+$$;
 
 with kept as (
   select s.issue, s.task, s.kind, s.place, coalesce((s.record->>'generation')::bigint, i.generation, 0) as generation,
@@ -283,21 +322,16 @@ with kept as (
   from step_starts s left join issues i on i.key = s.issue
 ), worked as (
   select k.*,
-    -- The role that works the step: the merger's merge, the implementer's retro, the issue's own
-    -- architect's acceptance of the key owner, else the plan step's role, and today's line's on
-    -- the task default with no plan step.
-    case k.kind when 'merge' then 'merger' when 'retro' then 'implementer' else coalesce(
-        (select case when step.agent_key = 'owner' then 'architect' else step.role end from plan_steps step
-          where step.issue = k.issue and step.generation = k.generation and step.task = k.task and step.position = k.place),
-        case when k.task = 'default' then (array['planner', 'implementer', 'tester', 'reviewer', 'architect'])[k.place] end)
-      end as role,
+    -- The role its step runs as, from the plan rows in force now.
+    step_run_role(k.issue, k.generation, k.task, k.kind, k.place) as role,
     coalesce(nullif((select task.branch from plan_tasks task
         where task.issue = k.issue and task.generation = k.generation and task.task = k.task), ''), 'legion/' || k.issue) as branch
   from kept k
 )
-update step_starts s set generation = w.generation,
+update step_starts s set generation = w.generation, role = w.role,
+  -- A row of no role that holds no claim gets a null one, which the column's not-null rule refuses, naming the row.
   claim = case when s.claim <> '' then s.claim else 'legion-' || regexp_replace(lower(w.project), '[^a-z0-9]', '', 'g') || '-'
-    || lower(split_part(s.issue, '-', 1)) || '-' || split_part(s.issue, '-', 2) || '-' || w.role end,
+    || lower(split_part(s.issue, '-', 1)) || '-' || split_part(s.issue, '-', 2) || '-' || nullif(w.role, '') end,
   entry = coalesce(entered.entry, 0), entry_task = coalesce(entered.entry_task, ''),
   given_task = coalesce(entered.entry_given_task, ''), entry_from = coalesce(entered.entry_from, ''),
   entry_moved_back = coalesce(entered.entry_moved_back, false),
@@ -317,6 +351,7 @@ alter table step_starts
   alter column generation set not null,
   alter column entry drop default,
   alter column branch drop default,
+  alter column role drop default,
   add constraint step_starts_claim_check check (claim <> ''),
   add constraint step_starts_generation_check check (generation >= 0),
   add constraint step_starts_pull_request_check check ((pr_repo is null) = (pr_number is null)),

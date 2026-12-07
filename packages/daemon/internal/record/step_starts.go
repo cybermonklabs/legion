@@ -126,13 +126,18 @@ type RunPullRequest struct {
 // the owner's silence runs from the latest of its last step, the run's start and that moment
 // (workflow.OwnerSilentSince).
 //
-// Role is read with the run by the one rule of the role that works a run (pods.RunRoleSQL): the
-// merger for a merge, the implementer for a retro, the issue's own architect for a step of the key
-// owner (OwnerClaim), and the role of the plan step at the run's place otherwise; "" for a step no
-// plan step names. It is what tells which run of an issue a role works (RunOfRole, OpenRunOfRole),
-// and the claim of that run is the claim of the agent that works the role's step: a step's agent
-// can be the agent of a key, whose claim is the one it started on an earlier step of another role,
-// so the role's own token does not name it.
+// Role is the role the run's step runs as, which the run stores (pods.RunRoleSQL): its start wrote
+// it from the plan rows in force then, by the one rule of the role that works a place (PlaceRole),
+// and no write changes it after (StartRun): the merger for a merge, the implementer for a retro,
+// the issue's own architect for a step of the key owner (OwnerClaim), the role of the plan step at
+// the run's place otherwise, and on the task default of a generation with no plan rows the role of
+// its place on today's line (TodaysSteps); "" for a step no plan step named when the store's
+// upgrade filled the run (store migration 20261207052831). A later version of the plan that puts
+// another role at the run's place, or takes its step off the line, leaves the run its role. It is
+// what tells which run of an issue a role works (RunOfRole, OpenRunOfRole), and the claim of that
+// run is the claim of the agent that works the role's step: a step's agent can be the agent of a
+// key, whose claim is the one it started on an earlier step of another role, so neither the role's
+// own token nor the claim's role names it.
 type Run struct {
 	Ref           StepRef
 	Claim         claim.Token
@@ -232,8 +237,8 @@ type RunStart struct {
 	Record     func(StepRef) StepRecord
 }
 
-// runRole is the role that works the run of a row of step_starts named by its table's name, the
-// one rule of the role of a run (pods.RunRoleSQL, Run.Role).
+// runRole is the role the run's step runs as, of a row of step_starts named by its table's name, as
+// the run stores it (pods.RunRoleSQL, Run.Role).
 var runRole = pods.RunRoleSQL("step_starts")
 
 // runColumns is every column of step_starts in the order scanRun reads them, and the role that
@@ -270,12 +275,14 @@ func (r StepRef) zero() bool { return r.issue == "" || r.task.id == "" || r.kind
 // (the highest the place holds, plus one, across every generation), open, with every column in one
 // insert: the claim, the generation, the moment and the entry start names, the record start builds
 // for that run (RunStart.Record), the version of the plan in force at that generation, the task's
-// branch or the issue's, and the pull request stored on that branch. It answers the run. A start
-// that names no claim is refused before anything is written: every run names the claim that runs
-// it. The lock every fact applies under holds two starts of one place apart, and the key, and the
-// one open run of a place (step_starts_open_run), refuse a second insert where two race: a start
-// first ends each run of its issue that is over, the open run of its own place among them
-// (workflow's settleStart).
+// branch or the issue's, the pull request stored on that branch, and the role the run's step runs
+// as (Run.Role), read from the plan rows in force at this start by the store's function of the rule
+// PlaceRole states (step_run_role, store migration 20261207052831), which no write changes after.
+// It answers the run. A start that names no claim is refused before anything is written: every run
+// names the claim that runs it. The lock every fact applies under holds two starts of one place
+// apart, and the key, and the one open run of a place (step_starts_open_run), refuse a second
+// insert where two race: a start first ends each run of its issue that is over, the open run of its
+// own place among them (workflow's settleStart).
 func (s *Postgres) StartRun(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, start RunStart) (Run, error) {
 	describe := fmt.Sprintf("start a run of %s %s/%s/%d", issue, place.Task, place.Kind, place.Place)
 	if start.Claim == "" {
@@ -302,10 +309,11 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe, issue string, place Ste
 		at = new(start.StartedAt.UTC())
 	}
 	run, err := scanRun(tx.QueryRow(ctx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run,
-		record, entry, entry_task, given_task, entry_from, entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number)
+		record, entry, entry_task, given_task, entry_from, entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number, role)
 		select $1::text, $2::bigint, $3::text, $4::text, $5::integer, $6::bigint, $7::text, $8::timestamptz, 'open', $9::jsonb,
 			$10::bigint, $11::text, $12::text, $13::text, $14::boolean,
-			coalesce(given.artifact_id, ''), coalesce(given.version, 0), on_branch.branch, opened.repo, opened.number
+			coalesce(given.artifact_id, ''), coalesce(given.version, 0), on_branch.branch, opened.repo, opened.number,
+			step_run_role($1, $2, $3, $4, $5)
 		from (select coalesce(nullif((select task.branch from plan_tasks task
 				where task.issue = $1 and task.generation = $2 and task.task = $3), ''), $15) as branch) on_branch
 		left join lateral (select plan.artifact_id, plan.version from issue_plans plan
@@ -440,40 +448,36 @@ const runOfAgent = `(step_starts.kind = 'step' and $4 <> '' and exists (select 1
 		and agent_step.position = step_starts.place and agent_step.agent_key <> 'owner' and agent_step.agent = $4))`
 
 // RunPhase is the phase of the run of issue that token runs, or last ran, at generation
-// (RunOfClaim), and true: the phase of that run's place on its task's line, read from the plan
-// rows of the run's own generation (runPlacePhase): retro at a retro, merging at a merge, and at a
-// step the phase the plan step there runs as (plan.RunsAs, as PhaseAt reads it on the task's
-// Line): planning, implementing, testing, reviewing, accepting at the key owner's acceptance, and
-// step at a step of a role the deployment defines. It is "" and false where token runs no such run,
-// and where the run's step is one the plan rows of its generation no longer name. It is the one
-// function of the phase a completion of a claim is of: the workflow's handoff reads it (workflow's
-// reportedPhase), and so do the completion route and the record route's completion phase (api's
-// handoffComplete), so no other code works one out, from the role or from the issue's phase.
+// (RunOfClaim), and true: the phase of that run's place on its task's line, read from the role the
+// run stores (Run.Role, runPlacePhase): retro at a retro, merging at a merge, and at a step the
+// phase its role runs as (plan.RunsAs, as PhaseAt reads it on the task's Line): planning,
+// implementing, testing, reviewing, accepting at the key owner's acceptance, and step at a step of a
+// role the deployment defines. A run keeps the role it started as, so a run whose place a later
+// version of the plan gave another role, or whose step it took off the task's line, is of the phase
+// it ran as. It is "" and false where token runs no such run, and for a run of a step no plan step
+// named when the store's upgrade filled it (store migration 20261207052831), whose role is "". It is
+// the one function of the phase a completion of a claim is of: the workflow's handoff reads it
+// (workflow's reportedPhase), and so do the completion route and the record route's completion
+// phase (api's handoffComplete), so no other code works one out, from the role or from the issue's
+// phase.
 func (s *Postgres) RunPhase(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) (phase.Phase, bool, error) {
 	run, ran, err := s.RunOfClaim(ctx, tx, issue, generation, token)
 	if err != nil || !ran {
 		return "", false, err
 	}
-	var planned bool
-	var role string
-	if run.Ref.kind == PlaceStep {
-		if err := tx.QueryRow(ctx, `select `+runStepColumns+` from step_starts r where `+runKey, run.Ref.keyArgs()...).Scan(&planned, &role); err != nil {
-			return "", false, fmt.Errorf("read the phase of %s: %w", run.Ref.describe(), err)
-		}
-	}
-	at, ok := runPlacePhase(run.Ref.kind, run.Ref.place, planned, role)
+	at, ok := runPlacePhase(run.Ref.kind, run.Role)
 	return at, ok, nil
 }
 
 // StepStands says whether token runs an open run of issue at generation whose place's phase is at
-// (runPlacePhase, the phase RunPhase reads of a run) and whose task is not held: its task row is
-// neither held nor stopped (plan_tasks.state; a held task's run stays open while its hold stands,
-// and a stop ends its task's run), and a run with no plan rows has no task row to hold. It is the
-// one check of whether a delivery or a start queued for the phase at, on run generation, is still
-// the work of its claim: the supervisor drops a delivery, and refuses a start's launch, that it
-// answers false for (supervise.Deps.StepStands, the daemon's workflowRuntime.stepStands), and the
-// outbox finishes a start row it answers false for without acting. It reads the runs and the plan
-// rows, never the copy of the issue's phase.
+// (runPlacePhase, the phase RunPhase reads of a run, from the role it stores) and whose task is not
+// held: its task row is neither held nor stopped (plan_tasks.state; a held task's run stays open
+// while its hold stands, and a stop ends its task's run), and a run with no plan rows has no task
+// row to hold. It is the one check of whether a delivery or a start queued for the phase at, on run
+// generation, is still the work of its claim: the supervisor drops a delivery, and refuses a start's
+// launch, that it answers false for (supervise.Deps.StepStands, the daemon's
+// workflowRuntime.stepStands), and the outbox finishes a start row it answers false for without
+// acting. It reads the runs and the task rows, never the copy of the issue's phase.
 func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error) {
 	failed := func(err error) error {
 		return fmt.Errorf("read whether %s runs a step of %s at %s at generation %d: %w", token, issue, at, generation, err)
@@ -484,13 +488,12 @@ func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, gene
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var kind, role string
-		var place int
-		var planned bool
-		if err := rows.Scan(&kind, &place, &planned, &role); err != nil {
+		var kind string
+		var role claim.Role
+		if err := rows.Scan(&kind, &role); err != nil {
 			return false, failed(err)
 		}
-		if runs, ok := runPlacePhase(kind, place, planned, role); ok && runs == at {
+		if runs, ok := runPlacePhase(kind, role); ok && runs == at {
 			return true, nil
 		}
 	}
@@ -501,43 +504,33 @@ func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, gene
 }
 
 // stepStandsSQL is StepStands' read: each open run of the issue $1 at the generation $2 that the
-// claim $3 runs, whose task row is neither held nor stopped, with what its place's phase is read
-// from (runStepColumns).
-const stepStandsSQL = `select r.kind, r.place, ` + runStepColumns + ` from step_starts r
+// claim $3 runs, whose task row is neither held nor stopped, with its kind and the role it stores
+// (pods.RunRoleSQL), which its place's phase is read from.
+var stepStandsSQL = `select r.kind, ` + pods.RunRoleSQL("r") + ` from step_starts r
 	where r.issue = $1 and r.generation = $2 and r.claim = $3 and r.run = 'open'
 	and not exists (select 1 from plan_tasks t where t.issue = r.issue and t.generation = r.generation and t.task = r.task
 		and t.state in ('held', 'stopped'))`
 
-// runStepColumns is what the phase of a run's step is read from (runPlacePhase), over the alias r
-// of its row of step_starts: whether the run's generation has plan rows (issue_plans, as
-// pods.RunningColumn reads it), and the role of the plan step of that generation at the run's
-// task and place, "" for none.
-const runStepColumns = `exists (select 1 from issue_plans p where p.issue = r.issue and p.generation = r.generation),
-	coalesce((select step.role from plan_steps step where step.issue = r.issue and step.generation = r.generation
-		and step.task = r.task and step.position = r.place), '')`
-
-// runPlacePhase is the phase of a run's place on its task's line, kind and place being the run's
-// (StepRef.Kind, StepRef.Position), planned whether its generation has plan rows and role the role
-// of the plan step at that place ("" for none), as runStepColumns reads them: retro at a retro,
-// merging at a merge, and at a step the phase the role runs as (plan.RunsAs), where a run with no
-// plan rows reads the step of today's line at its place (TodaysSteps, the task default's). ok is
-// false for a step no plan step names. It is the one reading of a run's phase, RunPhase's and
-// StepStands'.
-func runPlacePhase(kind string, place int, planned bool, role string) (phase.Phase, bool) {
+// runPlacePhase is the phase of a run's place on its task's line, kind being the run's kind
+// (StepRef.Kind) and role the role it stores (Run.Role): retro at a retro, merging at a merge, and
+// at a step accepting for the architect, who works a step only as the key owner's acceptance
+// (plan.Supported takes the key owner on acceptance alone), and the phase any other role runs as
+// (plan.RunsAs). ok is false for a step of no role, one no plan step named when the store's upgrade
+// filled its run. It is the one reading of a run's phase, RunPhase's and StepStands'.
+func runPlacePhase(kind string, role claim.Role) (phase.Phase, bool) {
 	switch kind {
 	case PlaceRetro:
 		return phase.Retro, true
 	case PlaceMerge:
 		return phase.Merging, true
 	case PlaceStep:
-		if !planned {
-			if step, ok := StepAt(TodaysSteps, TaskPlace{Kind: PlaceStep, Position: place}); ok {
-				role = step.Role
-			}
+		switch role {
+		case "":
+			return "", false
+		case claim.RoleArchitect:
+			return phase.Accepting, true
 		}
-		if role != "" {
-			return plan.RunsAs(role), true
-		}
+		return plan.RunsAs(string(role)), true
 	}
 	return "", false
 }

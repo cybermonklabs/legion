@@ -1522,17 +1522,23 @@ func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
 	const project, checker = "LEGION", claim.Role("checker")
 	// issue stands at p with one running step of role at place 2, the step its phase, or the phase
 	// its hold is from, runs (record.RunningStep, as a read of its plan rows answers it), and the
-	// step role its last write recorded (record.Issue.ObservedStepRole), which the route serves.
+	// step role the store's read of it computes from its runs (record.Issue.ObservedStepRole,
+	// record's observedStepRoleColumn), which the route serves: the role of its step's run where it
+	// stands at step or is held from it, and none at every other phase, whose role the phase names.
 	issue := func(key string, p phase.Phase, running claim.Role) record.Issue {
 		at := p
 		if p == phase.Held {
 			at = phase.Step
 		}
+		var observed claim.Role
+		if at == phase.Step {
+			observed = running
+		}
 		return record.Issue{Key: key, Project: project, Tree: key, Phase: p, Status: "in_progress",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: key,
 			Running: []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: running,
 				Phase: at, Agent: claim.Agent(running)}},
-			ObservedStepRole: running}
+			ObservedStepRole: observed}
 	}
 	held := issue("LEGION-71", phase.Held, checker)
 	held.Hold = &record.Hold{From: phase.Step, Reason: record.HoldEscalated}
@@ -1550,6 +1556,18 @@ func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
 			"LEGION-72": {{Issue: "LEGION-72", Role: claim.RoleTester, Claim: realToken("LEGION-72", claim.RoleTester), Entry: 2}},
 			"LEGION-73": {{Issue: "LEGION-73", Role: checker, Claim: realToken("LEGION-73", checker), Entry: 2}},
 		},
+		// The open run of each issue's running step, whose start raised the entry of its role's row.
+		runs: storedRuns(t,
+			openRun{key: "LEGION-70", task: "a", line: []claim.Role{claim.RoleImplementer, checker}, place: 2,
+				token: realToken("LEGION-70", checker), entry: 3},
+			// A hold keeps the run of the step it holds open.
+			openRun{key: "LEGION-71", task: "a", line: []claim.Role{claim.RoleImplementer, checker}, place: 2,
+				token: realToken("LEGION-71", checker), entry: 4},
+			openRun{key: "LEGION-72", task: "a", line: []claim.Role{claim.RoleImplementer, claim.RoleTester}, place: 2,
+				token: realToken("LEGION-72", claim.RoleTester), entry: 2},
+			openRun{key: "LEGION-73", generation: 1, task: "a", line: []claim.Role{claim.RoleImplementer, checker}, place: 2,
+				token: realToken("LEGION-73", checker), entry: 2},
+		),
 	}
 	claims := []supervise.Claim{
 		{Token: realToken("LEGION-70", claim.RoleImplementer), Issue: "LEGION-70", Role: claim.RoleImplementer, State: supervise.StateIdle,

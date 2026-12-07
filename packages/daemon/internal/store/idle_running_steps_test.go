@@ -114,7 +114,7 @@ func TestTheIdleViewReadsEachRunningStep(t *testing.T) {
 }
 
 // The idle view carries the claim of each open run of the issue (pods.IdleView.Runs), keyed by the
-// role that works it (pods.RunRoleSQL, the rule record.Run.Role reads), and the project it was
+// role that works it (pods.RunRoleSQL, the role record.Run.Role reads), and the project it was
 // read under, so the worker of a role is read from it as every reader reads it, the claim of the
 // open run the role works: here key k's agent on step 2 of task a, which works the tester's step
 // after its own run of a's first step ended, and another agent on b's first step, the

@@ -18,7 +18,7 @@ import (
 // whose task is neither held nor stopped. A start of the phase its claim's open run stands at
 // stands; a start of a phase that run has left, or has not reached, stands no longer, and neither
 // does one on an earlier run, one of a claim whose run there has ended, or one whose task is held
-// or stopped. It reads the runs and the plan rows and never the copy of the issue's phase, so a
+// or stopped. It reads the runs and the task rows and never the copy of the issue's phase, so a
 // copy that names another phase moves no answer.
 //
 // The faults it catches are a check of the copy of the issue's phase (its control: stepStandsSQL

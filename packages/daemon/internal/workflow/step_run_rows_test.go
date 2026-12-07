@@ -21,15 +21,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// runRow is one row of step_starts as these tests read it: its key, its claim and mark, the entry
-// its start raised, the plan document and version it names, its branch and pull request, and the
-// agent its kept start record names.
+// runRow is one row of step_starts as these tests read it: its key, the role its step runs as, its
+// claim and mark, the entry its start raised, the plan document and version it names, its branch
+// and pull request, and the agent its kept start record names.
 type runRow struct {
 	issue      string
 	generation int64
 	task, kind string
 	place      int
 	starts     int64
+	role       string
 	claim, run string
 	entry      int64
 	entryTask  string
@@ -50,7 +51,7 @@ func (r runRow) runKey() string { return fmt.Sprintf("%s/%s/%d/%d", r.task, r.ki
 // runRows is every run of key step_starts holds, by task, kind, place and count of starts.
 func runRows(t *testing.T, pool *pgxpool.Pool, key string) []runRow {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select issue, generation, task, kind, place, starts, claim, run, entry, entry_task, given_task,
+	rows, err := pool.Query(t.Context(), `select issue, generation, task, kind, place, starts, role, claim, run, entry, entry_task, given_task,
 		entry_from, entry_moved_back, plan_artifact, plan_version, branch, coalesce(pr_repo, ''), coalesce(pr_number, 0),
 		coalesce(record->>'agent', '') from step_starts where issue = $1 order by task, kind, place, starts`, key)
 	if err != nil {
@@ -58,7 +59,7 @@ func runRows(t *testing.T, pool *pgxpool.Pool, key string) []runRow {
 	}
 	runs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (runRow, error) {
 		var r runRow
-		err := row.Scan(&r.issue, &r.generation, &r.task, &r.kind, &r.place, &r.starts, &r.claim, &r.run, &r.entry, &r.entryTask, &r.given,
+		err := row.Scan(&r.issue, &r.generation, &r.task, &r.kind, &r.place, &r.starts, &r.role, &r.claim, &r.run, &r.entry, &r.entryTask, &r.given,
 			&r.entryFrom, &r.movedBack, &r.artifact, &r.version, &r.branch, &r.repo, &r.number, &r.agent)
 		return r, err
 	})
@@ -91,14 +92,15 @@ func runOfKey(runs []runRow, key string) (runRow, bool) {
 
 // Each start of a step writes one row for its run (record.Store.StartRun): its issue, its
 // generation, the document and the version of the plan in force, its task, its place, its count of
-// starts, the full claim token of its agent, which its kept start record names too, the entry its
-// start raised, the text sent, the task composed, the phase it moved from and whether that move was
-// a move back, all as the role's phases row at that step holds them, and its branch and the pull
-// request of that branch. An owner's plan of today's steps walks each kind of step: each step, the
-// owner's acceptance among them, which raises no entry and runs on the issue's own architect's claim,
-// the retro and the merge. The tester's fail starts the implementer's step a second time, and the
-// next pass the tester's: each second start adds a row of its own at the count 2, beside the first,
-// which its end left ended.
+// starts, the role its step runs as, the full claim token of its agent, which its kept start record
+// names too, the entry its start raised, the text sent, the task composed, the phase it moved from
+// and whether that move was a move back, all as the role's phases row at that step holds them, and
+// its branch and the pull request of that branch. An owner's plan of today's steps walks each kind
+// of step: each step, the owner's acceptance among them, which raises no entry and runs as the
+// issue's own architect, on its claim, the retro, the implementer's, and the merge, the merger's.
+// The tester's fail starts the implementer's step a second time, and the next pass the tester's:
+// each second start adds a row of its own at the count 2, beside the first, which its end left
+// ended, each of the two the role of its place.
 //
 // The fault it catches is a start that writes over the run its place ran before (its control:
 // record's StartRun ending `return insertRun(ctx, tx, describe, issue, place, starts, start)` read as
@@ -116,7 +118,7 @@ func TestEachStartWritesOneStepRunRow(t *testing.T) {
 		// entered is the role whose phases row the start raised; "" for the owner's acceptance,
 		// which raises no entry.
 		entered claim.Role
-		// runs is the role whose own claim token runs the step.
+		// runs is the role its step runs as, whose own claim token runs it.
 		runs   claim.Role
 		kind   string
 		place  int
@@ -143,9 +145,9 @@ func TestEachStartWritesOneStepRunRow(t *testing.T) {
 			t.Fatalf("%s left the runs\n%+v\nafter\n%+v\nwant one row more, its start's", start.why, after, before)
 		}
 		token := treeRoleToken(t, root.Key, start.runs)
-		want := runRow{issue: root.Key, generation: 1, task: "a", kind: start.kind, place: start.place, starts: start.starts, claim: token,
-			run: string(record.RunOpen), artifact: "plan-artifact", version: 2, branch: claim.IssueBranch(root.Key), repo: "sjawhar/legion",
-			number: 42, agent: token}
+		want := runRow{issue: root.Key, generation: 1, task: "a", kind: start.kind, place: start.place, starts: start.starts,
+			role: string(start.runs), claim: token, run: string(record.RunOpen), artifact: "plan-artifact", version: 2,
+			branch: claim.IssueBranch(root.Key), repo: "sjawhar/legion", number: 42, agent: token}
 		if start.entered != "" {
 			row, ok := rolesRows(t, pool, root.Key, start.entered)[rowStep{"a", start.place}]
 			if !ok || row.Entry == 0 || row.EntryTask == "" || row.Given.Task == "" {
@@ -157,11 +159,12 @@ func TestEachStartWritesOneStepRunRow(t *testing.T) {
 			t.Fatalf("%s wrote the run\n%+v\nwant\n%+v", start.why, added[0], want)
 		}
 	}
-	for _, place := range []string{"a/step/2", "a/step/3"} {
+	for place, role := range map[string]claim.Role{"a/step/2": claim.RoleImplementer, "a/step/3": claim.RoleTester} {
 		first, ran := runOfKey(runRows(t, pool, root.Key), place+"/1")
 		second, again := runOfKey(runRows(t, pool, root.Key), place+"/2")
-		if !ran || !again || first.run != string(record.RunEnded) || second.run != string(record.RunEnded) {
-			t.Fatalf("the runs of %s = %+v (%t) and %+v (%t), want two, the counts 1 and 2, each ended", place, first, ran, second, again)
+		if !ran || !again || first.run != string(record.RunEnded) || second.run != string(record.RunEnded) ||
+			first.role != string(role) || second.role != string(role) {
+			t.Fatalf("the runs of %s = %+v (%t) and %+v (%t), want two, the counts 1 and 2, each ended and each the %s's", place, first, ran, second, again, role)
 		}
 	}
 }
@@ -235,17 +238,17 @@ type runningAtRelease struct {
 // of each place before it ended and the run of its step open, and the pull request of its branch:
 // the owner's acceptance's run opened with no agent by an earlier release, as was the run of the
 // tester's step of a held issue, held from testing. One issue runs with no plan rows, in
-// implementing. After the migration each place's latest run names the full claim of the role that
-// works it, the issue with no plan rows has a plan of one task, default, of today's steps
-// (record.TodaysSteps), not the project's two, and each issue goes on: its step's completion ends its
-// backfilled run, and the step it starts runs on the claim of its role, on the issue's branch and
-// its pull request. The held issue's retry releases its hold and relaunches its tester on the run
-// the migration backfilled, which goes on as it stood, as a retry of a held step starts no run of
-// it (restart); its tester's pass then ends that run and starts its reviewer's step. The issue
-// with no plan rows starts its tester's step, the next of today's line,
-// not its reviewer's, the next of the project's steps. The merging issue's merge, a run of the
-// merger's own claim, is read and not driven: its completion is GitHub's merge, which starts no
-// step.
+// implementing. After the migration each place's latest run holds the role of its place in the plan
+// rows in force at the upgrade and names the full claim of that role, the issue with no plan rows
+// has a plan of one task, default, of today's steps (record.TodaysSteps), not the project's two, and
+// each issue goes on: its step's completion ends its backfilled run, and the step it starts runs as
+// its role on that role's claim, on the issue's branch and its pull request. The held issue's retry
+// releases its hold and relaunches its tester on the run the migration backfilled, which goes on as
+// it stood, as a retry of a held step starts no run of it (restart); its tester's pass then ends
+// that run and starts its reviewer's step. The issue with no plan rows starts its tester's step,
+// the next of today's line, not its reviewer's, the next of the project's steps. The merging
+// issue's merge, a run of the merger's own claim, is read and not driven: its completion is
+// GitHub's merge, which starts no step.
 //
 // The faults it catches, each with its control in the migration (the store half's three): an issue
 // with no plan rows the backfill skips (it holds no plan after the migration), one given the
@@ -364,9 +367,9 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 	for _, issue := range issues {
 		ran := fmt.Sprintf("%s/%s/%d/1", task(issue), issue.place.Kind, issue.place.Position)
 		backfilled, ok := runOfKey(runRows(t, pool, issue.key), ran)
-		if token := treeRoleToken(t, issue.key, issue.runs); !ok || backfilled.claim != token || backfilled.run != string(record.RunOpen) ||
-			backfilled.branch != claim.IssueBranch(issue.key) {
-			t.Fatalf("the backfilled run %s of %s = %+v (found %t), want it open on %s's claim %s and the issue's branch", ran, issue.key, backfilled, ok, issue.runs, token)
+		if token := treeRoleToken(t, issue.key, issue.runs); !ok || backfilled.role != string(issue.runs) || backfilled.claim != token ||
+			backfilled.run != string(record.RunOpen) || backfilled.branch != claim.IssueBranch(issue.key) {
+			t.Fatalf("the backfilled run %s of %s = %+v (found %t), want it open as the %s on its claim %s and the issue's branch", ran, issue.key, backfilled, ok, issue.runs, token)
 		}
 		if issue.next == "" {
 			continue
@@ -391,9 +394,9 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 		}
 		added := addedRuns(before, after)
 		token := treeRoleToken(t, issue.key, issue.nextRole)
-		if len(added) != 1 || added[0].runKey() != issue.next || added[0].claim != token || added[0].run != string(record.RunOpen) ||
-			added[0].branch != claim.IssueBranch(issue.key) || added[0].number == 0 {
-			t.Fatalf("%s's step went on to the runs %+v, want one, %s, open on %s's claim %s, the issue's branch and its pull request",
+		if len(added) != 1 || added[0].runKey() != issue.next || added[0].role != string(issue.nextRole) || added[0].claim != token ||
+			added[0].run != string(record.RunOpen) || added[0].branch != claim.IssueBranch(issue.key) || added[0].number == 0 {
+			t.Fatalf("%s's step went on to the runs %+v, want one, %s, open as the %s on its claim %s, the issue's branch and its pull request",
 				issue.key, added, issue.next, issue.nextRole, token)
 		}
 	}

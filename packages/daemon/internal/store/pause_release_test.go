@@ -508,10 +508,8 @@ func TestACancelOfAReleaseOfAnotherProjectsIssueReadsThisProjectsPause(t *testin
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
-	if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ($1, $1, 'OTHER', 'root', 'implementing', 1, 'in_progress', 'A', 1)`, otherIssue); err != nil {
-		t.Fatalf("record %s as OTHER's issue: %v", otherIssue, err)
-	}
+	putRunIssue(t, st, record.Issue{Key: otherIssue, Tree: otherIssue, Project: "OTHER", Title: "root", Phase: phase.Implementing, Generation: 1,
+		Status: "in_progress", Rank: "A", LastDispatchSeq: 1})
 	markReleaseOf(t, st, otherIssue, otherFirst, otherBoundary, 22, 0)
 	roles := []claim.Role{claim.RoleArchitect, claim.RoleImplementer}
 	for _, role := range roles {
@@ -722,10 +720,8 @@ func TestATreesCleanupEndsThePauseHoldsOfItsPods(t *testing.T) {
 		t.Fatalf("hold the pod of %s: %v", other, err)
 	}
 	const recorded = "OTHER-9"
-	if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ($1, $2, 'OTHER', 'child', 'planning', 1, 'in_progress', 'A', 1)`, recorded, other); err != nil {
-		t.Fatalf("record %s as OTHER's issue under the tree %s: %v", recorded, other, err)
-	}
+	putRunIssue(t, st, record.Issue{Key: recorded, Tree: other, Project: "OTHER", Title: "child", Phase: phase.Planning, Generation: 1,
+		Status: "in_progress", Rank: "A", LastDispatchSeq: 1})
 	if err := st.PutClaim(ctx, supervise.Claim{Token: "legion-legion-other-9-architect", Project: "legion", Tree: recorded, Issue: recorded,
 		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateRetired}); err != nil {
 		t.Fatalf("seed the retired architect of %s: %v", recorded, err)

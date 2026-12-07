@@ -181,9 +181,7 @@ func TestTheIdleViewReadsTheEntryServedAndTheRecordOfEachClaimsRole(t *testing.T
 	st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, standing pods.StepStanding, claims []pods.IdleClaim) error {
 		return record.FillIdleClaims(ctx, record.NewStore(), tx, issue, standing, claims)
 	})
-	if _, err := st.Pool().Exec(ctx, `update issues set phase = 'testing' where key = $1`, rootIssue); err != nil {
-		t.Fatalf("move %s into testing: %v", rootIssue, err)
-	}
+	moveRunIssue(t, st, rootIssue, phase.Testing, nil)
 	token := claim.Token("legion-legion-legion-208-tester")
 	tester := supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 		Role: claim.RoleTester, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: supervise.StateIdle}
@@ -229,7 +227,7 @@ func TestTheIdleViewReadsTheEntryServedAndTheRecordOfEachClaimsRole(t *testing.T
 	// finished (record.MergedInMerging), and the ask made in testing does not hold the tester,
 	// which works no phase in merging.
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `update issues set phase = 'merging' where key = $1`, rootIssue); err != nil {
+		if err := moveIssueTx(ctx, tx, rootIssue, phase.Merging, nil); err != nil {
 			return err
 		}
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: rootIssue,
@@ -562,20 +560,24 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 	)
 	st := migratedStore(t)
 	ctx := context.Background()
-	if _, err := st.Pool().Exec(ctx, `insert into issues
-		(key, tree, project, title, phase, generation, status, rank, linger_until, last_dispatch_seq) values
-		($1, $1, 'LEGION', 'a tree lingering after its close', 'done', 1, 'done', 'A', now() + interval '1 hour', 1),
-		($2, $2, 'LEGION', 'a pod whose claims have all stopped', 'implementing', 1, 'in_progress', 'B', null, 1),
-		($3, $1, 'LEGION', 'a member of the lingering tree', 'implementing', 1, 'in_progress', 'C', null, 1),
-		($4, $4, 'LEGION', 'an issue whose own phase is done', 'done', 1, 'in_progress', 'D', null, 1),
-		($5, $5, 'LEGION', 'an issue closed long ago', 'done', 1, 'done', 'E', null, 1),
-		($6, $6, 'LEGION', 'a pod a live claim still holds', 'implementing', 1, 'in_progress', 'F', null, 1),
-		($7, $7, 'LEGION', 'a lingering root whose child''s retro after its close is open', 'done', 1, 'done', 'G', now() + interval '1 hour', 1),
-		($8, $7, 'LEGION', 'a closed child whose retro after its close is open', 'done', 1, 'done', 'H', null, 1),
-		($9, $9, 'LEGION', 'an issue whose retro after its close ended over an hour ago', 'done', 1, 'done', 'I', null, 1),
-		($10, $10, 'LEGION', 'a lingering root whose own retro after its close ended a minute ago', 'done', 1, 'done', 'J', now() + interval '1 hour', 1)`,
-		lingeringRoot, unowned, underLinger, phaseDone, closedLongAgo, stillLive, retroRoot, retroOpen, retroEnded, retroJustDone); err != nil {
-		t.Fatalf("seed the project's issues: %v", err)
+	soon := time.Now().Add(time.Hour)
+	for _, seeded := range []record.Issue{
+		{Key: lingeringRoot, Tree: lingeringRoot, Title: "a tree lingering after its close", Phase: phase.Done, Status: "done", Rank: "A", LingerUntil: &soon},
+		{Key: unowned, Tree: unowned, Title: "a pod whose claims have all stopped", Phase: phase.Implementing, Status: "in_progress", Rank: "B"},
+		{Key: underLinger, Tree: lingeringRoot, Title: "a member of the lingering tree", Phase: phase.Implementing, Status: "in_progress", Rank: "C"},
+		{Key: phaseDone, Tree: phaseDone, Title: "an issue whose own phase is done", Phase: phase.Done, Status: "in_progress", Rank: "D"},
+		{Key: closedLongAgo, Tree: closedLongAgo, Title: "an issue closed long ago", Phase: phase.Done, Status: "done", Rank: "E"},
+		{Key: stillLive, Tree: stillLive, Title: "a pod a live claim still holds", Phase: phase.Implementing, Status: "in_progress", Rank: "F"},
+		{Key: retroRoot, Tree: retroRoot, Title: "a lingering root whose child's retro after its close is open", Phase: phase.Done, Status: "done", Rank: "G",
+			LingerUntil: &soon},
+		{Key: retroOpen, Tree: retroRoot, Title: "a closed child whose retro after its close is open", Phase: phase.Done, Status: "done", Rank: "H"},
+		{Key: retroEnded, Tree: retroEnded, Title: "an issue whose retro after its close ended over an hour ago", Phase: phase.Done, Status: "done", Rank: "I"},
+		{Key: retroJustDone, Tree: retroJustDone, Title: "a lingering root whose own retro after its close ended a minute ago", Phase: phase.Done, Status: "done",
+			Rank: "J", LingerUntil: &soon},
+	} {
+		// Each issue stands at its phase as its walk leaves it there (putRunIssue).
+		seeded.Project, seeded.Generation, seeded.LastDispatchSeq = "LEGION", 1, 1
+		putRunIssue(t, st, seeded)
 	}
 	if _, err := st.Pool().Exec(ctx, `insert into run_retros
 		(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, ended_at, outcome, ended_by) values
@@ -647,8 +649,12 @@ func TestACancelRacingAParkLeavesNoResumeAboveTheClose(t *testing.T) {
 	if err := treelifecycle.Serialize(ctx, park); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := park.Exec(ctx, `update issues set phase = 'done', status = 'backlog',
-		linger_until = now() + interval '1 hour' where key = $1`, rootIssue); err != nil {
+	// The park stands the root at done with its tree lingering (moveIssueTx, which ends its runs), in
+	// the park's own transaction.
+	if err := moveIssueTx(ctx, park, rootIssue, phase.Done, func(root *record.Issue) {
+		until := time.Now().Add(time.Hour)
+		root.Status, root.LingerUntil = "backlog", &until
+	}); err != nil {
 		t.Fatalf("park the root: %v", err)
 	}
 	var closeRow int64
@@ -1021,7 +1027,9 @@ type rootRun struct {
 
 // seedRootRuns gives rootIssue, at generation 1, a plan of a task for each of runs, each running
 // at its first step, which role works, and starts each run as the daemon's start writes it, ending
-// each that is not open: so a run names the claim of the step role works (pods.RunRoleSQL).
+// each that is not open: so a run names the claim of the step role works (pods.RunRoleSQL). It is
+// written before the root's seed (openRunningTreeOnRuns), which places the root in this plan and
+// opens no run of its own there, as an owner's plan is taken only before the issue's work.
 func seedRootRuns(t *testing.T, st *Store, role claim.Role, runs ...rootRun) {
 	t.Helper()
 	ctx := context.Background()
@@ -1063,6 +1071,17 @@ func seedRootRuns(t *testing.T, st *Store, role claim.Role, runs ...rootRun) {
 	}); err != nil {
 		t.Fatalf("seed the plan and the runs of %s: %v", rootIssue, err)
 	}
+}
+
+// rootRunPhases is the phase the step of each role seedRootRuns plans works.
+var rootRunPhases = map[claim.Role]phase.Phase{claim.RoleImplementer: phase.Implementing, claim.RoleTester: phase.Testing}
+
+// openRunningTreeOnRuns is openRunningTree over the plan and the runs seedRootRuns writes first:
+// the root stands at the phase role works, in that plan (openRunningTreeAt).
+func openRunningTreeOnRuns(t *testing.T, st *Store, role claim.Role, runs ...rootRun) {
+	t.Helper()
+	seedRootRuns(t, st, role, runs...)
+	openRunningTreeAt(t, st, rootRunPhases[role])
 }
 
 // A hook prompt or a phase-ended message is for its role's worker: the claim of the open run the
@@ -1120,7 +1139,13 @@ func TestAKeptRowIsDecidedByTheOneClaimItIsFor(t *testing.T) {
 			t.Run(message.kind+": "+tc.name, func(t *testing.T) {
 				st := migratedStore(t)
 				ctx := context.Background()
-				openRunningTree(t, st)
+				// The keyed agent's run, where it ran, is of a plan written before the root's seed
+				// (openRunningTreeOnRuns); the root of every other case stands on the task default.
+				if tc.ran {
+					openRunningTreeOnRuns(t, st, message.role, rootRun{task: "a", claim: keyed, open: tc.open})
+				} else {
+					openRunningTree(t, st)
+				}
 				for _, c := range []supervise.Claim{
 					{Token: claim.Token("legion-legion-legion-208-architect"), Role: claim.RoleArchitect, State: supervise.StateIdle},
 					{Token: own, Role: tc.ownRole, State: tc.ownState},
@@ -1130,9 +1155,6 @@ func TestAKeptRowIsDecidedByTheOneClaimItIsFor(t *testing.T) {
 					if err := st.PutClaim(ctx, c); err != nil {
 						t.Fatal(err)
 					}
-				}
-				if tc.ran {
-					seedRootRuns(t, st, message.role, rootRun{task: "a", claim: keyed, open: tc.open})
 				}
 				queueWaitingKeptRow(t, st, message.payload)
 
@@ -1193,7 +1215,7 @@ func TestTheIdleViewReadsTheImplementersOpenRunForBothReaders(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
 			ctx := context.Background()
-			openRunningTree(t, st)
+			openRunningTreeOnRuns(t, st, claim.RoleImplementer, tc.runs...)
 			for _, c := range []supervise.Claim{
 				{Token: claim.Token("legion-legion-legion-208-architect"), Role: claim.RoleArchitect, State: supervise.StateIdle},
 				{Token: own, Role: claim.RoleImplementer, State: supervise.StateFailed},
@@ -1204,7 +1226,6 @@ func TestTheIdleViewReadsTheImplementersOpenRunForBothReaders(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			seedRootRuns(t, st, claim.RoleImplementer, tc.runs...)
 			queueWaitingKeptRow(t, st, keptRoleMessageRows[0].payload)
 
 			view := idleViewOf(t, st, rootIssue)
