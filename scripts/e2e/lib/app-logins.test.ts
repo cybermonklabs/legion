@@ -387,7 +387,8 @@ describe("app-logins.ts", () => {
     // constant, so a run whose bound in effect is not five seconds (1.5 s or 15 s, say) fails here
     // whatever the constant says.
     await withEscapedDescendant("escaped-default.pid", async (pidFile) => {
-      const escaped = `setsid sh -c 'echo $$ >${pidFile}; exec sleep 60' >&2 & exit 0`;
+      const descendant = `echo $$ >${shellQuote(pidFile)}; exec sleep 60`;
+      const escaped = `setsid sh -c ${shellQuote(descendant)} >&2 & exit 0`;
       const started = Date.now();
       const { code, stderr } = await run(config(app("101", escaped), app("202")));
       const elapsed = Date.now() - started;
@@ -522,7 +523,7 @@ describe("app-logins.ts", () => {
     // The implement App's token command leaves a file when it runs, so the row reads that no
     // credential command ran, as well as that GitHub was asked nothing.
     const ran = join(dir, "drain-refusal-ran");
-    const command = `touch ${ran}; cat ${join(dir, "release-101.json")}`;
+    const command = `touch ${shellQuote(ran)}; cat ${shellQuote(join(dir, "release-101.json"))}`;
     for (const value of ["0", "1.5", "-1", "two", "", tooLong, overLong]) {
       seen.length = 0;
       const { code, stdout, stderr } = await run(config(app("101", command), app("202")), {
