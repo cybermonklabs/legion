@@ -3,6 +3,8 @@ package delivery
 import (
 	"context"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -45,6 +47,24 @@ func ResolveSessionTitles(ctx context.Context, q store.Queryer, sessionIDs []str
 		return nil, err
 	}
 	defer rows.Close()
+	return scanSessionTitles(rows, titles)
+}
+
+// QueueSessionTitles reads the same stored titles as ResolveSessionTitles in a caller's batch.
+// The returned map is populated when the batch runs and can be read after the batch closes.
+func QueueSessionTitles(batch *pgx.Batch, sessionIDs []string) map[string]string {
+	if len(sessionIDs) == 0 {
+		return nil
+	}
+	titles := make(map[string]string, len(sessionIDs))
+	batch.Queue(resolveSessionTitlesQuery, sessionIDs).Query(func(rows pgx.Rows) error {
+		_, err := scanSessionTitles(rows, titles)
+		return err
+	})
+	return titles
+}
+
+func scanSessionTitles(rows pgx.Rows, titles map[string]string) (map[string]string, error) {
 	for rows.Next() {
 		var sessionID, title string
 		if err := rows.Scan(&sessionID, &title); err != nil {
