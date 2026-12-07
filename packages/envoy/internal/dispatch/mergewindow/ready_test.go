@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
@@ -88,19 +89,20 @@ func TestReadyPullRequest(t *testing.T) {
 		})
 	}
 
-	// A ranked pair whose changes conflict, every conflict question answered a conflict: #1 (P1)
-	// ranks above #2 (P2) and holds it while #1 is ready. GitHub's CONFLICTING answer at #1's head
+	// A ranked pair whose changes conflict, every conflict question answered a conflict: #1 ranks
+	// above #2 on the board and holds it while #1 is ready. GitHub's CONFLICTING answer at #1's head
 	// and base makes #1 not ready, so it holds nothing and #2 is free; the answer cleared, #1 holds
 	// #2 again. A queued pull request lands whatever GitHub answers of its merge, so a queued #1
 	// flagged conflicting still holds #2, and so does a queued #2 flagged conflicting hold #1,
 	// which ranks above it: a queue entry holds at any rank.
 	t.Run("a ranked conflicting pair", func(t *testing.T) {
 		t.Parallel()
-		pull := func(n, priority int, change ...func(*PullRequest)) PullRequest {
+		pull := func(n int, change ...func(*PullRequest)) PullRequest {
 			h := fmt.Sprintf("h%d", n)
+			own := deliveryrank.Base{Issue: fmt.Sprintf("ACME-%d", n), Project: "ACME", Board: fmt.Sprint(n)}
 			p := PullRequest{Number: n, Head: h, FactsHead: h, HeadRef: fmt.Sprintf("b%d", n), BaseRef: "main", ChecksHead: h,
 				Approvals: []Approval{{Reviewer: "alice", Commit: h}},
-				Rank:      DeliveryRank{Known: true, HasIssue: true, IssueKey: fmt.Sprintf("ACME-%d", n), Project: "ACME", Priority: &priority, BoardRank: "A"}}
+				Rank:      DeliveryRank{Known: true, HasIssue: true, IssueKey: own.Issue, Project: own.Project, Ranked: deliveryrank.Ranked{Own: own, Effective: own}}}
 			for _, c := range change {
 				c(&p)
 			}
@@ -129,15 +131,15 @@ func TestReadyPullRequest(t *testing.T) {
 			prs  []PullRequest
 			want map[string]string
 		}{
-			{"before the conflict", []PullRequest{pull(1, 1), pull(2, 2)},
+			{"before the conflict", []PullRequest{pull(1), pull(2)},
 				map[string]string{"h1": free(1), "h2": "failure Held by #1"}},
-			{"#1 flagged conflicting", []PullRequest{pull(1, 1, conflicting), pull(2, 2)},
+			{"#1 flagged conflicting", []PullRequest{pull(1, conflicting), pull(2)},
 				map[string]string{"h1": free(1), "h2": free(2)}},
-			{"#1's flag cleared", []PullRequest{pull(1, 1), pull(2, 2)},
+			{"#1's flag cleared", []PullRequest{pull(1), pull(2)},
 				map[string]string{"h1": free(1), "h2": "failure Held by #1"}},
-			{"#1 queued and flagged conflicting", []PullRequest{pull(1, 1, queued, conflicting), pull(2, 2)},
+			{"#1 queued and flagged conflicting", []PullRequest{pull(1, queued, conflicting), pull(2)},
 				map[string]string{"h1": "success In the merge queue: #1 lands", "h2": "failure Held by #1"}},
-			{"#2 queued and flagged conflicting below #1", []PullRequest{pull(1, 1), pull(2, 2, queued, conflicting)},
+			{"#2 queued and flagged conflicting below #1", []PullRequest{pull(1), pull(2, queued, conflicting)},
 				map[string]string{"h1": "failure Held by #2", "h2": "success In the merge queue: #2 lands"}},
 		} {
 			if got := verdicts(step.prs...); !maps.Equal(got, step.want) {

@@ -1,6 +1,6 @@
 package mergewindow
 
-import "math"
+import "github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 
 // Order is how one delivery rank stands against another.
 type Order int
@@ -14,11 +14,12 @@ const (
 	Below
 )
 
-// CompareRank orders a against b by delivery rank: a pull request with an issue
-// is above one with none, and two with none are equal; a lower priority number is above a higher
-// one, and an issue with no priority is below P3; at equal priority, two issues of one project
-// compare their board ranks as bytes, the smaller above, and two issues of different projects are
-// equal. It reads no Known: a rank that was not read has no order, so a caller asks Known first.
+// CompareRank orders a against b by delivery rank: a pull request with an issue is above one
+// with none, and two with none are equal; two pull requests of one issue are equal, and two
+// issues of any projects compare as deliveryrank.CompareRanked orders them, by effective rank,
+// then own rank, each by board rank as bytes, then creation time, then key; an issue's priority
+// orders nothing. It reads no Known: a rank that was not read has no order, so a caller asks Known
+// first.
 func CompareRank(a, b DeliveryRank) Order {
 	switch {
 	case !a.HasIssue && !b.HasIssue:
@@ -28,27 +29,11 @@ func CompareRank(a, b DeliveryRank) Order {
 	case !a.HasIssue:
 		return Below
 	}
-	if pa, pb := priorityOf(a), priorityOf(b); pa != pb {
-		if pa < pb {
-			return Above
-		}
+	switch deliveryrank.CompareRanked(a.Ranked, b.Ranked) {
+	case deliveryrank.Higher:
+		return Above
+	case deliveryrank.Below:
 		return Below
 	}
-	switch {
-	case a.Project != b.Project, a.BoardRank == b.BoardRank:
-		return Equal
-	case a.BoardRank < b.BoardRank:
-		return Above
-	}
-	return Below
-}
-
-// noPriority is where an issue with no priority sorts: after every priority Dispatch assigns.
-const noPriority = math.MaxInt
-
-func priorityOf(r DeliveryRank) int {
-	if r.Priority == nil {
-		return noPriority
-	}
-	return *r.Priority
+	return Equal
 }

@@ -409,8 +409,12 @@ func (w *window) judgeFree(h headJudgement, j judgement) {
 // candidate that holds a layer below it (capCandidate.below), since a layer enters only after the
 // layers below it; among the others, ready ones come first; among those, a candidate comes before
 // every candidate whose effective rank its own is above (ranksAbove), and among those no candidate
-// is above, the one that became ready first comes first (readyBefore). Two projects' issues at one
-// priority have no order of rank, so readiness orders them.
+// is above, the one that became ready first comes first (readyBefore). The rank is the one
+// delivery order across every project, with no priority: board rank as bytes, then creation time,
+// then key (CompareRank), with each unfinished start prerequisite at least as high as each issue
+// it blocks, and a stack's lower layer at its ready upper layer's rank where that is higher. Two
+// different issues always have an order, so readiness orders only candidates whose highest ranks
+// are of one issue, or of no issue.
 func (w *window) capOrder(candidates []capCandidate) []capCandidate {
 	left := slices.Clone(candidates)
 	order := make([]capCandidate, 0, len(left))

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
 // GitHubReadBound is how long the facts the window reads from GitHub stand without a complete
@@ -11,11 +13,14 @@ import (
 // fact is Not judged, and one lost pass holds no merge.
 const GitHubReadBound = 15 * time.Minute
 
-// IssueFacts is what the window reads of one Dispatch issue: its project, its own board rank
-// and its resolved priority (its own, else its nearest ancestor's; nil for none).
+// IssueFacts is what the window reads of one Dispatch issue: its delivery rank as deliveryrank's
+// loader reads it (Ranked), or, where the loader could not read that rank, why (Unread, "" where
+// it was read), and the priority it resolves to (its own, else its nearest ancestor's; nil for
+// none), which no rule of the window reads (DeliveryRank.Priority).
 type IssueFacts struct {
-	Project, Rank string
-	Priority      *int
+	Ranked   deliveryrank.Ranked
+	Unread   string
+	Priority *int
 }
 
 // SnapshotPullRequest is one pull request as Dispatch read it, with the facts of its issue link:
@@ -48,18 +53,20 @@ type SnapshotInput struct {
 }
 
 // BuildSnapshot applies the snapshot's rules to in at now. A pull request's rank is known
-// when its head row names an issue Dispatch holds, or when a read decided it names none, and no
-// read an issue link asked for is owed; an issue link no read has decided, a read a link change
-// still owes, or an issue Dispatch does not hold, is the unread fact "the Dispatch issue of #<n>",
-// never no issue and never the issue of the overtaken read. A repository with no complete read
-// within GitHubReadBound of now is unread as a whole. A merge queue is the unread fact "the merge
-// queue of <repo>", never an empty queue, where no read of it is recorded, where the recorded read
-// is older than the repository's last complete read (a replica of an older release completes reads
-// that record no queue), where it is older than GitHubReadBound, where it is older than a queue
-// fact written after it: a pull request queued by a read of its queue place that the recorded
-// queue does not name, which a replica of an older release leaves when it refreshes the queue
-// alone (a read of this release writes both in one transaction, so they agree), and where its
-// order and GitHub's positions disagree (queueDisorder), the check the tail removal makes too.
+// when its head row names an issue Dispatch holds and whose rank was read, or when a read decided
+// it names none, and no read an issue link asked for is owed; an issue link no read has decided, a
+// read a link change still owes, or an issue Dispatch does not hold, is the unread fact "the
+// Dispatch issue of #<n>", never no issue and never the issue of the overtaken read, and an issue
+// whose rank the loader could not read is the unread fact of that rank, naming why. A repository
+// with no complete read within GitHubReadBound of now is unread as a whole. A merge queue is the
+// unread fact "the merge queue of <repo>", never an empty queue, where no read of it is recorded,
+// where the recorded read is older than the repository's last complete read (a replica of an
+// older release completes reads that record no queue), where it is older than GitHubReadBound,
+// where it is older than a queue fact written after it: a pull request queued by a read of its
+// queue place that the recorded queue does not name, which a replica of an older release leaves
+// when it refreshes the queue alone (a read of this release writes both in one transaction, so
+// they agree), and where its order and GitHub's positions disagree (queueDisorder), the check the
+// tail removal makes too.
 func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	s := Snapshot{
 		Repo: in.Repo, DefaultBranch: in.DefaultBranch, BaseSHA: in.BaseSHA,
@@ -98,8 +105,12 @@ func rankOf(p SnapshotPullRequest, issues map[string]IssueFacts) DeliveryRank {
 		return DeliveryRank{Known: true}
 	}
 	issue, ok := issues[p.IssueKey]
-	if !ok {
+	switch {
+	case !ok:
 		return unread
+	case issue.Unread != "":
+		return DeliveryRank{Unread: fmt.Sprintf("the delivery rank of %s, the Dispatch issue of #%d (%s)", p.IssueKey, p.Number, issue.Unread)}
 	}
-	return DeliveryRank{Known: true, HasIssue: true, IssueKey: p.IssueKey, Project: issue.Project, Priority: issue.Priority, BoardRank: issue.Rank}
+	return DeliveryRank{Known: true, HasIssue: true, IssueKey: p.IssueKey, Project: issue.Ranked.Own.Project, Ranked: issue.Ranked,
+		Priority: issue.Priority, BoardRank: issue.Ranked.Own.Board}
 }

@@ -13,7 +13,9 @@ import (
 // holding keys of a per-project decision, or the issues of an order across projects.
 const MaxCandidates = 2000
 
-const maxClosure = 5000
+// MaxClosure is the most issues a read follows in the unfinished dependency closure of its keys.
+// Past it, the read answers RankBound.
+const MaxClosure = 5000
 
 // ErrTooManyCandidates is a caller error. Callers should check MaxCandidates before opening a snapshot.
 var ErrTooManyCandidates = errors.New("too many delivery rank candidate keys")
@@ -21,6 +23,12 @@ var ErrTooManyCandidates = errors.New("too many delivery rank candidate keys")
 const (
 	RankBound        = "RANK_BOUND"
 	RankInputMissing = "RANK_INPUT_MISSING"
+)
+
+// The reasons of an unread rank that a whole read and a read of one key share.
+const (
+	closureBoundReason = "the dependency closure exceeds the delivery rank issue limit"
+	cycleReason        = "the delivery rank dependency closure contains a cycle"
 )
 
 // Unread is why a complete rank decision could not be read.
@@ -43,7 +51,7 @@ type Loaded struct {
 // pgx.ReadOnly}. The caller also validates the key syntax, uniqueness and MaxCandidates. A nil
 // visibility rule covers only public projects. Hidden inputs still affect rank.
 func Load(ctx context.Context, tx pgx.Tx, project string, returned, starting, holding []string, visible func(project string, private bool) bool) (Loaded, error) {
-	return load(ctx, tx, project, returned, starting, holding, visible, maxClosure)
+	return load(ctx, tx, project, returned, starting, holding, visible, MaxClosure)
 }
 
 func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, holding []string, visible func(string, bool) bool, closureLimit int) (Loaded, error) {
@@ -90,7 +98,7 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 // of a project the visibility rule does not cover answers exactly as a key no issue holds, so the
 // answer tells neither apart. Hidden inputs of the dependency closure still affect rank.
 func LoadAcross(ctx context.Context, tx pgx.Tx, keys []string, visible func(project string, private bool) bool) (Loaded, error) {
-	return loadAcross(ctx, tx, keys, visible, maxClosure)
+	return loadAcross(ctx, tx, keys, visible, MaxClosure)
 }
 
 func loadAcross(ctx context.Context, tx pgx.Tx, keys []string, visible func(string, bool) bool, closureLimit int) (Loaded, error) {
@@ -128,6 +136,96 @@ func loadAcross(ctx context.Context, tx pgx.Tx, keys []string, visible func(stri
 	return newLoaded().rank(ctx, tx, keys, visible, closureLimit)
 }
 
+// Each holds the rank of each key of a LoadEach: Ranked holds each key whose rank was read, and
+// Unread every other key with why its rank was not read. A key is in exactly one of them.
+type Each struct {
+	Ranked map[string]Ranked
+	Unread map[string]Unread
+}
+
+// LoadEach reads the rank of each of exact keys of any projects, with the bounds and the
+// snapshot rules of LoadAcross, but it answers an unread rank for each key on its own, so a key
+// whose rank cannot be read leaves every other key ranked: a key no issue holds, or of a project
+// the visibility rule does not cover, is RankInputMissing; a key whose own unfinished dependency
+// closure exceeds the bound, or holds a cycle, is RankBound. Where the closure of every key
+// together exceeds the bound, each key's closure is read on its own, within the same bound. The
+// caller validates the key syntax, uniqueness and MaxCandidates.
+func LoadEach(ctx context.Context, tx pgx.Tx, keys []string, visible func(project string, private bool) bool) (Each, error) {
+	return loadEach(ctx, tx, keys, visible, MaxClosure)
+}
+
+func loadEach(ctx context.Context, tx pgx.Tx, keys []string, visible func(string, bool) bool, closureLimit int) (Each, error) {
+	if len(keys) > MaxCandidates {
+		return Each{}, ErrTooManyCandidates
+	}
+	rows, err := tx.Query(ctx, `
+		select i.key, p.key, p.visibility = 'private'
+		from issues i join projects p on p.key = i.project_key
+		where i.key = any($1)
+	`, keys)
+	if err != nil {
+		return Each{}, readFailure(ctx, "read delivery rank candidates", err)
+	}
+	defer rows.Close()
+	held := make(map[string]bool, len(keys))
+	for rows.Next() {
+		var key, project string
+		var private bool
+		if err := rows.Scan(&key, &project, &private); err != nil {
+			return Each{}, readFailure(ctx, "scan delivery rank candidates", err)
+		}
+		held[key] = covers(project, private, visible)
+	}
+	if err := rows.Err(); err != nil {
+		return Each{}, readFailure(ctx, "read delivery rank candidates", err)
+	}
+	each := Each{Ranked: make(map[string]Ranked, len(keys)), Unread: map[string]Unread{}}
+	found := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if held[key] {
+			found = append(found, key)
+		} else {
+			each.Unread[key] = Unread{Code: RankInputMissing, Reason: "the issue was not found"}
+		}
+	}
+	if len(found) == 0 {
+		return each, nil
+	}
+	data := newLoaded()
+	ranked, refusal, err := data.resolveRanks(ctx, tx, found, visible, closureLimit)
+	if err != nil {
+		return Each{}, err
+	}
+	if refusal == nil {
+		each.add(found, ranked)
+		return each, nil
+	}
+	for _, key := range found {
+		one := []string{key}
+		ranked, refusal, err := data.resolveRanks(ctx, tx, one, visible, closureLimit)
+		switch {
+		case err != nil:
+			return Each{}, err
+		case refusal != nil:
+			each.Unread[key] = *refusal
+		default:
+			each.add(one, ranked)
+		}
+	}
+	return each, nil
+}
+
+// add puts each of keys in Ranked where ranked holds it, and in Unread, for a cycle, where not.
+func (each Each) add(keys []string, ranked map[string]Ranked) {
+	for _, key := range keys {
+		if r, ok := ranked[key]; ok {
+			each.Ranked[key] = r
+		} else {
+			each.Unread[key] = Unread{Code: RankBound, Reason: cycleReason}
+		}
+	}
+}
+
 func newLoaded() Loaded {
 	return Loaded{readSet: ReadSet{Issues: map[string]int64{}, Projects: map[string]int64{}}}
 }
@@ -136,31 +234,49 @@ func unread(code, reason string) Loaded {
 	return Loaded{Unread: &Unread{Code: code, Reason: reason}}
 }
 
-// rank reads the unfinished dependency closure of keys and each key's own and effective rank.
+// rank reads the unfinished dependency closure of keys and each key's own and effective rank. A
+// closure past the bound, or a cycle in any key's closure, makes the whole decision unread.
 func (data Loaded) rank(ctx context.Context, tx pgx.Tx, keys []string, visible func(string, bool) bool, closureLimit int) (Loaded, error) {
 	if len(keys) == 0 {
 		return data, nil
 	}
-	closure, refusal, err := readClosure(ctx, tx, keys, closureLimit)
-	if err != nil {
+	ranked, refusal, err := data.resolveRanks(ctx, tx, keys, visible, closureLimit)
+	switch {
+	case err != nil:
 		return Loaded{}, err
-	}
-	if refusal != nil {
+	case refusal != nil:
 		return Loaded{Unread: refusal}, nil
+	}
+	for _, key := range keys {
+		if _, ok := ranked[key]; !ok {
+			return unread(RankBound, cycleReason), nil
+		}
+	}
+	data.ranked = ranked
+	return data, nil
+}
+
+// resolveRanks reads the unfinished dependency closure of keys and resolves each key's own and
+// effective rank. It answers the closure's refusal where the closure exceeds closureLimit, and
+// else the rank of each key but those whose closure holds a cycle.
+func (data *Loaded) resolveRanks(ctx context.Context, tx pgx.Tx, keys []string, visible func(string, bool) bool, closureLimit int) (map[string]Ranked, *Unread, error) {
+	closure, refusal, err := readClosure(ctx, tx, keys, closureLimit)
+	if err != nil || refusal != nil {
+		return nil, refusal, err
 	}
 	inputs, err := data.readInputs(ctx, tx, slices.Concat(keys, closure), visible)
 	if err != nil {
-		return Loaded{}, err
+		return nil, nil, err
 	}
-	data.ranked = make(map[string]Ranked, len(keys))
+	ranked := make(map[string]Ranked, len(keys))
 	for _, key := range keys {
-		input := inputs[key]
-		if !input.resolve() {
-			return unread(RankBound, "the delivery rank dependency closure contains a cycle"), nil
+		// A failed resolve leaves visiting set only on inputs that reach the cycle, so a later key
+		// that reaches one of them fails too, and every other key resolves.
+		if input := inputs[key]; input.resolve() {
+			ranked[key] = Ranked{Own: input.base, Effective: input.effective}
 		}
-		data.ranked[key] = Ranked{Own: input.base, Effective: input.effective}
 	}
-	return data, nil
+	return ranked, nil, nil
 }
 
 // readClosure follows unfinished dependents from the candidates. It counts a
@@ -184,7 +300,7 @@ func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, limit int)
 		return nil, nil, readFailure(ctx, "read the delivery rank dependency closure", err)
 	}
 	if len(closure) > limit {
-		return nil, &Unread{Code: RankBound, Reason: "the dependency closure exceeds the delivery rank issue limit"}, nil
+		return nil, &Unread{Code: RankBound, Reason: closureBoundReason}, nil
 	}
 	return closure, nil, nil
 }

@@ -228,6 +228,90 @@ func TestLoadAcross(t *testing.T) {
 	})
 }
 
+// TestLoadEach reads the rank of each key on its own. PP-1, at the top, is blocked by QQ-1, which
+// is blocked by PP-2, so both inherit PP-1's rank across projects. The done QQ-2, high on the
+// board, is blocked by PP-3 and lends it nothing. QQ-3 and PP-4 block each other: a cycle, which
+// Dispatch's writes refuse but a row can still hold. HH-1 is of the private project HH.
+func TestLoadEach(t *testing.T) {
+	db := storetest.Open(t)
+	seed(t, db, `
+		insert into projects (key, name, default_assignee, visibility) values
+		  ('PP', 'P', 'alice', 'public'), ('QQ', 'Q', 'alice', 'public'), ('HH', 'Hidden', 'alice', 'private');
+		insert into issues (key, project_key, number, title, created_by, rank, status, closed_at) values
+		  ('PP-1', 'PP', 1, 'top', '{"kind":"user","id":"alice"}', 'b', 'todo', null),
+		  ('QQ-1', 'QQ', 1, 'one link down', '{"kind":"user","id":"alice"}', 'x', 'todo', null),
+		  ('PP-2', 'PP', 2, 'two links down', '{"kind":"user","id":"alice"}', 'y', 'todo', null),
+		  ('QQ-2', 'QQ', 2, 'done dependent', '{"kind":"user","id":"alice"}', 'a', 'done', now()),
+		  ('PP-3', 'PP', 3, 'prerequisite of a done issue', '{"kind":"user","id":"alice"}', 'm', 'todo', null),
+		  ('QQ-3', 'QQ', 3, 'cycle', '{"kind":"user","id":"alice"}', 'c', 'todo', null),
+		  ('PP-4', 'PP', 4, 'cycle', '{"kind":"user","id":"alice"}', 'd', 'todo', null),
+		  ('HH-1', 'HH', 1, 'hidden', '{"kind":"user","id":"alice"}', 'e', 'todo', null);
+		insert into issue_links (issue_key, kind, target_key) values
+		  ('PP-1', 'blocked_by', 'QQ-1'), ('QQ-1', 'blocked_by', 'PP-2'), ('QQ-2', 'blocked_by', 'PP-3'),
+		  ('QQ-3', 'blocked_by', 'PP-4'), ('PP-4', 'blocked_by', 'QQ-3');
+	`)
+	// requireRanks fails the test unless each holds exactly the keys of sources, each at its own
+	// rank and the effective rank of its source, and exactly the unread keys of codes.
+	requireRanks := func(t *testing.T, each Each, sources, codes map[string]string) {
+		t.Helper()
+		if len(each.Ranked) != len(sources) || len(each.Unread) != len(codes) {
+			t.Fatalf("ranked %+v, unread %+v; want ranks of %v and unread %v", each.Ranked, each.Unread, sources, codes)
+		}
+		for key, source := range sources {
+			if got, ok := each.Ranked[key]; !ok || got.Own.Issue != key || got.Effective.Issue != source {
+				t.Fatalf("%s ranks %+v; want its own rank and the effective rank of %s", key, got, source)
+			}
+		}
+		for key, code := range codes {
+			if got, ok := each.Unread[key]; !ok || got.Code != code || got.Reason == "" || strings.Contains(got.Reason, key) {
+				t.Fatalf("%s unread %+v; want %s with a reason that names no key", key, got, code)
+			}
+		}
+	}
+	t.Run("each key answers on its own", func(t *testing.T) {
+		each, err := LoadEach(t.Context(), snapshot(t, db), []string{"QQ-1", "PP-2", "PP-3", "QQ-3", "NONE-1", "HH-1"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireRanks(t, each, map[string]string{"QQ-1": "PP-1", "PP-2": "PP-1", "PP-3": "PP-3"},
+			map[string]string{"QQ-3": RankBound, "NONE-1": RankInputMissing, "HH-1": RankInputMissing})
+		if got := each.Unread["QQ-3"].Reason; got != cycleReason {
+			t.Fatalf("QQ-3's reason = %q, want the cycle", got)
+		}
+	})
+	t.Run("a covered private issue is read", func(t *testing.T) {
+		each, err := LoadEach(t.Context(), snapshot(t, db), []string{"HH-1"}, func(project string, private bool) bool { return project == "HH" })
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireRanks(t, each, map[string]string{"HH-1": "HH-1"}, nil)
+	})
+	t.Run("a closure past the bound leaves only its own key unread", func(t *testing.T) {
+		// Together the two keys' closure holds QQ-1 and PP-1; PP-2's own closure holds both, and
+		// QQ-1's only PP-1.
+		tx := snapshot(t, db)
+		keys := []string{"PP-2", "QQ-1"}
+		atLimit, err := loadEach(t.Context(), tx, keys, nil, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireRanks(t, atLimit, map[string]string{"PP-2": "PP-1", "QQ-1": "PP-1"}, nil)
+		pastLimit, err := loadEach(t.Context(), tx, keys, nil, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireRanks(t, pastLimit, map[string]string{"QQ-1": "PP-1"}, map[string]string{"PP-2": RankBound})
+		if got := pastLimit.Unread["PP-2"].Reason; got != closureBoundReason {
+			t.Fatalf("PP-2's reason = %q, want the closure's bound", got)
+		}
+	})
+	t.Run("too many keys is a caller error", func(t *testing.T) {
+		if _, err := LoadEach(t.Context(), nil, make([]string, MaxCandidates+1), nil); !errors.Is(err, ErrTooManyCandidates) {
+			t.Fatalf("LoadEach: error = %v, want caller error", err)
+		}
+	})
+}
+
 // TestLoadLongDependencyPathsAndCycles reads a chain of 40 links, whose last dependent is the
 // highest issue, and the same chain closed into a cycle.
 func TestLoadLongDependencyPathsAndCycles(t *testing.T) {
@@ -274,12 +358,12 @@ func TestLoadDependencyChainBeyondClosureLimit(t *testing.T) {
 		insert into issues (key, project_key, number, title, created_by, rank)
 		select 'CORE-' || n, 'CORE', n, 'Chain ' || n, '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
 		from generate_series(1, $1::int) n
-	`, maxClosure+2)
+	`, MaxClosure+2)
 	seed(t, db, `
 		insert into issue_links (issue_key, kind, target_key)
 		select 'CORE-' || (n + 1), 'blocked_by', 'CORE-' || n
 		from generate_series(1, $1::int) n
-	`, maxClosure+1)
+	`, MaxClosure+1)
 
 	starting := []string{"CORE-1"}
 	loaded, err := Load(t.Context(), snapshot(t, db), "CORE", nil, starting, nil, nil)

@@ -154,7 +154,8 @@ type window struct {
 	// reach is every layer each pull request's chain walked onto, a broken chain's included.
 	reach []map[int]bool
 	// sources is each pull request's effective rank: the places whose ranks it counts at,
-	// itself first, then each ready upper layer that lends it its rank (lend), in number order.
+	// itself first, then each ready upper layer that lends it its rank (lend), in number order. It
+	// counts at the highest of them, by the one delivery order (CompareRank).
 	sources [][]int
 	// runSources is the effective ranks of the ready layers of each pull request's landing run,
 	// each place once; nil where no layer of the run is ready.
@@ -209,11 +210,13 @@ func newWindow(s Snapshot) *window {
 }
 
 // lend adds to each pull request the ranks it inherits. A ready upper layer that lands on the
-// default branch lends its own rank to each layer below it in its validated stack run
-// (stackRun): GitHub reads a lower layer's one check for a request of that layer alone and for
-// the whole stack, so the lower layer counts at that rank for both. A layer above the lender lends
-// to the same layers, so a rank passes through every layer between. Every snapshot lends anew, so
-// a layer that is no longer ready, or no longer lands the lower layer, lends nothing more.
+// default branch lends its rank to each layer below it in its validated stack run (stackRun):
+// GitHub reads a lower layer's one check for a request of that layer alone and for the whole
+// stack, so the lower layer counts at the higher of its own rank and that one for both. A layer
+// above the lender lends to the same layers, so a rank passes through every layer between. Every
+// snapshot lends anew, so a layer that is no longer ready, or no longer lands the lower layer,
+// lends nothing more. The rank lent is the upper layer's issue's whole rank, its inheritance from
+// each unfinished issue that waits on it included.
 func (w *window) lend() {
 	for u := range w.prs {
 		if !w.holder(u) {
@@ -491,8 +494,9 @@ func (w *window) runRanks(i, x int) []int {
 }
 
 // countsAgainstRun is whether q counts against layer x of i's run: one rank q counts at counts
-// against every rank the run is judged at. Comparing a holder with every rank, never one chosen,
-// keeps each layer's own rank and gives two projects at one priority no order.
+// against every rank the run is judged at. Since the order is total, that is whether the highest
+// rank q counts at is above the highest the run is judged at, where a rank not read on either side
+// may be above any.
 func (w *window) countsAgainstRun(q, i, x int) bool {
 	ranks := w.runRanks(i, x)
 	return slices.ContainsFunc(w.sources[q], func(s int) bool {

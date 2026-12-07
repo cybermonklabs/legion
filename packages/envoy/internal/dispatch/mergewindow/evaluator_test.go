@@ -77,9 +77,9 @@ func (w *writes) require(t *testing.T, step string, want ...write) []mergewindow
 	return got
 }
 
-// pair is the harness with pull request #1 (P, issue ACME-1 at P2) and #2 (Q, issue ACME-2 at
-// P1), whose changes conflict in s.txt, each opened on main with its checks settled clean; P is
-// approved at its head and Q is not.
+// pair is the harness with pull request #1 (P, issue ACME-1 at board rank 0035) and #2 (Q, issue
+// ACME-2 at board rank 0020, above P's), whose changes conflict in s.txt, each opened on main with
+// its checks settled clean; P is approved at its head and Q is not.
 type pair struct {
 	h          *mergewindowtest.Harness
 	base, p, q string
@@ -99,8 +99,8 @@ func newPairWith(t *testing.T, pFile string, settleQ bool) *pair {
 	x := &pair{h: h, base: base, w: &writes{h: h}}
 	x.p = h.Commit(base, "p edits "+pFile, map[string]string{pFile: "p\n"})
 	x.q = h.Commit(base, "q edits s", map[string]string{"s.txt": "q\n"})
-	h.Issue("ACME-1", "ACME", 2, "M")
-	h.Issue("ACME-2", "ACME", 1, "A")
+	h.Issue("ACME-1", "ACME", 2, "0035")
+	h.Issue("ACME-2", "ACME", 1, "0020")
 	h.Open(1, "ACME-1", x.p, "b1", "main")
 	h.Approve(1, x.p)
 	h.Settle(1, x.p)
@@ -148,14 +148,14 @@ func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 	h.Approve(2, q2)
 	h.Pass()
 	w.require(t, "6. Q approved again", create(x.p, "failure", "Held by #2"), create(q2, "success", freeTitle(2)))
-	h.Issue("ACME-2", "ACME", 3, "A")
+	h.Issue("ACME-2", "ACME", 1, "0040")
 	h.Pass()
 	// Q, now ranked below P, is held by P in its turn.
-	w.require(t, "6. Q's issue moves to P3", create(x.p, "success", freeTitle(1)), create(q2, "failure", "Held by #1"))
+	w.require(t, "6. Q's issue moves below P's on the board", create(x.p, "success", freeTitle(1)), create(q2, "failure", "Held by #1"))
 
-	h.Issue("ACME-2", "ACME", 1, "A")
+	h.Issue("ACME-2", "ACME", 1, "0020")
 	h.Pass()
-	w.require(t, "7. Q's issue back at P1", create(x.p, "failure", "Held by #2"), create(q2, "success", freeTitle(2)))
+	w.require(t, "7. Q's issue back above P's", create(x.p, "failure", "Held by #2"), create(q2, "success", freeTitle(2)))
 	// Main takes P's own change to s.txt, so landing P lands nothing Q does not already meet.
 	main2 := h.Commit(x.base, "main takes p's s", map[string]string{"s.txt": "p\n"})
 	h.PushMain(x.base, main2)
@@ -163,7 +163,7 @@ func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 	w.require(t, "7. a push to main where the conflict is gone", create(x.p, "success", freeTitle(1)))
 
 	r := h.Commit(x.base, "r adds a file", map[string]string{"r.txt": "r\n"})
-	h.Issue("ACME-3", "ACME", 2, "Z")
+	h.Issue("ACME-3", "ACME", 2, "0039")
 	h.Open(3, "ACME-3", r, "b3", "main")
 	h.Settle(3, r)
 	h.Approve(3, r)
@@ -185,8 +185,8 @@ func TestReconcileFindsALostEvent(t *testing.T) {
 	w.require(t, "after the reconcile", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
 }
 
-// P names a priority in its title, its branch and its label, and its issue is P3: it is held by
-// Q, a P1, as any P3 would be.
+// P names a priority in its title, its branch and its label, and its issue is below Q's on the
+// board: it is held by Q, as any issue below Q's would be.
 func TestNoSignalPasses(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -195,8 +195,8 @@ func TestNoSignalPasses(t *testing.T) {
 	base := h.Origin.SHA("main")
 	p := h.Commit(base, "p edits s", map[string]string{"s.txt": "p\n"})
 	q := h.Commit(base, "q edits s", map[string]string{"s.txt": "q\n"})
-	h.Issue("ACME-1", "ACME", 3, "M")
-	h.Issue("ACME-2", "ACME", 1, "A")
+	h.Issue("ACME-1", "ACME", 3, "0045")
+	h.Issue("ACME-2", "ACME", 1, "0020")
 	h.Open(1, "ACME-1", p, "priority/hotfix", "main")
 	h.Retitle(1, "[P0] priority hotfix", "priority")
 	h.Approve(1, p)
@@ -330,7 +330,7 @@ func TestSummaryPatchRetriesWithoutNewRun(t *testing.T) {
 			h, w := x.h, x.w
 			h.Pass()
 			first := w.require(t, "initial run", create(x.p, "success", freeTitle(1)))[0]
-			h.Issue("ACME-1", "ACME", 3, "M")
+			h.Issue("ACME-1", "ACME", 2, "0045")
 			h.GitHub.RefuseWrites(http.MethodPatch, status, 1)
 			h.Pass()
 			w.require(t, "refused patch")
@@ -417,7 +417,7 @@ func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 	t.Cleanup(server.Close)
 	h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
 	h.Evaluator.Load = func(_ context.Context, _ string, _ time.Time) (mergewindow.Snapshot, error) {
-		s := window(pull(1, issueRank(2, "ACME", "A"), atHead(fmt.Sprintf("%040x", 1)), approvedEarlier), pull(2, issueRank(1, "ACME", "A"), atHead(fmt.Sprintf("%040x", 2))))
+		s := window(pull(1, issueAt("ACME", 30), atHead(fmt.Sprintf("%040x", 1)), approvedEarlier), pull(2, issueAt("ACME", 20), atHead(fmt.Sprintf("%040x", 2))))
 		if changed {
 			s.MergeGroups = []string{fmt.Sprintf("%040x", 99)}
 		}
@@ -460,7 +460,7 @@ func TestWorkerDeadlineStillPostsNotJudged(t *testing.T) {
 	t.Cleanup(server.Close)
 	h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
 	h.Evaluator.Load = func(_ context.Context, _ string, _ time.Time) (mergewindow.Snapshot, error) {
-		return window(pull(1, issueRank(2, "ACME", "A"), atHead(fmt.Sprintf("%040x", 1))), pull(2, issueRank(1, "ACME", "A"), atHead(fmt.Sprintf("%040x", 2)))), nil
+		return window(pull(1, issueAt("ACME", 30), atHead(fmt.Sprintf("%040x", 1))), pull(2, issueAt("ACME", 20), atHead(fmt.Sprintf("%040x", 2)))), nil
 	}
 	done := make(chan struct{})
 	go func() { defer close(done); h.Pass() }()

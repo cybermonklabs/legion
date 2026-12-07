@@ -28,7 +28,7 @@ func TestQueueCapSetting(t *testing.T) {
 			t.Fatalf("ParseQueueCaps(%q): %v", value, err)
 		}
 		e := &mergewindow.Evaluator{QueueCaps: caps, Load: func(_ context.Context, repo string, _ time.Time) (mergewindow.Snapshot, error) {
-			s := window(append(queuedPulls(1), pull(10, issueRank(1, "ACME", "M")), pull(11, issueRank(2, "ACME", "M")), pull(12, issueRank(3, "ACME", "M")))...)
+			s := window(append(queuedPulls(1), pull(10, issueAt("ACME", 25)), pull(11, issueAt("ACME", 35)), pull(12, issueAt("ACME", 45)))...)
 			s.Repo, s.Queue = repo, inQueue(1)
 			return s, nil
 		}}

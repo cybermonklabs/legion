@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -181,23 +183,32 @@ func queueStaySummary(v HeadVerdict, stays []int) string {
 	return result
 }
 
-// rankText is a rank as a line prints it: "P1, ACME-123", "no priority, ACME-9", "no Dispatch
-// issue", or the fact not read.
+// rankText is a rank as a line prints it: its issue at its board rank, and, where the issue
+// inherits a higher rank from an unfinished issue that waits on it, that issue at its board rank,
+// as in "ACME-3 at board rank V, inheriting the rank of ACME-1 at board rank A, which waits on
+// it"; "no Dispatch issue"; or the fact not read.
 func rankText(r DeliveryRank) string {
+	return rankWords(r, func(b deliveryrank.Base) string { return "board rank " + b.Board })
+}
+
+// rankWords is rankText with each place in the one order written by place.
+func rankWords(r DeliveryRank, place func(deliveryrank.Base) string) string {
 	switch {
 	case !r.Known:
 		return r.Unread + " not read"
 	case !r.HasIssue:
 		return "no Dispatch issue"
-	case r.Priority == nil:
-		return "no priority, " + r.IssueKey
 	}
-	return fmt.Sprintf("P%d, %s", *r.Priority, r.IssueKey)
+	words := r.IssueKey + " at " + place(r.Ranked.Own)
+	if r.Ranked.Inherits() {
+		words += fmt.Sprintf(", inheriting the rank of %s at %s, which waits on it", r.Ranked.Effective.Issue, place(r.Ranked.Effective))
+	}
+	return words
 }
 
 // effectiveRankText is pull request i's rank as a line prints it: its own (rankText), then each
-// ready layer above it in its stack whose rank it also counts at, as in "P3, ACME-3, at the
-// rank of #2 above it".
+// ready layer above it in its stack whose rank it also counts at, as in "ACME-3 at board rank V,
+// at the rank of #2 above it".
 func (w *window) effectiveRankText(i int) string {
 	text := rankText(w.prs[i].Rank)
 	lenders := w.sources[i][1:]
@@ -209,15 +220,15 @@ func (w *window) effectiveRankText(i int) string {
 }
 
 // admissionRank is pull request i's effective rank as the pass's log carries it: each rank it
-// counts at (sources), its own first, with its board rank, so the log alone orders two of them.
+// counts at (sources), its own first, each place with its board rank and its issue's creation
+// time, so the log alone orders two of them.
 func (w *window) admissionRank(i int) string {
+	place := func(b deliveryrank.Base) string {
+		return "board rank " + b.Board + " made " + b.CreatedAt.UTC().Format(time.RFC3339)
+	}
 	ranks := make([]string, len(w.sources[i]))
 	for k, s := range w.sources[i] {
-		r := w.prs[s].Rank
-		ranks[k] = rankText(r)
-		if r.Known && r.HasIssue && r.BoardRank != "" {
-			ranks[k] += ", board rank " + r.BoardRank
-		}
+		ranks[k] = rankWords(w.prs[s].Rank, place)
 		if k > 0 {
 			ranks[k] = fmt.Sprintf("at the rank of #%d above it, %s", w.prs[s].Number, ranks[k])
 		}
