@@ -6,12 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/checkstatetest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -23,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -35,36 +40,26 @@ const (
 	statesHeadTwo   = "2222222222222222222222222222222222222222"
 	statesHeadThree = "3333333333333333333333333333333333333333"
 
-	checkStatesMigrationFile       = "internal/store/migrations/20261206060717_check_states.up.sql"
-	checkStatesCursorMigrationFile = "internal/store/migrations/20261206060718_check_states_seq.up.sql"
-	checkStateSerialsVersion       = 20261206060720
+	checkStatesMigrationFile       = "internal/store/migrations/20261207134402_check_states.up.sql"
+	checkStatesCursorMigrationFile = "internal/store/migrations/20261207134403_check_states_seq.up.sql"
+	checkStateSerialsVersion       = 20261207134404
 )
 
 // stateLogs is the stand-in Dispatch of the boot's catch-up (awaitingDispatch) holding one event
-// log for each issue: EventsPage serves a page of key's own log past after, as Dispatch's events
-// route does, at most page events and the whole rest of the log where page is 0, saying whether
-// the log holds more past the page; records each read as key>after; and answers a key of refused
-// with that status, as Dispatch answers a refusal. The read of key's log after the sequence that
-// stalled names waits, once, until the attempt's deadline passes, as a page Dispatch does not
-// serve in time.
+// log for each issue: EventsPage serves the whole of key's own log past after, as Dispatch's events
+// route serves a log shorter than a page, saying the log holds no more; records each read as
+// key>after; and answers a key of refused with that status, as Dispatch answers a refusal.
 type stateLogs struct {
 	awaitingDispatch
 	logs    map[string][]json.RawMessage
 	refused map[string]int
-	page    int
-	stalled map[string]int64
 	reads   []string
 }
 
-func (d *stateLogs) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+func (d *stateLogs) EventsPage(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
 	d.reads = append(d.reads, fmt.Sprintf("%s>%d", key, after))
 	if status, ok := d.refused[key]; ok {
 		return dispatch.EventPage{}, &dispatch.Error{Status: status, Message: http.StatusText(status)}
-	}
-	if at, ok := d.stalled[key]; ok && at == after {
-		delete(d.stalled, key)
-		<-ctx.Done()
-		return dispatch.EventPage{}, ctx.Err()
 	}
 	page := dispatch.EventPage{Last: after}
 	for _, raw := range d.logs[key] {
@@ -76,10 +71,6 @@ func (d *stateLogs) EventsPage(ctx context.Context, key string, after int64) (di
 		}
 		if event.Seq <= after {
 			continue
-		}
-		if d.page > 0 && len(page.Events) == d.page {
-			page.More = true
-			break
 		}
 		page.Events, page.Last = append(page.Events, raw), event.Seq
 	}
@@ -154,10 +145,18 @@ func textRows(t *testing.T, pool *store.Pool, query string, args ...any) []strin
 	return texts
 }
 
+// heldStatesQuery reads each check and its state the store holds of the issue $1 at the head $2,
+// by check; statesCursorQuery reads the issue $1's cursor of the boot's catch-up of check states,
+// issues.check_states_seq.
+const (
+	heldStatesQuery   = `select check_id || '=' || state from check_states where issue = $1 and head = $2 order by check_id`
+	statesCursorQuery = `select check_states_seq from issues where key = $1`
+)
+
 // heldStates is each check and its state the store holds of key at head, by check.
 func heldStates(t *testing.T, pool *store.Pool, key, head string) []string {
 	t.Helper()
-	return textRows(t, pool, `select check_id || '=' || state from check_states where issue = $1 and head = $2 order by check_id`, key, head)
+	return textRows(t, pool, heldStatesQuery, key, head)
 }
 
 // heldSerials is every serial of key's state events the store holds, ascending.
@@ -170,10 +169,26 @@ func heldSerials(t *testing.T, pool *store.Pool, key string) []string {
 func statesCursor(t *testing.T, pool *store.Pool, key string) int64 {
 	t.Helper()
 	var cursor int64
-	if err := pool.QueryRow(context.Background(), `select check_states_seq from issues where key = $1`, key).Scan(&cursor); err != nil {
+	if err := pool.QueryRow(context.Background(), statesCursorQuery, key).Scan(&cursor); err != nil {
 		t.Fatalf("read the check states cursor of %s: %v", key, err)
 	}
 	return cursor
+}
+
+// statesOf is heldStates and statesCursor of key read on ctx, with the error either read met, for a
+// reader off the test's goroutine, which may not end the test itself.
+func statesOf(ctx context.Context, pool *store.Pool, key, head string) ([]string, int64, error) {
+	rows, err := pool.Query(ctx, heldStatesQuery, key, head)
+	if err != nil {
+		return nil, 0, err
+	}
+	states, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, 0, err
+	}
+	var cursor int64
+	err = pool.QueryRow(ctx, statesCursorQuery, key).Scan(&cursor)
+	return states, cursor, err
 }
 
 // ACME-1 is in testing, and its tester completed at its head while the daemon ran, its test record
@@ -335,151 +350,389 @@ func TestTheCheckStatesCatchUpReadsAnEventThatFailedAgainAtTheNextBoot(t *testin
 	}
 }
 
-// stalledPagesRig is the catch-up of check states over ACME-1, in testing, whose log holds five
-// state events at statesHeadOne, at 10 to 14, one for each of k1 to k5 at serials 1 to 5, each
-// naming the five as the head's set, which the stand-in serves two events a page, its read after 11
-// waiting once until the attempt's deadline passes.
-func stalledPagesRig(t *testing.T) (*stateLogs, *store.Pool, *workflowRuntime) {
+// The layout of the page rows' log of ACME-1 (pagedStatesLog): statesPage is how many events of an
+// issue's log the daemon's Dispatch client asks for a page (dispatch's eventPageLimit), and it reads
+// a page that many long as one the log may go on past (dispatch.EventPage's More); the log's first
+// event is at statesLogFirst, so its first page ends at pageOneEnd. stallBound is how many times
+// the rows' stand-in holds the read of the page after it (stallingLog): the rows' bound on the
+// attempts of the boot's catch-up.
+const (
+	statesPage     = 200
+	statesLogFirst = 10
+	pageOneEnd     = statesLogFirst + statesPage - 1
+	stallBound     = 3
+)
+
+// pagedStatesLog is ACME-1's event log of the page rows, two full pages of statesPage events from
+// statesLogFirst and a third of one: a state event at statesHeadOne for each of k1 to k5 at
+// serials 1 to 5, each naming the five as the head's set, k1 and k2 opening the first page, at 10
+// and 11, k3 and k4 the second, at 210 and 211, and k5 alone on the third, at 410. The rest of
+// each full page is comments, which the catch-up passes over before it decodes an event. k1 is
+// the log's first event, so a read from the cursor just below it, 9, serves the same first page as
+// a read from 0.
+func pagedStatesLog(t *testing.T) []json.RawMessage {
 	t.Helper()
 	checks := []string{"k1", "k2", "k3", "k4", "k5"}
-	log := make([]json.RawMessage, 0, len(checks))
-	for i, check := range checks {
-		log = append(log, passedAt(t, "ACME-1", int64(10+i), int64(1+i), statesHeadOne, check, checks...))
+	log := make([]json.RawMessage, 0, 2*statesPage+1)
+	for seq := int64(statesLogFirst); seq <= statesLogFirst+2*statesPage; seq++ {
+		page, at := (seq-statesLogFirst)/statesPage, (seq-statesLogFirst)%statesPage
+		if at < 2 {
+			log = append(log, passedAt(t, "ACME-1", seq, 2*page+at+1, statesHeadOne, checks[2*page+at], checks...))
+			continue
+		}
+		log = append(log, issueEvent("ACME-1", seq, "comment.created", alice, map[string]any{"id": fmt.Sprintf("comment-%d", seq)}))
 	}
-	client := &stateLogs{logs: map[string][]json.RawMessage{"ACME-1": log}, page: 2, stalled: map[string]int64{"ACME-1": 11}}
-	pool, w := checkStatesRig(t, client)
-	// The bound is the stalled page's only wait; each other page applies its two facts well inside
-	// it, also under a loaded suite.
-	w.catchUpRootTimeout = 3 * time.Second
-	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		return records.PutIssue(ctx, tx, acmeIssue("ACME-1", phase.Testing, "in_progress"))
-	})
-	return client, pool, w
+	return log
 }
 
-// The boot's catch-up of check states resumes a log page by page. In each row ACME-1's log is
-// served two events a page, and the read of its second page, after 11, waits once until the
-// attempt's deadline passes (stalledPagesRig, a rig of the row's own): the attempt fails as one the
-// boot's readiness retry runs again, and the retry, the same boot's catch-up run again, reads on
-// after 11, past the first page, rather than from the start.
+// stallSeen is what the daemon held at one hold of ACME-1's page two (stallingLog): the reads of
+// ACME-1's log up to that one, the states ACME-1 held at statesHeadOne and its durable cursor, and
+// how many pulls of each durable consumer of the notification stream waited at JetStream, which a
+// consumer the daemon's intake runs keeps above none and one it opened and does not run yet keeps
+// at none (intake.Consumers.Run). err is the read of them that failed.
+type stallSeen struct {
+	reads  []string
+	states []string
+	cursor int64
+	pulls  map[string]int
+	err    error
+}
+
+// stallingLog is the page rows' stand-in for Dispatch. board, the stand-in the boot tests read,
+// answers every call, ACME-1's log among them (pagedStatesLog, a page of the asked limit at a time);
+// in front of it, the read of ACME-1's log after pageOneEnd is held until the read's own deadline
+// passes, as a page Dispatch does not serve in time, whenever the read just before it served the
+// first page. So a retry that reads on after the page it kept is served at once, and one that
+// reads the first page again is held again. It holds no more than stallBound reads, and none once
+// disarmed, so a boot that would retry for ever still ends. At each hold it reads what the daemon
+// holds (seen) before it waits, and it records every read of ACME-1's log as ACME-1>after.
+type stallingLog struct {
+	t     *testing.T
+	board *liveDispatch
+	seen  func(ctx context.Context, reads []string) stallSeen
+
+	mu    sync.Mutex
+	armed bool
+	// pageOne is whether the read before served the first page.
+	pageOne bool
+	reads   []string
+	stalls  []stallSeen
+}
+
+func (s *stallingLog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	after, err := strconv.ParseInt(query.Get("after"), 10, 64)
+	if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues/ACME-1/events" || err != nil {
+		s.board.ServeHTTP(w, r)
+		return
+	}
+	if limit := query.Get("limit"); limit != strconv.Itoa(statesPage) {
+		s.t.Errorf("the daemon reads ACME-1's log with limit %q, and the page rows lay it out in pages of %d", limit, statesPage)
+	}
+	s.mu.Lock()
+	s.reads = append(s.reads, fmt.Sprintf("ACME-1>%d", after))
+	holds := s.armed && s.pageOne && after == pageOneEnd && len(s.stalls) < stallBound
+	s.pageOne = !holds && after < statesLogFirst
+	reads := slices.Clone(s.reads)
+	s.mu.Unlock()
+	if !holds {
+		s.board.ServeHTTP(w, r)
+		return
+	}
+	seen := s.seen(s.t.Context(), reads)
+	s.mu.Lock()
+	s.stalls = append(s.stalls, seen)
+	s.mu.Unlock()
+	select {
+	case <-r.Context().Done():
+	case <-s.t.Context().Done():
+	}
+}
+
+// held is what the daemon held at each hold the stand-in made, and every read of ACME-1's log it
+// was asked, in order.
+func (s *stallingLog) held() ([]stallSeen, []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.stalls), slices.Clone(s.reads)
+}
+
+// disarm has the stand-in serve every later read at once, as a Dispatch that answers in time.
+func (s *stallingLog) disarm() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.armed = false
+}
+
+// pullsWaiting is how many pulls of each durable consumer of the notification stream wait at
+// JetStream, by the consumer's name.
+func pullsWaiting(ctx context.Context, js jetstream.JetStream) (map[string]int, error) {
+	stream, err := js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		return nil, err
+	}
+	pulls := map[string]int{}
+	listed := stream.ListConsumers(ctx)
+	for info := range listed.Info() {
+		pulls[info.Name] = info.NumWaiting
+	}
+	return pulls, listed.Err()
+}
+
+// stalledPagesRig is a page row's daemon of project ACME, which the row boots (boot), over a store
+// of its own, the NATS server js reads, and the stand-in log in front of the board the boot tests
+// read (liveDispatch), whose log of ACME-1 is pagedStatesLog. ACME-1 stands in testing, on the
+// record and on the board alike, with its admission slot and its tree's open lifecycle, as
+// TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed stands its issues, so the boot's listing
+// moves it nowhere and releases nothing.
+type stalledPagesRig struct {
+	t    *testing.T
+	pool *store.Pool
+	cfg  config.Config
+	js   jetstream.JetStream
+	log  *stallingLog
+}
+
+func newStalledPagesRig(t *testing.T) *stalledPagesRig {
+	t.Helper()
+	board := newLiveDispatch(t, "ACME")
+	// The board lists the issues it holds: the boot lingers closed every recorded issue Dispatch's
+	// listing does not name.
+	board.lists = true
+	board.logEvents("ACME-1", pagedStatesLog(t)...)
+	r := &stalledPagesRig{t: t, pool: isolatedOutboxPool(t)}
+	natsURL := workflowNATS(t)
+	r.js = workflowJetStream(t, natsURL)
+	r.log = &stallingLog{t: t, board: board, seen: r.seenAt, armed: true}
+	server := httptest.NewServer(r.log)
+	t.Cleanup(server.Close)
+	r.cfg = workflowConfigOn(t, natsURL, func(*testing.T, string) string { return server.URL })
+	r.cfg.Project, r.cfg.Projects = "ACME", map[string]config.Project{"ACME": {}}
+	r.cfg.PostgresDSN = r.pool.Config().ConnString()
+	issue := acmeIssue("ACME-1", phase.Testing, workflow.PhaseStatus(phase.Testing))
+	issue.DispatchStatus = issue.Status
+	board.show(issue.Key, issue.Status)
+	seedCatchUp(t, r.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		if err := records.PutIssue(ctx, tx, issue); err != nil {
+			return err
+		}
+		if err := records.PutSlot(ctx, tx, record.Slot{Issue: issue.Key, AdmittedAt: time.Now().UTC()}); err != nil {
+			return err
+		}
+		return openTreeTx(ctx, tx, "ACME", issue.Key)
+	})
+	return r
+}
+
+// boot boots the rig's daemon, as the boot test above boots its own, and returns once it serves,
+// its boot ended. Each page the catch-up reads has a deadline of 3 s (catchUpRootTimeout): the held
+// page's only wait, which each other page, two facts applied and comments passed over, ends well
+// inside, also under a loaded suite.
+func (r *stalledPagesRig) boot() *daemon {
+	r.t.Helper()
+	o := fakeRuntime(fake.NewRuntime(), &built{})
+	o.workflowTokens = &workflowTokenRecorder{}
+	o.catchUpRootTimeout = 3 * time.Second
+	return startDaemon(r.t, r.cfg, o)
+}
+
+// seenAt is what the daemon holds now, read off the test's goroutine (stallSeen).
+func (r *stalledPagesRig) seenAt(ctx context.Context, reads []string) stallSeen {
+	seen := stallSeen{reads: reads}
+	if seen.states, seen.cursor, seen.err = statesOf(ctx, r.pool, "ACME-1", statesHeadOne); seen.err == nil {
+		seen.pulls, seen.err = pullsWaiting(ctx, r.js)
+	}
+	return seen
+}
+
+// failState has the store refuse every write of check's state, as a database that refuses a
+// fact's transaction does, so each application of check's state event fails, until lift.
+func (r *stalledPagesRig) failState(check string) (lift func()) {
+	r.t.Helper()
+	for _, statement := range []string{
+		`create function refuse_check_state() returns trigger language plpgsql as $$
+			begin raise exception 'the store refuses the state of %', new.check_id; end $$`,
+		`create trigger refuse_check_state before insert or update on check_states for each row
+			when (new.check_id = '` + check + `') execute function refuse_check_state()`,
+	} {
+		if _, err := r.pool.Exec(context.Background(), statement); err != nil {
+			r.t.Fatalf("have the store refuse the state of %s: %v", check, err)
+		}
+	}
+	return func() {
+		r.t.Helper()
+		if _, err := r.pool.Exec(context.Background(), `drop trigger refuse_check_state on check_states`); err != nil {
+			r.t.Fatalf("have the store take the state of %s again: %v", check, err)
+		}
+	}
+}
+
+// stalledOnce is what the daemon held at the one hold of ACME-1's page two its boot met. It fails
+// the test where the boot met no hold; where it met stallBound of them, the bound on attempts, each
+// retry having read the log from the first page again, so that the boot would have run its catch-up
+// again for ever; where it met more than one and fewer than that; and where a durable consumer had
+// a pull waiting at the hold, since the daemon's consumers start only after its catch-up ends.
+func (r *stalledPagesRig) stalledOnce() stallSeen {
+	r.t.Helper()
+	stalls, reads := r.log.held()
+	for i, seen := range stalls {
+		if seen.err != nil {
+			r.t.Fatalf("read what the daemon held at hold %d of ACME-1's page two: %v", i+1, seen.err)
+		}
+	}
+	switch last := len(stalls) - 1; {
+	case len(stalls) == 0:
+		r.t.Fatalf("the boot's catch-up never met the deadline of ACME-1's page two: it read ACME-1's log %v", reads)
+	case len(stalls) >= stallBound:
+		r.t.Fatalf("the boot's catch-up met the deadline of ACME-1's page two on %d attempts, its bound on attempts: each retry read the log from page one again, and at the last hold ACME-1 held %v at cursor %d, the events after page one never applied; the reads %v",
+			len(stalls), stalls[last].states, stalls[last].cursor, stalls[last].reads)
+	case len(stalls) > 1:
+		r.t.Fatalf("the boot's catch-up met the deadline of ACME-1's page two on %d attempts, want 1: the reads %v", len(stalls), reads)
+	}
+	for consumer, pulls := range stalls[0].pulls {
+		if pulls > 0 {
+			r.t.Fatalf("at the hold of ACME-1's page two %d pulls of %s waited (pulls waiting %v): the daemon's consumers started before its catch-up of check states ended",
+				pulls, consumer, stalls[0].pulls)
+		}
+	}
+	return stalls[0]
+}
+
+// consumersStarted waits until a pull of each of ACME's three durable consumers waits at JetStream,
+// as one does once the daemon's intake runs them, after its boot (intake.Consumers.Run).
+func (r *stalledPagesRig) consumersStarted() {
+	r.t.Helper()
+	testwait.Eventually(r.t, "a pull of each of ACME's durable consumers waiting once the boot ended", func() bool {
+		pulls, err := pullsWaiting(r.t.Context(), r.js)
+		return err == nil && pulls["legion-go-ACME-dispatch"] > 0 && pulls["legion-go-ACME-github"] > 0 && pulls["legion-go-ACME-wake"] > 0
+	})
+}
+
+// The boot's catch-up of check states resumes a log page by page. Each row boots the daemon
+// (stalledPagesRig) against a Dispatch stand-in that serves ACME-1's log statesPage events a page
+// and holds the read of its second page, after 209, until that read's deadline passes (the bound of
+// each page's attempt, catchUpRootTimeout) whenever the read just before it served the first page
+// (stallingLog): the attempt fails as one the boot's readiness retry runs again, and the retry, the
+// same boot's catch-up run again, reads on after 209, past the first page, is served, and the boot
+// ends after its second attempt. A retry that read the first page again would be held again, and
+// the boot would retry for ever: the stand-in holds the page at most stallBound times, the rows'
+// bound on attempts, and the row fails there. At the hold no durable consumer of the daemon has a
+// pull waiting, and once the boot has ended each has: the consumers start only after the catch-up
+// ends.
 func TestTheCheckStatesCatchUpResumesPageByPage(t *testing.T) {
 	t.Parallel()
 
 	// A page that does not answer within its deadline fails the boot's attempt, but keeps what the
-	// pages before it applied. ACME-1's log is served two events a page (stalledPagesRig), and the
-	// read of its second page, after 11, waits once until its deadline passes (catchUpRootTimeout, the
-	// bound of each attempt): the attempt fails as one the boot's readiness retry runs again, with the
-	// first page's states held and the cursor at 11, that page's last sequence. The retry, the same
-	// boot's catch-up run again, reads on after 11, not from the start, and applies every later event.
-	// Control: with the cursor raised only after the whole log is read, the failed attempt leaves it
-	// at 0.
+	// pages before it applied: at the hold ACME-1 holds the first page's states with its cursor at
+	// 209, that page's last sequence. The retry reads on after 209, not from the start, applies
+	// every later event, and the boot ends. Control: with the whole log read under one deadline and
+	// the cursor raised only once all of it is read, as at #7022 eae7e0d7, each retry starts again
+	// from the same cursor, is held at page two again and applies no later event, and the row fails
+	// at its bound on attempts.
 	t.Run("page-two-deadline", func(t *testing.T) {
 		t.Parallel()
-		ctx := context.Background()
-		client, pool, w := stalledPagesRig(t)
+		r := newStalledPagesRig(t)
+		r.boot()
 
-		if err := w.catchUpCheckStates(ctx); !dispatch.Unreachable(err) {
-			t.Fatalf("the catch-up with a page past its deadline = %v, want a transient error the boot's readiness retry runs again", err)
+		stall := r.stalledOnce()
+		if want := []string{"k1=yes", "k2=yes"}; !slices.Equal(stall.states, want) || stall.cursor != pageOneEnd {
+			t.Fatalf("at the hold of page two ACME-1 holds %v at cursor %d, want %v at %d: the first page kept", stall.states, stall.cursor, want, pageOneEnd)
 		}
-		if got, want := heldStates(t, pool, "ACME-1", statesHeadOne), []string{"k1=yes", "k2=yes"}; !slices.Equal(got, want) || statesCursor(t, pool, "ACME-1") != 11 {
-			t.Fatalf("after the failed attempt ACME-1 holds %v at cursor %d, want %v at 11: the first page kept", got, statesCursor(t, pool, "ACME-1"), want)
+		if got, want := heldStates(t, r.pool, "ACME-1", statesHeadOne), []string{"k1=yes", "k2=yes", "k3=yes", "k4=yes", "k5=yes"}; !slices.Equal(got, want) || statesCursor(t, r.pool, "ACME-1") != 410 {
+			t.Fatalf("after the boot ACME-1 holds %v at cursor %d, want %v at 410", got, statesCursor(t, r.pool, "ACME-1"), want)
 		}
-		if err := w.catchUpCheckStates(ctx); err != nil {
-			t.Fatalf("the retry = %v, want it to finish", err)
+		if _, got := r.log.held(); !slices.Equal(got, []string{"ACME-1>0", "ACME-1>209", "ACME-1>209", "ACME-1>409"}) {
+			t.Fatalf("the boot read ACME-1's log %v, want [ACME-1>0 ACME-1>209 ACME-1>209 ACME-1>409]: the retry reads on after the page it kept", got)
 		}
-		if got, want := heldStates(t, pool, "ACME-1", statesHeadOne), []string{"k1=yes", "k2=yes", "k3=yes", "k4=yes", "k5=yes"}; !slices.Equal(got, want) || statesCursor(t, pool, "ACME-1") != 14 {
-			t.Fatalf("after the retry ACME-1 holds %v at cursor %d, want %v at 14", got, statesCursor(t, pool, "ACME-1"), want)
-		}
-		if got, want := client.readsOf("ACME-1"), []string{"ACME-1>0", "ACME-1>11", "ACME-1>11", "ACME-1>13"}; !slices.Equal(got, want) {
-			t.Fatalf("the reads of ACME-1's log = %v, want %v: the retry reads on after the page it kept", got, want)
-		}
+		r.consumersStarted()
 	})
 
-	// A failed event and a missed deadline in one log. The fact of ACME-1's first state event, at 10
-	// on the first page, fails to apply, and the read of the second page, after 11, waits once until
-	// its deadline passes. The failed attempt leaves the cursor at 9, just below the failed event,
-	// though the first page applied through 11. The retry reads on after 11, from how far the boot read
-	// the log, not from the cursor, applies every later event, and leaves the cursor at 9, so the next
-	// boot reads the failed event again, and holds its state then. Control: with how far the boot read
-	// each issue not kept across the retry, the retry reads the log after 9, the cursor.
+	// A failed event and a missed deadline in one log. The store refuses the state of k1, the log's
+	// first event, at 10 (failState), and the read of the second page is held once until its deadline
+	// passes. At the hold the durable cursor is 9, just below the failed event, though the first page
+	// applied through 209. The retry reads on after 209, from how far the boot read the log, not from
+	// the cursor, applies every later event, and leaves the cursor at 9, so the next boot, with the
+	// store taking k1's state again, reads the failed event again and holds its state. Controls: with
+	// the durable cursor let past a failed application, the hold finds it above the failed event, and
+	// the row fails there; with how far the boot read reset on each retry, each retry reads the first
+	// page again from the cursor and is held again, the events after page one are never applied, and
+	// the row fails at its bound on attempts.
 	t.Run("floor", func(t *testing.T) {
 		t.Parallel()
-		ctx := context.Background()
-		client, pool, w := stalledPagesRig(t)
-		healthy := w.handlers
-		w.handlers = append([]intake.Handler{failingState{serial: 1}}, healthy...)
+		r := newStalledPagesRig(t)
+		lift := r.failState("k1")
+		d := r.boot()
 
-		if err := w.catchUpCheckStates(ctx); !dispatch.Unreachable(err) {
-			t.Fatalf("the catch-up with a page past its deadline = %v, want a transient error the boot's readiness retry runs again", err)
+		stall := r.stalledOnce()
+		if want := []string{"k2=yes"}; !slices.Equal(stall.states, want) {
+			t.Fatalf("at the hold of page two ACME-1 holds %v, want %v: the first page applied around its failed event", stall.states, want)
 		}
-		if got, want := heldStates(t, pool, "ACME-1", statesHeadOne), []string{"k2=yes"}; !slices.Equal(got, want) || statesCursor(t, pool, "ACME-1") != 9 {
-			t.Fatalf("after the failed attempt ACME-1 holds %v at cursor %d, want %v at 9, just below the failed event", got, statesCursor(t, pool, "ACME-1"), want)
+		if stall.cursor != 9 {
+			t.Fatalf("ACME-1's durable cursor at the hold of page two = %d, want 9, just below the failed event at 10, never above it", stall.cursor)
 		}
-		if err := w.catchUpCheckStates(ctx); err != nil {
-			t.Fatalf("the retry = %v, want it to finish", err)
+		if got, want := heldStates(t, r.pool, "ACME-1", statesHeadOne), []string{"k2=yes", "k3=yes", "k4=yes", "k5=yes"}; !slices.Equal(got, want) || statesCursor(t, r.pool, "ACME-1") != 9 {
+			t.Fatalf("after the boot ACME-1 holds %v at cursor %d, want %v at 9: the cursor stays below the failed event", got, statesCursor(t, r.pool, "ACME-1"), want)
 		}
-		if got, want := heldStates(t, pool, "ACME-1", statesHeadOne), []string{"k2=yes", "k3=yes", "k4=yes", "k5=yes"}; !slices.Equal(got, want) || statesCursor(t, pool, "ACME-1") != 9 {
-			t.Fatalf("after the retry ACME-1 holds %v at cursor %d, want %v at 9: the cursor stays below the failed event", got, statesCursor(t, pool, "ACME-1"), want)
+		_, reads := r.log.held()
+		if want := []string{"ACME-1>0", "ACME-1>209", "ACME-1>209", "ACME-1>409"}; !slices.Equal(reads, want) {
+			t.Fatalf("the boot read ACME-1's log %v, want %v: the retry reads on after the page it applied, not after the cursor", reads, want)
 		}
-		if got, want := client.readsOf("ACME-1"), []string{"ACME-1>0", "ACME-1>11", "ACME-1>11", "ACME-1>13"}; !slices.Equal(got, want) {
-			t.Fatalf("the reads of ACME-1's log = %v, want %v: the retry reads on after the page it applied, not after the cursor", got, want)
-		}
+		r.consumersStarted()
 
-		w.handlers, w.checkStatesRead, w.bootID = healthy, nil, "boot-2"
-		if err := w.catchUpCheckStates(ctx); err != nil {
-			t.Fatalf("the next boot's catch-up: %v", err)
+		d.stop()
+		lift()
+		r.log.disarm()
+		rebindHeldPorts(t, &r.cfg)
+		r.boot()
+		if got, want := heldStates(t, r.pool, "ACME-1", statesHeadOne), []string{"k1=yes", "k2=yes", "k3=yes", "k4=yes", "k5=yes"}; !slices.Equal(got, want) || statesCursor(t, r.pool, "ACME-1") != 410 {
+			t.Fatalf("after the next boot ACME-1 holds %v at cursor %d, want %v at 410", got, statesCursor(t, r.pool, "ACME-1"), want)
 		}
-		if got, want := heldStates(t, pool, "ACME-1", statesHeadOne), []string{"k1=yes", "k2=yes", "k3=yes", "k4=yes", "k5=yes"}; !slices.Equal(got, want) || statesCursor(t, pool, "ACME-1") != 14 {
-			t.Fatalf("after the next boot ACME-1 holds %v at cursor %d, want %v at 14", got, statesCursor(t, pool, "ACME-1"), want)
-		}
-		if got, want := client.readsOf("ACME-1")[4:], []string{"ACME-1>9", "ACME-1>11", "ACME-1>13"}; !slices.Equal(got, want) {
-			t.Fatalf("the next boot's reads of ACME-1's log = %v, want %v: it reads the failed event again", got, want)
+		if _, got := r.log.held(); !slices.Equal(got[len(reads):], []string{"ACME-1>9", "ACME-1>209", "ACME-1>409"}) {
+			t.Fatalf("the next boot read ACME-1's log %v, want [ACME-1>9 ACME-1>209 ACME-1>409]: it reads the failed event again", got[len(reads):])
 		}
 	})
 
 	// A state word this release does not know on the first page, and a missed deadline on the second.
 	// ACME-1's state event at 11, the second of the first page, names k2 at serial 2 in a state word
 	// this release does not know (intake.ErrUnknownCheckStateWord); the read of the second page,
-	// after 11, waits once until its deadline passes. The failed attempt holds k1's state and leaves
-	// the cursor at 10, just below the unknown word, though the first page was read through 11. The
-	// retry reads on after 11, from how far the boot read the log, not from the cursor, and applies
-	// every later event, k3 to k5; the cursor stays at 10 and serial 2 is held nowhere, so the next
-	// boot reads the log again from just below the unknown word. Controls: with the unknown word
-	// passed over for good, the failed attempt leaves the cursor at 11; with its hold kept for its
-	// own page alone, the retry's pages raise the cursor to 14; with how far the boot read each issue
-	// not kept across the retry, the retry reads the log after 10, the cursor.
+	// after 209, is held once until its deadline passes. At the hold ACME-1 holds k1's state and its
+	// durable cursor is 10, just below the unknown word, though the first page was read through 209.
+	// The retry reads on after 209, from how far the boot read the log, not from the cursor, and
+	// applies every later event, k3 to k5; the cursor stays at 10 and serial 2 is held nowhere, so
+	// the next boot reads the log again from just below the unknown word. Controls: with the unknown
+	// word passed over for good, the hold finds the cursor at 209; with its hold kept for its own page
+	// alone, the retry's pages raise the cursor to 410; with how far the boot read each issue not kept
+	// across the retry, the retry reads the log after 10, the cursor.
 	t.Run("unknown-word", func(t *testing.T) {
 		t.Parallel()
-		ctx := context.Background()
-		client, pool, w := stalledPagesRig(t)
+		r := newStalledPagesRig(t)
 		unknown := stateEventAt(t, "ACME-1", 11, statesHeadOne, intake.DispatchCheckState{Check: "k2", State: "pending",
 			Checks: []string{"k1", "k2", "k3", "k4", "k5"}, Serial: 2})
 		if _, _, err := intake.DecodeDispatchEvent("ACME", "ACME-1", unknown); !errors.Is(err, intake.ErrUnknownCheckStateWord) {
 			t.Fatalf("the event of an unknown state word decoded with %v, want intake.ErrUnknownCheckStateWord: the case's own premise", err)
 		}
-		client.logs["ACME-1"][1] = unknown
+		r.log.board.mu.Lock()
+		r.log.board.logs["ACME-1"][1] = unknown
+		r.log.board.mu.Unlock()
+		r.boot()
 
-		if err := w.catchUpCheckStates(ctx); !dispatch.Unreachable(err) {
-			t.Fatalf("the catch-up with a page past its deadline = %v, want a transient error the boot's readiness retry runs again", err)
+		stall := r.stalledOnce()
+		if want := []string{"k1=yes"}; !slices.Equal(stall.states, want) || stall.cursor != 10 {
+			t.Fatalf("at the hold of page two ACME-1 holds %v at cursor %d, want %v at 10, just below the unknown state word", stall.states, stall.cursor, want)
 		}
-		if got, want := heldStates(t, pool, "ACME-1", statesHeadOne), []string{"k1=yes"}; !slices.Equal(got, want) || statesCursor(t, pool, "ACME-1") != 10 {
-			t.Fatalf("after the failed attempt ACME-1 holds %v at cursor %d, want %v at 10, just below the unknown state word", got, statesCursor(t, pool, "ACME-1"), want)
+		if got, want := heldStates(t, r.pool, "ACME-1", statesHeadOne), []string{"k1=yes", "k3=yes", "k4=yes", "k5=yes"}; !slices.Equal(got, want) {
+			t.Fatalf("the states after the boot = %v, want %v: every event after the unknown state word applied", got, want)
 		}
-		if err := w.catchUpCheckStates(ctx); err != nil {
-			t.Fatalf("the retry = %v, want it to finish", err)
+		if got := statesCursor(t, r.pool, "ACME-1"); got != 10 {
+			t.Fatalf("the cursor after the boot = %d, want 10, just below the unknown state word at 11", got)
 		}
-		if got, want := heldStates(t, pool, "ACME-1", statesHeadOne), []string{"k1=yes", "k3=yes", "k4=yes", "k5=yes"}; !slices.Equal(got, want) {
-			t.Fatalf("the states after the retry = %v, want %v: every event after the unknown state word applied", got, want)
+		if got, want := heldSerials(t, r.pool, "ACME-1"), []string{"1", "3", "4", "5"}; !slices.Equal(got, want) {
+			t.Fatalf("the serials after the boot = %v, want %v: the unknown state word's serial held nowhere", got, want)
 		}
-		if got := statesCursor(t, pool, "ACME-1"); got != 10 {
-			t.Fatalf("the cursor after the retry = %d, want 10, just below the unknown state word at 11", got)
+		if _, got := r.log.held(); !slices.Equal(got, []string{"ACME-1>0", "ACME-1>209", "ACME-1>209", "ACME-1>409"}) {
+			t.Fatalf("the boot read ACME-1's log %v, want [ACME-1>0 ACME-1>209 ACME-1>209 ACME-1>409]: the retry reads on after the first page, not from the cursor below the unknown state word", got)
 		}
-		if got, want := heldSerials(t, pool, "ACME-1"), []string{"1", "3", "4", "5"}; !slices.Equal(got, want) {
-			t.Fatalf("the serials after the retry = %v, want %v: the unknown state word's serial held nowhere", got, want)
-		}
-		if got, want := client.readsOf("ACME-1"), []string{"ACME-1>0", "ACME-1>11", "ACME-1>11", "ACME-1>13"}; !slices.Equal(got, want) {
-			t.Fatalf("the reads of ACME-1's log = %v, want %v: the retry reads on after the first page, not from the cursor below the unknown state word", got, want)
-		}
+		r.consumersStarted()
 	})
 }
 
@@ -630,8 +883,8 @@ func deliverLive(t *testing.T, w *workflowRuntime, issue string, event json.RawM
 // ACME-1 is in testing, and a boot of the release before read its two state events, k1 and k2 at
 // its head, both yes, and raised its cursor past them: that release held each state and recorded no
 // serial. The test stands that store up on this release's schema — it applies both events, raises
-// the cursor to 11 and runs the way back of 20261206060720, which drops the serials and the
-// migration's row — and then runs Migrate, which applies 20261206060720 to that store as the
+// the cursor to 11 and runs the way back of 20261207134404, which drops the serials and the
+// migration's row — and then runs Migrate, which applies 20261207134404 to that store as the
 // upgrade does. The first boot's catch-up reads ACME-1's log from the start and holds both
 // serials, and the tester's completion after the boot, its test record naming serial 2, passes the
 // fence on the states held and moves ACME-1 to reviewing, though no state event arrives after the

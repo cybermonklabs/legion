@@ -249,7 +249,7 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 		owner, name = head.Owner, head.Repo
 	}
 	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, owner, name)
-	if at := stopAt(err, githubapp.AppScope); at != nil {
+	if at := r.stopAt(err, githubapp.AppScope); at != nil {
 		return requestedRead{stopped: true, goOn: at.scope != githubapp.AppScope}
 	}
 	if err != nil {
@@ -264,7 +264,7 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 	// unpaced count leaves no gap between requests (pace).
 	answer, err := r.readWhole(ctx, read, c)
 	if err != nil {
-		if at := stopAt(err, scope); at != nil {
+		if at := r.stopAt(err, scope); at != nil {
 			return requestedRead{stopped: true, goOn: at.scope != githubapp.AppScope}
 		}
 		if ctx.Err() != nil {

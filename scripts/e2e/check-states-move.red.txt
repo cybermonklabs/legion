@@ -144,10 +144,10 @@ go packages/daemon/internal/record ^TestStoreRoundTripsEveryRecord$ packages/dae
 go packages/daemon/internal/record ^TestRecordMigrationCreatesTheRequiredColumns$ packages/daemon/internal/record/store_test.go
 go packages/daemon/internal/record ^TestTheReleaseBeforeReadsAndWritesThePhaseRowsOfThisRelease$ packages/daemon/internal/record/store_test.go
 go packages/daemon/internal/record ^TestANoticeTheReleaseBeforeQueuesAfterTheMigrationDecodesWithoutItsVerdict$ packages/daemon/internal/record/store_test.go
-go packages/daemon/internal/store ^TestTheCheckStateSerialsMigrationAndItsWayBack$ packages/daemon/internal/store/migration_20261206060720_test.go
-go packages/daemon/internal/store ^TestThePhaseVerdictGoneMigrationAndItsWayBack$ packages/daemon/internal/store/migration_20261206060721_test.go
-go packages/daemon/internal/store ^TestTheVerdictWayBackReopensEachTesterWhoseIssueWaitsInTesting$ packages/daemon/internal/store/migration_20261206060721_test.go
-go packages/daemon/internal/store ^TestThePhaseReturnToComesAtZeroAndItsWayBackLetsItComeAgain$ packages/daemon/internal/store/migration_20261206060722_test.go
+go packages/daemon/internal/store ^TestTheCheckStateSerialsMigrationAndItsWayBack$ packages/daemon/internal/store/migration_20261207134404_test.go
+go packages/daemon/internal/store ^TestThePhaseVerdictGoneMigrationAndItsWayBack$ packages/daemon/internal/store/migration_20261207134405_test.go
+go packages/daemon/internal/store ^TestTheVerdictWayBackReopensEachTesterWhoseIssueWaitsInTesting$ packages/daemon/internal/store/migration_20261207134405_test.go
+go packages/daemon/internal/store ^TestThePhaseReturnToComesAtZeroAndItsWayBackLetsItComeAgain$ packages/daemon/internal/store/migration_20261207134406_test.go
 go packages/daemon/internal/workflow ^TestAMoveBackWhoseAgentIsBusyKeepsItsMarkThroughTheWait$ packages/daemon/internal/workflow/agent_wait_test.go
 go packages/daemon/internal/workflow ^TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren$ packages/daemon/internal/workflow/agent_wait_test.go
 go packages/daemon/internal/workflow ^TestAnOpenChildHoldsEveryPhaseStartFromPlanningThroughAccepting$ packages/daemon/internal/workflow/awaiting_children_test.go

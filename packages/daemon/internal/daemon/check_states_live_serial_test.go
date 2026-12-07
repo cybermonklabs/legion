@@ -75,7 +75,7 @@ var statesSerialIssues = []statesIssueSpec{
 
 // statesCheckStatesMigrations is each migration of this release (cybermonklabs/legion#7029), newest
 // first, the order their ways back run in.
-var statesCheckStatesMigrations = []int{20261206060722, 20261206060721, 20261206060720}
+var statesCheckStatesMigrations = []int{20261207134406, 20261207134405, 20261207134404}
 
 // serialLessCompletion makes the group: every row, in statesSerialRows, each after the one before
 // whatever it did, and the group's own line.
