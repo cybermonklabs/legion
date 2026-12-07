@@ -1,8 +1,15 @@
 package store
 
+//ci:builds packages/envoy ./internal/dispatch/store/testdata/migrateset TestMigrateSetIndexTimeoutIsPerInvocation builds the standalone helper with cmdtest.BuildCommand
+
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +19,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -150,5 +159,197 @@ func TestMigrateFailsNamingTheWriterOnceEveryAttemptTimesOut(t *testing.T) {
 	}
 	if !strings.Contains(out, "on its last attempt; the runner fails") {
 		t.Errorf("logs lack the last attempt:\n%s", out)
+	}
+}
+
+// The retry proof changes only one invocation's concurrent-index bound. Its writer stays until
+// every attempt has timed out and the child has failed. An ordinary call on that same Store uses
+// the production bound on another table, so mutating Store.locking cannot pass unnoticed. After
+// the failed child exits, a fresh process repairs the same database, including its INVALID index.
+// This measures the one-second proof, not a wait of production's five-minute index bound.
+func TestMigrateSetIndexTimeoutIsPerInvocation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, databaseURL := migratedToOne(t)
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "migrateset", Target: "./testdata/migrateset"})
+	const proofTimeout = time.Second
+	const indexFile = "0003_things_kind.up.sql"
+	const indexSQL = "-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);"
+	t.Logf("safety_index_timeout=%s proof_index_timeout=%s", pgmigrate.IndexBuildLockTimeout, proofTimeout)
+
+	// Observe the settings inside successful statements, not just the option's Go value.
+	// The proof's transactional migration and every version insert must still see 5s.
+	if _, err := store.Pool.Exec(ctx, `
+		create table index_timeouts (index_name text, lock_timeout text);
+		create function record_index_timeout() returns event_trigger language plpgsql as $$
+		begin
+			insert into index_timeouts
+			select c.relname, current_setting('lock_timeout')
+			from pg_event_trigger_ddl_commands() d join pg_class c on c.oid = d.objid
+			where d.classid = 'pg_class'::regclass;
+		end $$;
+		create event trigger record_index_timeout on ddl_command_end when tag in ('CREATE INDEX')
+			execute function record_index_timeout();
+		create table version_timeouts (version bigint, lock_timeout text);
+		create function record_version_timeout() returns trigger language plpgsql as $$
+		begin
+			insert into version_timeouts values (new.version, current_setting('lock_timeout'));
+			return new;
+		end $$;
+		create trigger record_version_timeout before insert on schema_migrations
+			for each row execute function record_version_timeout();
+	`); err != nil {
+		t.Fatal(err)
+	}
+	base := censusBase["migrations/0001_things.up.sql"]
+	transactional := &fstest.MapFile{Data: []byte("create table proof_transaction_timeout as select current_setting('lock_timeout') as lock_timeout")}
+	proofSet := fstest.MapFS{
+		"migrations/0001_things.up.sql":        base,
+		"migrations/0002_proof_timeout.up.sql": transactional,
+		"migrations/" + indexFile:              {Data: []byte(indexSQL)},
+	}
+	// Omit the failed migration only from this independent ordinary-call control. It builds on
+	// another table while the writer stays, then the child exits with the original proof error.
+	ordinarySet := fstest.MapFS{
+		"migrations/0001_things.up.sql":        base,
+		"migrations/0002_proof_timeout.up.sql": transactional,
+		"migrations/0004_ordinary.up.sql": {Data: []byte(
+			"-- pgmigrate:non-transactional\ncreate index concurrently if not exists proof_timeout_index on proof_transaction_timeout (lock_timeout);")},
+	}
+	writeSet := func(set fstest.MapFS) string {
+		directory := t.TempDir()
+		for name, file := range set {
+			path := filepath.Join(directory, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, file.Data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return directory
+	}
+	proofDirectory, ordinaryDirectory := writeSet(proofSet), writeSet(ordinarySet)
+	type invocation struct {
+		Directory         string
+		IndexBuildTimeout time.Duration
+	}
+	start := func(name string, invocations ...invocation) *cmdtest.Process {
+		input, err := json.Marshal(invocations)
+		if err != nil {
+			t.Fatal(err)
+		}
+		command := exec.CommandContext(testwait.Context(t), binary)
+		command.Env = append(os.Environ(), "DISPATCH_TEST_DATABASE_URL="+databaseURL)
+		command.Stdin = bytes.NewReader(input)
+		return cmdtest.Start(t, name, command)
+	}
+	held, _ := holdWrite(t, store)
+	failed := start("one-second proof followed by an ordinary call",
+		invocation{Directory: proofDirectory, IndexBuildTimeout: proofTimeout},
+		invocation{Directory: ordinaryDirectory})
+	failed.WaitExit(t, "all three proof attempts and the ordinary-call control")
+	output := failed.Output.String()
+	t.Logf("retry proof process:\n%s", output)
+	if code := failed.Cmd.ProcessState.ExitCode(); code != 1 {
+		t.Fatalf("proof exit = %d, want 1:\n%s", code, output)
+	}
+	type timeoutAttempt struct {
+		Time        time.Time
+		Migration   string
+		Attempt     int
+		Attempts    int
+		LockTimeout string `json:"lock_timeout"`
+		Pause       time.Duration
+		Reason      string
+	}
+	var attempts []timeoutAttempt
+	for line := range strings.SplitSeq(strings.TrimSpace(output), "\n") {
+		var record timeoutAttempt
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("decode child log %q: %v", line, err)
+		}
+		if record.Migration == indexFile && record.Attempt != 0 {
+			attempts = append(attempts, record)
+		}
+	}
+	if len(attempts) != pgmigrate.LockTimeoutAttempts {
+		t.Fatalf("timed-out attempts = %d, want %d:\n%s", len(attempts), pgmigrate.LockTimeoutAttempts, output)
+	}
+	for i, attempt := range attempts {
+		if attempt.Attempt != i+1 || attempt.Attempts != 3 || attempt.LockTimeout != "1000ms" ||
+			!strings.Contains(attempt.Reason, "SQLSTATE 55P03") {
+			t.Errorf("attempt %d = %+v, want a one-second lock timeout", i+1, attempt)
+		}
+		if i < len(attempts)-1 && attempt.Pause != retryPause(i+1) {
+			t.Errorf("attempt %d pause = %s, want %s", i+1, attempt.Pause, retryPause(i+1))
+		}
+		if i > 0 {
+			if elapsed, minimum := attempt.Time.Sub(attempts[i-1].Time), retryPause(i)+proofTimeout; elapsed < minimum {
+				t.Errorf("attempt %d followed the previous timeout by %s, short of the real pause and next wait %s", i+1, elapsed, minimum)
+			}
+		}
+	}
+	var applied int
+	if err := store.Pool.QueryRow(ctx, "select count(*) from schema_migrations where version = 3").Scan(&applied); err != nil {
+		t.Fatal(err)
+	}
+	if applied != 0 {
+		t.Fatalf("failed proof recorded %d applied rows", applied)
+	}
+	var leftover uint32
+	var valid bool
+	if err := store.Pool.QueryRow(ctx, `select indexrelid, indisvalid from pg_index
+		where indexrelid = 'things_kind'::regclass and indrelid = 'things'::regclass`).Scan(&leftover, &valid); err != nil || valid {
+		t.Fatalf("failed proof's index = oid %d valid %v, error %v; want an INVALID leftover", leftover, valid, err)
+	}
+	var ordinaryTimeout, transactionalTimeout string
+	if err := store.Pool.QueryRow(ctx, `select lock_timeout from index_timeouts
+		where index_name = 'proof_timeout_index'
+			and exists (select from schema_migrations where version = 4)`).Scan(&ordinaryTimeout); err != nil {
+		t.Fatalf("ordinary invocation on the proof's Store: %v:\n%s", err, output)
+	}
+	if err := store.Pool.QueryRow(ctx, "select lock_timeout from proof_transaction_timeout").Scan(&transactionalTimeout); err != nil {
+		t.Fatal(err)
+	}
+	if ordinaryTimeout != "5min" || transactionalTimeout != "5s" {
+		t.Errorf("ordinary index bound = %q, proof transactional bound = %q; want 5min and 5s", ordinaryTimeout, transactionalTimeout)
+	}
+	if err := held.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// No reset, index removal or database copy: restart on the exact failed-attempt database.
+	restarted := start("fresh-process restart", invocation{Directory: proofDirectory})
+	restarted.WaitExit(t, "the holder released the failed-attempt database")
+	t.Logf("restart process:\n%s", restarted.Output.String())
+	if code := restarted.Cmd.ProcessState.ExitCode(); code != 0 {
+		t.Fatalf("restart exit = %d, want 0:\n%s", code, restarted.Output.String())
+	}
+	var rebuilt uint32
+	if err := store.Pool.QueryRow(ctx, `select indexrelid, indisvalid from pg_index
+		where indexrelid = 'things_kind'::regclass and indrelid = 'things'::regclass`).Scan(&rebuilt, &valid); err != nil {
+		t.Fatal(err)
+	}
+	if !valid || rebuilt == leftover {
+		t.Errorf("restart index = oid %d valid %v, want VALID and rebuilt from oid %d", rebuilt, valid, leftover)
+	}
+	var complete int
+	if err := store.Pool.QueryRow(ctx, `select count(*), count(*) filter
+		(where name = $1 and checksum = $2 and applied_checksum = $2 and applied_at is not null)
+		from schema_migrations where version = 3`, indexFile, pgmigrate.Checksum([]byte(indexSQL))).Scan(&applied, &complete); err != nil {
+		t.Fatal(err)
+	}
+	if applied != 1 || complete != 1 {
+		t.Errorf("restart recorded %d rows, %d complete; want one complete applied row", applied, complete)
+	}
+	var wrongVersionBounds int
+	if err := store.Pool.QueryRow(ctx, "select count(*) from version_timeouts where lock_timeout <> '5s'").Scan(&wrongVersionBounds); err != nil {
+		t.Fatal(err)
+	}
+	if wrongVersionBounds != 0 {
+		t.Errorf("%d version inserts lost the transactional default of 5s", wrongVersionBounds)
+	}
+	if store.locking.Timeout != 0 || store.locking.IndexBuildTimeout != 0 || store.locking.Clock != nil || store.clk() != clock.Real() {
+		t.Errorf("ordinary Store's defaults changed: %+v, clock %T", store.locking, store.clk())
 	}
 }
