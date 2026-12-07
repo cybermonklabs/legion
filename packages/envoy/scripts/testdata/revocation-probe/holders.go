@@ -237,10 +237,15 @@ func (m *transportMeasure) summary() ([]time.Duration, map[string]int, int, int)
 	return took, counts, m.newConns, m.reused
 }
 
-// callTiming is what a holderTransport writes for the request whose context carries it
-// (callTimingKey): when the request left, when the broker's whole answer had been read, and how
-// long the transport then held the answer (an armed hold and its delay).
+// callTiming is what a holderTransport reads and writes for the request whose context carries it
+// (callTimingKey). The caller may set holdUntil, a moment the transport holds the broker's answer
+// until once it has read it whole, and never past; where the answer was read at or after it, the
+// transport holds nothing and sets holdPassed. The transport writes when the request left, when
+// the broker's whole answer had been read, and how long it then held the answer (an armed hold,
+// its delay and holdUntil).
 type callTiming struct {
+	holdUntil     time.Time
+	holdPassed    bool
 	sent, written time.Time
 	held          time.Duration
 }
@@ -406,6 +411,16 @@ func (h *holderTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		select {
 		case <-time.After(delay):
 		case <-r.Context().Done():
+		}
+	}
+	if timing != nil && !timing.holdUntil.IsZero() {
+		if wait := time.Until(timing.holdUntil); wait > 0 {
+			select {
+			case <-time.After(wait):
+			case <-r.Context().Done():
+			}
+		} else {
+			timing.holdPassed = true
 		}
 	}
 	if timing != nil {
@@ -613,11 +628,10 @@ func (l *ledger) lapsed(tokens []string, at time.Time) (int, int) {
 // one call for all of them, and keeps each live answer in its ledger until its own send of that
 // call plus the answer's valid_for (ciphertoken.ValidFor), on its monotonic clock: the rule an
 // edge renewer is held to (spec R1 and R3). A position's refusal drops its token at once; an
-// error at a position, or a failed call, keeps what it holds until its own deadline. slow, where
-// it is set, is the client of a call the run delays below its deadline.
+// error at a position, or a failed call, keeps what it holds until its own deadline.
 type renewer struct {
 	base, bearer string
-	client, slow *http.Client
+	client       *http.Client
 	ledger       *ledger
 
 	mu     sync.Mutex
@@ -639,32 +653,54 @@ func (b *renewer) hold(tokens []string) {
 // renewOutcome is one renewer call: its send, the HTTP status (0 for a call that got none), how
 // many positions it named and how many of them were live, and its error; its round trip, from the
 // transport's send to the broker's whole answer read, and how long the transport then held the
-// answer (callTiming); and how many positions arrived at or after the deadline their token's
-// previous answer had installed, with the largest such lateness.
+// answer (callTiming); the earliest deadline its positions' previous answers had installed (zero
+// for none), the hold point it was held until where it was held, whether its round trip alone had
+// already passed that point (held 0), and when its answers were applied; and how many positions
+// arrived at or after the deadline their token's previous answer had installed, with the largest
+// such lateness.
 type renewOutcome struct {
-	sent      time.Time
-	status    int
-	positions int
-	live      int
-	err       error
-	roundTrip time.Duration
-	held      time.Duration
-	late      int
-	lateness  time.Duration
+	sent       time.Time
+	status     int
+	positions  int
+	live       int
+	err        error
+	roundTrip  time.Duration
+	held       time.Duration
+	deadline   time.Time
+	holdPoint  time.Time
+	holdPassed bool
+	arrived    time.Time
+	late       int
+	lateness   time.Duration
 }
 
-// renew makes one call, through the slow client where slow is set, and applies its answers.
-func (b *renewer) renew(ctx context.Context, slow bool) renewOutcome {
+// renew makes one call and applies its answers. With holdBelow above 0 the call's answer is held,
+// once the transport has read it whole, until holdBelow before the earliest deadline its
+// positions' previous answers installed (the hold point), and never past that point: a call whose
+// round trip alone has reached it is held 0 (holdPassed). A call none of whose positions holds a
+// previous answer is not held.
+func (b *renewer) renew(ctx context.Context, holdBelow time.Duration) renewOutcome {
 	b.mu.Lock()
 	tokens := b.tokens
 	b.mu.Unlock()
 	out := renewOutcome{positions: len(tokens)}
+	b.ledger.mu.Lock()
+	for _, token := range tokens {
+		if kept, ok := b.ledger.kept[token]; ok && (out.deadline.IsZero() || kept.until.Before(out.deadline)) {
+			out.deadline = kept.until
+		}
+	}
+	b.ledger.mu.Unlock()
 	body, err := json.Marshal(oauthwire.IntrospectionBatchRequest{Tokens: tokens})
 	if err != nil {
 		out.err = err
 		return out
 	}
 	timing := &callTiming{}
+	if holdBelow > 0 && !out.deadline.IsZero() {
+		out.holdPoint = out.deadline.Add(-holdBelow)
+		timing.holdUntil = out.holdPoint
+	}
 	request, err := http.NewRequestWithContext(context.WithValue(ctx, callTimingKey{}, timing), http.MethodPost, b.base+batchPath, bytes.NewReader(body))
 	if err != nil {
 		out.err = err
@@ -672,15 +708,11 @@ func (b *renewer) renew(ctx context.Context, slow bool) renewOutcome {
 	}
 	request.Header.Set("Authorization", "Bearer "+b.bearer)
 	request.Header.Set("Content-Type", "application/json")
-	client := b.client
-	if slow && b.slow != nil {
-		client = b.slow
-	}
 	// The renewer's own send, from which each answer's validity counts, so the time the answer
 	// takes to arrive is spent from it.
 	sent := time.Now()
 	out.sent = sent
-	response, err := client.Do(request)
+	response, err := b.client.Do(request)
 	if err != nil {
 		out.err = err
 		return out
@@ -688,7 +720,7 @@ func (b *renewer) renew(ctx context.Context, slow bool) renewOutcome {
 	defer response.Body.Close()
 	out.status = response.StatusCode
 	if !timing.sent.IsZero() {
-		out.roundTrip, out.held = timing.written.Sub(timing.sent), timing.held
+		out.roundTrip, out.held, out.holdPassed = timing.written.Sub(timing.sent), timing.held, timing.holdPassed
 	}
 	var read oauthwire.IntrospectionBatch
 	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&read) != nil || len(read.Results) != len(tokens) {
@@ -696,6 +728,7 @@ func (b *renewer) renew(ctx context.Context, slow bool) renewOutcome {
 		return out
 	}
 	arrived := time.Now()
+	out.arrived = arrived
 	from := sent
 	if renewerValidity == "receipt" {
 		from = arrived

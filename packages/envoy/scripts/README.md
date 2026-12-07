@@ -2109,6 +2109,12 @@ pass `ciphertoken` no HTTP client, so it introspects on a client with a 5 s time
 `http.DefaultTransport`. The probe uses a clone of that transport with `Proxy` nil and nothing
 else changed. The batch renewers keep a transport with up to 1,024 idle connections per host,
 because no production consumer of the batch route exists in this tree to model.
+Every fourth renewal's answer is held, once the broker has answered it, until 2 s below the
+earliest deadline its positions' previous answers installed, and never past that point.
+A call whose round trip alone has passed that point is held 0 and counted as such.
+A renewer that calls every 4 s cannot promise continuity for an answer held past the deadline its
+previous answer installed, so the unaffected renewals' holds end below it (plan v21, tenfold).
+The answers that arrive late on purpose are the revocation samples' and the negative controls'.
 
 | Row | Passes when |
 | --- | --- |
@@ -2116,7 +2122,7 @@ because no production consumer of the batch route exists in this tree to model.
 | `tenfold.warmup` | One complete cycle of 21,700 validations runs before the steady phases. |
 | `tenfold.<phase>.scalar.offered` | The phase offers exactly 173,600 validations, each issued within 1 s of its moment. |
 | `tenfold.<phase>.scalar.completed` | Every scheduled validation is admitted within its 5 s deadline. The observation and the detail name the three most frequent causes of broker-unreachable outcomes, with their counts; each cause is the error after `ciphertoken.ErrBrokerUnreachable`, with every address written `<addr>`. Each validation that ran out (`errRanOut`) is classed from its token's latest flights on its verifier's transport: "cached answer at its deadline" (no introspection during the validation, and the last one before it within 1 s of its `valid_for` old at the start), "flight slower than its validity" (one during it took at least its `valid_for`), or "other", each with min/median/p99/max of the age or round trip. Each verifier process's introspection round trips in the phase are named the same way. |
-| `tenfold.<phase>.batch.renewals` | The renewers make every scheduled call (32, then 16), with 347,200 positions in each phase, every one live. Every token is renewed before the deadline that its previous answer installed, and every fourth call is held 2 s below that deadline. The observation names the calls' round trips and, for the calls that arrived late, how far past its deadline each one's latest position arrived; the detail lists each call's round trip, hold, late positions and lateness. |
+| `tenfold.<phase>.batch.renewals` | The renewers make every scheduled call (32, then 16), with 347,200 positions in each phase, every one live. Every token is renewed before the deadline that its previous answer installed; a call, held or not, that arrives at or after it fails the row. Every fourth call's answer is held until 2 s below the earliest deadline its positions' previous answers installed, and never past that point, or 0 where its round trip alone passed it. The observation names the calls' round trips, how many were held and how many held 0, each kind's arrival before the earliest deadline, and, for the calls that arrived late, how far past its deadline each one's latest position arrived. The detail lists each call's round trip, deadline, hold point, hold applied, arrival before the deadline, late positions and lateness. |
 | `tenfold.<phase>.no-capacity-429` | No caller is answered with a capacity 429 or a 5xx. |
 | `tenfold.<phase>.revocation.scalar`, `.revocation.batch` | The sample, probed every 100 ms beside the load, is last admitted at most 10 s after its revocation was sent. An answer written before the commit is kept on its way 3 s past it, and no admission comes at or after its answer's send plus `valid_for`. In the failover phase the broker's clock must have been set 1 s ahead. |
 | `tenfold.bulk-50000` | The 50,000-position call answers every position live, for its own session. |

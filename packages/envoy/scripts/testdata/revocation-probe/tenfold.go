@@ -35,9 +35,13 @@ const (
 	// tenfoldValidation is each scheduled validation's deadline: the window ciphertoken gives one
 	// introspection (introspectTimeout), from the validation's scheduled moment.
 	tenfoldValidation = 5 * time.Second
-	// tenfoldSlowDelay is how long every fourth renewal's answer is held after the broker gave it:
-	// below the deadline the renewer installed 4 s earlier, so its continuity holds.
-	tenfoldSlowDelay = 2 * time.Second
+	// tenfoldHoldBelow is how far below the earliest deadline its positions' previous answers
+	// installed every fourth unaffected renewal's answer is held until, once the broker has
+	// answered it, and never past that point; a call whose round trip alone has passed it is held
+	// 0. A four-second renewer cannot promise continuity for an answer delayed past its previous
+	// installed deadline (plan v21, tenfold), so the unaffected batch renewal's holds end below
+	// it, and the deliberate late arrivals are the revocation samples' and the negative controls'.
+	tenfoldHoldBelow = 2 * time.Second
 	// tenfoldLag is the most a scheduled validation may be issued after its moment before the
 	// offered schedule counts as not kept.
 	tenfoldLag = time.Second
@@ -223,13 +227,13 @@ func (s *phaseStats) topCauses(n int) []causeCount {
 	return counted[:min(n, len(counted))]
 }
 
-// renewalCall is one batch call of a renewer: its phase, which renewer, whether it was held
-// below its deadline, and how it ended.
+// renewalCall is one batch call of a renewer: its phase, which renewer, whether its answer was
+// held below its positions' earliest deadline (heldBelow), and how it ended.
 type renewalCall struct {
 	renewOutcome
-	phase   int
-	renewer string
-	slow    bool
+	phase     int
+	renewer   string
+	heldBelow bool
 }
 
 // cpuSeconds is the user plus system CPU time of process pid, "self" for this one: fields 14
@@ -473,15 +477,13 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 	half := tenfoldPopulation / 2
 	renewers := [2]*renewer{}
 	for i, b := range []*broker{w.a, w.b} {
-		transport, slow := newHolderTransport(), newHolderTransport()
-		slow.setDelay(tenfoldSlowDelay)
-		w.transports = append(w.transports, transport, slow)
+		transport := newHolderTransport()
+		w.transports = append(w.transports, transport)
 		tokens := w.tokens[:half]
 		if i == 1 {
 			tokens = w.tokens[half:]
 		}
 		renewers[i] = newRenewer(b.base, w.apiToken, transport, tokens, edge)
-		renewers[i].slow = &http.Client{Timeout: 30 * time.Second, Transport: slow}
 	}
 	// The batch revocation samples' transports, one a phase, join w.transports here, before any
 	// goroutine reads it, so the phases' status tallies cover every caller class.
@@ -533,8 +535,8 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 	}()
 
 	// The renewers' open-loop schedule: every 4 s of each steady phase, both in the normal one and
-	// the first, holding all 21,700, in the failover one. Every fourth call is held below its
-	// deadline.
+	// the first, holding all 21,700, in the failover one. Every fourth call's answer is held until
+	// tenfoldHoldBelow before the earliest deadline its positions' previous answers installed.
 	renewEvery := time.Duration(tenfoldRenewSeconds) * time.Second
 	for phase := 1; phase < len(w.stats); phase++ {
 		for i := range tenfoldSteadySeconds / tenfoldRenewSeconds {
@@ -553,10 +555,14 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 					if phase == 2 && i == 0 && r == 0 {
 						renewers[0].hold(w.tokens)
 					}
-					slow := i%4 == 3
-					out := renewers[r].renew(runCtx, slow)
+					held := i%4 == 3
+					holdBelow := time.Duration(0)
+					if held {
+						holdBelow = tenfoldHoldBelow
+					}
+					out := renewers[r].renew(runCtx, holdBelow)
 					w.mu.Lock()
-					w.calls = append(w.calls, renewalCall{renewOutcome: out, phase: phase, renewer: "renewer-" + strconv.Itoa(r+1), slow: slow})
+					w.calls = append(w.calls, renewalCall{renewOutcome: out, phase: phase, renewer: "renewer-" + strconv.Itoa(r+1), heldBelow: held})
 					w.mu.Unlock()
 				}(phase, r, i, at)
 			}
@@ -704,7 +710,7 @@ func (w *tenfoldWorld) revokeSamples(ctx context.Context, p int, phase *phaseSta
 		ticker := time.NewTicker(time.Duration(tenfoldRenewSeconds) * time.Second)
 		defer ticker.Stop()
 		for {
-			_ = sampleRenewer.renew(probeCtx, false)
+			_ = sampleRenewer.renew(probeCtx, 0)
 			select {
 			case <-probeCtx.Done():
 				return
@@ -790,8 +796,8 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 				"ran_out": ranOutDetail, "introspection_round_trips": tripDetail})
 
 		w.mu.Lock()
-		calls, positions, live, failures, slow, latePositions := 0, 0, 0, 0, 0, 0
-		var callTrips, lateness []time.Duration
+		calls, positions, live, failures, heldCalls, heldZero, latePositions := 0, 0, 0, 0, 0, 0, 0
+		var callTrips, lateness, heldMargins, unheldMargins []time.Duration
 		var described []map[string]any
 		for _, call := range w.calls {
 			if call.phase != p+1 {
@@ -803,9 +809,6 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 			if call.err != nil || call.status != http.StatusOK {
 				failures++
 			}
-			if call.slow {
-				slow++
-			}
 			if call.roundTrip > 0 {
 				callTrips = append(callTrips, call.roundTrip)
 			}
@@ -813,9 +816,35 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 				latePositions += call.late
 				lateness = append(lateness, call.lateness)
 			}
-			described = append(described, map[string]any{"renewer": call.renewer, "sent": call.sent.UTC().Format(time.RFC3339Nano),
-				"round_trip_seconds": seconds(call.roundTrip), "held_seconds": seconds(call.held), "positions": call.positions,
-				"late_positions": call.late, "lateness_seconds": seconds(call.lateness), "error": errText(call.err)})
+			// The arrival against the earliest deadline the call's positions' previous answers
+			// installed: positive before it, negative at or after it.
+			each := map[string]any{"renewer": call.renewer, "sent": call.sent.UTC().Format(time.RFC3339Nano),
+				"round_trip_seconds": seconds(call.roundTrip), "held_below": call.heldBelow, "held_seconds": seconds(call.held),
+				"positions": call.positions, "late_positions": call.late, "lateness_seconds": seconds(call.lateness), "error": errText(call.err)}
+			if !call.deadline.IsZero() {
+				each["deadline"] = call.deadline.UTC().Format(time.RFC3339Nano)
+			}
+			if !call.holdPoint.IsZero() {
+				each["hold_point"] = call.holdPoint.UTC().Format(time.RFC3339Nano)
+				each["hold_point_before_deadline_seconds"] = seconds(call.deadline.Sub(call.holdPoint))
+				each["round_trip_passed_hold_point"] = call.holdPassed
+			}
+			if !call.deadline.IsZero() && !call.arrived.IsZero() {
+				margin := call.deadline.Sub(call.arrived)
+				each["arrived_before_deadline_seconds"] = seconds(margin)
+				if call.heldBelow {
+					heldMargins = append(heldMargins, margin)
+				} else {
+					unheldMargins = append(unheldMargins, margin)
+				}
+			}
+			if call.heldBelow {
+				heldCalls++
+				if call.holdPassed {
+					heldZero++
+				}
+			}
+			described = append(described, each)
 		}
 		w.mu.Unlock()
 		slices.SortFunc(described, func(a, b map[string]any) int { return strings.Compare(a["sent"].(string), b["sent"].(string)) })
@@ -825,10 +854,13 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 		}
 		w.rep.check("tenfold."+name+".batch.renewals",
 			calls == wantCalls && positions == 2*tenfoldPopulation*tenfoldSteadySeconds/int(tenfoldCycle/time.Second) && live == positions && failures == 0 && lapses == 0 && ended == 0,
-			"the renewers make every scheduled call (32 then 16, 347,200 positions each phase), every position live, each token renewed before the deadline its previous answer installed, every fourth call held 2 s below it",
-			fmt.Sprintf("%d calls, %d positions, %d live, %d failed, %d held 2 s; round trips %s; in the phase %d calls arrived late at %d positions, the latest position of each %s past its deadline; across the run %d renewals came at or after their deadline and %d tokens were held by no live answer at its end",
-				calls, positions, live, failures, slow, spreadWords(callTrips), len(lateness), latePositions, spreadWords(lateness), lapses, ended),
-			map[string]any{"calls": calls, "positions": positions, "live": live, "held_calls": slow, "round_trip_seconds": spread(callTrips),
+			"the renewers make every scheduled call (32 then 16, 347,200 positions each phase), every position live, each token renewed before the deadline its previous answer installed; every fourth call's answer is held until 2 s below the earliest deadline its positions' previous answers installed and never past that point (held 0 where its round trip alone passed it)",
+			fmt.Sprintf("%d calls, %d positions, %d live, %d failed; %d held until 2 s below their earliest deadline, %d of them held 0 because the round trip passed the hold point; round trips %s; arrival before the earliest deadline, held calls %s, others %s; in the phase %d calls arrived late at %d positions, the latest position of each %s past its deadline; across the run %d renewals came at or after their deadline and %d tokens were held by no live answer at its end",
+				calls, positions, live, failures, heldCalls, heldZero, spreadWords(callTrips), spreadWords(heldMargins), spreadWords(unheldMargins),
+				len(lateness), latePositions, spreadWords(lateness), lapses, ended),
+			map[string]any{"calls": calls, "positions": positions, "live": live, "held_calls": heldCalls, "held_zero_round_trip_passed": heldZero,
+				"hold_below_seconds": seconds(tenfoldHoldBelow), "round_trip_seconds": spread(callTrips),
+				"held_arrived_before_deadline_seconds": spread(heldMargins), "unheld_arrived_before_deadline_seconds": spread(unheldMargins),
 				"late_calls": len(lateness), "late_positions": latePositions, "lateness_seconds": spread(lateness), "each_call": described})
 
 		before, after := statuses[name][0], statuses[name][1]
