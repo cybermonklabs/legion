@@ -1430,9 +1430,6 @@ func TestExchangeHoldsEachBuiltInBlockAttributeToItsShape(t *testing.T) {
 		{"an item label that is no string", "i", `"label":"3."`, `"label":3`},
 		{"a column span of 0", "th", `"colspan":1`, `"colspan":0`},
 		{"a row span that is no whole number", "td", `"rowspan":1`, `"rowspan":1.5`},
-		{"column widths fewer than the columns the cell spans", "th", `"colwidth":[120]`, `"colwidth":[]`},
-		{"column widths more than the columns the cell spans", "th", `"colwidth":[120]`, `"colwidth":[120,80]`},
-		{"a column span its widths do not cover", "th", `"colspan":1`, `"colspan":2`},
 		{"column widths that are no numbers", "th", `"colwidth":[120]`, `"colwidth":["120"]`},
 		{"an alignment that is no string", "td", `"alignment":null`, `"alignment":1`},
 		{"an empty footnote label", "d", `"label":"n"`, `"label":""`},
@@ -1513,8 +1510,7 @@ func TestExchangeNamesTheFirstFaultyAttributeInByteOrder(t *testing.T) {
 // holding the characters the parser keeps as written, a backslash before a letter and an ampersand
 // that opens no character reference, one holding the other fence's character, and the empty
 // language the editor gives a bare fence, which the parser reads as null. Each language refused is
-// read back as another word by Parse, or refused, and its export is refused.
-// TestExchangeHoldsEachBuiltInBlockAttributeToItsShape refuses each of them in an exchange.
+// read back as another word by Parse, or refused.
 func TestExchangeTakesOnlyACodeLanguageTheCanonicalMarkdownReadsBack(t *testing.T) {
 	t.Parallel()
 	code := func(language string) *Node {
@@ -1547,9 +1543,6 @@ func TestExchangeTakesOnlyACodeLanguageTheCanonicalMarkdownReadsBack(t *testing.
 		if got, err := readBack(language); err == nil && got == language {
 			t.Errorf("the canonical Markdown of code in %q reads it back as written, which the exchange refuses", language)
 		}
-		if _, err := RenderExchange(code(language), exchangeTestHeader, exchangeRevisionOf); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), `block "c"`) {
-			t.Errorf("code in %q: RenderExchange = %v, want ErrSchema naming block \"c\"", language, err)
-		}
 	}
 }
 
@@ -1558,7 +1551,9 @@ func TestExchangeTakesOnlyACodeLanguageTheCanonicalMarkdownReadsBack(t *testing.
 // rendering writes as maxColspan columns, with one width for each column it spans, as the editor's
 // column resizing writes them, over a body row of 2000 cells; and a rowspan of 65535 in a table of
 // one body row, which the rendering writes as the rows the table has left and the editor's table
-// plugin cuts to them on the table's next edit (fixTables).
+// plugin cuts to them on the table's next edit (fixTables). A cell's widths are carried too where
+// they are fewer or more than the columns it spans: a merge of two cells and a resize of their
+// column, made at once, store a colspan of 2 holding one width.
 func TestExchangeCarriesTheSpansTheEditorStores(t *testing.T) {
 	t.Parallel()
 	cell := func(typeName, id string, colspan, rowspan int, colwidth any) *Node {
@@ -1589,4 +1584,23 @@ func TestExchangeCarriesTheSpansTheEditorStores(t *testing.T) {
 		row("table_row", "tall-body", cell("table_cell", "tall-spanning", 1, 65535, nil)),
 	}}
 	roundTripExchange(t, "the spans the editor stores", &Node{Type: "doc", Children: []*Node{wide, tall}})
+	for _, stored := range []struct {
+		name     string
+		colspan  int
+		colwidth []any
+	}{
+		{"column widths fewer than the columns the cell spans", 1, []any{}},
+		{"column widths more than the columns the cell spans", 1, []any{120, 80}},
+		{"a column span its widths do not cover", 2, []any{120}},
+	} {
+		cells := make([]*Node, stored.colspan)
+		for index := range cells {
+			cells[index] = cell("table_cell", fmt.Sprintf("under-%d", index), 1, 1, nil)
+		}
+		table := &Node{Type: "table", Attrs: Attrs{BlockIDAttr: "t"}, Children: []*Node{
+			row("table_header_row", "head", cell("table_header", "spanning", stored.colspan, 1, stored.colwidth)),
+			row("table_row", "body", cells...),
+		}}
+		roundTripExchange(t, stored.name, &Node{Type: "doc", Children: []*Node{table}})
+	}
 }
