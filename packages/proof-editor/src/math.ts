@@ -148,7 +148,10 @@ function backslashesBefore(text: string, at: number): number {
   return run;
 }
 
-/** Drops comments outside verb regions and preserves control-word boundaries. */
+/**
+ * Drops each comment outside verb regions, which ends at a line feed as KaTeX reads it, with that
+ * line feed and any CR inside it, and preserves control-word boundaries.
+ */
 function withoutComments(source: string): string {
   if (!source.includes("%")) return source;
   const regions = verbRegions(source);
@@ -163,10 +166,9 @@ function withoutComments(source: string): string {
     verbEnd = regions?.get(index) ?? verbEnd;
     const char = source.charAt(index);
     if (index >= verbEnd && char === "%" && !escaped) {
-      let next = index;
-      while (next < source.length && source[next] !== "\n" && source[next] !== "\r") next++;
-      if (next === source.length) break;
-      next += source.startsWith("\r\n", next) ? 2 : 1;
+      const lineFeed = source.indexOf("\n", index);
+      if (lineFeed < 0) break;
+      const next = lineFeed + 1;
       kept += source.slice(written, index);
       if (word && controlWordLetter.test(source.charAt(next))) {
         kept += " ";

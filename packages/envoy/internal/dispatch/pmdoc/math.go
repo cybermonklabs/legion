@@ -331,11 +331,12 @@ func (m *compiledManifest) dropsFormula(source string) bool {
 // the comments and the end trim: a closing backslash delimiter escapes nothing, so the `%` of
 // `\verb\x\%c` starts a comment and `\verb\x\\verb|%|` holds two regions.
 //
-// Elsewhere a `%` after an even run of backslashes, or none, on a line followed by LF, CR or CRLF
-// is dropped with the rest of that line and that line ending. The next line's leading whitespace
-// stays. One space is written only where a control word (an unescaped backslash, then ASCII
-// letters or `@`) would otherwise meet a letter or `@`. A verb region ends no control word. A `%`
-// on the last line is kept. Then White_Space (unicode.IsSpace) at either end is dropped, as both
+// Elsewhere a `%` after an even run of backslashes, or none, that a line feed follows is dropped
+// with everything up to that line feed and the line feed, as KaTeX 0.16.47 reads a comment: a CR
+// ends no comment, and one inside it is dropped with it. The next line's leading whitespace stays.
+// One space is written only where a control word (an unescaped backslash, then ASCII letters or
+// `@`) would otherwise meet a letter or `@`. A verb region ends no control word. A `%` that no line
+// feed follows is kept. Then White_Space (unicode.IsSpace) at either end is dropped, as both
 // parsers' dollar rules refuse it beside a dollar. An ending control space (an unescaped backslash
 // then space, tab, LF or CR) is written `\space`; any other ending unescaped backslash is dropped,
 // since it would escape the closing `$`. A verb region that ends the source keeps all its bytes.
@@ -510,7 +511,8 @@ func oneLineSource(source string) string {
 	return out.String()
 }
 
-// withoutComments drops comments outside verb regions and preserves control-word boundaries.
+// withoutComments drops each comment outside verb regions, which ends at a line feed as KaTeX
+// reads it, with that line feed and any CR inside it, and preserves control-word boundaries.
 func withoutComments(source string) string {
 	if !strings.Contains(source, "%") {
 		return source
@@ -527,14 +529,11 @@ func withoutComments(source string) string {
 		}
 		char := source[index]
 		if index >= verbEnd && char == '%' && !escaped {
-			end := strings.IndexAny(source[index:], "\n\r")
+			end := strings.IndexByte(source[index:], '\n')
 			if end < 0 {
 				break
 			}
 			next := index + end + 1
-			if source[next-1] == '\r' && next < len(source) && source[next] == '\n' {
-				next++
-			}
 			if written == 0 {
 				out.Grow(len(source))
 			}

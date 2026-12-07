@@ -356,8 +356,8 @@
   },
   {
     "source": "a%c\rb",
-    "canonical": "ab",
-    "cell_canonical": "ab"
+    "canonical": "a%c b",
+    "cell_canonical": "a%c b"
   },
   {
     "source": "a\\%\nb",
@@ -3638,6 +3638,21 @@
     "source": "\\verb|a\u2029%|\nx",
     "canonical": "\\verb|a\u2029x",
     "cell_canonical": "\\verb|a\u2029x"
+  },
+  {
+    "source": "a%c\rb\nd",
+    "canonical": "ad",
+    "cell_canonical": "ad"
+  },
+  {
+    "source": "a%\r\\verb\nb",
+    "canonical": "ab",
+    "cell_canonical": "ab"
+  },
+  {
+    "source": "%=\\verb*\r\\verb\n",
+    "canonical": "",
+    "cell_canonical": ""
   },
   {
     "source": "\\text{\\verb|$| $a$}",

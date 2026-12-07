@@ -28,7 +28,7 @@ func mathPropertySources() []string {
 		"a\r\nb", "a\rb", "a \n\t b", "a\n\nb",
 		// Pipes after an even run of backslashes and after an odd one.
 		"|x|", "\\|x\\|", "a\\|b", "a\\\\|b", "a\\\\\\|b", "a\\|", "\\|b", "\\|1",
-		// A `%` on a line that a line ending follows, a `%` on the last line, and an escaped one.
+		// A `%` a line feed follows, a CR inside or after it, a `%` on the last line, an escaped one.
 		"a % b", "50% off", "x%", "a % note\nb", "a%c\nb", "x\n%c", "%c\nx", "x %c\n", "%\n",
 		"a%c\r\nb", "a%c\rb", "a\\%\nb", "a\\\\%c\nb", "x %c\\\ny", "%$\nx$", "a\\|b % c\nd",
 		"\\text{a%c\nb}", "\\alpha%c\nb", "\\\\alpha%c\nb", "\\alpha%c\r\n@b",
@@ -174,12 +174,11 @@ func mathCanonicalRows() []mathCanonicalRow {
 		{"a % b", false, "a % b"},
 		{"50% off", false, "50% off"},
 		{"x%", false, "x%"},
-		// A `%` on a line that a line ending follows is dropped with the rest of that line and that
-		// line ending, CRLF as one and CR too; the next line's leading whitespace stays.
+		// A `%` that a line feed follows is dropped with everything up to that line feed and the
+		// line feed, a CR inside it included; the next line's leading whitespace stays.
 		{"a % note\nb", false, "a b"},
 		{"a%c\nb", false, "ab"},
 		{"a%c\r\nb", false, "ab"},
-		{"a%c\rb", false, "ab"},
 		{"a%c\n\nb", false, "a b"},
 		{"a%c\n  b", false, "a  b"},
 		{"a%1\nb%2\nc", false, "abc"},
@@ -201,9 +200,10 @@ func mathCanonicalRows() []mathCanonicalRow {
 		{"\\alpha%1\n%2\nb", false, "\\alpha b"},
 		{"\\alpha%c\n1", false, "\\alpha1"},
 		{"\\\\alpha%c\nb", false, "\\\\alphab"},
-		// A `%` on the last line of a source of more lines is kept.
+		// A `%` that no line feed follows is kept, and a CR after it is folded.
 		{"x\n%c", false, "x %c"},
 		{"a%1\nb%2", false, "ab%2"},
+		{"a%c\rb", false, "a%c b"},
 		// A `%` after an odd run of backslashes is escaped and kept; one after an even run is not.
 		{"a\\%\nb", false, "a\\% b"},
 		{"a\\%c\nb", false, "a\\%c b"},
@@ -280,6 +280,11 @@ func mathGroupedCanonicalRows() []mathCanonicalRow {
 		{`\verbx%c` + "\nb", false, `\verbx b`},
 		{`\verb|a` + "\u2028%|\nx", false, "\\verb|a\u2028x"},
 		{`\verb|a` + "\u2029%|\nx", false, "\\verb|a\u2029x"},
+		// A comment ends only at a line feed, as KaTeX reads it: a CR inside it is dropped with it,
+		// and so is a `\verb` after that CR.
+		{"a%c\rb\nd", false, "ad"},
+		{"a%\r\\verb\nb", false, "ab"},
+		{"%=\\verb*\r\\verb\n", false, ""},
 		{"\\text{\\LaTeX%c\n b}", false, `\text{\LaTeX b}`},
 		{`\text{\verb|$| $a$}`, false, `\text{\verb|$| $a$}`},
 		{`\verb|$|`, false, `\verb|\$|`},

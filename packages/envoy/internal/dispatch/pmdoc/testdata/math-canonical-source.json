@@ -251,11 +251,6 @@
       "canonical": "ab"
     },
     {
-      "source": "a%c\rb",
-      "cell": false,
-      "canonical": "ab"
-    },
-    {
       "source": "a%c\n\nb",
       "cell": false,
       "canonical": "a b"
@@ -364,6 +359,11 @@
       "source": "a%1\nb%2",
       "cell": false,
       "canonical": "ab%2"
+    },
+    {
+      "source": "a%c\rb",
+      "cell": false,
+      "canonical": "a%c b"
     },
     {
       "source": "a\\%\nb",
@@ -704,6 +704,21 @@
       "source": "\\verb|a\u2029%|\nx",
       "cell": false,
       "canonical": "\\verb|a\u2029x"
+    },
+    {
+      "source": "a%c\rb\nd",
+      "cell": false,
+      "canonical": "ad"
+    },
+    {
+      "source": "a%\r\\verb\nb",
+      "cell": false,
+      "canonical": "ab"
+    },
+    {
+      "source": "%=\\verb*\r\\verb\n",
+      "cell": false,
+      "canonical": ""
     },
     {
       "source": "\\text{\\LaTeX%c\n b}",
