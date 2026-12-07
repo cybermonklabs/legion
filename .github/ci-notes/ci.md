@@ -1077,9 +1077,11 @@ source every tool install reads when the first source does not serve the bytes:
 the manifest that names both sources of each row, the fetch helper every install
 goes through, the filler and the gate beside it, the rig and the fault proxy it
 drives, the eleven actions it installs through (install-jj installs mise through
-install-mise), and the two files a row's version is
-pinned in that the job itself reads (.bun-version for the bun rows and the
-worker image's Dockerfile for mise, jj and uv).
+install-mise, which the jobs also run themselves for golangci-lint and ShellCheck),
+the four files a row's version is pinned in that the job itself reads (.bun-version
+for the bun rows, the worker image's Dockerfile for mise, jj and uv, and mise.toml
+and mise.lock, which install-mise's `mise install --locked` reads, for golangci-lint
+and ShellCheck).
 packages/envoy/infra/internal/pulumitest/pulumitest.go, whose
 `const DockerPluginVersion` the gate holds the pulumi-docker row's version to,
 and packages/envoy/loadtest/cluster/render-nats.sh, whose `HELM=` line the gate
@@ -3132,8 +3134,8 @@ and checks: write are the ci-ok-report step's.
 ## The tool fallback proof: what it drives, what it only reasons about, and how to read it when it is red
 
 The live proof of the second source every tool install of this repository now has: it faults
-the host the first source is on, installs all ten tools through the source
-.github/ci-tools.yaml names for each, and then serves twenty corrupted payloads and reads
+the host the first source is on, installs all twelve tools through the source
+.github/ci-tools.yaml names for each, and then serves twenty-four corrupted payloads and reads
 the refusal of every one of them.
 It is permanent rather than a scaffold. A second source nothing exercises rots — a copy
 nothing fills, a seam a refactor dropped, a digest nobody reads — and the hour of 504s this
@@ -3206,11 +3208,11 @@ and `timeout-minutes: 1` whose action slept 180 s was ended after 72 s, and the 
 it read it as `outcome='failure' conclusion='success'`, so the failure is in the value an
 assertion reads while the job's own result says nothing happened.
 So on a step with no `continue-on-error` a bound is loud: it fails the job. This job's steps
-are in .github/workflows/ci-job-tool-fallback.yaml, and on one of the twenty-nine installs
+are in .github/workflows/ci-job-tool-fallback.yaml, and on one of the thirty-five installs
 there whose control passes a step whose `outcome` is `failure`, a bound is silent: a hang
 would satisfy that control and leave the job green, where the job's own ceiling would have
 cancelled it and failed ci-ok. That is why each of those installs is timed as well as read -
-the nine with nowhere to go by the control step "Check all nine installs with nowhere to go failed, and failed in their own time", the twenty corrupted cases by
+the eleven with nowhere to go by the control steps "Check all nine installs with nowhere to go failed, and failed in their own time" and "Check both mise-row installs with nowhere to go failed, and failed in their own time", the twenty-four corrupted cases by
 `report` itself - and why a new bound on a step some later assertion accepts the failure of
 needs the same treatment or none at all (dispatch://INFRA-2605).
 
@@ -3254,7 +3256,8 @@ action over the same manifest through the same helper, so one filter decides bot
 neither can drift from the other. ci-ok reads this job as selected by that filter, and
 .github/scripts/ci_job_reads.py holds a gate of its own on it for what this job reads.
 After the Bun halves it proves the other arm64 rows the same way: crane-aarch64,
-changie-aarch64, gotestsum-aarch64, mise-aarch64, jj-aarch64 and elan-aarch64, each installed once from its
+changie-aarch64, gotestsum-aarch64, mise-aarch64, jj-aarch64, elan-aarch64, golangci-lint-aarch64
+and shellcheck-aarch64, the last two through .github/actions/install-mise, each installed once from its
 release asset and once under the fault, where each must read its ghcr copy and each install's
 own 504 is read after a probe of its own (the called file's comments say how). Those faulted
 installs read the copies the ci-images job fills, so this job needs that job for order and

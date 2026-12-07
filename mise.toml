@@ -1,0 +1,11 @@
+# The one pin of each lint tool CI installs with mise (dispatch://INFRA-8352/spec, its R4).
+# mise.lock holds what `mise install --locked` installs of them on linux-x64, linux-arm64,
+# macos-x64 and macos-arm64: golangci-lint's and ShellCheck's release tarballs with their
+# checksums, and actionlint's version alone, since mise builds it from its Go module.
+# CI's second source of golangci-lint and of ShellCheck is a copy named by their rows in
+# .github/ci-tools.yaml, which .github/scripts/check-ci-tools.sh holds to these versions and to
+# the lock's URLs and checksums; .github/actions/install-mise installs all three.
+[tools]
+"aqua:golangci/golangci-lint" = "2.15.0"
+"aqua:koalaman/shellcheck" = "0.11.0"
+"go:github.com/rhysd/actionlint/cmd/actionlint" = "1.7.12"

@@ -423,6 +423,13 @@ def install_jj(job, workflow=""):
                                         "source it: install-mise's fallback fetches mise's binary with ci_tools_fetch, and in "
                                         "install-jj ci_tools_fetch_fallback reads the jj row's second source and ci_tools_verify "
                                         "checks the binary"),
+        ("mise.toml", "`.github/actions/install-jj/action.yml#mise install` and `.github/actions/install-jj/action.yml#mise x`, "
+                      "and jdx/mise-action's own mise calls in `.github/actions/install-mise/action.yml#jdx/mise-action`, "
+                      "run inside the checkout, and mise reads the root file there "
+                      "(dispatch://INFRA-8352/comment/5426b0f7-f5d8-4286-8448-39d631e3b7e9: a planted [env] of it "
+                      "reached such a call)"),
+        ("mise.lock", "`.github/actions/install-jj/action.yml#mise install` runs inside the checkout, where mise reads "
+                      "the lock beside the root mise.toml"),
     )
 
 
@@ -2968,6 +2975,7 @@ TOOL_BASE_STEP = "Find main's commit under this merge group"
 TOOL_BLOB_STEP = "Check the package holds the blob of every mirrored row"
 TOOL_ROWS_STEP = "Print every row beside the two call sites that read its digest"
 TOOL_NOWHERE_STEP = "Check all nine installs with nowhere to go failed, and failed in their own time"
+TOOL_MISE_NOWHERE_STEP = "Check both mise-row installs with nowhere to go failed, and failed in their own time"
 TOOL_VERSIONS_STEP = "Check every tool is the version its row pins"
 TOOL_FINAL_STEP = "Print what every tool answers now"
 TOOL_STAGE_STEP = "Stage the correct bytes of every row a case serves, before the fault"
