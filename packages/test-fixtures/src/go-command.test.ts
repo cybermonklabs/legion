@@ -24,20 +24,21 @@ function stalledGo(dir: string, hold: string): void {
 }
 
 /**
- * What a process that calls the helper with the stalled go first on PATH writes on its standard
+ * What a process that calls `helper` with the stalled go first on PATH writes on its standard
  * error while go waits: read until the downloading line arrives, through the shared wait, which
  * ends at the row's deadline. go cannot return before the hold file goes, which is after the
  * read, so anything read reached the stream as go wrote it and not in a message the helper builds
  * once go exits. The caller is then killed, as a test's timeout or a job's would end it.
  */
-async function stderrWhileGoWaits(call: string): Promise<string> {
+async function stderrWhileGoWaits(helper: "goOutput" | "goOutputSync"): Promise<string> {
   const dir = makeDirectory("stalled");
   const hold = join(dir, "hold");
   stalledGo(dir, hold);
   const caller = join(dir, "caller.ts");
   writeFileSync(
     caller,
-    `import { goOutput, goOutputSync } from ${JSON.stringify(join(import.meta.dir, "go-command.ts"))};\n${call}\n`
+    `import { ${helper} } from ${JSON.stringify(join(import.meta.dir, "go-command.ts"))};\n` +
+      `void ${helper}(["build", "."], { cwd: process.cwd() });\n`
   );
   const child = Bun.spawn([process.execPath, caller], {
     cwd: dir,
@@ -82,17 +83,11 @@ async function stderrWhileGoWaits(call: string): Promise<string> {
 }
 
 test("goOutput hands a stalled go's standard error on before go returns", async () => {
-  expect(
-    await stderrWhileGoWaits(
-      `void goOutput(["build", "."], { cwd: process.cwd() }); void goOutputSync;`
-    )
-  ).toContain(DOWNLOADING);
+  expect(await stderrWhileGoWaits("goOutput")).toContain(DOWNLOADING);
 });
 
 test("goOutputSync hands a stalled go's standard error on before go returns", async () => {
-  expect(
-    await stderrWhileGoWaits(`goOutputSync(["build", "."], { cwd: process.cwd() }); void goOutput;`)
-  ).toContain(DOWNLOADING);
+  expect(await stderrWhileGoWaits("goOutputSync")).toContain(DOWNLOADING);
 });
 
 /** `dir` ahead of this process's PATH. */

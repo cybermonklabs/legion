@@ -451,13 +451,14 @@ if [ -z "${DEV_BROKER_POSTGRES_URL:-}" ]; then
   "$SCRIPT_DIR/dev-postgres.sh" >&2
   # Over TCP, where the broker connects, not the socket, which the first start's setup server
   # answers too (the header).
+  pg_ready=(docker exec "$POSTGRES_CONTAINER" pg_isready -h 127.0.0.1 -U postgres)
   for _ in $(seq 1 30); do
-    if docker exec "$POSTGRES_CONTAINER" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then
+    if "${pg_ready[@]}" >/dev/null 2>&1; then
       break
     fi
     sleep 1
   done
-  if ! docker exec "$POSTGRES_CONTAINER" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then
+  if ! "${pg_ready[@]}" >/dev/null 2>&1; then
     echo "dev-broker: $POSTGRES_CONTAINER never became ready" >&2
     exit 1
   fi

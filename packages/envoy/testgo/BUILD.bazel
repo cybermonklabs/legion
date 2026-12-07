@@ -5,7 +5,6 @@ go_library(
     srcs = ["testgo.go"],
     importpath = "github.com/sjawhar/envoy/testgo",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/internal/logtest"],
 )
 
 go_test(

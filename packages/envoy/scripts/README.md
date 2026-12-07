@@ -158,10 +158,8 @@ Starts the broker's local stack, which its header describes and
 `docs/site/src/content/docs/broker/guides/run-locally.md` walks through. Without
 `DEV_BROKER_POSTGRES_URL` it takes Postgres from `dev-postgres.sh`, the `dispatch-pg` container,
 and before it creates its own database there it waits until the server answers over TCP
-(`pg_isready -h 127.0.0.1`), as `dev-postgres.sh` probes it. On the container's first start, the
-image's entrypoint runs a server on the Unix socket alone to create the `dispatch` database, then
-stops it and starts the real one, so a probe over the socket can answer from the first, while the
-TCP port the broker connects to (`127.0.0.1:55432`) is still closed.
+(`pg_isready -h 127.0.0.1`), not on the Unix socket: the header says why a container's first
+start answers on the socket before the broker's TCP port opens.
 
 `dev-broker.test.sh` proves the driver's own decisions behind a fake `docker`, `psql`, `go` and
 `curl`, with no real Postgres, no network and no Go build; CI runs it as

@@ -18,8 +18,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
-
-	"github.com/sjawhar/envoy/internal/logtest"
+	"sync"
 )
 
 // Output runs cmd, a go command a test starts, and returns its standard output. go's standard
@@ -32,7 +31,7 @@ func Output(cmd *exec.Cmd) ([]byte, error) {
 	}
 	var stdout bytes.Buffer
 	// Both of go's streams, which exec copies on two goroutines.
-	output := &logtest.Buffer{}
+	output := &lockedBuffer{}
 	stderr := []io.Writer{os.Stderr, output}
 	if cmd.Stderr != nil {
 		stderr = append(stderr, cmd.Stderr)
@@ -42,4 +41,22 @@ func Output(cmd *exec.Cmd) ([]byte, error) {
 		return stdout.Bytes(), fmt.Errorf("%w\n%s", err, output.String())
 	}
 	return stdout.Bytes(), nil
+}
+
+// lockedBuffer is a bytes.Buffer that two goroutines write at once.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

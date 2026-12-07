@@ -138,19 +138,11 @@ func PrepareJS(ctx context.Context, root string) error {
 }
 
 func prepareJSRun(ctx context.Context, root string) error {
-	out, err := command(ctx, root, nil, "bun", "install", "--frozen-lockfile", "--ignore-scripts")
-	if err != nil {
+	if err := prepareJSBun(ctx, root, "install", "--frozen-lockfile", "--ignore-scripts"); err != nil {
 		return err
 	}
-	if out.Exit != 0 {
-		return &run.Unreadable{Reason: fmt.Sprintf("bun install --frozen-lockfile --ignore-scripts exited %d in %s: %s", out.Exit, root, lastLines(out.Stderr, 20))}
-	}
-	out, err = command(ctx, root, nil, "bun", "run", "--if-present", "postinstall")
-	if err != nil {
+	if err := prepareJSBun(ctx, root, "run", "--if-present", "postinstall"); err != nil {
 		return err
-	}
-	if out.Exit != 0 {
-		return &run.Unreadable{Reason: fmt.Sprintf("bun run --if-present postinstall exited %d in %s: %s", out.Exit, root, lastLines(out.Stderr, 20))}
 	}
 	if _, err := os.Stat(filepath.Join(root, "packages", "contracts", "package.json")); err != nil {
 		if os.IsNotExist(err) {
@@ -161,12 +153,18 @@ func prepareJSRun(ctx context.Context, root string) error {
 	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(prepareJSGeneratedAPI))); err != nil {
 		return &run.Unreadable{Reason: fmt.Sprintf("%s is missing after the install and the root package.json's postinstall in %s: the postinstall deletes it when packages/contracts/scripts/gen-api.ts fails", prepareJSGeneratedAPI, root)}
 	}
-	out, err = command(ctx, root, nil, "bun", "run", "--cwd", "packages/contracts", "build")
+	return prepareJSBun(ctx, root, "run", "--cwd", "packages/contracts", "build")
+}
+
+// prepareJSBun runs `bun args...` in root. A bun that exits non-zero is *run.Unreadable, naming the
+// command, root and the last lines of its standard error.
+func prepareJSBun(ctx context.Context, root string, args ...string) error {
+	out, err := command(ctx, root, nil, "bun", args...)
 	if err != nil {
 		return err
 	}
 	if out.Exit != 0 {
-		return &run.Unreadable{Reason: fmt.Sprintf("bun run --cwd packages/contracts build exited %d in %s: %s", out.Exit, root, lastLines(out.Stderr, 20))}
+		return &run.Unreadable{Reason: fmt.Sprintf("bun %s exited %d in %s: %s", strings.Join(args, " "), out.Exit, root, lastLines(out.Stderr, 20))}
 	}
 	return nil
 }
