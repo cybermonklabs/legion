@@ -2922,7 +2922,8 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 	// one away (workingForNoTurn, compactionWithoutTurn).
 	wasWithoutTurn := m.workingForNoTurn()
 	m.lostCompaction = nil
-	if pendingNumber(m.claim.Pending) != 0 || m.reportedAhead.task != 0 {
+	// A push row keeps the push start rule even if an earlier take's report awaits its start.
+	if pendingNumber(m.claim.Pending) != 0 || (m.reportedAhead.task != 0 && m.onTakePath()) {
 		if m.onTakePath() {
 			// A start frame is evidence of a turn now, not work left by a restore.
 			m.askFirst = false
@@ -3068,7 +3069,8 @@ func (m *Machine) busyTurnBegun(delivery string) {
 // against ends finds the pair.
 func turnEnded(m *Machine, ctx context.Context, ev Event) error {
 	takeRow := pendingNumber(m.claim.Pending) != 0
-	ranTake := m.turnsTask != 0 || m.takesTurnRan()
+	// A push row keeps the push end rule even if an earlier take's turn is still recorded.
+	ranTake := m.onTakePath() && (m.turnsTask != 0 || m.takesTurnRan())
 	if takeRow || ranTake {
 		if _, frame := ev.(StreamTurnEnd); frame && m.workingForNoTurn() {
 			m.markTurnUnseen()
