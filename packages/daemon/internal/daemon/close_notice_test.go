@@ -304,6 +304,67 @@ func (r *newsPathRig) retroQueuedBehind(turn workerTurn) {
 	}
 }
 
+// retroBesideTheMergeTurn is the child standing in merging beside its retro, whose start the move
+// into merging queued for the implementer, which never ran before it: the implementer in the turn
+// of the retro's own task, of run 1 and of no phase.
+func retroBesideTheMergeTurn(t *testing.T) (*newsPathRig, workerTurn) {
+	t.Helper()
+	r := childCloseRig(t, workflow.Config{}, phase.Merging)
+	r.markRunStarted(pathChild)
+	token := mustClaimToken(t, pathChild, claim.RoleImplementer)
+	r.openRetroBesideTheMerge(pathChild, token)
+	child := readIssue(t, r.pool, pathChild)
+	r.inTx(func(tx pgx.Tx) error {
+		return r.records.Enqueue(r.ctx, tx, mustOutboxRow(t, pathChild, record.SuperviseRequest{Op: "start", Tree: pathRoot,
+			Role: claim.RoleImplementer, Generation: 1, RetroRun: 1, Task: retroTaskLine(*child)}, time.Now()))
+	})
+	turn := r.startedTurn(pathChild, claim.RoleImplementer, retroStartOf(pathChild, claim.RoleImplementer))
+	if turn.task.RetroRun != 1 || turn.task.Phase != "" {
+		t.Fatalf("the implementer's task = %+v, want the retro of run 1, of no phase: the case's own premise", turn.task)
+	}
+	return r, turn
+}
+
+// lookTurn is the child that the merge stands in verifying, whose first read of its checks after
+// the merge opens the production check, and the tester in the turn of that check's first look.
+func lookTurn(t *testing.T) (*newsPathRig, workerTurn) {
+	t.Helper()
+	r := childCloseRig(t, workflow.Config{ProductionCheckRole: claim.RoleTester}, phase.Merging)
+	applyFact(t, r.pool, "github", "merged-"+pathChild, intake.PullRequestMerged{Repo: "acme/widgets", Number: 801,
+		MergeSHA: "merge-801", HeadSHA: pathHead(pathChild), Base: "main", MergedAt: time.Now().UTC()}, r.engine, r.admission)
+	if issue := readIssue(t, r.pool, pathChild); issue.Phase != phase.Verifying {
+		t.Fatalf("%s stands in %s after its merge, want verifying", pathChild, issue.Phase)
+	}
+	applyFact(t, r.pool, "outbox", "read-"+pathChild, intake.CloseChecksRead{Issue: pathChild, Generation: 1, ReadAt: time.Now().Add(time.Second),
+		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: pathChild}}}, r.engine, r.admission)
+	check := readProductionCheck(t, r.pool, r.records, pathChild)
+	if !check.Open() || check.Looks != 1 || !check.LookOpen || check.Role != claim.RoleTester {
+		t.Fatalf("the production check of %s = %+v, want look 1 open for the tester", pathChild, check)
+	}
+	tester := r.startedTurn(pathChild, claim.RoleTester, startOf(pathChild, claim.RoleTester, false))
+	if tester.task.CheckLook.Look != 1 || !record.LookHolds(readIssue(t, r.pool, pathChild), &check, tester.task.CheckLook, tester.task.LookID) {
+		t.Fatalf("the tester's task = %+v against check %+v, want a task whose look 1 and look id hold: the case's own premise", tester.task, check)
+	}
+	return r, tester
+}
+
+// taskQueuedBehind gives turn's claim an operator's own task while its turn runs. The task waits
+// behind the turn unconfirmed, and the turn's own task is retired onto the claim, which that turn
+// still serves (supervise's Machine.queue). It answers the claim as it then stands.
+func (r *newsPathRig) taskQueuedBehind(turn workerTurn) supervise.Claim {
+	r.t.Helper()
+	if err := turn.machine.Handle(r.ctx, supervise.RequestDeliver{Claim: turn.token, Task: "an operator's task"}); err != nil {
+		r.t.Fatalf("give %s an operator's task behind its turn: %v", turn.token, err)
+	}
+	held := turn.machine.Claim()
+	if held.State != supervise.StateWorking || held.Pending == nil || held.Pending.ID == turn.task.ID || !held.Pending.ConfirmedAt.IsZero() ||
+		held.Pending.Phase != "" || held.Pending.RetroRun != 0 || held.Pending.CheckLook != (supervise.CheckLook{}) {
+		r.t.Fatalf("%s after the operator's task = %s holding %+v, want it still in its turn with a task of no phase, retro or look queued unconfirmed behind it",
+			turn.token, held.State, held.Pending)
+	}
+	return held
+}
+
 // The numbered cases hold the close-notice contract without calling the notice implementation.
 func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 	t.Parallel()
@@ -378,24 +439,21 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 
 	t.Run("2b the agent of a retro open beside the merge, in the retro's own turn at a later done, is told nothing", func(t *testing.T) {
 		t.Parallel()
-		// The issue stands in merging beside its retro, whose start the move into merging queued
-		// for the implementer, which never ran before it.
-		r := childCloseRig(t, workflow.Config{}, phase.Merging)
-		r.markRunStarted(pathChild)
-		token := mustClaimToken(t, pathChild, claim.RoleImplementer)
-		r.openRetroBesideTheMerge(pathChild, token)
-		child := readIssue(t, r.pool, pathChild)
-		r.inTx(func(tx pgx.Tx) error {
-			return r.records.Enqueue(r.ctx, tx, mustOutboxRow(t, pathChild, record.SuperviseRequest{Op: "start", Tree: pathRoot,
-				Role: claim.RoleImplementer, Generation: 1, RetroRun: 1, Task: retroTaskLine(*child)}, time.Now()))
-		})
-		turn := r.startedTurn(pathChild, claim.RoleImplementer, retroStartOf(pathChild, claim.RoleImplementer))
-		if turn.task.RetroRun != 1 || turn.task.Phase != "" {
-			t.Fatalf("the implementer's task = %+v, want the retro of run 1, of no phase: the case's own premise", turn.task)
-		}
+		r, turn := retroBesideTheMergeTurn(t)
 		mark := r.markFor(turn.token)
 		r.personMoves(pathChild, record.DoneStatus, "close-"+pathChild)
 		r.toldNothing(mark, turn.token, "its turn is the retro's own")
+	})
+
+	t.Run("2b the agent of a retro open beside the merge, in the retro's own turn with a task queued behind it, is told nothing", func(t *testing.T) {
+		t.Parallel()
+		r, turn := retroBesideTheMergeTurn(t)
+		if held := r.taskQueuedBehind(turn); held.ServingRetroRun != 1 {
+			t.Fatalf("the implementer serves retro run %d behind the operator's task, want 1: the case's own premise", held.ServingRetroRun)
+		}
+		mark := r.markFor(turn.token)
+		r.personMoves(pathChild, record.DoneStatus, "close-"+pathChild)
+		r.toldNothing(mark, turn.token, "its turn is still the retro's own, with a task queued behind it")
 	})
 
 	t.Run("3 a person's done of a merged child tells the checking role's worker in its phase turn once", func(t *testing.T) {
@@ -452,27 +510,21 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 
 	t.Run("4 a done while the checking role's worker works a production check's look tells it nothing", func(t *testing.T) {
 		t.Parallel()
-		// The merge stands the child in verifying, and the first read of its checks after it opens
-		// the production check, whose first look starts the tester.
-		r := childCloseRig(t, workflow.Config{ProductionCheckRole: claim.RoleTester}, phase.Merging)
-		applyFact(t, r.pool, "github", "merged-"+pathChild, intake.PullRequestMerged{Repo: "acme/widgets", Number: 801,
-			MergeSHA: "merge-801", HeadSHA: pathHead(pathChild), Base: "main", MergedAt: time.Now().UTC()}, r.engine, r.admission)
-		if issue := readIssue(t, r.pool, pathChild); issue.Phase != phase.Verifying {
-			t.Fatalf("%s stands in %s after its merge, want verifying", pathChild, issue.Phase)
-		}
-		applyFact(t, r.pool, "outbox", "read-"+pathChild, intake.CloseChecksRead{Issue: pathChild, Generation: 1, ReadAt: time.Now().Add(time.Second),
-			Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: pathChild}}}, r.engine, r.admission)
-		check := readProductionCheck(t, r.pool, r.records, pathChild)
-		if !check.Open() || check.Looks != 1 || !check.LookOpen || check.Role != claim.RoleTester {
-			t.Fatalf("the production check of %s = %+v, want look 1 open for the tester", pathChild, check)
-		}
-		tester := r.startedTurn(pathChild, claim.RoleTester, startOf(pathChild, claim.RoleTester, false))
-		if tester.task.CheckLook.Look != 1 || !record.LookHolds(readIssue(t, r.pool, pathChild), &check, tester.task.CheckLook, tester.task.LookID) {
-			t.Fatalf("the tester's task = %+v against check %+v, want a task whose look 1 and look id hold: the case's own premise", tester.task, check)
-		}
+		r, tester := lookTurn(t)
 		mark := r.markFor(tester.token)
 		r.personMoves(pathChild, record.DoneStatus, "close-"+pathChild)
 		r.toldNothing(mark, tester.token, "its turn is a production check's look")
+	})
+
+	t.Run("4 a done while the checking role's worker works a production check's look with a task queued behind it tells it nothing", func(t *testing.T) {
+		t.Parallel()
+		r, tester := lookTurn(t)
+		if held := r.taskQueuedBehind(tester); held.ServingCheckLook != tester.task.CheckLook {
+			t.Fatalf("the tester serves look %+v behind the operator's task, want %+v: the case's own premise", held.ServingCheckLook, tester.task.CheckLook)
+		}
+		mark := r.markFor(tester.token)
+		r.personMoves(pathChild, record.DoneStatus, "close-"+pathChild)
+		r.toldNothing(mark, tester.token, "its turn is still a production check's look, with a task queued behind it")
 	})
 
 	t.Run("5 a done after the implementer's turn ended tells nothing", func(t *testing.T) {
