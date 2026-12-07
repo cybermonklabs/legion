@@ -281,10 +281,9 @@ func commentsShadow(cut string) string {
 // that index three times, and once more for the body that an edit after the cut replaced. It tests
 // each event's time outside that read (ownEvents says why), inside the aggregate, with bool_or and
 // bool_and, never as max(created_at) against the cut: PostgreSQL answers a max alone from
-// events_created_at, read from the newest event of the whole log down until one of the post's,
-// which for the asks of TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent's corpus read 327
-// blocks for each ask. An aggregate with no group by answers one row, of no event as of many, so a
-// lateral join of it keeps each comment, and the reader tests created.
+// events_created_at, read from the newest event of the whole log down until one of the post's. An
+// aggregate with no group by answers one row, of no event as of many, so a lateral join of it
+// keeps each comment, and the reader tests created.
 func CommentCreatedAndUnchanged(comment, cut string) string {
 	return `select coalesce(bool_or(r.type in ` + commentCreatedList + ` and r.created_at <= ` + cut + `), false) as created,
                          coalesce(bool_and(r.created_at <= ` + cut + `) and bool_or(r.type in ` + commentCreatedList + `), false) as unchanged

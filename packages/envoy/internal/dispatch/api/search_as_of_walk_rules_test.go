@@ -16,9 +16,9 @@ import (
 	"testing"
 )
 
-// cutRuleProblem is one break of the walk's acceptance that cutWalkRules, cutStageProblems or
-// cutReadsCostProblems found: rule is the rule it breaks, 1 to 6, or cutFixtureFault, and text
-// names that rule, the arm or stage, and the distance and windows, rows or blocks that differ.
+// cutRuleProblem is one break of the walk's acceptance that cutWalkRules or cutStageProblems
+// found: rule is the rule it breaks, 1 to 5, or cutFixtureFault, and text names that rule, the
+// arm or stage, and the distance and windows or rows that differ.
 type cutRuleProblem struct {
 	rule int
 	text string
