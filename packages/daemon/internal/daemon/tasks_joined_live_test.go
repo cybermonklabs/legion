@@ -854,25 +854,116 @@ func (j *joinedRun) onTheOldIssuesCopy() {
 }
 
 // restartAt stops the daemon and boots it again on the same store, the same Dispatch and the same
-// broker (tasksRig.restartAttestation), at, the point of the walk, names; waits for that boot's own
-// fact (waitBoots) and then liveSettle for its replay of the outbox and of the broker's durable
-// consumers; and judges joined-restart-replay there (failAs): the joined issue must hold what it
-// held before (standing), and no claim of it launched before the restart may have been launched
-// again (launchedAgain). A claim launched for the first time once the boot replayed, a start the
-// walk's last step queued, is no repeat.
+// broker (tasksRig.restartAttestation), at, the point of the walk, names, and judges
+// joined-restart-replay there (failAs): the joined issue must hold what it held before (standing),
+// and no claim of it launched before the restart may have been launched again (launchedAgain). It
+// reads what the issue holds before the stop once the daemon's work for the issue has settled
+// (settle), so a move that work makes after the walk's last act, such as the approval's own move
+// into merging once a read of GitHub records the head it approves, is not taken for the boot's; and
+// again once that boot's own fact is recorded (waitBoots) and its replay of the outbox and of the
+// broker's durable consumers has settled the same way. A claim launched for the first time once
+// the boot replayed, a start the walk's last step queued, is no repeat.
 func (j *joinedRun) restartAt(at string) {
 	j.t.Helper()
-	before, launched := j.standing(), j.launches()
+	before := j.settle("before the restart " + at)
+	launched := j.launches()
 	j.restartAttestation()
 	j.boots++
 	j.waitBoots(j.boots)
-	time.Sleep(liveSettle)
-	after, again := j.standing(), launchedAgain(launched, j.launches())
+	after := j.settle("once the boot after the restart " + at + " replayed")
+	again := launchedAgain(launched, j.launches())
 	j.points = append(j.points, restartPoint{at: at, before: before, after: after})
 	j.note("restarted the daemon %s on the same store; once the boot replayed, %s holds %s", at, j.key, after)
 	if after != before || len(again) > 0 {
 		j.failAs("joined-restart-replay", "the restart %s changed what %s holds: before %s; after %s; launched again %v", at, j.key, before, after, again)
 	}
+}
+
+// settle answers what the walk's issue holds (standing) once the daemon's work for it has settled:
+// no join and no attestation read of the issue on the outbox (unsettled), each open pull request of
+// the issue recorded at the head GitHub holds on its branch, and what the issue holds unchanged,
+// all for liveSettle together. The daemon records a head that a join pushed, or that a pull request
+// opened at, by its own read, which a completion sets going outside its transaction, and a review
+// round or the merge gate that waits on that head moves only once the read lands. A daemon that has
+// not settled once stepRecordsWait has passed is noted, when names, and what it holds then is
+// answered, for restartAt to judge as it stands.
+func (j *joinedRun) settle(when string) string {
+	j.t.Helper()
+	deadline := time.Now().Add(stepRecordsWait)
+	var quiet time.Time
+	last := ""
+	for {
+		held, unsettled := j.standing(), j.unsettled()
+		switch {
+		case len(unsettled) > 0 || held != last:
+			last, quiet = held, time.Time{}
+		case quiet.IsZero():
+			quiet = time.Now()
+		case time.Since(quiet) >= liveSettle:
+			return held
+		}
+		if time.Now().After(deadline) {
+			j.note("%s, the daemon's work for %s had not settled after %s: %v; it holds %s", when, j.key, stepRecordsWait, unsettled, held)
+			return held
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+// unsettled is the daemon's work for the walk's issue that settle waits on: each join or
+// attestation read of the issue the outbox holds due within liveSettle (`<kind> attempt <n>: <last
+// error>`), and each open pull request of the issue the record holds at another head than GitHub
+// holds on its branch (`#<n> on <branch> recorded at <head>, GitHub at <head>`).
+func (j *joinedRun) unsettled() []string {
+	j.t.Helper()
+	ctx := context.Background()
+	var unsettled []string
+	rows, err := j.st.Pool().Query(ctx, `select format('%s attempt %s: %s', kind, attempts, last_error) from outbox
+		where issue = $1 and kind = any($2) and next_at <= now() + make_interval(secs => $3)`,
+		j.key, []string{string(record.OutboxKindTaskBranch), string(record.OutboxKindIssueBranch)}, liveSettle.Seconds())
+	if err != nil {
+		j.t.Fatalf("read the joins and attestation reads of %s on the outbox: %v", j.key, err)
+	}
+	for rows.Next() {
+		var work string
+		if err := rows.Scan(&work); err != nil {
+			rows.Close()
+			j.t.Fatal(err)
+		}
+		unsettled = append(unsettled, work)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		j.t.Fatal(err)
+	}
+	type recordedPull struct {
+		number       int
+		branch, head string
+	}
+	var pulls []recordedPull
+	rows, err = j.st.Pool().Query(ctx, `select number, branch, head_sha from pull_requests where issue = $1 and state = $2 order by number`,
+		j.key, string(record.PullRequestOpen))
+	if err != nil {
+		j.t.Fatalf("read the open pull requests of %s: %v", j.key, err)
+	}
+	for rows.Next() {
+		var pull recordedPull
+		if err := rows.Scan(&pull.number, &pull.branch, &pull.head); err != nil {
+			rows.Close()
+			j.t.Fatal(err)
+		}
+		pulls = append(pulls, pull)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		j.t.Fatal(err)
+	}
+	for _, pull := range pulls {
+		if github := j.repo.Head(j.t, pull.branch); github != pull.head {
+			unsettled = append(unsettled, fmt.Sprintf("#%d on %s recorded at %s, GitHub at %s", pull.number, pull.branch, pull.head, github))
+		}
+	}
+	return unsettled
 }
 
 // standing is what a restart must keep of the walk's issue: each task's state, the kind of act it

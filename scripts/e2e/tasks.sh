@@ -101,7 +101,9 @@
 #     at that head, and the merge ends the issue at done;
 #   - joined-restart-replay: each of the four restarts (while a and b both run, after c's failure,
 #     after the corrected test pass, after review approval) kept every task's state and place,
-#     every count of starts and every launch of the issue, each judged where it ran;
+#     every count of starts and every launch of the issue, each judged where it ran, the issue read
+#     before the stop and after the boot once the daemon's work for it settled (no join or
+#     attestation read on its outbox, each open pull request recorded at GitHub's head);
 #   - joined-old-one-task: an issue the release before left in reviewing on its plan of one task,
 #     written by the fixture of TestAnIssueOfTheReleaseBeforeKeepsItsBranchAndItsCopy under that
 #     release's schema before this release's migrations ran, goes on through its review, its retro
