@@ -1,5 +1,9 @@
 /** @stack real uploads, version compare, document sockets and a 503 refetch */
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
@@ -15,13 +19,25 @@ import {
   documentBase,
   editArtifact,
   getArtifactText,
+  uploadIssueFile,
 } from "./api";
+import { type CliRun, runDispatch } from "./dispatch-cli";
 import { countDocumentSockets, documentEditor, documentTransport, typeAtEnd } from "./editor";
 import { barAction } from "./filters";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
+import { sql } from "./psql";
+import { sqlLiteral } from "./seed";
 import { navigateInApp } from "./sends";
 import { expandedState } from "./settled";
-import { expect, type Locator, type Page, type Request, type TestInfo, test } from "./test";
+import {
+  expect,
+  type Locator,
+  type Page,
+  type Request,
+  type Response,
+  type TestInfo,
+  test,
+} from "./test";
 import { assertPageFits } from "./unclipped";
 
 // The files a row uploads are written in that row's own output directory, which Playwright gives
@@ -428,6 +444,193 @@ test("the version history compares two versions of a document with the change vi
   await expect(changed).toHaveCount(1);
   await expect(changed.locator("del")).toHaveText(["three"]);
   await expect(changed.locator("ins")).toHaveText(["seven"]);
+});
+
+/** A plan saved as JSON before Dispatch kept a role's name for a document: a file whose fields
+ *  spell a document version holding "", which only its answer's `Content-Disposition` tells from
+ *  one. */
+const planSavedAsJson = '{"markdown":"","number":1,"version":{"number":1},"blocks":[]}';
+
+/** `pmdoc`'s Markdown corpus: a markdown shape is a file there and never a string in a spec
+ *  (docs/testing/a-dispatch-browser-row.md). */
+const corpus = new URL("../../envoy/internal/dispatch/pmdoc/testdata/corpus/", import.meta.url);
+
+/** Stores plan.md on `issueKey` by SQL as the file an upload under a role's name left before such
+ *  an upload was refused, a state no build of today writes: an artifact of kind file with no role,
+ *  whose version 1 holds `bytes` in its row under `contentType`, with their SHA-256 beside them
+ *  where `hashed` says so. The statements are `seedRoleDocumentAsFile`'s
+ *  (packages/envoy/internal/dispatch/api/role_document_kind_test.go). Answers the artifact's id. */
+async function seedPlanFile(
+  issueKey: string,
+  contentType: string,
+  bytes: Buffer,
+  hashed: boolean
+): Promise<string> {
+  const sha256 = hashed ? sqlLiteral(createHash("sha256").update(bytes).digest("hex")) : "NULL";
+  return sql(`WITH seeded_artifact AS (
+      INSERT INTO artifacts (issue_key, project_key, slug, name, kind, created_by)
+      SELECT key, project_key, 'plan-md', 'plan.md', 'file', '{"kind":"user","id":"alice"}'::jsonb
+        FROM issues WHERE key = ${sqlLiteral(issueKey)}
+      RETURNING id
+    ), seeded_version AS (
+      INSERT INTO artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
+      SELECT id, 1, decode(${sqlLiteral(bytes.toString("hex"))}, 'hex'), ${sqlLiteral(contentType)},
+             ${bytes.length}, ${sha256}, '[{"kind":"user","id":"alice"}]'::jsonb
+        FROM seeded_artifact
+      RETURNING artifact_id
+    )
+    SELECT artifact_id::text FROM seeded_version`);
+}
+
+/** Opens version `number` of the plan `artifactId` of `issueKey` at its page address, and answers
+ *  the answer to the page's own read of that version, whose wait is set before the page is asked
+ *  for, so the answer cannot come before it. */
+async function openPlanVersion(
+  page: Page,
+  issueKey: string,
+  artifactId: string,
+  number: number
+): Promise<Response> {
+  const served = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === `/api/v1/artifacts/${artifactId}/versions/${number}`
+  );
+  await page.goto(`/issues/${issueKey}/artifacts/plan-md?v=${number}`);
+  return served;
+}
+
+/** A run of the command as a failed assertion prints it: its status, then what it wrote. */
+function printed(run: CliRun): string {
+  return `exit ${run.code}\n${run.stdout}${run.stderr}`;
+}
+
+// A document that a Markdown upload under a role's name made from a file keeps the file's
+// versions, and Dispatch serves each as the file's bytes under `Content-Disposition: attachment`,
+// whatever their type (`serveFileVersion`); a document version's own JSON carries no such header.
+// The page and the `dispatch` command tell the two apart by that header and never by the body: a
+// plan saved as JSON spells a document version holding "", which the page once drew as an empty
+// document. Each plan below is seeded as the file such an upload left, the one state no build of
+// today writes, and made its issue's plan by the real upload. What each version's page shows is
+// read beside the answer the page's own read got. The JSON file is read first, so a build that
+// reads it as text fails on its own message, and a build whose page waits on the text of a version
+// that holds none fails on the loading message, before any later check.
+// SLOW(>=2s): three plans seeded and converted, four page loads of a version, and three runs of
+// the real `dispatch` command.
+test("SH0 version content discriminator", async ({ page }, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const jsonIssue = await createIssue({ project: "CORE", title: "A plan saved as JSON" });
+  const textIssue = await createIssue({ project: "CORE", title: "A plan saved as text" });
+  const hashless = await createIssue({ project: "CORE", title: "A plan saved with no hash" });
+  const storedJson = Buffer.from(planSavedAsJson);
+  const storedText = Buffer.from("The plan, typed in an editor and saved as plan.txt.\n");
+  const textType = "text/plain; charset=utf-8";
+  const jsonPlan = await seedPlanFile(jsonIssue.key, "application/json", storedJson, true);
+  const textPlan = await seedPlanFile(textIssue.key, textType, storedText, true);
+  const hashlessPlan = await seedPlanFile(hashless.key, "application/json", storedJson, false);
+  // The first two become plans holding the corpus's paragraphs. The third becomes an empty plan,
+  // recorded as "": an empty plan.md, which only the multipart upload takes onto an artifact that
+  // exists. Each keeps its artifact, which becomes its issue's plan document at version 2.
+  const markdownPlan = {
+    content: readFileSync(new URL("paragraphs.md", corpus), "utf8"),
+    name: "plan.md",
+  };
+  const conversions = [
+    [jsonPlan, await createIssueArtifact(jsonIssue.key, markdownPlan)],
+    [textPlan, await createIssueArtifact(textIssue.key, markdownPlan)],
+    [
+      hashlessPlan,
+      await uploadIssueFile(hashless.key, {
+        bytes: new Uint8Array(readFileSync(new URL("empty.md", corpus))),
+        contentType: "text/markdown",
+        name: "plan.md",
+      }),
+    ],
+  ] as const;
+  for (const [plan, converted] of conversions) {
+    expect(converted.artifact).toMatchObject({ id: plan, kind: "doc", role: "plan" });
+    expect(converted.version.number).toBe(2);
+  }
+
+  // The JSON file: served as the file it is, its type, its disposition and its bytes as stored,
+  // and drawn as no document version. The page asked for it while it showed the version loading,
+  // so once the answer's body is whole the page is past loading it. It then shows one of two
+  // outcomes, and the shot is taken there, so a build that reads the file as text leaves its empty
+  // document on record too.
+  const loading = page.getByText("Loading version…", { exact: true });
+  const unavailable = page.getByText("Could not load this document version.", { exact: true });
+  const firstVersion = page.getByRole("region", { name: "Document version 1" });
+  const jsonFile = await openPlanVersion(page, jsonIssue.key, jsonPlan, 1);
+  expect(jsonFile.status()).toBe(200);
+  expect(jsonFile.headers()["content-type"]).toBe("application/json");
+  expect(jsonFile.headers()["content-disposition"]).toMatch(/^attachment;/);
+  expect(await jsonFile.body()).toEqual(storedJson);
+  await expect(loading, "a version whose answer came is not left loading").toHaveCount(0);
+  await expect(unavailable.or(firstVersion)).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("json-file-version.png") });
+  await expect(firstVersion, "a JSON file is not document text").toHaveCount(0);
+  await expect(unavailable, "a JSON file is not document text").toBeVisible();
+
+  // The file saved as text, the control: the same answer and the same page.
+  const textFile = await openPlanVersion(page, textIssue.key, textPlan, 1);
+  expect(textFile.headers()["content-type"]).toBe(textType);
+  expect(textFile.headers()["content-disposition"]).toMatch(/^attachment;/);
+  expect(await textFile.body()).toEqual(storedText);
+  await expect(unavailable).toBeVisible();
+  await expect(firstVersion).toHaveCount(0);
+  await expect(loading).toHaveCount(0);
+
+  // The plan's Markdown, version 2: a document version's JSON, drawn read-only with its words,
+  // the last paragraph of the corpus file.
+  const markdown = await openPlanVersion(page, jsonIssue.key, jsonPlan, 2);
+  expect(markdown.headers()["content-disposition"]).toBeUndefined();
+  const secondVersion = page.getByRole("region", { name: "Document version 2" });
+  const secondEditor = secondVersion.getByRole("textbox", { name: "Document editor" });
+  await expect(secondVersion).toContainText("Second paragraph.");
+  await expect(secondEditor).toHaveAttribute("contenteditable", "false");
+  await page.screenshot({ path: testInfo.outputPath("markdown-version.png") });
+
+  // The version recorded as "": a document version's JSON, which is text, drawn as a mounted
+  // read-only editor that holds nothing. The editor is read, not the error's absence alone.
+  const empty = await openPlanVersion(page, hashless.key, hashlessPlan, 2);
+  expect(empty.headers()["content-type"]).toContain("application/json");
+  expect(empty.headers()["content-disposition"]).toBeUndefined();
+  expect(await empty.json()).toMatchObject({ markdown: "" });
+  await expect(secondEditor).toBeVisible();
+  await expect(secondEditor).toHaveAttribute("contenteditable", "false");
+  await expect(secondEditor).toHaveText("");
+  await expect(unavailable).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("empty-markdown-version.png") });
+
+  // The command an agent runs, as a pane runs it, against the same server.
+  const home = mkdtempSync(join(tmpdir(), "dispatch-cli-plan-versions-"));
+  const docRead = (issue: string, version: number) =>
+    runDispatch(
+      ["doc-read", "--issue", issue, "--artifact", "plan-md", "--version", String(version)],
+      home
+    );
+  try {
+    // The hashed JSON file: the version list names its hash, so the command reads it as the file
+    // it is and prints its bytes after its header unchanged, but for the line feed it adds after
+    // a file that ends without one.
+    const file = await docRead(jsonIssue.key, 1);
+    expect(file.code, printed(file)).toBe(0);
+    expect(file.stdout).toContain(
+      `Content: sha256:${createHash("sha256").update(storedJson).digest("hex")}`
+    );
+    expect(file.stdout.split("\n\n").slice(1).join("\n\n")).toBe(`${planSavedAsJson}\n`);
+    // The JSON file stored with no hash: the version list names none, so the command reads it as
+    // a document version, and the reader refuses the stored file's bytes rather than print "".
+    const hashlessFile = await docRead(hashless.key, 1);
+    expect(hashlessFile.code, printed(hashlessFile)).toBe(1);
+    expect(printed(hashlessFile)).toContain("Content-Disposition: attachment");
+    // The version recorded as "" is a document's text: the read succeeds, and the text it prints
+    // first is empty.
+    const emptyText = await docRead(hashless.key, 2);
+    expect(emptyText.code, printed(emptyText)).toBe(0);
+    expect(emptyText.stdout.split("\n")[0], printed(emptyText)).toBe("");
+  } finally {
+    rmSync(home, { force: true, recursive: true });
+  }
 });
 
 test("the artifacts tab filter narrows rows by name and kind", async ({ page }, testInfo) => {
