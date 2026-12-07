@@ -85,7 +85,8 @@ func TestTheGuidesListAboveThePhaseEntryNamesOnlyThoseMigrations(t *testing.T) {
 
 // The guide's rollback-directory pointer is immediately followed by the phase-entry identifier.
 // A visible or hidden line between them is an old inline entry or other retained list text, so the
-// guide reader refuses it rather than treating the guide as a second entry source.
+// guide reader refuses it rather than treating the guide as a second entry source. A comment
+// closed before the pointer, and a "<!--" inside a fenced block before it, hide nothing of it.
 func TestTheGuideRefusesLinesBetweenTheRollbackPointerAndPhaseIdentifier(t *testing.T) {
 	const (
 		listed      = "20990101000001_listed"
@@ -102,6 +103,8 @@ func TestTheGuideRefusesLinesBetweenTheRollbackPointerAndPhaseIdentifier(t *test
 	}{
 		{"the pointer directly before the identifier", phaseEntryListText("", ""), false, nil},
 		{"a same-line comment before the pointer", phaseEntryListText("<!-- note -->", ""), false, nil},
+		{"a comment closed before the pointer", phaseEntryListText("<!--\n20990101000002_hidden adds a table.\n-->\n", ""), false, nil},
+		{"a comment opened inside a fenced block before the pointer", phaseEntryListText("```\n<!--\n```\n", ""), false, nil},
 		{"a hidden entry after a same-line comment pointer", phaseEntryListText("<!-- note -->", "<!-- "+filedEntry+" -->"), true, nil},
 		{"a legacy inline entry", phaseEntryListText("", filedEntry), true, nil},
 		{"a legacy inline entry inside an HTML comment", phaseEntryListText("", "<!-- "+filedEntry+" -->"), true, nil},
@@ -126,11 +129,8 @@ func TestTheGuideRefusesLinesBetweenTheRollbackPointerAndPhaseIdentifier(t *test
 // comment holds, whether the comment fills a line, follows an entry or spans lines, and still
 // counts every name of an entry the reader sees. A comment never closed, opened on a line of its
 // own after the entry, hides the rest of the page, so the entry ends where it opens: the page is
-// read, and the name the comment hides counts for nothing. The cases of a comment before, around
-// or closed before the sentence that opened the guide's list, and of a "<!--" in a fenced block
-// before that list, read a list the guide no longer holds (readMigrationGuide), so none stands
-// here. Each case is a rollback file named for its first migration (rollbackFile), its text the
-// entry and the lines after it.
+// read, and the name the comment hides counts for nothing. Each case is a rollback file named for
+// its first migration (rollbackFile), its text the entry and the lines after it.
 func TestTheListCountsNoMigrationNamedOnlyInAnHTMLComment(t *testing.T) {
 	for _, tc := range []struct {
 		shape, text string
@@ -173,12 +173,10 @@ func TestTheListCountsNoMigrationNamedOnlyInAnHTMLComment(t *testing.T) {
 // in parentheses, and a name that stands as another's reference. The cases are the shapes the
 // entries take, and those mentions in passing, each the first line of a rollback file named for
 // its first migration (readRollbackFile). Each case also runs the guide tests' two checks over a
-// list of that one page: where an entry names a migration only in passing, the forward check finds
-// that migration undescribed among every name the entry carries, and the reverse check finds it
-// outside the described ones, so a check that read the other's names fails here. A subject after
-// the first has a file of its own, which a list of one page lacks, so the forward check finds it
-// undescribed too, and then finds the page describing it, as it refuses a file with two entry
-// subjects in TestTheMigrationPagesRequireOneRollbackFilePerMigration.
+// list of that one page: where an entry names a migration only in passing, the forward check over
+// the migration the page is named for and the entry's mentions finds just the mentions
+// undescribed, and the reverse check finds them outside the described ones, so a check that read
+// the other's names fails here.
 func TestTheListDescribesOnlyTheMigrationsThatOpenAnEntry(t *testing.T) {
 	for _, tc := range []struct {
 		shape, entry        string
@@ -222,17 +220,15 @@ func TestTheListDescribesOnlyTheMigrationsThatOpenAnEntry(t *testing.T) {
 			t.Errorf("%s: the page describes %v and names %v, want %v described and %v named: %q", tc.shape,
 				listing.described, listing.named, tc.described, want, tc.entry)
 		}
-		// The forward check's faults in its order: each name of want but the page's own undescribed,
-		// then each subject after the first described on this page, never a mention.
-		refused := slices.Concat(tc.described[1:], tc.mentions, tc.described[1:])
-		faults := migrationList{pages: map[string]phaseEntryListing{listing.page: listing}}.forwardCheck(want)
-		matched := len(faults) == len(refused)
-		for i := 0; matched && i < len(refused); i++ {
-			matched = strings.Contains(faults[i], refused[i])
+		faults := migrationList{pages: map[string]phaseEntryListing{listing.page: listing}}.
+			forwardCheck(append([]string{tc.described[0]}, tc.mentions...))
+		matched := len(faults) == len(tc.mentions)
+		for _, mention := range tc.mentions {
+			matched = matched && slices.ContainsFunc(faults, func(fault string) bool { return strings.Contains(fault, mention) })
 		}
 		if !matched {
-			t.Errorf("%s: the forward check over %v answers %q, want one fault about each of %v in turn: %q",
-				tc.shape, want, faults, refused, tc.entry)
+			t.Errorf("%s: the forward check answers %q, want one fault about each of %v: %q",
+				tc.shape, faults, tc.mentions, tc.entry)
 		}
 		if strays := listing.strays(tc.described); !slices.Equal(strays, tc.mentions) {
 			t.Errorf("%s: the reverse check finds %v outside %v, want %v: %q", tc.shape, strays,
