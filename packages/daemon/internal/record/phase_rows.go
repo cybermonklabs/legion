@@ -1,6 +1,8 @@
 package record
 
 import (
+	"slices"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
@@ -24,11 +26,13 @@ import (
 // yet, the role's row of no step (RowOfNoStep), which stands for the step's row until the step's
 // entry moves it to the step (Store.MovePhaseToStep); else the zero row stamped with role, task and
 // that place (NoRowOfTheStep), which a caller that writes it back writes as that row. Where the
-// task gives the role no place, as after a later version of the plan took its step away, and for
-// every role of an issue with no plan rows, it is the role's row now (PhaseRowOf, RowNow), the row
-// of the run it ran last, on the step that row names: the zero row of no step where the role has
-// none. An entry raises that row on the step it names, so every read, write and entry of such a
-// role lands on one row.
+// task gives the role no place, as after a later version of the plan took its step away, it is the
+// role's row now among the task's rows (RowsOfTask; PhaseRowOf, RowNow), the row of the run it ran
+// last there, on the step that row names: the zero row of no step where the role has none there,
+// and never the row of another task's step, whose worker the step-worker fence would then hold a
+// completion of this task to (api's handoffPosition, the workflow's handoff). For every role of an
+// issue with no plan rows it is the role's row now among every row. An entry raises that row on
+// the step it names, so every read, write and entry of such a role lands on one row.
 func RoleRowAt(rows []PhaseRow, role claim.Role, task string, at TaskPlace, steps []PlanStep, merges bool, standsIn phase.Phase) (row PhaseRow, place TaskPlace, found RowFound) {
 	if task == "" {
 		return PhaseRowOf(rows, role), TaskPlace{}, RowNow
@@ -38,10 +42,21 @@ func RoleRowAt(rows []PhaseRow, role claim.Role, task string, at TaskPlace, step
 	}
 	place, ok := rolePlace(role, at, steps, merges)
 	if !ok {
-		return PhaseRowOf(rows, role), TaskPlace{}, RowNow
+		return PhaseRowOf(RowsOfTask(rows, task), role), TaskPlace{}, RowNow
 	}
 	row, found = StepRowOf(rows, role, task, place.Position)
 	return row, place, found
+}
+
+// RowsOfTask is the phases rows among rows of task's steps and the rows of no step, which stand for
+// a step's row until its entry moves them to the step (RowOfNoStep), so the role's row now among
+// them is the row of task's step and not the row of another task's step entered later; every row
+// where task is "", a run with no plan rows or a copy read for no task.
+func RowsOfTask(rows []PhaseRow, task string) []PhaseRow {
+	if task == "" {
+		return rows
+	}
+	return slices.DeleteFunc(slices.Clone(rows), func(row PhaseRow) bool { return row.StepTask != "" && row.StepTask != task })
 }
 
 // RowFound is how a role's row was found (RoleRowAt, StepRowOf, RunningStep.RowOf).
@@ -57,8 +72,9 @@ const (
 	// NoRowOfTheStep is neither: the zero row stamped with the role, the task and the place.
 	NoRowOfTheStep
 	// RowNow is the role's row now (PhaseRowOf), on the step that row names, the zero row of no
-	// step where the role has none: the row of a role the task gives no place, and of every role of
-	// an issue with no plan rows.
+	// step where the role has none: the row of a role the task gives no place, read among the
+	// task's rows (RowsOfTask), and of every role of an issue with no plan rows, read among every
+	// row.
 	RowNow
 )
 
@@ -97,25 +113,34 @@ func StepRowOf(rows []PhaseRow, role claim.Role, task string, place int) (PhaseR
 	return PhaseRow{Role: role, StepTask: task, StepPlace: place}, NoRowOfTheStep
 }
 
-// LatestStepTask is the task of the step the latest row of rows that names token runs
+// LatestStepTask is the task of the step the latest row of rows whose worker is token runs
 // (PhaseRow.StepTask), by the moment its entry was raised and then by its entry (RaisedAfter): ""
-// where no row names token, and where the latest one names no step, as a row raised before the
-// plan does. Where claims go by task each agent runs in a claim of its own (PlaceClaim), so it
-// is the task of the step that agent ran last: the task of a completion that arrives after its
-// step ended (api's completingTask), and the task whose pull request a reviewer that runs no
-// reviewer step reviews (the daemon's reviewHead).
-func LatestStepTask(rows []PhaseRow, token claim.Token) string {
+// where no row's worker is token, and where the latest one names no step, as a row raised before
+// the plan does. A row's worker is the claim WorkerClaimOfRow reads off it for the row's own role
+// on issue, whose project token is project: the claim it names, and the role's own token where it
+// names none, as the entry of a step the role's own claim runs writes it (the workflow's enter,
+// claimNamed). So the row of a step of the role's own agent is that agent's, though it names no
+// claim. Where claims go by task each agent runs in a claim of its own (PlaceClaim), so it is the
+// task of the step that agent ran last: the task of a completion that arrives after its step ended
+// (api's completingTask), and the task whose pull request a reviewer that runs no reviewer step
+// reviews (the daemon's reviewHead). It fails where WorkerClaimOfRow does: a row whose role has no
+// token (claim.NewToken).
+func LatestStepTask(rows []PhaseRow, project, issue string, token claim.Token) (string, error) {
 	var latest *PhaseRow
 	for at := range rows {
 		row := &rows[at]
-		if row.Claim == token && (latest == nil || row.RaisedAfter(*latest)) {
+		worker, err := WorkerClaimOfRow(project, issue, row.Role, *row)
+		if err != nil {
+			return "", err
+		}
+		if worker == token && (latest == nil || row.RaisedAfter(*latest)) {
 			latest = row
 		}
 	}
 	if latest == nil {
-		return ""
+		return "", nil
 	}
-	return latest.StepTask
+	return latest.StepTask, nil
 }
 
 // RaisedAfter says whether p's entry was raised after other's: by the moment each was raised
