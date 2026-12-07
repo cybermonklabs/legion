@@ -13,15 +13,16 @@
  * (`stopTreeYielding`, which reads the process table without holding this process's event loop,
  * so a server a row runs in this process answers meanwhile), and a kill whose token match is
  * inverted takes every other process of the pod, so a plant in `treeOf`, `killSteps`, `stopTree`
- * or the table it reads (`processTable`, `processTableYielding`, `entryReads`, `procText`,
- * `procTextYielding`, `listedOf`, `statFields`) runs against the scripted rows of
- * `bounded-subprocess.test.ts` alone, through a `-t` filter.
+ * or the table it reads (`processTable`, `processTableYielding`, `entryReads`, `readListed`,
+ * `readListedYielding`, `procText`, `procTextYielding`, `listedOf`, `statFields`) runs against
+ * the scripted rows of `bounded-subprocess.test.ts` alone, through a `-t` filter.
  *
  * A process a row or hook drives rather than waits for starts outside it by design, since a bound
  * would kill a process its row is still using: the probe the nine driven rows of
  * `delivery-live-probe.test.ts` read line by line and stop, the runner the interrupted-runner row
  * of `bounded-subprocess.test.ts` interrupts, the `sleep` its cgroup row starts in a scope of its
- * own and stops, the proxies the hooks of `round-robin-proxy.test.ts`
+ * own and stops, the `env -i sleep` whose files its row of an empty environment reads and then
+ * kills, the proxies the hooks of `round-robin-proxy.test.ts`
  * and `plain-http-proxy.test.ts` start, the fake Envoy of `fake-envoy.test.ts`, the hosts of the
  * fake Dispatches and of the stand-in edges that `fakeHost` of `outside-path-reach-fixtures.ts`
  * starts, one for each fake a row of the four `outside-path-reach*` test files or of the three
@@ -332,14 +333,31 @@ export interface Listed {
   /** When it started, in clock ticks since boot: field 22 of `/proc/<pid>/stat`. 0 where `ps`
    *  lists it. */
   readonly start: number;
-  /** Whether its environment read empty although it is neither a zombie nor a kernel thread, so
-   *  the read could not tell whether it carries a token (`listedOf`). Never where `ps` lists it. */
+  /** Whether its environment read empty although it is neither a zombie nor a kernel thread, nor
+   *  a loaded program whose environment reads empty for good, so the read could not tell whether
+   *  it carries a token (`listedOf`). Never where `ps` lists it. */
   readonly unknown: boolean;
 }
 
 /** The bit of field 9 of `/proc/<pid>/stat`, the process's flags, that marks a kernel thread:
  *  `PF_KTHREAD` of the kernel's `include/linux/sched.h`. */
 const kernelThread = 0x00200000;
+
+/** The indexes in `statFields` of fields 50 and 51 of `/proc/<pid>/stat`, `env_start` and
+ *  `env_end`: where the process's environment starts and ends in its memory. Linux writes each as
+ *  0 for a process with no memory, and gVisor's `/proc` writes 0 for every process. */
+const environmentStart = 47;
+const environmentEnd = 48;
+
+/** The states, field 3 of `/proc/<pid>/stat`, a process reads while its exec runs: `R`, running
+ *  or ready to run, and `D`, waiting with no signal to wake it, as on the I/O of a page fault.
+ *  An exec sleeps in no other state on its way, and a process stops (`T`, `t`) only on its way
+ *  back to its program, once the exec has ended. On a machine of 288 CPUs, on 2026-11-21, a
+ *  process that ran 6 000 execs in place, five times over, read its environment at one address
+ *  in both stats around an empty environ 1 483 times in 2 275 355 readings, each inside an exec's
+ *  walk of the environment (`listedOf`), and read `R` in both stats at every one of them. Only
+ *  the second stat's state counts there (`listedOf`). */
+const execStates: ReadonlySet<string> = new Set(["R", "D"]);
 
 /** The fields of `stat`, the text of a `/proc/<pid>/stat`, from the third on, the state first.
  *  They are split after the last `)`, the one that ends the command name, since that name may
@@ -380,10 +398,12 @@ async function procTextYielding(
 }
 
 /** What the table lists of the process `pid`, from `stat` and `environ`, the texts of its
- *  `/proc/<pid>/stat` and `/proc/<pid>/environ`, each undefined where its read failed; or
- *  undefined where `stat` is, since the process is gone. `processTable` reads the two files and
- *  hands them here. Exported for the rows of `bounded-subprocess.test.ts` that hand it built
- *  texts, and hold each condition of it with no process and no clock.
+ *  `/proc/<pid>/stat` and `/proc/<pid>/environ`, each undefined where its read failed, and from
+ *  `again`, its stat read once more after an environ that read empty; or undefined where `stat`
+ *  is, since the process is gone. `entryReads` reads the files in that order and hands them here.
+ *  Exported for the rows of `bounded-subprocess.test.ts` that hand it built texts, and the texts
+ *  a node's own kernel gave (`bounded-subprocess-stat-fixtures.ts`), and hold each condition of
+ *  it with no process and no clock.
  *
  *  The state, the parent, the flags and the start time are fields 3, 4, 9 and 22 of the stat
  *  (`statFields`). The tokens come from the environ's `tokensVariable` entry, split on spaces.
@@ -391,32 +411,71 @@ async function procTextYielding(
  *  environ that could not be read, as another user's cannot, or as a process's that ended after
  *  its stat was read, carries no token and is not `unknown`.
  *
- *  An environ that reads empty says nothing of the tokens, and it reads empty in five cases. A
- *  process in the middle of an exec: Linux gives it the new program's memory first (`exec_mmap`)
- *  and records where the environment lies in that memory only once the program is loaded
- *  (`create_elf_tables` in `fs/binfmt_elf.c`), and its environ reads empty in between. A process
- *  that is exiting, whose memory is gone already. A process started with an empty environment
- *  (`env -i`). A zombie and a kernel thread, which have no memory and read empty for good. So a
- *  process whose environ reads empty is `unknown` unless its state is `Z` or its flags carry
- *  `kernelThread`, and `stopTree` reads again while an unknown process may be one it has to
- *  kill, where it stands in this process's cgroup (`ownUnknown`). A kernel thread is told by its
+ *  An environ that reads empty says nothing of the tokens by itself, and it reads empty in six
+ *  cases. A process in the middle of an exec: Linux gives it the new program's memory first
+ *  (`exec_mmap`), records where the environment lies in that memory only once the program is
+ *  loaded (`create_elf_tables` in `fs/binfmt_elf.c`), and its environ reads empty in between. A
+ *  process that is exiting, whose memory is gone already. A zombie and a kernel thread, which
+ *  have no memory and read empty for good. A program started with an empty environment (`env
+ *  -i`), whose environment starts and ends at one address. And a loaded program whose
+ *  environment can no longer be read: the stat records where it lies, and nothing can be read
+ *  there, as of the `gvisor_sentry` processes of gVisor sandboxes. A kernel thread is told by its
  *  flag, not by a parent pid of 2: in a pid namespace, as in a container, no kernel thread is
- *  listed and pid 2 is an ordinary process. */
+ *  listed and pid 2 is an ordinary process.
+ *
+ *  So a process whose environ reads empty is `unknown`, and a kill reads again while such a
+ *  process may be one it has to kill, where it stands in this process's cgroup (`ownUnknown`).
+ *  It is not `unknown` where its state is `Z`, where its flags carry `kernelThread`, or where its
+ *  two stats record its environment at the same nonzero place and one of two things holds.
+ *  Either the environment's end stands past its start: one program held the process from before
+ *  the environ was read to after it, and its environment, which holds at least one byte, could
+ *  not be read, so it never will be. Or its start and end stand at one address and the second
+ *  stat, read after the environ, reads a state that no exec reads (`execStates`): that program
+ *  had loaded, with no environment at all. An exec between the two reads moves the environment,
+ *  which Linux places at a random address for each program. A process whose second stat reads
+ *  one address in state `R` or `D` stays `unknown`, since an exec reads so too:
+ *  `create_elf_tables` sets the environment's start and end to one address before it walks the
+ *  environment, and moves the end past it only once it has. The first stat's state proves
+ *  nothing here: Linux reads a stat's state before it takes the memory the environment's place
+ *  is read from (`do_task_stat` in `fs/proc/array.c`), so a process asleep then may be in its
+ *  exec's walk once that place is read. The second stat's state is read after the first stat's
+ *  place: an exec that was in its walk then and reads asleep now has ended the walk, and moved
+ *  the end of an environment that holds a token past its start, so the two stats would not
+ *  agree. A stat read once settles nothing: on a machine of 288 CPUs, on 2026-11-21, a process
+ *  that ran 6 000 execs in place, each carrying the tokens' variable, read with an empty environ
+ *  next to a stat whose environment's end stood past its start in 663 and 640 readings where the
+ *  environ was read first, and in 636 and 644 where the stat was, out of about 350 000 to
+ *  413 000 readings of each order a run; read stat, environ, stat, it read so in none of
+ *  1 487 183 readings, 65 556 with an empty environ, over three such runs, and at one address in
+ *  197 to 497 readings a run, each in its walk (`execStates`). A node's own kernel, Linux
+ *  6.18.55, read an `env -i /bin/sleep 60` with both stats in state `S` and its environment at
+ *  one address (`bounded-subprocess-stat-fixtures.ts`). */
 export function listedOf(
   pid: number,
   stat: string | undefined,
-  environ: string | undefined
+  environ: string | undefined,
+  again?: string
 ): Listed | undefined {
   if (stat === undefined) return undefined;
   const fields = statFields(stat);
   const prefix = `${tokensVariable}=`;
   const line = environ?.split("\0").find((variable) => variable.startsWith(prefix));
+  const after = again === undefined ? undefined : statFields(again);
+  const [start, end] = [Number(fields[environmentStart]), Number(fields[environmentEnd])];
+  const held =
+    after !== undefined &&
+    start > 0 &&
+    Number(after[environmentStart]) === start &&
+    Number(after[environmentEnd]) === end;
+  const pastExec = !execStates.has(after?.[0] ?? "");
+  const loaded = held && (end > start || (end === start && pastExec));
   return {
     pid,
     ppid: Number(fields[1]),
     start: Number(fields[19]),
     tokens: line === undefined ? [] : line.slice(prefix.length).split(" "),
-    unknown: environ === "" && fields[0] !== "Z" && (Number(fields[6]) & kernelThread) === 0,
+    unknown:
+      environ === "" && fields[0] !== "Z" && (Number(fields[6]) & kernelThread) === 0 && !loaded,
   };
 }
 
@@ -464,12 +523,14 @@ export function ownUnknown(
 }
 
 /** What the table lists of the entry `entry` of a `/proc` whose reading process stands in the
- *  cgroup `own` (`ProcTree`), as steps that both reads of the table run (`listedAt`,
- *  `listedAtYielding`): it yields the name of each file of the entry it needs, in order, which its
- *  driver reads and hands back to `next`, and returns what `listedOf` makes of the entry's `stat`
- *  and its `environ` and, for a process that reads unknown, of its `cgroup` (`ownUnknown`); or
- *  undefined where the entry names no process, or where its stat cannot be read, since the
- *  process ended between the directory read and that read, and then its environ is not read. */
+ *  cgroup `own` (`ProcTree`), as steps that both reads of the table run (`readListed`,
+ *  `readListedYielding`): it yields the name of each file of the entry it needs, in order, which
+ *  its driver reads and hands back to `next`, and returns what `listedOf` makes of the entry's
+ *  `stat`, its `environ`, its `stat` again where the environ read empty, since `listedOf`'s
+ *  reading of an empty environ rests on a stat read before it and one read after it, and, for a
+ *  process that reads unknown, of its `cgroup` (`ownUnknown`); or undefined where the entry names
+ *  no process, or where its stat cannot be read, since the process ended between the directory
+ *  read and that read, and then nothing else of it is read. */
 function* entryReads(
   entry: string,
   own: string | undefined
@@ -477,22 +538,32 @@ function* entryReads(
   if (!/^\d+$/.test(entry)) return undefined;
   const stat = yield "stat";
   const environ = stat === undefined ? undefined : yield "environ";
-  const listed = listedOf(Number(entry), stat, environ);
+  const again = environ === "" ? yield "stat" : undefined;
+  const listed = listedOf(Number(entry), stat, environ, again);
   if (listed?.unknown !== true) return listed;
   return ownUnknown(listed, yield "cgroup", own);
 }
 
-/** What the table lists of the entry `entry` of `tree`'s root (`entryReads`), each of its files
- *  read in one synchronous call (`procText`). */
-function listedAt(entry: string, { own, root }: ProcTree): Listed | undefined {
+/** What the table lists of the entry `entry` of a `/proc` whose reading process stands in the
+ *  cgroup `own` (`entryReads`), each of its files read in one synchronous call of `text`, which
+ *  answers the text of the entry's file of that name, or undefined where that read fails:
+ *  `processTable` hands it `procText`. Exported for two rows of `bounded-subprocess.test.ts`:
+ *  one scripts `text` and holds the order of the reads, and one reads an `env -i` program of
+ *  this machine through it. */
+export function readListed(
+  entry: string,
+  own: string | undefined,
+  text: (file: ProcFile) => string | undefined
+): Listed | undefined {
   const reads = entryReads(entry, own);
   let step = reads.next();
-  while (step.done !== true) step = reads.next(procText(root, entry, step.value));
+  while (step.done !== true) step = reads.next(text(step.value));
   return step.value;
 }
 
-/** `listedAt`, each file read off this process's event loop (`procTextYielding`). */
-async function listedAtYielding(
+/** `readListed` of the entry `entry` of `tree`'s root, each file read off this process's event
+ *  loop (`procTextYielding`). */
+async function readListedYielding(
   entry: string,
   { own, root }: ProcTree
 ): Promise<Listed | undefined> {
@@ -504,7 +575,7 @@ async function listedAtYielding(
 
 /** Every process the machine lists, or undefined where neither `/proc` nor `ps` answers.
  *
- *  Under `/proc`, each process is what `listedAt` reads of its entry, in one synchronous pass:
+ *  Under `/proc`, each process is what `readListed` reads of its entry, in one synchronous pass:
  *  this process's event loop runs nothing until it ends, which on a machine of many processes is
  *  seconds (`processTableYielding`). Only the exit and signal listeners read it so (`stopAll`),
  *  since nothing may wait there; `runBounded` reads `processTableYielding`.
@@ -514,9 +585,10 @@ async function listedAtYielding(
  *  bounded child; Linux lists its processes under `/proc` and never runs it. */
 function processTable(): Listed[] | undefined {
   if (machineTree !== undefined) {
+    const { own, root } = machineTree;
     const table: Listed[] = [];
-    for (const entry of readdirSync(machineTree.root)) {
-      const listed = listedAt(entry, machineTree);
+    for (const entry of readdirSync(root)) {
+      const listed = readListed(entry, own, (file) => procText(root, entry, file));
       if (listed !== undefined) table.push(listed);
     }
     return table;
@@ -546,8 +618,8 @@ function processTable(): Listed[] | undefined {
 const entriesAtOnce = 16;
 
 /** `processTable`, read without holding this process's event loop: the directory through
- *  `readdir` and each entry through `listedAtYielding`, whose reads wait off the loop, so a server
- *  this process runs answers while a child's kill reads, as the origin stand-ins of
+ *  `readdir` and each entry through `readListedYielding`, whose reads wait off the loop, so a
+ *  server this process runs answers while a child's kill reads, as the origin stand-ins of
  *  `outside-edge.test.ts` must, whose answers the outside driver reads against its own deadlines.
  *  Each entry is read as `processTable` reads it, its files one after the other (`entryReads`).
  *  `entriesAtOnce` readers each take the next entry no reader has taken, so a read that waits
@@ -584,7 +656,7 @@ export async function processTableYielding(tree = machineTree): Promise<Listed[]
   await Promise.all(
     Array.from({ length: entriesAtOnce }, async () => {
       for (let at = next++; at < entries.length; at = next++) {
-        listed[at] = await listedAtYielding(entries[at] as string, tree);
+        listed[at] = await readListedYielding(entries[at] as string, tree);
       }
     })
   );
@@ -644,8 +716,9 @@ function runningAtBound(run: Running, table: readonly Listed[] | undefined): str
 
 /** The most reads of the process table one kill makes. Each read kills what it finds, so only a
  *  tree that keeps forking faster than it is killed reaches this, or an `unknown` process started
- *  since the child in this process's cgroup that stays unknown, such as one started with an empty
- *  environment: the reads wait on it, `execPause` apart, until this bound (`ownUnknown`).
+ *  since the child in this process's cgroup that stays unsettled, such as one caught in its exec
+ *  at every read, or any such process where `/proc` records no environment, as gVisor's writes 0
+ *  there (`listedOf`): the reads wait on it, `execPause` apart, until this bound (`ownUnknown`).
  *  Exported for the row of `bounded-subprocess.test.ts` that counts those reads. */
 export const maxReads = 100;
 
@@ -722,26 +795,40 @@ function* killSteps(
 ): Generator<"read" | "pause", void, readonly Listed[] | undefined> {
   const alive = child.exitCode === null && child.signalCode === null;
   if (!alive && !fromProc) return;
-  // The child's pid counts as killed from the start, so nothing but `child.kill` signals it.
-  const killed = new Set<number>(alive ? [child.pid] : []);
+  // Whether `pid`, listed with the start `at` (undefined where the table does not list it), is
+  // the child this kill was handed while it ran, whom nothing but `child.kill` signals.
+  const isChild = (pid: number, at: number | undefined): boolean =>
+    alive && pid === child.pid && (start === 0 || at === undefined || at === 0 || at === start);
+  // Each process this kill signalled, as its pid and its start.
+  const killed = new Set<string>();
   for (let reads = 0; reads < maxReads; reads++) {
-    const root = alive && reads === 0 ? child.pid : undefined;
     const table = (yield "read") ?? [];
+    // The child's pid seeds the first read alone, and only where the child still runs once that
+    // read has ended: the runtime may have reaped it while the table was read.
+    const runs = child.exitCode === null && child.signalCode === null;
+    const root = runs && reads === 0 ? child.pid : undefined;
     const found = treeOf(table, token, root);
     if (root !== undefined) child.kill("SIGKILL");
-    const fresh = [...found].filter((pid) => !killed.has(pid));
+    const startOf = new Map(table.map((listed) => [listed.pid, listed.start]));
+    const fresh = [...found].filter(
+      (pid) => !isChild(pid, startOf.get(pid)) && !killed.has(`${pid} ${startOf.get(pid)}`)
+    );
     for (const pid of fresh) {
       try {
         signal(pid);
       } catch {
         // ESRCH: it ended already.
       }
-      killed.add(pid);
+      killed.add(`${pid} ${startOf.get(pid)}`);
     }
     if (!fromProc) break;
     if (fresh.length > 0) continue;
     const pending = table.some(
-      (listed) => listed.unknown && listed.start >= start && !killed.has(listed.pid)
+      (listed) =>
+        listed.unknown &&
+        listed.start >= start &&
+        !isChild(listed.pid, listed.start) &&
+        !killed.has(`${listed.pid} ${listed.start}`)
     );
     if (!pending) break;
     yield "pause";
@@ -770,7 +857,14 @@ function* killSteps(
  *  read made for unknown processes alone waits `execPause` first, and 500 and 2 000 such runs
  *  with those reads missed nothing (`execPause`). An unknown process that started before the
  *  child cannot carry its token, and one this kill signalled is exiting, not exec'ing, so
- *  neither keeps the reads going.
+ *  neither keeps the reads going. Nor does a loaded program whose environment is empty, as an
+ *  `env -i` program's is, or cannot be read, as a gVisor sandbox's `gvisor_sentry`'s cannot,
+ *  since `listedOf` lists neither as unknown. The reads used to wait on each such program of this
+ *  process's cgroup that started since the child to the last of them: 85 s to 218 s for one
+ *  `env -i` program that was not the child's at all, on a machine of 288 CPUs whose table took
+ *  0.55 s to 0.6 s to read, on 2026-11-21. Where `/proc` records no environment, as gVisor's
+ *  writes 0 there, every process of this process's cgroup whose environ reads empty stays
+ *  unknown, and the reads wait on each until `maxReads`, as they do on one caught in its exec.
  *
  *  The rows of `bounded-subprocess.test.ts` that drive this loop over a scripted table, through
  *  the second argument below, hold each condition of it and of `treeOf` with no clock and no real
@@ -780,14 +874,16 @@ function* killSteps(
  *  unknown process that started before the child, or that this kill signalled, ends them at once,
  *  as a process started since the child that reads whole without the token does; and one that
  *  stays unknown ends them at `maxReads`. Others hold what is taken: a running child through
- *  `child.kill` alone, with SIGKILL, and what it started by parent pid, a process whose tokens
- *  hold the child's first, last or in the middle, an ended child by its token alone, the one read
- *  where `/proc` is missing, this process never, and a walk that ends where the table lists a
- *  loop of parents. One row hands each kill `read` and `procfs` alone, and stands in for
- *  `process.kill`, `Bun.sleepSync` and `Bun.sleep` instead, so the default `signal` sends
- *  SIGKILL and the default `pause` waits `execPause`. The row whose child leaves a `setsid sleep`
- *  behind does not hold the second read: a kill without it misses that sleep only where the sleep
- *  is caught in its exec, which was 2 of the 500 runs above.
+ *  `child.kill` alone, with SIGKILL, and what it started by parent pid, a child the runtime
+ *  reaped while the first read ran by nothing of its pid, its own entry that read took before the
+ *  reap never from the table, though what it started is, and a process that took that pid by its
+ *  token alone, a process whose tokens hold the child's first, last or in the middle, an ended
+ *  child by its token alone, the one read where `/proc` is missing, this process never, and a
+ *  walk that ends where the table lists a loop of parents. One row hands each kill `read` and
+ *  `procfs` alone, and stands in for `process.kill`, `Bun.sleepSync` and `Bun.sleep` instead, so
+ *  the default `signal` sends SIGKILL and the default `pause` waits `execPause`. The row whose
+ *  child leaves a `setsid sleep` behind does not hold the second read: a kill without it misses
+ *  that sleep only where the sleep is caught in its exec, which was 2 of the 500 runs above.
  *
  *  Nothing is stopped with SIGSTOP first. A child shares this process's group, and where that
  *  group is orphaned - no member's parent stands in another group of the same session, as under
@@ -799,9 +895,11 @@ function* killSteps(
  *  What it does NOT reach: a process that both left the tree, by its parent ending, and carries
  *  no token, because it cleared or replaced its environment (`env -i`) or runs as another user
  *  whose environment this process cannot read; a process that left the tree and is still in the
- *  middle of its exec when the `maxReads` reads end, or that stands in another cgroup than this
- *  process's (`ownUnknown`), since its token cannot be read until the exec has loaded its
- *  program; a process outside this pid namespace, such as a container a
+ *  middle of its exec when the `maxReads` reads end, or whose exec ends between the two reads of
+ *  its stat with the new program's environment where the old one's lay, which takes a machine
+ *  that places each program at a fixed address (no ASLR) (`listedOf`), or that stands in another
+ *  cgroup than this process's (`ownUnknown`), since its token cannot be read until the exec has
+ *  loaded its program; a process outside this pid namespace, such as a container a
  *  daemon started on a child's request; and, where `/proc` is missing, anything a child left
  *  once that child has exited, and anything forked during the kill, since `ps` gives no
  *  environment to match and the table is read once there, by one `ps` that runs with no bound
@@ -809,8 +907,15 @@ function* killSteps(
  *
  *  The child's own pid is signalled only through `child.kill`, and only while the runtime has
  *  not seen the child exit. Once the runtime reaps a child the system may give its pid to another
- *  process, so the child's pid seeds only the first read, taken before the child is killed, and
- *  a child that has exited is found by its token alone.
+ *  process, so the child's pid seeds only the first read, and only where the child still runs
+ *  when that read ends: `stopTreeYielding` lets the runtime reap the child while a read runs.
+ *  Nor does an entry of the child that a read took before the reap get signalled from the table:
+ *  an entry under the child's pid is the child where it lists the child's own start, where
+ *  either start was not read (0, as where `ps` lists the table), or where the table does not
+ *  list that pid at all; under another start it is another process. The kill tells each process
+ *  it signalled by its pid and its start alike, so a process that took one's pid between two
+ *  reads is another one. A child that has exited is found by its token alone, and a process that
+ *  holds its pid with another start is signalled where it carries the token.
  *
  *  The second argument is for those rows, which are why this is exported, and no other caller
  *  passes it: each of its fields defaults to the real one (`Collaborators`). `child.kill` is the
@@ -844,12 +949,14 @@ export function stopTree(
  *  `processTableYielding`, whose reads wait off the loop, and pauses with `Bun.sleep`, so a
  *  server this process runs answers while a child's kill reads. It takes what `stopTree` takes,
  *  in the same order (`killSteps`). One thing a turn changes: the runtime may see a running child
- *  exit, and reap it, between the loop's reading of `alive` and its `child.kill`. Bun's
- *  `Subprocess.kill` then sends nothing: traced on bun 1.4.4, the `kill` of a child the runtime
- *  had seen exit made no `kill` or `pidfd_send_signal` call, and that of a running one made
- *  `kill(pid, SIGKILL)`. So the child's pid is still signalled only while the runtime has not seen
- *  it exit. The second argument is for the scripted rows of `bounded-subprocess.test.ts`
- *  (`YieldingCollaborators`). */
+ *  exit, and reap it, while a read of the table runs, and the system may then give its pid to
+ *  another process. So the kill seeds the child's pid, and calls `child.kill`, only where the
+ *  child still runs once that read has ended, with no turn between that look and the kill
+ *  (`stopTree`). Bun's `Subprocess.kill` of a child the runtime has seen exit sends nothing
+ *  anyway: traced on bun 1.4.4, the `kill` of a child the runtime had seen exit made no `kill` or
+ *  `pidfd_send_signal` call, and that of a running one made `kill(pid, SIGKILL)`. So the child's
+ *  pid is still signalled only while the runtime has not seen it exit. The second argument is for
+ *  the scripted rows of `bounded-subprocess.test.ts` (`YieldingCollaborators`). */
 export async function stopTreeYielding(
   run: Running,
   {
@@ -1275,12 +1382,16 @@ export async function runBounded(options: BoundedOptions): Promise<BoundedRun> {
     }
   } finally {
     // Every way out of this wait, a pipe that rejected included: unless the bound's kill ran
-    // already, whatever the child left behind is killed, so nothing it started outlives it, and
-    // then this child leaves the set the exit listener kills. It stays in that set while its kill
-    // reads, since the loop turns meanwhile and a signal may come. A child that exited is found by
-    // its token here and never by its pid, which the runtime has reaped.
-    if (!stuck) await stopTreeYielding(run);
-    running.delete(run);
+    // already, whatever the child left behind is killed, so nothing it started outlives it; and
+    // then this child leaves the set the exit and signal listeners kill. It leaves that set only
+    // once its kill has ended, a kill that threw included, since the kill hands the event loop
+    // its turns and a signal can arrive meanwhile. A child that exited is found by its token here
+    // and never by its pid, which the runtime has reaped.
+    try {
+      if (!stuck) await stopTreeYielding(run);
+    } finally {
+      running.delete(run);
+    }
   }
   const ms = Math.round(performance.now() - started);
   const name = named({ argv, env, from });
