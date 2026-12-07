@@ -898,7 +898,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			check, version, answer := state.check, state.version, state.state
 			seq, err := appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
-				PullRequests: head.pullRequests, Checks: head.checks, Check: &check, CheckVersion: &version,
+				Checks: head.checks, Check: &check, CheckVersion: &version,
 				State: &answer, Reason: state.reason, Roles: state.roles, Results: state.results, CICase: state.ciCase,
 			})
 			if err != nil {
@@ -920,7 +920,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		if lastSeq == 0 {
 			if lastSeq, err = appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
-				PullRequests: head.pullRequests, Checks: head.checks,
+				Checks: head.checks,
 			}); err != nil {
 				return nil, err
 			}
