@@ -25,8 +25,8 @@ type RefsFormsTick struct {
 	// many owed documents it indexed itself, each row settled in the transaction that indexed it.
 	Texts     int
 	Documents int
-	// Gone is how many rows it settled for a document that is gone or holds no markdown version,
-	// which owes no text.
+	// Gone is how many rows it settled for a document that is gone, holds no markdown version or
+	// is retired, which owes no text.
 	Gone int
 	// LiveAhead is how many owed documents it left owed because their live text is ahead of
 	// their latest version and differs from it (indexOwedDocument), those an earlier pass found
@@ -216,7 +216,7 @@ rows:
 				tick.Texts++
 			}
 		case "artifact":
-			document, err := s.latestDocumentVersion(ctx, source.ID)
+			document, retired, err := s.latestDocumentVersion(ctx, source.ID)
 			switch {
 			case ctx.Err() != nil:
 				return tick, ctx.Err()
@@ -232,7 +232,7 @@ rows:
 				break rows
 			default:
 				documents++
-				drained, err := s.drainFormsDocument(ctx, source, document, liveAhead)
+				drained, err := s.drainFormsDocument(ctx, source, document, retired, liveAhead)
 				switch {
 				case ctx.Err() != nil:
 					return tick, ctx.Err()
@@ -317,8 +317,8 @@ type formsDocumentDrain int
 
 const (
 	formsDocumentIndexed formsDocumentDrain = iota
-	// formsDocumentGone: the document is gone or holds no markdown version, and its row was
-	// settled.
+	// formsDocumentGone: the document is gone, holds no markdown version or is retired, and its
+	// row was settled.
 	formsDocumentGone
 	// formsDocumentLiveAhead: the document's live text is ahead of its latest version, and its
 	// row is left owed.
@@ -370,9 +370,22 @@ func (drained formsDocumentDrain) count(tick *RefsFormsTick) {
 // 20261117025906), and its settle of that queue relays the row to the second only while the
 // document's own row stands (migration 20261126040100), so a removal leaves at worst a row this
 // settles as gone.
-func (s *Service) drainFormsDocument(ctx context.Context, source refs.Owed, document owedDocument, liveAhead formsLiveAhead) (formsDocumentDrain, error) {
+//
+// So is a retired document (retired, artifact_retirements, read by latestDocumentVersion), counted
+// as gone, whatever its read would be: it is never owed a block index here (oweDocumentIndex),
+// which would set its version null on every pass and put it back in the block index's backlog. No
+// version of it is written while it is retired, and a save of it keeps its typing in its stored
+// state and writes no version, so its live text can stay ahead of its latest version for ever with
+// no settlement pending, which no index of that version may read as the version's text; the block
+// index clears such a document's own mark and writes nothing (indexOwedDocument,
+// clearRetiredDebt). The settle of a refs_forms_owed row relays it into refs_decisions_forms_owed
+// (migration 20261126040100), and the pass over that queue, which the duty runs after this one in
+// the same tick (refsFormsTick), settles the relayed row here again, and relays nothing. A
+// retirement that commits after latestDocumentVersion's read is read under the owner's lock by
+// indexOwedDocument, which then leaves the row owed for the next pass to settle here.
+func (s *Service) drainFormsDocument(ctx context.Context, source refs.Owed, document owedDocument, retired bool, liveAhead formsLiveAhead) (formsDocumentDrain, error) {
 	liveAhead.forget(document.id)
-	if document.version == 0 {
+	if document.version == 0 || retired {
 		settled, err := refs.SettleOwed(ctx, s.store.Pool, source)
 		if err != nil || !settled {
 			return formsDocumentUnindexed, err
@@ -401,20 +414,23 @@ func (s *Service) drainFormsDocument(ctx context.Context, source refs.Owed, docu
 // latestDocumentVersion is document artifactID as indexOwedDocument takes it and the block index
 // lists it (owedDocuments): its latest markdown version, 0 for a document that holds none or is
 // gone, which has no text to index, and its pending settlement's marked_at, zero when it owes
-// none. indexOwedDocument reads that version again under the document's owner row, so a version
-// written after this read leaves the document unindexed and its row owed.
-func (s *Service) latestDocumentVersion(ctx context.Context, artifactID string) (owedDocument, error) {
-	document := owedDocument{id: artifactID}
+// none; and whether it is retired (artifact_retirements, one probe of its primary key), which
+// drainFormsDocument settles with no index. indexOwedDocument reads that version again under the
+// document's owner row, so a version written after this read leaves the document unindexed and
+// its row owed, and reads the retirement there too (artifactOwner.Retired).
+func (s *Service) latestDocumentVersion(ctx context.Context, artifactID string) (document owedDocument, retired bool, err error) {
+	document = owedDocument{id: artifactID}
 	var markedAt *time.Time
 	if err := s.store.Pool.QueryRow(ctx, `
 		select coalesce((select max(v.number) from artifact_versions v
 		                 where v.artifact_id = $1::uuid and v.markdown is not null), 0),
-		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = $1::uuid)
-	`, artifactID).Scan(&document.version, &markedAt); err != nil {
-		return owedDocument{}, fmt.Errorf("read the latest version of %s: %w", artifactID, err)
+		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = $1::uuid),
+		       exists (select 1 from artifact_retirements r where r.artifact_id = $1::uuid)
+	`, artifactID).Scan(&document.version, &markedAt, &retired); err != nil {
+		return owedDocument{}, false, fmt.Errorf("read the latest version of %s: %w", artifactID, err)
 	}
 	if markedAt != nil {
 		document.markedAt = *markedAt
 	}
-	return document, nil
+	return document, retired, nil
 }

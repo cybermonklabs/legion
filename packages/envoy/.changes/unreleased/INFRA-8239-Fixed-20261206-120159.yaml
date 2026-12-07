@@ -11,6 +11,8 @@ body: |-
   Any other read, an empty one included, writes nothing and leaves the document owed, and a later pass reads it again.
   The block index's window pass writes the windows of the version's own stored rendering for an empty read too, where it took the version's text with no blocks.
   Only an unreadable document, or one with no stored state, is indexed or windowed from the version's text with no blocks.
+  A retired document keeps its typing with no version, so where its read is not its latest version's text, the block index now clears its owed mark at the version its blocks stand at and writes nothing, rather than leaving it in the backlog for ever.
+  The reference forms drain settles a retired document's row without owing it a block index.
 time: 2026-12-06T12:01:59Z
 custom:
     Issue: INFRA-8239
