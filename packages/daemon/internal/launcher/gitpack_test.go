@@ -307,7 +307,7 @@ func startPass(t *testing.T, s *gitLockSweep, ctx context.Context, first bool, b
 		select {
 		case <-p.done:
 		case <-time.After(cleanupBeforeDeadline(t)):
-			t.Errorf("the sweep's pass did not return, to 10 s before the test binary's deadline")
+			t.Errorf("the sweep's pass did not return within its share of what was left of the test binary's deadline")
 		}
 	})
 	return p

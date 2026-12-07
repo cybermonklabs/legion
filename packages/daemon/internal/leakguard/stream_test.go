@@ -322,9 +322,9 @@ func TestWaitAnswersAnErrorWhereAProcessHoldsBothOfGitsOutputs(t *testing.T) {
 
 // The guard closes its own copy of the pipe's write end once the child has started, so the read
 // ends at the pipe's end as soon as the child exits and nothing else holds it, without waiting
-// for the end after the child's exit. That end is an hour here, and the context's bound, what is
-// left of the test binary's deadline (testwait.Remaining), is only a bound on the failure: a guard that kept its copy open would read until the context ended
-// and answer that stop.
+// for the end after the child's exit. That end is an hour here, and the context's bound, a share
+// of what is left of the test binary's deadline (testwait.Remaining), is only a bound on the
+// failure: a guard that kept its copy open would read until the context ended and answer that stop.
 func TestAReadEndsAtThePipesEndOnceTheChildExits(t *testing.T) {
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
 	guard.waitDelay = time.Hour
@@ -433,9 +433,10 @@ func TestReadOutputEndsAtOnceAfterAFailedChildThoughAProcessHoldsItsOutput(t *te
 // context's end (newPipeReader) is the only end left, and readOutput answers it as the stop it is.
 // The child writes its own process id and exits; the reader reads that line, waits until the
 // process is gone, which is once Wait has reaped it, and only then ends the context. The wait for
-// the reap lasts at most a minute, and ends 5 s before answered gives up on the read 30 s before
-// the test binary's deadline (testwait.Remaining), or after 2 s where less is left, so a child not
-// reaped fails with its own message.
+// the reap lasts at most a minute, or its share of what is left of the test binary's deadline less
+// 5 s (testwait.Remaining), which ends before answered gives up on the read, 30 s before that
+// deadline (testwait.Receive), or after 2 s where less is left, so a child not reaped fails with
+// its own message.
 func TestReadOutputEndsWhenItsContextEndsAfterTheChildExited(t *testing.T) {
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
 	guard.waitDelay = time.Hour

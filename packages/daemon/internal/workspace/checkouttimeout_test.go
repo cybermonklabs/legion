@@ -15,8 +15,8 @@ import (
 
 // checkoutDelay is how long the jj the cases below start sleeps before a checkout, and
 // checkoutBudget the runner's slow-command budget under them: the delay outlasts that budget by
-// three seconds, and every other provisioning command runs under what remains of the test
-// binary's deadline rather than the bound provisioning gave it (slowCheckoutRunner), so neither
+// three seconds, and every other provisioning command runs under a share of what remains of the
+// test binary's deadline rather than the bound provisioning gave it (slowCheckoutRunner), so neither
 // case turns on how fast this machine is. A loaded runner took longer than that budget for the
 // fixture's one-commit repository's `jj workspace add` (merge-group run 47633206748).
 const (
@@ -46,9 +46,10 @@ func slowCheckoutTools(t *testing.T, delay time.Duration) map[string]string {
 
 // slowCheckoutRunner is newLocalRunner whose jj sleeps delay before a checkout and whose
 // slow-command budget is budget, what the runner gives a command carrying no bound of its own.
-// The checkout alone runs under the bound provisioning gave it: every other command runs under
-// what remains of the test binary's deadline (othersBound), so a checkout given that budget still
-// outlives it, and a loaded machine slowing another command fails neither case.
+// The checkout alone runs under the bound provisioning gave it: every other command runs under a
+// share of what remains of the test binary's deadline (othersBound, testwait.Remaining: the row's
+// Provision call is its own wait), so a checkout given that budget still outlives it, and a loaded
+// machine slowing another command fails neither case.
 func slowCheckoutRunner(t *testing.T, delay, budget time.Duration) *recordingRunner {
 	t.Helper()
 	run := newLocalRunner(t)

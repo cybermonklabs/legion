@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
@@ -178,20 +177,22 @@ func settlementEnvelope(t *testing.T, id string, payload map[string]any) []byte 
 // connection. Any fixed window loses that race on a machine slow enough: at consumerSpec's 200 ms
 // a loaded runner's connection outran it, and at one minute a connection made in 61 s did, under
 // a -timeout of 4 minutes, so the read was cut, the delivery naked and the row's verdict was the
-// machine's. The window is what is left of the test binary's deadline less 30 s
-// (testwait.Remaining), so a read however slow is waited out. A window is a span from each read's
+// machine's. The window is the whole of what is left of the test binary's deadline less 30 s
+// (testwait.WholeRemaining, the whole rather than a wait's share, because it must cut no read the
+// row still waits on), so a read however slow is waited out. A window is a span from each read's
 // start, though, and a row hands several messages to the consumer one after another: after a read
 // that took most of it, the next read's window would run past the binary's deadline. So the
-// handlings also run under the returned context, whose deadline is that same moment, the
-// binary's deadline less 30 s, fixed when the spec is made: only a read that never answers is
-// cut, there, failing the row by its nak (deliveredMessage) before the binary's own timeout
-// would. The progress keeper reports nothing: it ticks at a third of the window (spec.AckWait/3
-// in consume.go), and each handling here ends long before that.
+// handlings also run under the returned context, which is the row's own wait, since the row makes
+// each handling itself: its deadline is a share of what is left of the binary's deadline less
+// 30 s (testwait.Remaining), fixed when the spec is made, and only a read that never answers is
+// cut, there, failing the row by its nak (deliveredMessage) early enough to leave the tests behind
+// it their own time. The progress keeper reports nothing: it ticks at a third of the window
+// (spec.AckWait/3 in consume.go), and each handling here ends long before that.
 func dropConsumer(t *testing.T, logs *lockedBuffer) (context.Context, ConsumerSpec, *issueNames, *droppedSettlements) {
 	t.Helper()
 	spec := consumerSpec(logs)
-	spec.AckWait = testwait.Remaining(t)
-	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(spec.AckWait))
+	spec.AckWait = testwait.WholeRemaining(t)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
 	t.Cleanup(cancel)
 	spec, err := normalizedSpec(spec)
 	if err != nil {

@@ -95,7 +95,9 @@ func headRepositoryPublisher(t *testing.T, pool *pgxpool.Pool, repo string, rena
 	if partner, paired := renames.Partner("sjawhar/legion"); paired {
 		heard = append(heard, partner)
 	}
-	spec := intake.ConsumerSpec{Project: "CAPTURE", Repositories: heard, Renames: renames, AckWait: testwait.Remaining(t), Logger: slog.Default()}
+	// The acknowledgement window is a hang guard that must outlast the row's own wait for each
+	// acknowledgement, so it is the whole of what is left (testwait.WholeRemaining), not a share.
+	spec := intake.ConsumerSpec{Project: "CAPTURE", Repositories: heard, Renames: renames, AckWait: testwait.WholeRemaining(t), Logger: slog.Default()}
 	consumers, err := intake.OpenConsumers(t.Context(), js, pool, spec)
 	if err != nil {
 		t.Fatal(err)

@@ -113,9 +113,9 @@ const receiveChildEnv = "TESTWAIT_RECEIVE_CHILD"
 // once its margin before the test binary's deadline has come, before the binary's own alarm. The
 // child plants a deadline (deadlineOf) and waits on a stepped clock (waitClock), so its wait gives
 // up at once, at the margin before that deadline as its clock reads it, and RequireGaveUp reads
-// its failure. The child runs under what is left of this binary's own deadline, so its alarm is
-// no end a child starved after its give-up reaches before it fails: a child that ran into its
-// alarm had a wait that did not give up.
+// its failure. The child runs under the whole of what is left of this binary's own deadline
+// (WholeRemaining), so its alarm is no end a child starved after its give-up reaches before it
+// fails: a child that ran into its alarm had a wait that did not give up.
 func TestReceiveFailsNamingWhenItGaveUp(t *testing.T) {
 	if os.Getenv(receiveChildEnv) == "1" {
 		c := &steppedClock{now: time.Now()}
@@ -136,7 +136,7 @@ func TestReceiveFailsNamingWhenItGaveUp(t *testing.T) {
 		t.Fatalf("Receive of a closed channel = %d, want 0", got)
 	}
 
-	timeout := Remaining(t)
+	timeout := WholeRemaining(t)
 	child := exec.Command(os.Args[0], "-test.run=^TestReceiveFailsNamingWhenItGaveUp$", "-test.count=1", "-test.timeout="+timeout.String())
 	child.Env = append(os.Environ(), receiveChildEnv+"=1")
 	out, err := child.CombinedOutput()

@@ -1121,9 +1121,11 @@ func TestGitCredentialNamesTheForksRouteWhenItsParentHoldsNoToken(t *testing.T) 
 // is recorded: the helper answers nothing, naming the cancel, and the sleep is gone too. Guard.run
 // gives curl the one stop procgroup makes whichever end of the read's context comes, its bound's or
 // this one. In one read under the bound of 2 s, a loaded machine could let the bound stop curl
-// before curl had recorded its sleep. Each wait, the helper's answer included, has the test
-// binary's deadline as its only bound, and each stand-in sleeps about a day, so a stop that never
-// comes fails the row by name and no sleep ends by itself before it.
+// before curl had recorded its sleep. Each wait has no bound but the test binary's deadline: the
+// helper's answer is waited for until the deadline less the margin (testwait.Receive), and each
+// other wait gives up at its share of what is left of it less the margin (testwait.Remaining).
+// Each stand-in sleeps about a day, so a stop that never comes fails the row by name and no sleep
+// ends by itself before it.
 func TestGitCredentialStopsAForkReadThatNeverAnswers(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (forkReadPane); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (startGitCredentialGet) and leakguardCurl (useForkRead).
 	if _, err := os.ReadFile("/proc/self/cmdline"); err != nil {
@@ -1168,7 +1170,7 @@ func TestGitCredentialStopsAForkReadThatNeverAnswers(t *testing.T) {
 		ghroutetest.KillRecordedHelper(t, curlPid, curlSeconds)
 		answered, stop := startGitCredentialGet(t, forkRequest("outside-author/sample-project"))
 		var pid int
-		testwait.WithinPolling(t, testwait.Bounded(t, 1<<60, testBoundMargin), testwait.Poll, "the fake GitHub to record the sleep it starts", func() bool {
+		testwait.WithinPolling(t, testwait.Remaining(t), testwait.Poll, "the fake GitHub to record the sleep it starts", func() bool {
 			var running bool
 			pid, running = ghroutetest.RecordedHelper(sleepPid, sleepSeconds)
 			return running
@@ -1176,7 +1178,7 @@ func TestGitCredentialStopsAForkReadThatNeverAnswers(t *testing.T) {
 		stop()
 		got := testwait.Receive(t, "legion git-credential get to answer once its context ended", answered)
 		answersNothingForTheFork(t, got.code, got.stdout, got.stderr, root, "outside-author/sample-project", "stopped by a cancel")
-		testwait.WithinPolling(t, testwait.Bounded(t, 1<<60, testBoundMargin), testwait.Poll,
+		testwait.WithinPolling(t, testwait.Remaining(t), testwait.Poll,
 			fmt.Sprintf("the fake GitHub's sleep, PID %d, to end once the helper answered: want the read's end to stop curl's whole process group", pid),
 			func() bool { return !ghroutetest.HelperRunning(pid, sleepSeconds) })
 	})

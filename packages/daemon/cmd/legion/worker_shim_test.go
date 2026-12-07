@@ -351,7 +351,10 @@ esac
 	first.Env = append(os.Environ(), testMainEnv+"=1")
 	var printed bytes.Buffer
 	first.Stdout, first.Stderr = &printed, &printed
-	first.WaitDelay = testwait.Bounded(t, 1<<60, 30*time.Second)
+	// The delay is exec's grace for the copy of the shim's pipes once it has ended, and the whole of
+	// what is left (testwait.WholeRemaining), as the one below is: every holder of those pipes is
+	// killed below, so no wait of the row is held by it.
+	first.WaitDelay = testwait.WholeRemaining(t)
 	if err := first.Start(); err != nil {
 		t.Fatalf("start the first shim: %v", err)
 	}
@@ -624,10 +627,12 @@ exit 9
 			command.Stdout, command.Stderr = &printed, &printed
 			// A shim that ran no stop leaves the agent holding these pipes until it gives up on
 			// its own, a minute on, and Wait reads them to their end. The delay that cuts that
-			// read short has no span of its own, only what is left of the test binary's deadline
-			// less 30 s (testwait.Bounded): a span would cut short a read of the shim's last lines
-			// that a loaded machine made slow, and fail the row where the stop ran.
-			command.WaitDelay = testwait.Bounded(t, 1<<60, 30*time.Second)
+			// read short has no span of its own: it is exec's grace for the copy of the shim's
+			// last lines, the whole of what is left of the test binary's deadline less 30 s
+			// (testwait.WholeRemaining, not a wait's share), since a span would cut short a copy
+			// that a loaded machine made slow, and fail the row where the stop ran; the agent's
+			// own minute is what ends a wait on the pipes of a shim that ran no stop.
+			command.WaitDelay = testwait.WholeRemaining(t)
 			if err := command.Start(); err != nil {
 				t.Fatalf("start the shim: %v", err)
 			}

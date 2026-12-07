@@ -588,8 +588,9 @@ type factHold struct {
 // daemon's writes would. It is no store.Pool, so a fact applied on it is not under that pool's
 // refusal of a nested acquire (store.Pool's guard); the two facts this test applies on it, a
 // claim's failure and a retry, run the engine's handlers inside the fact's own transaction and
-// ask for no other connection. The wait for the lock, behind a pass that holds it, is
-// bounded by the test binary's deadline less testwait's margin (testwait.Remaining).
+// ask for no other connection. The wait for the lock, behind a pass that holds it, is the row's own
+// and bounded by its share of the test binary's deadline less testwait's margin
+// (testwait.Remaining).
 func holdFacts(t *testing.T, pool *store.Pool) *factHold {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))

@@ -47,10 +47,11 @@ func TestAReviewOfAPullRequestRecordedUnderTheOtherNameOfARenameIsRecorded(t *te
 			// A hang guard, not the subject: AckWait bounds the one store read recordedPullRequest
 			// makes, and any fixed window lets the machine decide whether a slow read comes back as
 			// the row's answer or as context deadline exceeded: at 5 s a loaded runner's read did,
-			// and at one minute a read of 61 s did. The window is what is left of the test
-			// binary's deadline less 30 s (testwait.Remaining), so a read however slow is
-			// waited out and only one that never answers fails the row, by name, before the
-			// binary's own timeout.
+			// and at one minute a read of 61 s did. No consumer runs here, so the window bounds
+			// nothing but the row's own call, which is the row's one wait: it takes that wait's
+			// share of what is left of the test binary's deadline less 30 s (testwait.Remaining),
+			// so a read however slow is waited out and only one that never answers fails the row,
+			// by name, early enough to leave the tests behind it their own time.
 			spec := ConsumerSpec{Project: "LEGION", AckWait: testwait.Remaining(t), Renames: tc.renames}
 			got, err := recordedPullRequest(context.Background(), spec, pool, tc.fact)
 			if err != nil || got != tc.want {

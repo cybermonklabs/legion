@@ -419,8 +419,10 @@ func TestANewsTaskWhoseTurnEndsBeforeItsSendIsAcknowledgedIsToldOnce(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
 			// The case holds the news task's send at the door while its turn starts and ends, so
-			// the send's own deadline is a hang guard here and no part of what the case reads.
-			r.sup.deps.Timeouts.RPC = testwait.Remaining(t)
+			// the send's own deadline is a hang guard here and no part of what the case reads: the
+			// daemon's RPC timeout, which must outlast the case's own waits, so it is the whole of
+			// what is left (testwait.WholeRemaining) rather than a wait's share.
+			r.sup.deps.Timeouts.RPC = testwait.WholeRemaining(t)
 			flag := &orderPause{}
 			if tc.pause {
 				st := r.sup.deps.Store.(*store.Store)

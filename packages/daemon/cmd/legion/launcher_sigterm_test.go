@@ -83,10 +83,10 @@ func TestTheLauncherCatchesSIGTERMAndRunsItsOwnStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	// The daemon's accept and reads have no span of their own: their one bound is what is left of
-	// the test binary's deadline less 30 s (testwait), so a launcher a loaded machine makes slow
-	// passes, and one that never dials or never answers fails by name.
-	deadline := time.Now().Add(testwait.Bounded(t, 1<<60, 30*time.Second))
+	// The daemon's accept and reads have no span of their own: their one bound is a share of what
+	// is left of the test binary's deadline less 30 s (testwait.Remaining), so a launcher a loaded
+	// machine makes slow passes, and one that never dials or never answers fails by name.
+	deadline := time.Now().Add(testwait.Remaining(t))
 	if err := listener.(*net.TCPListener).SetDeadline(deadline); err != nil {
 		t.Fatal(err)
 	}

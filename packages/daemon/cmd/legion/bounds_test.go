@@ -13,11 +13,6 @@ import (
 // the legion binary has no such variable.
 const testDeadlineEnv = "LEGION_CMD_TEST_DEADLINE"
 
-// testBoundMargin is how long before the test binary's deadline a wait of a test here gives up:
-// the time a row whose fact never came has to fail by name, and its cleanups to run, before go
-// test's alarm panics the binary. It is testwait.Receive's, and programbound's.
-const testBoundMargin = 30 * time.Second
-
 // boundByTheDeadline gives every bound legion registers with programbound, each beside its
 // declaration, what is left of deadline less 30 s when its wait starts, in this process and in
 // each run of this binary as `legion` whose environment is this process's own (testDeadlineEnv),

@@ -179,9 +179,10 @@ func TestAStageWhoseHangGuardFiresLeavesNoRoleInitBehind(t *testing.T) {
 	_ = stage.Wait()
 	if state := awaitReaped(roleInit, plan.Deadline, procGroupStat); state != "reaped" {
 		_ = syscall.Kill(roleInit, syscall.SIGKILL)
-		// The row's own wait has given up at the case's beforeDeadline, so this one waits to
-		// cleanupBeforeDeadline, 10 s before the binary's deadline, which never fails t as
-		// beforeDeadline does past its margin: the row's own line stands.
+		// The row's own wait has given up at the case's beforeDeadline, a share of what was left
+		// when the case read it, so this one waits to cleanupBeforeDeadline, a share of the three
+		// quarters still left, which is no spent bound for testwait.Remaining to fail t on: the
+		// row's own line stands.
 		gone := awaitReaped(roleInit, time.Now().Add(cleanupBeforeDeadline(t)), procGroupStat)
 		t.Fatalf("role-init (pid %d) is %q at the case's deadline, %s, after the hang guard killed its stage, want gone with the stage's PID namespace; killed it by that pid: %s",
 			roleInit, state, plan.Deadline.UTC().Format(time.RFC3339Nano), gone)

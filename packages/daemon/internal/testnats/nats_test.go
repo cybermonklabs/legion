@@ -1047,9 +1047,9 @@ func armedNow(t *testing.T) map[uint64]bool {
 }
 
 // openedSince waits for the server to list the connections named want, and no others, beyond
-// those armed holds, and answers them by name. It asks at the check's pace until the test binary's
-// deadline less testwait's margin (testwait.Remaining): a client is connected when its dial
-// returns, but the monitoring endpoint is a reader of the server's own clock.
+// those armed holds, and answers them by name. It asks at the check's pace until its share of the
+// test binary's deadline less testwait's margin (testwait.Remaining): a client is connected when
+// its dial returns, but the monitoring endpoint is a reader of the server's own clock.
 func openedSince(t *testing.T, armed map[uint64]bool, want ...string) map[string]Connection {
 	t.Helper()
 	var found []Connection

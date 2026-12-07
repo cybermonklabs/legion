@@ -907,8 +907,10 @@ func TestWorkspaceInitProvisionsAtADefaultBranchWithASlash(t *testing.T) {
 // bound each command of the provisioning was given (issueVolume.proc's runner): the checkout's is
 // CheckoutTimeout, and every other command's is the runner's budget or, for a step of the shared
 // clone's own clone, what remains of the shared clone's bound (workspace.CloneBound, read through
-// programbound). The budget is what is left of the test binary's deadline less 30 s, so no command
-// a loaded machine makes slow is stopped by it.
+// programbound). The budget is the whole of what is left of the test binary's deadline less 30 s
+// (testwait.WholeRemaining, not a wait's share: the commands run under the row's own wait for the
+// provisioning, and their budget must outlast it), so no command a loaded machine makes slow is
+// stopped by it.
 func TestWorkspaceInitGivesTheCheckoutABoundOfItsOwn(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
@@ -916,7 +918,7 @@ func TestWorkspaceInitGivesTheCheckoutABoundOfItsOwn(t *testing.T) {
 	// a file for it to write there.
 	v.commitAddingAFile(t, v.env["WINIT_REMOTE"], "refs/heads/main", "refs/heads/main", "tree.txt", "tree\n")
 	v.provisionEnv()
-	budget := testwait.Bounded(t, 1<<60, 30*time.Second)
+	budget := testwait.WholeRemaining(t)
 	if budget == workspace.CheckoutTimeout {
 		// A budget equal to the checkout's bound could not tell the two apart.
 		budget--
@@ -1301,7 +1303,7 @@ func (v *issueVolume) holder(t *testing.T) *initProcess {
 			return
 		}
 		script := filepath.Join(v.bin, "jj")
-		testwait.WithinPolling(t, testwait.Bounded(t, 1<<60, 30*time.Second), testwait.Poll, "the held jj to exit", func() bool {
+		testwait.WithinPolling(t, testwait.Remaining(t), testwait.Poll, "the held jj to exit", func() bool {
 			cmdline, err := os.ReadFile("/proc/" + strconv.Itoa(jj) + "/cmdline")
 			return err != nil || !strings.Contains(string(cmdline), script)
 		})
@@ -1315,9 +1317,9 @@ func (v *issueVolume) holder(t *testing.T) *initProcess {
 }
 
 // fifo opens one end of a fifo — which blocks until the holder opens the other — reads it to EOF
-// when reading, and closes it, bounded by the test binary's deadline less 30 s and by the holder's
-// staying alive and printing no line but its step lines (stepLine), which a provision prints as
-// each step before the hold ends.
+// when reading, and closes it, bounded by its share of what is left of the test binary's deadline
+// less 30 s (testwait.Remaining) and by the holder's staying alive and printing no line but its
+// step lines (stepLine), which a provision prints as each step before the hold ends.
 func fifo(t *testing.T, path string, flag int, holder *initProcess) string {
 	t.Helper()
 	type opened struct {
@@ -1337,7 +1339,7 @@ func fifo(t *testing.T, path string, flag int, holder *initProcess) string {
 		result.err = err
 		done <- result
 	}()
-	deadline := time.After(testwait.Bounded(t, 1<<60, 30*time.Second))
+	deadline := time.After(testwait.Remaining(t))
 	for {
 		select {
 		case result := <-done:
@@ -1351,7 +1353,7 @@ func fifo(t *testing.T, path string, flag int, holder *initProcess) string {
 			}
 			t.Fatalf("the holder printed %q (open: %v) before reaching %s; stderr %q", line, ok, path, holder.stderr.String())
 		case <-deadline:
-			t.Fatalf("nothing opened the other end of %s before the test binary's deadline", path)
+			t.Fatalf("nothing opened the other end of %s within its share of what was left of the test binary's deadline", path)
 		}
 	}
 }

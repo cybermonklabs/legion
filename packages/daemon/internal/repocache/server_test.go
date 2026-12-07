@@ -780,7 +780,7 @@ func TestAFailedFetchKeepsTheCacheReady(t *testing.T) {
 	}
 	release()
 
-	if !testwait.Holds(testwait.Bounded(t, 1<<60, testTimeout), testwait.Poll, func() bool {
+	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
 		return logged(c.log.all(), "fetch failed; serving the clone as it was: ")
 	}) {
 		t.Fatalf("no failed fetch was logged: %q", c.log.all())
@@ -1314,7 +1314,7 @@ func TestAFailedRepackLeavesNoPartialPack(t *testing.T) {
 	removal := func(path string) string {
 		return "removed the partial pack " + filepath.Base(path) + ", which a killed git left"
 	}
-	settled := testwait.Holds(testwait.Bounded(t, 1<<60, testTimeout), testwait.Poll, func() bool {
+	settled := testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
 		lines := c.log.all()
 		for _, path := range partials {
 			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) || !logged(lines, removal(path)) {
@@ -2690,7 +2690,7 @@ func TestCacheKeepsAnUnnarrowableOldVolumeUnavailable(t *testing.T) {
 
 	c := start(t, opts)
 	testwait.Receive(t, "the failed narrowing repack", repack)
-	if !testwait.Holds(testwait.Bounded(t, 1<<60, testTimeout), testwait.Poll, func() bool {
+	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
 		return logged(c.log.all(), "cache remains unavailable: ")
 	}) {
 		t.Fatalf("the failed narrowing did not name why the cache stayed unavailable: %q", c.log.all())

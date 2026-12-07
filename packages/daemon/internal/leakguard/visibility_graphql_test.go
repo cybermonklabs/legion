@@ -396,9 +396,9 @@ func TestVisibilityReadsASecondaryRateLimitWithLsRemote(t *testing.T) {
 // A wait for a near reset that the caller's bound would cut short is not made: the guard reads the
 // visibility through GraphQL at once, as it does for a caller whose bound is shorter than the wait
 // and the reads after it. The caller's bound is a second short of the wait and lsRemoteBound, the
-// least room the guard would need to wait (waitFits), and never past what is left of the test
-// binary's deadline (testwait.Remaining): the claim holds for any bound under that sum, and the
-// stand-in gh has the rest of it, minutes, to start on a loaded machine.
+// least room the guard would need to wait (waitFits), and never past its share of what is left of
+// the test binary's deadline (testwait.Remaining): the claim holds for any bound under that sum,
+// and the stand-in gh has the rest of it, minutes, to start on a loaded machine.
 func TestVisibilityWaitsForNoResetPastTheCallersBound(t *testing.T) {
 	clock := &visibilityTestClock{now: time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)}
 	reset := clock.Now().Add(time.Minute)

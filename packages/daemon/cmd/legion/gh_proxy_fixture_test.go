@@ -144,9 +144,11 @@ func startCaptureProxy(t *testing.T) *captureProxy {
 	}
 
 	inner := &chanListener{conns: make(chan net.Conn), done: make(chan struct{})}
-	// A request's headers have what is left of the test binary's deadline less 30 s to arrive: a gh
-	// or git a loaded machine makes slow to write them is still answered.
-	server := &http.Server{Handler: http.HandlerFunc(p.serve), ReadHeaderTimeout: testwait.Bounded(t, 1<<60, 30*time.Second)}
+	// A request's headers have the whole of what was left of the test binary's deadline less the
+	// 30 s margin when the proxy started to arrive (testwait.WholeRemaining, not a wait's share: the
+	// timeout is the server's, and it must outlast the waits of the row on the gh or git it serves),
+	// so a gh or git a loaded machine makes slow to write them is still answered.
+	server := &http.Server{Handler: http.HandlerFunc(p.serve), ReadHeaderTimeout: testwait.WholeRemaining(t)}
 	go func() { _ = server.Serve(inner) }()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

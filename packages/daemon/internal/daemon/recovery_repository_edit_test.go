@@ -251,14 +251,15 @@ func newHeldEditRecovery(t *testing.T, key string) heldEditRecovery {
 
 // heldUntilLetGo is a rig option for a row that holds a recovery pass's listing (holdListing): the
 // bound on each attempt of a call the daemon makes (appCallBounds.attempt), the listing among them,
-// is what is left of the test binary's deadline (testwait.Remaining) rather than the daemon's
+// is the whole of what is left of the test binary's deadline (testwait.WholeRemaining, not a
+// wait's share, since it must outlast the row's own waits on that pass) rather than the daemon's
 // 15 s, so a held listing answers only once the row lets it go, however slow the machine. Under
 // 15 s, a row held up that long had its listing end on its own: that pass failed, and a later
 // pass listed with nothing held while the row still read what it took for the held pass's doing.
 func heldUntilLetGo(t *testing.T) func(*workflowRuntime) {
 	t.Helper()
 	calls := productionAppCalls()
-	calls.attempt = testwait.Remaining(t)
+	calls.attempt = testwait.WholeRemaining(t)
 	return func(w *workflowRuntime) { w.appCalls = &calls }
 }
 

@@ -33,7 +33,8 @@ Two kinds of row keep an exact count.
 - A count is sound behind a window far above the handler's own work and above the trip its acknowledgement makes.
   The window is a hang guard then, and not a bet on timing:
   a redelivery the count would see needs the whole window to pass before that acknowledgement reaches the server.
-  `TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction` (`packages/daemon/internal/intake/no_transaction_test.go`) sets `spec.AckWait` to `testwait.Remaining(t)`, what is left of the test binary's deadline less 30 s, over a handler whose own work is about `consumerSpec`'s 200 ms on a loaded runner.
+  `TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction` (`packages/daemon/internal/intake/no_transaction_test.go`) sets `spec.AckWait` to `testwait.WholeRemaining(t)`, the whole of what is left of the test binary's deadline less 30 s, over a handler whose own work is about `consumerSpec`'s 200 ms on a loaded runner.
+  The window takes the whole rather than the share the row's own wait for each acknowledgement takes (`testwait.Remaining`), so it outlasts that wait: an acknowledgement window, a budget or a grace takes `WholeRemaining`, and a request context that holds the row's own wait takes `Remaining` (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md).
   The margin is what this carve-out rests on:
   that work, and the acknowledgement's trip to the server, which the campaign of dispatch://INFRA-1113 measured at 516.8 ms at its largest, come to about 717 ms together, far below the window.
   The window is no fixed span, because the same window bounds the handler's store reads, and a fixed one, a minute say, cuts a read of 61 s and lets the machine decide the count.

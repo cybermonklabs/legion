@@ -311,40 +311,40 @@ func newGatedProc(t *testing.T, pids ...int) *gatedProc {
 	return g
 }
 
-// beforeDeadline is how long a wait that begins now may last: testwait.Remaining (#4792), until
-// 30 s before the test binary's deadline, which leaves a failing row's cleanups and its failure
-// time to run (cleanupBeforeDeadline gives the cleanups their part of it), and 1<<60 ns, about 36
-// years, under -timeout 0. Each wait for something the sweep or the launcher will do is bounded by
-// it rather than by a fixed span, so a pass or a goroutine that is merely slow on a loaded machine
-// still passes its row, and one that never comes still fails it, naming what it waited for. One
-// that never comes thus costs the rest of the binary's -timeout. With 30 s or less left there is no
-// span a wait could run on, so it fails t there, on one line naming the deadline and the margin,
-// rather than handing back a bound that asks the fact once and blames it. It calls t.Fatalf, so it
-// is called on the goroutine running the test.
+// beforeDeadline is how long a wait that begins now may last: testwait.Remaining (#4792), a share
+// of what is left of the test binary's deadline less 30 s (testwait's Share), which leaves a
+// failing row's cleanups and its failure time to run (cleanupBeforeDeadline gives the cleanups
+// theirs), and 1<<60 ns, about 36 years, under -timeout 0. Each wait for something the sweep or
+// the launcher will do is bounded by it rather than by a fixed span, so a pass or a goroutine that
+// is merely slow on a loaded machine still passes its row, and one that never comes still fails
+// it, naming what it waited for. One that never comes costs its share of what was left, not the
+// rest of the binary's -timeout, so the tests behind it still report. With 30 s or less left there
+// is no span a wait could run on, so it fails t there, on one line naming the deadline and the
+// margin, rather than handing back a bound that asks the fact once and blames it. It calls
+// t.Fatalf, so it is called on the goroutine running the test.
 //
 // Every wait of the package's tests for a fact whose span is not the claim is bounded by it, or by
 // cleanupBeforeDeadline in a cleanup, in the test process and in every process the test binary
 // re-enters alike (a *Helper test, the role stage, role-init, the session-peer stand-ins, the PID 1
-// helpers). The exceptions are main's own: the sites #4901 wrote bound their waits with
-// testwait.Bounded of three years and a margin of their own, 30 s at reaperBound (the waits on PID
-// 1's reaper), at pidNamespace's probe, at runAsPIDOne's wait for sudo and at the put-back case's
-// checks of the restored workspaces, and 15 s at the put-back helper's wait for a put-back, which
-// must give up after the waits on the reaper. Each is the same bound as beforeDeadline's, or
-// ordered against it, but hands back a bound already spent where beforeDeadline fails t; each site
-// names its margin in its own failure. A re-entered process is given a -test.timeout that ends
-// reentryMargin before its starter's own deadline (reentry), or
-// helperDeadlineGap before it for runAsPIDOne's helpers, so beforeDeadline there ends before the
-// starter's own beforeDeadline. A starter's wait for a child's end ends no sooner than the child's
-// own deadline, so the child's failure, its cleanups and its alarm all come while the starter still
-// waits (reentry). A child started with too little time for a wait of its own fails at that wait,
-// on the line above, which its starter prints with the rest of what it said. The re-entries whose
-// argv the test does not write wait on nothing of their own: the session peer's shim (roleShim's
-// `worker-shim`) hands its agent the deadline its plan carries (peerPlan.End), and mainHelpers,
-// the controller guard's shim, agent and eval kernel, which TestMain runs with no testing.T, live
-// until their parent's pipe ends (untilStdinEnds), with two minutes as a cap on what a failed run
-// leaves behind, never a wait a case reads. The role stage and its agents wait to the Deadline
-// their plan carries (stagePlan): the case's beforeDeadline, read once in the case, which ends
-// before the stage's own.
+// helpers). The exceptions are main's own, the sites #4901 wrote, which once bound their waits with
+// testwait.Bounded of three years and a margin of their own: reaperBound (the waits on PID 1's
+// reaper) and pidNamespace's probe now take testwait.Remaining, the same bound as beforeDeadline's,
+// and runAsPIDOne's wait for sudo takes the whole of what is left (testwait.WholeRemaining),
+// because its helper's own -test.timeout is set from this test's deadline and that helper's alarm
+// must come while this wait still runs; each site names its bound in its own failure. A re-entered
+// process is given a -test.timeout that ends reentryMargin before its starter's own deadline
+// (reentry), or helperDeadlineGap before it for runAsPIDOne's helpers, so the budget its waits take
+// their shares of ends before the starter's own. A starter's wait for a child's end ends no sooner
+// than the child's own deadline, so the child's failure, its cleanups and its alarm all come while
+// the starter still waits (reentry). A child started with too little time for a wait of its own
+// fails at that wait, on the line above, which its starter prints with the rest of what it said.
+// The re-entries whose argv the test does not write wait on nothing of their own: the session
+// peer's shim (roleShim's `worker-shim`) hands its agent the deadline its plan carries
+// (peerPlan.End), and mainHelpers, the controller guard's shim, agent and eval kernel, which
+// TestMain runs with no testing.T, live until their parent's pipe ends (untilStdinEnds), with two
+// minutes as a cap on what a failed run leaves behind, never a wait a case reads. The role stage
+// and its agents wait to the Deadline their plan carries (stagePlan): the case's beforeDeadline,
+// read once in the case, which ends before the stage's own.
 //
 // Not hang guards, so not bounded by it: a span that is part of a case's claim, or an answer a
 // re-entered process prints and then goes on from. These are the race cases' two-minute search
@@ -359,11 +359,13 @@ func beforeDeadline(t *testing.T) time.Duration {
 	return testwait.Remaining(t)
 }
 
-// cleanupBeforeDeadline is beforeDeadline for a wait in a cleanup: it ends 10 s before the test
-// binary's deadline, so a cleanup that runs after its row gave up at beforeDeadline still has 20 s
-// to see its own wait out before the binary's alarm.
+// cleanupBeforeDeadline is beforeDeadline for a wait in a cleanup: a share of what is left of the
+// test binary's deadline less 30 s when the cleanup's wait begins (testwait.Remaining), so a cleanup
+// that runs after its row gave up at beforeDeadline, a share of what was left before, still has a
+// share of the rest to see its own wait out before the binary's alarm.
 func cleanupBeforeDeadline(t *testing.T) time.Duration {
-	return testwait.Bounded(t, 1<<60, 10*time.Second)
+	t.Helper()
+	return testwait.Remaining(t)
 }
 
 // through lets one of the sweep's holder reads past both gates and answers once it has read every
@@ -387,7 +389,7 @@ func (g *gatedProc) through(t *testing.T, which string) {
 				t.Fatal(err)
 			}
 		case <-time.After(bound):
-			t.Fatalf("the sweep's %s holder read never reached %s in %s, to 30 s before the test binary's deadline", which, gate, bound.Round(time.Second))
+			t.Fatalf("the sweep's %s holder read never reached %s in %s, its share of what was left of the test binary's deadline", which, gate, bound.Round(time.Second))
 		}
 	}
 }
@@ -451,7 +453,7 @@ func awaitPass(t *testing.T, done <-chan struct{}, log *lockedBuffer) {
 	select {
 	case <-done:
 	case <-time.After(bound):
-		t.Fatalf("the pass did not return in %s, to 30 s before the test binary's deadline; its log:\n%s", bound.Round(time.Second), log.String())
+		t.Fatalf("the pass did not return in %s, its share of what was left of the test binary's deadline; its log:\n%s", bound.Round(time.Second), log.String())
 	}
 }
 
@@ -770,7 +772,7 @@ func TestTheFirstPassRunsBeforeTheFirstRoleStarts(t *testing.T) {
 				t.Fatalf("the pass held at the removal of %s, not of %s; the launcher's log:\n%s", path, lock, f.stderr.String())
 			}
 		case <-time.After(beforeDeadline(t)):
-			t.Fatalf("the launcher's pass never reached the removal of %s before 30 s ahead of the test binary's deadline; its log:\n%s", lock, f.stderr.String())
+			t.Fatalf("the launcher's pass never reached the removal of %s within its share of what was left of the test binary's deadline; its log:\n%s", lock, f.stderr.String())
 		}
 		answersNothingFor(t, conn, 300*time.Millisecond)
 		if swept(lock) {
@@ -931,7 +933,7 @@ func TestTheSweepStopsWithTheContainerContextBeforeRunReturns(t *testing.T) {
 		select {
 		case <-done:
 		case <-time.After(beforeDeadline(t)):
-			t.Fatalf("the sweep's ticker outlived the container's context to 30 s before the test binary's deadline; its log:\n%s", log.String())
+			t.Fatalf("the sweep's ticker outlived the container's context past its share of what was left of the test binary's deadline; its log:\n%s", log.String())
 		}
 	})
 
@@ -959,7 +961,7 @@ func TestTheSweepStopsWithTheContainerContextBeforeRunReturns(t *testing.T) {
 			// Put it back: newFleet's own cleanup waits for this same send.
 			f.result <- err
 		case <-time.After(beforeDeadline(t)):
-			t.Fatalf("Run did not return after its context ended, to 30 s before the test binary's deadline; the launcher's log:\n%s", f.stderr.String())
+			t.Fatalf("Run did not return after its context ended, within its share of what was left of the test binary's deadline; the launcher's log:\n%s", f.stderr.String())
 		}
 		var ticker <-chan struct{}
 		select {
@@ -1265,8 +1267,9 @@ func TestAClockPassKeepsALockAProcessHoldsOpen(t *testing.T) {
 		// An hour's recheck this pass must never reach: a lock the first read found a holder
 		// for is decided there and never read again. A lock that reached the second read would
 		// hold the pass for that hour, which fails the row at the hang guard awaitPass waits
-		// under only when that guard ends inside the hour: when the binary's -timeout is under
-		// about an hour, as CI's 30 minutes is. Under a longer -timeout, or none, such a pass
+		// under only when that guard, a quarter of what is left of the deadline less 30 s
+		// (beforeDeadline), ends inside the hour: when the binary's -timeout is under about four
+		// hours, as CI's 30 minutes is. Under a longer -timeout, or none, such a pass
 		// returns after the hour with the same keep line, and the row passes it. A row that gave
 		// the sweep its usual millisecond would read the same keep line whichever of the two
 		// reads wrote it, under any -timeout.

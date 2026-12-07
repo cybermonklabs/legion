@@ -31,7 +31,7 @@ func TestAWatchSeesAPlainOpenOfItsFifoAndLetsItGoOn(t *testing.T) {
 		opened <- err
 	}()
 	watch := &Watch{Path: path}
-	giveUp := time.After(testwait.Bounded(t, 1<<60, 30*time.Second))
+	giveUp := time.After(testwait.Remaining(t))
 	poll := time.NewTicker(testwait.Poll)
 	defer poll.Stop()
 	for seen := false; !seen; {
@@ -42,7 +42,7 @@ func TestAWatchSeesAPlainOpenOfItsFifoAndLetsItGoOn(t *testing.T) {
 				t.Fatalf("Opened: %v", err)
 			}
 		case <-giveUp:
-			t.Fatalf("the watch never answered the plain open of %s, to 30 s before the test binary's deadline", path)
+			t.Fatalf("the watch never answered the plain open of %s, within its share of what was left of the test binary's deadline", path)
 		}
 	}
 	select {
@@ -50,7 +50,7 @@ func TestAWatchSeesAPlainOpenOfItsFifoAndLetsItGoOn(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the plain open the watch answered ended with %v, want it to go on and close", err)
 		}
-	case <-time.After(testwait.Bounded(t, 1<<60, 10*time.Second)):
+	case <-time.After(testwait.Remaining(t)):
 		t.Fatal("the plain open the watch answered still waits: the watch's own open for writing did not let it go on")
 	}
 }

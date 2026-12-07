@@ -88,18 +88,20 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 	// any fixed window lets the machine decide whether a read is cut: consumerSpec's 200 ms is
 	// about the length of this handler's own work on a loaded runner, and a minute is cut by a
 	// read of 61 s, such as the counted pool's first, which opens its first connection. So the
-	// window, and the row's wait for each acknowledgement (waitAcknowledged), are what is left of
-	// the test binary's deadline less 30 s (testwait.Remaining): a read however slow is waited
-	// out, and only one that never answers fails the row, by name, before the binary's own
-	// timeout. The window is also what makes these counts sound: a redelivery the counts would
-	// see needs the whole window to pass before the handling's acknowledgement reaches the
-	// server. The campaign of dispatch://INFRA-1113 measured that trip at 516.8 ms at its largest,
+	// window is the whole of what is left of the test binary's deadline less 30 s
+	// (testwait.WholeRemaining, the whole rather than the share the row's own waits take, so that
+	// the window outlasts them), and the row's wait for each acknowledgement (waitAcknowledged)
+	// takes that share: a read however slow is waited out, and only one that never answers fails
+	// the row, by name, before the binary's own timeout. The window is also what makes these counts
+	// sound: a redelivery the counts would see needs the whole window to pass before the
+	// handling's acknowledgement reaches the server. The campaign of dispatch://INFRA-1113
+	// measured that trip at 516.8 ms at its largest,
 	// under 16 busy loops on 2 CPUs, and the handler's own work and that trip together, about
 	// 717 ms, are far below this window. The progress keeper reports nothing here: it ticks at a
 	// third of the window (spec.AckWait/3 in consume.go), and each handling of this row
 	// acknowledges in about 200 ms, long before the first tick is due (keepInProgress,
 	// ackprogress.go).
-	spec.AckWait = testwait.Remaining(t)
+	spec.AckWait = testwait.WholeRemaining(t)
 	var mu sync.Mutex
 	var asked []string
 	spec.ReviewPermission = func(_ context.Context, review PullRequestReview) (bool, error) {
@@ -180,7 +182,8 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 }
 
 // publishAt publishes data on subject and returns its stream sequence. The publish waits as
-// publish's does, until the row's hang guards end (testwait.Remaining).
+// publish's does, until its own bound ends, a share of what is left of the test binary's deadline
+// less 30 s (testwait.Remaining).
 func publishAt(t *testing.T, js jetstream.JetStream, subject string, data []byte) uint64 {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
@@ -194,12 +197,12 @@ func publishAt(t *testing.T, js jetstream.JetStream, subject string, data []byte
 
 // waitAcknowledged waits until consumer has acknowledged every message up to the stream sequence
 // last, with nothing pending or waiting for its acknowledgement: a nak'd message would still be
-// waiting, so this is every message handled for good. Its bound is what is left of the test
-// binary's deadline less 30 s (testwait.Remaining), so a handling whose store read is slow is
+// waiting, so this is every message handled for good. Its bound is a share of what is left of the
+// test binary's deadline less 30 s (testwait.Remaining), so a handling whose store read is slow is
 // waited out, and one that never ends fails the row here, by name, before the binary's own
-// timeout. Its reads of the consumer end there too, in place of the five seconds nats.go gives a
-// request whose context has no deadline, though a read that fails only makes the next poll read
-// again.
+// timeout. Its reads of the consumer end there too, that one bound read once and used for both,
+// in place of the five seconds nats.go gives a request whose context has no deadline, though a
+// read that fails only makes the next poll read again.
 func waitAcknowledged(t *testing.T, stream jetstream.Stream, consumer string, last uint64) {
 	t.Helper()
 	bound := testwait.Remaining(t)

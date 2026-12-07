@@ -37,7 +37,9 @@ const fakeClaudeEnv = "LEGION_TEST_FAKE_CLAUDE"
 const fakeClaudeGateEnv = "FAKE_CLAUDE_GATE"
 
 // fakeClaudeGateDeadlineEnv names, in RFC 3339 with nanoseconds, the moment a replay stops waiting
-// for the gate: the moment the rig's own waits give up (deadlineWait).
+// for the gate: the whole of what was left of the test binary's deadline less the 30 s margin when
+// the rig started (testwait.WholeRemaining), so every wait of the rig, each a share of what is left
+// when it begins (testwait.Remaining), gives up before it.
 const fakeClaudeGateDeadlineEnv = "FAKE_CLAUDE_GATE_DEADLINE"
 
 // stopClock is a Config.Clock for a row that reads the bridge's stop against the bounds the bridge
@@ -375,10 +377,10 @@ func replay(record *os.File, file string) {
 }
 
 // waitForGate waits for the test to open the gate, and answers at once when none is set. Its one
-// bound is the moment the rig's own waits give up (fakeClaudeGateDeadlineEnv): a test a loaded
-// machine makes slow to open the gate still opens it first, and one that never does fails by name
-// at its own wait, the held line never written, rather than reading a line the gate let through on
-// its own.
+// bound is a moment after every wait of the rig has given up (fakeClaudeGateDeadlineEnv): a test a
+// loaded machine makes slow to open the gate still opens it first, and one that never does fails
+// by name at its own wait, the held line never written, rather than reading a line the gate let
+// through on its own.
 func waitForGate(record *os.File) bool {
 	gate := os.Getenv(fakeClaudeGateEnv)
 	if gate == "" {
@@ -441,7 +443,7 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	record, gate := filepath.Join(dir, "record"), filepath.Join(dir, "gate")
 	argv := append([]string{fakeClaudeCopy(t)}, args...)
 	env := append(os.Environ(), fakeClaudeEnv+"=1", "FAKE_CLAUDE_RECORD="+record, fakeClaudeGateEnv+"="+gate,
-		fakeClaudeGateDeadlineEnv+"="+time.Now().Add(deadlineWait(t)).Format(time.RFC3339Nano),
+		fakeClaudeGateDeadlineEnv+"="+time.Now().Add(testwait.WholeRemaining(t)).Format(time.RFC3339Nano),
 		"CLAUDE_CONFIG_DIR="+dir, "LEGION_ROLE=implementer", "LEGION_ISSUE=ACME-7")
 	env = append(env, extra...)
 	cfg, err := Configure(argv, env)
@@ -481,8 +483,8 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 		_ = inW.Close()
 		select {
 		case <-r.done:
-		case <-time.After(deadlineWait(t)):
-			t.Errorf("the bridge did not end, %s before the test binary's deadline", deadlineMargin)
+		case <-time.After(testwait.Remaining(t)):
+			t.Errorf("the bridge did not end within its share of what was left of the test binary's deadline")
 		}
 	})
 	return r
@@ -500,14 +502,14 @@ func (r *rig) send(frame shimwire.Frame) {
 }
 
 // nextRaw is the next frame the bridge wrote, pane summaries (tool_execution_start) included,
-// waited for until deadlineMargin before the test binary's deadline (deadlineWait).
+// waited for until its share of what is left of the test binary's deadline (testwait.Remaining).
 func (r *rig) nextRaw() map[string]any {
 	r.t.Helper()
 	select {
 	case frame := <-r.frames:
 		return frame
-	case <-time.After(deadlineWait(r.t)):
-		r.t.Fatalf("the bridge wrote nothing, %s before the test binary's deadline; the bridge logged:\n%s", deadlineMargin, r.log)
+	case <-time.After(testwait.Remaining(r.t)):
+		r.t.Fatalf("the bridge wrote nothing within its share of what was left of the test binary's deadline; the bridge logged:\n%s", r.log)
 		return nil
 	}
 }
@@ -592,12 +594,12 @@ func (r *rig) recorded() string {
 	return string(raw)
 }
 
-// waitFor waits for holds until deadlineMargin before the test binary's deadline (deadlineWait),
-// failing with what it waited for.
+// waitFor waits for holds until its share of what is left of the test binary's deadline
+// (testwait.Remaining), failing with what it waited for.
 func (r *rig) waitFor(what string, holds func() bool) {
 	r.t.Helper()
-	if !testwait.Holds(deadlineWait(r.t), 5*time.Millisecond, holds) {
-		r.t.Fatalf("waited for %s until %s before the test binary's deadline; the bridge logged:\n%s\nClaude Code recorded:\n%s", what, deadlineMargin, r.log, r.recorded())
+	if !testwait.Holds(testwait.Remaining(r.t), 5*time.Millisecond, holds) {
+		r.t.Fatalf("waited for %s for its share of what was left of the test binary's deadline; the bridge logged:\n%s\nClaude Code recorded:\n%s", what, r.log, r.recorded())
 	}
 }
 
@@ -653,11 +655,11 @@ func (c *inboxClient) deliverBlocks(id, content string, blocks []json.RawMessage
 	}
 }
 
-// answer is the inbox's next answer, waited for until deadlineMargin before the test binary's
-// deadline (deadlineWait).
+// answer is the inbox's next answer, waited for until its share of what is left of the test
+// binary's deadline (testwait.Remaining).
 func (c *inboxClient) answer() InboxAnswer {
 	c.t.Helper()
-	if err := c.conn.SetReadDeadline(time.Now().Add(deadlineWait(c.t))); err != nil {
+	if err := c.conn.SetReadDeadline(time.Now().Add(testwait.Remaining(c.t))); err != nil {
 		c.t.Fatal(err)
 	}
 	line, err := c.answers.ReadBytes('\n')
@@ -1345,7 +1347,7 @@ func TestTheBridgeEndsWithAnInboxClientConnected(t *testing.T) {
 	defer conn.Close()
 	// An answer proves the inbox accepted the connection and serves it, so its client is one the
 	// inbox's close waits for: a malformed delivery is answered with its refusal.
-	if err := conn.SetReadDeadline(time.Now().Add(deadlineWait(t))); err != nil {
+	if err := conn.SetReadDeadline(time.Now().Add(testwait.Remaining(t))); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := conn.Write([]byte("{}\n")); err != nil {
@@ -1395,11 +1397,11 @@ func TestTheBridgeEndsWithAnInboxClientConnected(t *testing.T) {
 		select {
 		case code := <-r.done:
 			r.done <- code
-		case <-time.After(deadlineWait(t)):
-			t.Fatalf("the bridge held on the wall clock did not end either; waited until %s before the test binary's deadline", deadlineMargin)
+		case <-time.After(testwait.Remaining(t)):
+			t.Fatalf("the bridge held on the wall clock did not end either; waited its share of what was left of the test binary's deadline")
 		}
-	case <-time.After(deadlineWait(t)):
-		t.Fatalf("the bridge told to stop with an inbox client connected did not end within its own bound of %s on its clock; waited until %s before the test binary's deadline", bound, deadlineMargin)
+	case <-time.After(testwait.Remaining(t)):
+		t.Fatalf("the bridge told to stop with an inbox client connected did not end within its own bound of %s on its clock; waited its share of what was left of the test binary's deadline", bound)
 	}
 	if _, err := os.Stat(filepath.Dir(path)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the inbox's directory %s is still there (%v)", filepath.Dir(path), err)
@@ -1440,13 +1442,13 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 		if code != 128+int(syscall.SIGTERM) {
 			t.Errorf("exit status %d, want %d, Claude Code's once SIGTERM ended it:\n%s", code, 128+int(syscall.SIGTERM), logged)
 		}
-	case <-time.After(deadlineWait(t)):
+	case <-time.After(testwait.Remaining(t)):
 		// Claude Code still runs, unreaped, under a bridge that never ended.
 		if match := regexp.MustCompile(`\(pid (\d+)\)`).FindStringSubmatch(logged.String()); match != nil {
 			pid, _ := strconv.Atoi(match[1])
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
-		t.Fatalf("the bridge did not end after Claude Code no longer read, %s before the test binary's deadline:\n%s", deadlineMargin, logged)
+		t.Fatalf("the bridge did not end after Claude Code no longer read, within its share of what was left of the test binary's deadline:\n%s", logged)
 	}
 	overflow := "Claude Code has left " + strconv.Itoa(claudeQueueLength) + " lines unread"
 	if n := strings.Count(logged.String(), overflow); n != 1 {
@@ -1462,19 +1464,6 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 
 // lockedBuffer is a log the bridge's goroutines write while a test reads it.
 type lockedBuffer = testlog.Buffer
-
-// deadlineMargin is how long before the test binary's deadline a wait of these tests gives up:
-// the time a row whose fact never came has to fail by name, and its cleanups to run, before go
-// test's alarm panics the binary.
-const deadlineMargin = 30 * time.Second
-
-// deadlineWait is the bound of a wait for something the bridge or the fake Claude Code does: what
-// is left of the test binary's deadline less deadlineMargin. Each of these waits is for a fact, so
-// a step a loaded machine makes slow is waited for, and a fact that never comes fails its row by
-// name before go test's alarm.
-func deadlineWait(t *testing.T) time.Duration {
-	return testwait.Bounded(t, 1<<60, deadlineMargin)
-}
 
 // inboxPathOf is the inbox Claude Code was told, as the fake recorded it.
 func inboxPathOf(t *testing.T, r *rig) string {
@@ -1518,8 +1507,8 @@ func TestTheShimClosingInputEndsClaudeCode(t *testing.T) {
 			t.Errorf("exit status %d, want Claude Code's 0", code)
 		}
 		r.done <- code
-	case <-time.After(deadlineWait(t)):
-		t.Fatalf("the bridge outlived its input, %s before the test binary's deadline", deadlineMargin)
+	case <-time.After(testwait.Remaining(t)):
+		t.Fatalf("the bridge outlived its input, past its share of what was left of the test binary's deadline")
 	}
 }
 

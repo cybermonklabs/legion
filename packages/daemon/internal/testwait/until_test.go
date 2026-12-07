@@ -44,15 +44,16 @@ func TestUntilReturnsTheReadingThatHeld(t *testing.T) {
 	}
 }
 
-// Context's deadline is the moment a wait gives up, and the context ends with the test that took it.
-func TestContextEndsWhereAWaitGivesUpAndWithTheTest(t *testing.T) {
+// Context's deadline is the test binary's deadline less the margin, where the budget a wait may
+// take its share of ends (giveUpAt), and the context ends with the test that took it.
+func TestContextEndsTheMarginBeforeTheDeadlineAndWithTheTest(t *testing.T) {
 	var taken context.Context
 	t.Run("taker", func(t *testing.T) {
 		taken = Context(t)
 		end, bounded := giveUpAt(t)
 		deadline, has := taken.Deadline()
 		if has != bounded || !deadline.Equal(end) {
-			t.Fatalf("Context's deadline is %v (%t), want the moment a wait gives up, %v (%t)", deadline, has, end, bounded)
+			t.Fatalf("Context's deadline is %v (%t), want the test binary's deadline less the margin, %v (%t)", deadline, has, end, bounded)
 		}
 		if err := taken.Err(); err != nil {
 			t.Fatalf("Context ended before its test did: %v", err)
@@ -63,25 +64,28 @@ func TestContextEndsWhereAWaitGivesUpAndWithTheTest(t *testing.T) {
 	}
 }
 
-// A wait gives up the margin before the test binary's deadline. A *testing.T names that deadline;
-// a testing.TB without Deadline reads it from the -timeout flag and the process's start, which is
-// no later than testing's own. That the wait then holds to that moment, with no cap of its own, is
-// TestEventuallyHasNoCapOfItsOwn's.
-func TestAWaitGivesUpTheMarginBeforeTheDeadline(t *testing.T) {
+// The budget a wait may take ends the margin before the test binary's deadline (giveUpAt), and a
+// wait of Eventually or Until gives up at its share of what is left before that moment, earlier
+// (TestTheWaitsGiveUpChild's first line names the share it took). A *testing.T names that
+// deadline; a testing.TB without Deadline reads it from the -timeout flag and the process's
+// start, which is no later than testing's own. That a wait holds to its share of it, with no cap
+// of its own, is TestEventuallyHasNoCapOfItsOwn's.
+func TestTheBudgetAWaitMayTakeEndsTheMarginBeforeTheDeadline(t *testing.T) {
 	deadline, bounded := t.Deadline()
 	end, ok := giveUpAt(t)
 	if ok != bounded || ok && !end.Equal(deadline.Add(-margin)) {
-		t.Fatalf("a wait in a test whose deadline is %v (%t) gives up at %v (%t), want %s before it", deadline, bounded, end, ok, margin)
+		t.Fatalf("in a test whose deadline is %v (%t) the budget a wait may take ends at %v (%t), want %s before it", deadline, bounded, end, ok, margin)
 	}
 	fromFlag, ok := giveUpAt(noDeadline{t})
 	if ok != bounded || ok && fromFlag.After(end) {
-		t.Fatalf("a wait in a testing.TB without Deadline gives up at %v (%t), want no later than %v (%t)", fromFlag, ok, end, bounded)
+		t.Fatalf("in a testing.TB without Deadline the budget a wait may take ends at %v (%t), want no later than %v (%t)", fromFlag, ok, end, bounded)
 	}
 }
 
 // Eventually has no cap of its own: on a clock that moves only as the wait waits, a condition that
 // holds 90 s in, past the minute Eventually once gave up at, is waited for under a deadline ten
-// minutes off. The wait asks once per pace, 9,001 times, and returns at the 90 s.
+// minutes off, whose share is a quarter of 9 min 30 s, 142.5 s. The wait asks once per pace, 9,001
+// times, and returns at the 90 s.
 func TestEventuallyHasNoCapOfItsOwn(t *testing.T) {
 	c := &steppedClock{now: time.Now()}
 	onClock(t, c)
@@ -101,11 +105,11 @@ func TestEventuallyHasNoCapOfItsOwn(t *testing.T) {
 // read. A wait that starts once the margin has passed, a wait in a cleanup included, asks once and
 // fails, and its line says the moment had passed before it began, so the first give-up line in
 // time order, the one without that note, names the cause. The child plants each wait's deadline
-// (plantedDeadline) and runs under what is left of this binary's own deadline, so its alarm is no
-// end a slow child reaches before its waits give up: a child that ran into its alarm had a wait
-// that did not give up.
+// (plantedDeadline) and runs under the whole of what is left of this binary's own deadline
+// (WholeRemaining), so its alarm is no end a slow child reaches before its waits give up: a child
+// that ran into its alarm had a wait that did not give up.
 func TestAWaitGivesUpWithItsLineOnStderrAndTheSameFailure(t *testing.T) {
-	child := exec.Command(os.Args[0], "-test.run=^TestTheWaitsGiveUpChild$", "-test.timeout="+Remaining(t).String(), "-test.v")
+	child := exec.Command(os.Args[0], "-test.run=^TestTheWaitsGiveUpChild$", "-test.timeout="+WholeRemaining(t).String(), "-test.v")
 	child.Env = append(os.Environ(), childEnv+"=1")
 	var stdout, stderr bytes.Buffer
 	child.Stdout, child.Stderr = &stdout, &stderr
@@ -122,8 +126,15 @@ func TestAWaitGivesUpWithItsLineOnStderrAndTheSameFailure(t *testing.T) {
 		t.Fatalf("the child's count of the reading's asks %.20q (%v), want 6: one a pace over the stepped clock's 50 ms, and one at its end", after, err)
 	}
 	name := "TestTheWaitsGiveUpChild/"
-	ending := " 30s before the test binary's deadline"
-	spent := ending + ", a moment that had passed before this wait began: the first give-up line in time order is the cause"
+	// The line states the moment the wait gave up at, with two figures: how long it ran and the
+	// share it was given. The until wait runs on the stepped clock over its share of the planted
+	// deadline, 50 ms, and its own questions answer at once, so here the two agree; a wait whose
+	// question takes longer than its share runs past it and they differ, which is why the text
+	// names each. The other two begin with the deadline less the margin already passed, so they
+	// give up at once. The literal text is pinned here, not built from the package's format, so a
+	// change to what a reader sees is a change to this row.
+	ending := " after 50ms; its share (1/4) of what was left of the test binary's deadline less the 30s margin was 50ms"
+	spent := " at once: the test binary's deadline less the 30s margin had passed before this wait began, so the first give-up line in time order is the cause"
 	want := []string{
 		"testwait: " + name + "until: gave up waiting for a reading that never holds" + ending + fmt.Sprintf(`; last read: reading\n%d`, reads),
 		"testwait: " + name + "eventually: gave up waiting for a condition that never holds" + spent,
@@ -146,8 +157,8 @@ func TestAWaitGivesUpWithItsLineOnStderrAndTheSameFailure(t *testing.T) {
 	}
 }
 
-// Under -timeout 0 there is no deadline: a wait has no moment to give up at, asks until its
-// condition holds, and Context has no deadline.
+// Under -timeout 0 there is no deadline: a wait has no moment to give up at and no share to take,
+// asks until its condition holds, and Context has no deadline.
 func TestUnderNoTimeoutAWaitHasNoEnd(t *testing.T) {
 	child := exec.Command(os.Args[0], "-test.run=^TestNoDeadlineChild$", "-test.timeout=0", "-test.v")
 	child.Env = append(os.Environ(), childEnv+"=1")
@@ -157,8 +168,8 @@ func TestUnderNoTimeoutAWaitHasNoEnd(t *testing.T) {
 	}
 }
 
-// plantedDeadline is a test whose deadline is at, not the test binary's: a wait in it gives up
-// the margin before at, and fails the test it embeds.
+// plantedDeadline is a test whose deadline is at, not the test binary's: a wait in it gives up at
+// its share of what is left before the margin before at, and fails the test it embeds.
 type plantedDeadline struct {
 	*testing.T
 	at time.Time
@@ -186,9 +197,9 @@ func onClock(t *testing.T, c clock) {
 }
 
 // TestTheWaitsGiveUpChild is the child of TestAWaitGivesUpWithItsLineOnStderrAndTheSameFailure.
-// Its until wait runs on a stepped clock and gives up 50 ms of that clock after it begins, having
-// asked its reading six times; each later wait begins past its margin. It runs only when the
-// parent re-executes this binary.
+// Its until wait runs on a stepped clock and gives up 50 ms of that clock after it begins, its
+// share of the deadline it plants, having asked its reading six times; each later wait begins past
+// its margin. It runs only when the parent re-executes this binary.
 func TestTheWaitsGiveUpChild(t *testing.T) {
 	if os.Getenv(childEnv) == "" {
 		t.Skip(childEnv + " is not set: this test is the child of TestAWaitGivesUpWithItsLineOnStderrAndTheSameFailure")
@@ -198,7 +209,10 @@ func TestTheWaitsGiveUpChild(t *testing.T) {
 		onClock(t, c)
 		asks := 0
 		t.Cleanup(func() { t.Logf("the reading was asked %d time(s)", asks) })
-		Until(plantedDeadline{t, c.Now().Add(margin + 50*time.Millisecond)}, "a reading that never holds", func() (string, bool) {
+		// The wait takes a share of what is left (Share), so the span it runs over is a quarter of
+		// what is planted here beyond the margin: 50 ms, the span this row's ask count is derived
+		// from.
+		Until(plantedDeadline{t, c.Now().Add(margin + Share*50*time.Millisecond)}, "a reading that never holds", func() (string, bool) {
 			asks++
 			return fmt.Sprintf("reading\n%d", asks), false
 		})
@@ -223,6 +237,9 @@ func TestNoDeadlineChild(t *testing.T) {
 	}
 	if end, ok := giveUpAt(t); ok {
 		t.Errorf("under -timeout 0 a wait gives up at %v, want never", end)
+	}
+	if end, ok := shared(t, time.Now()); ok {
+		t.Errorf("under -timeout 0 a wait's share ends at %v, want never", end)
 	}
 	if end, ok := giveUpAt(noDeadline{t}); ok {
 		t.Errorf("under -timeout 0 a wait in a testing.TB without Deadline gives up at %v, want never", end)
