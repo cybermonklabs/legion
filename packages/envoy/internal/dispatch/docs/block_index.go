@@ -1173,10 +1173,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if err := tx.Commit(ctx); err != nil {
 		return false, false, err
 	}
-	s.observeCreatedSpecIndexLag(paid.createOwedAt)
-	if paid.settlement != nil {
-		s.events.Publish(*paid.settlement)
-	}
+	s.publishPayment(paid)
 	return true, false, nil
 }
 
@@ -1341,6 +1338,16 @@ func (s *Service) observeCreatedSpecIndexLag(createOwedAt *time.Time) {
 	}
 }
 
+// publishPayment is what follows the commit of a payment of an owed index (payOwedIndex): the
+// observation of the create debt's lag it paid (observeCreatedSpecIndexLag), and then the
+// publication of the settlement event it appended, where it appended one.
+func (s *Service) publishPayment(paid owedPayment) {
+	s.observeCreatedSpecIndexLag(paid.createOwedAt)
+	if paid.settlement != nil {
+		s.events.Publish(*paid.settlement)
+	}
+}
+
 // payCreatedSpecDebt is the edit's payment of a created spec's first index (spec v24, "A version
 // that an edit supersedes first"): a write that indexes version, the second version of document
 // artifactID, in tx while the first still owes the create's debt, first pays that debt
@@ -1372,22 +1379,19 @@ func (s *Service) payCreatedSpecDebt(ctx context.Context, tx pgx.Tx, artifactID 
 }
 
 // PayCreatedSpecIndex is a write route's payment of the create debt of issueKey's spec, in tx,
-// the route's transaction, which already holds the issue's owner lock (payFirstIndex): a route
-// that writes against a block of a new spec reads that block, its node and its type off the
-// spec's index, which the payment writes as the settlement would, so the route answers what it
-// answers after the settlement. It answers what the route runs once tx commits: the publication
-// of the settlement event and the observation of the debt's lag, nothing where it paid nothing.
+// the route's transaction (payFirstIndex): a route that writes against a block of a new spec reads
+// that block, its node and its type off the spec's index, which the payment writes as the
+// settlement would, so the route answers what it answers after the settlement. Where it pays, the
+// payment takes the issue's owner lock, the lock the route's write takes first anyway (api's
+// lockIssueOwner) or holds already (api's lockReasoningOwners). It answers what the route runs
+// once tx commits: the observation of the debt's lag and the publication of the settlement event
+// (publishPayment), nothing where it paid nothing.
 func (s *Service) PayCreatedSpecIndex(ctx context.Context, tx pgx.Tx, issueKey string) (func(), error) {
 	paid, err := s.payFirstIndex(ctx, tx, `a.issue_key = $1 and a.is_primary`, issueKey)
 	if err != nil || !paid.indexed {
 		return func() {}, err
 	}
-	return func() {
-		s.observeCreatedSpecIndexLag(paid.createOwedAt)
-		if paid.settlement != nil {
-			s.events.Publish(*paid.settlement)
-		}
-	}, nil
+	return func() { s.publishPayment(paid) }, nil
 }
 
 // createDebtQuery reads the first version of the spec its last condition names (over artifacts
@@ -1402,22 +1406,23 @@ const createDebtQuery = `
 	                  where later.artifact_id = a.id and later.number > 1 and later.markdown is not null)
 	  and `
 
-// payFirstIndex pays, in tx, the create debt of the first version of the spec the condition spec
+// payFirstIndex pays, in tx, the create debt of the first version of the spec the condition where
 // names over artifacts a, with arg as its $1 (createDebtQuery), as the settlement pays it
 // (payOwedIndex), where that first version is still owed and is the spec's latest stored version:
 // the same rows, the settlement's event and stamps, and issue.created as the graph cause. The
 // first version is read from its own stored updates (readOwedVersion), never the live room, which
-// an edit is ahead of. A first version of more than blockIndexBound blocks keeps the deferred
-// rule, as one whose stored updates do not render as its markdown does: its index waits for the
-// reconciliation. The payment's writes run at once, in tx, on a batch made for no run
+// an edit is ahead of. A first version of more than blockIndexBound blocks (defersBlocks) keeps
+// the deferred rule, as one whose stored updates do not render as its markdown does: its index
+// waits for the reconciliation. The payment's writes run at once, in tx, on a batch made for no run
 // (store.WithRun(ctx, "")), so no block of the first version is changed by the caller's run, and
-// the caller's later reads in tx find the first version's rows. tx holds the issue's owner lock,
-// which the payment takes again without a wait (lockArtifactOwner), and the payment takes no
-// other advisory lock, only row locks: the index's own, and the issue's row for its event's
-// sequence (events.Broker.QueueAppend). A spec that owes nothing - every spec of a create whose
-// index deferral was off (Deps.CreateIndexDeferral) - costs the one read and writes nothing. A test
+// the caller's later reads in tx find the first version's rows. Where it pays, the payment takes
+// the issue's owner lock (lockArtifactOwner), the lock the caller's write takes first anyway (api's
+// lockIssueOwner) or holds already (the edit, and api's lockReasoningOwners), and no other advisory
+// lock, only row locks: the index's own, and the issue's row for its event's sequence
+// (events.Broker.QueueAppend). A spec that owes nothing - every spec of a create whose index
+// deferral was off (Deps.CreateIndexDeferral) - costs the one read and writes nothing. A test
 // observes each payment in tx (createDebtPayment).
-func (s *Service) payFirstIndex(ctx context.Context, tx pgx.Tx, spec, arg string) (paid owedPayment, err error) {
+func (s *Service) payFirstIndex(ctx context.Context, tx pgx.Tx, where, arg string) (paid owedPayment, err error) {
 	if s.createDebtPayment != nil {
 		observed := s.createDebtPayment(ctx, tx)
 		defer func() {
@@ -1429,7 +1434,7 @@ func (s *Service) payFirstIndex(ctx context.Context, tx pgx.Tx, spec, arg string
 	var artifactID, stored string
 	var cursor int64
 	var renderer *int
-	err = tx.QueryRow(ctx, createDebtQuery+spec, arg).Scan(&artifactID, &stored, &cursor, &renderer)
+	err = tx.QueryRow(ctx, createDebtQuery+where, arg).Scan(&artifactID, &stored, &cursor, &renderer)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return owedPayment{}, nil
 	}
@@ -1445,7 +1450,7 @@ func (s *Service) payFirstIndex(ctx context.Context, tx pgx.Tx, spec, arg string
 			"artifact", artifactID)
 		return owedPayment{}, nil
 	}
-	if len(first.offsets) > s.blockIndexBound {
+	if s.defersBlocks(first) {
 		return owedPayment{}, nil
 	}
 	return s.payOwedIndex(store.WithRun(ctx, ""), tx, owedDocument{id: artifactID, version: 1},

@@ -3321,13 +3321,9 @@ func TestDispatchCreateIndexDeferralDecidesWhereACreateIndexesItsSpec(t *testing
 			}
 			_, artifactID := process.createIssue(t)
 			settlements := func() int {
-				var count int
-				if err := database.Pool.QueryRow(context.Background(), `
+				return countRows(t, context.Background(), database.Pool, `
 					select count(*) from events where type = 'artifact.references_indexed' and payload->>'artifact_id' = $1
-				`, artifactID).Scan(&count); err != nil {
-					t.Fatalf("read the created spec's settlement events: %v", err)
-				}
-				return count
+				`, artifactID)
 			}
 			if row.deferred {
 				testwait.Eventually(t, "the block-index reconciliation to pay the created spec's debt", func() bool { return settlements() == 1 })

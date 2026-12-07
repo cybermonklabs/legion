@@ -503,10 +503,12 @@ type DecisionIndexing struct {
 // (TestTheReconcilerMovesNoRowTheTypedPassWrote). Bare facts, of a version holding no typed block,
 // state the nodes it no longer holds as one and drop the rows of those kinds the index holds. Over
 // a document no pass has indexed - an issue create's spec above the bound, whose first index is
-// owed - it also states gone each node of the supertag block the create wrote (docs'
-// CreatedSpecNodes) that the version no longer holds, with the pointers at it
-// (unindexedNodesLacking, retractGonePointers), since no block row names those nodes and the
-// reconciliation, which indexes the latest version, never sees the one that held them.
+// owed, which a whole-text upload past the bound replaces before that index (docs'
+// WriteDocumentText; an edit indexes its own version, whatever its size) - it also states gone
+// each node of the supertag block the store places in the document that the version no longer
+// holds, with the pointers at it (unindexedNodesLacking, retractGonePointers): no block row names
+// those nodes, so the upload's commit states them gone, which the reconciliation's first indexing
+// of the latest version (PlanBlocks, through unindexedNodesLacking too) would state only later.
 func PlanDecisionNodes(ctx context.Context, q Queryer, index BlockIndex, artifactID string, version int, versionAt time.Time, facts TypedFacts, beside graphstore.Uncaused) (DecisionIndexing, error) {
 	plan := DecisionIndexing{artifactID: artifactID, version: version, held: index}
 	var nodes []graphstore.Node
@@ -576,9 +578,12 @@ func PlanDecisionNodes(ctx context.Context, q Queryer, index BlockIndex, artifac
 // whose current part_of is the document's own node - at any state but gone and of one of
 // supertags, that blocks, a version's blocks, do not hold, in id order. Only a pass over a
 // document no pass has indexed asks it (PlanBlocks' first indexing, PlanDecisionNodes over an
-// empty index): there the only such nodes are the ones an issue create wrote of its spec (docs'
-// CreatedSpecNodes, PlanCreatedBlocks), which no block row names, so no deleted block names them
-// when a later version drops one. A node the create placed in a block of the document, not in the
+// empty index): there such nodes are the ones an issue create wrote of its spec (docs'
+// CreatedSpecNodes: its typed pass's decisions and readings, PlanCreatedBlocks' requirements,
+// checks and plan tasks), a decision or a reading among them that a deferred version since
+// restated as a node of the supertag block, keeping its part_of, where it holds the block under
+// another type (unheldTypedNodes). No block row names them, so no deleted block names them when a
+// later version drops one. A node the create placed in a block of the document, not in the
 // document itself, is not read.
 func unindexedNodesLacking(ctx context.Context, q Queryer, refKey string, supertags []string, blocks []model.ArtifactBlock) ([]string, error) {
 	rows, err := q.Query(ctx, `
@@ -632,7 +637,15 @@ func (d *DecisionIndexing) planTies(ctx context.Context, q Queryer, index BlockI
 	for _, id := range facts.typed {
 		only[id] = struct{}{}
 	}
-	parents, placed, err := d.blocks.planBlockParents(ctx, q, index, facts.nodes, facts.fits, facts.askParents, only, writer)
+	return d.planShare(ctx, q, index, facts.nodes, facts.fits, facts.askParents, only, writer)
+}
+
+// planShare plans the parents and the tie rows of the pass's own share of a block index, once
+// d.blocks is set: the part_of of nodes held to only (planBlockParents), then the reconcile of the
+// rows of d.blocks' pairs within its scope (planBlockRefs), with what each states appended to the
+// pass's facts, and what the index holds once the share is written (heldAfter).
+func (d *DecisionIndexing) planShare(ctx context.Context, q Queryer, index BlockIndex, nodes []model.ArtifactBlock, fits []bool, askParents map[string]string, only map[string]struct{}, writer model.Actor) error {
+	parents, placed, err := d.blocks.planBlockParents(ctx, q, index, nodes, fits, askParents, only, writer)
 	if err != nil {
 		return err
 	}
@@ -711,17 +724,9 @@ func PlanCreatedBlocks(ctx context.Context, q Queryer, index BlockIndex, artifac
 		artifactID: artifactID, refKey: record.RefKey, version: version, versionAt: versionAt,
 		pairs: pairs, scope: (&pairScope{kinds: []string{TupleServes}, blocks: ids}).holding(index),
 	}
-	parents, placed, err := plan.blocks.planBlockParents(ctx, q, index, nodes, fits, nil, only, record.Writer)
-	if err != nil {
+	if err := plan.planShare(ctx, q, index, nodes, fits, nil, only, record.Writer); err != nil {
 		return DecisionIndexing{}, err
 	}
-	plan.stated.Tuples = append(plan.stated.Tuples, parents...)
-	links, held, err := plan.blocks.planBlockRefs(ctx, q, index, record.Writer)
-	if err != nil {
-		return DecisionIndexing{}, err
-	}
-	plan.stated.Tuples = append(plan.stated.Tuples, links...)
-	plan.held = plan.blocks.heldAfter(index, held, placed)
 	return plan, nil
 }
 

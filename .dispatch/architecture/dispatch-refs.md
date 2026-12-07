@@ -17,8 +17,11 @@ It uses the proposed blocks for a pointer into the writing document and the bloc
 It reads the block index and checks the missed documents for index debt in one statement, so settlement cannot clear the debt between those reads.
 When the index version is null or below the latest version, it resolves any remaining misses from that version's blocks.
 
-After the create commits, `indexOwedDocument` reads the spec's blocks before opening its transaction and resolves its references under the document owner's lock. A self-reference can see the issue and spec rows because the create has committed.
+With `DISPATCH_CREATE_INDEX_DEFERRAL=on`, after the create commits, `indexOwedDocument` reads the spec's blocks before opening its transaction and resolves its references under the document owner's lock. A self-reference can see the issue and spec rows because the create has committed.
 It writes the block index, the links and their excerpts, and the blocks' graph facts together.
+
+With the deferral off, the default, the create resolves the spec's references in its own transaction, under the project's owner lock, as every version write resolves its own (`docs.Ledger.IndexCreatedSpec`), before its write phase inserts the issue's and the spec's rows.
+`createIssueFrom` registers the spec's address (`RegisterPendingArtifact`, above) and the issue's key (`RegisterPendingIssue`) on the ledger, and a reference read of the transaction answers for those queued rows from it as for stored ones (`refs.Pending`, merged by `resolveIssueTargets` and `scanArtifactTargets`), so a self-reference resolves to the issue and the spec the create is writing.
 
 On settlement of unpaid create debt, the spec's rows in `refs` and `block_refs` take the `artifact.references_indexed` event's id as their `source_seq`.
 New block-link tuples take the same id as their `legacy_source_seq`.

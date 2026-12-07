@@ -32,11 +32,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// createSpecForIndex creates an issue of the project DEBT titled title with spec as alice, blocked
+// by blockers (createSpecIn).
 func createSpecForIndex(t *testing.T, handler http.Handler, title, spec string, blockers ...string) model.Issue {
 	t.Helper()
-	return requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
-		"project": "DEBT", "title": title, "spec": spec, "blocked_by": blockers, "force": true,
-	}))
+	return createSpecIn(t, handler, "DEBT", title, spec, blockers...)
 }
 
 // With the create's index deferral on (Verification v19, c-index-after-commit part (1)), a create's

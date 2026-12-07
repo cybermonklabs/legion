@@ -579,21 +579,17 @@ func premortemChecks(ctx context.Context, q refs.Queryer, who model.Actor, entri
 
 // ConvertPremortemPaying is ConvertPremortem for a caller that holds the document service, the
 // route and `envoy-dispatch premortem-convert` alike: the map's checks stand under any issue of the
-// project, so it first takes the conversion's own locks, in the one order the conversion takes
-// them (lockReasoningOwners), and pays under them the index the spec of each of those issues still
-// owes from its create (PayOwedSpecIndexes), so each check is read as it is after the settlement;
-// the conversion then takes the same locks again, with no wait. A dry run writes nothing, so with
-// dryRun the payment runs in a savepoint of tx that is rolled back once the conversion answers, and
-// the caller has nothing to run after its commit. It answers what ConvertPremortem answers, and
-// what the caller runs once tx commits.
+// project, so it first takes the conversion's own locks (lockPremortemOwners) and pays under them
+// the index the spec of each of those issues still owes from its create (PayOwedSpecIndexes), so
+// each check is read as it is after the settlement, and then runs the conversion under the same
+// locks (convertPremortemLocked). A dry run writes nothing, so with dryRun the payment runs in a
+// savepoint of tx that is rolled back once the conversion answers, and the caller has nothing to
+// run after its commit. It answers what ConvertPremortem answers, and what the caller runs once tx
+// commits.
 func ConvertPremortemPaying(ctx context.Context, tx pgx.Tx, documents docs.API, proving, recorded model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, func(), error) {
-	var checks []string
-	for _, entry := range entries {
-		checks = append(checks, entry.Checks...)
-	}
-	issues, err := lockReasoningOwners(ctx, tx, key, checks)
+	issues, err := lockPremortemOwners(ctx, tx, key, entries)
 	if err != nil {
-		return PremortemReport{}, nil, nil, fmt.Errorf("take the owner locks of %s and of the documents of the checks its map names: %w", key, err)
+		return PremortemReport{}, nil, nil, err
 	}
 	if dryRun {
 		savepoint, err := tx.Begin(ctx)
@@ -610,8 +606,23 @@ func ConvertPremortemPaying(ctx context.Context, tx pgx.Tx, documents docs.API, 
 	if dryRun {
 		published = func() {}
 	}
-	report, events, err := ConvertPremortem(ctx, tx, proving, recorded, key, slug, entries, dryRun)
+	report, events, err := convertPremortemLocked(ctx, tx, proving, recorded, key, slug, entries, dryRun)
 	return report, events, published, err
+}
+
+// lockPremortemOwners takes the conversion's owner locks in tx, in one call and in the one order
+// the conversion takes them (lockReasoningOwners): the issue key's and the owner lock of the
+// document of every check entries names. It answers the issues whose owner locks it took.
+func lockPremortemOwners(ctx context.Context, tx pgx.Tx, key string, entries []PremortemEntry) ([]string, error) {
+	var checks []string
+	for _, entry := range entries {
+		checks = append(checks, entry.Checks...)
+	}
+	issues, err := lockReasoningOwners(ctx, tx, key, checks)
+	if err != nil {
+		return nil, fmt.Errorf("take the owner locks of %s and of the documents of the checks its map names: %w", key, err)
+	}
+	return issues, nil
 }
 
 // ConvertPremortem converts the pre-mortem document slug of the issue key into nodes, in the
@@ -655,13 +666,15 @@ func ConvertPremortemPaying(ctx context.Context, tx pgx.Tx, documents docs.API, 
 // refused is the savepoint's, rolled back, or tx's, which the caller rolls back on that error, so
 // nothing of it remains and the document stays unretired.
 func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
-	var checks []string
-	for _, entry := range entries {
-		checks = append(checks, entry.Checks...)
+	if _, err := lockPremortemOwners(ctx, tx, key, entries); err != nil {
+		return PremortemReport{}, nil, err
 	}
-	if _, err := lockReasoningOwners(ctx, tx, key, checks); err != nil {
-		return PremortemReport{}, nil, fmt.Errorf("take the owner locks of %s and of the documents of the checks its map names: %w", key, err)
-	}
+	return convertPremortemLocked(ctx, tx, proving, recorded, key, slug, entries, dryRun)
+}
+
+// convertPremortemLocked is ConvertPremortem once tx holds the conversion's owner locks
+// (lockPremortemOwners): everything it does after it takes them.
+func convertPremortemLocked(ctx context.Context, tx pgx.Tx, proving, recorded model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
 	// The issue's owner lock is held already, so taking it again returns at once.
 	_, _, err := issueStatus(ctx, key, lockedOwnerRead(tx))
 	if errors.Is(err, pgx.ErrNoRows) {

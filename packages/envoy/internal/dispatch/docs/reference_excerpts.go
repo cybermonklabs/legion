@@ -154,12 +154,12 @@ type CreatedSpecNodes struct {
 	version     model.Version
 	prepared    PreparedSeed
 	asks        settlementReconciliation
-	// inline says the create indexes its spec whole in its own transaction, its index deferral
-	// off (Ledger.IndexCreatedSpec): that index writes the decisions' and readings' nodes, and
-	// within the inline bound every block's node, so the pass writes the requirement, check and
-	// plan task nodes only where the index left the blocks to the reconciliation (blocksBeside,
-	// indexBeside).
-	inline, blocksBeside bool
+	// blocksBeside says a pass of a create whose index deferral is off (Ledger.CreateIndexDeferral)
+	// writes the requirement, check and plan task nodes itself (indexBeside): the create's own
+	// index (Ledger.IndexCreatedSpec) writes the decisions' and readings' nodes, and within the
+	// inline bound every block's node, so the pass writes those only where that index left the
+	// blocks to the reconciliation.
+	blocksBeside bool
 	// planning is the client time the typed pass spends reading and planning under the create's
 	// locks, and blockPlanning the same of the requirement, check and plan task pass.
 	planning, blockPlanning time.Duration
@@ -189,28 +189,28 @@ const (
 // CreatedSpecNodes is the typed-node pass of a spec this transaction creates as artifactID, nil
 // for a seed that holds no decision, reading, ask, requirement, check or plan task block, which so
 // costs no statement. A pass of a create whose index deferral is off works beside the version's
-// own index (inline).
+// own index (Ledger.CreateIndexDeferral, indexBeside).
 func (l *Ledger) CreatedSpecNodes(artifactID string, prepared PreparedSeed) *CreatedSpecNodes {
 	if !prepared.holdsCreatedNodes() {
 		return nil
 	}
-	return &CreatedSpecNodes{ledger: l, artifactID: artifactID, prepared: prepared, inline: !l.CreateIndexDeferral()}
+	return &CreatedSpecNodes{ledger: l, artifactID: artifactID, prepared: prepared}
 }
 
 // writesSegment reports whether the pass writes segment: the asks' opening only for a spec that
 // holds an ask, the typed projections only for one that holds a decision, a reading or an ask,
 // the block nodes' two segments only for one that holds a requirement, a check or a plan task,
-// and the typed caused writes always. A pass beside the version's own index (inline) writes no
-// typed projection, which that index writes, and the block nodes' segments only past the inline
-// bound (blocksBeside).
+// and the typed caused writes always. A pass beside the version's own index, its create's index
+// deferral off (Ledger.CreateIndexDeferral), writes no typed projection, which that index writes,
+// and the block nodes' segments only past the inline bound (blocksBeside).
 func (nodes *CreatedSpecNodes) writesSegment(segment int) bool {
 	switch segment {
 	case askSegment:
 		return len(nodes.prepared.asks) > 0
 	case projectionSegment:
-		return nodes.prepared.typed && !nodes.inline
+		return nodes.prepared.typed && nodes.ledger.CreateIndexDeferral()
 	case blockNodesSegment, blockCausedSegment:
-		return nodes.prepared.blockNodes && (!nodes.inline || nodes.blocksBeside)
+		return nodes.prepared.blockNodes && (nodes.ledger.CreateIndexDeferral() || nodes.blocksBeside)
 	}
 	return true
 }
@@ -453,10 +453,10 @@ func (nodes *CreatedSpecNodes) EventCount() int {
 // None of them covers the create's earlier statements of the issue and its spec or its COMMIT. A
 // create that did not commit, or one a clock read of which did not come back in order, reports
 // timing_complete false where it applies and no time but the planning times, never a zero. With
-// the create's index deferral off (inline) the version's own index writes the decisions' and
-// readings' projections and, within the inline bound, the requirement, check and plan task nodes,
-// so none of these times holds them: the pass times its asks' opening, the block nodes it writes
-// past the bound, and its caused writes.
+// the create's index deferral off (Ledger.CreateIndexDeferral) the version's own index writes the
+// decisions' and readings' projections and, within the inline bound, the requirement, check and
+// plan task nodes, so none of these times holds them: the pass times its asks' opening, the block
+// nodes it writes past the bound, and its caused writes.
 func (nodes *CreatedSpecNodes) Report(status string) {
 	if nodes == nil || nodes.reported {
 		return

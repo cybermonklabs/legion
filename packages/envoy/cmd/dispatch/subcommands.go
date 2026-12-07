@@ -91,12 +91,7 @@ var subcommands = []subcommand{
 		return lensKindAdd(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{"premortem-convert", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		origins, err := rebuildRefsOrigins(env, loadServerURL(env))
-		if err != nil {
-			fmt.Fprintf(stderr, "premortem-convert: %v\n", err)
-			return 2
-		}
-		return premortemConvert(ctx, args, env.get("DATABASE_URL"), origins, stdout, stderr)
+		return premortemConvert(ctx, args, env, stdout, stderr)
 	}},
 	{"keyword-versions-restore", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return keywordVersionsRestore(ctx, args, env.get("DATABASE_URL"), stdout)
@@ -819,7 +814,8 @@ func loadServerURL(env settingValues) string {
 // the server would refuse is refused here too (parseAddressLists, proofOriginEntries,
 // checkServedOrigins), so rebuild-refs stops before it opens the database. backfill-block-ids
 // and backfill-anchor-blocks read their document service's origins here too
-// (gatedDocumentService).
+// (gatedDocumentService), and so does premortem-convert, whose document service pays a new spec's
+// owed index (convertPremortem).
 func rebuildRefsOrigins(env settingValues, serverURL string) (text.Origins, error) {
 	boot := bootConfig{DevSignIn: env.get("DISPATCH_DEV_SIGNIN") == "1"}
 	var err error
