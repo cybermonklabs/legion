@@ -246,6 +246,45 @@ func TestAReviewerOnAnOldImageWaitsForAPacedRoundBeforeItsTaskAndMessage(t *test
 	checkReviewWaitsForReplacement(t, contracts, pod, driftOf(runtime.DriftImage), false)
 }
 
+// A reviewer's launch the runtime refused for its pod's image after a workspace check's decision to
+// keep the pod was read opens the pod's paced round over that decision. The refusal is a wait on the
+// pod that the claim dates (supervise.Claim.AwaitsPodSince, waitBegan), and a decline read before
+// every wait on the pod began holds no round back (podKeepStands), as for every other start that
+// waits on a pod. The decline still stands at the sweep: no claim started or ran a turn since its
+// read, and the pod it names is the live one, so only its date lets the round open.
+func TestAReviewerLaunchRefusedForItsImageAfterADeclineOpensTheRound(t *testing.T) {
+	t.Parallel()
+	reviewer := claim.RoleReviewer
+	contracts := sandboxContracts()
+	reason := runtime.DriftReason{Kind: runtime.DriftReviewerImage, Text: "reviewer needs the configured test image"}
+	oldPod := sandbox.PodContract{Pod: podUpdatePod, Recorded: strconv.Itoa(contracts.Floor), Present: true, ReviewImage: reason}
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{reviewerPods: func(*fake.Runtime) func(string) (sandbox.PodContract, bool) {
+		return scriptedPodContracts(oldPod, true)
+	}}, readyWorker(reviewer))
+	rig.s.cfg.PodUpdateMaxOpenRounds, rig.s.cfg.PodUpdateRoundsPerMinute = new(1), new(1)
+	// The runtime's read gives the pod's image alone, which drains; the reviewer's reason is the pod
+	// contract's, which the daemon gives only while a review waits (waitingReviewDrift).
+	rig.driftsBy(driftOf(runtime.DriftImage))
+	setPodUpdatePhase(t, rig, phase.Reviewing)
+	rig.declines(declineOf(reviewer, podUpdatePod, rig.clock.Now(), roundUnpushed, nil))
+
+	rig.clock.advance(time.Second)
+	rig.refuseUntilReplaced(reviewer)
+	rig.diesRefused(reviewer)
+	waiting := rig.claimOf(reviewer)
+	decline, err := rig.st.IdleDeclineOf(rig.ctx, podUpdateProject, podUpdateIssue)
+	if err != nil {
+		t.Fatalf("read the decline of the pod: %v", err)
+	}
+	if !decline.Stands(declineView(podUpdateIssue, podUpdatePod, []supervise.Claim{waiting}), rig.clock.Now()) || decline.CheckedSince(waiting.AwaitsPodSince) {
+		t.Fatalf("the decline %+v against the reviewer's wait since %s: want it standing and read before that wait began, or the case proves nothing",
+			decline, waiting.AwaitsPodSince)
+	}
+
+	rig.tick()
+	rig.awaitRound(reviewer, podUpdateRound)
+}
+
 // holdReviewerLanding has the outbox's lane deliver a merge-forward landing of the issue's review
 // to its reviewer, whose pod runs another image than the configured one: the lane holds it,
 // routinely (reviewerPods.waits), and records it as the review that waits on the pod.

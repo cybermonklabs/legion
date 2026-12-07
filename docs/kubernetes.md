@@ -6498,7 +6498,8 @@ That wait uses the ordinary opening limits.
 The daemon's restart forgets which reviews wait, until each held task or message is tried again.
 So the first reading after a restart ends an image-only round found open, with no replacement, where no review waits on the pod at that reading; the next held task or message opens a round again.
 A workspace check can keep the pod because it has unpushed work or because the check could not read the disk.
-The daemon opens no further image-only round while that decision stands, even if it has no recorded pod UID.
+The daemon opens no further image-only round while that decision stands, even if it has no recorded pod UID, except over a reviewer launch that the runtime refused for the image after the check.
+That is the rule for every start or claim that waits on the pod: a decision read before the oldest of them began to wait holds no round back (`podKeepStands`, `waitBegan`).
 A later role start, a live role's later turn or a due retry after an unread workspace lets the daemon check the workspace again.
 The stale-plugin lane does not restart the reviewer in either pod.
 Other roles can continue in the old pod until replacement.

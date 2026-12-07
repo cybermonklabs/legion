@@ -231,7 +231,7 @@ func (r *Runtime) startDir(spec runtime.SpawnSpec, issueDir string) (string, err
 // stateDir: `<state_dir>/reviewer/<issue>`. It reads and makes nothing. It is the one place that
 // names the directory: startDir makes it for each reviewer's pane, and the daemon's removal of the
 // issue's workspace removes it with what the reviewer's agent wrote there (internal/daemon's
-// removeWorkspace, workspace.RemoveReviewerStartDir).
+// removeWorkspace).
 func ReviewerStartDir(stateDir, issue string) (string, error) {
 	if issue == "" || issue != filepath.Base(issue) || issue == "." || issue == ".." {
 		return "", fmt.Errorf("the reviewer's start directory: issue %q is not one path element", issue)

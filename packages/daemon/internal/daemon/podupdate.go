@@ -797,17 +797,15 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		// Ordinary draining drift does not open a round.
 		return nil
 	}
-	imageOnly := open == "" && reviewerImageAloneOpensRound(drift.reasons)
-	if open == "" && !drift.reasons.Breaks() && !imageOnly {
+	if open == "" && !drift.reasons.Breaks() {
 		// A start or a claim that waits on the pod opens this round (waitingStartDrift, rolesDrift: a
 		// role or slot the pod was built without, or a task's branch it cannot adopt for a start on
-		// that branch), and so does a slot its plan names that the pod was built without, with no
-		// waiting start (planSlotsDrift, runtime.PlanSlotsDrift); and nothing of the drift breaks the
-		// pod, so the round's read keeps a pod whose workspace holds work that origin does not hold
-		// (roundKeeps), and a decline of the pod may hold the round back (podKeepStands). A decline
-		// that cannot be read opens nothing at this sweep, since nobody has read whether it stands.
-		// A round only a waiting review's image opens (waitingReviewDrift) is held back by the
-		// workspace check's decision below instead (reviewerImageKeepStands).
+		// that branch), and so do a review that waits on the pod's image (waitingReviewDrift) and a
+		// slot its plan names that the pod was built without, with no waiting start (planSlotsDrift,
+		// runtime.PlanSlotsDrift); and nothing of the drift breaks the pod, so the round's read keeps
+		// a pod whose workspace holds work that origin does not hold (roundKeeps), and a decline of
+		// the pod may hold the round back (podKeepStands). A decline that cannot be read opens nothing
+		// at this sweep, since nobody has read whether it stands.
 		stands, err := s.podKeepStands(ctx, issue, pod, group, waitBegan(s.runtime, issue, pod, group, waiting), clock.now)
 		if err != nil {
 			if ctx.Err() == nil {
@@ -882,9 +880,6 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		s.log.Info(keptForWaitingLaunchLine, "issue", issue, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
 		return nil
 	}
-	if imageOnly && s.reviewerImageKeepStands(ctx, issue, group, pod, clock.now) {
-		return nil
-	}
 	// A reviewer that waits on a pod below the contract floor opens it outside both limits
 	// (reviewerWaitsOnFloor): its start waits on this replacement, which the floor's drift opens
 	// anyway.
@@ -916,36 +911,6 @@ func (s *supervision) waitingReviewDrift(ctx context.Context, issue string, grou
 		return nil
 	}
 	return runtime.DriftReasons{reason}
-}
-
-// reviewerImageAloneOpensRound is whether a waiting review's reason (waitingReviewDrift) is the
-// one reason of reasons that opens a round. Another role's missing capability or breaking drift is
-// left to the ordinary sweep, even when the pod also runs an old reviewer image.
-func reviewerImageAloneOpensRound(reasons runtime.DriftReasons) bool {
-	found := false
-	for _, reason := range reasons {
-		if reason.Kind == runtime.DriftReviewerImage {
-			found = true
-		} else if !reason.Kind.Drains() || reason.Kind.StartWaits() {
-			return false
-		}
-	}
-	return found
-}
-
-// reviewerImageKeepStands is whether a workspace check's decision to keep pod, the issue's pod,
-// holds back at now the round that only a waiting review's reason would open
-// (reviewerImageAloneOpensRound): the decline still stands for pod (pods.IdleDecline.Stands), so a
-// round opened now would ask every role again and its read would find the same work. A later start
-// or turn of a claim ends the decline, and the next sweep opens the round. A decline that cannot be
-// read holds the round back, since nobody has read whether it stands.
-func (s *supervision) reviewerImageKeepStands(ctx context.Context, issue string, group []supervise.Claim, pod string, now time.Time) bool {
-	decline, err := s.supervisor.store.IdleDeclineOf(ctx, s.plan.project, issue)
-	if err != nil {
-		s.log.Warn("supervise: cannot read the decision to keep the old reviewer pod; no review round opens", "issue", issue, "pod", pod, "error", err)
-		return true
-	}
-	return decline.Stands(declineView(issue, pod, group), now)
 }
 
 // reviewerImageWaits is whether a review waits on pod with work its issue still records, a launch
@@ -4670,8 +4635,10 @@ func waitReasons(rt runtime.Runtime, issue, pod string, start record.WaitingStar
 // reads against it is (podKeepStands): the outbox's retry dates a start's wait (retryAt), and a
 // claim's machine dates its own, publishing the pod its launch waits on and the date of that wait
 // together (supervise.Machine.AwaitsPod). A start's date is its row's, which a restart keeps; a
-// claim's wait is memory only, and a restart begins it again. The zero time is the answer only
-// where nothing waits on pod, and then there is no wait to hold back.
+// claim's wait is memory only, and a restart begins it again. The zero time is the answer where no
+// start or claim waits on pod. A review's task or message that its pod holds (waitingReviewDrift)
+// gives no date, so where only such a review waits, a decline that stands holds the round back
+// whenever it was read.
 func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart) time.Time {
 	var oldest time.Time
 	older := func(at time.Time) {

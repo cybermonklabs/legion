@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -6989,7 +6990,7 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 	if err != nil {
 		return fmt.Errorf("locate the reviewer's start directory of %s: %w", row.Issue, err)
 	}
-	if err := workspace.RemoveReviewerStartDir(start); err != nil {
+	if err := rolefile.RemoveTree(start); err != nil {
 		return fmt.Errorf("remove the reviewer's start directory of %s: %w", row.Issue, err)
 	}
 	return nil

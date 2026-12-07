@@ -135,8 +135,8 @@ var driftDeclarations = []DriftDeclaration{
 		"worker image, which carries its verified review reader; every other role keeps working in the pod. The " +
 		"daemon gives a pod a reason of this kind only while a review waits on it (waitingReviewDrift), so a pod a " +
 		"reviewer merely holds a claim in opens no round for it, a round found open at a restart over it alone ends " +
-		"with no replacement once no review waits, and a round it alone would open waits while a workspace check's " +
-		"decision to keep the pod stands (reviewerImageKeepStands)."},
+		"with no replacement once no review waits, and a workspace check's decision to keep the pod holds back a round " +
+		"over it and nothing that breaks by the rule that holds back a waiting start's (podKeepStands)."},
 	{Kind: DriftRepository, Reason: "A pod clones the repository it was built from into the issue's " +
 		"workspace once, and holds that repository's owner's gh directories and token for its whole " +
 		"life, so no role can move the work onto the repository the issue's record has moved to in " +
@@ -205,8 +205,9 @@ func (rs DriftReasons) Breaks() bool {
 // workspace keeps a pod that holds work. Reasons hold one of DriftReviewerImage only while a
 // review waits on the pod (internal/daemon's waitingReviewDrift), so every reading of them, the
 // sweep's and each reading of a round found open at a boot, opens or carries on a round for it
-// only then; the sweep still holds back a round that it alone would open while a workspace check's
-// decision to keep the pod stands (internal/daemon's reviewerImageKeepStands).
+// only then; a workspace check's decision to keep the pod may still hold back such a round over
+// nothing that breaks, by the rule that holds back a waiting start's (internal/daemon's
+// podKeepStands).
 func (rs DriftReasons) OpensRound() bool {
 	for _, r := range rs {
 		if !r.Kind.Drains() || r.Kind.StartWaits() {

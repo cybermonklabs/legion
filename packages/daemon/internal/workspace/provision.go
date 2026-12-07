@@ -383,21 +383,6 @@ func MakeReviewerStartDir(dir string) error {
 	return nil
 }
 
-// RemoveReviewerStartDir removes the reviewer's launch directory dir, with whatever the reviewer's
-// agent wrote in it, once the issue's workspace is removed, following no link as
-// MakeReviewerStartDir follows none (rolefile.RemoveTree, which unlinks each entry relative to its
-// directory, refuses a parent of dir that is a link, and waits on no fifo): a link at dir is removed
-// as a link and what it names is kept, a directory is removed with everything below it, each link
-// there unlinked and never followed, and anything else the agent left at dir in place of its
-// directory is unlinked too, so no entry there holds the issue's removal back. A dir that is not
-// there is no error: a runtime whose reviewer starts elsewhere made none on this host.
-func RemoveReviewerStartDir(dir string) error {
-	if err := rolefile.RemoveTree(dir); err != nil {
-		return fmt.Errorf("remove the reviewer's start directory %s: %w", dir, err)
-	}
-	return nil
-}
-
 // stateDirOf is the state directory of a path layoutDepth below it: a workspace, a shared clone
 // or a reviewer's clone.
 func stateDirOf(dir string) string {
