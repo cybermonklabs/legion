@@ -967,6 +967,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/graphcensus:all_files",
         "//packages/envoy/internal/dispatch/graphcensus/censustest:all_files",
         "//packages/envoy/internal/dispatch/graphstore:all_files",
+        "//packages/envoy/internal/dispatch/graphstore/graphseedtest:all_files",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest:all_files",
         "//packages/envoy/internal/dispatch/horizontest:all_files",
         "//packages/envoy/internal/dispatch/identity:all_files",

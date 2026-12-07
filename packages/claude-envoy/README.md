@@ -422,21 +422,21 @@ stand-in model; it skips without one, and nothing in CI installs Codex.
 Set `LEGION_TEST_PG_DSN` to a test Postgres server.
 The check creates and drops its own database through the shared Dispatch fixture.
 It exits 1 if any version fails, even if another version is unknown.
-With no failures, a missing prerequisite or skipped case exits 2 (`UNKNOWN`).
+With no failures, it exits 2 (`UNKNOWN`) for a missing prerequisite, a skipped case, or a version that a `CODEX_SHARED_VERSION_UNKNOWN` marker (below) makes UNKNOWN.
 It exits 0 only when all versions pass.
 The cases `listed`, `terminals`, `delivered`, `isolated`, `ended`, `resumed`, `first-prompt`, `ephemeral-first`, `stopped` and `own-process`
-run on Codex 0.164.0, 0.170.0, 0.171.0, 0.172.0 and 0.173.0.
+run on Codex 0.164.0, 0.170.0, 0.171.0, 0.172.0, 0.173.0 and 0.174.0.
 The `ended` case starts B only after A's first turn ends and an owner entry is published.
 It requires A's plugin server to be the owner before A unloads.
 After that unload, it checks B's listing and nonce delivery, not the successor's identity.
 It prints the observed successor PID and command.
 The `first-prompt` case waits for A's MCP server and all earlier standbys to stop before B's first prompt.
-The `single-mcp` case runs on 0.172.0 and 0.173.0, with B's first prompt after A's first turn ends.
+The `single-mcp` case runs on 0.172.0, 0.173.0 and 0.174.0, with B's first prompt after A's first turn ends.
 It requires exactly one plugin MCP server and observes a standby start.
 After A unloads, A must leave both rosters while B stays listed and receives its nonce.
 No plugin MCP child of that shared app server may still be alive when B's model request arrives.
 After B unloads, B must leave both rosters and every observed standby must exit.
-The `concurrent-start` case runs on the same two versions, with both first prompts at once.
+The `concurrent-start` case runs on the same three versions, with both first prompts at once.
 It prints the plugin MCP server count without asserting it, requires exactly one row per thread in both rosters,
 checks concurrent nonce delivery only to each target, and checks B's listing and delivery after A unloads.
 The `ephemeral-first` case starts an ephemeral thread E before the recorded thread A.
@@ -466,13 +466,44 @@ On 0.164.0, `ended` and the CLI load in `resumed` use `codex resume <thread id> 
 other versions use `codex queue --resume`.
 The 0.164.0 `terminals` case records the exit status and refusal of `codex agents --no-daemon`
 and checks the other three launches.
+Each `terminals` row prints `<row> served by <version>`.
+For plain `codex` and `codex agents`, this is the shared app server's version.
+For `codex agents --no-daemon`, it is that process's own version.
 The `own-process` case also checks interactive Codex 0.154.0.
 Every own-process launch must receive its nonce in the original tool turn's first request
 containing the completed `sleep 4` tool output, including interactive launches.
-For `codex agents`, the terminal check waits for the active composer to show the complete prompt before it presses Enter.
+Each `own-process` row prints its parent process's version as soon as the harness finds the plugin server.
+A version mismatch prints `CODEX_SHARED_VERSION_UNKNOWN` as soon as the row finds its plugin server, and the check reads that marker anywhere in the log.
+So one mismatched row makes the whole `own-process` run UNKNOWN, a later row's failure on its own binary's version included.
+For `codex agents`, the terminal check presses `n` to start a task.
+It repeats at most once every 750 ms while the footer shows `n new`.
+The split Command Center of 0.174.0 can hide that hint, so the check presses `n` once there.
+It reads the composer on the cursor's line, after any indent or the split view's `│` divider.
+It waits for the complete prompt to appear in the active composer before pressing Enter.
 If a terminal row exceeds its ten-second bound on a node with other workloads, rerun the case once
 in an isolated Job.
 Record the original run and its load beside that rerun; a second result over the bound fails the check.
+
+Before its first `codex` command, each case writes `{"updater":{"autoUpdateEnabled":false}}` to `app-server-daemon/settings.json` in its fresh Codex home.
+This disables automatic app-server updates.
+Otherwise, Codex checks for a new release after five minutes and can restart the server on that release.
+With automatic updates off, a daemon start launches no updater.
+Cleanup reports `CODEX_SHARED_UPDATER <value> in CODEX_HOME <path>`.
+`none` means no updater PID record exists or its process has ended.
+A PID means cleanup stopped a verified updater.
+An invalid record fails cleanup instead of producing a state line.
+
+The plugin logs its parent executable when it starts.
+The runner executes a recorded path with `--version` once, when a row or the case end first needs its version.
+At case end, the runner prints `CODEX_SHARED_SERVED_BY <reported version>` with the plugin and parent PIDs.
+Readable versions have the form `codex-cli <version>`.
+An unreadable version is `unreadable`.
+Each version's verdict line, and each run's line in `stopped`, ends with `(served by <versions>)`, or `(served by unknown)` when the run printed none.
+The case's final `PASS` line lists the versions it ran on, with no such suffix.
+A run that another version, or a version that could not be read, served prints a `CODEX_SHARED_VERSION_UNKNOWN` marker, which makes it UNKNOWN whether its assertions passed or failed.
+A shared case with no plugin server prints that marker only when its assertions passed, so it is UNKNOWN when they passed and stays FAIL when they failed, since no other version is in evidence.
+The grouped `own-process` check allows both binaries' versions, but each row must use its own binary's version.
+In `stopped`, a version marker does not permit another attempt.
 
 Terminals can create hidden title threads that copy user messages, including nonces.
 The stand-in model returns valid title JSON and waits for registration only before an actual standalone tool call.
@@ -502,7 +533,11 @@ An empty plugin list is printed as `[]`.
 
 Cleanup verifies process ownership before stopping exact PIDs and waits for their exit with a bound.
 The daemon-stop subprocess has file-backed output and a bounded stop, so inherited output writers cannot hold cleanup open.
-Cleanup also stops the test-owned native updater from its PID record; native daemon stop leaves that updater running.
+Cleanup also stops any test-owned updater that starts despite the setting.
+Native daemon stop leaves that updater running.
+Cleanup stops only a live `codex app-server daemon pid-update-loop` whose `CODEX_HOME` matches the test home.
+An unreadable or invalid PID record fails cleanup, as does an unverified live process.
+These failures produce no `CODEX_SHARED_UPDATER` state line.
 This handles a native Codex shutdown hang reproduced without Envoy installed.
 It does not change Envoy's product shutdown or the conversation assertions and bounds.
 
@@ -510,18 +545,56 @@ It does not change Envoy's product shutdown or the conversation assertions and b
 
 After release, `scripts/smoke-codex-shared.sh` checks the published plugin with an operator in an interactive terminal.
 Install the requested Codex binary on `PATH`.
-The smoke accepts five environment inputs:
+The smoke accepts six environment inputs:
 
 - `CODEX_SMOKE_VERSION`: required binary version, default `0.171.0`.
 - `CODEX_SMOKE_MODEL`: model for both terminals, the resumed thread and `codex agents`, default `gpt-5.5`.
 - `CODEX_SMOKE_CONFIG`: optional path to a readable, valid Codex `config.toml` for your provider and authentication.
 - `CODEX_ENVOY_VERSION`: optional `@sjawhar/codex-envoy` npm release to install instead of the published marketplace plugin.
 - `CODEX_SMOKE_MISROUTE_SECOND`: default `0`. Set `1` to send the second nonce to the first thread. This negative control must fail.
+- `CODEX_SMOKE_NO_HOLD`: default `0`. Set `1` to leave Codex's automatic app-server updates on. This negative control, run past the updater's switch to a newer release, must read UNKNOWN at the next row and name the new version. Any other value reads UNKNOWN.
 
 The smoke copies the supplied config into its fresh `CODEX_HOME` before plugin installation, without changing the source file.
 With a supplied config, it runs no `codex login` command, including `login status`.
 An unreadable or invalid config stops the smoke without a login attempt.
 Without this input, the smoke retains its interactive Codex login behavior.
+
+Right after it makes its fresh `CODEX_HOME`, before any `codex` command, the smoke writes `{"updater":{"autoUpdateEnabled":false}}` to `app-server-daemon/settings.json` there, which turns Codex's automatic app-server updates off.
+Without that setting, Codex's managed updater installs the newest stable release about five minutes after the shared app server starts and restarts the server on that release, so the later rows would check a version other than the requested one.
+With automatic updates off, a daemon start launches no updater.
+
+Once the first and second threads have answered, the smoke reads the shared app server's PID from `app-server-daemon/daemon.pid`, and its start time and version through `/proc`.
+A version other than `CODEX_SMOKE_VERSION` reads UNKNOWN, and the line ends with `(app server <version>)`, the version it read.
+From then on, each row's verdict line ends with `(app server <version>)`, the version of that server.
+Before a row prints its verdict, PASS, FAIL or UNKNOWN, the smoke reads the app server again.
+A row that another app server served, with another PID, start time or version, reads UNKNOWN whatever the row's own checks found.
+Its line names the version that served it and ends with `(app server <version>)` for that version.
+When the smoke cannot read the app server, in L1 or in a later row, the line reads UNKNOWN and ends with `(app server unknown)`.
+
+The smoke reads a thread's reply from the three records of its rollout that hold the assistant's text:
+
+- a `response_item` message with role `assistant`, which Codex writes in every history mode;
+- an `event_msg` record of type `agent_message`, which only the legacy history mode writes;
+- an `event_msg` record of type `item_completed` whose item is an `AgentMessage`, which the default paginated history mode writes.
+
+Text of a user or developer message, a tool, another agent or reasoning never counts, because the Envoy message that carries a nonce reaches the thread as a user message.
+
+L2 judges each of its two threads, and L5 its one thread, from the replies in the thread's rollout:
+
+- UNKNOWN, naming the thread, when the smoke can read no reply there, including when the rollout is missing or unreadable.
+- FAIL when no reply holds the thread's own nonce, or when a reply holds the nonce sent to the other thread of L2.
+- PASS otherwise.
+
+L2 reads FAIL when either thread fails, even if the other thread's reply cannot be read, and reads UNKNOWN only when no thread fails and one or both cannot be read.
+
+Each thread has answered its first prompt before it is judged, so a rollout the smoke can read always holds a reply.
+The misroute control therefore reads FAIL, not UNKNOWN: the second thread's rollout holds its first reply, but not its nonce.
+
+For L5, the smoke opens `codex agents` in a window of its own.
+The operator presses `n` in that overview window to start exactly one new task, sends it a first prompt and waits for the answer.
+The command center can start that task in the directory of the task selected in its list, so the smoke does not look for it by directory.
+It takes the one thread that has an answer in its rollout and had no rollout before the window opened.
+No such thread, or more than one, reads UNKNOWN.
 
 The smoke requires Linux with readable `/proc` process files, plus `codex`, `dispatch`, `jq` and `tmux`.
 Installing a specific plugin release also requires `npm` and `tar`.
