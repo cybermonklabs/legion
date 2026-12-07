@@ -2463,7 +2463,7 @@ type CheckStateChangedEventPayload struct {
 	CheckArtifactID *string  `json:"check_artifact_id"`
 	Repo            string   `json:"repo"`
 	Head            string   `json:"head"`
-	PullRequests    []int    `json:"pull_requests"`
+	PullRequests    []int    `json:"-"`
 	Checks          []string `json:"checks"`
 	Check           *string  `json:"check"`
 	CheckVersion    *int     `json:"check_version"`
