@@ -345,6 +345,50 @@ func TestApplyOperationReplaceWithAFormulaInsideInlineCodeLeavesTheFormulaOutOfT
 	}
 }
 
+// A find that spells a whole link and a whole bold span, each holding an inline formula, spells
+// their markup over the formulas too (the formulas carry the marks), so it crosses no span: the
+// replace rewrites the link's URL, and then drops both marks, as math-source.e2e.ts's CLI edits
+// do. A find that cuts a span's edge without spelling it is still refused.
+func TestApplyOperationReplaceSpellingAWholeLinkAndBoldSpanAroundFormulas(t *testing.T) {
+	// Not parallel: the build creates math (pmdoc's process-wide policy), as the staged server
+	// does, so a find's `$` pairs read as formulas.
+	restore := pmdoc.CreateStagedForTest()
+	defer restore()
+	parse := func(t *testing.T, markdown string) *pmdoc.Node {
+		t.Helper()
+		tree, err := parseInput(markdown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tree
+	}
+	const linked = "[see $x_{linked}+1$ now](https://example.com/a) and **strong $y_{bold}$**."
+	const updated = "[see $x_{linked}+1$ now](https://example.com/updated) and **strong $y_{bold}$**."
+	const unmarked = "see $x_{linked}+1$ now and strong $y_{bold}$."
+	tree := parse(t, "Before.\n\n"+linked+"\n")
+	for _, step := range []struct{ find, with string }{{linked, updated}, {updated, unmarked}} {
+		next, err := applyAlone(tree, model.EditOp{Op: "replace", Find: step.find, With: step.with})
+		if err != nil {
+			t.Fatalf("replace %q with %q: %v", step.find, step.with, err)
+		}
+		if want := parse(t, "Before.\n\n"+step.with+"\n"); !next.Equal(want) {
+			got, _ := next.JSON()
+			wanted, _ := want.JSON()
+			t.Fatalf("replace %q with %q wrote\n%s\nwant\n%s", step.find, step.with, got, wanted)
+		}
+		if back, err := pmdoc.ReadBack(next); err != nil || !back.Equal(next) {
+			rendered, _ := pmdoc.Render(next)
+			t.Fatalf("the replace does not read back from %q: %v", rendered, err)
+		}
+		tree = next
+	}
+	_, err := applyAlone(parse(t, "Before.\n\n"+linked+"\n"), model.EditOp{Op: "replace", Find: "now and strong", With: "q"})
+	var crosses *ErrFindCrossesSpan
+	if !errors.As(err, &crosses) {
+		t.Fatalf("a find over the link's end and the bold span's start that spells neither = %v, want ErrFindCrossesSpan", err)
+	}
+}
+
 // An accepted suggestion whose replacement holds an inline formula continues the textblock the
 // suggestion stands in, as an edit's `with` does: its edge whitespace kept, and no paragraph of its
 // own. The build reads the formula because the document already holds math.

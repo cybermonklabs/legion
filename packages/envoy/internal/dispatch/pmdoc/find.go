@@ -777,6 +777,12 @@ func flattenedTextSize(doc *Node) (units, bytes int) {
 // doubling, which on a document whose paragraph is a mebibyte long was most of what a cold
 // one-word edit allocated (sjawhar/legion#2522). links says to record the URL and title of each
 // link's units (flattenedText.links), which only a quote's reading needs.
+//
+// An inline formula's source carries no mark: the marks around the formula are the formula's own
+// (markRuns). So its source's units, and the gap written on each side of the source, whose
+// position lies inside the formula, are read under the formula's marks: a quote that spells a link
+// or a bold span around a formula spells it over the formula's units too, as over the text beside
+// it, and the document's units carry the same markup.
 func buildFlattenedText(doc *Node, links bool) flattenedText {
 	units, bytes := flattenedTextSize(doc)
 	var out strings.Builder
@@ -785,16 +791,45 @@ func buildFlattenedText(doc *Node, links bool) flattenedText {
 	marks := make([]inlineMarkup, 0, units)
 	var linked []linkedUnits
 	lastEnd := -1
+	// formula is the inline formula the walk is in until formulaEnd, and lastFormula the one whose
+	// source the last text written was, nil where that text stands in no formula.
+	var formula, lastFormula *Node
+	formulaEnd := -1
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
+		if node.Type == "math_inline" {
+			formula, formulaEnd = node, end
+			return true
+		}
 		if node.Type != "text" {
 			return true
 		}
+		carrier := node
+		inFormula := pos < formulaEnd
+		if inFormula {
+			carrier = formula
+		}
 		if lastEnd >= 0 && lastEnd != pos {
+			// The gap stands at lastEnd: inside the formula the last text was the source of, or
+			// at the start of the formula this text is the source of.
+			var gapFormula *Node
+			switch {
+			case lastFormula != nil:
+				gapFormula = lastFormula
+			case inFormula && lastEnd == pos-1:
+				gapFormula = formula
+			}
+			var gap inlineMarkup
+			if gapFormula != nil {
+				gap = nodeInlineMarkup(gapFormula)
+			}
 			out.WriteByte(' ')
 			positions = append(positions, lastEnd)
-			marks = append(marks, 0)
+			marks = append(marks, gap)
+			if links && gap&inlineMarkupLink != 0 {
+				linked = append(linked, linkedUnits{from: len(positions) - 1, to: len(positions), link: linkOf(gapFormula.Marks)})
+			}
 		}
-		markup := nodeInlineMarkup(node)
+		markup := nodeInlineMarkup(carrier)
 		from := len(positions)
 		// A quote is matched against the text every read serves, so a browser's U+0000 is U+FFFD
 		// here too; both are one UTF-16 unit, so no position moves.
@@ -811,9 +846,13 @@ func buildFlattenedText(doc *Node, links bool) flattenedText {
 			pos += width
 		}
 		if links && markup&inlineMarkupLink != 0 {
-			linked = append(linked, linkedUnits{from: from, to: len(positions), link: linkOf(node.Marks)})
+			linked = append(linked, linkedUnits{from: from, to: len(positions), link: linkOf(carrier.Marks)})
 		}
 		lastEnd = end
+		lastFormula = nil
+		if inFormula {
+			lastFormula = formula
+		}
 		return true
 	})
 	return flattenedText{value: out.String(), positions: positions, marks: marks, links: linked, forms: &textForms{}}
