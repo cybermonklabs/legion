@@ -1,5 +1,6 @@
-/** These rows read real code colours and clipboard text, document-room updates, indexed
- * search hits and streamed agent turns. A stub cannot prove these browser/process effects.
+/** These rows read real code colours, the keyboard focus and clipboard text, document-room
+ * updates, indexed search hits and streamed agent turns. A stub cannot prove these
+ * browser/process effects.
  * @stack real the document room's updates, the search index's hits and the agent stream's
  * turns, each drawn with its code coloured */
 import { setLiveSessions } from "./agents";
@@ -396,3 +397,95 @@ test("every known block is coloured when the highlighter's first load is slow", 
     releaseChunk();
   }
 });
+
+/** A Python line far wider than its box: a block that scrolls sideways is a Tab stop. */
+const wideCode = `widths = [${Array.from({ length: 120 }, (_, index) => index).join(", ")}]`;
+/** A paragraph that ends in a link, the Tab stop before the wide block, then the block. */
+const wideMarkdown = `Read [the guide](https://example.com/guide)\n\n\`\`\`python\n${wideCode}\n\`\`\``;
+
+/** The element that holds the keyboard focus, read in the page against `scope`. */
+function keyboardFocus(scope: Locator) {
+  return scope.evaluate((root) => {
+    const focused = document.activeElement;
+    if (focused === null) return null;
+    return {
+      coloured: focused.querySelector(".proof-code-token") !== null,
+      connected: focused.isConnected,
+      inScope: root.contains(focused),
+      language: focused.getAttribute("data-language"),
+      tag: focused.localName,
+    };
+  });
+}
+
+/** The window's scroll position and the scroll top of each ancestor of `block` that scrolls,
+ *  from the block outwards. */
+function scrollPositions(block: Locator): Promise<string[]> {
+  return block.evaluate((element) => {
+    const positions = [`window ${window.scrollY}`];
+    for (let node = element.parentElement; node !== null; node = node.parentElement) {
+      if (node.scrollHeight > node.clientHeight) {
+        positions.push(`${node.localName} ${node.scrollTop}`);
+      }
+    }
+    return positions;
+  });
+}
+
+for (const surface of ["comment", "message"] as const) {
+  // SLOW(>=2s): opens a comment or a message, its highlighter held while a wide block takes the focus.
+  test(`the keyboard focus stays on a wide code block in a ${surface} as its colours arrive`, async ({
+    page,
+    context,
+  }) => {
+    const { promise: workerHeld, resolve: releaseWorker } = Promise.withResolvers<void>();
+    await context.route("**/assets/code-highlighting.worker-*.js", async (route) => {
+      await workerHeld;
+      await route.continue();
+    });
+    try {
+      await createProject({ key: "CORE", name: "Core" });
+      const issue = await createIssue({
+        project: "CORE",
+        title: "Focus on wide code",
+        spec: "Spec.",
+      });
+      let scope: Locator;
+      if (surface === "comment") {
+        const comment = await createComment(issue.key, { body: wideMarkdown });
+        await page.goto(`/issues/${issue.key}/conversation`);
+        scope = await expandedComment(page, comment.id);
+      } else {
+        const message = await createMessage(issue.key, { body: wideMarkdown });
+        await page.goto(`/issues/${issue.key}/conversation`);
+        scope = conversationTurn(page, "message", message.id);
+      }
+      const block = scope.locator('pre[data-language="python"]');
+      await expect(block.locator("code")).toHaveText(wideCode);
+      await expect(block.locator(".proof-code-token")).toHaveCount(0);
+      await scope.getByRole("link", { name: "the guide" }).focus();
+      await page.keyboard.press("Tab");
+      await expect(block).toBeFocused();
+      expect(await keyboardFocus(scope)).toEqual({
+        coloured: false,
+        connected: true,
+        inScope: true,
+        language: "python",
+        tag: "pre",
+      });
+      const scrolled = await scrollPositions(block);
+      releaseWorker();
+      await expect(block.locator(".proof-code-token").first()).toBeAttached();
+      expect(await keyboardFocus(scope)).toEqual({
+        coloured: true,
+        connected: true,
+        inScope: true,
+        language: "python",
+        tag: "pre",
+      });
+      expect(await scrollPositions(block)).toEqual(scrolled);
+    } finally {
+      releaseWorker();
+    }
+  });
+}
