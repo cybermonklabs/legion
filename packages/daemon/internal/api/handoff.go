@@ -358,6 +358,8 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			return
 		}
 		statesSerial = read.CheckStatesSerial
+		// Planted fault: read the issue's events after the handoff read, through EventsAfter.
+		_, _ = s.dispatch.EventsAfter(r.Context(), grant.Issue, 0)
 	case !handoffPhase && namesRecord:
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_RECORD_MISMATCH", fmt.Sprintf(
 			"phase %s of %s ends with no handoff record, and this completion names one: complete without handoffId and handoffVersion; this completion changed nothing", of, issue.Key))
