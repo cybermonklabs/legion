@@ -754,16 +754,18 @@ func TestAJudgeCheckDenialOfAWithheldNameLeavesTheRequestToItsPerson(t *testing.
 // withheld from that pod, which no person may approve either; and a project-channels secret
 // outside the airlock asked for by a session naming a private project
 // (policy.ReasonProjectChannelsNeedAirlock). A denied name also answers a request whose other
-// name a person approves every release of, whose other name is withheld but approvable, or whose
-// earlier name's requesters group is unread. A requesters group not read in the last two hours is
-// the one Deny a fresh read could prove wrong: alone, it writes nothing and leaves the request
-// pending for its person.
+// name a person approves every release of, whose other name is withheld but approvable, whose
+// earlier name's requesters group is unread, or whose other name lost its judge tag before the
+// write, which the scope digest the run read does not cover (record.MayJudge would refuse the
+// judge that request). A requesters group not read in the last two hours is the one Deny a fresh
+// read could prove wrong: alone, it writes nothing and leaves the request pending for its person.
 //
 // Controls: let currentPolicyAdmits take only the requesters list's, a restricted member's and a
 // project's denies as set's own, and the first three rows write nothing; answer every withheld
 // name for the judge with record.ErrNotApprover before Evaluate is read, and the withheld row
 // writes nothing. Read the judge's guards and the first matching Deny before every name's Deny,
-// and each two-name row writes nothing.
+// and each two-name row writes nothing. Run record.MayJudge before the fenced set's denial
+// commits, and the judge-tag row writes nothing (record.JudgeTagRefusal).
 func TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet(t *testing.T) {
 	t.Parallel()
 	// askingService is a service the broker binds askingSubject's pods to beside fixtureService:
@@ -865,6 +867,24 @@ func TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet(t *testing.T) {
 				t.Fatalf("the judge's check of OWNER_KEY = %+v, %v; want an unread requesters group before the denied name", d, err)
 			}
 			return f.m, f.member, req
+		}, "Z_DENIED_KEY: " + policy.ReasonRequesterNotListed},
+		{"judge_tag_removed_beside_denied_name", "Z_DENIED_KEY", func(t *testing.T) (*Machine, string, Request) {
+			m, enr, key := newJudgeFixture(t)
+			retag(t, m, policytest.Judged(policytest.Secret("Z_DENIED_KEY", fixtureOperator, policy.TierHuman, "denied-v1"), 900, ""))
+			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY", "Z_DENIED_KEY")
+			shown := m.scopeForDecision(t.Context(), *req.RecordID)
+			// DEEL_API_KEY's owner takes its judge tag off: the judge may decide nothing of it
+			// now, and the scope the run read is the same, since an unproxied key's scope holds
+			// no judge seconds.
+			retag(t, m, withoutTag(t, fixtureStore(m), "DEEL_API_KEY", policy.TagJudge))
+			if _, judged := m.Policy.Get().JudgeSeconds("DEEL_API_KEY"); judged {
+				t.Fatalf("DEEL_API_KEY still carries a judge tag; want it taken off")
+			}
+			if got := m.scopeForDecision(t.Context(), *req.RecordID); got != shown {
+				t.Fatalf("the scope digest moved from %s to %s with the judge tag; want it unchanged", shown, got)
+			}
+			retag(t, m, retagged(t, fixtureStore(m), "Z_DENIED_KEY", policy.TagRequesters, otherPerson))
+			return m, enr, req
 		}, "Z_DENIED_KEY: " + policy.ReasonRequesterNotListed},
 	} {
 		t.Run(row.name, func(t *testing.T) {

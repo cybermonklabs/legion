@@ -497,8 +497,10 @@ type fakeRequests struct {
 	stateErr   error
 	stateAsked int
 	// applyErr is what ApplyJudgeDecision answers, logErr what LogJudged answers and denyErr
-	// what DenyJudged answers.
+	// what DenyJudged answers. denyCommits is a DenyJudged whose transaction commits although it
+	// answers denyErr: a COMMIT that applied and whose answer was lost.
 	applyErr, logErr, denyErr error
+	denyCommits               bool
 	// denyDetail is the detail a DenyJudged that commits answers, as the machine's answers the
 	// detail its transaction recorded: the refusal the run gave it when empty, which is what the
 	// machine records for the judge's own refusal, and the policy's reason where a test stands in
@@ -719,9 +721,11 @@ func (f *fakeRequests) ApplyJudgeDecision(ctx context.Context, recordID, modelID
 }
 
 // LogJudged writes the row, or answers what wrote answers in its place: JudgedAlreadyApplied
-// writes nothing, as the machine does when the approval's own row is there. The row's verdict is
-// what the machine's is: applied unknown where wrote says so, else handed to the person for a
-// request still pending (state), else not pending.
+// writes nothing, as the machine does when the approval's own row is there. Where wrote is unset,
+// a row that says applied unknown is read as the machine reads it (requests' approvalLanded): a
+// decision's own row is there (landed), so it writes nothing, or it is not, and the row says
+// applied false. The row's verdict is what the machine's is: applied unknown where wrote says so,
+// else handed to the person for a request still pending (state), else not pending.
 func (f *fakeRequests) LogJudged(ctx context.Context, _, _ string, judged map[string]any) (requests.JudgedLog, error) {
 	if err := f.transact(ctx); err != nil {
 		return requests.JudgedLog{}, err
@@ -729,6 +733,14 @@ func (f *fakeRequests) LogJudged(ctx context.Context, _, _ string, judged map[st
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	wrote := cmp.Or(f.wrote, requests.JudgedWritten)
+	if f.wrote == "" && judged["applied"] == requests.AppliedUnknown {
+		if f.landed() {
+			wrote = requests.JudgedAlreadyApplied
+		} else {
+			judged = maps.Clone(judged)
+			judged["applied"] = false
+		}
+	}
 	if wrote == requests.JudgedAlreadyApplied {
 		return requests.JudgedLog{Write: wrote}, f.logErr
 	}
@@ -743,15 +755,31 @@ func (f *fakeRequests) LogJudged(ctx context.Context, _, _ string, judged map[st
 	return requests.JudgedLog{Write: wrote, Verdict: verdict}, f.logErr
 }
 
+// landed reports whether a decision's own transaction committed: an approval's or a refusal's
+// row carries the verdict that transaction set, and one that rolled back carries none. f.mu is
+// held.
+func (f *fakeRequests) landed() bool {
+	for _, rows := range [][]map[string]any{f.applied, f.denied} {
+		for _, row := range rows {
+			if _, ok := row["verdict"]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// DenyJudged refuses the request, and a refusal that commits leaves it denied (state). One that
+// answers denyErr rolled back and wrote nothing, but where denyCommits says its COMMIT applied.
 func (f *fakeRequests) DenyJudged(ctx context.Context, recordID, modelID string, judged map[string]any, why, _ string, denial requests.JudgeDenial) (requests.Decision, error) {
 	if err := f.transact(ctx); err != nil {
 		return requests.Decision{}, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	verdict := requests.JudgedRefused
-	if f.denyErr != nil {
-		verdict = "" // the transaction rolled back and wrote nothing
+	verdict := "" // the transaction rolled back and wrote nothing
+	if f.denyErr == nil || f.denyCommits {
+		verdict, f.state = requests.JudgedRefused, "denied"
 	}
 	f.denied = append(f.denied, f.written(judged, verdict))
 	f.refusals = append(f.refusals, why)
