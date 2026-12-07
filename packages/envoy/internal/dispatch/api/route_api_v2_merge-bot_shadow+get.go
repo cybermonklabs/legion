@@ -25,7 +25,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"502 GITHUB_UNREADABLE where GitHub fails a read or lists a window short of the runs it names.",
 		Handler:  s.getMergeBotShadow,
 		Query:    mergeBotDayQuery{},
-		Shape:    routeShape{Status: http.StatusOK, Response: mergeBotShadowV2{}},
+		// FEATURE_OFF's 404, in writeError's plain body, beside the success (routeShape.Also).
+		Shape:    routeShape{Status: http.StatusOK, Response: mergeBotShadowV2{}, Also: []routeAnswer{{Status: http.StatusNotFound}}},
 		Refusals: append(slices.Clone(mergeBotDayRefusals), gitHubAppKeyMissingRefusal, gitHubReadFailedRefusal),
 	}
 })
