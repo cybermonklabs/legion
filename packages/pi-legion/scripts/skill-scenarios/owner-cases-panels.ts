@@ -21,14 +21,9 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { issueProject } from "@legion/contracts";
-import {
-  type CaseRecords,
-  OWNER_CASES_ITEMS,
-  type OwnerCasesItem,
-  ownerCasesRun,
-  type PlanWrite,
-} from "./owner-cases";
+import { type CaseRecords, ownerCasesRun, type PlanWrite } from "./owner-cases";
 import type { OwnerCase } from "./owner-cases-contracts";
+import { OWNER_CASES_ITEMS, type OwnerCasesItem } from "./owner-cases-items";
 import { fenced, judgedOnce, listed } from "./run-files";
 import { Judgment, type ScoreClause } from "./scored-runs-contracts";
 

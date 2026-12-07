@@ -10,10 +10,7 @@ import {
   ARMS,
   controlHolds,
   itemHolds,
-  itemsOf,
-  judgedItemsOf,
   newestPlans,
-  OWNER_CASES_ITEMS,
   type OwnerCasesEvidence,
   parseOwnerCasesCase,
   planWrites,
@@ -32,6 +29,7 @@ import {
   ROLES_FEATURES_FIXTURE,
   UNLAUNCHED_ROLES_FEATURES_FIXTURE,
 } from "./owner-cases-fixture";
+import { itemsOf, judgedItemsOf, OWNER_CASES_ITEMS } from "./owner-cases-items";
 import { planTaskBlocks } from "./owner-walk";
 import { stepRoles } from "./plan-refusal";
 import { OWNER_CASES, runFields } from "./run-names";

@@ -29,13 +29,9 @@ import {
   GUIDANCE_FAMILIES,
   itemHolds,
   itemNeeds,
-  itemsOf,
-  judgedItemsOf,
   newestPlans,
-  OWNER_CASES_ITEMS,
   type OwnerCasesCase,
   type OwnerCasesEvidence,
-  type OwnerCasesItem,
   ownerCasesCaseName,
   ownerCasesRun,
   ownerCasesSet,
@@ -67,6 +63,12 @@ import {
   type StandInFault,
   type UncapturedReplayWrite,
 } from "./owner-cases-contracts";
+import {
+  itemsOf,
+  judgedItemsOf,
+  OWNER_CASES_ITEMS,
+  type OwnerCasesItem,
+} from "./owner-cases-items";
 import {
   judgeClause,
   judgeInputFile,
@@ -109,8 +111,9 @@ function standInWrite(write: RefusedReplayWrite | UncapturedReplayWrite): Refuse
 }
 
 /**
- * owner-cases: one run's clauses, each an item of the check (owner-cases.ts OWNER_CASES_ITEMS) that
- * holds for the run's arm and its case's set. A program decides an item with its rule, from the
+ * owner-cases: one run's clauses, each an item of the check (owner-cases-items.ts
+ * OWNER_CASES_ITEMS) that holds for the run's arm and its case's set. A program decides an item
+ * with its rule, from the
  * replay's logs under `case/`, the case's records and, for `attest`, the steps the original
  * source head takes as attesting (case.json `sourceFeatures`, `attestation.steps`); an item with a
  * judge of its own (`attest-needs`) is decided by that one judge, from judge-input-<item>.md with

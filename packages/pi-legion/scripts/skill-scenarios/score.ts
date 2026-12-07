@@ -136,7 +136,8 @@ import {
   SharedRunsFile,
 } from "./judge-prompts";
 import { LabelFeatures } from "./label-features-contracts";
-import { OWNER_CASES_ITEMS, ownerCasesCaseName, ownerCasesRun } from "./owner-cases";
+import { ownerCasesCaseName, ownerCasesRun } from "./owner-cases";
+import { OWNER_CASES_ITEMS } from "./owner-cases-items";
 import {
   judgeInputFile,
   ownerCasesJudges,

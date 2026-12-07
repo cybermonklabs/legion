@@ -17,7 +17,6 @@ import { capturedAnswer, plansPath, repositoryParser, storedTextFor } from "./di
 import { LabelFeatures } from "./label-features-contracts";
 import {
   ARMS,
-  itemsOf,
   ownerCasesCaseName,
   ownerCasesSet,
   QUESTION,
@@ -42,6 +41,7 @@ import {
   SUB_OWNERS_FEATURES_FIXTURE,
   UNLAUNCHED_ROLES_FEATURES_FIXTURE,
 } from "./owner-cases-fixture";
+import { itemsOf } from "./owner-cases-items";
 import { ownerCasesPanels } from "./owner-cases-panels";
 import { ownerCases, ownerCasesArmLines, ownerCasesCells } from "./owner-cases-score";
 import type { PlanTask } from "./plan-tasks";

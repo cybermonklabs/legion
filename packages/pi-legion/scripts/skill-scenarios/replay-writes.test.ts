@@ -32,7 +32,7 @@ import {
 } from "./dispatch-blocks";
 import { capturedAnswer, repositoryParser, type Sent, send } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
-import { newestPlans, OWNER_CASES_ITEMS, type OwnerCasesEvidence } from "./owner-cases";
+import { newestPlans, type OwnerCasesEvidence } from "./owner-cases";
 import {
   AnsweredWriteLine,
   type CapturedRead,
@@ -42,6 +42,7 @@ import {
   ReplayWriteLine,
   type StandInFault,
 } from "./owner-cases-contracts";
+import { OWNER_CASES_ITEMS } from "./owner-cases-items";
 import type { AnsweredWorld } from "./replay-memory";
 import { ReplayWrites } from "./replay-writes";
 import { OWNER_CASES } from "./run-names";

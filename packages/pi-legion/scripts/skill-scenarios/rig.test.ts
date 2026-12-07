@@ -35,13 +35,13 @@ import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { readPluginBinDirs } from "./controller-p0-world-check";
 import { DAEMON_MODULE, workerPane } from "./daemon-pane";
-import { itemsOf } from "./owner-cases";
 import type { OwnerCasesArm } from "./owner-cases-contracts";
 import {
   OWNER_CASES_FIXTURE,
   OWNER_CASES_ROW_FIXTURE,
   RUN_FEATURES_FIXTURE,
 } from "./owner-cases-fixture";
+import { itemsOf } from "./owner-cases-items";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { RIG_WORLD, WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { BOUND_CLAUSE } from "./run-files";

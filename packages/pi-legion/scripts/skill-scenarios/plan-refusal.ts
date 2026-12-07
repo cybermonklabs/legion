@@ -21,8 +21,8 @@
  *
  * The step grammar has its one home here: STEP_WORD and parseSteps read the words of a task's
  * `steps` for `malformed-steps` below, for the role credit of both scorers (stepRoles,
- * owner-walk.ts planTaskBlocks) and for the roles and keys owner-cases.ts attestRule reads, so
- * what a scorer credits and what the table holds to ParseSteps are one reading.
+ * owner-walk.ts planTaskBlocks) and for the roles and keys owner-cases-items.ts attestRule reads,
+ * so what a scorer credits and what the table holds to ParseSteps are one reading.
  */
 import { STEP_TASK_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import type { StoredText } from "./plan-tasks";
