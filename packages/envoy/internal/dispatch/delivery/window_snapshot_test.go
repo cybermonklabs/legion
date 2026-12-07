@@ -266,7 +266,7 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T) {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Issue("ACME-1", "ACME", 1, "A")
-	h.Issue("ACME-2", "ACME", 2, "B")
+	h.Issue("ACME-2", "ACME", 2, "C")
 	h.Issue("ACME-3", "ACME", 1, "B")
 	base := h.Origin.SHA("main")
 	head := h.Commit(base, "shared change", map[string]string{"s.txt": "shared\n"})
