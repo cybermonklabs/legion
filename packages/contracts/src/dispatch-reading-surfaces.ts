@@ -1188,10 +1188,16 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   // which the person nodes read cuts and sends with its tree (`title_tree`).
   {
     files: ["packages/dispatch/web/src/features/people/PersonPage.tsx"],
-    proof: {
-      file: "packages/dispatch/web/src/features/people/PersonPage.test.tsx",
-      test: "a node's line is drawn through the renderer, its marks drawn and a reference read as its target",
-    },
+    proof: [
+      {
+        file: "packages/dispatch/web/src/features/people/PersonPage.test.tsx",
+        test: "a node's line is drawn through the renderer, its marks drawn and a reference read as its target",
+      },
+      {
+        file: "packages/dispatch/web/src/features/people/PersonPage.test.tsx",
+        test: "a node's line is drawn from the tree the person nodes read sends of it",
+      },
+    ],
     reach: "/people/<LOGIN>, a node's line",
     record: true,
     rendered: true,

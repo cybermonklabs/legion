@@ -346,7 +346,6 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
  * - a thread row of the reader's (`["me", "replies", …]`) whose root is the post (`subject`
  *   empty) or whose latest reply is (`reply.first_line` empty), and a reply of the reader's
  *   answers (`["me", "answers"]`, `body` empty);
- * - a row of a person's page (`["people", login, "nodes"]`) that is the post: an empty `title`;
  * - a search hit of the post (`["search", …]`): an empty `snippet` and no `snippet_tree`;
  * - a graph read (`["references", "to", …]`) whose node is the post or a block of it, and each of
  *   its edges whose other end is: the node with no text, no tree and no pinned text, and an edge
