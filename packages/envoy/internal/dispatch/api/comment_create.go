@@ -1206,6 +1206,14 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		}
 		events = append(events, event)
 	}
+	if comment.AskID != nil || comment.ReplyTo != nil {
+		if login := directPersonLogin(comment.Author); login != "" {
+			if err := queueExec(ledger, ownReplyDismissal, login, commentThread(comment), comment.CreatedAt); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
+	}
 	event, err := s.queueCommentCreated(
 		r.Context(), tx, ledger, owner, &comment, artifactName, threadTarget, waitingOn, referenceChanges, start.commentResolution, stored,
 	)
