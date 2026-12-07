@@ -610,7 +610,8 @@ type artifactAsksV2Query = issueAsksV2Query
 // listArtifactAsksV2 answers GET /api/v2/artifacts/{id}/asks: a project document's asks, oldest
 // first, one page of them, each the row a list of asks answers.
 func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, ok := s.actingReader(w, r)
+	if !ok {
 		return
 	}
 	artifact, _, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r)
@@ -623,7 +624,6 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	who := s.requestReader(r)
 	read := askV2Read{order: "a.created_at, a.id", markOf: include.markOf, scopeFor: &who}
 	read.where("a.artifact_id = " + read.argument(artifact.ID))
 	if condition := askStateCondition(query.State, false); condition != "" {
