@@ -911,6 +911,20 @@ An interrupted command whose result was lost reports an unknown result.
 A resumed Codex slash refusal reports that Codex did not run the command.
 See `codex/README.md` for Codex's durable native admission boundary and focused published-host proof.
 
+The Agents page reads Claude Code history from the native transcript on the session's host.
+If the transcript read fails when the view opens, the view still shows recent live turns.
+**Load earlier turns** retries the read without reopening the view.
+
+The plugin keeps a private row-identity index at
+`<Claude config>/projects/.<native session id>.envoy-stream.jsonl`. It records row IDs, display
+timestamps, stream step IDs and visibility flags so a resumed session can match rows it showed
+before the restart. It contains no conversation text, provider request IDs or model inputs.
+The plugin only writes this file while the matching native transcript exists. Creating a
+transcript reader (for example, the next time a session starts with live view enabled) removes
+these index files when their matching transcripts are gone. If the plugin cannot read a project
+directory, it leaves all index files for the next reader to check. The sweep does not touch
+native transcripts or other files.
+
 After Stop in a verified tmux pane, the first Dispatch slash command uses a fresh random recovery marker.
 The prompt hook consumes only the exact guarded marker, without adding it to the transcript or starting a model turn.
 A prompt is a marker only when the whole of it is `claude-envoy-recovery-` and a UUID: one that merely contains that prefix, such as a pasted log line, is submitted as typed, and a whole marker no guarded Send owns is dropped.
