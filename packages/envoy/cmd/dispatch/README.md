@@ -905,7 +905,7 @@ A failed read does not refresh the stored rule facts.
 A pass due while the lease is held elsewhere, by a sibling's refresh say, stays owed: it is tried again about two seconds later, with no refresh of this process in between, until it runs or another process's pass serves those five minutes.
 A refresh notification (`delivery.MergeWindowRefreshChannel`) wakes one refresh (`WindowReconcile.Refresh`), at least two seconds after the last read began, under the same lease, deadline and pacing as a complete pass.
 For each repository in turn, the refresh reads directly each open pull request with an approval no writers-only read has returned, then that repository's merge queue if a queue move is due, then at most 20 of the pull requests an issue link owes the window a read of and whose read is due, the longest owed first; where it took 20 and more were due when it began, it asks for another refresh, which the loop holds two seconds.
-A due query that fails (the selection of a repository's queue move and approvals) marks that repository's unconfirmed approvals unread and the refresh goes on; a rate limit or the refresh's deadline ends it and marks unread each approval it did not read, and any other failure leaves its other reads to run.
+A due query that fails (the selection of a repository's queue move and approvals) marks that repository's unconfirmed approvals unread and the refresh goes on; a rate limit ends that repository's reads and marks unread each approval of it the refresh did not read, and the refresh goes on to the next repository; the refresh's deadline ends it and marks unread each approval it did not read; and any other failure leaves its other reads to run.
 The complete passes and the refreshes run on one goroutine and one connection of the lease pool (`merge window reconcile`, `WindowReconcile.Run`), so the two never run at once.
 A pull request whose reviews are unread is not read again by a refresh: the next complete pass reads it, so one whose reviews run past ten pages, or whose read failed, costs one read a pass, not one a wake.
 A queue read answers every queue move recorded before it began, and a move recorded during it leaves another read due; a failed queue read is not repeated before the next complete pass, or before GitHub's own wait after a rate limit.
@@ -969,7 +969,8 @@ A pull request's opinionated reviews are read at most ten pages deep; one with m
 That write has a one-second bound of its own, so a review page that the pass's deadline or a cancellation cut short still records the pull request.
 After a rate limit, the pass's deadline or a cancellation, its head row waits for the next pass, since only a GitHub read of the pull request writes a missing head row.
 A listed pull request whose read fails does not stop the list: the pass reads and records the pull requests after it, then fails; a rate limit, the pass's deadline or a cancellation stops the list at once.
-One repository's failed read does not stop the next one's; a rate limit, on a GraphQL or a REST read, ends the pass.
+One repository's failed read, a rate limit's included, does not stop the next one's: GitHub budgets each installation of the App apart, its GraphQL points as well as its REST calls, so a limit met on one repository's installation leaves another installation's repository to be read, and a repository on the limited installation has its reads held by the shared ledger before any is sent (`github_rate_limits`, below).
+The pass's error names each repository whose read failed, and only the pass's deadline or a cancellation ends it.
 
 Each window query is followed by a wait of twice its duration (`githubapp.GraphQLWait`), so the reconcile takes 20 seconds of GraphQL time a minute (`delivery.WindowGraphQLTimePerMinute`); the CI reconcile sends no query, and 40 are left for delivery's search and other reads, inside GitHub's 60 seconds a minute for the App ([GitHub's GraphQL limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)).
 A query without a mutation costs one point of GitHub's secondary limit of 2,000 a minute.
@@ -1009,7 +1010,7 @@ These times do not measure production attribution repairs.
 ### The `merge-window` check run
 
 The window's evaluator (lease `merge-window`, `mergewindow.Run`) posts a check run named `merge-window`, through the App, to the head of each open pull request of those repositories that is approved at any commit, queued, or holds reviews not read, an approval no writers-only read has returned among them, and to each open merge group's commit.
-It runs once at start, after each write of the window's facts (`dispatch_merge_window`, which an issue link's mark that owes the window a read, and the end of that read, also notify) and each event commit (`dispatch_events`, which carries a change of a priority, a board rank or an issue link), two seconds apart at least, and every five minutes, when a repository whose last complete read began over 15 minutes ago turns unread.
+It runs once at start, after each write of the window's facts (`dispatch_merge_window`, which an issue link's mark that owes the window a read, and the end of that read, also notify) and each event commit (`dispatch_events`, which carries a change of a priority, a board rank or an issue link), two seconds apart at least, and five minutes after a pass at most (`mergewindow.PassInterval`); a pass is also due at the moment a repository turns unread and the window gives way on it (below).
 A pass reads each repository's snapshot (`delivery.LoadWindowSnapshot`, in one read-only REPEATABLE READ transaction, so the facts and the queue record it reads are one snapshot of the database), asks the worker whether each approval that is not at its head carries to it by forward merges of the base alone, asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
 Worker reads share a five-minute deadline.
 Answered questions are reused while their commits remain relevant; transient failures retry with a delay of five seconds to one minute, and deterministic stale stacks wait for changed inputs.
@@ -1051,7 +1052,7 @@ Some places are taken first, since the cap cannot hold their checks: a pull requ
 Each of them is logged by its head's verdict: where another pull request at that head is held or not judged, the head's check is a failure, and the log says so.
 A pull request the recorded queue names whose move waits for a read, a dequeue or an ejection, a late delivery of an enqueue the read already found, or a re-enqueue after a push, keeps the run published at its head until the queue read answers, but only where a run is published at that head, the head's own verdict is one the cap alone decides (free, a wait for the cap or a wait for a layer below it, never held or not judged), and the queue record and GitHub's facts are read.
 While it keeps the run, the window posts nothing there, not even its summary, the cap neither frees it nor makes it wait, its entry counts against the cap as the record says, and a layer above it in its stack takes it as queued.
-Otherwise its head gets the window's own verdict: a conflict holds it, a head pushed since with no run gets its verdict at once, and with the queue record or GitHub not read it is Not judged, as every pull request is then.
+Otherwise its head gets the window's own verdict: a conflict holds it, a head pushed since with no run gets its verdict at once, and with the queue record or GitHub not read it is Not judged, as every pull request is then, until the window gives way (below).
 With a place for each other pull request, each is freed and no rank is compared.
 With fewer, the ready pull requests take places first, the highest effective delivery rank first; at equal rank, the one whose standing approval that makes it ready was given first, then the lower number, and a pull request whose approval time no record holds after one whose time is held.
 A pull request that is not ready takes a place only after every ready one has one, by rank, then number, so it holds no success that would let it in the moment it turns ready while a ready one waits.
@@ -1074,11 +1075,35 @@ Every verdict is `completed`:
 | Merge group | success | `Merge group: the queued pull requests land` |
 | Held | failure | `Held by #<q>[, #<q2>...]` |
 | Not judged | failure | `Not judged: <the first fact not read>` |
+| Gives way | success | `Could not judge, holds nothing: GitHub not read since <time>` |
 | Waiting for the queue cap | failure | `Waiting for the queue cap: #<n> waits for a place in a queue capped at <cap>` |
 | Waiting for a layer below it | failure | `Waiting for #<lower>, a layer below it, to enter first` |
 
-A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), a holder's readiness, or the queue place, which a read did not answer, of a pull request of any rank that may land on the default branch (`the state of #<q>`), a pull request's reviews, an approval no writers-only read has returned among them (`the reviews of #<n>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`), a conflict the worker did not answer (`the conflict of #<x> with #<q>`), a merge queue not read (`the merge queue of <repo>`), or GitHub itself, and none of them justifies a new success.
+A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), a holder's readiness, or the queue place, which a read did not answer, of a pull request of any rank that may land on the default branch (`the state of #<q>`), a pull request's reviews, an approval no writers-only read has returned among them (`the reviews of #<n>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`), a conflict the worker did not answer (`the conflict of #<x> with #<q>`) or a merge queue not read (`the merge queue of <repo>`), and none of them justifies a new success.
 A stale stack says `the stack of #<n>, not up to date`.
+The window gives way when the stored `merge_window_repositories.read_at` is more than 15 minutes old (`mergewindow.GitHubReadBound`).
+It then gives way on every head that is not queued, before any rule that holds a head or leaves it Not judged, unread reviews included.
+A completed repository read stores its start time as `read_at`, not its completion time.
+Partial reads do not renew it.
+
+Before any complete read, the window instead uses persistent `merge_window_passes.watched_at` (`mergewindow.GiveWayUnreadSince`).
+The first evaluator write that inserts the repository's pass row stores that pass's watched time, and no later write changes it.
+Migration `20261205120502` gives pre-existing rows the migration's time.
+Heads that need repository facts remain `Not judged: GitHub not read yet` until `watched_at` is more than 15 minutes old.
+Within that bound, startup posts no success that its first complete read would withdraw.
+The give-way title names `read_at`, or `watched_at` before any complete read, so every replica uses the same stored time.
+No event marks the moment either time turns more than 15 minutes old, so each pass before it answers that moment as its next pass, whether it judged the repository or skipped its unchanged input, and the window gives way at the bound, not at the next five-minute pass.
+
+Each head the window would hold gets a success whose title and line say it could not judge and why.
+No hold applies meanwhile, including a queued pull request's hold, and no head waits for the queue cap.
+A queued pull request keeps its queued success, and a merge group lands.
+The window asks the worker no conflict question.
+
+An evaluator must run and reach its database and GitHub to replace an existing failure with that success.
+While all Dispatch processes are down, the existing check stays.
+After a complete read stores a `read_at` within the bound, the window judges every head again.
+A hold that applies then stands again, a new entry waits for a place while the queue is at its cap, and no queued entry is removed.
+The Legion merger merges on that success (`packages/daemon/internal/prompts/roles/merger.md`, step 1).
 The summary has one line for each pull request at the head, with its rank and readiness.
 Ready forms are `approved at <sha7>` or `queued`.
 Unread readiness says `<fact> not read`.
@@ -1093,22 +1118,44 @@ The summary holds at most 60,000 bytes.
 
 A head whose conclusion or title changes gets a new run, and one whose summary alone changes has its run patched, so the CI settlement that wakes a Legion merger comes only when the verdict does.
 The title of a wait for the queue cap names no number that moves as the queue does, so a new queue length or count above is a patch of the summary.
-Within a pass, the window posts every repository's new runs before any patch: each repository's new runs as soon as it is judged, failures first, then every repository's patches, every patch but those of a wait's numbers first, failures first (a hold, a wait for a layer below it, and a queue stay's patch whatever the title of the run it keeps, all on the whole of each limit), then the patches of a wait's numbers, the head whose run was posted longest ago first across the repositories.
+Within a pass, the window posts every repository's new runs before any patch: each installation's new runs as soon as its repositories are judged, in the one order below, then every repository's patches, every patch but those of a wait's numbers first, failures first (a hold, a wait for a layer below it, and a queue stay's patch whatever the title of the run it keeps, all on the whole of each limit), then the patches of a wait's numbers, the head whose run was posted longest ago first across the repositories.
 A patch of a wait's numbers reserves an attempt only while the installation's attempts of the last minute are fewer than 30 and of the last hour fewer than 200, half of each limit below, so new runs always keep at least half of each limit and post first in a pass; a patch the half refuses waits, as any refused post does, until an attempt frees.
 While the half and the limits allow, waiting heads' numbers refresh stalest first across the repositories, at no more than 200 patches an hour; when new runs alone fill a limit, as when every head is posted again after a deploy, the numbers wait and the titles stay right.
 A temporary patch failure retains the run; only an answer that the run is gone permits its replacement.
 `merge_window_verdicts` keeps the run each head was last given, written only once GitHub has answered; a row of a head the window no longer judges goes after seven days.
 Create and patch attempts share limits of 60 per rolling minute and 400 per rolling hour across every repository and replica on one App installation.
 Reservations are atomic in Postgres; refused requests count, but requests held locally before sending do not.
-Failures post first, and deferred writes wait until both limits allow them.
-Each pass of the evaluator logs one line for each repository it may call GitHub for (`dispatch: merge window pass`), and its `requests` field counts that repository's GitHub requests as the reconcile pass counts its own (above): by method and endpoint template, configured repository, App installation ID, and HTTP status.
-It counts the token mints, the App identity read, the check-run reads and the check-run writes, including a write GitHub refused.
+Failures post first among the new runs, which post before every patch; within each, a merge group's commit first (its entries are already in the queue, so its verdict holds the queue, and its check has no delivery rank), then the higher delivery rank: each head at the highest effective rank of its pull requests (`mergewindow.postOrder`, which keeps `CompareRank`'s order and puts two projects at one priority by board rank), so a burst past either limit delays lower-ranked new runs only; deferred writes wait until both limits allow them.
+That order of new runs holds across every repository on one App installation, which share its limits, the repository's name breaking a tie before the head, so one repository's successes never delay another's failures; the patches post after them in the order above.
+A pass first reads each repository's snapshot and stored pass state without calling GitHub, then mints check tokens only for repositories due to be judged.
+It takes the installations one at a time, in the order of their first repository in the configured list: it judges that installation's repositories and then posts their new runs in that one order, so an installation's new runs wait for its own repositories and for the installations judged before it in the pass; every repository's patches post after the last installation's new runs.
+While a retry backoff holds back a repository of an installation, whatever its cause (a 5xx, a 401, a failed reservation or journal write, a rate limit or a full limit), no success of another repository of that installation is posted until the held one is planned again.
+When any repository of the installation is due, the pass judges each held one with a cached check token alongside it, once, before its retry time, so the held one's failures go first.
+A held repository without a cached token, a repository whose snapshot or completed input the pass cannot read, and one whose own judgement in the pass settles it into a backoff (its posted verdicts cannot be read, its pending input cannot be written, or its check token cannot be minted) hold back the installation's successes the same way: the pass posts the installation's failures only, and each repository whose success it leaves retries.
+With nothing of the installation due, a held repository waits for its retry time.
+A repository whose check-token mint fails stays with the installation GitHub named before the mint failed (`githubapp.ScopedMintError`); only one whose installation lookup itself fails, so that no installation is known, is judged on its own and holds back no other repository's success.
+A refused mint stores its own retry time, `merge_window_passes.mint_retry_at`, which every replica reads; `retry_at` stays the retry of the same input's publication.
+The mint is held for the wait GitHub's refusal names (`githubapp.RateLimitError`), else for the pass backoff of the mints that failed in a row, five seconds doubled at each up to a minute, counted from the moment the refusal returns, and for no longer: an App without Checks write waits the same pass backoff.
+A replica with no cached check token mints nothing before that time, changed input included, and keeps the sibling ordering above; one with a cached token judges and posts changed input at once.
+A publication, a completed pass or a cached token's use neither clear nor move another replica's mint retry time: only a fresh mint's success clears it.
+Input that changes after a refused post, with no mint retry time ahead, is minted and posted by any replica at once, and only the same input waits for `retry_at`.
+At the give-way bound each unread gap gets one fresh mint through the hold: `merge_window_passes.mint_give_way_since` stores the start of the gap, the last complete read's start time or `watched_at`, whose give-way mint was tried, written under the pass's lease before the mint, so a refused one counts, its refusal sets a new mint retry time, and no replica tries another for that gap before the new time.
+Within one replica a failed mint is also remembered for the same wait, so a pass that cannot write the stored time still asks GitHub no sooner.
+A held, unread or current repository is never minted; a current repository plans nothing and holds back nothing.
+When anything in the pass is due, a held or unread repository's installation comes from its cached check token, the replica's unexpired remembered scoped mint failure, or the App's cached installation lookup, in that order, without minting.
+A failed installation lookup leaves that repository on its own and is remembered within the replica for the same wait.
+A full limit, a GitHub rate limit, or a failed reservation or journal write ends the posting of the repository that meets it, and a token GitHub refuses ends that repository's too; each other repository of the installation meets the same limit at its own next post, and another installation's posts go on.
+The evaluator's plan of those posts reads nothing and writes nothing: `mergewindow.planPosts` says which new runs and which patches each head's verdict changes of its posted one, and `mergewindow.installationOrder` alone puts the new runs of an installation's repositories, or of one repository, in the order above; `patch` orders the patches.
+Each pass of the evaluator logs one line for each repository it judges (`dispatch: merge window pass`), and one for each other repository whose installation lookup called GitHub, and its `requests` field counts that repository's GitHub requests as the reconcile pass counts its own (above): by method and endpoint template, configured repository, App installation ID, and HTTP status.
+It counts the installation lookups, the token mints, the App identity read, the check-run reads and the check-run writes, including a write GitHub refused.
 It also carries the queue's length (`queue_entries`), its cap (`queue_cap`, 0 for none), how many of its entries clients put in against a held verdict (`queue_entries_against_held`), and the admission list the pass judged (`admissions`), each pull request every other rule frees, in this order: first those whose place the cap cannot hold, one on its way into the queue and one at the head of a pull request queued or on its way in, each by its head's verdict; then those the cap frees, in the order it gives them places while places are short and in the order of the heads otherwise; then those that wait, for a place or for a layer below them; and last those whose rank was not read, or, with the queue not read, every other one, not judged; each as `#<n> free`, `#<n> waits`, `#<n> not judged` or `#<n> held`, then its effective rank with each board rank, its readiness, when it became ready (`ready since <time>` or `unknown`) and why, a wait for a layer below it starting `waits for #<lower>, a layer below it, to enter first` and naming no queue cap; a pull request at a head kept as published is not in it.
 Its `queue_stays_kept` and `queue_stays_withheld` count the heads a queue stay or the cap's keep kept as published, and those left with no run because none was published there.
+Every GitHub call of the window made with an installation token, of the reconcile and of the evaluator, the reads that confirm the conflict worker's token mints included, is counted in the GitHub rate reading under the caller `merge_window` (`mergewindow.GitHubCaller`, below); a mint itself runs under the App's JWT, which no count holds.
 A pass whose check-token mint fails logs the line too, with every other count zero and the requests the mint made.
-An App without Checks write is tried again every minute, so these lines show what those tries cost.
+An App without Checks write is tried again at the pass backoff, so these lines show what those tries cost.
 The evaluator asks for a token restricted to the configured repository and Checks write, and reads it again before the repository's patches, which post after every later repository is judged; a token with a minute or less of its life left is minted anew.
 Without that grant it posts nothing and logs one error per repository until it can mint the token.
+The renewal before the patches is bounded by the same mint retry time as a mint at the start of a pass, without the give-way bound's one mint: while `merge_window_passes.mint_retry_at` or the replica's remembered failure is ahead it mints nothing and the repository's patches wait for that time, and a refused renewal stores its own retry time for every replica, as any refused mint does.
 The conflict worker receives a separate token restricted to the repository and Contents read.
 The ordinary Dispatch client continues to mint only read tokens.
 
@@ -1947,6 +1994,7 @@ What the two processes share, and what each keeps to itself:
 - GitHub's rate limits hold every process.
   GitHub budgets the App and each installation, not a process, and warns that requests sent while limited may get the integration banned, so a limit one process meets is recorded in `github_rate_limits` (migration `0160`) and every process reads it before it sends GitHub anything (`githubapp.Client.request`, `githubapp/ratelimit`).
   Scope `app` holds the calls the App JWT signs (installation lookups, token mints, the webhook delivery endpoints) and `installation:<id>` the calls under that installation's token, each for the wait GitHub gave, by the database's clock.
+  GitHub budgets each installation's GraphQL points apart from its REST calls and from every other installation's points, so a GraphQL query's primary limit is held under `graphql:installation:<id>`, the installation whose token met it, and holds that installation's queries alone; a limit met with a token that names no installation is held under `graphql`, which holds every query; a GraphQL secondary limit is held under `installation:<id>`, as GitHub shares it with that installation's REST calls (`githubapp.Client.GraphQL`).
   While one is in force a call under it fails at once with no request:
   the GitHub proxy answers `503 GITHUB_RATE_LIMITED` with `Retry-After` (Routes, below), a delivery intake read fails and is acknowledged as any failure is and the five-minute reconcile catches up once the limit ends, and the webhook redelivery sweep stops (Webhook redelivery, above).
   A database that cannot be read or written leaves each process to GitHub's own answers, with a log line.
@@ -2657,7 +2705,7 @@ A process that finds it held tries again
     So a pass logs as many lines as the list held, and a list that fails or holds no installation logs one line with its `error`, which names no installation and so carries no `permissions`.
 
   - `core_own` and `graphql_own` are this process's own calls on that counter since its last reset, by caller kind: the process's two GitHub clients that call with an installation token count on one `githubrate.Counter` (`githubapp.WithRateCounter`), the API's, which the architecture importer and the delivery intakes and reconcile share, and the CI reconcile's; it learns each token a client mints with its installation, and each call counts under the kind its context carries.
-    The kinds are `architecture_import`, `delivery_reconcile` and `ci_reconcile` for those leased passes (the one `githubreads.Begin` of each pass names its read and tags its calls), `webhook_intake` for the two delivery intakes, `api` for the API's routes and the GitHub proxy, `rate_reading` for the reading itself, and `other` for a call nothing tagged; `webhook_redelivery` would appear only were the sweep to call with an installation token, and it calls with the App's JWT alone.
+    The kinds are `architecture_import`, `delivery_reconcile` and `ci_reconcile` for those leased passes (the one `githubreads.Begin` of each pass names its read and tags its calls), `webhook_intake` for the two delivery intakes, `api` for the API's routes and the GitHub proxy, `merge_window` for every call of the merge window's reconcile and evaluator, the reads that confirm the conflict worker's token mints among them (`mergewindow.GitHubCaller`), `rate_reading` for the reading itself, and `other` for a call nothing tagged; `webhook_redelivery` would appear only were the sweep to call with an installation token, and it calls with the App's JWT alone.
     A call under the App's JWT is in no count, since GitHub charges it to no installation: the webhook redelivery sweep's calls, installation lookups and token mints.
     Neither is GitHub's `GET /rate_limit` endpoint, at the API root or at a GitHub Enterprise Server's `/api/v3` root, which costs nothing, nor an answer of `304 Not Modified`, which GitHub charges an authenticated request nothing for; a read of a repository named `rate_limit` is counted like any other.
     The used counts are REST requests or GraphQL points, while the own counts are answered calls: a GraphQL query can cost several points, and a refused REST call can cost nothing, so subtracting the own counts does not measure every other holder's use.
@@ -3730,6 +3778,17 @@ A process reads the record at its first such listing, again at most once a secon
 `graphcensus.CensusIssueResolved` compares the table with the listing's walks (`refs.IssueChainTerm` and the terms over it) in one repeatable-read transaction: it prints `census: issue_resolved table=N walk=N table_md5=… walk_md5=… only_in_table=N only_in_walk=N`, up to 20 rows of each kind of difference, and then `census: issue_resolved ok` or `census: issue_resolved REFUSED (N difference(s))`.
 The tests run it; the `census` subcommand does not.
 A rollback to the release before leaves the table, its function, its triggers and the progress row in place: that release neither reads nor fills the table, its writes still fire the triggers, which keep the rows right, and a fill it cut short resumes from its cursor once this release boots again.
+
+Migration `20261205120502_merge_window_passes_watched_at` adds `merge_window_passes.watched_at`, `timestamptz not null default now()`: when the merge window's evaluator began reading each repository.
+The first write that inserts a repository's row stores the pass's watched time, whether it is the pending upsert, `recordMintRetry`, or `beginGiveWayMint`.
+No later write moves `watched_at`; every replica counts a never-read repository's 15 minutes from that first stored time and names it in the give-way's title.
+It is additive: the release before names its columns of the table and never reads this one, so the two roll side by side, and rolling back past it is an image rollback alone.
+An existing row gets the migration's time, which only delays a give-way.
+`now()` is a stable default, which Postgres stores once in the catalog, so the add rewrites no row and holds `merge_window_passes` `ACCESS EXCLUSIVE` for milliseconds; its census answers `0`.
+
+Migration `20261206125702_merge_window_passes_mint_retry` adds `merge_window_passes.mint_retry_at` and `merge_window_passes.mint_give_way_since`, both `timestamptz`, nullable and with no default: when the evaluator may mint a repository's check token again, which every replica reads, and the start of the unread gap whose one give-way mint was tried (Merge window, above).
+It is additive: the release before names its columns of the table and reads neither, so the two roll side by side, a row that release writes leaves both as they were, and rolling back past it is an image rollback alone.
+A nullable column with no default is a catalog change that rewrites no row and holds `merge_window_passes` `ACCESS EXCLUSIVE` for milliseconds; its census answers `0`.
 
 Migration `20261206010000_priority_tuples_priority_members_exclusive` creates `priority_members_mark_exclusive`, the function of every twin of a trigger that takes the lock of `priority_members` exclusive, and `priority_tuples_priority_members_exclusive`, the immediate twin of `priority_tuples_priority_members` (`20261203101733`); the paragraphs of the lock below say why.
 It takes `SHARE ROW EXCLUSIVE` on `priority_tuples` alone, under a 500 ms `lock_timeout`, and its census answers `0`.
