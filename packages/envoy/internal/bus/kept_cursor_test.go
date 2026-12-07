@@ -109,7 +109,7 @@ func TestAKeptRoleCursorsClaimIsOutstandingOnlyWhileItIsYoungerThanTheWindow(t *
 // the sequence its next compare-and-swap must name, and the time the stream stored it, which is
 // how old the claim it carries is. A lane no walk has written a cursor for is no error but the
 // zero cursor, since every copy on such a lane is past it. A cursor is read in both forms, the
-// public one and a private project's (private.<P>.<cursor subject>, D13), and the newer of the two
+// public one and a private project's (private.<P>.<cursor subject>), and the newer of the two
 // is the cursor.
 func TestReadKeptRoleCursorAnswersTheCursorTheStreamHolds(t *testing.T) {
 	t.Parallel()

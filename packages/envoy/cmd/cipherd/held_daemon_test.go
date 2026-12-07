@@ -1,7 +1,7 @@
 // held_daemon_test.go drives the NATS auth service of the REAL compiled broker, booted as
 // production boots it, for a Legion daemon whose BROKER_NATS_SERVICES entry holds it to its
 // exchange projects ("-"): the proof that cmd/cipherd wires the auth service's exchange list
-// (exchange.Set.MappedForAccount) and Dispatch's answers (projectaccess.Client's Access and
+// (identity.Registry.MappedForAccount) and Dispatch's answers (projectaccess.Client's Access and
 // MemberKindAsOf), and not only that natscallout decides with what it is given.
 package main
 

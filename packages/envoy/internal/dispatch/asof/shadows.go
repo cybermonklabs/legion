@@ -28,7 +28,6 @@ var shadows = [...]shadow{
 	{Table: "issue_components", Definition: issueComponentsShadow},
 	{Table: "priority_tuples", Definition: priorityTuplesShadow},
 	{Table: "projects", Definition: projectsShadow},
-	{Table: "repo_projects", Definition: repoProjectsShadow},
 	{Table: "asks", Definition: asksShadow},
 	{Table: "ask_followers", Definition: askFollowersShadow},
 	{Table: "comments", Definition: commentsShadow},
@@ -36,10 +35,12 @@ var shadows = [...]shadow{
 	{Table: "comment_deliveries", Definition: commentDeliveriesShadow},
 	{Table: "message_deliveries", Definition: messageDeliveriesShadow},
 	{Table: "artifacts", Definition: artifactsShadow},
+	{Table: "artifact_retirements", Definition: artifactRetirementsShadow},
 	{Table: "artifact_versions", Definition: createdByTheCut("artifact_versions")},
 	{Table: "artifact_reviews", Definition: createdByTheCut("artifact_reviews")},
 	{Table: "check_results", Definition: createdByTheCut("check_results")},
 	{Table: "check_result_retractions", Definition: createdByTheCut("check_result_retractions")},
+	{Table: "graph_tuples", Definition: graphTuplesShadow},
 }
 
 // ShadowedTables are the names of the shadowed tables, in the order Shadows writes them.
@@ -76,6 +77,19 @@ func createdByTheCut(table string) func(cut string) string {
 	return func(cut string) string {
 		return "select * from public." + table + " where created_at <= " + cut
 	}
+}
+
+// graphTuplesShadow is the shadow of graph_tuples: no row, at every cut, since a read at a cut
+// takes no fact off a tuple. It takes each ask's answer state off the asks shadow, which names no
+// ask node (asksShadow's node_kind, which says why the tuples cannot give that state), so a
+// statement that reads an ask's node behind its row's node_kind reads no tuple at a cut; and no
+// other read at a cut reads the store. With no row here, that holds of every statement that names
+// graph_tuples at a cut, a later one that reads a tuple included: it reads no tuple, never the
+// present store. A statement that names public.graph_tuples reads the present store outside the
+// shadows, which the relation inventory test of the shadows refuses, since neither
+// MachineryTables nor CutReadTables lists the table.
+func graphTuplesShadow(string) string {
+	return "select * from public.graph_tuples where false"
 }
 
 // jsonArray is the JSON value expr when it is an array, else an empty array: a payload of an
@@ -161,6 +175,17 @@ func Shadows(cut Cut, tables ...string) string {
 	return shadowList(cut, &named)
 }
 
+// ShadowAt is one table's shadow at the trusted SQL expression cut.
+// A lateral query can pass its outer row's time to read several cuts in one statement.
+// It names the table exactly, as Shadows does (shadowNamed). Unknown tables return an empty string.
+// Neither argument can contain request text.
+func ShadowAt(table, cut string) string {
+	if index := shadowNamed(table, true); index >= 0 {
+		return shadows[index].Definition(cut)
+	}
+	return ""
+}
+
 // shadowList is the body of a WITH list that holds the shadow of each table that named marks, by
 // its place in shadows.
 func shadowList(cut Cut, named *[len(shadows)]bool) string {
@@ -219,10 +244,12 @@ func equalFoldASCII(word, name string) bool {
 // these tables with no shadow.
 var MachineryTables = map[string]string{
 	"embeddings_project_key_backfill": "It records how far the fill of embeddings.project_key went. " +
-		"That progress selects the statement of a meaning search (api/search.go, meaningStatementFor). " +
+		"That progress selects the statement of a meaning search, at the present and at a cut " +
+		"(api/search.go, meaningStatementFor and meaningStatementAtACut). " +
 		"It holds no Dispatch content.",
-	"search_text_versions_fill": "It holds the cursor of the keyword table's fill and the time the fill reached. " +
-		"That reach decides whether a search at a cut is answered or refused (store.TextVersionsAt). " +
+	"search_text_versions_fill": "It holds the cursor of the keyword table's fill, the time the fill reached and the token its pass's marks carry. " +
+		"That reach decides whether a search at a cut is answered or refused (store.TextVersionsAt), " +
+		"and that token which marks the keyword relation counts (store.TextVersions.SQL). " +
 		"It holds no Dispatch content.",
 }
 
@@ -261,6 +288,9 @@ var CutReadTables = map[string]string{
 		"In the history read of one post, only the rows that the post's edit and delete events at the cut wrote: " +
 		"the first rows in edited_at and id order, as many as the post has such events at or after that time " +
 		"(CommentHistoryRowsAtCut, MessageHistoryRowsAtCut).",
-	"search_text_versions": "Only through store.TextVersions.SQL(), the version of each item that held at the cut, " +
-		"which store.TextVersionsAt gives only for a cut the keyword table's fill has reached.",
+	"search_text_versions": "Only the version of each item that held at the cut, which store.TextVersionsAt gives only for a cut " +
+		"the keyword table's fill has reached: through store.TextVersions.SQL(), or, in a meaning arm at a cut, " +
+		"as the version of the highest event_seq of those that started at or before the cut, the same version " +
+		"(api's searchAsOfVersionThen).",
+	"search_text_versions_spec": "Only through store.TextVersions.SQL(), for the rows of search_text_versions it names.",
 }

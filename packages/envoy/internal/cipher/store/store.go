@@ -1,15 +1,15 @@
 // Package store owns the broker's Postgres pool and schema migrations. Its runner shares
 // internal/dispatch/store's rules through internal/pgmigrate: the embedded set is refused whole,
-// before anything is applied, when pgmigrate.Load refuses it, a database whose version table
-// records a version its file does not accept is refused before anything is applied
-// (pgmigrate.Reconcile), and every lock wait a migration makes is bounded by
-// pgmigrate.LockTimeout. Migrate runs two transactions, each under the broker's
-// pg_advisory_xact_lock, so concurrent callers serialize instead of racing on `create table if
-// not exists`: a short one that gives an earlier runner's broker_schema_migrations the identity
-// columns and commits, and one that judges every recorded row and applies every pending
-// migration, recording each with what pgmigrate.Record records of it, and holds the key until it
-// commits. Once they end, it resets the session of the connection they ran on before that
-// connection goes back to the pool.
+// before anything is applied, when pgmigrate.LoadBuilt refuses it or it holds a non-transactional
+// migration, a database whose version table records a version its file does not accept is refused
+// before anything is applied (pgmigrate.Reconcile), and every lock wait a migration makes is
+// bounded by the lock_timeout of the Store's pgmigrate.Locking, pgmigrate.LockTimeout in
+// production. Migrate runs two transactions, each under the broker's pg_advisory_xact_lock, so
+// concurrent callers serialize instead of racing on `create table if not exists`: a short one that
+// gives an earlier runner's broker_schema_migrations the identity columns and commits, and one that
+// judges every recorded row and applies every pending migration, recording each with what
+// pgmigrate.Record records of it, and holds the key until it commits. Once they end, it resets the
+// session of the connection they ran on before that connection goes back to the pool.
 package store
 
 import (
@@ -41,6 +41,14 @@ var migrationFiles embed.FS
 
 type Store struct {
 	Pool *pgxpool.Pool
+
+	// locking is the lock discipline migrate applies the broker's migrations under
+	// (pgmigrate.Locking): the lock_timeout each of its lock waits runs under, and the clock its
+	// pause between attempts and its lock watch run on. Its zero value is production's,
+	// pgmigrate.LockTimeout on clock.Real(), and Open leaves it zero. A test of this package sets
+	// it on the Store it opened: a shorter Timeout, which Postgres counts as it counts
+	// production's, and a fake clock it moves past each pause.
+	locking pgmigrate.Locking
 
 	// mu guards listen, the one-connection pool Listener opens on first use, so two callers
 	// cannot open two of them, and closed, so a dial after Close opens no pool nobody closes.
@@ -228,33 +236,43 @@ const versionTable = "broker_schema_migrations"
 
 // migrate applies every pending migration of fsys in one transaction, on a connection it takes
 // from the pool for itself (Acquire), and resets that connection's session before it gives it back
-// (releaseMigrationConn).
+// (releaseMigrationConn). Every lock wait it makes runs under the Store's Locking (s.locking).
+//
+// It loads fsys with pgmigrate.LoadBuilt, not pgmigrate.Load, and then refuses every migration
+// marked non-transactional before it takes a connection: this runner applies its whole set in one
+// transaction, so it applies no such file, well formed or not. LoadBuilt makes every check Load
+// makes but one, the libpg_query parse of a non-transactional statement, which compiles its
+// WebAssembly module at its first use (about 1.7 s of CPU and 220 MiB of heap) and could only
+// refuse a file that this runner refuses anyway. The embedded set is still held to Load whole by
+// the package's tests, as LoadBuilt asks, and CheckVersions loads it with Load.
 //
 // Each of its two transactions takes the broker's migration lock first (lockAndPin). The first
 // gives a broker_schema_migrations an earlier runner created the identity columns
 // (pgmigrate.EnsureIdentityColumns) and commits: its ALTER TABLE takes ACCESS EXCLUSIVE on the
-// table, Pin's lock_timeout bounds its wait at pgmigrate.LockTimeout (5 s), and the lock is held to
-// that short transaction's commit, so a request that reads the table
-// (requests.writtenBeforeMigration13) waits for the catalog change alone. The catalog change
-// commits whether or not the second transaction then refuses the rows: the columns are nullable,
-// and the release before ignores them. Every statement an earlier runner sends on the table names
-// its columns, so a pod of the release before this one serves beside it while the Deployment rolls,
-// and its rows record no name. A lock wait that outlasts its bound rolls that transaction back and
-// tries it again, as a migration is tried (pgmigrate.RetryVersionTableLockTimeouts), so a boot that
-// starts while a pg_dump holds the table waits it out rather than fail on its first wait.
+// table, Pin's lock_timeout bounds its wait at the Locking's Timeout (pgmigrate.LockTimeout, 5 s,
+// in production), and the lock is held to that short transaction's commit, so a request that
+// reads the table (requests.writtenBeforeMigration13) waits for the catalog change alone. The
+// catalog change commits whether or not the second transaction then refuses the rows: the columns
+// are nullable, and the release before ignores them. Every statement an earlier runner sends on
+// the table names its columns, so a pod of the release before this one serves beside it while the
+// Deployment rolls, and its rows record no name. A lock wait that outlasts its bound rolls that
+// transaction back and tries it again after a pause on the Locking's Clock, as a migration is
+// tried (Locking.RetryVersionTableLockTimeouts), so a boot that starts while a pg_dump holds the
+// table waits it out rather than fail on its first wait.
 //
 // The second creates the table with those columns where there is none, judges every row before it
 // applies anything (pgmigrate.ReconcileRecorded, whose rule pgmigrate.Reconcile states: a refusal
-// rolls the whole transaction back, nothing applied), and applies the pending migrations. It adds
-// the columns again where they are missing, for one case alone: on a fresh database, a pod of the
-// release before can create the table without them between the two transactions, and the ALTER
-// then holds ACCESS EXCLUSIVE until this transaction commits, after the pending migrations. That
-// pod serves at once, so its request's read of the table (requests.writtenBeforeMigration13) waits
-// behind the ALTER until this transaction commits, a wait the pending migrations bound. Each fill
-// is logged once the transaction has committed (pgmigrate.LogFixes). A fresh database commits
-// nothing, its table included, until every migration has applied.
+// rolls the whole transaction back, nothing applied), and applies the pending migrations
+// (Locking.Exec). It adds the columns again where they are missing, for one case alone: on a fresh
+// database, a pod of the release before can create the table without them between the two
+// transactions, and the ALTER then holds ACCESS EXCLUSIVE until this transaction commits, after
+// the pending migrations. That pod serves at once, so its request's read of the table
+// (requests.writtenBeforeMigration13) waits behind the ALTER until this transaction commits, a
+// wait the pending migrations bound. Each fill is logged once the transaction has committed
+// (pgmigrate.LogFixes). A fresh database commits nothing, its table included, until every
+// migration has applied.
 func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
-	migrations, err := pgmigrate.Load(fsys, "migrations")
+	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
 	if err != nil {
 		return fmt.Errorf("migrations refused, none applied: %w", err)
 	}
@@ -268,9 +286,9 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 		return err
 	}
 	defer releaseMigrationConn(ctx, conn)
-	if err := pgmigrate.RetryVersionTableLockTimeouts(ctx, versionTable, func(ctx context.Context) error {
+	if err := s.locking.RetryVersionTableLockTimeouts(ctx, versionTable, func(ctx context.Context) error {
 		return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-			if err := lockAndPin(ctx, tx); err != nil {
+			if err := lockAndPin(ctx, s.locking, tx); err != nil {
 				return err
 			}
 			return pgmigrate.EnsureIdentityColumns(ctx, tx, versionTable, nil)
@@ -282,7 +300,7 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 	// BeginFunc commits when the callback returns nil and rolls the whole set back when it returns
 	// an error, so a failed migration leaves none of the set applied.
 	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if err := lockAndPin(ctx, tx); err != nil {
+		if err := lockAndPin(ctx, s.locking, tx); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `create table if not exists broker_schema_migrations (version integer primary key, applied_at timestamptz not null default now(), `+pgmigrate.IdentityColumns+`)`); err != nil {
@@ -308,7 +326,7 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 			if applied[migration.Version] {
 				continue
 			}
-			if err := pgmigrate.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
+			if err := s.locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 				return err
 			}
 			if err := pgmigrate.Record(ctx, tx, versionTable, migration); err != nil {
@@ -326,19 +344,19 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 
 // lockAndPin takes the broker's migration lock in tx, a transaction-level advisory lock every
 // broker boot takes, so concurrent boots serialize instead of racing on the version table, and
-// then pins tx (pgmigrate.Pin): lock_timeout at LockTimeout, the text settings, and
-// session_authorization, role and search_path at the values that RESET gives them, so every later
-// statement of tx is bounded by LockTimeout and resolves broker_schema_migrations under those
-// values, whatever session the pooled connection brings. Exec pins the transaction again after
-// each migration's statements, so each later insert runs pinned too. The pin comes after the
-// advisory lock and not before it, because lock_timeout bounds the wait for an advisory lock too:
-// a pin before the lock would make a second broker process that starts while another one migrates
-// give up after LockTimeout, where it must wait its turn.
-func lockAndPin(ctx context.Context, tx pgx.Tx) error {
+// then pins tx (locking.Pin): lock_timeout at locking's Timeout (pgmigrate.LockTimeout in
+// production), the text settings, and session_authorization, role and search_path at the values
+// that RESET gives them, so every later statement of tx is bounded by that Timeout and resolves
+// broker_schema_migrations under those values, whatever session the pooled connection brings.
+// Exec pins the transaction again after each migration's statements, so each later insert runs
+// pinned too. The pin comes after the advisory lock and not before it, because lock_timeout bounds
+// the wait for an advisory lock too: a pin before the lock would make a second broker process that
+// starts while another one migrates give up after that Timeout, where it must wait its turn.
+func lockAndPin(ctx context.Context, locking pgmigrate.Locking, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, int64(8330001)); err != nil {
 		return fmt.Errorf("lock migrations: %w", err)
 	}
-	if err := pgmigrate.Pin(ctx, tx); err != nil {
+	if err := locking.Pin(ctx, tx); err != nil {
 		return fmt.Errorf("pin the runner's settings: %w", err)
 	}
 	return nil
@@ -373,12 +391,17 @@ func (s *Store) CheckVersions(ctx context.Context) (*pgmigrate.VersionCheck, err
 // are the values that the reset gives back.
 //
 // The reset and the close run on a context that a cancelled ctx does not cancel, bounded by
-// pgmigrate.LockTimeout as the rest of the runner's waits are. A connection that is already closed,
-// as pgx closes one whose context was cancelled during a statement, goes back to the pool, which
-// destroys it. A connection whose reset fails carries a session that is unknown, so it is taken out
-// of the pool (Hijack) and closed, never given back. migrate's own answer does not change: the set
-// has committed or rolled back already, and the closed connection reaches no later caller. So the
-// failed reset is logged at WARN.
+// pgmigrate.LockTimeout on the wall clock whatever the Store's Locking holds. Neither is a lock
+// wait, so the Locking's Timeout is not their bound, as pgmigrate bounds a lock holder's diagnosis
+// by LockTimeout whatever the Locking's Timeout (diagnoseHolders): a test's shorter Timeout would
+// only cut them short. Nor do they run on the Locking's Clock: their bound guards a transport that
+// has failed, which no test waits out, and on a fake clock that a test never moves it would bound
+// nothing, which is why pgmigrate's lock watch bounds the close of its own connection on the wall
+// clock too. A connection that is already closed, as pgx closes one whose context was cancelled
+// during a statement, goes back to the pool, which destroys it. A connection whose reset fails
+// carries a session that is unknown, so it is taken out of the pool (Hijack) and closed, never
+// given back. migrate's own answer does not change: the set has committed or rolled back already,
+// and the closed connection reaches no later caller. So the failed reset is logged at WARN.
 func releaseMigrationConn(ctx context.Context, conn *pgxpool.Conn) {
 	if conn.Conn().IsClosed() {
 		conn.Release()

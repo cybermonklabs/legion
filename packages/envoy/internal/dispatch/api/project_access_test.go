@@ -104,6 +104,27 @@ func TestProjectAccessOwnerAndGroups(t *testing.T) {
 		}
 	})
 
+	t.Run("project_creation_refuses_a_default_assignee_who_has_not_signed_in", func(t *testing.T) {
+		const preregistered = "preregistered@example.com"
+		if _, err := database.Pool.Exec(t.Context(), `insert into people (email, member_kind, signed_in_at) values ($1, 'full', null)`, preregistered); err != nil {
+			t.Fatal(err)
+		}
+		for _, route := range []struct{ endpoint, key string }{
+			{"/api/v1/projects", "UNSIGNEDV1"},
+			{"/api/v2/projects", "UNSIGNEDV2"},
+		} {
+			input := map[string]string{"key": route.key, "name": route.key, "default_assignee": preregistered}
+			call(t, http.MethodPost, route.endpoint, input, owner, http.StatusBadRequest, "ASSIGNEE_NOT_ALLOWED")
+			var exists bool
+			if err := database.Pool.QueryRow(t.Context(), `select exists(select 1 from projects where key = $1)`, route.key).Scan(&exists); err != nil {
+				t.Fatal(err)
+			}
+			if exists {
+				t.Fatalf("%s created %s despite refusing the default assignee", route.endpoint, route.key)
+			}
+		}
+	})
+
 	t.Run("owner_edits_access_and_person_removal_records_revocation", func(t *testing.T) {
 		path := project(t, "EDIT")
 		writeGroup(t, "crew", owner, []string{other}, "")

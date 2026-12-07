@@ -14,7 +14,6 @@ import { evidenceFor, main } from "../split";
 
 const CUT = "2026-11-05T00:00:00Z";
 
-/** One case, as `corpus.jsonl` holds one, with only the fields the dating rule reads named. */
 function caseRow(caseId: string, answeredAt: string, kind: CaseRow["kind"] = "approval"): CaseRow {
   return {
     caseId,
@@ -47,7 +46,6 @@ function caseRow(caseId: string, answeredAt: string, kind: CaseRow["kind"] = "ap
   };
 }
 
-/** The judged case sits on the training side, so each other case is left out for one reason. */
 const judged = caseRow("judged", "2026-11-04T12:00:00Z");
 const earlier = caseRow("earlier", "2026-11-01T09:00:00Z", "question");
 const sameMoment = caseRow("same-moment", "2026-11-04T12:00:00Z");
@@ -111,21 +109,18 @@ describe("evidenceFor", () => {
   });
 });
 
-/** The directories this file made, each removed by its own exact path. */
 const made: string[] = [];
 
 afterEach(async () => {
   for (const directory of made.splice(0)) await rm(directory, { recursive: true, force: true });
 });
 
-/** One scratch directory under the scratch volume, never under the workspace. */
 async function scratch(): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), "split-"));
   made.push(directory);
   return directory;
 }
 
-/** The five cases of this file, written where `--corpus` reads a corpus back from. */
 async function corpusOnDisk(): Promise<string> {
   const directory = await scratch();
   await writeFile(
@@ -141,7 +136,6 @@ async function corpusOnDisk(): Promise<string> {
   return directory;
 }
 
-/** What one run of the command printed, with the status it returned. */
 async function run(argv: readonly string[]): Promise<{ printed: string; exitCode: number }> {
   const lines: string[] = [];
   const log = spyOn(console, "log").mockImplementation((line?: unknown) => {
@@ -156,7 +150,6 @@ async function run(argv: readonly string[]): Promise<{ printed: string; exitCode
   return { printed: lines.join("\n"), exitCode };
 }
 
-/** The count one line of the readout carries, which is what the two runs are compared on. */
 function allowed(printed: string, label: string): number {
   const read = new RegExp(`${label}\\s+(\\d+)`).exec(printed);
   if (read === null) throw new Error(`the readout carries no ${label} line:\n${printed}`);
@@ -180,8 +173,6 @@ describe("the command's own negative control", () => {
     const control = await run([...argv, "--no-dating-rule"]);
     expect(ruled.exitCode).toBe(0);
     expect(control.exitCode).toBe(0);
-    // One case is answered earlier than the judged one; two more are on the training side but
-    // answered at that same moment or later, which only the control lets through.
     expect(allowed(ruled.printed, "this run allows")).toBe(1);
     expect(allowed(control.printed, "this run allows")).toBe(3);
     expect(ruled.printed).toContain("this run allows          1 (the dating rule)");

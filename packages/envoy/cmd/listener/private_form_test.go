@@ -16,9 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
-	"github.com/sjawhar/envoy/internal/privatebucket"
+	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // The projects of the rows: PRIV, whose key the bucket holds; PUB, which no key names; NEW, whose
@@ -70,7 +72,7 @@ const (
 )
 
 // A listener with no mode flag and no Dispatch stores a closing or private project's messages, and
-// every copy of them, only in the private form private.<P>.<S> (D8 of dispatch://INFRA-6179), on a
+// every copy of them, only in the private form private.<P>.<S>, on a
 // hub that grants the listener the bucket and the private form (listenerPrivateGrant). PRIV's key
 // is in the bucket, so PRIV is private, and PUB's is not. Each row asserts the subject the stream
 // stored each message on, and that the envelope's topic stays S:
@@ -111,24 +113,27 @@ const (
 //     lane in either form (bus.RoleLane), so "stored" for this row reads as "published";
 //   - handoff: the hand-off of a send naming PRIV to a stopped Legion agent is stored on private.
 //     PRIV.notifications.legion.priv.agents.<session>, and the listener's own durable acknowledges
-//     it unread and relays it to no session, as it does the public hand-off of a send naming none;
+//     it unread and relays it to no session, as it does the public hand-off of a send naming none,
+//     while a session that sees PRIV follows the hand-off's subject with a consumer that holds
+//     neither, so only the hand-off rule (isLegionHandoffSubject) keeps the durable from reading it;
 //   - closing_key_arrives: a publish of NEW is stored public until NEW's key is put, then private;
 //   - watch_silent_fails_closed: with the probe's answers held and the view's clock moved past
-//     privatebucket.FailClosedAfter, a publish of a project and a send naming a project are 503
-//     private_projects_unconfirmed, and a team publish is 200;
+//     privatebucket.FailClosedAfter, a publish of a project and a send naming a project, PRIV's
+//     and PUB's alike, are 503 private_projects_unconfirmed and the stream stores nothing of them,
+//     and a team publish is 200;
 //   - project_made_public: once PRIV's key is deleted, the next publish of PRIV is stored public;
 //   - bucket_created_with_key: on a hub with no bucket, a publish of NEW is stored public; once
 //     the bucket is created holding NEW's key, the view applies the key within
 //     privatebucket.ProbeEvery of the creation (beyond the time this process was held up, and
 //     testwait.LateSlack for the view's read), and a publish of NEW made then is stored private.
 //
-// The negative control is the writers' one decision, inForm, made to keep every subject public:
-// every row but stream_carries_private_families (the stream's own subjects) and
+// The negative control is the writers' one decision, projectAnswer.form, made to keep every
+// subject public: every row but stream_carries_private_families (the stream's own subjects) and
 // watch_silent_fails_closed (the view's fail-closed answer) fails.
 func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true, roleLane: true, knownSessions: true})
-	privateValue := privatebucket.NewProject(privateFormPrivate, nil, []string{privateFormPerson, privateFormHeir})
+	privateValue := rig.projectValue(privateFormPrivate, nil, []string{privateFormPerson, privateFormHeir})
 	revision := rig.putValue(t, privateValue)
 	rig.startView(t)
 	rig.awaitApplied(t, revision)
@@ -490,7 +495,7 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 	t.Run("handoff", func(t *testing.T) {
 		rig.withLegionAgent(t, legionagents.Entry{
 			SessionID: privateFormStopped, LegionProject: "priv", Issue: privateFormStoppedIssue, Role: "implementer",
-			RoleToken: legionagents.RoleToken("priv", privateFormStoppedIssue, "implementer"), Title: "Legion implementer · " + privateFormStoppedIssue,
+			RoleToken: legionclaim.RoleToken("priv", privateFormStoppedIssue, "implementer"), Title: "Legion implementer · " + privateFormStoppedIssue,
 			Harness: "omp", StartedAt: "2026-11-28T03:00:00Z",
 		})
 		public := listenerwire.LegionHandoffSubject("priv", privateFormStopped)
@@ -514,6 +519,28 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 			}
 			last = handed.seq
 		}
+		// A session that sees PRIV follows the hand-off's subject, in a row stored straight into the
+		// bucket as an earlier build's write left one (storeRawRow: no write of this build stores
+		// such a topic), and its record names a consumer start past every message the stream will
+		// hold: the durable's read of who needs a message (durableNeedsDelivery) would hand each
+		// hand-off on to be read, so only the hand-off rule, in each form, keeps the durable from
+		// reading it.
+		follower := "ses_pf_handoff_follower"
+		rig.register(t, rig.token(follower, privateFormPerson, privateFormPrivate), follower)
+		storeRawRow(t, rig.deps.registry, rig.harness.client, follower, public)
+		entry, err := rig.harness.sessions.Get(follower)
+		if err != nil {
+			t.Fatalf("read the record of %s: %v", follower, err)
+		}
+		entry.ConsumerStart = 1 << 40
+		if err := rig.harness.sessions.Put(follower, entry); err != nil {
+			t.Fatalf("write the record of %s: %v", follower, err)
+		}
+		testwait.Eventually(t, "the listener's copies to read "+follower+" as following the hand-off with a consumer that holds none of it", func() bool {
+			cached, err := rig.harness.sessions.Get(follower)
+			followers := rig.deps.registry.Match(privateRigMachine, public)
+			return err == nil && cached.ConsumerStart == 1<<40 && slices.ContainsFunc(followers, func(interest store.Interest) bool { return interest.SessionID == follower })
+		})
 		logs := rig.bindDurable(t, "private-form-handoff", private, public)
 		awaitDurableState(t, rig.harness.client, "private-form-handoff", 0, last)
 		for _, line := range []string{"listener received", "listener decode failed"} {
@@ -528,15 +555,14 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 		before := rig.lastSeq(t)
 		event := publish(t, notice, "a publish of NEW before its key", nil)
 		requireTopicStoredOnce(t, rig, before, "a publish of NEW with no key", event, notice, notice)
-		rig.awaitApplied(t, rig.putValue(t, privatebucket.NewProject(privateFormNew, nil, nil)))
+		rig.awaitApplied(t, rig.putValue(t, rig.projectValue(privateFormNew, nil, nil)))
 		event = publish(t, notice, "a publish of NEW once its key is put", nil)
 		requireTopicStoredOnce(t, rig, before, "a publish of NEW once its key is put", event, contracts.PrivateSubject(privateFormNew, notice), notice)
 	})
 
 	t.Run("watch_silent_fails_closed", func(t *testing.T) {
-		release := rig.holdConfirmations(t)
-		rig.clock.advance(privatebucket.FailClosedAfter + time.Second)
-		testwait.Eventually(t, "the view to fail closed", func() bool { return !rig.view.current() })
+		release := rig.failClosed(t)
+		before := rig.lastSeq(t)
 		for _, request := range []struct {
 			what   string
 			path   string
@@ -546,7 +572,8 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 		}{
 			{"a publish of PRIV", "/v1/messages/publish", publishFields(privateFormSender, "notifications.legion.priv.PRIV-1", "past the bound"), http.StatusServiceUnavailable, "private_projects_unconfirmed"},
 			{"a send naming PRIV", "/v1/messages/send", sendFields(privateFormSender, privateFormTarget, "past the bound", privateFormPrivate), http.StatusServiceUnavailable, "private_projects_unconfirmed"},
-			{"a team publish", "/v1/messages/publish", publishFields(privateFormSender, "notifications.team.pf-alpha", "past the bound"), http.StatusOK, ""},
+			{"a publish of PUB", "/v1/messages/publish", publishFields(privateFormSender, "notifications.legion.pub.PUB-1", "past the bound"), http.StatusServiceUnavailable, "private_projects_unconfirmed"},
+			{"a send naming PUB", "/v1/messages/send", sendFields(privateFormSender, privateFormTarget, "past the bound", privateFormPublic), http.StatusServiceUnavailable, "private_projects_unconfirmed"},
 		} {
 			answer := rig.post(t, senderToken, request.path, request.body)
 			requireStatus(t, answer, request.status, request.what+" with the view failed closed")
@@ -554,6 +581,11 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 				t.Fatalf("%s with the view failed closed answered code %q, want %q", request.what, code, request.code)
 			}
 		}
+		if stored := rig.storedSince(t, before); len(stored) != 0 {
+			t.Fatalf("the stream stored %v while the view had failed closed, want nothing of the refused publishes and sends", subjectsOf(stored))
+		}
+		team := rig.post(t, senderToken, "/v1/messages/publish", publishFields(privateFormSender, "notifications.team.pf-alpha", "past the bound"))
+		requireStatus(t, team, http.StatusOK, "a team publish with the view failed closed")
 		release()
 		rig.awaitCurrent(t)
 	})
@@ -588,7 +620,7 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 		meter := testwait.StartStallMeter(t)
 		created := time.Now()
 		fresh.createBucket(t)
-		revision := fresh.putValue(t, privatebucket.NewProject(privateFormNew, nil, nil))
+		revision := fresh.putValue(t, fresh.projectValue(privateFormNew, nil, nil))
 		fresh.awaitApplied(t, revision)
 		// The view asks a missing bucket again every privatebucket.ProbeEvery, so it opens the new
 		// bucket within that, and its read of the bucket, from a hub in this process, takes far less

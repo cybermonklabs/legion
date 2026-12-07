@@ -198,7 +198,7 @@ func (s *server) writeNearCopyCheck(ctx context.Context, q queryer, row nearCopy
 // as unrecorded and writes that create's row in its own transaction (writeNearCopyCheck), which
 // replaces the refused row if the refusal's insert landed after all.
 func (s *server) recordNearCopyRefusal(ctx context.Context, row nearCopyCheckRow, check *nearCopyCheck) bool {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nearCopyRecordTimeout)
+	ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), nearCopyRecordTimeout)
 	defer cancel()
 	if err := s.writeNearCopyCheck(ctx, s.deps.Store.Pool, row, check); err != nil {
 		slog.Warn("dispatch: the near-copy refusal's record was not written, so the create goes in unrecorded",
@@ -219,7 +219,7 @@ func (s *server) recordNearCopyCheck(ctx context.Context, row nearCopyCheckRow, 
 		return
 	}
 	write := func(ctx context.Context) error { return s.writeNearCopyCheck(ctx, s.deps.Store.Pool, row, check) }
-	first, cancel := context.WithTimeout(context.WithoutCancel(ctx), nearCopyRecordTimeout)
+	first, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), nearCopyRecordTimeout)
 	err := write(first)
 	cancel()
 	if err == nil {
@@ -256,6 +256,17 @@ func scanNearCopyCheck(row pgx.Row, check *model.NearCopyCheck) error {
 		&check.Parent, &check.Issue, &check.Candidates, &check.RefuseScore, &check.NudgeScore,
 		&check.BuildCommit, &check.ReadMS, &check.ReadStage, &check.Spec,
 	)
+}
+
+// maskNearCopyParents sets to null each parent of checks that the request's viewer does not see
+// (maskHiddenIssues), in one read through q: a create may name a parent of another project, which
+// a reader of the check's own project need not see.
+func maskNearCopyParents(ctx context.Context, q queryer, checks []model.NearCopyCheck) error {
+	parents := make([]**string, len(checks))
+	for index := range checks {
+		parents[index] = &checks[index].Parent
+	}
+	return maskHiddenIssues(ctx, q, parents...)
 }
 
 // getNearCopyChecks answers GET /api/v1/near-copy-checks: model.NearCopyChecksPage, the rows of
@@ -338,6 +349,11 @@ func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 		next := page.Checks[limit-1].ID
 		page.NextAfter = &next
 	}
+	rows.Close()
+	if err := maskNearCopyParents(r.Context(), pool, page.Checks); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, page)
 }
 
@@ -372,8 +388,10 @@ func (s *server) getNearCopyCheck(w http.ResponseWriter, r *http.Request) {
 // one near-copy check answers, or pgx.ErrNoRows where no row has that id.
 func readNearCopyCheck(ctx context.Context, q queryer, id string) (model.NearCopyCheck, error) {
 	var check model.NearCopyCheck
-	err := scanNearCopyCheck(q.QueryRow(ctx, `
+	if err := scanNearCopyCheck(q.QueryRow(ctx, `
 		select `+nearCopyCheckColumns+`, spec from near_copy_checks where id = $1::uuid
-	`, id), &check)
-	return check, err
+	`, id), &check); err != nil {
+		return check, err
+	}
+	return check, maskHiddenIssues(ctx, q, &check.Parent)
 }

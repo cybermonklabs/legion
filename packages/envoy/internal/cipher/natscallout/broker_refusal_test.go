@@ -27,6 +27,7 @@ import (
 // the first row is refused project_access_unknown; check the member kind before it, and the second
 // row is refused member_kind_unknown; the test fails naming that label.
 func TestARefusalOfTheBrokersTokenBeforeAnyAnswerIsNamedSo(t *testing.T) {
+	t.Parallel()
 	refused := func(context.Context, string, string) (projectaccess.Answer, error) {
 		return projectaccess.Answer{}, dispatchread.ErrBrokerRefused
 	}
@@ -52,7 +53,7 @@ func TestARefusalOfTheBrokersTokenBeforeAnyAnswerIsNamedSo(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			now := time.Now()
-			services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}}
+			services := []config.NATSService{{Kind: config.NATSDaemon, Account: inCluster(pubDaemonAccount)}}
 			tokens := map[string]platformToken{"token": {account: pubDaemonAccount, issued: now, expiry: now.Add(time.Hour)}}
 			var logged bytes.Buffer
 			deps := refreshedDeps(t, Deps{

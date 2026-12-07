@@ -30,7 +30,7 @@ func TestOnlyDispatchCountsLiveDevboxTokens(t *testing.T) {
 		expires                    time.Time
 	}{
 		{"box-priv", oauthwire.ProjectScopePerson, "PRIV", true, true, personExpiry},
-		{"restricted-box-priv", oauthwire.ProjectScopeNamed, "PRIV", true, true, restrictedExpiry},
+		{"restricted-box-priv", oauthwire.ProjectScopePerson, "PRIV", true, true, restrictedExpiry},
 		{"consented-acme-priv", oauthwire.ProjectScopeConsented, "ACME PRIV", true, true, consentedExpiry},
 		{"operator-entry-priv", oauthwire.ProjectScopeNamed, "PRIV", true, false, ignoredExpiry},
 		{"revoked-priv", oauthwire.ProjectScopePerson, "PRIV", false, true, ignoredExpiry},
@@ -85,7 +85,7 @@ func TestOnlyDispatchCountsLiveDevboxTokens(t *testing.T) {
 		}
 	}
 
-	assertCount("PRIV", 4, narrowedExpiry, "only the live developer-box tokens that list PRIV count, including the restricted member's named token")
+	assertCount("PRIV", 4, narrowedExpiry, "only the live developer-box tokens that list PRIV count, including the restricted member's token")
 	assertCount("NONE", 0, time.Time{}, "no token lists NONE")
 	for _, bad := range []struct{ query, why string }{
 		{"", "the query omits project"},
@@ -117,9 +117,9 @@ func TestOnlyDispatchCountsLiveDevboxTokens(t *testing.T) {
 	if _, err := ts.Store.Pool.Exec(ctx, `update oauth_access_tokens set expires_at = now() - interval '1 second' where signature = 'box-priv'`); err != nil {
 		t.Fatalf("expire the person token: %v", err)
 	}
-	assertCount("PRIV", 1, restrictedExpiry, "expiring the person token leaves only the restricted member's named token")
+	assertCount("PRIV", 1, restrictedExpiry, "expiring the person token leaves only the restricted member's token")
 	if _, err := ts.Store.Pool.Exec(ctx, `update oauth_access_tokens set expires_at = now() - interval '1 second' where signature = 'restricted-box-priv'`); err != nil {
-		t.Fatalf("expire the restricted member's named token: %v", err)
+		t.Fatalf("expire the restricted member's token: %v", err)
 	}
 	assertCount("PRIV", 0, time.Time{}, "expiring the last live developer-box token leaves no count or expiry")
 }

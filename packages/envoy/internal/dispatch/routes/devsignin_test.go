@@ -44,7 +44,7 @@ func newDevSignInRouterWithPeople(t *testing.T, serverURL string, sessions *memo
 	}
 	standInEventLog(ctx, 0)
 	handler, background := New(ctx)
-	t.Cleanup(background.Wait)
+	cleanupRouterBackground(t, background)
 	return handler, people
 }
 
@@ -375,7 +375,7 @@ func TestDevSignInIsNotMountedByDefault(t *testing.T) {
 		t.Fatalf("build context: %v", err)
 	}
 	handler, background := New(ctx)
-	t.Cleanup(background.Wait)
+	cleanupRouterBackground(t, background)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, devSignInRequest(t, devSignInOrigin+"/auth/_dev/signin?login=alice"))
 	if response.Code != http.StatusNotFound || errorCodeOf(t, response) != "NOT_FOUND" {

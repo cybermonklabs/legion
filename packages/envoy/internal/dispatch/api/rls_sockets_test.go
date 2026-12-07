@@ -164,12 +164,12 @@ func (w *socketWorld) sessionActsIn(t *testing.T, session, project string) {
 }
 
 // viewerStatements counts the statements recorder saw that set a viewer's settings (plan D2,
-// storetest.ViewerSettingsStatement): the first statement of every read and write the request
+// store.ViewerSettingsStatement): the first statement of every read and write the request
 // pool runs under a viewer.
 func viewerStatements(recorder *storetest.StatementRecorder) int {
 	count := 0
 	for _, statement := range recorder.Statements() {
-		if storetest.ViewerSettingsStatement(statement) {
+		if store.ViewerSettingsStatement(statement) {
 			count++
 		}
 	}

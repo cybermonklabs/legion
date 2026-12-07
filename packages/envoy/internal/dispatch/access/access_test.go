@@ -2,7 +2,6 @@ package access
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"maps"
 	"os"
@@ -18,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
 // The people and projects of verification v15's seed, plus the group case R2 adds. PUB is public
 // and PRIV private; OTHER is private and lists only the group crew, whose members are dave, a
@@ -211,6 +210,7 @@ func TestCredentialSeesAgreesWithTheSQLRule(t *testing.T) {
 func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 	for name, fragment := range map[string]string{
 		"PersonSeesProjectSQL":       store.PersonSeesProjectSQL("$1", "$2", "p"),
+		"ClaimedSessionHiddenSQL":    store.ClaimedSessionHiddenSQL("$1"),
 		"VisibleProjectsSQL":         VisibleProjectsSQL(),
 		"ProjectClause":              ProjectClause("p.key", "$1"),
 		"OpenClause":                 OpenClause("$1"),
@@ -226,6 +226,10 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"RoleProjectClause":          RoleProjectClause("p.key", "$1"),
 		"HiddenPrivateProjectClause": HiddenPrivateProjectClause("p.key", "$1"),
 		"PartyClause":                PartyClause("n.parties", "$1"),
+		"SessionSeesProjectClause":   SessionSeesProjectClause("s.id", "p"),
+		"SightListSQL":               SightListSQL("s.id", "p"),
+		"SightMayWithholdSQL":        SightMayWithholdSQL("p"),
+		"SessionSightSQL":            SessionSightSQL,
 		"ClosedToDeveloperBoxesSQL":  ClosedToDeveloperBoxesSQL("p"),
 	} {
 		if !strings.HasPrefix(fragment, Marker+name+" */") {
@@ -234,25 +238,11 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 	}
 }
 
-// viewerArg is the jsonb a statement binds a viewer as, in the shape "Contracts / K2, the
-// visibility argument" names (the author is no clause's concern).
+// viewerArg is the jsonb a statement binds a viewer as, the visibility argument
+// (VisibilityArgument), so every clause test reads the production encoding.
 func viewerArg(t *testing.T, viewer model.Viewer) []byte {
 	t.Helper()
-	data, err := json.Marshal(map[string]any{
-		"person": nullable(viewer.Person), "session": nullable(viewer.Session), "open": viewer.Open,
-		"all": viewer.All, "sees": viewer.Sees, "private": viewer.AnyPrivate,
-	})
-	if err != nil {
-		t.Fatalf("encode viewer: %v", err)
-	}
-	return data
-}
-
-func nullable(value string) any {
-	if value == "" {
-		return nil
-	}
-	return value
+	return VisibilityArgument(viewer)
 }
 
 // The callers TestTheClausesOverTheSeededCallers reads the clauses for, by their names in
@@ -309,7 +299,10 @@ func passes(callers ...string) map[string]bool {
 // ses_pub. Carol's token that lists PRIV reads every row carol reads, and bob's token that lists
 // PRIV every row bob reads.
 // A conversation that names no party (null parties, an empty list, a direct message whose
-// node Dispatch does not hold) passes no viewer but the server's while a project is private.
+// node Dispatch does not hold) passes no viewer but the server's while a project is private, and
+// so does one that holds a NULL party, beside the viewer's own person or not.
+// A broadcast's stored author is folded to its canonical login before it is compared with the
+// viewer's person, so bob reads his own broadcast stored in another spelling of his login.
 //
 // A conversation is its sessions' content, so every session party must pass SessionContentClause
 // too, the agent view's rule. ses_pub, tied to alice, who sees no private project, and ses_priv,
@@ -358,6 +351,8 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 			('role', 'legion-priv-planner', 'held_by', 'session', 'ses_pub', now(), '{}', 0),
 			('role', 'mixed-architect', 'held_by', 'session', 'ses_priv', now(), '{}', 0),
 			('role', 'mixed-architect', 'held_by', 'session', 'ses_pub', now(), '{}', 0);
+		insert into broadcasts (id, author, body, delivery) values
+			('00000000-0000-4000-8000-0000000000b1', '{"kind": "user", "id": " Bob@Other.Example "}', 'A note to no session yet.', 'btw');
 	`); err != nil {
 		t.Fatalf("seed sessions and roles: %v", err)
 	}
@@ -417,6 +412,14 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 		{"PartyClause of an empty list of parties", PartyClause("$2::text[]", "$1"), []string{}, passes(), openAnd()},
 		{"PartyClause of a direct message whose node Dispatch does not hold", PartyClause(MessagePartiesSQL("$2::text"), "$1"),
 			"00000000-0000-4000-8000-0000000000d1", passes(), openAnd()},
+		// A NULL party is one no viewer but the server's sees once a project is private, its own
+		// party beside it or not, and an open viewer reads it while none is (R9).
+		{"PartyClause of bob and a null party", PartyClause("array_append($2::text[], null::text)", "$1"), []string{"person:" + bob}, passes(), openAnd()},
+		{"PartyClause of a null party alone", PartyClause("array_append($2::text[], null::text)", "$1"), []string{}, passes(), openAnd()},
+		// Bob's broadcast, sent to no session yet, whose author is stored in another spelling of
+		// his login: the clause folds it (dispatch_canonical_login), as the message rule does, so
+		// bob and his token read it beside every open viewer.
+		{"BroadcastClause of bob's broadcast stored in another spelling", BroadcastClause("$2::uuid", "$1"), "00000000-0000-4000-8000-0000000000b1", everyone, everyone},
 	}
 	read := func(who string, viewer model.Viewer, p probe) bool {
 		t.Helper()

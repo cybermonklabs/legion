@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -189,7 +190,7 @@ func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 
 	prober := rig.client
 	logger := logging.NewWithWriter("prober", &bytes.Buffer{})
-	if !probeSessionConnection(t.Context(), prober, session, logger) {
+	if !probeSessionConnection(t.Context(), clock.Real(), prober, session, logger) {
 		t.Fatal("the probe of a session whose socket subscribes its relay subject read stopped, want connected")
 	}
 	client.none(500*time.Millisecond, "the connection probe")
@@ -200,7 +201,7 @@ func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 	waitFor(t, "the replica to drop the socket's subscription", func() bool {
 		return rig.client.Connection().NumSubscriptions() == held
 	})
-	if probeSessionConnection(t.Context(), prober, session, logger) {
+	if probeSessionConnection(t.Context(), clock.Real(), prober, session, logger) {
 		t.Fatal("the probe of a session whose socket closed read connected, want stopped")
 	}
 }
@@ -302,7 +303,7 @@ func TestAnOpenSocketClosesByTheBrokersAnswer(t *testing.T) {
 // with no token through: the second offers no subprotocol either, so it is refused 401 before the
 // subprotocol's 400, which only serve's own check of the caller does; a token naming another
 // session is refused 403 before the upgrade, with
-// sessionNotBound's line (control: the token's own session opens); a client that offers no
+// brokerSessionNotBound's line (control: the token's own session opens); a client that offers no
 // envoy-relay.v1 is refused 400; an upgrade whose Origin is another host's is refused 403, as a
 // page of another origin would send (control: an Origin of the listener's own host opens); a fifth
 // socket of one session is refused 429 (control: the fourth opens); and a socket the listener
@@ -332,7 +333,7 @@ func TestARelaySocketUpgradeIsRefusedAsTheWireSays(t *testing.T) {
 		t.Fatalf("an upgrade of %s with %s's token = %v (%s), want 403", other, session, err, describeUpgrade(response))
 	}
 	if logged := rig.logs.String(); !strings.Contains(logged, "listener: broker token acts as another session") || !strings.Contains(logged, other) {
-		t.Fatalf("the refusal wrote no sessionNotBound line naming %s:\n%s", other, logged)
+		t.Fatalf("the refusal wrote no brokerSessionNotBound line naming %s:\n%s", other, logged)
 	}
 
 	if _, response, err := rig.dialAs(t, session, rig.upgradeHeader(t, session, token)); err == nil || response == nil || response.StatusCode != http.StatusBadRequest {
@@ -1169,7 +1170,7 @@ func TestANonEdgeListenerServesNoRelaySocket(t *testing.T) {
 	t.Parallel()
 	routes := http.NewServeMux()
 	logger := logging.NewWithWriter("not-edge", &bytes.Buffer{})
-	registerV1Routes(routes, &listenerDeps{}, "not-edge", logger)
+	registerV1Routes(routes, &listenerDeps{delivery: allPublicDelivery()}, "not-edge", logger)
 	server := httptest.NewServer(apiAuth(listenerAPIAuth{logger: logger}, routes))
 	t.Cleanup(server.Close)
 	const session = "ses_not_on_an_edge"

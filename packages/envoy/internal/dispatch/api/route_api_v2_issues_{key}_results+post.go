@@ -14,7 +14,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"of one of its ancestors', by block id or, where a block id is not unique in that set, by its canonical " +
 			"reference (409 CHECK_AMBIGUOUS); any other is 400 UNKNOWN_CHECK, and a check CI proves 409 " +
 			"CHECK_PROVED_BY_CI. role is optional and never stored: the stored role is the role the recording session " +
-			"holds on {key}, as the Legion daemon last published it (GET /api/v2/issues/{key}/role-holder-set), and " +
+			"holds on {key}, as the Legion daemon last published it (GET /api/v2/issues/{key}/role-holder-session-set), and " +
 			"the empty string for a session that holds none and for a person. While the project of {key} records " +
 			"proven sessions (PATCH /api/v2/projects/<project>), a session's role is taken only from a credential " +
 			"that proves that session, and a credential that proves no session, such as the shared token, records " +
@@ -36,7 +36,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"linked read did not answer. A result at the commit of a linked or an attributed pull request's repository " +
 			"keeps that repository, which GET /api/v2/issues/{key}/checks compares it in. " +
 			"A closed issue takes a result only for an after_merge or default_branch check " +
-			"(409 ISSUE_CLOSED). A check reworded by a document version at each of the two attempts this write makes " +
+			"(409 ISSUE_CLOSED). A pass of a before_merge check states the negative control that would have caught " +
+			"its failure: one whose negative_control is empty or whitespace alone is 400 NEGATIVE_CONTROL_REQUIRED, " +
+			"naming the field and the check's block id, asked after the closed-issue refusal; a pass of an " +
+			"after_merge or default_branch check and any fail may leave it empty. A check reworded by a document " +
+			"version at each of the two attempts this write makes " +
 			"is 409 CHECK_CONTENDED with Retry-After: 1, and nothing recorded: read the check and retry. Answers 201, " +
 			"line the pull-request body line the result implies, and appends result.recorded on the " +
 			"check's issue; the answer carries role_notice where the request named a role, saying which role " +

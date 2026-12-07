@@ -6,17 +6,16 @@ import {
   wordsAreAddress,
   wordsFormatting,
   wordsPieceUnder,
-} from "@legion/contracts";
-import { documentFromJSON } from "@legion/proof-editor/document-json";
-import type { SoftBreaks } from "@legion/proof-editor/headless";
+} from "@legion/contracts/dispatch-mentions";
 import type {
-  Attrs,
-  DOMOutputSpec,
   DOMSerializer,
   Mark,
-  Node as ProseMirrorNode,
+  ProseMirrorNode,
+  RenderSpecWithAttrs,
   Schema,
-} from "prosemirror-model";
+} from "@legion/proof-editor/display";
+import { documentFromJSON } from "@legion/proof-editor/document-json";
+import type { RawHtml, SoftBreaks } from "@legion/proof-editor/headless";
 import { useLayoutEffect, useState } from "react";
 
 import type { DisplayTree } from "../../api/types";
@@ -29,33 +28,29 @@ import { keyMayNameIssue } from "./project-keys";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
+  issueOfRoute,
   nodeRouteFromHref,
   referenceHref,
   referenceRouteFromHref,
   shortForm,
 } from "./routes";
-import { readTextReferences, type TextReference } from "./text-references";
+import { readTextReferences, type TextReference, type TextReferenceForm } from "./text-references";
 import { rememberUpTo, type WorkerJob, WorkerQueue } from "./worker-queue";
 
-/** What a single newline inside a paragraph becomes, chosen per parse: `"space"` (the document
- *  default, hard-wrapped Markdown is one paragraph) or `"line"` (text whose author meant its
- *  lines as lines, a model's streamed turn in the live view). The engine's own type. */
-export type { SoftBreaks };
-
 /**
- * `DOMSerializer.renderSpec` with the attribute object prosemirror-model's own serializer passes
- * it. Upstream's signature is `renderSpec(doc, structure, xmlNS = null, blockArraysIn)`, and
- * `blockArraysIn` is what makes it refuse a spec array that came out of an attribute object
- * (`suspiciousAttributes`), the guard a node's own `toDOM` is held to everywhere else.
- * prosemirror-model 1.25.11 declares only the first three in `dist/index.d.ts`, so the fourth is
- * passed through this one named type rather than at each call (sjawhar/legion#2519).
+ * The two parse policies, each chosen per parse and each the engine's own type.
+ *
+ * `SoftBreaks` is what a single newline inside a paragraph becomes: `"space"` (the document
+ * default, hard-wrapped Markdown is one paragraph) or `"line"` (text whose author meant its
+ * lines as lines, a model's streamed turn in the live view).
+ *
+ * `RawHtml` is what raw HTML in a source becomes. Neither policy throws over it and neither
+ * draws it as HTML: a block of raw HTML is drawn as a paragraph of the same characters and an
+ * inline tag-shaped span as an atom of its own text. They differ in the HTML comment alone -
+ * `"refuse"` (the document default) keeps it as its author wrote it, and `"text"` (a comment,
+ * message or reply body) draws it as nothing, as GitHub draws it.
  */
-export type RenderSpecWithAttrs = (
-  doc: Document,
-  structure: DOMOutputSpec,
-  xmlNS: string | null,
-  blockArraysIn: Attrs
-) => { dom: HTMLElement; contentDOM?: HTMLElement };
+export type { RawHtml, SoftBreaks };
 
 /**
  * The one headless Proof engine every Markdown-bearing surface parses with - `MarkdownBody` for a
@@ -66,11 +61,9 @@ export type RenderSpecWithAttrs = (
  */
 export interface MarkdownEngine {
   readonly serializer: DOMSerializer;
-  /** `DOMSerializer.renderSpec`, which opens one node where the serializer would write it whole,
-   *  for the painter that fills an element a batch at a time (`MarkdownBody`,
-   *  `paintBlockInSlices`). It is a static of that class, and this module names the class as a
-   *  type alone: everything written against prosemirror-model's own classes is built in the
-   *  chunk the engine loads with, so the first route parses none of them
+  /** `DOMSerializer.renderSpec` opens a node in `MarkdownBody`'s `appendNode`, called by
+   *  `buildBlockInSlices`, where the serializer would write it whole. The static method comes
+   *  from the engine chunk so the first route does not parse prosemirror-model's classes
    *  (`markdown-serializer.ts`). */
   readonly renderSpec: RenderSpecWithAttrs;
   /** The schema this engine parses with, which the parse worker is built from too: what turns
@@ -97,8 +90,11 @@ export interface MarkdownEngine {
    * deepest the parser nests them (`directive-container.ts`), so none of them throws. A
    * CommonMark raw-HTML span or block (a bare tag-shaped substring outside a code span or fence,
    * e.g. `<img src=x>`) parses as an `html` node holding its literal characters, a block of HTML
-   * inside a paragraph of its own; a mark span of a kind this schema does not carry has no node,
-   * so the parser still throws for one. HTML-like text inside a code span or fence parses
+   * inside a paragraph of its own, under either raw-HTML policy; a mark span of a kind this
+   * schema does not carry has no node, so the parser still throws for one. The policies differ
+   * in the HTML comment alone: under `rawHtml: "refuse"`, the default a document takes, it is
+   * kept as its author wrote it, and under `"text"`, which every body renderer passes, it draws
+   * as nothing, as GitHub draws it. HTML-like text inside a code span or fence parses
    * safely as literal text, so nothing is escaped beforehand: escaping the whole source
    * regardless of context would print literal backslashes around any
    * code span or fence containing something tag-shaped. Reference-style links and images
@@ -115,7 +111,7 @@ export interface MarkdownEngine {
    * default: outside a document no server wrote it, so a body's `:::ask{state="answered" …}`
    * reads as the open decision its author wrote, never as an answer nobody recorded.
    */
-  parse(markdown: string, softBreaks?: SoftBreaks): ProseMirrorNode | undefined;
+  parse(markdown: string, softBreaks?: SoftBreaks, rawHtml?: RawHtml): ProseMirrorNode | undefined;
 }
 
 type HeadlessModule = typeof import("@legion/proof-editor/headless");
@@ -126,7 +122,7 @@ let headlessModule: Promise<HeadlessModule> | undefined;
  *  when the page fetched a schema from whichever server answered and two versions could meet. */
 let loadingEngine: Promise<MarkdownEngine> | undefined;
 /** The engine the newest resolved load produced: what a body renders with synchronously. The
- *  engine serves every soft-break policy (the policy is a parse argument), and a parse that
+ *  engine serves every pair of parse policies (each is a parse argument), and a parse that
  *  throws no longer evicts it - the headless editor drops only its own refused parser. */
 let readyEngine: MarkdownEngine | undefined;
 
@@ -221,10 +217,11 @@ interface ParsedAnswer {
 interface SentBody extends WorkerJob {
   /** The engine its answer becomes a document of, and that parses it here if the worker cannot. */
   readonly engine: MarkdownEngine;
-  /** Its entry in the answer cache, and its place in the queue: the schema version, the
-   *  soft-break policy and the source. */
+  /** Its entry in the answer cache, and its place in the queue: the soft-break policy, the
+   *  raw-HTML policy and the source. */
   readonly key: string;
   readonly markdown: string;
+  readonly rawHtml: RawHtml;
   readonly softBreaks: SoftBreaks;
 }
 
@@ -238,7 +235,7 @@ const answers = new Map<string, ParsedAnswer>();
 function parseOnThePage(body: SentBody): ParsedAnswer {
   const answer: ParsedAnswer = {
     openMermaidFence: undefined,
-    parsed: body.engine.parse(body.markdown, body.softBreaks),
+    parsed: body.engine.parse(body.markdown, body.softBreaks, body.rawHtml),
   };
   rememberUpTo(answers, ANSWER_LIMIT, body.key, answer);
   return answer;
@@ -314,6 +311,7 @@ const parseQueue = new WorkerQueue<SentBody, ParsedBody, ParsedAnswer>({
     worker.postMessage({
       id,
       markdown: body.markdown,
+      rawHtml: body.rawHtml,
       softBreaks: body.softBreaks,
     } satisfies ParseRequest);
   },
@@ -367,6 +365,7 @@ function renderLoaded(
   markdown: string,
   tree: DisplayTree | undefined,
   softBreaks: SoftBreaks,
+  rawHtml: RawHtml,
   render: (rendering: MarkdownRendering) => void,
   { keepAPostedParse = false }: RenderWithEngineOptions
 ): () => void {
@@ -382,16 +381,17 @@ function renderLoaded(
     render({
       engine,
       openMermaidFence: undefined,
-      parsed: engine.parse(markdown, softBreaks),
+      parsed: engine.parse(markdown, softBreaks, rawHtml),
       pending: false,
     });
     return () => undefined;
   }
-  // The soft-break policy and the source are what a parse reads - the manifest is this build's
+  // The two parse policies and the source are what a parse reads - the manifest is this build's
   // own and cannot change under a page (`compiledBlockSchema`) - so one answer serves every
-  // later render of the same two: a new decision card, paint or decorate pass repaints the body
-  // it already has rather than asking for it again.
-  const key = `${softBreaks}\u0000${markdown}`;
+  // later render of the same three: a new decision card, paint or decorate pass repaints the
+  // body it already has rather than asking for it again. A policy left out of the key would
+  // serve a body parsed under one of them to a caller that asked for the other.
+  const key = `${softBreaks}\u0000${rawHtml}\u0000${markdown}`;
   const cached = answers.get(key);
   if (cached !== undefined) {
     // Reading an answer keeps it: what the cache drops is the body read longest ago, never one
@@ -410,7 +410,7 @@ function renderLoaded(
   render({ engine, openMermaidFence: undefined, parsed: undefined, pending: true });
   return parseQueue.wait(
     key,
-    () => ({ engine, key, markdown, softBreaks }),
+    () => ({ engine, key, markdown, rawHtml, softBreaks }),
     ({ openMermaidFence, parsed }) => {
       render({ engine, openMermaidFence, parsed, pending: false });
     },
@@ -475,7 +475,7 @@ export function drawWithEngine(
 /**
  * Renders a body through the shared engine: `tree`, the reading Go made of a stored text, drawn
  * as it stands; or, for a text Dispatch does not store and so sent no tree for, `markdown`
- * parsed here under the soft-break policy `softBreaks`.
+ * parsed here under the soft-break policy `softBreaks` and the raw-HTML policy `rawHtml`.
  *
  * A stored text is drawn in the layout phase of the commit that mounts it where a load has
  * already resolved, whatever its length: drawing reads no markdown, so neither the page's own
@@ -507,11 +507,12 @@ export function renderWithEngine(
   markdown: string,
   tree: DisplayTree | undefined,
   softBreaks: SoftBreaks,
+  rawHtml: RawHtml,
   render: (rendering: MarkdownRendering) => void,
   options: RenderWithEngineOptions = {}
 ): () => void {
   if (readyEngine !== undefined) {
-    return renderLoaded(readyEngine, markdown, tree, softBreaks, render, options);
+    return renderLoaded(readyEngine, markdown, tree, softBreaks, rawHtml, render, options);
   }
   let cancelAnswer: (() => void) | undefined;
   if (tree === undefined && parsesInTheWorker(markdown)) {
@@ -524,7 +525,7 @@ export function renderWithEngine(
       render({ engine: undefined, openMermaidFence: undefined, parsed: undefined, pending: false });
       return;
     }
-    cancelAnswer = renderLoaded(engine, markdown, tree, softBreaks, render, options);
+    cancelAnswer = renderLoaded(engine, markdown, tree, softBreaks, rawHtml, render, options);
   });
   return () => {
     cancelLoad();
@@ -534,20 +535,27 @@ export function renderWithEngine(
 
 /** `.dispatch-markdown` in styles.css overrides Tailwind Typography's fixed palette, heading
  * scale and font size, so a rendered body takes the surrounding text's size and colour. */
-export const markdownClassName =
-  "dispatch-markdown prose prose-sm prose-slate break-words dark:prose-invert";
+export const markdownClassName = "dispatch-markdown prose prose-sm break-words";
 
 /** What one reference a projected text writes resolved to, under its `dispatch://` reference
- *  (`MarkdownHeadline.addresses`): `name`, what the reference reads as standing on its own - its
- *  target's current name, or undefined where Dispatch answered that its target does not exist or
- *  exists with no name of its own, where it reads as the words its author wrote (R8) - and
- *  `mention`, what a party's mention of it reads as, undefined where the mention keeps its
- *  author's words. An issue's name is its title alone, which the projection writes after its key
- *  (`standingName`), so a surface that sets the key apart reads the title alone. A reference the
- *  lookup does not answer has not been read yet. */
+ *  (`MarkdownHeadline.addresses`): `name`, what the reference reads as standing on its own as its
+ *  address - its target's current name, or undefined where Dispatch answered that its target does
+ *  not exist or exists with no name of its own, where it reads as the words its author wrote
+ *  (R8) - `pointer`, what it reads as where the text points at it by words that are no address
+ *  of it, a bare key or a `#id` (`TextReferenceForm`), and `mention`, what a party's mention of it
+ *  reads as, undefined where the mention keeps its author's words. Only an address reads a post
+ *  as its citation (`useReferenceLabel`), so a `#id` reads the ask it names by its question, and
+ *  `pointer` is `name` for every target but a post. An issue's name is its title, which the
+ *  projection never writes: once its issue is read, an issue reference reads as its key alone
+ *  (`standingName`), as a rendered body draws the key beside the issue's status mark
+ *  (`RefLink`). `status` is an issue's status where its read answered one, which the projection
+ *  never writes either and a surface that draws the status mark draws
+ *  (`issue-page/RowText.tsx`). A reference the lookup does not answer has not been read yet. */
 export interface ReferenceName {
   readonly name: string | undefined;
+  readonly pointer: string | undefined;
   readonly mention: string | undefined;
+  readonly status?: string;
 }
 
 /** What each reference a projected text writes resolved to, by its `dispatch://` reference: a
@@ -557,15 +565,18 @@ export interface ReferenceNameLookup {
   get(reference: string): ReferenceName | undefined;
 }
 
-/** The words `answer` names a reference to `route` by standing on its own: an issue's key and
- *  then its title, as a link to an issue reads (`RefLink`), and any other target's name.
- *  Undefined where it names none. */
+/** The words `answer` names a reference to `route` by standing on its own, as the text wrote
+ *  it (`written`): an issue - its own address or a tab of its page (`issueOfRoute`) - by its key
+ *  alone, once its issue is read, with no status and no title, as a link to an issue reads in
+ *  plain words, and any other target by its name, or where the text points at it by words that
+ *  are no address of it, by its `pointer`. Undefined where it names none. */
 function standingName(
   route: DispatchReferenceRoute,
-  answer: ReferenceName | undefined
+  answer: ReferenceName | undefined,
+  written: TextReferenceForm
 ): string | undefined {
-  const name = answer?.name;
-  return name === undefined || route.kind !== "issue" ? name : `${route.key} ${name}`;
+  const name = written === "address" ? answer?.name : answer?.pointer;
+  return name === undefined ? undefined : (issueOfRoute(route) ?? name);
 }
 
 /** What a caller knows of the references a projected text writes: what each one resolved to
@@ -691,7 +702,7 @@ function nameReferences(
     const name =
       naming.readsNone === true
         ? undefined
-        : standingName(target.route, naming.names.get(target.reference));
+        : standingName(target.route, naming.names.get(target.reference), found.form);
     if (name !== undefined) references.named.push(target.reference);
     const drawn =
       naming.readsNone === true && found.form === "address" && found.text.startsWith("dispatch://")
@@ -743,7 +754,7 @@ function linkDrawn(
     return href.startsWith("dispatch://") ? shortForm(route) : undefined;
   }
   const answer = naming.names.get(reference);
-  const name = reads === "mention" ? answer?.mention : standingName(route, answer);
+  const name = reads === "mention" ? answer?.mention : standingName(route, answer, "address");
   if (name !== undefined) references.named.push(reference);
   return name;
 }
@@ -973,7 +984,9 @@ export interface MarkdownHeadline {
  * (`BroadcastSends.tsx`) — and it is also a stored text whose answer carries no tree: a caller
  * that did not ask for one, or a server that has not rolled, which a deploy serving two builds
  * puts in front of one dashboard (`reference-target.ts`). It is read only where `tree` is
- * absent, and it is parsed, as everything about such a text is.
+ * absent, and it is parsed, as everything about such a text is - as a body (`rawHtml: "text"`),
+ * so a title made from one holding the `<!-- legion: … -->` footer reads the words before it
+ * and nothing of the comment, and other raw HTML reads as the characters the body itself shows.
  *
  * `naming` is what a caller has resolved for the references the last projection answered; a
  * caller that leaves it out reads every reference as written. A title drawn over one record's
@@ -1027,6 +1040,7 @@ export function useMarkdownHeadline(
       markdown,
       undefined,
       firstLine ? "line" : "space",
+      "text",
       ({ parsed, pending }) => {
         // A long body's headline waits for the worker rather than reading as its own source,
         // and the headline left in place would be the one a frame before it produced.

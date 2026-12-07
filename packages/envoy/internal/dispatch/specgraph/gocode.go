@@ -25,9 +25,6 @@ type GoCode struct {
 	found map[string]pkgTests
 }
 
-// pkgTests is how many top-level tests of each name the test files of one package declare, the
-// first test file by name that declares each name and that a build constraint leaves out of the
-// package, or why they could not be read.
 type pkgTests struct {
 	count    map[string]int
 	excluded map[string]string
@@ -78,10 +75,6 @@ func (g *GoCode) Find(t Test) (int, error) {
 	return p.count[name], p.err
 }
 
-// tests is how many top-level funcs of each name, with the signature that go test runs, the test
-// files that go list lists for the package at path declare, package p and package p_test both,
-// and the first test file by name that declares each name among the files that a build
-// constraint leaves out of the package (IgnoredGoFiles).
 func (g *GoCode) tests(path string) pkgTests {
 	// "--" ends go's flags, so a path that starts with "-" is a path that go refuses, never a flag.
 	cmd := exec.Command("go", "list", "-json=Dir,TestGoFiles,XTestGoFiles,IgnoredGoFiles", "--", path)
@@ -114,7 +107,6 @@ func (g *GoCode) tests(path string) pkgTests {
 		return pkgTests{err: fmt.Errorf("specgraph: go list %s in %s listed %d packages, not one", path, g.Dir, len(pkgs))}
 	}
 	fset := token.NewFileSet()
-	// declared is each name of a test that the file declares.
 	declared := func(file string) ([]string, error) {
 		parsed, err := parser.ParseFile(fset, filepath.Join(pkgs[0].Dir, file), nil, parser.SkipObjectResolution)
 		if err != nil {

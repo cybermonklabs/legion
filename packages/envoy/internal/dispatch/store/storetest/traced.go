@@ -157,9 +157,10 @@ func RequireNoStatementsBecause(t testing.TB, counter *StatementCounter, window 
 }
 
 // StatementRecorder records the SQL of every statement run on the pool it traces (Traced): each
-// statement sent on its own, and each statement of a request pool's pipeline (RequestPipeline),
-// its begin, the viewer's settings and its commit among them, as a request pool sent them each on
-// its own before it pipelined them. A batch of any other sender it records nothing of.
+// statement sent on its own, and each statement of a request pool's pipeline
+// (store.RequestPipeline), its begin, the viewer's settings and its commit among them, as a request
+// pool sent them each on its own before it pipelined them. A batch of any other sender it records
+// nothing of.
 type StatementRecorder struct {
 	mu  sync.Mutex
 	sql []string
@@ -175,7 +176,7 @@ func (r *StatementRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, da
 func (r *StatementRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func (r *StatementRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	if _, pipelined := RequestPipeline(data.Batch); !pipelined {
+	if _, pipelined := store.RequestPipeline(data.Batch); !pipelined {
 		return ctx
 	}
 	r.mu.Lock()

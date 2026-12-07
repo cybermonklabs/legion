@@ -17,6 +17,7 @@ import (
 // inside the window, and stores the forward once however often it is sent (its Nats-Msg-Id). On a
 // subject no stream captures and nobody subscribes it returns ErrForwardNotStored.
 func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) {
+	t.Parallel()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -34,7 +35,7 @@ func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) 
 	}
 	const window = 2 * time.Second
 	subject := contracts.LegacyAgentSubject("ses_serving_port")
-	var acks []bus.StoredAck
+	var acks []contracts.StoredAck
 	for range 2 {
 		started := time.Now()
 		forward, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window)
@@ -152,6 +153,7 @@ func TestAWindowRequestRefusesAForwardWithoutAMsgID(t *testing.T) {
 // for real: the server's traffic is frozen, so the client stays CONNECTED, buffers the publish,
 // and its flush waits for a PONG that cannot come until the window runs out.
 func TestStartRequestStoredToIsBoundedByItsWindowWhenTheFlushTimesOut(t *testing.T) {
+	t.Parallel()
 	srv, uri := startNATS(t)
 	client, err := bus.ConnectOwningStream([]string{uri})
 	if err != nil {

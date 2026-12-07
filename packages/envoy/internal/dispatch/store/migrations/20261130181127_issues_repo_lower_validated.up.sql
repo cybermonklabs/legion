@@ -1,0 +1,26 @@
+-- 20261130181127_issues_repo_lower_validated.up.sql — validates issues_repo_lower, the check that issues.repo is lower case (INFRA-6168).
+--
+-- dispatch_repo_visible (20261128165628_row_security_functions) compares a repository without
+-- case by the lower case form of the name it is given, and relies on both columns it reads
+-- holding that form: projects.default_repo by its own check, and issues.repo by issues_repo_lower.
+-- 20261130181114_issues_repo_lower adds that check not valid, so from then on Postgres refuses
+-- every row an insert or an update writes with a repository that is not lower case. This
+-- migration validates it: Postgres reads every row of issues and marks the check validated once
+-- no row breaks it, so every stored row holds the rule too.
+--
+-- It is a migration of its own because a migration is one transaction, which holds every lock it
+-- takes until it commits. In 20261130181114's transaction the read would run under the ACCESS
+-- EXCLUSIVE its add constraint takes on issues, and every read and write of an issue would wait
+-- for the whole read: the rule a check is added not valid for (cmd/dispatch/README.md, "Database
+-- migrations"). Alone, validate constraint takes SHARE UPDATE EXCLUSIVE on issues, which no read
+-- or write of an issue waits for, under the runner's lock_timeout.
+--
+-- The read is not catalog-only, so the census holds issues to its table size limit. The census
+-- counts the rows the check refuses, the issues whose repository is not lower case: one fails the
+-- validation, and the boot with it, and the repair is then a migration that lowers those rows
+-- first. Every writer of the release before this one already stores the lower case form (api's
+-- parseIssueRepo through refs.ExternalRepo, then renamedRepo, and the boot's rename pass, whose
+-- rename targets store.ReadRepoRenames lowers), so that release runs beside the check unchanged,
+-- and rollback is an image rollback.
+
+alter table public.issues validate constraint issues_repo_lower;

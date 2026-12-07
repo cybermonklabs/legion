@@ -106,19 +106,14 @@ import {
  * that cache is a build artefact of the round, outside the checkout and committed by nobody.
  */
 
-/** How many judgements each case and arm gets where no `--k` says otherwise. */
 const DEFAULT_JUDGEMENTS = 5;
 
-/** How many judgements are in flight at once where no `--concurrency` says otherwise. */
 const DEFAULT_CONCURRENCY = 8;
 
-/** How often the run says where it has got to, on stderr. */
 const PROGRESS_MS = 30_000;
 
-/** Every judgement this invocation planned, over the arms it named, has an answered row. */
 const EXIT_FINISHED = 0;
 
-/** The probe failed, so no arm was asked. */
 const EXIT_PROBE_FAILED = 1;
 
 /** The round could not start at all. */
@@ -155,9 +150,7 @@ Exit status: 0 when every judgement this invocation planned was answered, 1 when
 failed, 2 when it could not run, and 10 when judgements it planned are left, which means run it
 again.`;
 
-/** One arm: a recipe, a model, the endpoint that serves it, and the slices it scores. */
 export interface Arm {
-  /** The name `--only` takes and every row carries. */
   name: string;
   recipe: RecipeName;
   model: string;
@@ -166,7 +159,6 @@ export interface Arm {
   slices: readonly SliceName[];
 }
 
-/** One model of the round: the key its arms are named by, and where it is called. */
 interface Model {
   key: string;
   model: string;
@@ -180,7 +172,6 @@ const MODELS: readonly Model[] = [
   { key: "jev", model: "jev-latest", endpoint: "jev" },
 ];
 
-/** The twelve arms of the round: the four recipes over the three models. */
 export const ARMS: readonly Arm[] = Object.values(RECIPES).flatMap((recipe) =>
   MODELS.map((model) => ({
     name: `${recipe.name}-${model.key}`,
@@ -196,7 +187,6 @@ export class ArmsError extends CannotRunError {
   override readonly name = "ArmsError";
 }
 
-/** The round cannot start over these cases. */
 export class RoundError extends CannotRunError {
   override readonly name = "RoundError";
 }
@@ -206,7 +196,6 @@ export class ProbeError extends Error {
   override readonly name = "ProbeError";
 }
 
-/** One case of the scored set: the row, and which slice it was drawn into. */
 export interface ScoredCase {
   row: CaseRow;
   slice: SliceName;
@@ -217,22 +206,17 @@ export interface ScoredCase {
 export interface CaseEvidence {
   /** The documents of the request, at the version it named. */
   documents: readonly ReplayedDocument[];
-  /** The issue's title, which heads the rendering. */
   issueTitle: string | null;
-  /** The nearest training cases, for the recipes that carry examples. Null where none are. */
   nearest: NearestAnswer | null;
 }
 
-/** What one probe call measured, which is the shape and the size the round then runs at. */
 export interface ProbeRecord {
   endpoint: Endpoint;
   arm: string;
   model: string;
-  /** The model the probe's answer says served it, and null where it named none. */
   servedModel: string | null;
   caseId: string;
   promptBytes: number;
-  /** What came back: the labels chosen, and whether the endpoint reported its own numbers. */
   chosen: string[];
   hasProbabilities: boolean;
   hasConfidence: boolean;
@@ -246,13 +230,11 @@ export interface ProbeRecord {
   faultDetail: string | null;
 }
 
-/** A count of faults with one example of what they said, which is what a reader acts on. */
 export interface FaultCount {
   count: number;
   example: string | null;
 }
 
-/** What one round did, printed at the end and written as `round.json`. */
 export interface RoundSummary {
   startedAt: string;
   finishedAt: string;
@@ -267,11 +249,8 @@ export interface RoundSummary {
   arms: string[];
   models: string[];
   judgements: {
-    /** This invocation's arms, times their cases, times `--k`. */
     planned: number;
-    /** How many calls this run made. */
     asked: number;
-    /** How many of those planned judgements hold an answered row, this run's or an earlier. */
     answered: number;
     left: number;
   };
@@ -284,43 +263,32 @@ export interface RoundSummary {
   probes: ProbeRecord[];
 }
 
-/** What a round is asked to score, and under what bounds. */
 export interface RoundPlan {
-  /** Where `rows.jsonl`, `round.json` and the evidence cache go. */
   out: string;
   arms: readonly Arm[];
   cases: readonly ScoredCase[];
   judgements: number;
   concurrency: number;
-  /** How many seconds the run has before it stops cleanly, and null for no deadline. */
   deadlineSeconds: number | null;
-  /** The file the distilled and both recipes read. */
   distillationPath: string | null;
-  /** Whether one call per endpoint is made before the arms are asked. */
   probe: boolean;
-  /** Whether the run stops after that probe. */
   probeOnly: boolean;
 }
 
 /** What the round reads the world through, so a test can hand it hand-written answers. */
 export interface RoundDeps {
-  /** The documents, the title and the neighbours of one case, built once and cached. */
   evidenceOf(scored: ScoredCase): Promise<CaseEvidence>;
   askClaude(ask: ClaudeAsk): Promise<ModelAnswer>;
   askJev(ask: JevAsk): Promise<ModelAnswer>;
-  /** The clock the deadline and the row stamps are read from. */
   now(): number;
-  /** Where the progress lines go. */
   log(line: string): void;
 }
 
-/** What one round answered: its summary, and the exit status the command takes from it. */
 export interface RoundResult {
   summary: RoundSummary;
   exitCode: number;
 }
 
-/** The flags, as the command reads them. */
 interface Flags {
   corpus: string;
   slices: string;
@@ -336,7 +304,6 @@ interface Flags {
   maxCases: number | null;
 }
 
-/** The seed of one judgement: the case, the arm and the index, and nothing else. */
 export function seedOf(caseId: string, arm: string, judgement: number): number {
   return createHash("sha256")
     .update(`${caseId}\n${arm}\n${judgement}`, "utf8")
@@ -344,7 +311,6 @@ export function seedOf(caseId: string, arm: string, judgement: number): number {
     .readUInt32BE(0);
 }
 
-/** `items` in the order `seed` decides, by a Fisher-Yates walk of that one stream. */
 export function inSeedOrder<T>(items: readonly T[], seed: number): T[] {
   const ordered = [...items];
   const next = randomStream(seed);
@@ -357,21 +323,14 @@ export function inSeedOrder<T>(items: readonly T[], seed: number): T[] {
   return ordered;
 }
 
-/** The key of one judgement, which is what `rows.jsonl` holds exactly one row for. */
 export function rowKey(arm: string, caseId: string, judgement: number): string {
   return `${arm}\u0000${caseId}\u0000${judgement}`;
 }
 
-/**
- * The rows written so far, one per (arm, case, judgement). A row for a key the file already
- * holds replaces that key's row, by rewriting the file, so a faulted judgement asked again
- * leaves one row and never two.
- */
 export class RowStore {
   private readonly path: string;
   private readonly rows = new Map<string, JudgementRow>();
   private writing: Promise<void> = Promise.resolve();
-  /** Whether a rewrite is queued and has not started, so another would write the same bytes. */
   private rewriteQueued = false;
 
   private constructor(path: string) {
@@ -402,22 +361,15 @@ export class RowStore {
     return store;
   }
 
-  /**
-   * Whether this judgement has a row that answered, which is the one a resume skips. A row read
-   * back with no served model, or with another model than its arm's, reads as the `model`
-   * fault (`rowOf` in `round-io.ts`), so a resume asks it again.
-   */
   answered(key: string): boolean {
     const row = this.rows.get(key);
     return row !== undefined && row.fault === null;
   }
 
-  /** Every row the file holds, in the order their keys were first written. */
   all(): JudgementRow[] {
     return [...this.rows.values()];
   }
 
-  /** One row, appended where its key is new and written over its key where it is not. */
   async put(row: JudgementRow): Promise<void> {
     const key = rowKey(row.arm, row.caseId, row.judgement);
     const replaces = this.rows.has(key);
@@ -442,7 +394,6 @@ export class RowStore {
     await this.writing;
   }
 
-  /** The whole file written again from the rows held, through a temporary file and a rename. */
   private async rewrite(): Promise<void> {
     const text = this.all()
       .map((row) => `${JSON.stringify(row)}\n`)
@@ -453,7 +404,6 @@ export class RowStore {
   }
 }
 
-/** The arms of a `--arms` file, which replaces the twelve built in. */
 export function armsOf(parsed: unknown, where: string): Arm[] {
   const entries = Array.isArray(parsed) ? parsed : listOf(recordOf(parsed)?.arms);
   if (entries.length === 0) {
@@ -503,7 +453,6 @@ export function armsOf(parsed: unknown, where: string): Arm[] {
   return arms;
 }
 
-/** The arms a `--only` keeps, in the order it names them. */
 export function armsOnly(arms: readonly Arm[], only: readonly string[]): Arm[] {
   if (only.length === 0) return [...arms];
   const kept: Arm[] = [];
@@ -519,7 +468,6 @@ export function armsOnly(arms: readonly Arm[], only: readonly string[]): Arm[] {
   return kept;
 }
 
-/** The cases one arm scores: the scored set in its own order, kept to the slices the arm names. */
 export function casesOfArm(arm: Arm, cases: readonly ScoredCase[]): ScoredCase[] {
   return cases.filter((scored) => arm.slices.includes(scored.slice));
 }
@@ -549,7 +497,6 @@ export function assertSameCases(arms: readonly Arm[], cases: readonly ScoredCase
   if (wanted.length === 0) throw new ArmsError("the arms name slices holding no case");
 }
 
-/** The labels as Jev's named choices: a name it answers, the label it stands for, and why. */
 function choicesOf(row: CaseRow): JevChoice[] {
   const choices: JevChoice[] = [];
   const taken = new Set<string>();
@@ -602,7 +549,6 @@ export async function promptOf(
   });
 }
 
-/** One prompt put to the arm's own endpoint. */
 async function askArm(
   arm: Arm,
   row: CaseRow,
@@ -622,12 +568,6 @@ async function askArm(
   });
 }
 
-/**
- * One judgement's row, with its served model read (`servedFieldsOf`) and its fault detail
- * scrubbed before it is written. The row keeps the labels the answer chose, whatever the fault:
- * a Jev answer that named no model keeps its choice beside the `model` fault, while `askClaude`
- * reads no label from an answer another model gave, so such a gateway row holds none.
- */
 function rowOfAnswer(
   arm: Arm,
   scored: ScoredCase,
@@ -667,11 +607,6 @@ function rowOfAnswer(
   };
 }
 
-/**
- * An answer's served model, and its fault and scrubbed detail once the served model is read: an
- * answer without a fault whose served model is not its arm's (`servedModelFaultOf`) is the
- * `model` fault, whatever asking function gave it.
- */
 function servedFieldsOf(
   arm: Arm,
   answer: ModelAnswer
@@ -689,7 +624,6 @@ function servedFieldsOf(
   };
 }
 
-/** One more fault of this name, keeping the first detail it carried as the example. */
 function countFault(counts: Map<string, FaultCount>, name: string, detail: string | null): void {
   const held = counts.get(name);
   if (held === undefined) {
@@ -700,12 +634,10 @@ function countFault(counts: Map<string, FaultCount>, name: string, detail: strin
   if (held.example === null) held.example = detail;
 }
 
-/** The faults this run saw, by kind and by arm, each with the first detail it carried. */
 class Faults {
   readonly byKind = new Map<string, FaultCount>();
   readonly byArm = new Map<string, FaultCount>();
 
-  /** Counts one fault, and answers whether its kind is one this run had not seen before. */
   add(kind: FaultKind, arm: string, detail: string | null): boolean {
     const fresh = !this.byKind.has(kind);
     countFault(this.byKind, kind, detail);
@@ -720,7 +652,6 @@ class Faults {
   }
 }
 
-/** A line every `PROGRESS_MS`, and the call that stops it. */
 function everyProgress(deps: RoundDeps, line: () => string): () => void {
   const timer = setInterval(() => {
     deps.log(line());
@@ -731,7 +662,6 @@ function everyProgress(deps: RoundDeps, line: () => string): () => void {
   };
 }
 
-/** How long, in the words a reader of a progress line reads at a glance. */
 function duration(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1_000));
   const hours = Math.floor(seconds / 3_600);
@@ -741,14 +671,12 @@ function duration(ms: number): string {
   return `${seconds}s`;
 }
 
-/** One fault detail on one line, scrubbed again and bounded, as a printed line carries it. */
 function oneLine(detail: string | null): string {
   if (detail === null) return "(no detail)";
   const flat = scrubSecrets(detail).replace(/\s+/g, " ").trim();
   return flat.length > PROGRESS_DETAIL_CHARS ? `${flat.slice(0, PROGRESS_DETAIL_CHARS)}...` : flat;
 }
 
-/** One judgement of one arm over one case, as the round walks them. */
 interface Task {
   arm: Arm;
   scored: ScoredCase;
@@ -756,7 +684,6 @@ interface Task {
   key: string;
 }
 
-/** How large one case's documents are, which is what "the largest case" is read by. */
 function sizeOf(scored: ScoredCase, evidence: ReadonlyMap<string, CaseEvidence>): number {
   const held = evidence.get(scored.row.caseId);
   if (held === undefined) return 0;
@@ -765,7 +692,6 @@ function sizeOf(scored: ScoredCase, evidence: ReadonlyMap<string, CaseEvidence>)
   return bytes;
 }
 
-/** The one probe call of one endpoint, at the case `probeEndpoints` chose as the largest. */
 async function probeEndpoint(
   arm: Arm,
   scored: ScoredCase,
@@ -868,7 +794,6 @@ async function probeEndpoints(
   return records;
 }
 
-/** How many judgements of each arm have no answered row, which is what a resume would ask. */
 function leftByArm(plan: RoundPlan, store: RowStore): Map<string, number> {
   const left = new Map<string, number>();
   for (const arm of plan.arms) {
@@ -883,7 +808,6 @@ function leftByArm(plan: RoundPlan, store: RowStore): Map<string, number> {
   return left;
 }
 
-/** One progress line: what is done, what is left, how fast, and when it would finish. */
 function progressLine(
   asked: number,
   tasks: number,
@@ -939,7 +863,6 @@ function summaryOf(
   const retrieval: Record<string, { routes: Record<string, number>; excluded: number }> = {};
   const byKindFaults = new Map<string, FaultCount>();
   const byArmFaults = new Map<string, FaultCount>();
-  // Every judgement this invocation planned that the store does not answer, by arm.
   const left = leftByArm(plan, store);
   const answered = planned - [...left.values()].reduce((total, count) => total + count, 0);
   for (const row of store.all()) {
@@ -977,10 +900,6 @@ function summaryOf(
   };
 }
 
-/**
- * The round itself: the evidence built once per case and held to `assertNoLeak`, the probe, and
- * then every judgement of every arm that has no answered row yet.
- */
 export async function runRound(plan: RoundPlan, deps: RoundDeps): Promise<RoundResult> {
   assertSameCases(plan.arms, plan.cases);
   const startedAt = deps.now();
@@ -1013,8 +932,6 @@ export async function runRound(plan: RoundPlan, deps: RoundDeps): Promise<RoundR
   try {
     await pool(needed, plan.concurrency, async (scored) => {
       const one = await deps.evidenceOf(scored);
-      // The per-case guard: `renderChecked` throws `LeakError` here, before any arm is asked,
-      // over a case whose rendering carries the answer it is judged on.
       renderChecked(scored.row, one.documents, "assert-no-leak", { issueTitle: one.issueTitle });
       evidence.set(scored.row.caseId, one);
       built += 1;
@@ -1091,7 +1008,6 @@ export async function runRound(plan: RoundPlan, deps: RoundDeps): Promise<RoundR
   return { summary, exitCode: summary.finished ? EXIT_FINISHED : EXIT_UNFINISHED };
 }
 
-/** The summary as the command prints it. */
 function summaryLines(summary: RoundSummary): string[] {
   const lines: string[] = [];
   const slices = Object.entries(summary.cases.bySlice)
@@ -1145,11 +1061,6 @@ function summaryLines(summary: RoundSummary): string[] {
   return lines;
 }
 
-/**
- * The cache of one case, or null where there is none of this case at this version, or where
- * the one there holds too few examples. A miss is no failure here: the runner reads the
- * evidence again and writes it over whatever was there.
- */
 async function readCache(
   out: string,
   caseId: string,
@@ -1183,7 +1094,6 @@ async function readCache(
   };
 }
 
-/** The evidence of one case: the cache where it holds, and a Dispatch read where it does not. */
 async function cachedEvidenceOf(
   scored: ScoredCase,
   out: string,
@@ -1229,7 +1139,6 @@ async function cachedEvidenceOf(
   return { documents: replayed.documents, issueTitle, nearest };
 }
 
-/** The scored cases of a draw: the fit, report and anchor slices, in the order they were drawn. */
 async function scoredCasesOf(slices: string, corpus: Corpus): Promise<ScoredCase[]> {
   const path = slicesPath(slices);
   const drawn = await readSlices(path);
@@ -1256,7 +1165,6 @@ async function scoredCasesOf(slices: string, corpus: Corpus): Promise<ScoredCase
   return cases;
 }
 
-/** The cut the draw was made at, which the retrieval's dating rule reads. */
 async function cutOf(slices: string): Promise<string> {
   const path = drawPath(slices);
   const draw = await readDraw(path);
@@ -1332,7 +1240,6 @@ function readFlags(argv: readonly string[]): Flags {
   };
 }
 
-/** The round as the command runs it: the real corpus, the real draw and the real endpoints. */
 async function round(flags: Flags): Promise<number> {
   const corpus = await readCorpus(flags.corpus);
   const out = await outDirectory(flags.out);
@@ -1415,8 +1322,6 @@ async function main(argv: readonly string[]): Promise<number> {
       console.error(`${error.name}: ${error.message}`);
       return EXIT_PROBE_FAILED;
     }
-    // ProbeError is answered above and takes its own status; every other expected class means
-    // the round could not run.
     if (error instanceof CannotRunError) {
       console.error(`${error.name}: ${error.message}`);
       return EXIT_CANNOT_RUN;

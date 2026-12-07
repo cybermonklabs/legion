@@ -276,7 +276,7 @@ func TestAHeldPhasePromptWhoseAgentIsStreamingAtNoTurnKeepsItsTurnAndConfirms(t 
 	if lines := h.logs.lines("supervise: timer"); len(lines) != 0 {
 		t.Fatalf("timer errors = %v, want none: onTurnTimer allows StateWorking", lines)
 	}
-	if lines := h.logs.lines("outside"); len(lines) != 0 {
+	if lines := h.logs.lines(errOutsideRow.Error()); len(lines) != 0 {
 		t.Fatalf("outside-row errors = %v, want none", lines)
 	}
 	h.wantState(StateWorking)

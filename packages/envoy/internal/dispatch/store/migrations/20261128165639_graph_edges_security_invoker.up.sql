@@ -13,4 +13,4 @@
 -- census answers 0. Rollback is an image rollback: the release before this one reads the view as
 -- the owner, whose row security is off.
 
-alter view public.graph_edges set (security_invoker = on);
+alter view public.graph_edges set (security_invoker = true);

@@ -26,9 +26,6 @@ import (
 	"unicode/utf8"
 )
 
-// foundTest is a test the check names: the file it is declared in, its line and its name, and a
-// note, which says how it breaks the rule or, for a test that keeps it by running alone, gives the
-// reason its first line gives.
 type foundTest struct {
 	file string
 	line int
@@ -36,7 +33,6 @@ type foundTest struct {
 	note string
 }
 
-// at is where the test is declared, and its name.
 func (f foundTest) at() string {
 	return f.file + ":" + strconv.Itoa(f.line) + " " + f.name
 }
@@ -184,8 +180,6 @@ func testParam(fn *ast.FuncDecl) (*ast.Ident, bool) {
 	return params[0].Names[0], true
 }
 
-// callsParallelFirst is whether the first statement of body calls Parallel on param, the test's
-// own *testing.T, parenthesised or not.
 func callsParallelFirst(param *ast.Ident, body *ast.BlockStmt) bool {
 	if param == nil || len(body.List) == 0 {
 		return false
@@ -229,7 +223,6 @@ func callsParallel(param *ast.Ident, body *ast.BlockStmt) bool {
 	return found
 }
 
-// isParallelOf is whether expr is the selector Parallel on param, parenthesised or not.
 func isParallelOf(param *ast.Ident, expr ast.Expr) bool {
 	selector, ok := ast.Unparen(expr).(*ast.SelectorExpr)
 	if !ok || selector.Sel.Name != "Parallel" {
@@ -239,7 +232,6 @@ func isParallelOf(param *ast.Ident, expr ast.Expr) bool {
 	return ok && receiver.Name == param.Name
 }
 
-// declares is whether fn declares a parameter named name.
 func declares(fn *ast.FuncType, name string) bool {
 	for _, field := range fn.Params.List {
 		for _, n := range field.Names {

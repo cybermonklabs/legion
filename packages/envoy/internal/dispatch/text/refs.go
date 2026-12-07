@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 )
@@ -235,8 +236,6 @@ func spanReference(body string, start, end int) string {
 	return trimReference(raw)
 }
 
-// linkAddress is raw up to its first `)` that no `(` before it in raw opened, or all of raw where
-// every `)` closes one: a link's address read from the first byte after its `(`.
 func linkAddress(raw string) string {
 	depth := 0
 	for at := range len(raw) {
@@ -257,23 +256,45 @@ func linkAddress(raw string) string {
 // that close emphasis and strikethrough around it (GFM's autolinks drop the same characters,
 // keeping them inside a link), and a closing parenthesis that opens nowhere in the reference. It
 // counts the parentheses once and walks back from the end, so a run of closers costs one pass.
+// Each byte it reads is added to trimmedBytes where it is read: by each count (countIn), and by
+// the walk back, which adds every byte it stepped over once it ends.
 func trimReference(raw string) string {
-	opened, closed := strings.Count(raw, "("), strings.Count(raw, ")")
-	end := len(raw)
+	opened, closed := countIn(raw, "("), countIn(raw, ")")
+	end, walked := len(raw), 0
+walk:
 	for ; end > 0; end-- {
+		walked++
 		switch raw[end-1] {
 		case '.', ',', ';', ':', '!', '?', '*', '_', '~':
 		case ')':
 			if opened >= closed {
-				return raw[:end]
+				break walk
 			}
 			closed--
 		default:
-			return raw[:end]
+			break walk
 		}
 	}
-	return ""
+	trimmedBytes.Add(uint64(walked))
+	return raw[:end]
 }
+
+// countIn is strings.Count(s, substr), adding every byte of s it reads to trimmedBytes, so a trim
+// that counted again for each byte it dropped would add the span again each time.
+func countIn(s, substr string) int {
+	trimmedBytes.Add(uint64(len(s)))
+	return strings.Count(s, substr)
+}
+
+// trimmedBytes counts what trimWork answers.
+var trimmedBytes atomic.Uint64
+
+// trimWork is how many bytes trimReference has read, in all, since the process started: each
+// span once for each parenthesis count it makes, and every byte its walk back steps over. It is
+// what holds the trim to one pass over a closing run (TestExtractTrimsALongClosingRunInLinearTime),
+// where a trim that counted the parentheses again for every byte it dropped read a 1 MiB run in 13
+// to 26 seconds.
+func trimWork() uint64 { return trimmedBytes.Load() }
 
 // ReferenceAt is the reference that starts at offset of body, cut as Extract cuts one: the span of
 // the reference grammar there (referencePattern), cut where a link's address ends and less what
@@ -494,14 +515,10 @@ func TargetID(ref Ref) string {
 	return ref.ID
 }
 
-// targetFits reports whether ref, a parsed reference, names a target id (TargetID) of at most
-// MaxTargetBytes.
 func targetFits(ref Ref) bool {
 	return len(TargetID(ref)) <= MaxTargetBytes
 }
 
-// inBound reports whether text citing ref cites it, the bounds the graph's index keys: its target
-// id fits (targetFits) and a block's id holds at most MaxBlockIDBytes.
 func inBound(ref Ref) bool {
 	return len(ref.Block) <= MaxBlockIDBytes && targetFits(ref)
 }
@@ -622,8 +639,6 @@ func parseBlock(document, fragment string) (Ref, bool) {
 	return ref, true
 }
 
-// blockID decodes the id part of a `#b-` fragment: not empty, holding no raw `@`, and decoding
-// as decodeItemID decodes an item id to a non-empty id, of any length.
 func blockID(encoded string) (string, bool) {
 	if encoded == "" || strings.Contains(encoded, "@") {
 		return "", false
@@ -688,17 +703,12 @@ func parseServer(raw string, origins Origins) (Ref, bool) {
 			return Ref{}, false
 		}
 		switch {
-		// The issue's page, or a tab of it that names the issue itself (issueTabPages).
 		case len(parts) == 2 || (len(parts) == 3 && issueTabPages[parts[2]]):
 			return Ref{Kind: "issue", IssueKey: key, ID: key}, true
 		// A document page of the issue, which `dispatch search` links to with the item in its query
 		// for an anchored comment or ask.
 		case len(parts) == 3 && parts[2] == "spec":
 			return documentPage(Ref{Kind: "artifact", IssueKey: key, ID: "spec"}, query, "v", value)
-		// The Decisions tab, a view of the issue's decisions.md: its page names that document,
-		// whatever its fragment, as the dashboard and the agent client read it.
-		case len(parts) == 3 && parts[2] == "decisions":
-			return Ref{Kind: "artifact", IssueKey: key, ID: "decisions-md"}, true
 		// A document of the issue by slug, under each segment the dashboard reads, `artifacts` and
 		// the singular `artifact` it opens as the same page, which the dashboard's pages file names
 		// (issueDocumentSegments).

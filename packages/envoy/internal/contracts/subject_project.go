@@ -16,9 +16,11 @@ import (
 
 const (
 	notificationsPrefix = "notifications."
-	privatePrefix       = "private."
-	exceptionPrefix     = "notifications.envoy.exceptions."
-	keptPrefix          = "notifications.envoy.kept."
+	// PrivatePrefix is what a name in the private form begins with, before its project
+	// (PrivateSubject).
+	PrivatePrefix   = "private."
+	exceptionPrefix = "notifications.envoy.exceptions."
+	keptPrefix      = "notifications.envoy.kept."
 )
 
 var projectKey = regexp.MustCompile(ProjectKeyPattern)
@@ -187,7 +189,7 @@ func SubjectProjectFamilies() []string {
 // it (ProjectKeyPattern) and subject the whole notification subject the message has while the
 // project is public.
 func PrivateSubject(project, subject string) string {
-	return privatePrefix + project + "." + subject
+	return PrivatePrefix + project + "." + subject
 }
 
 // InProjectForm is subject as a message of project travels: its private form,
@@ -208,7 +210,7 @@ func InProjectForm(project, subject string) string {
 // notifications.). Every other reader here (IssueEventKey, CanonicalTopic, LegacyTwin,
 // TopicForms) reads the subject it wraps, never the private name.
 func SplitPrivate(name string) (project, subject string, ok bool) {
-	rest, found := strings.CutPrefix(name, privatePrefix)
+	rest, found := strings.CutPrefix(name, PrivatePrefix)
 	if !found {
 		return "", "", false
 	}

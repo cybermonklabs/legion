@@ -8,8 +8,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 )
 
-// StreamSnapshot is a stream snapshot as the server sent it (SnapshotStream): the stream's
-// configuration and state, and the data chunks. RestoreStream sends it back.
 type StreamSnapshot struct {
 	config, state json.RawMessage
 	chunks        [][]byte

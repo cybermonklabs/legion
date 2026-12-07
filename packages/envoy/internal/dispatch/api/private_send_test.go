@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -29,8 +30,12 @@ type privateSendRig struct {
 // It marks the session projects' fill done (session_projects_filled) and records s2 and ghost as
 // sessions of PRIV (session_projects), as a deployment that holds a private project has them:
 // a viewer who sees a private project sees only a session whose projects it sees, and a
-// delivery's record of a session it cannot see is refused. The server runs on the real clock, so
-// a send the listener takes over is tried again on time.
+// delivery's record of a session it cannot see is refused. It records PRIV as the list of a
+// broker-issued token that proved each of s2 and ghost (access.RecordTokenProjects), as the API
+// records it on the token's request: a session sees a private project only where its token list
+// names it (access.SessionSeesProjectClause), the listener lists neither session's projects, and
+// it knows no session ghost, so the broker's list is the one each has. The server runs on the real
+// clock, so a send the listener takes over is tried again on time.
 func newPrivateSendRig(t *testing.T) *privateSendRig {
 	t.Helper()
 	listener := stoppedAndLive(t)
@@ -43,6 +48,11 @@ func newPrivateSendRig(t *testing.T) *privateSendRig {
 		insert into session_projects (session_id, project_key) values ('s2', 'PRIV'), ('ghost', 'PRIV');
 	`); err != nil {
 		t.Fatalf("record the sessions of PRIV: %v", err)
+	}
+	for _, session := range []string{"s2", "ghost"} {
+		if err := access.RecordTokenProjects(context.Background(), database.Pool, session, []string{"PRIV"}, time.Now().Add(time.Hour)); err != nil {
+			t.Fatalf("record %s's token list: %v", session, err)
+		}
 	}
 	ctx := context.Background()
 	by := model.Actor{Kind: "user", ID: "alice"}

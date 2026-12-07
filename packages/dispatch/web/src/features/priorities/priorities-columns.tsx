@@ -2,14 +2,14 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { createContext, Fragment, type ReactNode, useContext } from "react";
 import { Link } from "react-router-dom";
 import { ChevronIcon } from "../../components/DisclosureToggle";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   focusVisibleRing,
   linkHoverText,
   linkText,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { PlainText } from "../refs/plain-text";
 import { Timestamp } from "../refs/Timestamp";
 import type { WriteAnswer } from "./field-arrival";
@@ -249,7 +249,9 @@ function PhoneLine({ item }: { item: PriorityItem }) {
         {`${header} ${item[field]}`}
       </span>
     )),
-    <NewestEvent at={item.newest} key="newest" />,
+    <span className="whitespace-nowrap" key="newest">
+      <NewestEvent at={item.newest} />
+    </span>,
   ];
   return (
     <p className={`break-words text-xs ${textSecondaryOnCanvas}`}>
@@ -263,12 +265,13 @@ function PhoneLine({ item }: { item: PriorityItem }) {
   );
 }
 
-/** When anything under the priority last moved, or the words for never. */
+/** When anything under the priority last moved, or the words for never. The time wraps between
+ *  its words where its host is narrower than it, so nothing cuts it. */
 function NewestEvent({ at }: { at: string | null }) {
   return at === null ? (
     <span className={`text-xs ${textMutedOnCanvas}`}>{NEVER_MOVED}</span>
   ) : (
-    <Timestamp at={at} className={`whitespace-nowrap text-xs ${textMutedOnCanvas}`} />
+    <Timestamp at={at} className={`text-xs ${textMutedOnCanvas}`} />
   );
 }
 

@@ -4,10 +4,11 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -15,28 +16,43 @@ import (
 // broadcast's remaining deliveries, a keyed write's handler. Production shutdown calls it before
 // it closes the database pool, so a wait that skipped them would close the pool under a worker
 // still writing.
+//
+// A server with no Store dials nothing and reads nothing (register): all it runs is the mention
+// sender's claim refresh and the worker the row detaches, each on a goroutine it starts itself. So
+// the row runs in a testing/synctest bubble, and the absence is proven on the bubble's clock.
 func TestTheBackgroundWaitHoldsForWorkARequestLeftRunning(t *testing.T) {
 	t.Parallel()
-	served := register(http.NewServeMux(), t.Context(), Deps{})
-	started, release := make(chan struct{}), make(chan struct{})
-	served.detached.goDetached(func() {
-		close(started)
-		<-release
-	})
-	<-started
+	testwait.Bubble(t, func(t testing.TB) {
+		served := register(http.NewServeMux(), t.Context(), Deps{})
+		started, release := make(chan struct{}), make(chan struct{})
+		served.detached.goDetached(func() {
+			close(started)
+			<-release
+		})
+		testwait.Receive(t, "the detached worker to start", started)
 
-	waited := make(chan struct{})
-	go func() {
-		defer close(waited)
-		served.waitBackground()
-	}()
-	select {
-	case <-waited:
-		t.Fatal("the background wait returned while a detached worker was still running")
-	case <-time.After(200 * time.Millisecond):
-	}
-	close(release)
-	testwait.Receive(t, "the background wait's return once the detached worker ended", waited)
+		waited := make(chan struct{})
+		go func() {
+			defer close(waited)
+			served.waitBackground()
+		}()
+		testwait.Idle(t, keyedHandlerLimit+keyedBookkeeping, "a keyed handler's run past its client is detached work that "+
+			"keyedHandlerLimit ends, and the release of its key after that limit runs up to keyedBookkeeping more "+
+			"(keyedWrites, releaseRequestKey): a background wait that gave up at a bound of its own inside that span "+
+			"would return under a run still inside its limits, and shutdown would close the pool under it")
+		select {
+		case <-waited:
+			t.Fatal("the background wait returned while a detached worker was still running")
+		default:
+		}
+		close(release)
+		synctest.Wait()
+		select {
+		case <-waited:
+		default:
+			t.Fatal("the background wait had not returned once the detached worker ended and every other goroutine of the bubble was blocked")
+		}
+	})
 }
 
 // The background wait holds for every live socket's handler, and so every subscription it ran,
@@ -48,16 +64,7 @@ func TestTheBackgroundWaitHoldsForAnOpenLiveSocket(t *testing.T) {
 	client := rig.dial(t, asUser("alice"))
 	rig.sockets(t, 1)
 
-	waited := make(chan struct{})
-	go func() {
-		defer close(waited)
-		rig.served.waitBackground()
-	}()
-	select {
-	case <-waited:
-		t.Fatal("the background wait returned while a live socket's handler was still running")
-	case <-time.After(200 * time.Millisecond):
-	}
+	waited := backgroundWaitBlockedIn(t, rig.served, "api.(*liveSocketSet).wait", "a live socket's handler was still running")
 	_ = client.conn.Close()
 	testwait.Receive(t, "the background wait's return once the live socket closed", waited)
 }
@@ -75,12 +82,14 @@ func TestTheBackgroundWaitHoldsForTheEventStreamRelay(t *testing.T) {
 	stream := newGatedStream()
 	close(stream.gate)
 	running := served.startEventsSubscription(ctx, stream, "feed", nil)
-	t.Cleanup(running.stop)
+	t.Cleanup(func() {
+		testwait.Returns(t, "the events subscription's goroutine to return once stopped", running.stop)
+	})
 	horizontest.PollInProcess(t, "the subscription subscribes to the relay", database, func() bool {
 		return relaySubscribers(served.eventRelay) == 1
 	})
-	requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t, served, "the event stream relay", func() {
-		running.stop()
+	requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t, served, "the event stream relay", "api.(*eventStreamRelay).wait", func() {
+		testwait.Returns(t, "the events subscription's goroutine to return once stopped", running.stop)
 		waitUntil(t, "the stopped subscription leaves the relay", func() bool {
 			return relaySubscribers(served.eventRelay) == 0
 		})
@@ -98,30 +107,52 @@ func TestTheBackgroundWaitHoldsForTheDeliveryHub(t *testing.T) {
 	if !served.deliveryHub.Subscribe(conn, subscribeFrame("p", presetView(deliveryLiveTimeline, 7, ""))) {
 		t.Fatal("the hub refused the view")
 	}
-	waitUntil(t, "the hub answers the view", func() bool { return len(conn.frames) > 0 })
-	requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t, served, "the delivery hub", func() {
+	testwait.Receive(t, "the hub's answer to the view", conn.frames)
+	requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t, served, "the delivery hub", "api.(*deliveryHub).wait", func() {
 		served.deliveryHub.Close(conn)
 	})
 }
 
 // requireBackgroundWaitHoldsUntilTheSubscriberLeaves requires served's background wait to hold
-// while what (the relay or the hub) still runs for an open subscription, and to return once leave
-// has taken that subscription away, without the server's lifetime ending. The wait for that return
-// has one bound, the test binary's deadline (testwait.Receive).
-func requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t *testing.T, served *server, what string, leave func()) {
+// while what (the relay or the hub) still runs for an open subscription, which it reads as the
+// wait's goroutine parked inside in, the wait for what's goroutines (backgroundWaitBlockedIn), and
+// to return once leave has taken that subscription away, without the server's lifetime ending. The
+// wait for that return has one bound, the test binary's deadline (testwait.Receive).
+func requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t *testing.T, served *server, what, in string, leave func()) {
 	t.Helper()
-	waited := make(chan struct{})
-	go func() {
-		defer close(waited)
-		served.waitBackground()
-	}()
-	select {
-	case <-waited:
-		t.Fatalf("the background wait returned while %s still ran for an open subscription", what)
-	case <-time.After(200 * time.Millisecond):
-	}
+	waited := backgroundWaitBlockedIn(t, served, in, what+" still ran for an open subscription")
 	leave()
 	testwait.Receive(t, "the background wait's return once "+what+"'s last subscriber left", waited)
+}
+
+// backgroundWaitBlockedIn starts served's background wait on a goroutine of its own and answers the
+// channel its return closes, once that goroutine is parked in sync.WaitGroup.Wait inside in: the
+// wait waitBackground makes for the part of the server that still runs, (*liveSocketSet).wait for
+// the live sockets' handlers, (*deliveryHub).wait and (*eventStreamRelay).wait for the hub's and
+// the relay's goroutines. Parked there, the background wait returns only once that WaitGroup's
+// count falls to zero, which only the end of every goroutine it counts brings, so the goroutine's
+// state is the proof that the wait holds, read rather than waited out over a span (awaitParked, by
+// the waiting goroutine's own id, so another test's background wait is never taken for this one).
+// A background wait that does not wait there returns without parking, and the row fails at once,
+// saying what still ran (still).
+func backgroundWaitBlockedIn(t *testing.T, served *server, in, still string) <-chan struct{} {
+	t.Helper()
+	ids, waited := make(chan uint64, 1), make(chan struct{})
+	go func() {
+		defer close(waited)
+		ids <- goroutinetest.ID()
+		served.waitBackground()
+	}()
+	id := testwait.Receive(t, "the background wait's goroutine to start", ids)
+	awaitParked(t, "the background wait", id, "sync.WaitGroup.Wait", in, func() string {
+		select {
+		case <-waited:
+			return "the background wait returned while " + still
+		default:
+			return ""
+		}
+	})
+	return waited
 }
 
 // A server with no lifetime is refused where it is built, not left running the hub, the relay and

@@ -371,7 +371,9 @@ func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEve
 
 // listIssueEventsV2 answers GET /api/v2/issues/{key}/events: one page of an issue's event log by
 // seq, under the ETag and the kept answers GET /api/v1/issues/{key}/events answers under
-// (listIssueEvents), keyed apart from that feed's.
+// (listIssueEvents), keyed apart from that feed's. A reader that does not see every project takes
+// neither (sightBound): its page is read whole and tagged by the conditional-read layer
+// (writeSightBoundListAnswer).
 func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -392,13 +394,17 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	etag := s.eventFeedV2ETag(lastSeq, createdAt, read, trees)
-	if answerNotModified(w, r, etag) {
-		return
-	}
-	kept := listAnswerKeyFor(r, eventFeedV2Route, key, etag)
-	if s.listAnswers.answer(w, kept) {
-		return
+	bound := sightBound(r)
+	var kept listAnswerKey
+	if !bound {
+		etag := s.eventFeedV2ETag(lastSeq, createdAt, read, trees)
+		if answerNotModified(w, r, etag) {
+			return
+		}
+		kept = listAnswerKeyFor(r, eventFeedV2Route, key, etag)
+		if s.listAnswers.answer(w, kept) {
+			return
+		}
 	}
 	events, err := s.readOwnerEventsV2(r.Context(), s.requestReader(r), issueOwner(key), read)
 	if err != nil {
@@ -411,6 +417,10 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	encoded, err := encodeListAnswer(events)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if bound {
+		s.writeSightBoundListAnswer(w, r, encoded, trees)
 		return
 	}
 	s.writeListAnswer(w, kept, encoded, true)

@@ -14,8 +14,6 @@ type ParentAgents struct {
 	names   map[string]bool
 }
 
-// NewParentAgents builds the resolver from every session group and the sessions' titles, as
-// ResolveSessionTitles answers them.
 func NewParentAgents(groups []SessionGroup, titles map[string]string) ParentAgents {
 	agents := ParentAgents{
 		groupOf: make(map[string]SessionGroup),
@@ -31,7 +29,6 @@ func NewParentAgents(groups []SessionGroup, titles map[string]string) ParentAgen
 	return agents
 }
 
-// Value is the Parent agent facet value of a pull request whose first session is session.
 func (p ParentAgents) Value(session string) string {
 	if group, ok := p.groupOf[session]; ok {
 		return group.ParentAgentValue()

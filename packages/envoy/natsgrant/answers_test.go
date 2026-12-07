@@ -48,8 +48,11 @@ const (
 // with private.>) without beginning private.<P>. of one of projects; a project of projects whose
 // private subjects no entry names; a deny entry, since a held grant reaches only what its allow
 // entries name; a consumer call whose consumer's place holds a wildcard, or a create that names no
-// filter; a stream call on the notification stream (STREAM.INFO, STREAM.MSG.GET, DIRECT.GET); and
-// a subscribe that admits another client's replies under _INBOX.
+// filter; a create whose filter is in the private form of a project and whose consumer is not named
+// for that project (legion-go-<P>-), or whose filter reads in that form a project's update that is
+// not the project's own (private.<P>.notifications.dispatch.project.<Q>. with Q not P, a wildcard
+// included); a stream call on the notification stream (STREAM.INFO, STREAM.MSG.GET, DIRECT.GET);
+// and a subscribe that admits another client's replies under _INBOX.
 func heldFaults(t *testing.T, grant natsgrant.Permissions, projects ...string) []string {
 	t.Helper()
 	var faults []string
@@ -84,6 +87,14 @@ func heldFaults(t *testing.T, grant natsgrant.Permissions, projects ...string) [
 				faults = append(faults, fmt.Sprintf("%q creates a consumer with no filter", entry))
 			}
 			private(entry, filter)
+			if owner, public, inPrivate := strings.Cut(strings.TrimPrefix(filter, "private."), "."); strings.HasPrefix(filter, "private.") && inPrivate {
+				if !strings.HasPrefix(name, "legion-go-"+owner+"-") {
+					faults = append(faults, fmt.Sprintf("%q creates a consumer not named for %s on %s's private subjects", entry, owner, owner))
+				}
+				if of, update := strings.CutPrefix(public, "notifications.dispatch.project."); update && !strings.HasPrefix(of, owner+".") {
+					faults = append(faults, fmt.Sprintf("%q reads in %s's private form an update that is not %s's own", entry, owner, owner))
+				}
+			}
 			consumer = name
 		case strings.HasPrefix(subject, heldInfo):
 			consumer = strings.TrimPrefix(subject, heldInfo)
@@ -196,7 +207,9 @@ var (
 // Check c-grants-private. The held grant for PRIV holds each consumer of the daemon's table by its
 // whole name and its one filter, and each probe's create alone, and names, in each entry that can
 // reach a private subject (an entry's subject, or the filter a consumer create names),
-// private.PRIV. alone; two projects' held grant names each one's and no other; a held grant holds
+// private.PRIV. alone, and in the private form of a project's update PRIV's own update alone (the
+// private project update consumer reads PRIV's, never another's); two projects' held grant names
+// each one's and no other; a held grant holds
 // no deny entry, no stream call on the notification stream and no _INBOX.>, and subscribes its
 // account's inbox prefix. It grants only the delete of legion-go-<P>-dispatch-server for each of its
 // projects. The * daemon's answer is Daemon() with its account's prefix in place of _INBOX.> and
@@ -211,7 +224,7 @@ var (
 func TestTheGrantsReachAPrivateProjectOnlyByAnEntryThatNamesIt(t *testing.T) {
 	const priv = "PRIV"
 	const privDelete = heldDelete + "legion-go-PRIV-dispatch-server"
-	kinds := []string{"dispatch", "github", "wake", "private-dispatch", "private-wake"}
+	kinds := []string{"dispatch", "project", "github", "wake", "private-dispatch", "private-project", "private-wake"}
 	each := func(call, after string) []string {
 		out := make([]string, len(kinds))
 		for i, kind := range kinds {
@@ -225,12 +238,16 @@ func TestTheGrantsReachAPrivateProjectOnlyByAnEntryThatNamesIt(t *testing.T) {
 		require.Equal(t, natsgrant.Permissions{
 			Publish: slices.Concat(each(heldInfo, ""), []string{
 				heldCreate + "legion-go-PRIV-dispatch.notifications.dispatch.issue.>",
+				heldCreate + "legion-go-PRIV-project.notifications.dispatch.project.*.project.updated",
 				heldCreate + "legion-go-PRIV-github.notifications.github.>",
 				heldCreate + "legion-go-PRIV-wake.notifications.legion.wake",
 				heldCreate + "legion-go-PRIV-private-dispatch.private.PRIV.notifications.dispatch.issue.>",
+				heldCreate + "legion-go-PRIV-private-project.private.PRIV.notifications.dispatch.project.PRIV.project.updated",
 				heldCreate + "legion-go-PRIV-private-wake.private.PRIV.notifications.legion.wake",
 				heldCreate + "legion-go-PRIV-dispatch-probe.notifications.dispatch.issue.>",
+				heldCreate + "legion-go-PRIV-project-probe.notifications.dispatch.project.*.project.updated",
 				heldCreate + "legion-go-PRIV-private-dispatch-probe.private.PRIV.notifications.dispatch.issue.>",
+				heldCreate + "legion-go-PRIV-private-project-probe.private.PRIV.notifications.dispatch.project.PRIV.project.updated",
 			}, each(heldNext, ""), each(heldAck, ".>"), []string{privDelete}),
 			Subscribe: []string{
 				"notifications.envoy.exceptions.notifications.role.>",
@@ -265,7 +282,7 @@ func TestTheGrantsReachAPrivateProjectOnlyByAnEntryThatNamesIt(t *testing.T) {
 			}
 			require.Equal(t, []string{heldCreate + consumer.Probe + "." + consumer.Filter}, naming, "the entries naming the probe %s", consumer.Probe)
 		}
-		require.Equal(t, 2, probes, "the public and private Dispatch consumers each have a probe")
+		require.Equal(t, 4, probes, "the public and private Dispatch consumers, of the issues and of the project updates, each have a probe")
 	})
 
 	t.Run("each entry of a held grant that reaches a private subject names one of its projects", func(t *testing.T) {
@@ -447,6 +464,23 @@ func TestTheGrantsReachAPrivateProjectOnlyByAnEntryThatNamesIt(t *testing.T) {
 		held := heldGrant(t, priv)
 		held.Publish = append(held.Publish, heldCreate+"legion-go-PRIV-wake")
 		require.Equal(t, []string{`"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-PRIV-wake" creates a consumer with no filter`}, heldFaults(t, held, priv))
+	})
+
+	t.Run("control: the private project update consumer reading another project's update", func(t *testing.T) {
+		const own = heldCreate + "legion-go-PRIV-private-project.private.PRIV.notifications.dispatch.project.PRIV.project.updated"
+		for _, of := range []string{"OTHER", "*"} {
+			held := heldGrant(t, priv)
+			at := slices.Index(held.Publish, own)
+			require.GreaterOrEqual(t, at, 0)
+			held.Publish[at] = heldCreate + "legion-go-PRIV-private-project.private.PRIV.notifications.dispatch.project." + of + ".project.updated"
+			require.Equal(t, []string{`"` + held.Publish[at] + `" reads in PRIV's private form an update that is not PRIV's own`}, heldFaults(t, held, priv), "the update of %s", of)
+		}
+	})
+
+	t.Run("control: another project's consumer on PRIV's private subjects", func(t *testing.T) {
+		held := heldGrant(t, priv)
+		held.Publish = append(held.Publish, heldCreate+"legion-go-OTHER-private-project.private.PRIV.notifications.dispatch.project.PRIV.project.updated")
+		require.Equal(t, []string{`"` + held.Publish[len(held.Publish)-1] + `" creates a consumer not named for PRIV on PRIV's private subjects`}, heldFaults(t, held, priv))
 	})
 
 	t.Run("control: a stream call added to the held grant", func(t *testing.T) {

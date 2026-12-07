@@ -12,11 +12,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // reconcileEvery is the period of the rows' reconcile (ReconcilePrivateBucketEvery): short, so a
@@ -133,8 +134,7 @@ func logged(lines *logtest.Recorder, level slog.Level, prefix string) int {
 // and a run on a bucket that equals the tables writes nothing; a Dispatch process that has seen the
 // bucket creates it again, empty, when the access write that deletes the last key, or its
 // reconcile, finds it missing, while one that has never seen it creates nothing; and a run of
-// failures of the reconcile is logged once, and its end once (dispatch://INFRA-6179, comments
-// a53f082f-52eb-4c97-ba4e-ce205843d5e7 and 476cc48e-c926-4ea9-be32-fa27afd923c3).
+// failures of the reconcile is logged once, and its end once.
 func TestDispatchRecreatesALostBucket(t *testing.T) {
 	hub := startBucketHub(t)
 	priv := wantProject(t, "PRIV", []string{"C0PRIV0001"}, carol, dave, olga)
@@ -143,7 +143,7 @@ func TestDispatchRecreatesALostBucket(t *testing.T) {
 
 	t.Run("recreated_within_one_period", func(t *testing.T) {
 		r := hub.rig(t)
-		bucket, pool := r.countedBucket(func(context.Context) (BusClient, error) { return hub.writer, nil })
+		bucket, pool := r.countedBucket(func(context.Context) (BusClient, error) { return privatebucket.NewClient(hub.writer), nil })
 		runReconcile(t, bucket)
 		pool.awaitRunsAfter(t, 0, 2)
 		r.requireValue("after the start's run", "PRIV", priv)
@@ -194,9 +194,9 @@ func TestDispatchRecreatesALostBucket(t *testing.T) {
 		refused.Store(true)
 		bucket, pool := r.countedBucket(func(context.Context) (BusClient, error) {
 			if refused.Load() {
-				return hub.refused, nil
+				return privatebucket.NewClient(hub.refused), nil
 			}
-			return hub.writer, nil
+			return privatebucket.NewClient(hub.writer), nil
 		})
 		const failed, succeeded = "dispatch: reconcile the bucket", "dispatch: the reconcile made the bucket"
 		runReconcile(t, bucket)
@@ -212,4 +212,30 @@ func TestDispatchRecreatesALostBucket(t *testing.T) {
 			t.Fatalf("after runs the hub took, the reconcile has logged %d ERROR and %d INFO lines, want one of each", errs, infos)
 		}
 	})
+}
+
+// TestAReconcileReadsAMissingOrRefusedBucketAsHoldingNoKey: a reconcile's failure to read the
+// bucket that says the bucket does not exist, in the words of either nats.go API, bare or wrapped
+// as a read of the bucket wraps it, and the hub's refusal of the bucket, read as a bucket holding no
+// key (absentOrRefused), so a reconcile with nothing closing, private or limited has nothing to do.
+// Controls: a bus that is not connected, and a call nothing answered, are failures.
+func TestAReconcileReadsAMissingOrRefusedBucketAsHoldingNoKey(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		err  error
+		want bool
+	}{
+		{natsgo.ErrBucketNotFound, true},
+		{jetstream.ErrBucketNotFound, true},
+		{natsgo.ErrStreamNotFound, true},
+		{jetstream.ErrStreamNotFound, true},
+		{fmt.Errorf("%w: read its keys: %w", ErrBucketUnavailable, jetstream.ErrStreamNotFound), true},
+		{fmt.Errorf("%w: %w", ErrBucketUnavailable, privatebucket.ErrSeedClient), true},
+		{fmt.Errorf("%w: NATS is not connected", ErrBucketUnavailable), false},
+		{fmt.Errorf("%w: read its keys: %w", ErrBucketUnavailable, natsgo.ErrNoResponders), false},
+	} {
+		if got := absentOrRefused(row.err); got != row.want {
+			t.Errorf("absentOrRefused(%v) = %t, want %t", row.err, got, row.want)
+		}
+	}
 }

@@ -55,10 +55,9 @@ var shapeReaders = map[string]func(*shapeSeed){
 	"message.created":          readMessageState,
 	"message.answered":         readMessageState,
 	"message.delivery":         readMessageDelivery,
-	"project.created":          readProjectSteps,
-	"project.updated":          readProjectSteps,
+	"project.created":          readProjectSettings,
+	"project.updated":          readProjectSettings,
 	"settings.project_default_assignee.updated": readProjectDefault,
-	"settings.repo_project.updated":             readRepoProject,
 }
 
 // Each shadow reads a table's past from the payloads of its events, and production's log holds
@@ -114,7 +113,7 @@ func TestEachShadowReadsEveryPayloadShapeProductionHolds(t *testing.T) {
 }
 
 // eventTypeLiteral is an event type as a SQL string literal: words of lower-case letters and
-// underscores, joined by dots ('issue.created', 'settings.repo_project.updated').
+// underscores, joined by dots ('issue.created', 'project.updated').
 var eventTypeLiteral = regexp.MustCompile(`'([a-z_]+(?:\.[a-z_]+)+)'`)
 
 // eventTypesTheShadowsName are the event types that the shadows' SQL names, and the bodies of the
@@ -275,8 +274,9 @@ type shapeSeed struct {
 	seq                      int
 }
 
-// seedShape opens the captured event's world: the project ACME and the row of the event's owner,
-// with values that are not the payload's.
+// seedShape opens the captured event's world: the project ACME, the row of the event's owner,
+// and each blocked_by target, with values that are not the payload's. It seeds no issue_links:
+// the shadow must take every edge from the payload.
 func seedShape(t *testing.T, w world, defaults *columnDefaults, event capturedEvent) *shapeSeed {
 	t.Helper()
 	ctx := context.Background()
@@ -292,16 +292,13 @@ func seedShape(t *testing.T, w world, defaults *columnDefaults, event capturedEv
 	switch {
 	case event.IssueKey != nil:
 		s.issue = event.IssueKey
-		key := *event.IssueKey
-		number, err := strconv.Atoi(key[strings.LastIndex(key, "-")+1:])
-		if err != nil {
-			t.Fatalf("the issue key %q: %v", key, err)
+		s.insertIssue(*event.IssueKey, made)
+		targets, _ := s.payload["blocked_by"].([]any)
+		for _, element := range targets {
+			if target, ok := element.(string); ok {
+				s.insertIssue(target, made)
+			}
 		}
-		status := otherThan([]string{"icebox", "backlog"}, s.optionalString("status"))
-		s.exec(`insert into issues (key, project_key, number, title, status, labels, rank, assignee, route,
-				created_by, created_at, updated_at, claimed_by, claimed_at)
-			values ($1, 'ACME', $2, 'The present title', $3, '{present-label}', 'present', 'present-assignee', 'role:present',
-				$4, $5, $5, $4, $5)`, key, number, status, presentActor, made)
 	case event.ArtifactID != nil:
 		s.artifact = event.ArtifactID
 		s.exec(`insert into artifacts (id, project_key, slug, name, kind, created_by, created_at)
@@ -310,6 +307,20 @@ func seedShape(t *testing.T, w world, defaults *columnDefaults, event capturedEv
 		s.project = &event.Project
 	}
 	return s
+}
+
+// insertIssue makes an issue that exists before the cut, as each blocked_by target must.
+func (s *shapeSeed) insertIssue(key string, made time.Time) {
+	s.t.Helper()
+	number, err := strconv.Atoi(key[strings.LastIndex(key, "-")+1:])
+	if err != nil {
+		s.t.Fatalf("the issue key %q: %v", key, err)
+	}
+	status := otherThan([]string{"icebox", "backlog"}, s.optionalString("status"))
+	s.exec(`insert into issues (key, project_key, number, title, status, labels, rank, assignee, route,
+			created_by, created_at, updated_at, claimed_by, claimed_at)
+		values ($1, 'ACME', $2, 'The present title', $3, '{present-label}', 'present', 'present-assignee', 'role:present',
+			$4, $5, $5, $4, $5)`, key, number, status, presentActor, made)
 }
 
 func (s *shapeSeed) exec(sql string, args ...any) {
@@ -622,6 +633,7 @@ var issueStateFields = []payloadField{
 	field("claimed_by", jsonbValue, "claim", "actor"),
 	field("claimed_at", timeValue, "claim", "at"),
 	field("repo", textValue, "repo"),
+	field("due_date", textValue, "due_date"),
 }
 
 // readIssueState: an issue.created, issue.updated or issue.closed payload is the whole issue. The
@@ -988,11 +1000,14 @@ func readMessageDelivery(s *shapeSeed) {
 	}, "message_id = $1 and attempt = $2", messageID, int(attempt))
 }
 
-// readProjectSteps: a project.created or project.updated payload is the project
-// (api/project_gated_steps.go), and the shadow takes its gated steps from the newest at the cut.
-func readProjectSteps(s *shapeSeed) {
+// readProjectSettings checks the project settings the shadow takes from project.created and
+// project.updated. The captured events predate rank_order and leave it null.
+func readProjectSettings(s *shapeSeed) {
 	s.appendCaptured()
-	s.checkFields("projects", []payloadField{field("gated_steps", textsValue, "gated_steps")}, "key = $1", "ACME")
+	s.checkFields("projects", []payloadField{
+		field("gated_steps", textsValue, "gated_steps"),
+		field("rank_order", textValue, "rank_order"),
+	}, "key = $1", "ACME")
 }
 
 // readProjectDefault: a settings.project_default_assignee.updated payload names the project's
@@ -1000,26 +1015,4 @@ func readProjectSteps(s *shapeSeed) {
 func readProjectDefault(s *shapeSeed) {
 	s.appendCaptured()
 	s.checkFields("projects", []payloadField{field("default_assignee", textValue, "assignee")}, "key = $1", "ACME")
-}
-
-// readRepoProject: a settings.repo_project.updated payload is a repository's mapping
-// ({"mapping": model.RepoProject, "deleted"}), which the shadow takes from the newest of the
-// repository's at the cut. A deleted mapping is no row.
-func readRepoProject(s *shapeSeed) {
-	s.appendCaptured()
-	mapping, _ := s.payload["mapping"].(map[string]any)
-	repo, _ := mapping["repo"].(string)
-	if deleted, _ := s.payload["deleted"].(bool); deleted {
-		if rows := s.read(`select repo from repo_projects where repo = $1`, repo); len(rows) != 0 {
-			s.t.Errorf("repo_projects at the cut holds the deleted mapping of the repository: %v", rows)
-		}
-		return
-	}
-	s.checkFields("repo_projects", []payloadField{
-		field("project", textValue, "mapping", "project"),
-		field("created_by", jsonbValue, "mapping", "created_by"),
-		field("created_at", timeValue, "mapping", "created_at"),
-		field("is_default", scalarValue, "mapping", "default"),
-		field("renamed_to", textValue, "mapping", "renamed_to"),
-	}, "repo = $1", repo)
 }

@@ -1,8 +1,9 @@
 package api
 
 // 20261129032744 consumer-lag-from-the-ack-floor: dispatch://INFRA-6180 -- `GET /legion/v1/state`'s
-// `consumers` lists five durables in table order (natsgrant.DaemonConsumers): public Dispatch
-// issues, GitHub events, public wakes, private Dispatch issues, and private wakes.
+// `consumers` lists seven durables in table order (natsgrant.DaemonConsumers): public Dispatch
+// issues, public project updates, GitHub events, public wakes, private Dispatch issues, private
+// updates of the daemon's own project, and private wakes.
 // Each consumer's `oldestAt` is when JetStream last processed an acknowledgement for any of its
 // messages (`ack_floor.last_active` in CONSUMER.INFO). Its `oldestAgeSeconds` is the number of
 // whole seconds since then. A recent acknowledgement does not mean the oldest waiting message was

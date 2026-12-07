@@ -22,10 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // The people the bucket's tests add beside the seed's (seedBucket).
@@ -220,15 +220,15 @@ func (h *bucketHub) rig(t *testing.T) *bucketRig {
 	r := &bucketRig{t: t, ctx: t.Context(), hub: h, database: seedBucket(t), broker: events.NewBroker(), by: model.Actor{Kind: "user", ID: olga}}
 	r.bucket = NewBucket(func(context.Context) (BusClient, error) {
 		r.connects.Add(1)
-		return h.writer, nil
+		return privatebucket.NewClient(h.writer), nil
 	}, 1, r.database.Pool)
-	r.refused = NewBucket(func(context.Context) (BusClient, error) { return h.refused, nil }, 1, r.database.Pool)
+	r.refused = NewBucket(func(context.Context) (BusClient, error) { return privatebucket.NewClient(h.refused), nil }, 1, r.database.Pool)
 	return r
 }
 
 // seedBucket is the bucket's seed: PUB public; PRIV private, naming C0PRIV0001, listing carol and
 // the group crew, whose member is dave; OTHER private, listing bob; olga owns each; bob and lena
-// are limited members, and the rest full.
+// are limited members, and the rest full. PRIV and OTHER are private since seededPrivateSince.
 func seedBucket(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
@@ -250,7 +250,32 @@ func seedBucket(t *testing.T) *store.Store {
 	`); err != nil {
 		t.Fatalf("seed the bucket's tables: %v", err)
 	}
+	pinPrivateSince(t, database.Pool)
 	return database
+}
+
+// seededPrivateSince is the private_since of each project a seed or a row's setup makes closing or
+// private (pinPrivateSince), so a row's want is one value whatever database the row runs on.
+var seededPrivateSince = time.Date(2026, 11, 29, 14, 49, 17, 123456000, time.UTC)
+
+// pinPrivateSince sets the private_since of each closing or private project pool holds, which the
+// projects table's trigger gave the statement's time, to seededPrivateSince. A write of
+// private_since alone fires no trigger.
+func pinPrivateSince(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), `update projects set private_since = $1 where private_since is not null`, seededPrivateSince); err != nil {
+		t.Fatalf("pin the seed's private_since: %v", err)
+	}
+}
+
+// privateSince is project key's private_since as q reads it, nil where it has none.
+func (r *bucketRig) privateSince(q Querier, key string) *time.Time {
+	r.t.Helper()
+	var since *time.Time
+	if err := q.QueryRow(r.ctx, `select private_since from projects where key = $1`, key).Scan(&since); err != nil {
+		r.t.Fatalf("read %s's private_since: %v", key, err)
+	}
+	return since
 }
 
 func (r *bucketRig) exec(sql string) {
@@ -280,7 +305,7 @@ func (r *bucketRig) tables() string {
 	r.t.Helper()
 	var state string
 	if err := r.database.Pool.QueryRow(r.ctx, `select concat_ws(' | ',
-		(select string_agg(key || ':' || coalesce(owner, '') || ':' || visibility || ':' || (closing_since is not null)::text || ':' || array_to_string(slack_channels, ','), ' ' order by key) from projects),
+		(select string_agg(key || ':' || coalesce(owner, '') || ':' || visibility || ':' || (closing_since is not null)::text || ':' || coalesce(private_since::text, '') || ':' || array_to_string(slack_channels, ','), ' ' order by key) from projects),
 		(select string_agg(project_key || ':' || principal_kind || ':' || principal, ' ' order by project_key, principal_kind, principal) from project_access),
 		(select string_agg(name || ':' || owner, ' ' order by name) from access_groups),
 		(select string_agg(group_name || ':' || person, ' ' order by group_name, person) from access_group_members),
@@ -290,11 +315,17 @@ func (r *bucketRig) tables() string {
 	return state
 }
 
-// wantProject is the value of project key, naming channels and people, as Dispatch's one encoder
-// writes it.
+// wantProject is the value of project key, naming channels and people, private since
+// seededPrivateSince, as Dispatch's one encoder writes it.
 func wantProject(t *testing.T, key string, channels []string, people ...string) []byte {
 	t.Helper()
-	return wantValue(t, privatebucket.NewProject(key, channels, people))
+	return wantProjectSince(t, key, seededPrivateSince, channels, people...)
+}
+
+// wantProjectSince is the value of project key, naming channels and people, private since since.
+func wantProjectSince(t *testing.T, key string, since time.Time, channels []string, people ...string) []byte {
+	t.Helper()
+	return wantValue(t, privatebucket.NewProject(key, channels, people, since))
 }
 
 // wantLimited is the value of limited-members naming members.
@@ -320,7 +351,8 @@ func (r *bucketRig) requireValue(what, key string, want []byte) {
 	}
 }
 
-// rewriteRow is one write of D4's table on a closing or private project: the write, the key it
+// rewriteRow is one access write that changes what the bucket holds, on a closing or private
+// project: the write, the key it
 // computes again, and what that key holds as the committed tables have it before the write
 // (committed), while the write's transaction is open (during), and once it has committed (after).
 // deletesAfterCommit marks the write that ends the project's closing or private state, which
@@ -343,6 +375,7 @@ func (r *bucketRig) rewrites(row rewriteRow) {
 	t := r.t
 	if row.setup != "" {
 		r.exec(row.setup)
+		pinPrivateSince(t, r.database.Pool)
 	}
 	r.reconcile()
 	r.requireValue("after the start's reconcile", row.key, row.committed)
@@ -392,13 +425,14 @@ func (r *bucketRig) rewrites(row rewriteRow) {
 	}
 }
 
-// TestEachAccessChangeRewritesTheBucketBeforeItCommits: each access write of D4's table computes
+// TestEachAccessChangeRewritesTheBucketBeforeItCommits: each access write that changes what the
+// bucket holds computes
 // again, from the tables its own transaction reads under the bucket's lock, each key of the bucket
 // envoy_private_projects it changes, and writes it before its transaction commits, so another
 // connection reads the new value while the transaction is open; a bucket that refuses the write
 // fails the write and rolls it back; a write that does not commit is settled from the committed
 // tables, never by deleting what it wrote; a write that reaches no key asks nothing of the bus;
-// and the start's reconcile makes the bucket equal to the tables (dispatch://INFRA-6179, D1-D5).
+// and the start's reconcile makes the bucket equal to the tables.
 func TestEachAccessChangeRewritesTheBucketBeforeItCommits(t *testing.T) {
 	hub := startBucketHub(t)
 	privChannels := []string{"C0PRIV0001"}
@@ -812,7 +846,7 @@ func TestEachAccessChangeRewritesTheBucketBeforeItCommits(t *testing.T) {
 		// And with no bucket, a process that has never seen the bucket creates none, while this
 		// one, which has, creates it empty (createsEmpty).
 		r.hub.drop(t)
-		if err := ReconcilePrivateBucket(r.ctx, NewBucket(func(context.Context) (BusClient, error) { return hub.writer, nil }, 1, r.database.Pool)); err != nil {
+		if err := ReconcilePrivateBucket(r.ctx, NewBucket(func(context.Context) (BusClient, error) { return privatebucket.NewClient(hub.writer), nil }, 1, r.database.Pool)); err != nil {
 			t.Fatalf("reconcile the bucket as a process that has never seen it: %v", err)
 		}
 		if r.hub.exists(t) {
@@ -887,7 +921,7 @@ func TestEachAccessChangeRewritesTheBucketBeforeItCommits(t *testing.T) {
 		r.reconcile()
 		committed := map[string][]byte{"PRIV": r.hub.value(t, "PRIV"), "OTHER": r.hub.value(t, "OTHER")}
 		pool := &gatedPool{pool: r.database.Pool, begins: make(chan chan error)}
-		bucket := NewBucket(func(context.Context) (BusClient, error) { return hub.writer, nil }, 1, pool)
+		bucket := NewBucket(func(context.Context) (BusClient, error) { return privatebucket.NewClient(hub.writer), nil }, 1, pool)
 		refused := errors.New("the test's pool refuses the settle")
 		rolledBack := func(project string) <-chan error {
 			done := make(chan error, 1)

@@ -33,7 +33,7 @@ func registerIntakeController(t *testing.T, st *store.Store, project string) {
 	}
 }
 
-// intakeConsumers are a project's three durable consumers, named as intake names them.
+// intakeConsumers are the public issue, GitHub and wake consumers this notice fixture uses.
 func intakeConsumers(project string) []string {
 	return []string{"legion-go-" + project + "-dispatch", "legion-go-" + project + "-github", "legion-go-" + project + "-wake"}
 }
@@ -237,7 +237,7 @@ func TestAGiveUpAfterAFailedAttemptOfTheNoticeOpensTheNext(t *testing.T) {
 	leasedAt := now.Add(giveUpNoticeDelay)
 	token := leaseNotice(t, st, first.NoticeID, leasedAt)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.RetryOutbox(ctx, tx, first.NoticeID, token, leasedAt.Add(time.Second), "the controller's topic timed out"))
+		must(t, records.RetryOutbox(ctx, tx, first.NoticeID, token, leasedAt.Add(time.Second), "the controller's topic timed out", nil))
 	})
 
 	secondAt := leasedAt.Add(time.Minute)

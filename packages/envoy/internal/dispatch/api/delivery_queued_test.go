@@ -471,7 +471,7 @@ func TestTheSweepLeavesAQueuedAttemptAlone(t *testing.T) {
 
 // An attempt whose sender died between the commit and the settle is resumed by the delivery
 // sweep, which asks for a connected session if the request that stored the message did, or if the
-// resumed send is a model or thinking switch the session runs as its own turn (isSessionSwitch: a
+// resumed send is a model or thinking switch the session runs as its own turn (model.IsSessionSwitch: a
 // person's own Send or Aside, not one an agent wrote for them, on no issue, no broadcast's copy,
 // whose body is one switch line). So the switch's own attempt, resumed against a stopped target,
 // is settled failed and nothing is stored for the session - the attempt a request that asked
@@ -647,7 +647,7 @@ func TestARetryOfARefusedSwitchIsRefusedAgainAndQueuesNothing(t *testing.T) {
 // session the listener knows and that is not running. A switch is a person's own Send or Aside
 // (not one an agent wrote for them) on no issue, no broadcast's copy, whose whole body is one
 // /model or /effort line: the one shape a session runs as its own turn (isUserTurnCandidate in
-// packages/pi-shared/src/accept-user-turn.ts, isSessionSwitch here). Every attempt of one, and
+// packages/pi-shared/src/accept-user-turn.ts, model.IsSessionSwitch here). Every attempt of one, and
 // every send, is refused 409 "the session is stopped" with nothing stored, whatever its request
 // said and whatever its row holds. The same line in any other shape reaches the session as a card
 // and changes no model, so it is stored for the session and recorded queued like any other message
@@ -947,7 +947,7 @@ func (rig switchRuleRig) sweep(t *testing.T) {
 // A switch whose attempt 1 an earlier release wrote carries no connected_only: that release had
 // no column to write it in, and during the rolling update or after it the person's Retry, or a
 // "Use ... instead", of that switch reaches a server of this release. The switch rule
-// (isSessionSwitch) decides a switch whatever its request says, judged at each send in the mode it
+// (model.IsSessionSwitch) decides a switch whatever its request says, judged at each send in the mode it
 // is sent in, so the attempt a Retry in Send or a Use Aside instead opens asks the listener for a
 // session that is running now, the stopped session refuses it, and nothing is stored for it - as
 // it is for the same switch sent afresh.

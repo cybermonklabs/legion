@@ -61,7 +61,7 @@ func withoutEarlierDeletes(lines, subjects []string) []string {
 }
 
 // This test uses the same natsgrant.Daemon permissions as the deployment. The daemon connects,
-// opens five durables, acknowledges messages and subscribes to role exceptions. The grant
+// opens seven durables, acknowledges messages and subscribes to role exceptions. The grant
 // refuses only the delete of the obsolete durable, which the daemon logs without stopping boot.
 func TestDaemonPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()

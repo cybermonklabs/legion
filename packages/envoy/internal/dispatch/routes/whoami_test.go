@@ -13,13 +13,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -49,67 +49,52 @@ func standInEventLog(ctx *AppContext, head int64) {
 // a Lifetime, so it mounts GET /ws/live as production does. Its people are the database's own
 // table, as main's are: a header names a person by recording them there, and a project create
 // names its default from that same table (allowedLogin), so an in-memory store here would leave
-// the person the header names unknown to the create. Its event horizon warns of a stall at
-// horizontest.StallWarning, as a cmd/dispatch test process's does, so a row's output names whoever
-// holds the horizon while it waits; the wait itself reads no warning (waitEventsStart).
+// the person the header names unknown to the create.
 func storeRouter(t *testing.T, database *store.Store) http.Handler {
 	t.Helper()
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
-	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	people := store.NewPgPeopleStore(database.Pool, testSigningKey, nil)
 	ctx, err := BuildAppContext(AppContextOptions{
-		SigningKey:        testSigningKey,
-		People:            people,
-		Identity:          identity.HeaderIdentity{People: people},
-		Store:             storetest.Request(t, database),
-		System:            database,
-		Docs:              documents,
-		Events:            broker,
-		Lifetime:          t.Context(),
-		HorizonStallAfter: horizontest.StallWarning,
-		HorizonWarnEvery:  horizontest.StallWarning,
+		SigningKey: testSigningKey,
+		People:     people,
+		Identity:   identity.HeaderIdentity{People: people},
+		Store:      storetest.Request(t, database),
+		System:     database,
+		Docs:       documents,
+		Events:     broker,
+		Lifetime:   t.Context(),
 	})
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
 	handler, background := New(ctx)
-	t.Cleanup(background.Wait)
+	cleanupRouterBackground(t, background)
 	return handler
 }
 
 // askWhoami answers GET /auth/whoami as alice@d.example, failing the test unless it answers 200.
 func askWhoami(t *testing.T, handler http.Handler) whoamiAnswer {
 	t.Helper()
-	return whoamiAnswerOf(t, serveWhoami(handler))
+	return whoamiAnswerOf(t, serveWhoami(testwait.Context(t), handler))
 }
 
-// askWhoamiBeforeTheDeadline is askWhoami for a row whose subject is that whoami does not wait on
-// a transaction the row holds open to its end: the request runs on a goroutine of its own, and the
-// row waits for its answer until the test binary's deadline less a second (testwait.Bounded of a
-// day, so it has no span of its own), then fails naming what it waited for. A whoami that waited
-// on the held transaction would never answer, so that wait, not a wall-clock budget, is what says
-// it did not; a loaded machine only makes the answer slower.
-func askWhoamiBeforeTheDeadline(t *testing.T, handler http.Handler, what string) whoamiAnswer {
+// awaitWhoami serves the request on its own goroutine and receives the answer through testwait.
+// The test holds the transaction open until after the answer, so a request that waits on it
+// cannot answer. The test's context cancels the request if the wait fails.
+func awaitWhoami(t *testing.T, handler http.Handler, what string) whoamiAnswer {
 	t.Helper()
+	ctx := t.Context()
 	served := make(chan *httptest.ResponseRecorder, 1)
-	go func() { served <- serveWhoami(handler) }()
-	bound := testwait.Bounded(t, 24*time.Hour, time.Second)
-	timer := time.NewTimer(bound)
-	defer timer.Stop()
-	select {
-	case response := <-served:
-		return whoamiAnswerOf(t, response)
-	case <-timer.C:
-		t.Fatalf("timed out after %s waiting for %s", bound.Round(time.Millisecond), what)
-		return whoamiAnswer{}
-	}
+	go func() { served <- serveWhoami(ctx, handler) }()
+	return whoamiAnswerOf(t, testwait.Receive(t, what, served))
 }
 
 // serveWhoami serves GET /auth/whoami as alice@d.example and answers the response. It touches no
 // *testing.T, so a row may run it on a goroutine of its own.
-func serveWhoami(handler http.Handler) *httptest.ResponseRecorder {
-	request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/whoami", nil)
+func serveWhoami(ctx context.Context, handler http.Handler) *httptest.ResponseRecorder {
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "http://dispatch.test/auth/whoami", nil)
 	request.Header.Set("X-Dispatch-User", "alice@d.example")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -191,7 +176,7 @@ func TestAnEventsSubscriptionFromTheWhoamiHeadReplaysWhatCommittedSince(t *testi
 	database := storetest.Open(t)
 	handler := storeRouter(t, database)
 	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
+	t.Cleanup(func() { testwait.Returns(t, "the live socket's HTTP server to close", server.Close) })
 	createProject(t, handler, "BEFORE")
 	head := askWhoami(t, handler).EventHead
 
@@ -213,40 +198,18 @@ func TestAnEventsSubscriptionFromTheWhoamiHeadReplaysWhatCommittedSince(t *testi
 	}); err != nil {
 		t.Fatalf("subscribe to the event feed: %v", err)
 	}
-	next := func(what string) (string, []byte) {
-		t.Helper()
-		for {
-			_, data, err := conn.ReadMessage()
-			if err != nil {
-				t.Fatalf("read %s: %v", what, err)
-			}
-			var frame struct {
-				Type string `json:"type"`
-			}
-			if err := json.Unmarshal(data, &frame); err != nil {
-				t.Fatalf("decode %s %s: %v", what, data, err)
-			}
-			if frame.Type != "heartbeat" {
-				return frame.Type, data
-			}
-		}
-	}
 
-	data := waitEventsStart(t, conn, database)
+	data := readFrame(t, conn, "the event feed's events_start").Data
 	var start api.LiveEventsStart
 	if err := json.Unmarshal(data, &start); err != nil || start.Type != "events_start" || start.Sub != "events" || start.Since != head {
 		t.Fatalf("first frame = %s (%v), want events' events_start from whoami's head %s", data, err, head)
 	}
 	// The replay follows the events_start out of what the subscription read before sending it,
-	// with no wait on the horizon between them (feedEvents), so the read waits for it until the test
-	// binary's deadline (testwait.Context) and needs no bound of its own.
-	if deadline, bounded := testwait.Context(t).Deadline(); bounded {
-		_ = conn.SetReadDeadline(deadline)
-	}
-	kind, data := next("the change committed while the page loaded")
+	// with no wait on the horizon between them (feedEvents).
+	replayed := readFrame(t, conn, "the change committed while the page loaded")
 	var frame api.LiveEventFrame
-	if err := json.Unmarshal(data, &frame); err != nil || kind != "event" {
-		t.Fatalf("second frame = %s (%v), want an event", data, err)
+	if err := json.Unmarshal(replayed.Data, &frame); err != nil || replayed.Type != "event" {
+		t.Fatalf("second frame = %s (%v), want an event", replayed.Data, err)
 	}
 	var event struct {
 		Type    string `json:"type"`
@@ -257,6 +220,16 @@ func TestAnEventsSubscriptionFromTheWhoamiHeadReplaysWhatCommittedSince(t *testi
 	if err := json.Unmarshal(frame.Event, &event); err != nil || event.Type != "project.created" || event.Payload.Key != "LOADING" {
 		t.Fatalf("the catch-up's first event = %s (%v), want LOADING's project.created", frame.Event, err)
 	}
+}
+
+// readFrame waits through testwait.Receive for the next frame other than a heartbeat.
+func readFrame(t *testing.T, conn *gws.Conn, what string) horizontest.FirstFrame {
+	t.Helper()
+	result := testwait.Receive(t, what, horizontest.ReadFirstFrame(conn))
+	if result.Err != nil {
+		t.Fatalf("read %s: %v", what, result.Err)
+	}
+	return result
 }
 
 // A whoami that cannot read the event log's head answers 503 EVENT_HEAD_READ_FAILED rather than a
@@ -273,7 +246,7 @@ func TestWhoamiRefusesWhenItCannotReadTheEventHead(t *testing.T) {
 			// The request store opens beside the system store before it stops answering, and the
 			// system store closes it with itself.
 			request := storetest.Request(t, database)
-			database.Pool.Close()
+			testwait.Returns(t, "the database pool to close before whoami reads the event head", database.Pool.Close)
 			return AppContextOptions{Store: request, System: database}
 		},
 	} {
@@ -289,7 +262,7 @@ func TestWhoamiRefusesWhenItCannotReadTheEventHead(t *testing.T) {
 				t.Fatalf("build context: %v", err)
 			}
 			handler, background := New(ctx)
-			t.Cleanup(background.Wait)
+			cleanupRouterBackground(t, background)
 			request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/whoami", nil)
 			request.Header.Set("X-Dispatch-User", "alice@d.example")
 			response := httptest.NewRecorder()
@@ -328,7 +301,7 @@ func TestAnAnonymousWhoamiIsUnauthorizedWhileTheEventHeadCannotBeRead(t *testing
 		return 0, errors.New("the database stopped answering")
 	}
 	handler, background := New(ctx)
-	t.Cleanup(background.Wait)
+	cleanupRouterBackground(t, background)
 	whoami := func(login string) (int, string) {
 		t.Helper()
 		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/whoami", nil)
@@ -387,7 +360,7 @@ func TestWhoamiAnswersEventHeadUnavailableOnlyWhileNoHeadIsProven(t *testing.T) 
 			}
 			ctx.eventHead = func(context.Context) (int64, error) { return 0, tc.err }
 			handler, background := New(ctx)
-			t.Cleanup(background.Wait)
+			cleanupRouterBackground(t, background)
 			request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/whoami", nil)
 			request.Header.Set("X-Dispatch-User", "alice@d.example")
 			response := httptest.NewRecorder()
@@ -470,39 +443,25 @@ func appendOutOfOrder(t *testing.T, database *store.Store, first, second string)
 	}
 }
 
-// holdClusterTransactionID opens a transaction in the test cluster's postgres database and takes a
-// transaction id, as a job in another database or another package's test does. It commits when
-// release runs, and by the time the test ends; nothing else ends it, so a whoami that waited on it
-// would never answer.
+// holdClusterTransactionID takes a transaction ID in a separate database the test owns, on
+// the same PostgreSQL server as its event log. Only release or test cleanup ends the hold.
 func holdClusterTransactionID(t *testing.T) (release func()) {
 	t.Helper()
-	config, err := pgx.ParseConfig(os.Getenv(storetest.DatabaseURLEnv))
+	url := storetest.Empty(t)
+	ctx := testwait.Context(t)
+	conn, err := pgx.Connect(ctx, url)
 	if err != nil {
-		t.Fatalf("parse %s: %v", storetest.DatabaseURLEnv, err)
+		t.Fatalf("connect to the test's second database: %v", err)
 	}
-	config.Database = "postgres"
-	conn, err := pgx.ConnectConfig(t.Context(), config)
+	release = sync.OnceFunc(func() { _ = conn.Close(context.Background()) })
+	t.Cleanup(release)
+	tx, err := conn.Begin(ctx)
 	if err != nil {
-		t.Fatalf("connect to the cluster's postgres database: %v", err)
+		t.Fatalf("begin a transaction in the test's second database: %v", err)
 	}
-	tx, err := conn.Begin(t.Context())
-	if err != nil {
-		_ = conn.Close(context.Background())
-		t.Fatalf("begin the transaction in the cluster's postgres database: %v", err)
-	}
-	var xid string
-	if err := tx.QueryRow(t.Context(), `select pg_current_xact_id()::text`).Scan(&xid); err != nil {
-		_ = conn.Close(context.Background())
+	if _, err := tx.Exec(ctx, `select pg_current_xact_id()`); err != nil {
 		t.Fatalf("take a transaction id: %v", err)
 	}
-	var once sync.Once
-	release = func() {
-		once.Do(func() {
-			_ = tx.Commit(context.Background())
-			_ = conn.Close(context.Background())
-		})
-	}
-	t.Cleanup(release)
 	return release
 }
 
@@ -563,7 +522,7 @@ func TestWhoamiDoesNotWaitOnATransactionInAnotherDatabase(t *testing.T) {
 	newest := newestEventID(t, database)
 
 	release := holdClusterTransactionID(t)
-	answer := askWhoamiBeforeTheDeadline(t, handler, "whoami's answer while a transaction in another database holds a transaction id")
+	answer := awaitWhoami(t, handler, "whoami's answer while a transaction in another database holds a transaction id")
 	if head := eventHeadID(t, answer); head != newest {
 		t.Fatalf("whoami answered event_head %d while another database's transaction was open, want the log's newest id %d", head, newest)
 	}
@@ -585,7 +544,7 @@ func TestWhoamiAnswersAtOnceWhileAWriteOfThisDatabaseIsOpen(t *testing.T) {
 	earlier := eventHeadID(t, askWhoami(t, handler))
 
 	low, high, _ := appendOutOfOrder(t, database, "ONE", "TWO")
-	head := eventHeadID(t, askWhoamiBeforeTheDeadline(t, handler, "whoami's answer while a write of this database is open"))
+	head := eventHeadID(t, awaitWhoami(t, handler, "whoami's answer while a write of this database is open"))
 	requireEventUncommitted(t, database, low, "the open write")
 	if head >= low || head < earlier {
 		t.Fatalf("whoami answered event_head %d while event %d was open below the committed %d, want an id below it and at or above the earlier answer %d", head, low, high, earlier)
@@ -601,9 +560,7 @@ func TestWhoamiAnswersAtOnceWhileAWriteOfThisDatabaseIsOpen(t *testing.T) {
 // first 120 s and had not reached the newest. Every event that committed before that write took its
 // id is final, so event_head may stand below the open write but not below those.
 func TestWhoamiDoesNotSendAPageToReplayTheWholeLogWhileAWriteFromBeforeBootIsOpen(t *testing.T) {
-	// Not parallel: the write from before boot ends 3 s after the server starts, and the answer
-	// must come while it is open: load could hold the answer past that end and pass the test without
-	// the open write.
+	t.Parallel()
 	const committed = 1000
 	database := storetest.Open(t)
 	ctx := t.Context()
@@ -622,18 +579,13 @@ func TestWhoamiDoesNotSendAPageToReplayTheWholeLogWhileAWriteFromBeforeBootIsOpe
 	if err != nil {
 		t.Fatalf("begin the write: %v", err)
 	}
-	var once sync.Once
-	end := func() { once.Do(func() { _ = writer.Rollback(context.Background()) }) }
-	t.Cleanup(end)
+	t.Cleanup(func() { _ = writer.Rollback(context.Background()) })
 	if _, err := writer.Exec(ctx, `select pg_current_xact_id()`); err != nil {
 		t.Fatalf("take the write's transaction id: %v", err)
 	}
-	// The write took its id before the server below takes its boot mark, and ends three seconds
-	// later, as a write holding its id for seconds does.
+	// The write takes its ID before the router starts and stays open until test cleanup.
 	handler := storeRouter(t, database)
-	ended := time.AfterFunc(3*time.Second, end)
-	t.Cleanup(func() { ended.Stop() })
-	if head := eventHeadID(t, askWhoami(t, handler)); head < final {
+	if head := eventHeadID(t, awaitWhoami(t, handler, "whoami's answer while a write from before boot is open")); head < final {
 		t.Fatalf("whoami answered event_head %d while a write from before boot was open, want at least %d, the newest of the events that committed before it: the page would be replayed the whole log", head, final)
 	}
 }
@@ -659,7 +611,17 @@ func TestWhoamiAnswersThePersistedHorizonWhileAnEventInsertFromBeforeBootIsOpen(
 	newest := newestEventID(t, database)
 	before := events.NewHorizon(database.Pool)
 	before.PersistProven()
-	horizontest.AwaitPersisted(t, before, newest, database)
+	waitCtx := testwait.Context(t)
+	testwait.Until(t, fmt.Sprintf("a persisted horizon of at least %d", newest), func() (int64, bool) {
+		if _, err := before.Safe(waitCtx); err != nil {
+			t.Fatalf("observe the horizon: %v", err)
+		}
+		persisted, err := before.Persisted(waitCtx)
+		if err != nil {
+			t.Fatalf("read the persisted horizon: %v", err)
+		}
+		return persisted, persisted >= newest
+	})
 
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -678,7 +640,7 @@ func TestWhoamiAnswersThePersistedHorizonWhileAnEventInsertFromBeforeBootIsOpen(
 	}
 
 	handler := storeRouter(t, database)
-	head := eventHeadID(t, askWhoamiBeforeTheDeadline(t, handler, "whoami's answer while an event insert from before boot is open"))
+	head := eventHeadID(t, awaitWhoami(t, handler, "whoami's answer while an event insert from before boot is open"))
 	requireEventUncommitted(t, database, open, "the event insert from before boot")
 	if head < newest || head >= open {
 		t.Fatalf("whoami answered event_head %d, want the persisted horizon %d or above, and below the open event %d", head, newest, open)

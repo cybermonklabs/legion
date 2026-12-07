@@ -40,23 +40,27 @@ func tableEntries(t *testing.T, project string) (info, creates, next, acks []str
 // and one too long.
 var notProjectKeys = []string{"priv", "*", ">", "_", "PRIV.X", "PRIV X", "", "P", "ABCDEFGHIJK"}
 
-// The table lists five durables, each with a distinct filter and a one-token name.
-// Each Dispatch consumer has one probe. A private filter names only its own project.
+// The table lists seven durables, each with a distinct filter and a one-token name.
+// Each Dispatch consumer has one probe. A private filter names only its own project, and the
+// private project update consumer that project's own update alone. The one row that starts after
+// another consumer names a Dispatch consumer of the same table.
 // The table rejects invalid project keys and names them in the error.
 func TestEveryDaemonConsumerHasOneFilterAndOneTokenName(t *testing.T) {
 	priv := daemonTable(t, "PRIV")
 	require.Equal(t, []natsgrant.DaemonConsumer{
 		{Name: "legion-go-PRIV-dispatch", Filter: "notifications.dispatch.issue.>", Dispatch: true, Probe: "legion-go-PRIV-dispatch-probe"},
+		{Name: "legion-go-PRIV-project", Filter: "notifications.dispatch.project.*.project.updated", Dispatch: true, Probe: "legion-go-PRIV-project-probe", StartsAfter: "legion-go-PRIV-dispatch"},
 		{Name: "legion-go-PRIV-github", Filter: "notifications.github.>"},
 		{Name: "legion-go-PRIV-wake", Filter: "notifications.legion.wake"},
 		{Name: "legion-go-PRIV-private-dispatch", Filter: "private.PRIV.notifications.dispatch.issue.>", Dispatch: true, Private: true, Probe: "legion-go-PRIV-private-dispatch-probe"},
+		{Name: "legion-go-PRIV-private-project", Filter: "private.PRIV.notifications.dispatch.project.PRIV.project.updated", Dispatch: true, Private: true, Probe: "legion-go-PRIV-private-project-probe"},
 		{Name: "legion-go-PRIV-private-wake", Filter: "private.PRIV.notifications.legion.wake", Private: true},
 	}, priv)
 	require.Equal(t, contracts.DeliveryDuplicateWindow, natsgrant.NotificationStreamMaxAge)
 
 	for _, project := range []string{"PRIV", "A0", "ABCDEFGHIJ"} {
 		consumers := daemonTable(t, project)
-		require.Len(t, consumers, 5, project)
+		require.Len(t, consumers, 7, project)
 		names := map[string]bool{}
 		for _, consumer := range consumers {
 			require.True(t, natsgrant.SessionToken(consumer.Name), "%s's consumer %q is not one subject token", project, consumer.Name)
@@ -77,6 +81,11 @@ func TestEveryDaemonConsumerHasOneFilterAndOneTokenName(t *testing.T) {
 			if !consumer.Private {
 				require.True(t, strings.HasPrefix(consumer.Filter, "notifications."), "%s's public filter %q", consumer.Name, consumer.Filter)
 			}
+			if consumer.StartsAfter != "" {
+				at := slices.IndexFunc(consumers, func(other natsgrant.DaemonConsumer) bool { return other.Name == consumer.StartsAfter })
+				require.GreaterOrEqual(t, at, 0, "%s starts after %s, which the table does not hold", consumer.Name, consumer.StartsAfter)
+				require.True(t, consumers[at].Dispatch && consumer.Dispatch && !consumer.Private, "%s starts after %s: both public Dispatch consumers", consumer.Name, consumer.StartsAfter)
+			}
 			names[consumer.Name] = true
 		}
 		for i, a := range consumers {
@@ -95,6 +104,12 @@ func TestEveryDaemonConsumerHasOneFilterAndOneTokenName(t *testing.T) {
 		"private.PRIV.notifications.dispatch.issue.PRIV-1.updated":            "legion-go-PRIV-private-dispatch",
 		"private.PRIV.notifications.dispatch.document.PRIV.design-md.updated": "",
 		"private.PRIV.notifications.legion.wake":                              "legion-go-PRIV-private-wake",
+		"notifications.dispatch.project.PRIV.project.updated":                 "legion-go-PRIV-project",
+		"notifications.dispatch.project.OTHER.project.updated":                "legion-go-PRIV-project",
+		"private.PRIV.notifications.dispatch.project.PRIV.project.updated":    "legion-go-PRIV-private-project",
+		"private.PRIV.notifications.dispatch.project.OTHER.project.updated":   "",
+		"private.OTHER.notifications.dispatch.project.OTHER.project.updated":  "",
+		"notifications.dispatch.project.PRIV.settings.repo_project.updated":   "",
 		"notifications.dispatch.document.PRIV.design-md.updated":              "",
 		"notifications.dispatch.>":                                            "",
 		"private.OTHER.notifications.dispatch.issue.OTHER-1.updated":          "",
@@ -122,9 +137,10 @@ func TestEveryDaemonConsumerHasOneFilterAndOneTokenName(t *testing.T) {
 
 // Each public consumer of the daemon's table whose family has a private form - every
 // one but GitHub's - has one private consumer whose filter is the private form of its filter in the
-// project (contracts.PrivateSubject), named as it is with private- before its kind, and reading
-// Dispatch's events exactly when it does. GitHub's consumer has none, and no private consumer is
-// the twin of no public one.
+// project (contracts.PrivateSubject), a wildcard in a project's place narrowed to the project
+// itself (a project reads its own update in the private form, never another's), named as it is
+// with private- before its kind, and reading Dispatch's events exactly when it does. GitHub's
+// consumer has none, and no private consumer is the twin of no public one.
 func TestEachPublicDaemonConsumerHasItsPrivateTwin(t *testing.T) {
 	for _, project := range []string{"PRIV", "A0", "ABCDEFGHIJ"} {
 		consumers := daemonTable(t, project)
@@ -136,13 +152,14 @@ func TestEachPublicDaemonConsumerHasItsPrivateTwin(t *testing.T) {
 				public = append(public, consumer)
 			}
 		}
-		require.Len(t, public, 3, project)
-		require.Len(t, private, 2, project)
+		require.Len(t, public, 4, project)
+		require.Len(t, private, 3, project)
 		twinned := map[string]bool{}
 		for _, consumer := range public {
+			own := strings.Replace(consumer.Filter, "notifications.dispatch.project.*.", "notifications.dispatch.project."+project+".", 1)
 			var twins []natsgrant.DaemonConsumer
 			for _, other := range private {
-				if other.Filter == contracts.PrivateSubject(project, consumer.Filter) {
+				if other.Filter == contracts.PrivateSubject(project, own) {
 					twins = append(twins, other)
 				}
 			}

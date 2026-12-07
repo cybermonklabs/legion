@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
-// TestSettingsPrintAFieldOnlyAsTheirWordsLetThem: a field prints through the settings' Words, and
-// settings no address answered (no Words) print none of it, for every store alike.
 func TestSettingsPrintAFieldOnlyAsTheirWordsLetThem(t *testing.T) {
 	t.Parallel()
 	const field = "hunter2pw-settingsfield-77c1"

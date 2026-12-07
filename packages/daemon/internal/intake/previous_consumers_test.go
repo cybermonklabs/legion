@@ -33,7 +33,7 @@ import (
 //     the consumer table; and on a stream holding both, a start deletes every earlier name,
 //     by one delete each, and keeps every current one.
 //   - Under the unscoped daemon answer, whose publish allow list holds no consumer delete, the
-//     start still opens all five consumers, and
+//     start still opens all seven consumers, and
 //     ends after the delete's own bound and within that bound and deleteBoundMargin: the server
 //     refuses the delete and never answers it, the delete waits out its bound, the daemon's warn
 //     line names the consumer, the delete's subject, the bound and the error, and the earlier
@@ -42,7 +42,7 @@ import (
 //     at once and logs no warn line: the daemon stops, and the delete was cut by that, not by its
 //     own bound.
 //   - Under that grant, a start whose context's deadline falls while the refused delete waits
-//     opens all five consumers, ends at that deadline within the delete's own bound, and logs the
+//     opens all seven consumers, ends at that deadline within the delete's own bound, and logs the
 //     warn line: the delete was not answered in time, and the daemon starts.
 func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 	// Not parallel: its third and fifth rows bound the start on the wall clock (previousConsumerDeleteBound, deleteBoundMargin), which the load of tests beside it can cross.
@@ -308,7 +308,6 @@ func createConsumers(t *testing.T, stream jetstream.Stream, names ...string) {
 	}
 }
 
-// requireConsumers fails t unless stream's consumers are want, whatever their order.
 func requireConsumers(t *testing.T, stream jetstream.Stream, want []string) {
 	t.Helper()
 	var got []string
@@ -334,8 +333,6 @@ type deleteWatch struct {
 	requests, replies *nats.Subscription
 }
 
-// watchedDelete is one consumer delete a client sent: its subject, whether JetStream's answer came,
-// and the API error code it carries, 0 for none.
 type watchedDelete struct {
 	subject  string
 	answered bool
@@ -396,7 +393,6 @@ func (w *deleteWatch) read(t *testing.T, client *nats.Conn) []watchedDelete {
 	return deletes
 }
 
-// queued is every message subscription holds now, taken off it in the order it arrived.
 func queued(t *testing.T, subscription *nats.Subscription) []*nats.Msg {
 	t.Helper()
 	held, _, err := subscription.Pending()

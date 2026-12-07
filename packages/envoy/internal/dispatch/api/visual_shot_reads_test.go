@@ -645,7 +645,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	// The room is served as a page's socket reaches it, signed in with the cookie, on the traced
 	// pool, by a document service of the test's own: the test server's names no identity for its
 	// sockets.
-	documents := docs.New(docs.Deps{Store: traced, Identity: cookies, Settle: 20 * time.Millisecond})
+	documents := docs.New(docs.Deps{Store: traced, Request: storetest.Request(t, traced), Identity: cookies, Settle: 20 * time.Millisecond})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 	sockets := &servedSockets{finished: make(map[string]chan struct{})}
 	roomServer := httptest.NewServer(sockets.serve(documents.ServeHTTP))
@@ -670,10 +670,13 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	record(shotRoomChannel, seen)
 
 	// The planted edit: a person's keystroke in the room is named by the room and its table.
+	stored := storedUpdateCount(t, database, corpus.spec)
 	statements.watch()
 	page.connect(t)
 	page.appendParagraph(t, "A keystroke the visual guard would have stopped.")
 	page.closeAndWait(t)
+	// Closing the socket does not wait for settlement once the room's timer has fired.
+	awaitStoredUpdates(t, database, corpus.spec, stored+1)
 	served.detached.wait()
 	nothingOwed(t, database)
 	edited := statements.stop()

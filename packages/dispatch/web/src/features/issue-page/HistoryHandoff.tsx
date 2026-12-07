@@ -13,13 +13,8 @@ import {
 } from "react";
 
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
-import {
-  pageInkText,
-  pageMarkBg,
-  pageMutedText,
-  pageQuietText,
-  pageRowAct,
-} from "../../theme/classes";
+import { pageMarkBg, pageRowAct } from "../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { DetailsErrorLine, useRetryHandOff } from "./details-error";
 import type { HandoffBodyReads } from "./handoff-band";

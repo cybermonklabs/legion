@@ -91,7 +91,7 @@ const (
 // claim is a failure here rather than a slow route.
 //
 // The counters are the only state a call writes and they are guarded, because the calls run on
-// the goroutines bus.Bounded makes while the test reads the counts on its own, which -race would
+// the goroutines bus.BoundedOn makes while the test reads the counts on its own, which -race would
 // otherwise report.
 type sweepRouteRoleKV struct {
 	natsgo.KeyValue
@@ -270,7 +270,7 @@ func TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFive
 	// the handler the listener serves rather than a handler built for the test. consumers is nil,
 	// as it is in every test that builds the deps without session delivery: the unsubscribe
 	// route's refollow answers nothing for a session with no consumer.
-	registerV1Routes(mux, &listenerDeps{registry: registry, sessions: sessions}, "test-machine", logging.New("test"))
+	registerV1Routes(mux, &listenerDeps{registry: registry, sessions: sessions, delivery: allPublicDelivery()}, "test-machine", logging.New("test"))
 
 	roleKV := registryRoleKV(t, registry)
 	for _, testCase := range cases {
@@ -427,7 +427,7 @@ func TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotARea
 	mux := http.NewServeMux()
 	// The route is registered as main registers it, so the request goes through the mux and the
 	// handler the listener serves rather than one built for the test.
-	registerV1Routes(mux, &listenerDeps{registry: registry, sessions: sessions}, "test-machine", logging.New("test"))
+	registerV1Routes(mux, &listenerDeps{registry: registry, sessions: sessions, delivery: allPublicDelivery()}, "test-machine", logging.New("test"))
 
 	roleKV := registryRoleKV(t, registry)
 	claimRoles(t, registry, sessionID, onRecordRole)

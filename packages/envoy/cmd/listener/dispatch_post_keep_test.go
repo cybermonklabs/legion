@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -97,8 +97,8 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 	useDispatchPrincipal(d, rigDispatchPrincipal)
 	withLegionAgent(t, d, legionAgentEntry("ses_post_other_role", "INFRA-300", "reviewer"))
 	wakes := reportWakes(t, d)
-	role := legionagents.RoleToken("infra", "INFRA-301", "planner")
-	control := legionagents.RoleToken("infra", "INFRA-302", "planner")
+	role := legionclaim.RoleToken("infra", "INFRA-301", "planner")
+	control := legionclaim.RoleToken("infra", "INFRA-302", "planner")
 
 	broker := ciphertokentest.NewStubBroker(t)
 	accountFile := filepath.Join(t.TempDir(), "listener-account-token")
@@ -113,11 +113,12 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 	routes := http.NewServeMux()
 	routes.Handle("/v1/messages/publish", publishHandler(d, listenerRigLogger(t, "listener")))
 	listener := apiAuth(listenerAPIAuth{
-		token:    rigSharedToken,
-		verifier: issuer.verifier,
-		accounts: []string{rigDispatchPrincipal, listenerListedSubject},
-		brokers:  tokens,
-		logger:   listenerRigLogger(t, "listener auth"),
+		token:           rigSharedToken,
+		verifier:        issuer.verifier,
+		accounts:        []string{rigDispatchPrincipal, listenerListedSubject},
+		brokers:         tokens,
+		privateProjects: allPublicView(),
+		logger:          listenerRigLogger(t, "listener auth"),
 	}, routes)
 	dispatchToken := issuer.token(t, rigDispatchPrincipal)
 	body, err := json.Marshal(dispatchRolePublish(role))
@@ -258,7 +259,7 @@ func TestRefuseDispatchPostRejectsInvalidPublishesWith400(t *testing.T) {
 		return recorder
 	}
 
-	control := legionagents.RoleToken("infra", "INFRA-311", "planner")
+	control := legionclaim.RoleToken("infra", "INFRA-311", "planner")
 	answered := publish(t, dispatchRolePublish(control))
 	var kept listenerwire.PublishResponse
 	if err := json.Unmarshal(answered.Body.Bytes(), &kept); answered.Code != http.StatusAccepted || err != nil || !kept.Kept {
@@ -281,7 +282,7 @@ func TestRefuseDispatchPostRejectsInvalidPublishesWith400(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			role := legionagents.RoleToken("infra", fmt.Sprintf("INFRA-%d", 312+i), "planner")
+			role := legionclaim.RoleToken("infra", fmt.Sprintf("INFRA-%d", 312+i), "planner")
 			request := dispatchRolePublish(role)
 			row.change(&request)
 			refused := publish(t, request)

@@ -54,8 +54,6 @@ func (r *renderer) blanksAfterDefinitionItem(item, next *Node) int {
 	return 1
 }
 
-// definitionEndsItem reports whether item ends in a footnote definition whose blank lines after it
-// are the definition's: in a quote, outside a footnote definition (blanksAfterDefinitionItem).
 func (r *renderer) definitionEndsItem(item *Node) bool {
 	return r.scope().quotes > 0 && !r.inFootnote() && item.Children[len(item.Children)-1].Type == "footnote_definition"
 }
@@ -131,20 +129,11 @@ func (r *renderer) spacingAfterList(list, next *Node) (*Node, int) {
 	return spaced, blanks
 }
 
-// inQuotedTypedBlock reports whether the blocks being written stand in a quote and in a typed block
-// that stands inside a quote, whether their own quote holds the typed block or stands inside it.
 func (r *renderer) inQuotedTypedBlock() bool {
 	frame := r.scope()
 	return frame.quotes > 0 && frame.typed != nil && frame.typed.quotes > 0
 }
 
-// spreadByItsOwnLines reports whether a spread list or list item is written spread without a blank
-// line after it: an item by a blank line between two of the blocks it writes, which an empty first
-// paragraph is not (opensWithUnwrittenParagraph), or, where the one block it writes is a footnote
-// definition, by one the definition writes between its blocks after a block that is neither a list
-// nor a definition (spreadElsewhere); and a list in a quote outside footnote definitions (quoted)
-// by the one blank line written after an item that neither ends in a list nor, in a list item
-// (nested), is empty (blanksAfterItem).
 func spreadByItsOwnLines(spaced *Node, quoted, nested bool) bool {
 	if spaced.Attrs["spread"] != true {
 		return false
@@ -237,8 +226,6 @@ func endsInParagraph(list *Node) bool {
 	return blockEndsInParagraph(last.Children[len(last.Children)-1])
 }
 
-// blockEndsInParagraph reports whether block is a paragraph holding text, or a list or quote whose
-// last block ends in one.
 func blockEndsInParagraph(block *Node) bool {
 	switch {
 	case isList(block):
@@ -250,7 +237,6 @@ func blockEndsInParagraph(block *Node) bool {
 	}
 }
 
-// endsInEmptyItem reports whether list's last item holds only an empty paragraph.
 func endsInEmptyItem(list *Node) bool {
 	return holdsOnlyAnEmptyParagraph(list.Children[len(list.Children)-1])
 }
@@ -326,9 +312,6 @@ func continuesTable(block *Node) bool {
 	return false
 }
 
-// opensWithListThatCannotInterrupt reports whether block is a quote whose first block, or the
-// first block of a quote it opens with, is a list whose first item cannot interrupt a paragraph
-// (opensAfterParagraphAlone).
 func opensWithListThatCannotInterrupt(block *Node) bool {
 	for block.Type == "blockquote" && len(block.Children) > 0 {
 		block = block.Children[0]
@@ -363,7 +346,6 @@ func (r *renderer) blanksAfterItem(list, item *Node) int {
 		}
 		return 0
 	case quoted && isList(last):
-		// A list spread by its own lines needs none.
 		if spaced := spacedAfter(last, true); spaced.Attrs["spread"] == true && !spreadByItsOwnLines(spaced, true, true) {
 			return 2
 		}

@@ -221,7 +221,7 @@ func privateConsumer(name string) bool {
 	return strings.HasPrefix(name, "legion-go-"+refusedProject+"-private-")
 }
 
-// privateRows returns the two private durables and their single Dispatch issue consumer.
+// privateRows returns the three private durables and their Dispatch issue consumer.
 func privateRows(t *testing.T) (privates []natsgrant.DaemonConsumer, privateDispatch natsgrant.DaemonConsumer) {
 	t.Helper()
 	rows, err := natsgrant.DaemonConsumers(refusedProject)
@@ -231,13 +231,13 @@ func privateRows(t *testing.T) (privates []natsgrant.DaemonConsumer, privateDisp
 	for _, row := range rows {
 		if row.Private {
 			privates = append(privates, row)
-			if row.Dispatch {
+			if row.Holds(refusedPrivateIssue) {
 				privateDispatch = row
 			}
 		}
 	}
-	if len(privates) != 2 || privateDispatch.Probe == "" {
-		t.Fatalf("private consumers = %+v, want Dispatch with a probe and wake", privates)
+	if len(privates) != 3 || privateDispatch.Probe == "" {
+		t.Fatalf("private consumers = %+v, want issues and project updates with probes, and wake", privates)
 	}
 	return privates, privateDispatch
 }
@@ -523,29 +523,41 @@ func TestASecondOmissionWaitsForANewPrivateProbe(t *testing.T) {
 	}
 }
 
-// hangingPrivateProbes holds the private Dispatch probe until its context ends when hang is set.
+// hangingPrivateProbes holds each private Dispatch probe whose create subject is in subjects until
+// its context ends when hang is set.
 type hangingPrivateProbes struct {
 	jetstream.JetStream
-	subject string
-	hang    bool
+	subjects []string
+	hang     bool
 }
 
 func (h *hangingPrivateProbes) NewInbox() string { return h.Conn().NewInbox() }
 
 func (h *hangingPrivateProbes) RequestMsgWithContext(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
-	if h.hang && msg.Subject == h.subject {
+	if h.hang && slices.Contains(h.subjects, msg.Subject) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
 	return h.Conn().RequestMsgWithContext(ctx, msg)
 }
 
-// A private probe can time out on its own while the target reading still has time left.
-// The reading then omits the filter. If the reading itself times out, it returns an error
-// and leaves catch-up tracking unchanged.
+// The private Dispatch probes (of the issue filter and of the project-update filter) can time out
+// on their own while the target reading still has time left. The reading then omits each filter.
+// If the reading itself times out, it returns an error and leaves catch-up tracking unchanged.
 func TestATargetWhoseContextEndsDuringAPrivateProbeIsAnError(t *testing.T) {
 	// Not parallel: its rows order the reading's own bound, 800 ms or 6 s, against the private probe's 2 s bound (probeBound), wall-clock bounds the load of tests beside it can cross.
-	_, privateDispatch := privateRows(t)
+	privates, _ := privateRows(t)
+	var probed []natsgrant.DaemonConsumer
+	var subjects []string
+	for _, row := range privates {
+		if row.Probe != "" {
+			probed = append(probed, row)
+			subjects = append(subjects, row.ProbeCreateSubject())
+		}
+	}
+	namesProbe := func(err error) bool {
+		return slices.ContainsFunc(probed, func(row natsgrant.DaemonConsumer) bool { return strings.Contains(err.Error(), row.Probe) })
+	}
 	for _, row := range []struct {
 		name    string
 		bound   time.Duration
@@ -557,7 +569,7 @@ func TestATargetWhoseContextEndsDuringAPrivateProbeIsAnError(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newRefusedRig(t, heldWithout(t, privateConsumer), intake.GrantWithout(t, nil))
 			js := rig.connect(t, 0)
-			probes := &hangingPrivateProbes{JetStream: js, subject: privateDispatch.ProbeCreateSubject(), hang: true}
+			probes := &hangingPrivateProbes{JetStream: js, subjects: subjects, hang: true}
 			rig.spec.ProbeConn = probes
 			consumers, err := intake.OpenConsumers(t.Context(), js, rig.pool, rig.spec)
 			if err != nil {
@@ -573,15 +585,15 @@ func TestATargetWhoseContextEndsDuringAPrivateProbeIsAnError(t *testing.T) {
 					t.Fatalf("DispatchTarget answered target %d with no error from a reading whose context ended during the private probe", target)
 				}
 				if !errors.Is(err, intake.ErrTargetUnconfirmed) || !errors.Is(err, context.DeadlineExceeded) ||
-					!strings.Contains(err.Error(), privateDispatch.Probe) || target != 0 || warnings != 0 {
+					!namesProbe(err) || target != 0 || warnings != 0 {
 					t.Fatalf("DispatchTarget = %d, %v with %d omit warnings, want no target, an unconfirmed private probe deadline error, and no omit warning", target, err, warnings)
 				}
 			} else {
 				if err != nil {
 					t.Fatalf("DispatchTarget = %v, want the private filter left out and a target", err)
 				}
-				if target != int64(public.Sequence) || warnings != 1 {
-					t.Fatalf("DispatchTarget = %d with %d omit warnings, want the public sequence %d and one omit warning", target, warnings, public.Sequence)
+				if target != int64(public.Sequence) || warnings != len(probed) {
+					t.Fatalf("DispatchTarget = %d with %d omit warnings, want the public sequence %d and one omit warning for each of the %d private Dispatch filters", target, warnings, public.Sequence, len(probed))
 				}
 			}
 
