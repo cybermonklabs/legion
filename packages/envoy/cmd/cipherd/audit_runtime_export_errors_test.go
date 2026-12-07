@@ -214,14 +214,14 @@ func (s *exportSiteTarget) placement() map[string]any {
 	return out
 }
 
-// exportCachedBounds is the source, at 14a17ab6, by which a confirmed block's match bounds stay
-// cached from its confirming scan until its mark is complete.
-const exportCachedBounds = "audit/streamredact.go:167-190 findKnown confirms the block in one FindReaderIndex scan that reads " +
-	"to its end and sets the bounds ready; audit/streamredact.go:246-250 nextRedaction returns at once while matches.ready; " +
-	"audit/projection.go:191-197 Window's deferred cleanup clears the readers and lookahead, never p.state.scalar.matches, " +
-	"which carry to later windows and fills; audit/projection.go:569-577 writeScalar clears matches.ready only after the " +
-	"block's mark; audit/projection.go:609-646 read plain bytes before matches.start from the lookahead and then the " +
-	"outputReader, whose non-sequential row is a MOVE ABSOLUTE (store/audit_projection.go:388-399)"
+// exportCachedBounds is the source by which a confirmed block's match bounds stay cached from
+// its confirming scan until its mark is complete.
+const exportCachedBounds = "audit/streamredact.go:findKnown confirms the block in one FindReaderIndex scan that reads " +
+	"to its end and sets the bounds ready; nextRedaction returns at once while matches.ready; " +
+	"audit/projection.go:Projection.Window clears the readers and lookahead, never p.state.scalar.matches, " +
+	"which carry to later windows and fills; writeScalar clears matches.ready only after the block's mark; " +
+	"scalarByte reads plain bytes before matches.start from the lookahead and then the outputReader; " +
+	"store/audit_projection.go:projectionFill.readSpans sends MOVE ABSOLUTE only outside its last FETCH window"
 
 // exportRunBuffer is the source by which a run's native error meets its current row before any of
 // that row's output exists.
@@ -791,10 +791,11 @@ func TestAuditExportErrorSiteMatching(t *testing.T) {
 	}
 	// Each site fires once, at its own statement, only on candidate rows and only once armed.
 	const declare = "declare audit_projection_v1 scroll cursor without hold for select 1"
+	// These are native statements only: a replay within the last FETCH's rows sends none.
+	// The backward MOVE targets row 10 outside the last window, rows 18-33.
 	sequence := []string{
 		declare, "fetch absolute 1 from audit_projection_v1", "fetch forward 16 from audit_projection_v1", // rows 2-17
-		"move absolute 8 in audit_projection_v1", "fetch forward 16 from audit_projection_v1", // back to row 9, rows 9-24
-		"fetch forward 16 from audit_projection_v1",                                           // rows 25-40, mid-scalar
+		"fetch forward 16 from audit_projection_v1",                                           // rows 18-33, mid-scalar
 		"move absolute 9 in audit_projection_v1", "fetch forward 16 from audit_projection_v1", // back to row 10, rows 10-25
 		declare, "fetch absolute 1 from audit_projection_v1", "move absolute 19 in audit_projection_v1", "fetch forward 16 from audit_projection_v1", // rows 20-35
 		declare, "fetch absolute 1 from audit_projection_v1",
@@ -809,9 +810,9 @@ func TestAuditExportErrorSiteMatching(t *testing.T) {
 		first          int64
 	}{
 		{"first-fetch", 2, 4, 0, 20},
-		{"mid-scalar-fetch", 1, 6, 1, 25},
-		{"rewind-move-absolute", 1, 7, 0, 10},
-		{"post-rewind-fetch", 1, 8, 0, 10},
+		{"mid-scalar-fetch", 1, 4, 1, 18},
+		{"rewind-move-absolute", 1, 5, 0, 10},
+		{"post-rewind-fetch", 1, 6, 0, 10},
 		{"header-fetch", 3, 2, 0, 1},
 	} {
 		for _, armed := range []bool{false, true} {
@@ -829,8 +830,21 @@ func TestAuditExportErrorSiteMatching(t *testing.T) {
 			if armed && (fires != 1 || rows != want.rows || target.fill != want.fill || target.at != want.at || target.first != want.first) {
 				t.Errorf("%s fired %d times with %d rows at fill %d statement %d row %d, want once with %d rows at fill %d statement %d row %d", want.site, fires, rows, target.fill, target.at, target.first, want.rows, want.fill, want.at, want.first)
 			}
-			if armed && target.statements[[2]int{target.fill, target.at}] != sequence[map[string]int{"first-fetch": 11, "mid-scalar-fetch": 5, "rewind-move-absolute": 6, "post-rewind-fetch": 7, "header-fetch": 13}[want.site]] {
+			if armed && target.statements[[2]int{target.fill, target.at}] != sequence[map[string]int{"first-fetch": 9, "mid-scalar-fetch": 3, "rewind-move-absolute": 4, "post-rewind-fetch": 5, "header-fetch": 11}[want.site]] {
 				t.Errorf("%s recorded a different statement than it failed", want.site)
+			}
+		}
+	}
+	// Scanning a matched candidate forward does not establish either backward site.
+	// Last-FETCH reuse must not be represented by a synthetic MOVE and FETCH.
+	for _, site := range []string{"rewind-move-absolute", "post-rewind-fetch"} {
+		target := newExportSiteTarget(site, candidates, 0)
+		target.confirmed = true
+		for _, sql := range []string{declare, "fetch absolute 1 from audit_projection_v1",
+			"move absolute 9 in audit_projection_v1", "fetch forward 16 from audit_projection_v1",
+			"fetch forward 16 from audit_projection_v1"} {
+			if inject, _ := target.step(7, sql); inject {
+				t.Errorf("%s fired without a native backward MOVE", site)
 			}
 		}
 	}
@@ -1001,9 +1015,8 @@ func TestAuditExportErrorSiteMatching(t *testing.T) {
 	cachedSequence := []string{
 		declare, "fetch absolute 1 from audit_projection_v1", "move absolute 9 in audit_projection_v1",
 		"fetch forward 16 from audit_projection_v1",                                            // structure rows 10-25
-		"move absolute 10 in audit_projection_v1", "fetch forward 16 from audit_projection_v1", // scan rows 11-26
-		"fetch forward 16 from audit_projection_v1",                                            // scan rows 27-42, through the last piece row 30
-		"move absolute 10 in audit_projection_v1", "fetch forward 16 from audit_projection_v1", // output back to row 11
+		"fetch forward 16 from audit_projection_v1",                                            // scan rows 26-41, through the last piece row 30
+		"move absolute 10 in audit_projection_v1", "fetch forward 16 from audit_projection_v1", // output back to row 11, outside rows 26-41
 		declare, "fetch absolute 1 from audit_projection_v1", "move absolute 13 in audit_projection_v1", "fetch forward 16 from audit_projection_v1", // rows 14-29
 	}
 	prefix := map[int64]bool{}
@@ -1016,11 +1029,11 @@ func TestAuditExportErrorSiteMatching(t *testing.T) {
 		first    int64
 		index    int
 	}{
-		{"rewind-move-absolute", 1, 8, 11, 7},
-		{"post-rewind-fetch", 1, 9, 11, 8},
-		{"first-fetch", 2, 4, 14, 12},
+		{"rewind-move-absolute", 1, 6, 11, 5},
+		{"post-rewind-fetch", 1, 7, 11, 6},
+		{"first-fetch", 2, 4, 14, 10},
 	} {
-		for _, sequence := range [][]string{cachedSequence, append(slices.Clone(cachedSequence[:6]), cachedSequence[7:]...)} {
+		for _, sequence := range [][]string{cachedSequence, append(slices.Clone(cachedSequence[:4]), cachedSequence[7:]...)} {
 			target := newExportSiteTarget(want.site, nil, 0)
 			target.cache(prefix, 11, 30)
 			target.confirmed = true
@@ -1041,8 +1054,8 @@ func TestAuditExportErrorSiteMatching(t *testing.T) {
 				t.Errorf("cached %s fired %d times with %d scans and no confirming scan", want.site, fires, target.scans)
 			}
 			if scanned && (fires != 1 || target.fill != want.fill || target.at != want.at || target.first != want.first ||
-				target.scans != 1 || target.scanFill != 1 || target.scanAt != 7 || target.statements[[2]int{target.fill, target.at}] != sequence[want.index]) {
-				t.Errorf("cached %s fired %d times at fill %d statement %d row %d after %d scans at fill %d statement %d, want once at fill %d statement %d row %d after one scan at fill 1 statement 7",
+				target.scans != 1 || target.scanFill != 1 || target.scanAt != 5 || target.statements[[2]int{target.fill, target.at}] != sequence[want.index]) {
+				t.Errorf("cached %s fired %d times at fill %d statement %d row %d after %d scans at fill %d statement %d, want once at fill %d statement %d row %d after one scan at fill 1 statement 5",
 					want.site, fires, target.fill, target.at, target.first, target.scans, target.scanFill, target.scanAt, want.fill, want.at, want.first)
 			}
 		}

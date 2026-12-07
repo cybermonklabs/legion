@@ -483,12 +483,12 @@ func exportSafeFiller() exportStateElement {
 }
 
 // exportErrorLayoutFor builds state's layout for a row whose output bytes before its detail value
-// number header. Each state element has a candidate starting at a scalar start, which each scan
-// reaches through a backward reposition, and a mid-scalar run of candidate pieces. An unfinished
-// PEM header is not a match, so its candidate output is verbatim and a 4-MiB fill begins inside
-// it. An AWS-shaped token and an unterminated PEM block are matches whose bytes only the match
-// reader reads, so their marked element places a fill boundary inside its first mark: that fill's
-// first source read is then the scan of the candidate at piece 1.
+// number header. Each state element has a candidate starting at a scalar start and a mid-scalar
+// run of candidate pieces. A scan's initial reads can reuse the last FETCH window without a
+// native reposition. An unfinished PEM header is not a match, so its candidate output is verbatim
+// and a 4-MiB fill begins inside it. An AWS-shaped token and an unterminated PEM block are matches
+// whose bytes only the match reader reads; their marked element places a fill boundary inside
+// its first mark, so that fill's first source read is the scan of the candidate at piece 1.
 func exportErrorLayoutFor(state, name string, header int64) exportErrorLayout {
 	l := exportErrorLayout{marked: -1, prefixed: -1}
 	l.elements = []exportStateElement{exportSafeFiller()}
