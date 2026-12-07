@@ -259,7 +259,10 @@ reminder_driver() {
   (cd "$root/packages/pi-shared" && bun test --preload @legion/test-fixtures/row-deadline --timeout 600000 \
     ./scripts/role-publishers-live.e2e.ts)
 }
-for row in a b c d e; do
+# Row b runs last: its first case seals the listener's stream, which no later
+# case can unseal (rpControl.begin in role_publishers_live_test.go), and each of
+# its cases claims a role its holder already holds since row e's /release.
+for row in a c d e b; do
   export ROLE_PUBLISH_ROW=$row
   run_driver "$row" daemon "$evidence/daemon-$row.log" daemon_driver
   run_driver "$row" stall-teller "$evidence/teller-$row.log" teller_driver

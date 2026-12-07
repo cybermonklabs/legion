@@ -42,6 +42,13 @@ const rpStream = "ENVOY_NOTIFICATIONS"
 const rpKeptPrefix = "notifications.envoy.kept.role."
 const rpForwardPrefix = "envoy.role.forward."
 
+// rpBunTopic is the role topic of the Bun publishers, which name no topic of
+// their own at /begin: the architect of LEGION-9001 in project legion.
+const rpBunTopic = "notifications.role.legion-legion-legion-9001-architect"
+
+// rpSealedHolder holds rpBunTopic's role through row b (begin).
+const rpSealedHolder = "ses_role_publish_sealed_holder"
+
 type rpCase struct {
 	Row            string `json:"row"`
 	Variant        string `json:"variant"`
@@ -366,6 +373,17 @@ func rpJSON(w http.ResponseWriter, value any) {
 
 // begin starts with a live holder even for e. The gateway removes that holder
 // immediately before the first publish, after any controllerHolds preflight.
+//
+// Row b seals ENVOY_NOTIFICATIONS at its first case and leaves it sealed: a sealed
+// stream cannot be unsealed, and a delete and re-add under the live listener takes
+// every durable consumer of the listener with it. So row b runs last
+// (scripts/e2e/role-publishers-retry.sh), and a case of any other row is refused on
+// a sealed stream. On a sealed stream the listener still registers a session, creates
+// its consumer and takes a claim of a role nobody or the claimant itself holds, but
+// it cannot store the takeover record of a role another session holds, so it refuses
+// that claim with a 503. So every row-b case claims a role its holder already holds:
+// a daemon flow's role its own holder claimed again at row e's /release, and the Bun
+// publishers' role rpSealedHolder, which the first row-b case claims before it seals.
 func (c *rpControl) begin(input rpBegin) (rpStarted, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -384,26 +402,18 @@ func (c *rpControl) begin(input rpBegin) (rpStarted, error) {
 	if err != nil {
 		return rpStarted{}, fmt.Errorf("read the listener's stream: %w", err)
 	}
-	if info.Config.Sealed {
-		config := info.Config
-		config.Sealed = false
-		if err := c.js.DeleteStream(rpStream); err != nil {
-			return rpStarted{}, err
-		}
-		if _, err := c.js.AddStream(&config); err != nil {
-			return rpStarted{}, err
-		}
-		info, err = c.js.StreamInfo(rpStream)
-		if err != nil {
-			return rpStarted{}, err
-		}
+	if info.Config.Sealed && input.Row != "b" {
+		return rpStarted{}, fmt.Errorf("%s is sealed: row b seals it once and never unseals it, so it runs last, and a row-%s case after it cannot run", rpStream, input.Row)
 	}
 	topic := input.Topic
 	if topic == "" {
-		topic = "notifications.role.legion-legion-legion-9001-architect"
+		topic = rpBunTopic
 	}
 	role := strings.TrimPrefix(topic, notify.RoleTopicPrefix)
 	holder := input.Holder
+	if holder == "" && input.Row == "b" {
+		holder = rpSealedHolder
+	}
 	if holder == "" {
 		holder = fmt.Sprintf("ses_role_publish_holder_%d", c.seq)
 	}
@@ -427,7 +437,17 @@ func (c *rpControl) begin(input rpBegin) (rpStarted, error) {
 		c.active = nil
 		return rpStarted{}, err
 	}
-	if input.Row == "b" {
+	if input.Row == "b" && !info.Config.Sealed {
+		// The Bun publishers' role goes to rpSealedHolder now, while the takeover
+		// record from its row-e holder can still be stored.
+		if err := c.register(run, rpSealedHolder, false); err != nil {
+			c.active = nil
+			return rpStarted{}, err
+		}
+		if err := c.claim(rpSealedHolder, strings.TrimPrefix(rpBunTopic, notify.RoleTopicPrefix)); err != nil {
+			c.active = nil
+			return rpStarted{}, err
+		}
 		config := info.Config
 		config.Sealed = true
 		if _, err := c.js.UpdateStream(&config); err != nil {
