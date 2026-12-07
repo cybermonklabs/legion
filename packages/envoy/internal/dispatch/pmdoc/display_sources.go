@@ -40,7 +40,7 @@ type DisplaySources struct {
 // ReadForDisplayWithSources reads the display tree and its source ranges.
 func ReadForDisplayWithSources(markdown string, mode DisplayMode) (*Node, DisplaySources) {
 	var recorder displaySourceReader
-	doc := readForDisplay(markdown, mode, &recorder)
+	doc := displayModeSteps(readForDisplay(markdown, mode, unvisitedDisplay{}, &recorder), mode)
 	return doc, recorder.finish(doc)
 }
 
@@ -117,7 +117,7 @@ func (r *displaySourceReader) keepBlock(from, to int) {
 // keepBlocks uses the drawn tree for the starts of the served blocks, but
 // also stops at the original block boundaries: DisplayBody may drop a block
 // and drawing a refused directive may replace one block with several.
-func (r *displaySourceReader) keepBlocks(body []byte, root ast.Node, spans []displaySpan) {
+func (r *displaySourceReader) keepBlocks(body []byte, root ast.Node, spans []textRange) {
 	if r == nil {
 		return
 	}
@@ -163,7 +163,7 @@ func (r *displaySourceReader) moveBase(delta int) {
 
 // spansFor is spans, or where root's blocks stand in body when the caller
 // read none: keepBlocks needs them, read before the drawing replaces nodes.
-func (r *displaySourceReader) spansFor(body []byte, root ast.Node, spans []displaySpan) []displaySpan {
+func (r *displaySourceReader) spansFor(body []byte, root ast.Node, spans []textRange) []textRange {
 	if r == nil || spans != nil {
 		return spans
 	}

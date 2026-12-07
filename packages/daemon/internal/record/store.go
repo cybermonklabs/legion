@@ -384,7 +384,8 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 // finds no ancestor to be a view on writes the view away.
 //
 // The merge snapshot (merge_number, merge_head, merge_sha, merge_base, merge_repo, merged_at)
-// is PutMergeSnapshot's alone, save a missing merge_head, which FillMergeHead fills, so neither
+// is PutMergeSnapshot's alone, save a missing merge_head, which FillMergeHead fills, and the
+// missing fields of one pull request's snapshot, which CompleteMergeSnapshot fills, so neither
 // half names it: a whole new record of a merged issue, a re-entered child's among them, keeps its
 // merge, which stands on the issue's own row and scanIssue reads into Issue.Merge. The wait's
 // columns (close_wait_since to standing_told_at) are
@@ -1236,6 +1237,60 @@ func (s *Postgres) FillMergeHead(ctx context.Context, tx pgx.Tx, issue string, n
 	return true, nil
 }
 
+// CompleteMergeSnapshot fills, on issue's row and in one statement, each snapshot column that is
+// null with merge's value of it (an empty string or a zero time is no value), and leaves each
+// column that holds a value as it stands, and answers the snapshot as the row holds it after the
+// write and whether it wrote. merge is one pull request's merge, read from its merged row or from
+// GitHub, so it writes only where the row's snapshot names no pull request (merge_number is
+// null), which it then names merge's, or names merge's number: a snapshot of another pull request
+// is of another merge, whose fields merge's are not. The statement takes the row's lock and tests
+// both guards on the row as it stands then, so a merge written since the caller's read, or a fill
+// that ran first, wins over it, and it matches no row where no column would gain a value, so a
+// statement that would change nothing writes nothing. It always names merge_number when it
+// writes, so the table's CHECK (issues_merge_snapshot_check) holds. A number below 1 names no pull
+// request, and is refused before anything is written. A write is positive evidence of a merge, as
+// PutMergeSnapshot's is, so it takes a standing never-merged confirmation
+// (ConsumeNeverMergedConfirmation) and keeps the issue among those its transaction wrote
+// (noteIssueWrite); false, which an issue with no record answers as well, answers the zero Merge,
+// names no issue and takes nothing.
+func (s *Postgres) CompleteMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (Merge, bool, error) {
+	if merge.Number < 1 {
+		return Merge{}, false, fmt.Errorf("complete the merge snapshot of %s: a merge names the pull request that merged", issue)
+	}
+	var mergedAt any
+	if !merge.MergedAt.IsZero() {
+		mergedAt = merge.MergedAt
+	}
+	var (
+		stored   Merge
+		storedAt *time.Time
+	)
+	err := tx.QueryRow(ctx, `update issues set merge_number = coalesce(merge_number, $2),
+		merge_head = coalesce(merge_head, nullif($3::text, '')), merge_sha = coalesce(merge_sha, nullif($4::text, '')),
+		merge_base = coalesce(merge_base, nullif($5::text, '')), merge_repo = coalesce(merge_repo, nullif($6::text, '')),
+		merged_at = coalesce(merged_at, $7::timestamptz)
+		where key = $1 and (merge_number is null or merge_number = $2)
+			and (merge_number is null or (merge_head is null and $3::text <> '') or (merge_sha is null and $4::text <> '')
+				or (merge_base is null and $5::text <> '') or (merge_repo is null and $6::text <> '')
+				or (merged_at is null and $7::timestamptz is not null))
+		returning coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''),
+			coalesce(merge_repo, ''), merged_at`,
+		issue, merge.Number, merge.Head, merge.SHA, merge.Base, merge.Repo, mergedAt).
+		Scan(&stored.Number, &stored.Head, &stored.SHA, &stored.Base, &stored.Repo, &storedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Merge{}, false, nil
+	}
+	if err != nil {
+		return Merge{}, false, fmt.Errorf("complete the merge snapshot of %s from pull request #%d: %w", issue, merge.Number, err)
+	}
+	stored.MergedAt = utcOrZero(storedAt)
+	if _, err := s.ConsumeNeverMergedConfirmation(ctx, tx, issue); err != nil {
+		return Merge{}, false, fmt.Errorf("complete the merge snapshot of %s from pull request #%d: %w", issue, merge.Number, err)
+	}
+	noteIssueWrite(ctx, issue)
+	return stored, true, nil
+}
+
 // ConfirmNeverMerged records, on issue key's row, that a person confirmed its work never merged
 // (issues.never_merged_confirmed), and refuses a key the record holds no issue of.
 func (s *Postgres) ConfirmNeverMerged(ctx context.Context, tx pgx.Tx, key string) error {
@@ -1252,8 +1307,8 @@ func (s *Postgres) ConfirmNeverMerged(ctx context.Context, tx pgx.Tx, key string
 
 // ConsumeNeverMergedConfirmation takes issue key's confirmation that its work never merged, in one
 // statement, and answers whether one stood: the statement that finds it true sets it false, so a
-// confirmation set once is taken once. PutMergeSnapshot and every clear of a generation take it as
-// well, and PutIssue keeps it.
+// confirmation set once is taken once. PutMergeSnapshot, a CompleteMergeSnapshot that writes and
+// every clear of a generation take it as well, and PutIssue keeps it.
 func (s *Postgres) ConsumeNeverMergedConfirmation(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
 	tag, err := tx.Exec(ctx, `update issues set never_merged_confirmed = false where key = $1 and never_merged_confirmed`, key)
 	if err != nil {

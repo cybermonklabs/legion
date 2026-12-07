@@ -6808,24 +6808,42 @@ func (r *outbox) startMergedHead(ctx context.Context, issue record.Issue, at rec
 // mergedHeadFromGitHub reads the final head the issue's last pull request merged, for a next
 // change's start whose record carries none (supervise, rule 3): the head GitHub answers for the
 // merged pull request the snapshot names (issue.Merge.Number), read as the implement App as the
-// branch move reads (branchClient, github_reads' readPullRequest). It returns "" with no error
-// where the snapshot names no pull request, and the caller's start then waits (noStartMergedHead,
-// mergedHeadWait).
+// branch move reads (pullRequestOnGitHub). It returns "" with no error where the snapshot names no
+// pull request, and the caller's start then waits (noStartMergedHead, mergedHeadWait).
 func (r *outbox) mergedHeadFromGitHub(ctx context.Context, issue record.Issue) (string, error) {
 	if issue.Merge.Number == 0 {
 		return "", nil
 	}
-	reading, cancel := context.WithTimeout(ctx, branchRowTimeout)
-	defer cancel()
-	github, _, err := r.branchClient(reading, issue)
+	pull, _, err := r.pullRequestOnGitHub(ctx, issue, issue.Merge.Number)
 	if err != nil {
 		return "", fmt.Errorf("read the merged head of %s's pull request #%d for its next change's start: %w", issue.Key, issue.Merge.Number, err)
 	}
-	var pull githubPullRequest
-	if err := github.Get(reading, fmt.Sprintf("/pulls/%d", issue.Merge.Number), &pull); err != nil {
-		return "", fmt.Errorf("read the merged head of %s's pull request #%d for its next change's start: %w", issue.Key, issue.Merge.Number, err)
-	}
 	return pull.Head.SHA, nil
+}
+
+// pullRequestOnGitHub reads pull request number of issue's repository from GitHub
+// (GET /pulls/{number}), as the implement App on the repository GitHub holds the record's one
+// under now, as the branch move reads (branchClient, github_reads' readPullRequest), and answers
+// it with that repository. The token's mint and the call are bounded by branchRowTimeout, so a
+// GitHub that never answers holds the caller's lane no longer than a branch row's call, and an
+// outbox with no token manager answers an error rather than a read. The next change's start reads
+// the merged head with it (mergedHeadFromGitHub), and the close read the fields an incomplete
+// merge snapshot lacks (closeRead's completeSnapshotFromGitHub).
+func (r *outbox) pullRequestOnGitHub(ctx context.Context, issue record.Issue, number int) (githubPullRequest, ghrepo.Repository, error) {
+	if r.tokens == nil {
+		return githubPullRequest{}, ghrepo.Repository{}, errors.New("the outbox has no GitHub App token manager")
+	}
+	reading, cancel := context.WithTimeout(ctx, branchRowTimeout)
+	defer cancel()
+	github, repo, err := r.branchClient(reading, issue)
+	if err != nil {
+		return githubPullRequest{}, ghrepo.Repository{}, err
+	}
+	var pull githubPullRequest
+	if err := github.Get(reading, fmt.Sprintf("/pulls/%d", number), &pull); err != nil {
+		return githubPullRequest{}, ghrepo.Repository{}, err
+	}
+	return pull, repo, nil
 }
 
 // noStartMergedHead tells the owning architect that the daemon starts no role of issue's next
