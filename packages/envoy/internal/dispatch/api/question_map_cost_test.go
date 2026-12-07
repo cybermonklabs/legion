@@ -103,7 +103,7 @@ func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 		ID string `json:"id"`
 	}](t, commented).ID
 
-	reserveAskForItsAuthor(t, database, asks["q2"], privateNodeAuthor())
+	setScopedNodeVisibility(t, database, graphstore.KindAsk, asks["q2"], privateNodeAuthor(), graphstore.VisibilityAuthor)
 	awaitSettled(t, database, issue.PrimaryArtifactID, plain, copied)
 
 	ask := func(block string) questionMapEntry {
@@ -169,17 +169,6 @@ func countedQuestionMapRead(handler http.Handler, login, kind, id string) *httpt
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
-}
-
-// reserveAskForItsAuthor moves the store's node of ask to visibility author, as
-// TestAPersonPageDecidesAndListsInOneSnapshot reserves a comment (setScopedNodeVisibility). The
-// store's writers take no ask reserved for its author (graphstore.ErrVisibilityNotAdmitted), so
-// the move is seeded straight into the store as such a write would store it. The node must be
-// author's own, or no reader would see the ask and the read of the reader who may see it would
-// prove nothing.
-func reserveAskForItsAuthor(t *testing.T, database *store.Store, ask string, author model.Actor) {
-	t.Helper()
-	setScopedNodeVisibility(t, database, graphstore.KindAsk, ask, author, graphstore.VisibilityAuthor)
 }
 
 // sentQuestionMapServer is a test server whose store records every statement on the wire
