@@ -217,7 +217,12 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     The block before the list must be that paragraph itself, not a list or a quote that ends in one, which the Go renderer's `blockEndsInParagraph` also takes.
     The blank line makes the sublist read back as a list and not as more of the paragraph.
 
-68. `src/lib.ts` and `src/lib-headless.ts` import `breakBeforeHtmlHandler` and `htmlAfterBreakHandler` from `./hard-break-before-html` and give them to their markdown writer as its `break` and `html` handlers, beside `proofMark` and `dispatchMark`, with a comment naming the module: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
+68. `src/lib.ts` installs `codeHighlightingPlugin` from `./code-highlighting-plugin`, passes the host's optional `highlightCode`, and re-exports only the `CodeHighlighter` and `CodeToken` types from `./code-highlighting`.
+    It colours code with view decorations, without changing document nodes.
+    `src/lib.css` replaces the unused Prism token rules with the foreground-only `.proof-code-token` rule.
+    Dispatch owns the language table, Shiki worker, request queue and read-only styles.
+
+69. `src/lib.ts` and `src/lib-headless.ts` import `breakBeforeHtmlHandler` and `htmlAfterBreakHandler` from `./hard-break-before-html` and give them to their markdown writer as its `break` and `html` handlers, beside `proofMark` and `dispatchMark`, with a comment naming the module: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
     They write a hard break that stands right before inline HTML as the Go renderer writes it: a backslash, a line ending, then the HTML, four spaces past the paragraph's content where the HTML would open a block of HTML of CommonMark's types 1 to 6 at the start of the line.
     With remark-stringify's own handlers that line ending became a space, and the break read back as a backslash in the text.
     After text that ends in a backslash they write any hard break as two spaces and a line ending, as the Go renderer writes it: the default's backslash there made `x\\\` and a line ending, which the Go renderer's reader reads back as text and no break.
