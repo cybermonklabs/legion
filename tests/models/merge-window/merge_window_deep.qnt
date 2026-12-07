@@ -158,7 +158,7 @@ module merge_window_deep {
   pure def postsOfOnePass(posted: int -> W::Posted): bool = and {
     posted.keys() == W::HEADS,
     or {
-      and { W::HEADS.exists(h => posted.get(h).present), factsTyped(passFacts(posted)), posted == W::postAll(passFacts(posted)) },
+      and { W::HEADS.exists(h => posted.get(h).present), { val pf = passFacts(posted) and { factsTyped(pf), posted == W::postAll(pf) } } },
       W::HEADS.forall(h => posted.get(h) == absentPost(h)),
     },
   }
@@ -219,7 +219,7 @@ module merge_window_deep {
     })),
     W::PRS.forall(n => and { f.prs.get(n).head == h, W::topIn(f, n) }
       implies and { v.members.keys().contains(n), v.members.get(n).holders.forall(q => W::inQueue(f, q)) }),
-    W::queuedConflictFreeIn(f, W::ctxOf(f), h, v),
+    { val cx = W::ctxOf(f) W::queuedConflictFreeIn(f, cx, h, v) },
   }
   pure def postsSound(posted: int -> W::Posted): bool = and {
     posted.keys() == W::HEADS,
