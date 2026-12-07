@@ -1,7 +1,7 @@
 # Fork contributions: the commands
 
 The commands of `skill://legion-controller/references/fork-contributions.md`, by its step numbers.
-The list queries and the owner's effective decision are in `skill://legion-controller/references/fork-contributions-lists.md`.
+The list queries are in `skill://legion-controller/references/fork-contributions-lists.md`, and step 14's reads and the page rules in `skill://legion-controller/references/fork-contributions-bounds.md`.
 `<repo>` is the brief's repository, `<owner>/<name>`, `<n>` a pull request, `<sha>` its full head SHA, `<KEY>` its fork record and `<report>` the report issue.
 
 ## Start (steps 1 to 4)
@@ -50,7 +50,7 @@ The journal of each unit:
   GitHub gives a held run `completed` with the conclusion `action_required`.
   A run is in flight at `queued`, `in_progress`, `waiting`, `pending` or `requested`.
 
-- A run's jobs: `gh api --paginate 'repos/<repo>/actions/runs/<id>/jobs?per_page=100'`.
+- The jobs of a `ci-fork.yaml` run that is not held: `gh api --paginate 'repos/<repo>/actions/runs/<id>/jobs?per_page=100'`.
   A run ran `ci` when a job `ci` or `ci / …` ended `success` or `failure`, and skipped it when each such job reads `skipped`.
   A run started at the earliest `started_at` of its jobs.
 
@@ -82,8 +82,7 @@ Review the fork pull request <repo>#<n> at <sha>. The worktree <path> holds that
 
 - The ask: `dispatch ask --issue <KEY> --question 'The technical review of <repo>#<n> at <sha> is <link>. Approve that exact head on GitHub?' --option 'Done: you approved it.' --option "Can't: it stays unapproved."`.
 
-- The reviews: `gh api --paginate 'repos/<repo>/pulls/<n>/reviews?per_page=100'`, for the technical review and a code owner's `APPROVED`, each at `commit_id` `<sha>`.
-  `CODEOWNERS` and the changed paths come from the scratch clone.
+- The code owners: `CODEOWNERS` and the changed paths come from the scratch clone.
 
 - The merge path, in the form the brief's newest direction names at each submission: `READY #<n> <sha> <KEY>` or `WITHDRAW #<n>`, posted where that direction says, or write `POST graphql` with `{"query": "mutation { enqueuePullRequest(input: {pullRequestId: \"<node_id>\", expectedHeadOid: \"<sha>\"}) { mergeQueueEntry { id } } }"}`.
   The dequeue is that write with `dequeuePullRequest(input: {id: \"<node_id>\"}) { mergeQueueEntry { id } }`.

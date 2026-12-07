@@ -12,8 +12,7 @@ Send each finding to the brief's destination.
    When it names no activation record, outside-reply citation, merge path, destination for findings or list page caps, act on nothing here, and report the gap on the report issue.
 
 2. At each fresh start, before triage and intake, read the opt-in heading on the default branch and the activation record, then subscribe to the fork lane.
-   Read reconcile registrations from the published journal, not only a local copy.
-   Each turn skips its reconcile while that journal holds a list unit registered less than half the tick interval earlier, complete or not.
+   Each turn skips its reconcile while the published journal holds a list unit registered less than half the tick interval earlier, complete or not.
    The first turn past that spacing reconciles, and recovers missed work.
 
 3. Act only on the activation record's state `on`, set after the readiness proof (`skill://legion-controller/references/fork-contributions-lists.md#activation`).
@@ -21,18 +20,11 @@ Send each finding to the brief's destination.
    On `stopped`, write nothing, and name the stop in the daily report.
    A pull request outside the record's scope gets only a fork record, marked `outside the scope`.
 
-4. A reconcile is one list unit, with no subject, and one unit with `--subject` and `--reconcile` for each pull request it works.
-   An event is one unit with `--subject`.
-   Spacing counts list units alone.
-   Publish each unit's registration before its first request, and its journal after its close.
-   An event turn skips an event whose unit the journal holds: the next reconcile covers it.
+4. Journal each reconcile and each event in units, as the lists file's "Units and spacing" says.
 
-5. Reconcile the due population, as the lists file says.
+5. Reconcile the due population, as the lists file says, with step 9's page rule.
 
-6. Keep one fork record for each fork pull request: an issue of your project, a child of the report issue, found or made by its external reference.
-   It is `in_progress` while the pull request is open, `done` once it closes, with no `legion` label and no route.
-   Repeated events reuse it.
-   Its comments are the lists file's record lines.
+6. Keep one fork record for each fork pull request, as the lists file's "The fork record" says.
 
 ## Decide
 
@@ -67,11 +59,16 @@ Send each finding to the brief's destination.
 
    - The three run refusals name one next step, a new push or a close and a reopen, each the first decision at its head.
 
+   - **The run and jobs reads, and a list past one page:** read the jobs of each `ci-fork.yaml` run at the head that is not held, and of no other run: step 10 uses those jobs and reads none.
+     A run, jobs, check-runs or reviews list past one page is read whole all the same, and so is a list past the brief's cap.
+     Such a list, or a head with more of those runs than the brief's `ci_fork_jobs_runs_per_head`, is a finding (`skill://legion-controller/references/fork-contributions-bounds.md`).
+     Steps 5, 10 and 14 follow this rule.
+
 10. Read the head and the base again.
     Reuse the diff read only while both are unchanged and the base still carries the fork entry, else take step 9.
     Approve each held run at the current head, and record each answer.
     A refused call is no decision: record it word for word as a finding.
-    When none is held and one is in flight or ran `ci`, call no approval, and read both journals, published and local, for the route's own `approve` of each run:
+    When none is held and one is in flight or ran `ci`, by step 9's jobs, call no approval, and read both journals, published and local, for the route's own `approve` of each run:
 
     - A run the route approved is the first decision, with no finding.
 
@@ -98,7 +95,7 @@ Send each finding to the brief's destination.
 
 13. Once the technical review is recorded, ask the owner once, with a `dispatch ask` on the fork record, to approve that exact SHA on GitHub (options `Done` and `Can't`).
 
-14. When the owner's approving review names the current head, read again, just before the action, the head, the owner's effective decision, the verdict, the required checks at the head, and the code-owner approval where `.github/CODEOWNERS` names a changed path.
+14. When the owner's approving review names the current head, read again, just before the action, the head, the owner's effective decision, the verdict, the required checks at the head by name, and the code-owner approval where `.github/CODEOWNERS` names a changed path, as the bounds file says, under step 9's page rule.
     When each names the same SHA, send it to the merge path the brief's newest direction names at that submission (`enqueuePullRequest` with `expectedHeadOid`, or a `READY` line), unless a hold covers it (lists file, "Due").
     When the owner's effective decision stops approving the queued head, call `dequeuePullRequest` and record the answer.
     After a `READY`, that change or a new head gets `WITHDRAW`.
@@ -109,8 +106,6 @@ Send each finding to the brief's destination.
 
 17. On a cache-read finding or a refused approval, set the activation record `stopped` with the link, and approve nothing more.
 
-18. Each fork pull request open at activation, the record's frozen ones among them, gets its decision within 24 hours of activation.
-    A frozen one that closed before activation gets a comment that names its closed state as what prevents approval.
-    Each later one gets its decision within 24 hours of its opening, or, when it closes first, a comment that names its closed state.
-    One open at activation that closes before its decision gets that comment within 24 hours of activation.
+18. Each fork pull request gets its decision, or, when it closes first, a comment that names its closed state, within 24 hours: of activation for one open then, the record's frozen ones among them, and of its opening for a later one.
+    A frozen one that closed before activation gets that comment, its closed state named as what prevents approval.
     The daily report names each one due within 2 hours, drill pull requests apart from contributor ones.

@@ -9,7 +9,7 @@ The architect and the planner write an estimate on each plan task they write, it
 
 `legion-controller/references/admission.md` says that Dispatch orders the waiting line, returned work first in each band, and that `admission.rank.unread` says why the daemon starts nothing from the line when it has no current decision.
 
-`legion-controller/references/fork-contributions.md` is the controller's opt-in procedure for pull requests from forks, with its commands in `fork-contributions-steps.md` and its due population, list reads and request bounds in `fork-contributions-lists.md`.
+`legion-controller/references/fork-contributions.md` is the controller's opt-in procedure for pull requests from forks, with its commands in `fork-contributions-steps.md`, its activation proof, due population, fork record, journal units and list reads in `fork-contributions-lists.md`, and its request bounds in `fork-contributions-bounds.md`.
 It acts only for a repository that the deployment instructions name as active and whose activation record reads `on`.
 The controller subscribes to the fork lane (`notifications.github.<owner>.<repo>.fork.pr.<n>`) at each fresh start, and reconciles the repository's fork pull requests at its start and on each tick, spaced by the journal it publishes on its report issue.
 It reads each diff as data, approves held runs or comments with the condition that blocks them, has a fresh `reviewer` task review each exact head, posts that verdict as a `COMMENT` review, asks the owner to approve that head, and sends an owner-approved head to the merge path the instructions name.

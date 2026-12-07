@@ -1,6 +1,6 @@
-# Fork contributions: activation, the due population and the lists
+# Fork contributions: activation, due work, the fork record, units and lists
 
-Read this for steps 3 and 5 of `skill://legion-controller/references/fork-contributions.md`.
+Read this for steps 3 to 6 of `skill://legion-controller/references/fork-contributions.md`.
 `<owner>` and `<name>` name the brief's repository, `<login>` the brief's owner login, and `<n>` a pull request.
 
 ## Activation
@@ -33,7 +33,7 @@ A fork pull request inside the activation record's scope stays due while it has 
   Its fork record holds the change it last decided, so the event and reconcile paths decide each change once.
 
 - Its current head was accepted, and a run at that head is held and not approved: a run of its first decision, a later one (an `edited` or a `ready_for_review` run), or no run yet (step 9).
-  Read the runs at each accepted head every turn.
+  Read the runs at each accepted head every turn, under step 9's rule for a list past one page.
 
 - Its current head, open or closed, has a first decision of any kind and no technical verdict, until the verdict is on the pull request and on its fork record.
   Or it is open and accepted, with a verdict and no owner ask.
@@ -45,21 +45,31 @@ A fork pull request inside the activation record's scope stays due while it has 
   A hold that limits merges to named trees covers a fork pull request.
   While a hold covers it, send nothing, and name that hold on its fork record.
 
-A fork record's comments are one line each, opening with its kind: `seen` (head, state, base, draft or ready, the owner's decision and its commit, first seen, the lists that found it: the change last decided), `diff` (digest, time), `runs` (each id, status and conclusion), `decision` (kind, time, link), `approve` (run, answer), `verdict`, `ask`, `owner`, `merge` (action, answer), each with its SHA, or `outside the scope`.
+## The fork record
 
-## Spacing
+A fork record is an issue of your project, a child of the report issue, found or made by its pull request's external reference.
+It is `in_progress` while the pull request is open, `done` once it closes, with no `legion` label and no route.
+Repeated events reuse it.
+
+Its comments are one line each, opening with its kind: `seen` (head, state, base, draft or ready, the owner's decision and its commit, first seen, the lists that found it: the change last decided), `diff` (digest, time), `runs` (each id, status and conclusion), `decision` (kind, time, link), `approve` (run, answer), `verdict`, `ask`, `owner`, `merge` (action, answer), each with its SHA, or `outside the scope`.
+
+## Units and spacing
+
+A reconcile is one list unit, with no subject, and one unit with `--subject` and `--reconcile` for each pull request it works.
+An event is one unit with `--subject`.
+Publish each unit's registration before its first request, and its journal after its close.
+An event turn skips an event whose unit the journal holds: the next reconcile covers it.
 
 The list unit holds the lists and the reads of route work.
 Register each unit of work on one due pull request, from an event or a reconcile, with `--subject` before its first request.
 A pull request whose unit was registered less than half the tick interval earlier, complete or not, waits for the first turn past that spacing.
 A pull request outside the due population gets no GitHub request.
-Spacing, here and at step 2, reads the published journal's newest two days' files: each unit's start, `--subject` and close.
+Step 2's spacing counts list units alone.
+Spacing, here and at step 2, reads the published journal's newest two days' files, not only a local copy: each unit's start, `--subject` and close.
 
 ## The lists
 
-Read each list 100 a page, every page, however long.
-The brief's page caps never stop a read.
-A list past its cap, or a runs or jobs list past its first page, is a finding: append to the day's journal file, after the unit's close, `{"list_finding":{"unit":"<unit>","list":"<open|closed|runs|jobs>","total_count":"<n>","cap":"<n>","pages":"<n>"}}`, numbers as decimal strings, send it to the brief's destination, and name it in the daily report.
+Read each list as `skill://legion-controller/references/fork-contributions-bounds.md` says.
 A fork pull request reads `isCrossRepository` true, or no `headRepository`.
 
 - **The open list:** every open pull request, oldest first, with its owner's effective decision, kept to the fork ones.
@@ -90,16 +100,3 @@ The first day, one query with an alias for each pull request, at most 100:
 ```text
 gh api graphql -f query='{ repository(owner: "<owner>", name: "<name>") { p<n>: pullRequest(number: <n>) { state closedAt } } }'
 ```
-
-Step 14 rereads the owner's decision with the open list's `ownerDecision` field under `pullRequest(number: <n>) { headRefOid … }`.
-It reads the required checks, the `required_status_checks` of `gh api repos/<owner>/<name>/rules/branches/<base>`, at the head in `gh api --paginate 'repos/<owner>/<name>/commits/<sha>/check-runs?per_page=100'`.
-
-## Caps
-
-- A pull request past 10 pages of its reviews, or of the check runs at its head, gets a comment that names the cap, and no approval.
-
-- The runs at a head, newest first, count one page of 100, and so do the jobs of each `ci-fork.yaml` run whose jobs step 9 or 10 reads.
-  Read no jobs of any other run.
-
-- Each change reads its head, state and base at most 4 times (the first read and the rereads of steps 10, 12 and 14), and the owner's decision at most twice.
-  It makes one approval for each held run, at most 3 comments or reviews (a closed-state comment, the review, and the comment for a refused review), and merge-path actions: an enqueue, and a dequeue when the owner's approval of the queued head ends.
