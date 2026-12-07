@@ -227,7 +227,7 @@ func sooner(a, b time.Time) time.Time {
 // after any pass.
 func (e *Evaluator) settingsReadable(ctx context.Context, lease *pgxpool.Conn) bool {
 	type setting struct{ project, value string }
-	rows, err := lease.Query(ctx, `select p.key, `+deliveryrank.SettingColumn+` from projects p order by p.key`)
+	rows, err := lease.Query(ctx, `select p.key, `+deliveryrank.SettingColumn+` from projects p`+deliveryrank.SettingJoin+` order by p.key`)
 	var settings []setting
 	if err == nil {
 		settings, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (setting, error) {
