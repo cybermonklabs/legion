@@ -2873,8 +2873,8 @@ export const VIOLATES = [
  * SHARD_HOLDS, each by its name: those that no plan of the family breaks at the family's bounds. The approved text's
  * list is measured: its 16 shards held it with the `hold` properties in TLC, and `onlyAllowedStarts` breaks on the
  * family's plan p662, `noSilentStuck` on p6406 (README.md, "The deep run's parts", which names the runs).
- * `variant4`'s is not measured: it is every `violate` property, provisional until a dispatch's shard runs measure
- * which of them every shard of `variant4` keeps. The deeper run's TLC checks each of them on every shard of the text
+ * `variant4`'s is measured too: every `violate` property, each of which held on all 16 shards of `variant4` in TLC
+ * (README.md, "The deep run's parts"). The deeper run's TLC checks each of them on every shard of the text
  * in its one run with the `hold` properties, whose step passes every property the module declares, so this is the
  * one place that says which. A change here changes the shard modules' text, which families.test.ts pins by its hash.
  */

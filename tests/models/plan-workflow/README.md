@@ -198,9 +198,9 @@ airlock's fuzz part that the job's gate pins whole (`.github/scripts/check-ci-fi
 `SHARD_HOLDS` and `SHARD_KEEPS` of `gen/families.ts` are the lists, which the shard's main module declares and its step
 passes whole, and the step writes none of the maps' lists. Each violate step runs where its part's list keeps no such
 property; one that the list skips is no check of the part, which the outcomes step passes over. Each leg's
-`timeout-minutes` is provisional until a deep dispatch on
-the issue's branch measures each part: 360, GitHub's limit for a job, for a TLC part (a shard of `variant2` took TLC
-up to 68 minutes in a build Job of 4 CPUs), and 60 for the simulator's.
+`timeout-minutes` is provisional until a deep dispatch on the issue's branch measures each part: 360, GitHub's limit
+for a job, for a TLC part (a run of one shard of `variant4` took TLC up to 6,694 s, about 112 minutes, in a build Job of
+4 CPUs), and 60 for the simulator's.
 `plan-workflow-corpus-INFRA-3585-normal-variant` takes 360 for another
 reason, which the job's map names it for: its TLC run took 18,132.3 s in a build Job, about 13,200 to 14,300 s on
 GitHub's runner, which takes 0.73 to 0.79 of a build Job's time (dispatch://INFRA-6542/spec at version 26, Design), and
@@ -273,7 +273,7 @@ and the corpus' by the rule of dispatch://INFRA-6542/spec at version 26, Design,
 | setups, `shards/p6031_variant2.qnt` | `variant2` | `onlyAllowedStarts`, `completion` | none, as above | the breaks over the family: TLC on shard 15 of `variant2`, over 405,029 and 951,005 states (finding 8; dispatch://INFRA-6542/comment/189817be-5b75-4d8e-9c3f-251477967bfe), and the simulator on the plan alone broke `onlyAllowedStarts` ("Findings"); TLC on the plan alone: not measured yet |
 | setups, `shards/p6031_variant3.qnt` | `variant3` | `completion` | none, as above | TLC on `p6031` alone, build Job `infra6542-v3p-v5bnf` from the throwaway commit `ec2cbc23` (finding 9): `completion` broke in a trace of 41 states over 7,901 distinct states |
 | shard, `shards/approved_<n>.qnt` | `approved` | none alone | `attestedMerge`, `oneRetroPerMerge` | TLC, exhaustive, in build Jobs of 4 CPUs from the throwaway commit `55d12270`: each of the 16 shards held this list with the 16 `hold` properties, over 940,673 to 1,532,016 states in 1,107.8 s to 3,154.4 s (dispatch://INFRA-6542/comment/0a48321f-57d2-456c-8d21-048488487f66); the family's plan `p662` breaks `onlyAllowedStarts` and `p6406` breaks `noSilentStuck` (dispatch://INFRA-6542/comment/189817be-5b75-4d8e-9c3f-251477967bfe). Each shard's one run checks the list that `SHARD_KEEPS` of `gen/families.ts` names for the text |
-| shard, `shards/variant4_<n>.qnt` | `variant4` | none alone | not measured yet: `SHARD_KEEPS` of `gen/families.ts` names all five `violate` properties for `variant4` until the shards' build Jobs measure its list | TLC: not measured yet. `variant4` takes the place of `variant3` (`SHARD_TEXTS`), in which `p6031` breaks `completion` (finding 9). The 16 shards of `variant2` held `attestedMerge`, `oneRetroPerMerge` and `noSilentStuck` with the 16 `hold` properties in TLC, in build Jobs of 4 CPUs from the throwaway commit `c148bbc1`, over 1,860,108 to 3,760,945 states in 1,991.5 s to 5,983.5 s (dispatch://INFRA-6542/comment/0a48321f-57d2-456c-8d21-048488487f66), where `p6031` breaks `onlyAllowedStarts` and `completion` (finding 8) |
+| shard, `shards/variant4_<n>.qnt` | `variant4` | none alone | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | TLC, exhaustive, in build Jobs of 4 CPUs from the throwaway commit `55186869`, 2026-12-07: the one run of the 16 `hold` properties with `attestedMerge`, `oneRetroPerMerge` and `noSilentStuck` held on each of the 16 shards, over 1,728,408 to 3,271,988 distinct states, in 1,320 s to 6,428 s (Jobs `infra6542-v4s<n>-*`). `onlyAllowedStarts` alone held on each of the 16 shards, in 1,286 s to 6,460 s, and `completion` alone held on each of the 16, in 1,596 s to 6,694 s (Jobs `infra6542-v4o<n>-*`). Each such run checked the same states as its shard's kept-list run. So `SHARD_KEEPS` of `gen/families.ts` names all five for `variant4`, the measured list (dispatch://INFRA-6542/comment/661749b1-ed35-41ef-b811-2ad8bcc7ed89). `variant4` takes the place of `variant3` (`SHARD_TEXTS`), in which `p6031` breaks `completion` (finding 9). The 16 shards of `variant3` were measured before `variant4` took its place, from the throwaway commits `ec2cbc23` (kept list) and `75401983` (one property alone). The 16 `hold` properties with `attestedMerge`, `oneRetroPerMerge` and `noSilentStuck` held on each of the 16, over 1,860,108 to 3,742,241 distinct states, in 1,750 s to 5,362 s. `onlyAllowedStarts` alone held on each of the 16, in 1,932 s to 4,935 s. `completion` alone broke on each of the 16, each time on a plan of that shard, in traces of 29 or 30 states, after 786,608 to 1,003,747 distinct states, in 880 s to 1,445 s. The last state of each trace has the shape of finding 9 (dispatch://INFRA-6542/comment/902aafcd-9969-4018-9b2c-574013b60602). The 16 shards of `variant2` held `attestedMerge`, `oneRetroPerMerge` and `noSilentStuck` with the 16 `hold` properties in TLC, in build Jobs of 4 CPUs from the throwaway commit `c148bbc1`, over 1,860,108 to 3,760,945 states in 1,991.5 s to 5,983.5 s (dispatch://INFRA-6542/comment/0a48321f-57d2-456c-8d21-048488487f66), where `p6031` breaks `onlyAllowedStarts` and `completion` (finding 8) |
 | corpus, `corpus_INFRA_4681_normal_approved.qnt`, `corpus_INFRA_3193_normal_approved.qnt`, `corpus_INFRA_3585_normal_approved.qnt` | `approved` | none alone | none | the text's kept set ("Findings"), which a corpus part keeps; TLC's run of the `hold` properties held on each plan alone (corpus README); on INFRA-3585 normal, the 16 `hold` properties held over 903,040 states in 885.7 s in TLC on a build Job of 4 CPUs, `infra6542-m3585n-approved-xqp7k`, from the throwaway commit `89909839` |
 | corpus, `corpus_INFRA_4681_normal_variant.qnt`, `corpus_INFRA_3193_normal_variant.qnt`, `corpus_INFRA_3585_normal_variant.qnt` | `variant` | none alone | `attestedMerge`, `noSilentStuck` | as above; on INFRA-3585 normal, over 12,616,586 states in 18,132.3 s, build Job `infra6542-m3585n-variant-2qhhq`. So its leg's `timeout-minutes` is 360, GitHub's limit for a job: GitHub's runner takes 0.73 to 0.79 of a build Job's time (dispatch://INFRA-6542/spec at version 26, Design), about 13,200 to 14,300 s here, and a part whose doubled time passes 6 hours takes the limit itself, about 1.5 times its time (dispatch://INFRA-6542/comment/ed03ce48-481d-459c-9428-c151ae7016ee) |
 | corpus, `corpus_INFRA_4681_normal_variant2.qnt`, `corpus_INFRA_3193_normal_variant2.qnt`, `corpus_INFRA_3585_normal_variant2.qnt` | `variant2` | none alone | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | as above; on INFRA-3585 normal, over 12,616,586 states in 11,276.7 s, build Job `infra6542-m3585n-variant2-bcdd4` |
@@ -896,17 +896,26 @@ a fixed-action test in `workflow_test.qnt`, and 9 the tests of the planted fault
    the family's bounds, seed `0x6542`, 2,000 samples and 30 steps, each property alone, in the issue pod on
    2026-12-07: in `variant4`, `ok` for each of the five `violate` properties (97 s to 114 s each); in `variant3`, `ok`
    for `onlyAllowedStarts` (108 s), as before. `ok` is a sample with no trace, not a proof that none exists: TLC breaks
-   `completion` in `variant3`, where the simulator gave `ok`. Whether `variant4` holds over the whole family is its
-   shards' measurement (`SHARD_KEEPS`).
+   `completion` in `variant3`, where the simulator gave `ok`. TLC on `p6031` alone in `variant4` at the family's bounds
+   (build Job `infra6542-v4p-tbx27`, throwaway commit `55186869`) held the 16 `hold` properties together, and each of
+   the five `violate` properties alone, over 13,520 distinct states, each run in 158 s to 260 s. Over the family, each
+   of the five held on all 16 shards (the shard row of `variant4` in "The deep run's parts"). The control run is TLC on
+   `p6031` alone in `variant4` with `DROP = "v4-return-ends-replay"` (build Job `infra6542-v4ctl-h4hrt`, throwaway
+   commit `20382807`, which adds only that module). It broke `completion` in a trace of 41 states over 7,990 distinct
+   states, in 8 s of TLC. The last state of that trace is the last state of `variant3`'s 41-state trace in every field
+   compared: the task phases `Last`, `Last` and `Done`, step 2 `Ready` and every other step `Reported`, the same
+   failure counts and positions, the notice `attestation-failed` on task 1, and the issue open
+   (dispatch://INFRA-6542/comment/b5eeeee7-aabc-4ecc-b99f-5835432c0e41). So at the family's bounds `variant4` holds
+   every property over the family, and its rule removes the break.
 
 The variant keeps 1, 2 and 6, shows 9 on `p6031` too, and removes 3, 4, 5 and 7. Variant2 states a candidate rule for
 each of 1, 2 and 6, on top of the variant's rules; each rule's test in `workflow_test.qnt` runs its finding's acts in
 variant2 and the finding's property holds at the end, and each rule is a planted fault whose twin its fixture checks.
 Variant2 shows 8 over the family, and variant3 states a candidate rule for it in place of `v2-return-earlier`, with its
 test, its planted fault and its twin in the same way. Variant3 shows 9 over the family, and variant4 states a candidate
-rule for it on top of variant3's rules, in the same way. Whether the root's architect takes a variant to the person is
-the architect's; dispatch://INFRA-6542/artifact/report-md gives each property's result for each text, at the heads it
-names.
+rule for it on top of variant3's rules, in the same way. Variant4 holds every property over R4's family at the family's
+bounds (finding 9). Whether the root's architect takes a variant to the person is the architect's;
+dispatch://INFRA-6542/artifact/report-md gives each property's result for each text, at the heads it names.
 
 ### Corpus plans that the deeper run's TLC stage does not hold
 
@@ -923,7 +932,19 @@ deeper run's TLC stage", gives every run):
   approved text, 12,616,586 states in 18,132.3 s for the variant and in 11,276.7 s for the second variant), so it is a
   corpus part of the deep run too, alone in each text.
 - **The other ten plans.** TLC's hold run does not end within 1,800 s, with one failed report for each step and every
-  other bound 0, for at least one text, alone, with no fixture beside it (corpus/README.md gives the states).
+  other bound 0, for at least one text, alone, with no fixture beside it (corpus/README.md gives the states). That is
+  the first reading. In the later reading, TLC's run of the 16 `hold` properties with the text's kept `violate`
+  properties, on each of the ten plans alone, one failed report for each step and every other bound 0, bounded at
+  27,000 s, in build Jobs of 4 CPUs from the throwaway commit `229aeac5` (started 2026-12-07 11:58Z), did not end in
+  any of the approved text, `variant` and `variant2`. Each of the 30 runs stopped at the bound (exit 124 of
+  `timeout`). Each run's queue of states to search still grew over its last hour, except INFRA-2043 speed in the
+  approved text: its queue fell from 1,847,367 to 1,780,433, and it had 22,018,340 distinct states at its last line.
+  27,000 s is past the 6 hours of GitHub's limit for a job, so none of the ten fits a part, and each is a finding with
+  its reason (R7), which the simulator checks. The logs and each run's last line are in
+  dispatch://INFRA-6542/artifact/plan-workflow-corpus-27000s-2026-12-07-tar-gz at version 2
+  (dispatch://INFRA-6542/comment/b5eeeee7-aabc-4ecc-b99f-5835432c0e41). The same runs in `variant3` and `variant4`, 20
+  build Jobs from the throwaway commit `9113348b`, started 2026-12-07 19:52Z, are not ended yet. Their results go here
+  when they end.
 
 With `deep.qnt`'s own bounds (one refused merge for each task and one defect), the hold run with INFRA-4681 normal,
 INFRA-3193 normal or INFRA-3585 normal added does not end within 3,600 s.
