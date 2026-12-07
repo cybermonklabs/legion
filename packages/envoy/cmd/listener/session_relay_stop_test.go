@@ -22,9 +22,9 @@ import (
 func stopRig(t *testing.T, prefix string, setup func(*sessionRelays)) (*relayRig, *testnats.Server, string, *flushEnds) {
 	t.Helper()
 	srv, url := testnats.Start(t)
-	rig := newRelayRigUnownedOn(t, url, relayPauseFirst, relayPauseMax, nil)
-	// The receipt wait is longer than any row, so the relay cannot pause, and so forget the frame
-	// it holds, before the stop.
+	rig := newRelayRigUnownedOn(t, relayRigClient(t, url), url, relayPauseFirst, relayPauseMax)
+	// The receipt wait is set longer than any of these rows, so it never ends one: the relay
+	// cannot pause, and so forget the frame it holds, before the stop.
 	rig.relays.receiptWait = 10 * relayReceiptWait
 	ends := &flushEnds{}
 	rig.deps.consumers.consumers.SetFlushObserver(ends.add)
@@ -83,7 +83,7 @@ func handOverRecords(logs, line, sessionID string) []map[string]any {
 
 // requireStopEndedHandOver requires the one hand-over line of sessionID to be a WARN of a failed
 // hand-over for reason, whose error says the server had not confirmed the drain when the stop's
-// wait (sessionRelays.handOver) ended it.
+// wait (sessionRelays.handOverCtx) ended it.
 func requireStopEndedHandOver(t *testing.T, rig *relayRig, sessionID string, reason relayCancelReason) {
 	t.Helper()
 	_, failed := relayHandOverLines(reason)
@@ -103,9 +103,11 @@ func requireStopEndedHandOver(t *testing.T, rig *relayRig, sessionID string, rea
 
 // A listener that stops while its hub answers nothing stops no later than it did when every drain
 // had a fixed bound: the hand-overs wait under one context that ends bus.SessionPullDrainWait after
-// the stop began (sessionRelays.handOver), and a hand-over that wait ended is written as failed,
+// the stop began (sessionRelays.handOverCtx), and a hand-over that wait ended is written as failed,
 // naming what the server had not confirmed. The frozen relay leaves every connection CONNECTED, so
 // nothing but that wait ends the hand-over before nats.go's own 10 s bound on the drain's flush.
+// That wait, the stop's hand-over bound as production sets it (handOverWait), is the row's own
+// subject: the row runs through it in full.
 func TestAStopOnASilentHubEndsItsHandOversAtTheStopsWait(t *testing.T) {
 	t.Parallel()
 	rig, srv, sessionID, ends := stopRig(t, "ses_stop_silent_", func(*sessionRelays) {})
@@ -118,7 +120,9 @@ func TestAStopOnASilentHubEndsItsHandOversAtTheStopsWait(t *testing.T) {
 // A stop also ends a hand-over that another cancellation began and the silent hub holds: a run
 // cancelled first for its binding keeps that reason (context.WithCancelCause keeps the first
 // cause), and its hand-over waits under the same context the stop ends. The row waits for that
-// hand-over to begin (handOverBegins) before it stops the relays.
+// hand-over to begin (handOverBegins) before it stops the relays. The stop's hand-over bound as
+// production sets it (handOverWait, bus.SessionPullDrainWait) is the row's own subject, as it is
+// the silent hub's row's above: the row runs through it in full.
 func TestAStopEndsAHandOverAnotherCancellationBegan(t *testing.T) {
 	t.Parallel()
 	began := make(chan string, 1)
@@ -140,9 +144,9 @@ func TestAStopEndsAHandOverAnotherCancellationBegan(t *testing.T) {
 }
 
 // A listener that stops while its hub answers gives back every message its relays held, and says
-// so: the stop's wait ends no hand-over the server confirms. The row lengthens that wait
-// (handOverWait) past its own deadline, so its verdict does not turn on how fast the machine
-// answers; the silent hub's row above holds the production wait.
+// so: the stop's wait ends no hand-over the server confirms. The row sets that wait (handOverWait)
+// longer than the row, so it never ends it, and the row's verdict does not turn on how fast the
+// machine answers; the silent hub's row above holds the production wait.
 func TestAStopOnALiveHubConfirmsItsHandOvers(t *testing.T) {
 	t.Parallel()
 	rig, _, sessionID, ends := stopRig(t, "ses_stop_live_", func(relays *sessionRelays) { relays.handOverWait = 24 * time.Hour })

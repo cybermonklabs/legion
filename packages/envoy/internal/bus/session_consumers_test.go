@@ -1724,13 +1724,17 @@ func TestAHandOverOnAClosedConnectionReportsTheDrainAndTheNaksThatFailed(t *test
 }
 
 // A Release on a link that has stopped answering still ends, and says the server never confirmed
-// the drain: the drain Detach waits for ends at nats.go's own bound on the flush it opens with (10 s
-// in nats.go v1.55.0), and Detach sets no span of its own beside it; Detach's own flush gets no
-// answer within that bound either, so the caller's hand-over line cannot claim a whole hand-over.
-// The naks of the two messages the pull held go into the connection's buffer, so Release counts
-// them. The row runs on a server of its own, whose relay it freezes, so neither flush is answered
-// while the connection stays CONNECTED; it waits for Release with testwait.Receive, so a Release
-// that never ended would fail the row by name before the test binary's deadline.
+// the drain. Detach sets no span of its own on the drain: the drain it waits for ends at nats.go's
+// own bound on the flush the drain opens with (10 s in nats.go v1.55.0), and Detach's own flush,
+// which gets no answer either, at sessionPullFlushBound, the bound Detach keeps for a caller that
+// gives no deadline, as a hand-over another cancellation began gives none; sessionPullFlushBound
+// is no shorter than nats.go's bound. So the end this row expects is sessionPullFlushBound after
+// Release began, and that span is the row's own subject: the row asserts no duration, and logs
+// when Release ended. The naks of the two messages the pull held go into the connection's buffer,
+// so Release counts them. The row runs on a server of its own, whose relay it freezes, so neither
+// flush is answered while the connection stays CONNECTED; it waits for Release with
+// testwait.Receive, so a Release that never ended would fail the row by name before the test
+// binary's deadline.
 func TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
@@ -1763,13 +1767,83 @@ func TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound(t *testing.T) 
 	answered := make(chan answer, 1)
 	started := time.Now()
 	go func() {
-		returned, err := pull.Release(context.Background())
+		returned, err := pull.Release(t.Context())
 		answered <- answer{returned, err}
 	}()
 	got := testwait.Receive(t, "Release on a link that stopped answering to end", answered)
 	t.Logf("Release on the frozen link ended after %s", time.Since(started).Round(time.Millisecond))
 	if got.returned != 2 || got.err == nil || !strings.Contains(got.err.Error(), "did not confirm the end of the inbox subscription") {
 		t.Fatalf("Release on a link that stopped answering returned %d messages, %v; want the two the pull held, and an error saying the server did not confirm the drain", got.returned, got.err)
+	}
+}
+
+// A Release waits for the drain of its pull's inbox for as long as the link holds that drain, and
+// then returns both messages the pull held, with no error: Detach waits for the drain's own end
+// under its caller's context, with no span of its own that could end the wait first. The row runs
+// on a server of its own and freezes its relay just before Release, so the drain's UNSUB and the
+// flushes after it reach the server only once the row thaws it; it thaws it when the pull's drain
+// observer (SetDrainObserver) says Detach has begun the drain and waits for it. The next pull is
+// then delivered both messages, each as a second delivery, by Release's naks: the consumers' ack
+// wait ends after the test binary's deadline (pastTheDeadline, checked by requireAckWait), so no
+// ack wait delivers them again while the row runs.
+func TestAReleaseWaitsForADrainItsLinkHolds(t *testing.T) {
+	t.Parallel()
+	srv, uri := testnats.Start(t)
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(func() { closeClient(t, owner) })
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
+	if err != nil {
+		t.Fatalf("connect session consumers: %v", err)
+	}
+	t.Cleanup(consumers.Close)
+	consumers.ackWait = pastTheDeadline(t)
+	drainBegun := make(chan struct{}, 1)
+	consumers.SetDrainObserver(func() { drainBegun <- struct{}{} })
+	ctx := t.Context()
+	const session = "ses_drain_held"
+	agent := contracts.LegacyAgentSubject(session)
+	if _, err := consumers.Ensure(ctx, session, []string{agent}, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	requireAckWait(t, consumers, session, consumers.ackWait)
+	var stored []uint64
+	for i := range 2 {
+		stored = append(stored, publishStored(t, owner, agent, strconv.Itoa(i)))
+	}
+	pull := pullSession(t, consumers, session)
+	waitForQueued(t, pull, 2)
+	thaw := srv.Freeze(t)
+	t.Cleanup(thaw)
+
+	type answer struct {
+		returned int
+		err      error
+	}
+	released := make(chan answer, 1)
+	go func() {
+		returned, err := pull.Release(ctx)
+		released <- answer{returned, err}
+	}()
+	testwait.Receive(t, "the pull's Detach to begin the drain the frozen link holds and wait for it", drainBegun)
+	thaw()
+	got := testwait.Receive(t, "Release to end once the link answers again", released)
+	if got.returned != 2 || got.err != nil {
+		t.Fatalf("Release returned %d messages, %v; want the two the pull held and no error", got.returned, got.err)
+	}
+	again := pullSession(t, consumers, session)
+	back := map[uint64]uint64{}
+	for range stored {
+		msg := next(t, again)
+		back[msg.StreamSeq] = msg.Delivered
+		if err := msg.Ack(); err != nil {
+			t.Fatalf("ack %d: %v", msg.StreamSeq, err)
+		}
+	}
+	if len(back) != 2 || back[stored[0]] != 2 || back[stored[1]] != 2 {
+		t.Fatalf("after Release the next pull got %v, want %d and %d back, each as a second delivery", back, stored[0], stored[1])
 	}
 }
 

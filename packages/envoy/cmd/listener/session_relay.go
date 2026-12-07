@@ -1253,10 +1253,11 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	// consumer, it would be dropped by the Stop that gives the kept pull up (relayNATS) and wait
 	// out its ack wait. The wait for the connection is the one RestartAtFloor's read makes anyway,
 	// within the same callCtx. One that ends first detaches nothing: the read then fails on the
-	// same ctx, and the run keeps the pull for a later restart or a hand-over. A pull whose
-	// connection was closed is not detached either: no reconnect subscribes its inbox again. The
-	// detach's error is not read here: a hand-over's Release answers it. The keep of a listed
-	// consumer above needs none of this: it is the run's first restart, before any pull of it ended.
+	// same ctx, and the run keeps the pull for a later restart or a hand-over. The detach waits
+	// for its drain within that callCtx too. A pull whose connection was closed is not detached
+	// either: no reconnect subscribes its inbox again. The detach's error is not read here: a
+	// hand-over's Release answers it. The keep of a listed consumer above needs none of this: it is
+	// the run's first restart, before any pull of it ended.
 	if run.lost != nil && run.lost.WaitConnected(callCtx) {
 		_ = run.lost.Detach(callCtx)
 	}
@@ -1441,6 +1442,8 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 				// this pull: a reconnect in place subscribes the pull's inbox again on the new
 				// connection, and a pull that stalled can still have its request standing at the
 				// server. The detach's error is not read here: a hand-over's Release answers it.
+				// It waits for the drain under the context the relays' hand-overs wait under
+				// (handOverCtx), so a stop ends that wait as it ends theirs.
 				//
 				// A pull whose connection is not connected - its next pull request refused while
 				// nats.go reconnects, a stall, or a connection event that left the connection
@@ -1449,9 +1452,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 				// the new connection, and the drain then ends on the client alone (nats.go v1.55.0
 				// nats.go:5626-5637, 6179-6212, 5539-5542). Detached there, the pull would leave
 				// the server a subscription on an inbox nobody reads until that connection dropped
-				// again, and a reconnect longer than the wait Detach gives the drain would fail
-				// the detach, a failure Detach keeps, so a run that then lost its session would
-				// write the failed hand-over line although it gave every message back. Kept
+				// again, and the detach would fail across the reconnect (bus.SessionPull.Connected),
+				// a failure Detach keeps, so a run that then lost its session would write the
+				// failed hand-over line although it gave every message back. Kept
 				// subscribed, the pull is detached on the connection that came back by the next
 				// restart, before that restart reads the consumer (sessionRelays.restart), so a
 				// message a pull request of it the server still holds took on that connection
@@ -1595,6 +1598,17 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 // (relayHandOverLines). pull is the run's current pull (relayNATS) or the one that itself ended
 // (relayRun.lost).
 func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason relayCancelReason) {
+	// What the line says depends on the reason, because a session with no record is delivered
+	// these messages only when it registers again, and not at all where the delete that took the
+	// record took its consumer: the line for every other reason promises the delivery of a next
+	// pull that neither case makes (relayHandOverLines).
+	whole, failed := relayHandOverLines(reason)
+	// Every hand-over waits under the one context a stop ends (handOverCtx), whatever cancelled
+	// its run, so a stop also ends one already under way. A hand-over that wait ended is written
+	// as failed, naming what the server had not confirmed.
+	if m.handOverBegins != nil {
+		m.handOverBegins(run.sessionID, reason)
+	}
 	// The pull is detached before anything is naked. A pull the run gives up can still have a
 	// pull request standing at the server, so a nak sent while that pull is subscribed can be
 	// delivered straight back into the pull this run is giving up; its drain queues the message
@@ -1610,11 +1624,6 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 	returned, err := m.release(run)
 	fromPull, pullErr := pull.Release(m.handOverCtx)
 	returned += fromPull
-	// What the line says depends on the reason, because a session with no record is delivered
-	// these messages only when it registers again, and not at all where the delete that took the
-	// record took its consumer: the line for every other reason promises the delivery of a next
-	// pull that neither case makes (relayHandOverLines).
-	whole, failed := relayHandOverLines(reason)
 	// The run writes its hand-over line itself rather than the loop that cancels it: only once
 	// the run's goroutine has given the messages back is it true that this listener relays the
 	// session no more, so a reader, and a test waiting for the hand-over, can order on it. One

@@ -57,9 +57,7 @@ const (
 	// ErrSessionPullStalled.
 	sessionPullHeartbeat = 15 * time.Second
 	// SessionPullDrainWait is how long a caller that must not wait out a silent server -- a
-	// listener that is stopping -- gives its pulls' hand-overs to end (Detach's ctx). It was the
-	// bound Detach put on every drain, so it is what a stop on a silent hub spent on its relays'
-	// hand-overs.
+	// listener that is stopping -- gives its pulls' hand-overs to end (Detach's ctx).
 	SessionPullDrainWait = time.Second
 	// sessionPullFlushBound is nats.go's own bound on a flush (Conn.Flush, 10 s in nats.go
 	// v1.55.0), which Detach's flush keeps for a ctx that has no deadline.
@@ -141,8 +139,9 @@ type SessionPull struct {
 	droppedHeld     int
 
 	// flushEnded is the SessionConsumers' flush observer when the pull started (SetFlushObserver),
-	// nil outside tests.
+	// and drainBegun its drain observer (SetDrainObserver); both nil outside tests.
 	flushEnded func(SessionPullFlushEnd)
+	drainBegun func()
 }
 
 // SessionPullFlushEnd is how the flush Detach sends after its drain's UNSUB ended, as a flush
@@ -205,12 +204,12 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID string) (*Session
 	watch := s.client.watchConnection()
 	conn := watch.conn
 	s.pendingMu.Lock()
-	flushEnded := s.flushEnded
+	flushEnded, drainBegun := s.flushEnded, s.drainBegun
 	s.pendingMu.Unlock()
 	p := &SessionPull{
 		watch: watch, sessionID: sessionID, name: name, next: consumerAPI("MSG.NEXT", name), inbox: conn.NewInbox(),
 		ack: "$JS.ACK." + Stream + "." + name + ".", request: request, logger: s.logger, heartbeat: s.pullHeartbeat,
-		clock: cmp.Or(s.pullClock, clock.Real()), wake: make(chan struct{}, 1), flushEnded: flushEnded,
+		clock: cmp.Or(s.pullClock, clock.Real()), wake: make(chan struct{}, 1), flushEnded: flushEnded, drainBegun: drainBegun,
 	}
 	if p.sub, err = conn.Subscribe(p.inbox, p.receive); err != nil {
 		return nil, err
@@ -437,8 +436,9 @@ const sessionPullStopFlush = 2 * time.Second
 // Connected reports whether the connection the pull's requests go out on is connected now. A
 // caller asks before it detaches the pull (Detach): while nats.go reconnects that connection it
 // sends no unsubscribe and keeps the subscription, which the reconnect subscribes again on the new
-// connection, so a detach then takes no interest away at the server and finishes only once the
-// connection is back, failing when that takes longer than sessionPullDrainWait.
+// connection, so a detach then takes no interest away at the server, and fails however it ends:
+// Detach reports the reconnect, or a drain the server had not confirmed when its caller's context,
+// or for a caller with no deadline nats.go's own bound on a flush (sessionPullFlushBound), ended.
 func (p *SessionPull) Connected() bool { return p.watch.conn.IsConnected() }
 
 // WaitConnected waits within ctx for the connection the pull's requests go out on while nats.go
@@ -485,17 +485,22 @@ func (p *SessionPull) detach(ctx context.Context) error {
 		p.Stop()
 		return fmt.Errorf("bus: the inbox subscription of the pull of consumer %q could not be drained, so the messages nats.go held unread are lost: %w", p.name, err)
 	}
+	// The drain is under way, and the pull now waits for it under its caller's context: it tells
+	// its drain observer, if any, before it waits.
+	if p.drainBegun != nil {
+		p.drainBegun()
+	}
 	// The server reads a connection in order, so its answer to a PING sent after the drain's
 	// UNSUB confirms it took the UNSUB. nats.go's drain flushes too but ends the drain whether or
 	// not the server answered, so Detach asks for itself.
 	confirmed := p.flushWithin(ctx)
 	// The wait sets no span of its own; nats.go ends every drain (checkDrained): after the flush
 	// it opens with, at the first pass in which receive has taken what nats.go held, or once the
-	// subscription or the connection is closed. A span of Detach's own on every drain (1 s,
-	// SessionPullDrainWait, until this wait replaced it) also ended the wait on a link that was
-	// live but slow, and Release then read the queue while nats.go still held messages: the
-	// drain queued them after that read, nobody returned them, and the next owner had them only
-	// once SessionConsumerAckWait had passed. Only a caller that must not wait gives one now.
+	// subscription or the connection is closed. A span of Detach's own on every drain would also
+	// end the wait on a link that is live but slow, and Release would then read the queue while
+	// nats.go still held messages: the drain would queue them after that read, nobody would return
+	// them, and the next owner would have them only once SessionConsumerAckWait had passed. Only a
+	// caller that must not wait gives a span, through ctx.
 	tick := time.NewTicker(sessionPullDrainPoll)
 	defer tick.Stop()
 	for p.sub.IsValid() {
