@@ -317,7 +317,8 @@ async function seedTwoFiles(pinned: string): Promise<readonly [string, string]> 
 }
 
 /** A comment, on an issue of SNIP of its own, of twenty line links to `paths`, ten each, link
- *  `index` at `refOf(index)`; answers the issue's key and the comment's id. */
+ *  `index` at `refOf(index)`; answers the issue's key and the comment's id. The create is forced
+ *  because every issue this makes has the same title, which the related-item check refuses. */
 async function twentyLinks(
   paths: readonly [string, string],
   refOf: (index: number) => string
@@ -326,7 +327,7 @@ async function twentyLinks(
     const first = 1 + Math.floor(index / 2);
     return `https://github.com/${REPO}/blob/${refOf(index)}/${paths[index % 2]}#L${first}-L${first + 5}`;
   });
-  const issue = await createIssue({ project: "SNIP", title: "Twenty snippets" });
+  const issue = await createIssue({ force: true, project: "SNIP", title: "Twenty snippets" });
   const comment = await createComment(issue.key, { body: hrefs.join("\n\n") });
   return { comment: comment.id, issue: issue.key };
 }
