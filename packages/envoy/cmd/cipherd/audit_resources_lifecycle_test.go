@@ -316,13 +316,16 @@ func runResourceOrphans(t *testing.T, in auditInputs, e *auditEvidence, selected
 		r := newResourceRig(t, in, e, suite)
 		r.start()
 		r.warm()
-		f := auditFixture{Name: "orphan-" + row.name, Kind: "audit.resource.fixture", Detail: fixtureObject(fixtureMember("huge", fixtureString(auditFixturePart{"o", 16 << 20})))}
+		var huge auditFixtureValue
 		if row.loss == pgrelay.LoseSilently {
 			// The measured unfinished-header fixture scans beyond a FETCH window, then
 			// replays on the same portal through a real backward MOVE. Plain filler's
-			// same-window replays no longer send a MOVE.
-			f.Detail = fixtureObject(fixtureMember("huge", auditRewindValue()))
+			// same-window replays send no MOVE.
+			huge = auditRewindValue()
+		} else {
+			huge = fixtureString(auditFixturePart{"o", 16 << 20})
 		}
+		f := auditFixture{Name: "orphan-" + row.name, Kind: "audit.resource.fixture", Detail: fixtureObject(fixtureMember("huge", huge))}
 		stageAuditFixtures(t, r.ctx, r.admin, f)
 		p := publishAuditFixture(t, r.ctx, r.admin, f.Name)
 		var target atomic.Uint32

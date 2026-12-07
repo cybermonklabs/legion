@@ -58,7 +58,8 @@ func (b bfrScenario) copiedTiming(t *testing.T) {
 	}
 	bfrExpandCorpus(t, r, p, a, templates, corpus.Substitutions)
 	phase("corpus-expanded")
-	bfrExec(t, r.db, `analyze audit;analyze enrollments;analyze requests;analyze request_secrets`)
+	const analyzeTables = `analyze audit;analyze enrollments;analyze requests;analyze request_secrets`
+	bfrExec(t, r.db, analyzeTables)
 	priorOriginal := bfrOriginal(t, r.db)
 	priorCount := r.count(`select count(*) from audit`)
 	preparation := time.Since(prepared)
@@ -111,7 +112,7 @@ func (b bfrScenario) copiedTiming(t *testing.T) {
 	bfrRows(r, 1, widePod.enrollmentID, wideRequest.ID)
 	// The dump omits planner statistics. Analyze the destination before the oracle's correlated
 	// join, as the source was analyzed before the dump.
-	bfrExec(t, r.db, `analyze audit;analyze enrollments;analyze requests;analyze request_secrets`)
+	bfrExec(t, r.db, analyzeTables)
 	phase("destination-analyzed")
 	known, _ := fieldsKnownCredentials()
 	bfrExpected(t, r.db)

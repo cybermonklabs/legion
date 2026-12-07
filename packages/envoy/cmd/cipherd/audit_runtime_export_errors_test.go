@@ -1033,7 +1033,7 @@ func TestAuditExportErrorSiteMatching(t *testing.T) {
 		{"post-rewind-fetch", 1, 7, 11, 6},
 		{"first-fetch", 2, 4, 14, 10},
 	} {
-		for _, sequence := range [][]string{cachedSequence, append(slices.Clone(cachedSequence[:4]), cachedSequence[7:]...)} {
+		for _, sequence := range [][]string{cachedSequence, append(slices.Clone(cachedSequence[:4]), cachedSequence[5:]...)} {
 			target := newExportSiteTarget(want.site, nil, 0)
 			target.cache(prefix, 11, 30)
 			target.confirmed = true
