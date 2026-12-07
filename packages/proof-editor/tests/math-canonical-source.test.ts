@@ -145,13 +145,17 @@ test("inline dollar tries and their writing read as Pandoc reads them", async ()
 });
 
 // The shared boundary rows compare complete trees, including surrounding marks and later nodes.
-// Two writes retain every protective prose escape and every contextual source spelling.
+// Two writes retain every protective prose escape and every contextual source spelling. Go's
+// spelling, where Go writes the tree, reads here as Go reads it.
 test("held text groups stop at every written formula boundary", async () => {
   const engine = await creatingEngine();
-  for (const { name, tree, canonical, written, browser_written } of mathCanonicalData.boundaries) {
+  for (const row of mathCanonicalData.boundaries) {
+    const { name, tree, canonical, written, browser_written, browser_canonical } = row;
     const original = documentFromJSON(engine.schema, tree);
     const before = original.toJSON();
-    const want = withoutIds(documentFromJSON(engine.schema, canonical).toJSON());
+    const want = withoutIds(
+      documentFromJSON(engine.schema, browser_canonical ?? canonical).toJSON()
+    );
     // The existing writers pad table columns differently. Keep formula bytes and escapes in
     // the comparison, ignoring only column padding and delimiter-row dash widths.
     const spelling = (value: string) =>
@@ -172,6 +176,11 @@ test("held text groups stop at every written formula boundary", async () => {
       expect([name, withoutIds(current.toJSON())]).toEqual([name, want]);
     }
     expect(original.toJSON()).toEqual(before);
+    if (written !== "")
+      expect([name, withoutIds(engine.parseMarkdown(written).toJSON())]).toEqual([
+        name,
+        withoutIds(documentFromJSON(engine.schema, canonical).toJSON()),
+      ]);
   }
 });
 
@@ -205,6 +214,34 @@ test("soft breaks keep the formula boundary on the same written line", async () 
       expect(withoutIds(current.toJSON())).toEqual(want);
     }
     expect(live.toJSON()).toEqual(before);
+  }
+});
+
+// The writer writes a line ending that ends a text right before raw HTML as a space, as it writes
+// a hard break's there, so the HTML's `}` stands on the formula's written line.
+test("a text's line ending before raw HTML keeps the formula boundary on its line", async () => {
+  const engine = await creatingEngine();
+  const paragraph = (formula: string, text: string) => ({
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          { type: "math_inline", content: [{ type: "text", text: formula }] },
+          { type: "text", text },
+          { type: "html", attrs: { value: '<i data-x="}">' } },
+        ],
+      },
+    ],
+  });
+  const written = '$\\text {a$x <i data-x="}">\n';
+  let current = documentFromJSON(engine.schema, paragraph("\\text{a", "x\n"));
+  for (let pass = 0; pass < 2; pass++) {
+    expect(engine.serializeMarkdown(current)).toBe(written);
+    current = engine.parseMarkdown(written);
+    expect(withoutIds(current.toJSON())).toEqual(
+      withoutIds(documentFromJSON(engine.schema, paragraph("\\text {a", "x ")).toJSON())
+    );
   }
 });
 

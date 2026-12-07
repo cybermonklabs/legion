@@ -54,9 +54,9 @@ func linkifyParsers() []util.PrioritizedValue {
 // Asking the guard at a character no other parser is asked at ends the text goldmark is building
 // there: a line asked at a `.` and nowhere else becomes two texts. The guard records the last such
 // cut with where goldmark would have begun the line's last text otherwise, and gives the split text
-// back (linkifyBlock.settle) at the next character goldmark asks at, where the elements counter or
-// the guard is asked first, and at CloseBlock: a markdown holding no address makes goldmark's tree
-// without the guard, and is counted and weighed as it.
+// back (linkifyBlock.settle) at the next character goldmark asks at, where the elements counter,
+// the inline formula parser or the guard is asked first, and at CloseBlock: a markdown holding no
+// address makes goldmark's tree without the guard, and is counted and weighed as it.
 //
 // Each character is read once: the guard's stretch ends at the next character goldmark asks at,
 // an email starts only at the first of a run of its characters, a refused URL's domain and trail
@@ -136,9 +136,10 @@ func (linkifyGuard) Parse(parent ast.Node, block text.Reader, pc parser.Context)
 // there, back to the text before it, or, where goldmark would have begun the line's last text at a
 // later head, moves the split there; a question later on the line takes the text past the cut, so
 // goldmark splits nothing there. A split text is the textblock's last child until the next
-// character goldmark asks at, where the elements counter or the guard is asked first, so each split
-// is settled before anything counts or reads it - but for the empty texts a line holding nothing
-// but a hard break's backslash ends with, which goldmark asks nothing on.
+// character goldmark asks at, where the elements counter, the inline formula parser or the guard is
+// asked first, so each split is settled before anything counts or reads it - but for the empty
+// texts a line holding nothing but a hard break's backslash ends with, which goldmark asks nothing
+// on.
 func (state *linkifyBlock) settle() {
 	if state.cut < 0 {
 		return

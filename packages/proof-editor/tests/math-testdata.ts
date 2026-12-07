@@ -23,6 +23,7 @@ export interface MathCanonicalData {
     canonical: DocumentJSON;
     written: string;
     browser_written?: string;
+    browser_canonical?: DocumentJSON;
   }[];
 }
 

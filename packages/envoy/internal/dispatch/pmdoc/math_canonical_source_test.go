@@ -408,11 +408,12 @@ type mathDollarReading struct {
 }
 
 type mathBoundaryReading struct {
-	Name           string    `json:"name"`
-	Tree           *jsonNode `json:"tree"`
-	Canonical      *jsonNode `json:"canonical"`
-	Written        string    `json:"written"`
-	BrowserWritten string    `json:"browser_written,omitempty"`
+	Name             string    `json:"name"`
+	Tree             *jsonNode `json:"tree"`
+	Canonical        *jsonNode `json:"canonical"`
+	Written          string    `json:"written"`
+	BrowserWritten   string    `json:"browser_written,omitempty"`
+	BrowserCanonical *jsonNode `json:"browser_canonical,omitempty"`
 }
 
 // mathCanonicalSourceFile is testdata/math-canonical-source.json: the rows of
@@ -437,11 +438,9 @@ func TestMathCanonicalSourceRowsAreTheBrowsersToo(t *testing.T) {
 		file.DollarsBeforeAFormula = append(file.DollarsBeforeAFormula, mathDollarReading{row.markdown, inlineReading(row.want), row.written})
 	}
 	for _, row := range mathBoundaryRows(t) {
-		shared := mathBoundaryReading{Name: row.name, Tree: row.tree.toJSON(), Canonical: row.canonical.toJSON(), Written: row.written}
-		if row.name == "escaped image alt" {
-			// Retain the existing image-alt spellings; both backslash runs hide this brace from
-			// heldTextGroups, and both readers retain the same backslash and brace in alt.
-			shared.BrowserWritten = "$\\text{a$ ![\\\\}](u)\n"
+		shared := mathBoundaryReading{Name: row.name, Tree: row.tree.toJSON(), Canonical: row.canonical.toJSON(), Written: row.written, BrowserWritten: row.browserWritten}
+		if row.browserCanonical != nil {
+			shared.BrowserCanonical = row.browserCanonical.toJSON()
 		}
 		file.Boundaries = append(file.Boundaries, shared)
 	}

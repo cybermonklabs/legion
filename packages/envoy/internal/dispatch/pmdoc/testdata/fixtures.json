@@ -65286,6 +65286,151 @@
     }
   },
   {
+    "name": "math-reference-lines",
+    "markdown": "&#32;x\n$a$\n\nAT&amp;T\n$x$\n\n&#32;x\\\n$a$\n\n- AT&amp;T\n  $x$\n\n> &#32;x\n> $a$\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": " x $a$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "AT&T $x$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": " x"
+            },
+            {
+              "type": "hardbreak",
+              "attrs": {
+                "isInline": false
+              }
+            },
+            {
+              "type": "text",
+              "text": "$a$"
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000005"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000006"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "AT&T $x$"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "attrs": {
+            "blockId": "b-000007"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000008"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": " x $a$"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ASIBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEGIHggJGEkKAABAAdibG9ja0lkAXcIYi0wMDAwMDGHAQADCXBhcmFncmFwaAcAAQkGBAABCghBVCZUICR4JCgAAQkHYmxvY2tJZAF3CGItMDAwMDAyhwEJAwlwYXJhZ3JhcGgHAAEUBgQAARUCIHiHARUDCWhhcmRicmVhaygAARgIaXNJbmxpbmUBeYcBGAYEAAEaAyRhJCgAARQHYmxvY2tJZAF3CGItMDAwMDAzhwEUAwtidWxsZXRfbGlzdAcAAR8DCWxpc3RfaXRlbQcAASADCXBhcmFncmFwaAcAASEGBAABIghBVCZUICR4JCgAASEHYmxvY2tJZAF3CGItMDAwMDA2KAABIAVsYWJlbAF3A+KAoigAASAIbGlzdFR5cGUBdwZidWxsZXQoAAEgBnNwcmVhZAF5KAABIAdibG9ja0lkAXcIYi0wMDAwMDUoAAEfBnNwcmVhZAF5KAABHwdibG9ja0lkAXcIYi0wMDAwMDSHAR8DCmJsb2NrcXVvdGUHAAEyAwlwYXJhZ3JhcGgHAAEzBgQAATQGIHggJGEkKAABMwdibG9ja0lkAXcIYi0wMDAwMDgoAAEyB2Jsb2NrSWQBdwhiLTAwMDAwNwA=",
+    "rendered_by_milkdown": "&#x20;x $a$\n\nAT\\&T $x$\n\n&#x20;x\\\n$a$\n\n* AT\\&T $x$\n\n> &#x20;x $a$\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "x $a$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "AT&T $x$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "x$a$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "AT&T $x$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "x $a$"
+        }
+      ]
+    }
+  },
+  {
     "name": "math-release",
     "markdown": "Math forms begin.\n\nInline $e^{i\\pi} + 1 = 0$ remains between prose.\n\n$$\n\\sum_{i=1}^{n} a_i\n$$\n\n```math\n\\int_0^1 x^2 \\, dx\n```\n\nInvalid $\\frac{1}{2$ stays local.\n\nIt costs $110 a month and $20 more.\n\nEscaped \\$5 is a price. Code `$x_y$` stays code.\n\nMath forms end.\n",
     "pm_json": {

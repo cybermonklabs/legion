@@ -544,20 +544,22 @@ class MathBoundaryScan {
     private readonly lineBreaks: boolean
   ) {}
 
-  walk(node: MathWriteNode): void {
+  walk(node: MathWriteNode, next?: MathWriteNode): void {
     switch (node.type) {
       case "math_inline":
         this.formula(node);
         return;
       case "text":
-        this.bytes(node.value ?? "", node);
+        this.bytes(node.value ?? "", node, next?.type === "html");
         return;
       case "inlineCode":
       case "html":
         this.bytes(node.value ?? "");
         return;
       case "break":
-        if (this.lineBreaks) this.endLine();
+        // The writer writes a line ending right before raw HTML as a space, so that the HTML stays
+        // inline (mdast-util-to-markdown's containerPhrasing): the written line goes on there.
+        if (this.lineBreaks && next?.type !== "html") this.endLine();
         return;
       case "image":
         this.bytes(node.alt ?? "", node);
@@ -580,19 +582,29 @@ class MathBoundaryScan {
           this.bytes(`<${url}>`);
           return;
         }
-        for (const child of node.children ?? []) this.walk(child);
+        this.children(node);
         this.bytes(`](${url} "${node.title ?? ""}")`);
         return;
       }
       default:
-        for (const child of node.children ?? []) this.walk(child);
+        this.children(node);
     }
   }
 
-  private bytes(value: string, text?: MathWriteNode): void {
+  private children(node: MathWriteNode): void {
+    const children = node.children ?? [];
+    for (const [index, child] of children.entries()) this.walk(child, children[index + 1]);
+  }
+
+  /**
+   * Reads the bytes of `value`. `beforeHtml` is whether raw HTML follows it: a line ending that
+   * ends `value` is then written as a space, as a break is there.
+   */
+  private bytes(value: string, text?: MathWriteNode, beforeHtml = false): void {
     let start = 0;
     for (;;) {
-      const newline = this.lineBreaks ? value.indexOf("\n", start) : -1;
+      let newline = this.lineBreaks ? value.indexOf("\n", start) : -1;
+      if (beforeHtml && newline === value.length - 1) newline = -1;
       const end = newline < 0 ? value.length : newline;
       if (this.reading) {
         textGroupBraces(value.slice(start, end), false, (at, code) => {

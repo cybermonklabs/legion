@@ -153,6 +153,9 @@ func (mathInlineParser) Parse(parent ast.Node, reader gmtext.Reader, pc parser.C
 	if end < 0 {
 		return nil
 	}
+	// The linkify guard is asked at a `$` only after this parser, so the text it split at its last
+	// cut, which can end the line before, is given back before the formula follows it.
+	settleCut(pc, parent)
 	reader.Advance(end + 1)
 	return &mathInline{value: string(line[1:end])}
 }

@@ -2028,6 +2028,167 @@
       "written": "$\\text{a$\\\n}\n"
     },
     {
+      "name": "hard break before raw HTML",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a"
+                  }
+                ]
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<i data-x=\"}\">"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a"
+                  }
+                ]
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<i data-x=\"}\">"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$\\text{a$\\\n<i data-x=\"}\">\n",
+      "browser_written": "$\\text {a$\\ <i data-x=\"}\">\n",
+      "browser_canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text {a"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\\ "
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<i data-x=\"}\">"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "hard break before an HTML comment",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a"
+                  }
+                ]
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<!-- } -->"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text {a"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\\ "
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<!-- } -->"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "written": "",
+      "browser_written": "$\\text {a$\\ <!-- } -->\n"
+    },
+    {
       "name": "image alt brace",
       "tree": {
         "type": "doc",

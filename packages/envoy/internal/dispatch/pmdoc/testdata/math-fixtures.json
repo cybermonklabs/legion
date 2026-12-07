@@ -4122,6 +4122,156 @@
     "yjs_update_v1_b64": "AUcBAAcBC3Byb3NlbWlycm9yAwtidWxsZXRfbGlzdAcAAQADCWxpc3RfaXRlbQcAAQEDCXBhcmFncmFwaAcAAQIGBAABAwRJdGVtKAABAgdibG9ja0lkAXcIYi0wMDAwMDOHAQIDCm1hdGhfYmxvY2sHAAEJBgQAAQoBYSgAAQkHYmxvY2tJZAF3CGItMDAwMDA0KAABAQVsYWJlbAF3A+KAoigAAQEIbGlzdFR5cGUBdwZidWxsZXQoAAEBBnNwcmVhZAF5KAABAQdibG9ja0lkAXcIYi0wMDAwMDKHAQEDCWxpc3RfaXRlbQcAAREDCXBhcmFncmFwaAcAARIGBAABEwVOZXh0IIcBEwMLbWF0aF9pbmxpbmUHAAEZBgQAARoBYigAARIHYmxvY2tJZAF3CGItMDAwMDA2KAABEQVsYWJlbAF3A+KAoigAAREIbGlzdFR5cGUBdwZidWxsZXQoAAERBnNwcmVhZAF5KAABEQdibG9ja0lkAXcIYi0wMDAwMDUoAAEABnNwcmVhZAF5KAABAAdibG9ja0lkAXcIYi0wMDAwMDGHAQADDG9yZGVyZWRfbGlzdAcAASMDCWxpc3RfaXRlbQcAASQDCXBhcmFncmFwaAcAASUGBAABJgdPcmRlcmVkKAABJQdibG9ja0lkAXcIYi0wMDAwMDmHASUDCm1hdGhfYmxvY2sHAAEvBgQAATABYygAAS8HYmxvY2tJZAF3CGItMDAwMDEwKAABJAVsYWJlbAF3A+KAoigAASQIbGlzdFR5cGUBdwZidWxsZXQoAAEkBnNwcmVhZAF5KAABJAdibG9ja0lkAXcIYi0wMDAwMDgoAAEjBW9yZGVyAX0BKAABIwZzcHJlYWQBeSgAASMHYmxvY2tJZAF3CGItMDAwMDA3hwEjAwptYXRoX2Jsb2NrBwABOgYEAAE7BXggKyB5KAABOgdibG9ja0lkAXcIYi0wMDAwMTGHAToDCm1hdGhfYmxvY2sHAAFCBgQAAUMIel8xCiB3XzIoAAFCB2Jsb2NrSWQBdwhiLTAwMDAxMocBQgMKbWF0aF9ibG9jawcAAU0GBAABTgUgIHpfMigAAU0HYmxvY2tJZAF3CGItMDAwMDEzhwFNAwlwYXJhZ3JhcGgHAAFVBgQAAVYEQWx0IIcBVgMFaW1hZ2UoAAFbA3NyYwF3GWh0dHBzOi8vZXhhbXBsZS5jb20vaS5wbmcoAAFbA2FsdAF3AXmHAVsGBAABXgUgYW5kIIcBXgMFaW1hZ2UoAAFkA3NyYwF3GWh0dHBzOi8vZXhhbXBsZS5jb20vai5wbmcoAAFkA2FsdAF3BWEgeSBihwFkBgQAAWcBLigAAVUHYmxvY2tJZAF3CGItMDAwMDE0AA=="
   },
   {
+    "name": "math-reference-lines",
+    "markdown": "&#32;x\n$a$\n\nAT&amp;T\n$x$\n\n&#32;x\\\n$a$\n\n- AT&amp;T\n  $x$\n\n> &#32;x\n> $a$\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": " x "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "a"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "AT&T "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "x"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": " x"
+            },
+            {
+              "type": "hardbreak",
+              "attrs": {
+                "isInline": false
+              }
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "a"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000005"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000006"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "AT&T "
+                    },
+                    {
+                      "type": "math_inline",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "x"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "attrs": {
+            "blockId": "b-000007"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000008"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": " x "
+                },
+                {
+                  "type": "math_inline",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AS8BAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEDIHgghwEBAwttYXRoX2lubGluZQcAAQUGBAABBgFhKAABAAdibG9ja0lkAXcIYi0wMDAwMDGHAQADCXBhcmFncmFwaAcAAQkGBAABCgVBVCZUIIcBCgMLbWF0aF9pbmxpbmUHAAEQBgQAAREBeCgAAQkHYmxvY2tJZAF3CGItMDAwMDAyhwEJAwlwYXJhZ3JhcGgHAAEUBgQAARUCIHiHARUDCWhhcmRicmVhaygAARgIaXNJbmxpbmUBeYcBGAMLbWF0aF9pbmxpbmUHAAEaBgQAARsBYSgAARQHYmxvY2tJZAF3CGItMDAwMDAzhwEUAwtidWxsZXRfbGlzdAcAAR4DCWxpc3RfaXRlbQcAAR8DCXBhcmFncmFwaAcAASAGBAABIQVBVCZUIIcBIQMLbWF0aF9pbmxpbmUHAAEnBgQAASgBeCgAASAHYmxvY2tJZAF3CGItMDAwMDA2KAABHwVsYWJlbAF3A+KAoigAAR8IbGlzdFR5cGUBdwZidWxsZXQoAAEfBnNwcmVhZAF5KAABHwdibG9ja0lkAXcIYi0wMDAwMDUoAAEeBnNwcmVhZAF5KAABHgdibG9ja0lkAXcIYi0wMDAwMDSHAR4DCmJsb2NrcXVvdGUHAAExAwlwYXJhZ3JhcGgHAAEyBgQAATMDIHgghwEzAwttYXRoX2lubGluZQcAATcGBAABOAFhKAABMgdibG9ja0lkAXcIYi0wMDAwMDgoAAExB2Jsb2NrSWQBdwhiLTAwMDAwNwA="
+  },
+  {
     "name": "math-release",
     "markdown": "Math forms begin.\n\nInline $e^{i\\pi} + 1 = 0$ remains between prose.\n\n$$\n\\sum_{i=1}^{n} a_i\n$$\n\n```math\n\\int_0^1 x^2 \\, dx\n```\n\nInvalid $\\frac{1}{2$ stays local.\n\nIt costs $110 a month and $20 more.\n\nEscaped \\$5 is a price. Code `$x_y$` stays code.\n\nMath forms end.\n",
     "pm_json": {

@@ -7,12 +7,18 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// mathBoundaryRow holds a live tree, the contextual tree its writer reads back, and its spelling.
-// The browser takes these full trees from the shared canonical-source file.
+// mathBoundaryRow holds a live tree, Go's spelling of it, and the contextual tree that spelling
+// reads back as. Where the browser's writer spells the tree otherwise, browserWritten is its
+// spelling, and browserCanonical the tree that one reads back as where that is not canonical; each
+// engine reads each spelling as the same tree. A row Go writes no spelling of holds an empty
+// written, and canonical is then the tree the browser's spelling reads back as. The browser takes
+// these full trees from the shared canonical-source file.
 type mathBoundaryRow struct {
-	name            string
-	tree, canonical *Node
-	written         string
+	name             string
+	tree, canonical  *Node
+	written          string
+	browserWritten   string
+	browserCanonical *Node
 }
 
 func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
@@ -29,7 +35,7 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 	code := Mark{Type: "inlineCode"}
 	rows := []mathBoundaryRow{}
 	keep := func(name string, tree *Node, written string) {
-		rows = append(rows, mathBoundaryRow{name, tree, tree, written})
+		rows = append(rows, mathBoundaryRow{name: name, tree: tree, canonical: tree, written: written})
 	}
 	keep("prose brace", doc(para(formula(`\text{a`), text("}"))), "$\\text{a$\\}\n")
 	keep("prose after formula", doc(para(formula(`\text{a`), text(" after } text."))), "$\\text{a$ after \\} text.\n")
@@ -44,10 +50,29 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 	keep("escaped text command", doc(para(formula(`\\text{a`), text("}"))), "$\\\\text{a$}\n")
 	keep("complete held group", doc(para(formula(`\text{a $b$}`), text("}"))), "$\\text{a $b$}$}\n")
 	keep("complete held group with verb", doc(para(formula(`\text{\verb|$|}`), text("}"))), "$\\text{\\verb|$|}$}\n")
-	keep("real line ending", doc(para(formula(`\text{a`), &Node{Type: "hardbreak", Attrs: Attrs{"isInline": false}}, text("}"))), "$\\text{a$\\\n}\n")
+	hardbreak := &Node{Type: "hardbreak", Attrs: Attrs{"isInline": false}}
+	keep("real line ending", doc(para(formula(`\text{a`), hardbreak, text("}"))), "$\\text{a$\\\n}\n")
+	// The browser's writer writes the line ending of a hard break right before raw HTML as a space,
+	// so that the HTML stays inline: the HTML's `}` stands on the formula's line, and the hard
+	// break becomes the text `\ `.
+	afterBreak := func(value string) (tree, browserCanonical *Node) {
+		html := &Node{Type: "html", Attrs: Attrs{"value": value}}
+		return doc(para(formula(`\text{a`), hardbreak, html)), doc(para(formula(`\text {a`), text(`\ `), html))
+	}
+	rawHTML, rawHTMLRead := afterBreak(`<i data-x="}">`)
+	rows = append(rows, mathBoundaryRow{name: "hard break before raw HTML", tree: rawHTML, canonical: rawHTML,
+		written: "$\\text{a$\\\n<i data-x=\"}\">\n", browserWritten: "$\\text {a$\\ <i data-x=\"}\">\n", browserCanonical: rawHTMLRead})
+	comment, commentRead := afterBreak(`<!-- } -->`)
+	rows = append(rows, mathBoundaryRow{name: "hard break before an HTML comment", tree: comment, canonical: commentRead,
+		// No Go spelling: Go writes the comment at a line's start, where it opens an HTML block.
+		written: "", browserWritten: "$\\text {a$\\ <!-- } -->\n"})
 	keep("image alt brace", doc(para(formula(`\text{a`), text(" "), &Node{Type: "image", Attrs: Attrs{"src": "u", "alt": "}", "title": nil}})), "$\\text{a$ ![\\}](u)\n")
 	keep("image alt punctuation", doc(para(formula(`\text{a`), text(" "), &Node{Type: "image", Attrs: Attrs{"src": "u", "alt": "*}*", "title": nil}})), "$\\text{a$ ![\\*\\}\\*](u)\n")
-	keep("escaped image alt", doc(para(formula(`\text{a`), text(" "), &Node{Type: "image", Attrs: Attrs{"src": "u", "alt": `\}`, "title": nil}})), "$\\text{a$ ![\\\\\\}](u)\n")
+	escapedAlt := doc(para(formula(`\text{a`), text(" "), &Node{Type: "image", Attrs: Attrs{"src": "u", "alt": `\}`, "title": nil}}))
+	rows = append(rows, mathBoundaryRow{name: "escaped image alt", tree: escapedAlt, canonical: escapedAlt, written: "$\\text{a$ ![\\\\\\}](u)\n",
+		// Both backslash runs hide this brace from heldTextGroups, and both readers keep the same
+		// backslash and brace in alt.
+		browserWritten: "$\\text{a$ ![\\\\}](u)\n"})
 	for _, later := range []string{"}", "After } text.", "After text."} {
 		keep("following paragraph "+later, doc(para(formula(`\text{a`)), para(text(later))), "$\\text{a$\n\n"+later+"\n")
 	}
@@ -62,20 +87,20 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 		{"later link destination", text("link", Mark{Type: "link", Attrs: Attrs{"href": "u}", "title": nil}}), "[link](u})"},
 		{"later image destination", &Node{Type: "image", Attrs: Attrs{"src": "u}", "alt": "a", "title": nil}}, "![a](u})"},
 	} {
-		rows = append(rows, mathBoundaryRow{row.name,
-			doc(para(formula(`\text{a`), text(" "), row.later)),
-			doc(para(formula(`\text {a`), text(" "), row.later)),
-			"$\\text {a$ " + row.written + "\n"})
+		rows = append(rows, mathBoundaryRow{name: row.name,
+			tree:      doc(para(formula(`\text{a`), text(" "), row.later)),
+			canonical: doc(para(formula(`\text {a`), text(" "), row.later)),
+			written:   "$\\text {a$ " + row.written + "\n"})
 	}
-	rows = append(rows, mathBoundaryRow{"cascade through prose",
-		doc(para(formula(`\text{a\text{b`), text("}"), formula("}"))),
-		doc(para(formula(`\text {a\text {b`), text("}"), formula("}"))),
-		"$\\text {a\\text {b$}$}$\n"})
+	rows = append(rows, mathBoundaryRow{name: "cascade through prose",
+		tree:      doc(para(formula(`\text{a\text{b`), text("}"), formula("}"))),
+		canonical: doc(para(formula(`\text {a\text {b`), text("}"), formula("}"))),
+		written:   "$\\text {a\\text {b$}$}$\n"})
 	www := text("www.a.b/}", Mark{Type: "link", Attrs: Attrs{"href": "http://www.a.b/}", "title": nil}})
-	rows = append(rows, mathBoundaryRow{"two incomplete formulas before a www link",
-		doc(para(formula(`\text{a`), text(" "), formula(`\text{b`), text(" "), www)),
-		doc(para(formula(`\text {a`), text(" "), formula(`\text {b`), text(" "), www)),
-		"$\\text {a$ $\\text {b$ [www.a.b/}](http://www.a.b/})\n"})
+	rows = append(rows, mathBoundaryRow{name: "two incomplete formulas before a www link",
+		tree:      doc(para(formula(`\text{a`), text(" "), formula(`\text{b`), text(" "), www)),
+		canonical: doc(para(formula(`\text {a`), text(" "), formula(`\text {b`), text(" "), www)),
+		written:   "$\\text {a$ $\\text {b$ [www.a.b/}](http://www.a.b/})\n"})
 	for _, row := range []struct{ name, template, written string }{
 		{"separate table cells", "| h | i |\n| --- | --- |\n| $X$ | } |\n", "| h | i |\n| --- | --- |\n| $\\text{a$ | } |\n"},
 		{"same table cell prose", "| h |\n| --- |\n| $X$ } |\n", "| h |\n| --- |\n| $\\text{a$ \\} |\n"},
@@ -100,17 +125,30 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 			delete(node.Attrs, "blockId")
 			return true
 		})
-		rows = append(rows, mathBoundaryRow{row.name, tree, canonical, row.written})
+		rows = append(rows, mathBoundaryRow{name: row.name, tree: tree, canonical: canonical, written: row.written})
 	}
 	return rows
 }
 
-// Each boundary reads as its full contextual tree after two writes, not merely without an error.
+// Each boundary reads as its full contextual tree after two writes, not merely without an error,
+// and the browser's spelling reads as the tree the browser reads it as.
 func TestMathHeldTextGroupBoundariesReadBack(t *testing.T) {
 	restore := CreateStagedForTest()
 	defer restore()
 	for _, row := range mathBoundaryRows(t) {
 		t.Run(row.name, func(t *testing.T) {
+			if row.browserWritten != "" {
+				want := row.browserCanonical
+				if want == nil {
+					want = row.canonical
+				}
+				if back, err := ParseRendering(row.browserWritten); err != nil || !back.Equal(want) {
+					t.Fatalf("read the browser's %q = %#v, %v; want its full contextual tree", row.browserWritten, back, err)
+				}
+			}
+			if row.written == "" {
+				return
+			}
 			current := row.tree
 			for pass := range 2 {
 				written, err := Render(current)
