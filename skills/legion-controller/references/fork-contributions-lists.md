@@ -1,6 +1,6 @@
 # Fork contributions: activation, the due population and the lists
 
-Read this for steps 3 and 5 of `skill://legion-controller/references/fork-contributions.md`: the readiness proof, the due population, its lists and the request bounds.
+Read this for steps 3 and 5 of `skill://legion-controller/references/fork-contributions.md`.
 `<owner>` and `<name>` name the brief's repository, `<login>` the brief's owner login, and `<n>` a pull request.
 
 ## Activation
@@ -30,9 +30,9 @@ A fork pull request inside the activation record's scope stays due while it has 
 - It has no first decision at its current head.
 
 - Its head, state, base or the owner's effective decision changed since its recorded decision, or it turned from draft to ready.
-  Its fork record holds the change it last decided, so the event path and the reconcile path decide each change once.
+  Its fork record holds the change it last decided, so the event and reconcile paths decide each change once.
 
-- Its current head was accepted, and a run at that head is held and not approved: a run of its first decision, a later held run (an `edited` or a `ready_for_review` run), or no run yet (step 9).
+- Its current head was accepted, and a run at that head is held and not approved: a run of its first decision, a later one (an `edited` or a `ready_for_review` run), or no run yet (step 9).
   Read the runs at each accepted head every turn.
 
 - Its current head, open or closed, has a first decision of any kind and no technical verdict, until the verdict is on the pull request and on its fork record.
@@ -59,7 +59,7 @@ Spacing, here and at step 2, reads the published journal's newest two days' file
 
 Read each list 100 a page, every page, however long.
 The brief's page caps never stop a read.
-A list longer than its cap is a finding: append to the day's journal file, after the list unit's close, `{"list_finding":{"unit":"<list unit>","list":"<open|closed>","total_count":"<n>","cap":"<n>","pages":"<n>"}}`, numbers as decimal strings, send it to the brief's destination, and name it in the daily report.
+A list past its cap, or a runs or jobs list past its first page, is a finding: append to the day's journal file, after the unit's close, `{"list_finding":{"unit":"<unit>","list":"<open|closed|runs|jobs>","total_count":"<n>","cap":"<n>","pages":"<n>"}}`, numbers as decimal strings, send it to the brief's destination, and name it in the daily report.
 A fork pull request reads `isCrossRepository` true, or no `headRepository`.
 
 - **The open list:** every open pull request, oldest first, with its owner's effective decision, kept to the fork ones.
@@ -68,11 +68,11 @@ A fork pull request reads `isCrossRepository` true, or no `headRepository`.
   The owner's approval holds only while that review is `APPROVED` and its commit is the current head.
 
 - **The closed list:** every pull request closed or merged, newest update first, down to the cutoff, kept to the fork ones created after activation or open at it.
-  The cutoff is the earlier of 25 hours before the turn and the start of the newest closed list unit, or of the activation time while no list unit has closed.
+  The cutoff is the earlier of 25 hours before the turn and the start of the newest closed list unit, or of the activation time while none has closed.
 
-- **Registered work:** each fork pull request in scope, closed ones included, whose unit or fork record has no first decision, or whose fork record has no technical verdict at its current head, its state read once.
+- **Registered work:** each fork pull request in scope, closed ones included, whose unit or fork record has no first decision, or whose fork record has no technical verdict at its current head, its state read once (the head, state and base read).
 
-- **The first day:** the activation record's pull requests that closed before activation.
+- **The first day:** the record's pull requests that closed before activation.
 
 - **Sources:** the fork record names each list that found the pull request.
 
@@ -91,12 +91,15 @@ The first day, one query with an alias for each pull request, at most 100:
 gh api graphql -f query='{ repository(owner: "<owner>", name: "<name>") { p<n>: pullRequest(number: <n>) { state closedAt } } }'
 ```
 
-Step 14 reads the owner's decision again, in that pull request's unit, with the open list's `ownerDecision` field in `{ repository(owner: "<owner>", name: "<name>") { pullRequest(number: <n>) { headRefOid ownerDecision: … } } }`.
-It reads the required checks as the `required_status_checks` of `gh api repos/<owner>/<name>/rules/branches/<base>`, at the head in `gh api --paginate 'repos/<owner>/<name>/commits/<sha>/check-runs?per_page=100'`.
+Step 14 rereads the owner's decision with the open list's `ownerDecision` field under `pullRequest(number: <n>) { headRefOid … }`.
+It reads the required checks, the `required_status_checks` of `gh api repos/<owner>/<name>/rules/branches/<base>`, at the head in `gh api --paginate 'repos/<owner>/<name>/commits/<sha>/check-runs?per_page=100'`.
 
 ## Caps
 
 - A pull request past 10 pages of its reviews, or of the check runs at its head, gets a comment that names the cap, and no approval.
 
-- Each change reads its head, state and base at most 4 times (the first read and the rereads of steps 10, 12 and 14), the owner's decision at most twice, and each run's jobs once.
+- The runs at a head, newest first, count one page of 100, and so do the jobs of each `ci-fork.yaml` run whose jobs step 9 or 10 reads.
+  Read no jobs of any other run.
+
+- Each change reads its head, state and base at most 4 times (the first read and the rereads of steps 10, 12 and 14), and the owner's decision at most twice.
   It makes one approval for each held run, at most 3 comments or reviews (a closed-state comment, the review, and the comment for a refused review), and merge-path actions: an enqueue, and a dequeue when the owner's approval of the queued head ends.
