@@ -1,9 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 
-import { inboxQuery, myRepliesCountQuery, whoAmIQuery } from "../../api/queries";
+import { myRepliesCountQuery } from "../../api/queries";
 import { useIsHuman } from "../../hooks/useIsHuman";
-import { credentialPendingQuery } from "../credentials/pending";
-import { useNeedsYouCount } from "./BlockedOnYou";
+import { useNeedsYouCount, useNeedsYouPending } from "./BlockedOnYou";
 
 /** The read of the unread total below, with the one gate both of its readers share. */
 function useUnreadThreadRead() {
@@ -34,21 +33,18 @@ export function useInboxCount(): number | undefined {
 }
 
 /** Whether the Inbox number is not final yet: true while any read it adds up is being fetched,
- *  its first read and every refetch alike - the asks (`inboxQuery`), the sign-in that says which
- *  of them are the reader's (`whoAmIQuery`), the credential requests (`credentialPendingQuery`)
- *  and the unread total (`useUnreadThreadCount`). Every site that draws the number - the rail's
- *  Inbox link (`Sidebar.tsx`), the compact top bar's badge (`app.tsx`) and the Inbox's phone bar
- *  (`PhoneInboxBar.tsx`) - marks it `data-inbox-count-pending` while this holds, as a Markdown
- *  body is marked `data-markdown-pending` while its formatting is owed, so a reader of the page
- *  can tell a number that may still change from a settled one (the layout rows' settle wait,
- *  `e2e/review-routes.ts`). It is each read's own fetch state, read in the render that reads the
- *  number: the mark is on from the render in which a read will fetch, and goes in the commit
- *  that draws the number the reads answered, with no timer. A read that failed is not fetching,
- *  so it leaves no mark behind. */
+ *  its first read and every refetch alike - the reads of the work waiting on the reader
+ *  (`useNeedsYouPending`) and the unread total's (`useUnreadThreadRead`). Every site that draws
+ *  the number - the rail's Inbox link (`Sidebar.tsx`), the compact top bar's badge (`app.tsx`)
+ *  and the Inbox's phone bar (`PhoneInboxBar.tsx`) - marks it `data-inbox-count-pending` while
+ *  this holds, as a Markdown body is marked `data-markdown-pending` while its formatting is owed,
+ *  so a reader of the page can tell a number that may still change from a settled one (the
+ *  layout rows' settle wait, `e2e/review-routes.ts`). It is each read's own fetch state, read in
+ *  the render that reads the number: the mark is on from the render in which a read will fetch,
+ *  and goes in the commit that draws the number the reads answered, with no timer. A read that
+ *  failed is not fetching, so it leaves no mark behind. */
 export function useInboxCountPending(): boolean {
-  const asks = useQuery(inboxQuery()).isFetching;
-  const viewer = useQuery(whoAmIQuery()).isFetching;
-  const credentials = useQuery(credentialPendingQuery()).isFetching;
+  const waiting = useNeedsYouPending();
   const unread = useUnreadThreadRead().isFetching;
-  return asks || viewer || credentials || unread;
+  return waiting || unread;
 }

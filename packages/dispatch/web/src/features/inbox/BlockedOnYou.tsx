@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import type { CredentialPendingRow, InboxRow } from "../../api/types";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
-import { useCredentialRequests } from "../credentials/pending";
+import { credentialPendingQuery, useCredentialRequests } from "../credentials/pending";
 import { formatAskAge } from "./ask-age";
 import { isMine } from "./sections";
 import { isSnoozed } from "./snooze";
@@ -108,4 +108,15 @@ export function useNeedsYouCount(): number | undefined {
     return undefined;
   }
   return needsYou(inbox.data, credentials.requests, viewer).count;
+}
+
+/** Whether a read `useNeedsYouCount` adds up is being fetched, its first read and every refetch
+ *  alike: the same three reads - the inbox, the sign-in and the credential requests - with the
+ *  same options, so the Inbox number's pending mark (`useInboxCountPending`) follows the reads
+ *  the number is counted from. */
+export function useNeedsYouPending(): boolean {
+  const inbox = useQuery(inboxQuery()).isFetching;
+  const viewer = useQuery(whoAmIQuery()).isFetching;
+  const credentials = useQuery(credentialPendingQuery()).isFetching;
+  return inbox || viewer || credentials;
 }

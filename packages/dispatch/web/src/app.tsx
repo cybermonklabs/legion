@@ -498,6 +498,36 @@ function ShellProviders({
   );
 }
 
+/** The compact top bar's one count on one control: the work waiting on the reader and the
+ *  threads they have not read, which the Inbox lists together now. On the Inbox page
+ *  (`onInboxPage`) it stays plain text - the page is the Inbox already, so there is nowhere for
+ *  it to go - and elsewhere it links there. The peek that opened the drawer from this bar stays
+ *  beside it, without the count it used to carry. Until every read the count adds up has answered
+ *  (`useInboxCount`) the control is drawn without a number, and while any of them is being
+ *  fetched it is marked `data-inbox-count-pending` (`useInboxCountPending`), as the rail's Inbox
+ *  link is. The badge reads both itself, so a fetch of those reads draws the badge again and not
+ *  the shell. */
+function CompactInboxBadge({ onInboxPage }: { onInboxPage: boolean }): ReactNode {
+  const inboxCount = useInboxCount();
+  const inboxCountPending = useInboxCountPending();
+  const counted = inboxCount !== undefined && inboxCount !== 0;
+  const label = counted ? `Inbox ${inboxCount}` : "Inbox";
+  // Both forms' class and mark, the one on the element that draws the number.
+  const badge = {
+    className: `whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${
+      counted ? `${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}` : railHoverBg
+    }`,
+    "data-inbox-count-pending": inboxCountPending || undefined,
+  };
+  return onInboxPage ? (
+    <span {...badge}>{label}</span>
+  ) : (
+    <Link {...badge} to="/">
+      {label}
+    </Link>
+  );
+}
+
 /**
  * The signed-in frame, in three named groups in this order:
  *
@@ -701,7 +731,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // One number for the Inbox, composed in one place (`useInboxCount.ts`): the work
   // waiting on the reader plus the threads they have not read.
   const inboxCount = useInboxCount();
-  const inboxCountPending = useInboxCountPending();
   const unreadReplies = totalUnreadReplies(useQuery(userAgentStateQuery()).data);
 
   const mainRef = useRef<HTMLElement | null>(null);
@@ -987,19 +1016,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     />
   );
 
-  // One count on one control: the work waiting on the reader and the threads they have not
-  // read, which the Inbox lists together now. On the Inbox page it stays plain text - the page
-  // is the Inbox already, so there is nowhere for it to go. The peek that opened the drawer
-  // from this bar stays beside it, without the count it used to carry. Until every read the
-  // count adds up has answered (`useInboxCount`) the control is drawn without a number, and while
-  // any of them is being fetched it is marked `data-inbox-count-pending` (`useInboxCountPending`),
-  // as the rail's Inbox link is.
-  const counted = inboxCount !== undefined && inboxCount !== 0;
-  const inboxLabel = counted ? `Inbox ${inboxCount}` : "Inbox";
-  const inboxBadgeClass = `whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${
-    counted ? `${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}` : railHoverBg
-  }`;
-
   return (
     <ShellProviders
       agentWorkspace={workspace.navigation}
@@ -1069,12 +1085,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
               </Link>
               <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
                 {routeIsInbox(location.pathname) ? (
-                  <span
-                    className={inboxBadgeClass}
-                    data-inbox-count-pending={inboxCountPending || undefined}
-                  >
-                    {inboxLabel}
-                  </span>
+                  <CompactInboxBadge onInboxPage />
                 ) : (
                   <>
                     <button
@@ -1085,13 +1096,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                     >
                       Peek
                     </button>
-                    <Link
-                      className={inboxBadgeClass}
-                      data-inbox-count-pending={inboxCountPending || undefined}
-                      to="/"
-                    >
-                      {inboxLabel}
-                    </Link>
+                    <CompactInboxBadge onInboxPage={false} />
                   </>
                 )}
                 {unreadReplies === 0 ? null : (

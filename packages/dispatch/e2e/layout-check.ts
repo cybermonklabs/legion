@@ -303,9 +303,7 @@ export async function loadRetryingNetworkChange(
 }
 
 /** Loads `address` fresh and waits until `route` has settled, reading the page's requests from
- *  `requests`, which come from routes. A layout reading measures geometry, so the wait is for
- *  layout (`"layout"`) and waits for no state that is paint alone, such as an artifact header's
- *  arrival ring. The layout sheet is already in every document the page loads
+ *  `requests`. The layout sheet is already in every document the page loads
  *  (`installLayoutSheet`), so a document the page replaces on its own after the load has it too,
  *  and the settle wait follows the page to that document. */
 async function loadSettled(
@@ -359,13 +357,9 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
   await route.prepare?.(page.context());
   await installLayoutSheet(page);
   // The page answers from routes, so its settle wait reads requests by the document that sent
-  // them, from before the first load (`trackDocumentRequests` says why), and what that answers
-  // says the page's answers come from routes. So `waitForRouteSettled` waits for the shell's Inbox
-  // number until no element carries the mark the app puts on it while a read of it is out, with
-  // nothing that moves it in flight, and not for a quiet window: on a replay no write is followed
-  // by a socket event that refetches the number after a gap no request shows, which is all a
-  // window would wait out (`waitForInboxCountUnmarked` says why). The row settles after every
-  // load and after every state's act, at every width, so a window would be paid at each of those.
+  // them, from before the first load (`trackDocumentRequests` says why), and waits for the Inbox
+  // number with no quiet window (`waitForInboxCountUnmarked` says why): the row settles after
+  // every load and every state's act, at every width, so a window would be paid at each.
   const requests = await trackDocumentRequests(page);
   // A minute after the seed, held there: a relative time ("just now", "2 minutes ago", "3 weeks
   // ago") widens its column with the gap between the seed and the read, which moves with the

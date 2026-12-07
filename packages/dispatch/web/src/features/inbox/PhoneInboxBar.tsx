@@ -6,6 +6,7 @@ import type { PhoneRowParts } from "../../components/ControlRow";
 import { ShellNavigationButton } from "../shell/shell-navigation";
 import { InboxCountBadge } from "./InboxCountBadge";
 import { PhoneShape, phoneControl } from "./phone-controls";
+import { useInboxCount, useInboxCountPending } from "./useInboxCount";
 
 /**
  * The Inbox page's one bar on a phone, one line of 44 px that scrolls away with the list. In
@@ -20,10 +21,14 @@ import { PhoneShape, phoneControl } from "./phone-controls";
  * its search box (`searchBox`) and the props of Inbox options (`options`), which opens the row's
  * panel over the list - Answered by you, the Inbox section switch, Filter, Mark all read and
  * View. Its badge counts the narrowings even when the panel is closed.
+ *
+ * The name's count is the shell's one Inbox number (`useInboxCount`), with no number while a read
+ * it adds up has not answered, as the navigation's badge draws none then. The name is marked
+ * `data-inbox-count-pending` while a read of that number is being fetched
+ * (`useInboxCountPending`), as the shell's other Inbox entries are. The bar reads both itself, so
+ * a fetch of those reads draws the bar again and not the Inbox around it.
  */
 export function PhoneInboxBar({
-  count,
-  countPending,
   main,
   narrowingCount,
   onCloseSearch,
@@ -32,12 +37,6 @@ export function PhoneInboxBar({
   searchBox,
   searching,
 }: {
-  /** The shell's one Inbox number. */
-  count: number;
-  /** Whether a read that number adds up is being fetched (`useInboxCountPending`): the page's name,
-   *  which carries the number, is marked `data-inbox-count-pending` meanwhile, as the shell's
-   *  other Inbox entries are. */
-  countPending: boolean;
   /** The control row's main action, drawn last. */
   main: PhoneRowParts["main"];
   /** How many narrowings Filter lists, not counting the Inbox section switch. */
@@ -52,6 +51,8 @@ export function PhoneInboxBar({
   searching: boolean;
 }): ReactNode {
   const searchButton = useRef<HTMLButtonElement>(null);
+  const count = useInboxCount() ?? 0;
+  const countPending = useInboxCountPending();
   return (
     <header className="flex h-11 min-w-0 items-center gap-1" data-inbox-phone-bar="">
       <ShellNavigationButton className={`-ml-2.5 ${phoneControl}`} />

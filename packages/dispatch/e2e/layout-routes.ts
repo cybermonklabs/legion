@@ -4,8 +4,7 @@
  *  way - the new issue page and the project's board - and the project page and its Architecture
  *  tab, which draw from the architecture source the stress layer syncs on the server. A route may
  *  also carry states - what the page draws once the reader has acted on it - each read at every
- *  width after the plain load. A reviewed page is read on its `ready` alone and never its
- *  `paintReady`: a layout reading measures geometry, and a state that is paint alone moves no box.
+ *  width after the plain load.
  *
  *  `e2e/layout-rule.stub.e2e.ts` reads them all, against a recording of their HTTP answers and of
  *  the document and live sockets they draw from (`e2e/layout-sockets.ts`), on every pull request.
@@ -471,8 +470,6 @@ const additions: Readonly<
 
 const reviewed: readonly LayoutRoute[] = reviewRoutes
   .filter((route): route is ReviewedRoute => route.kind === "reviewed")
-  // A reviewed route's `ready` alone: its `paintReady` names paint that moves no box, which a
-  // layout reading does not read, so it never reaches a layout row.
   .map(({ name, path, pattern, ready }) => ({
     name,
     path,
@@ -580,10 +577,7 @@ export const layoutRoutes: readonly LayoutRoute[] = [
     minElements: shortPage(41),
     name: "agent-artifact",
     // Excluded from the review table because its chrome is the issue-artifact page's; the
-    // layout rule reads that chrome around a picture, which no other route draws. Its header is
-    // that page's `ArtifactHeader`, whose arrival ring is paint alone, so the row waits for the
-    // picture and its heading and not for the ring, which the issue-artifact row names in its
-    // `paintReady`, for the layers that read paint.
+    // layout rule reads that chrome around a picture, which no other route draws.
     path: (seed) => `/agents/${seed.agentSession}/artifacts/${seed.agentArtifactSlug}`,
     pattern: "/agents/:sessionId/artifacts/:slug",
     ready: (page) => [

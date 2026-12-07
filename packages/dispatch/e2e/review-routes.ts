@@ -7,13 +7,13 @@
  *  or excluded with a reason, never silently unreviewed.
  *
  *  This module holds data, locators, the one wait built from them, and the two sources that wait
- *  reads requests in flight from, each saying what answers its page: `listedRequests`,
- *  Playwright's own list, for a real server, and `trackDocumentRequests`, which opens a CDP
- *  session on the test's own page, for routes. The visual review
- *  runs in a container that carries no `psql` binary, so nothing here may reach `./psql`,
- *  `./seed` or `./delivery-seed`: its only imports are `@playwright/test` - its types and
- *  `expect`, which `waitForRouteSettled` asserts with - and `./two-builds-routes`'s route paths,
- *  a type, from a module whose one import, `web/src/route-data.ts`, imports nothing. */
+ *  reads requests in flight from, each saying what answers its page: `listedRequests`, Playwright's
+ *  own list, for a real server, and `trackDocumentRequests`, which opens a CDP session on the
+ *  test's own page, for routes. The visual review runs in a container that carries no `psql`
+ *  binary, so nothing here may reach `./psql`, `./seed` or `./delivery-seed`: its only imports are
+ *  `@playwright/test` - its types and `expect`, which `waitForRouteSettled` asserts with - and
+ *  `./two-builds-routes`'s route paths, a type, from a module whose one import,
+ *  `web/src/route-data.ts`, imports nothing. */
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
 import type { WalkRoutePath } from "./two-builds-routes";
@@ -83,13 +83,6 @@ export type ReviewRoute =
        *  part a heading proves. Each row's comment says what each of its locators proves, and
        *  `waitForRouteSettled` is what every layer waits on, never one of these alone. */
       readonly ready: (page: Page) => readonly Locator[];
-      /** What has to be painted, beyond `ready`, before a layer that reads paint may read this
-       *  page: a state that moves no box, such as a ring drawn as a shadow. `waitForRouteSettled`
-       *  waits for it only for a caller that reads paint - the shots, the scan, which reads
-       *  colours, and the foot sweep - and never for one that reads layout, which measures
-       *  geometry (`e2e/layout-routes.ts` takes `ready` alone). The row's comment says what each
-       *  of its locators proves. */
-      readonly paintReady?: (page: Page) => readonly Locator[];
       readonly layers: readonly ReviewLayer[];
     }
   | {
@@ -380,12 +373,6 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // `artifact-header` is drawn while the editor still says "Connecting to the document…", and
     // `ArtifactHeader.tsx` draws the dot inside that header.
     ready: (page) => [page.getByRole("status", { name: "connected" })],
-    // The header with its arrival ring gone: `ArtifactRoutePanel.tsx` opens every document of
-    // this route highlighted, and the ring (`highlightRing`) stays for 2 s after the header
-    // mounts, so a page that connected inside those 2 s was shot with the ring and one that
-    // connected later without it (CI run 44032912332, dark: the header's border drawn as the
-    // ring's sky blue). The ring is a shadow and moves no box, so it is paint alone.
-    paintReady: (page) => [page.locator('[data-testid="artifact-header"]:not([data-highlighted])')],
   },
   // `/priorities` draws one table at a time, on one of three tabs the address names (`?tab=`,
   // `web/src/features/priorities/PrioritiesPage.tsx`), so each tab is an entry of its own. The
@@ -679,7 +666,7 @@ export const phoneShotRoutes: readonly ReviewedRoute[] = reviewed.filter((route)
 /** What a caller of `waitForRouteSettled` reads off the settled page: its paint, as the shots, the
  *  scan, which reads colours, and the foot sweep do; or its layout, as the layout rows do, which
  *  measure geometry. */
-export type PageReading = "layout" | "paint";
+type PageReading = "layout" | "paint";
 
 /** Waits until `route`'s page has settled, which is more than drawn.
  *
@@ -704,13 +691,13 @@ export type PageReading = "layout" | "paint";
  *
  *  `reads` says what the caller reads off the settled page, and so whether its paint has to have
  *  settled as well as its content. A caller that reads paint (`"paint"`: the shots, the scan and
- *  the foot sweep) also waits for each locator of the route's `paintReady`, and for no artifact
- *  header to still wear the ring it draws for 2 s after a link lands on its artifact
- *  (`ArtifactHeader.tsx`'s `highlighted`): a shot inside those 2 s draws it and one after does
- *  not. The ring is counted page-wide, as the pending mark is, because most pages draw no
- *  artifact header, and an assertion on the header itself would wait for one to exist. A caller
- *  that reads layout (`"layout"`: the layout rows) waits for neither: the ring is a shadow, and a
- *  state that is paint alone moves no box a layout reading measures.
+ *  the foot sweep) also waits for no artifact header to still wear the ring it draws for 2 s
+ *  after a link lands on its artifact (`ArtifactHeader.tsx`'s `highlighted`): a shot inside
+ *  those 2 s draws it and one after does not. The ring is counted page-wide, as the pending mark
+ *  is, because most pages draw no artifact header, and an assertion on the header itself would
+ *  wait for one to exist. A caller that reads layout (`"layout"`: the layout rows) does not wait
+ *  for it: the ring is a shadow, and a state that is paint alone moves no box a layout reading
+ *  measures.
  *
  *  Both layers wait on this, and for the same reason. The visual one would otherwise commit a
  *  baseline of a state that lasted a few hundred milliseconds and compare every later run
@@ -730,20 +717,19 @@ export type PageReading = "layout" | "paint";
  *  shows. */
 export async function waitForRouteSettled(
   page: Page,
-  route: Pick<ReviewedRoute, "paintReady" | "ready">,
+  route: Pick<ReviewedRoute, "ready">,
   requests: PageRequests,
   reads: PageReading
 ): Promise<void> {
   for (const locator of route.ready(page)) {
     await expect(locator).toBeVisible();
   }
-  if (reads === "paint") {
-    for (const locator of route.paintReady?.(page) ?? []) {
-      await expect(locator).toBeVisible();
-    }
-  }
   await expect(page.locator("[data-markdown-pending]")).toHaveCount(0);
   if (reads === "paint") {
+    // The issue-artifact row's page opens every document highlighted (`ArtifactRoutePanel.tsx`),
+    // and the ring (`highlightRing`) stays for 2 s after the header mounts, so a page that
+    // connected inside those 2 s was shot with the ring and one that connected later without it
+    // (CI run 44032912332, dark: the header's border drawn as the ring's sky blue).
     await expect(page.locator('[data-testid="artifact-header"].ring-2')).toHaveCount(0);
   }
   switch (requests.answers) {
@@ -753,10 +739,10 @@ export async function waitForRouteSettled(
     case "server":
       await waitForInboxCountQuiet(page, requests.inFlight);
       return;
-    default: {
-      const unknown: never = requests;
-      throw new Error(`no Inbox wait for the requests of ${JSON.stringify(unknown)}`);
-    }
+    default:
+      throw new Error(
+        `no Inbox wait for the requests of ${JSON.stringify(requests satisfies never)}`
+      );
   }
 }
 
@@ -793,11 +779,11 @@ function feedsInboxCount(url: string): boolean {
 
 /** The URLs of the requests a page has in flight that feed the Inbox number. A source may leave
  *  out a request `feedsInboxCount` rejects, since the wait reads no other. */
-export type InFlightRequests = () => Promise<readonly string[]>;
+type InFlightRequests = () => Promise<readonly string[]>;
 
 /** The requests of a page a real server answers (`listedRequests`), whose Inbox number is waited
  *  for by its quiet window (`waitForInboxCountQuiet`). */
-export interface ServerAnsweredRequests {
+interface ServerAnsweredRequests {
   readonly answers: "server";
   readonly inFlight: InFlightRequests;
 }
@@ -812,7 +798,7 @@ export interface RouteAnsweredRequests {
 /** A page's requests in flight, and what answers them: `waitForRouteSettled` chooses the Inbox
  *  wait by `answers`, so a source that does not say what answers its page is refused by the
  *  compiler rather than handed one of the two waits. */
-export type PageRequests = RouteAnsweredRequests | ServerAnsweredRequests;
+type PageRequests = RouteAnsweredRequests | ServerAnsweredRequests;
 
 /** The requests of `page.requests()` - the page's latest hundred, which holds every request
  *  recent enough to still be waiting - that can still answer: the ones the page's current
