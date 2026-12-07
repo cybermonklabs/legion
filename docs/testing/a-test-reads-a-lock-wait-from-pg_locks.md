@@ -6,6 +6,8 @@ Envoy's `internal/textcheck` holds Envoy, Envoy's infra and the daemon to this;
 
 A test for one request watches that request's backend process id, not a waiter count.
 Background work can satisfy a count, even when it is scoped to one holder.
-In Envoy's API tests, `oneConnectionHandler` pins the request to one backend.
-Use `storetest.WaitForQueuedBehind` to observe that backend.
-The test fails if the request answers before it queues, even when the answer has the expected status.
+In `packages/envoy/internal/dispatch/api`, `oneConnectionHandler` (`ask_turn_test.go`) runs the request on one backend of its own.
+It returns that backend's process id.
+Pass the id to `storetest.WaitForQueuedBehind`, which waits for that backend to queue behind a lock the test's transaction holds.
+Its second return value is true when the request answers before it queues.
+When it is true, fail the test, even when the answer has the expected status.

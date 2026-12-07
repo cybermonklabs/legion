@@ -278,12 +278,9 @@ const holdAgentVersionEvents = `
 // decision read before the write, queues behind the write, and the test's transaction then lets
 // the write go on and commit.
 //
-// Settlements take the owner lock and can satisfy a broad waiter count.
-// Each case waits for settlements to finish before the edit starts.
-// The edit then waits behind the held event while holding the owner lock.
-// The Keep uses one known backend (oneConnectionHandler).
-// WaitForQueuedBehind proves that backend queued behind the edit after its initial pool read.
-// An earlier answer fails the test, even when the status matches.
+// A settlement also takes the issue's owner lock, so a count across the database can mistake it
+// for the Keep. Each case drains settlements first and watches the Keep's own pinned backend
+// (oneConnectionHandler and storetest.WaitForQueuedBehind), failing if it answers before queuing.
 func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, s := newRegisteredTestServer(t, testServerOptions{})
