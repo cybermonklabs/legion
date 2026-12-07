@@ -133,8 +133,7 @@
 # Bun: the version .bun-version pins.
 ARG BUN_VERSION
 # mise: the mise row's version as the release tag names it (v<version>), and its digest, the
-# SHA-256 of the tools stage's linux-x64 archive (the image builds linux/amd64 only), which
-# .github/actions/install-jj's mise step checks too.
+# SHA-256 of the tools stage's linux-x64 archive (the image builds linux/amd64 only).
 ARG MISE_VERSION
 ARG MISE_SHA256
 # jj, gh, gh-stack and Oh My Pi, as the tools stage reads them: `github:<owner>/<repo>@<version>`
@@ -501,9 +500,8 @@ RUN set -eu; \
 # ------------------------------------------------------------------------------------------------
 # tools: mise, and the pinned OMP fork build, jj and gh. mise is checked against MISE_SHA256 before
 # anything extracts or runs it, the same shape the toolchain stage below uses for uv, Node and the AWS
-# CLI; .github/actions/install-jj reads the same pair for the CI runner's own mise. The image carries
-# this mise for the scripts a role runs (the runtime stage says which), and the build runs nothing of
-# it past `mise --version`.
+# CLI. The image carries this mise for the scripts a role runs (the runtime stage says which), and
+# the build runs nothing of it past `mise --version`.
 # ghcr.io/cybermonklabs/legion/ci, the copy of debian:bookworm-slim (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS tools
 ARG MISE_VERSION
