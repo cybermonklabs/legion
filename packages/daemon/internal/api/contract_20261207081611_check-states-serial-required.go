@@ -3,7 +3,9 @@ package api
 // 20261207081611 check-states-serial-required: POST /legion/v1/handoff/complete refuses a tester's
 // completion of testing whose test record carries no check_states_serial with 409
 // CHECK_STATES_SERIAL_REQUIRED, on every plugin contract and before any fact, so nothing is
-// recorded; a serial of 0 is taken. Dispatch stores the serial on every test record it takes, 0
+// recorded. The one exception is a completion the release before recorded: its stored key, whose
+// verdict segment is pass or fail, answers 409 HANDOFF_ALREADY_RECORDED first. A serial of 0 is
+// taken. Dispatch stores the serial on every test record it takes, 0
 // for an issue with no state event yet, and the testing move decides only through it, so the
 // tester writes again a record written before Dispatch stored one, and the completion that follows
 // moves the issue. The route reads the test record before it decides TESTED_HEAD_REQUIRED, so a

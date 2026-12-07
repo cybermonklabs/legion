@@ -3,7 +3,9 @@ body: |-
     Daemon API contract entry `20261207081611` check-states-serial-required: the daemon refuses a
     tester's completion of testing whose `test` record carries no `check_states_serial`, such as one
     written before Dispatch stored it, with `409 CHECK_STATES_SERIAL_REQUIRED`, on every plugin
-    contract, and records nothing. The tester writes the test handoff again, Dispatch stores the
+    contract, and records nothing. A completion that the release before recorded, sent again,
+    answers `409 HANDOFF_ALREADY_RECORDED` by its stored key, whose verdict segment is `pass` or
+    `fail`, before that refusal. The tester writes the test handoff again, Dispatch stores the
     serial on it, and the completion that follows moves the issue; a serial of 0 is taken. The
     route reads the test record before it decides `TESTED_HEAD_REQUIRED`. The daemon keeps no
     serial, rather than 0, on a phase row that holds none (`phases.states_serial` null), and the

@@ -164,16 +164,18 @@ func (a *completionAnswer) answered() int {
 // handoff record and entry (intake.EntryFence). A tester's completion of testing names a test
 // record that carries a check states serial (CHECK_STATES_SERIAL_REQUIRED, handoffRecord), and
 // while the issue stands in testing it must name the head it tested (TESTED_HEAD_REQUIRED), which
-// the route decides once it has read that record. A phase completion carries no verdict
-// (VERDICT_NOT_TAKEN). The route ignores one sent by a tester from a plugin below the testing
-// completion contract, and decides nothing by its value. The engine takes a late report only
-// where this run's role actually started its step (workflow's ranUnreported). A completion that
-// names no check from a claim that serves a look of an issue in verifying is the look's report
-// without its check: CHECK_LOOK_NOT_SERVED, before any fact, whatever commit it carries, since
-// only the checking role's claim serves a look and a merger's owed completion serves none. A
-// completion of a done issue, which runs no phase, that names no check and comes from a session
-// working no retro after the close is none of the three: CHECK_LOOK_NOT_SERVED, naming whose
-// report the issue takes (doneNotServed).
+// the route decides once it has read that record. A tester's completion that the release before
+// recorded, under a key whose verdict segment is pass or fail, is answered HANDOFF_ALREADY_RECORDED
+// by that key once its record is held to it, before either of those two refusals, and records
+// nothing. A phase completion carries no verdict (VERDICT_NOT_TAKEN). The route ignores one sent
+// by a tester from a plugin below the testing completion contract, and decides nothing by its
+// value. The engine takes a late report only where this run's role actually started its step
+// (workflow's ranUnreported). A completion that names no check from a claim that serves a look of
+// an issue in verifying is the look's report without its check: CHECK_LOOK_NOT_SERVED, before any
+// fact, whatever commit it carries, since only the checking role's claim serves a look and a
+// merger's owed completion serves none. A completion of a done issue, which runs no phase, that
+// names no check and comes from a session working no retro after the close is none of the three:
+// CHECK_LOOK_NOT_SERVED, naming whose report the issue takes (doneNotServed).
 func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant credential.Grant, req HandoffCompleteRequest) {
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"summary", req.Summary}) {
 		return
@@ -361,30 +363,6 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	word, writer, handoffPhase := phase.Handoff(of)
 	namesRecord := req.HandoffID != "" || req.HandoffVersion != 0
 	recordBacked := handoffPhase && writer == grant.Role && (of == issue.Phase || namesRecord)
-	var statesSerial *int64
-	switch {
-	case recordBacked:
-		read, ok := s.handoffRecord(w, r, c.Session, issue, of, word, req)
-		if !ok {
-			return
-		}
-		statesSerial = read.CheckStatesSerial
-	case !handoffPhase && namesRecord:
-		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_RECORD_MISMATCH", fmt.Sprintf(
-			"phase %s of %s ends with no handoff record, and this completion names one: complete without handoffId and handoffVersion; this completion changed nothing", of, issue.Key))
-		return
-	}
-	// Only a completion that would decide the testing move needs the tested head: the move reads
-	// Dispatch's check states at that head. It is decided after the test record is read, so a
-	// record that carries no serial is refused for that first (handoffRecord), and the remedy of
-	// either refusal is the same new test record. The tool sends a left phase's record as it
-	// stands, with no commit if the record names no head. After the record checks, the engine
-	// either takes it as the ended step's report, moving nothing, or answers
-	// HANDOFF_NOT_CURRENT_PHASE.
-	if grant.Role == claim.RoleTester && issue.Phase == phase.Testing && req.Commit == "" {
-		s.writeFailure(w, r, http.StatusBadRequest, "TESTED_HEAD_REQUIRED", testedHeadRequired(grant.Issue))
-		return
-	}
 	treeGeneration, pass := position.treeGeneration, position.pass
 	// One phase's completion is identified by where the issue stands — its generation, phase, and
 	// pass through that phase — with the role and what it reported: the handoff record a
@@ -419,6 +397,13 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// The step to return to (returnTo) ends the key when the completion names one. A different
 	// return step changes the action the workflow can take. A completion naming none keeps the
 	// key it had before returnTo existed.
+	//
+	// The release before ended a tester's key with the verdict the tester sent, pass or fail, where
+	// this release leaves the segment empty, and put the return step after it as this release does.
+	// So a tester's completion is also looked up under each of those two keys (intake.Applied),
+	// whatever verdict it sends: a plugin below the testing completion contract still sends one,
+	// and no verdict decides the move. A completion found under either is one that release
+	// recorded.
 	reported, received := req.Commit, "at commit "+req.Commit
 	if recordBacked {
 		reported, received = req.HandoffID, fmt.Sprintf("naming handoff record %s (%s version %d)", req.HandoffID, word, req.HandoffVersion)
@@ -427,11 +412,57 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	if position.task != "" {
 		counted = position.task + ":" + counted
 	}
-	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%s:", grant.Issue, treeGeneration, issue.Generation, serving, grant.Role, issue.Phase, counted, reported)
-	returnTo := 0
+	// upToVerdict is the key through the colon before its verdict segment, and pastVerdict is what
+	// follows that segment.
+	upToVerdict := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%s:", grant.Issue, treeGeneration, issue.Generation, serving, grant.Role, issue.Phase, counted, reported)
+	pastVerdict, returnTo := "", 0
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
-		eventID += fmt.Sprintf(":%d", returnTo)
+		pastVerdict = fmt.Sprintf(":%d", returnTo)
+	}
+	eventID := upToVerdict + pastVerdict
+	recordedBefore := false
+	if grant.Role == claim.RoleTester {
+		before := []string{upToVerdict + "pass" + pastVerdict, upToVerdict + "fail" + pastVerdict}
+		applied, err := intake.Applied(r.Context(), s.pool, "api", before)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: read whether the release before recorded a completion", "issue", issue.Key)
+			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
+			return
+		}
+		recordedBefore = applied[before[0]] || applied[before[1]]
+	}
+	var statesSerial *int64
+	switch {
+	case recordBacked:
+		read, ok := s.handoffRecord(w, r, c.Session, issue, of, word, req, recordedBefore)
+		if !ok {
+			return
+		}
+		statesSerial = read.CheckStatesSerial
+	case !handoffPhase && namesRecord:
+		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_RECORD_MISMATCH", fmt.Sprintf(
+			"phase %s of %s ends with no handoff record, and this completion names one: complete without handoffId and handoffVersion; this completion changed nothing", of, issue.Key))
+		return
+	}
+	// A tester's completion the release before recorded is answered as received here: after the
+	// checks of its record, and before the refusal of a record with no serial (handoffRecord's
+	// recordedBefore) and of a completion with no tested head. So it records nothing, whatever its
+	// record carries.
+	if recordedBefore {
+		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_ALREADY_RECORDED", alreadyReceived(grant.Role, issue.Phase, position.task, pass, received))
+		return
+	}
+	// Only a completion that would decide the testing move needs the tested head: the move reads
+	// Dispatch's check states at that head. It is decided after the test record is read, so a
+	// record that carries no serial is refused for that first (handoffRecord), and the remedy of
+	// either refusal is the same new test record. The tool sends a left phase's record as it
+	// stands, with no commit if the record names no head. After the record checks, the engine
+	// either takes it as the ended step's report, moving nothing, or answers
+	// HANDOFF_NOT_CURRENT_PHASE.
+	if grant.Role == claim.RoleTester && issue.Phase == phase.Testing && req.Commit == "" {
+		s.writeFailure(w, r, http.StatusBadRequest, "TESTED_HEAD_REQUIRED", testedHeadRequired(grant.Issue))
+		return
 	}
 	// The phase's last handoff is stored text, so what this completion reports is compared as the
 	// store would keep it (storetext.Text). The implementer's row is completing, read above. A
@@ -459,15 +490,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	if result.Duplicate {
-		// The pass is the completing task's own (completionPosition), so for an issue with plan
-		// rows the refusal names that task beside its phase; one with none names no task, as before.
-		phaseOf := string(issue.Phase)
-		if position.task != "" {
-			phaseOf += " of task " + position.task
-		}
-		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_ALREADY_RECORDED", fmt.Sprintf(
-			"the %s completion of phase %s (pass %d through it) %s was already received; this call changed nothing",
-			grant.Role, phaseOf, pass, received))
+		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_ALREADY_RECORDED", alreadyReceived(grant.Role, issue.Phase, position.task, pass, received))
 		return
 	}
 	if result.Refusal != nil {
@@ -488,6 +511,20 @@ func testedHeadRequired(issue string) string {
 	return fmt.Sprintf("the tester's completion of %s names no commit, and the testing move reads Dispatch's check states at the head the tester tested, "+
 		"which only its test record names: write a new `test` handoff whose body names under `head` the 40-character lower-case commit you tested "+
 		"(`dispatch handoff-write --issue %s --phase test --body-file <file>`), then complete again; nothing was recorded", issue, issue)
+}
+
+// alreadyReceived is the HANDOFF_ALREADY_RECORDED refusal of role's completion of phase at, whose
+// key is stored already: its own key, which the apply finds (intake.Result.Duplicate), or the key
+// the release before gave a tester's completion (answerCompletion). received is what the
+// completion reported, in the words the refusal names it by. The pass is the completing task's
+// own (completionPosition), so for an issue with plan rows the refusal names that task beside its
+// phase; one with none names no task, as before.
+func alreadyReceived(role claim.Role, at phase.Phase, task string, pass int, received string) string {
+	phaseOf := string(at)
+	if task != "" {
+		phaseOf += " of task " + task
+	}
+	return fmt.Sprintf("the %s completion of phase %s (pass %d through it) %s was already received; this call changed nothing", role, phaseOf, pass, received)
 }
 
 // returnToRefusal accepts a positive return step only on a testing completion that can
@@ -511,9 +548,10 @@ func returnToRefusal(req HandoffCompleteRequest, canNameReturn bool, what string
 // the issue's, of the phase's word, at the version reported, and written by session, the session
 // the claim registered. A test record carries the check states serial the testing move waits for
 // (dispatch.Handoff.CheckStatesSerial), and this one read is everything the move reads of
-// Dispatch: the states themselves reach the daemon as Dispatch's check.state_changed events. Every
-// refusal is written before the fact is applied, so nothing is recorded and the corrected or
-// retried call is applied:
+// Dispatch: the states themselves reach the daemon as Dispatch's check.state_changed events.
+// recordedBefore says that the release before recorded this completion under its own key
+// (answerCompletion). Every refusal is written before the fact is applied, so nothing is recorded
+// and the corrected or retried call is applied:
 //
 //   - HANDOFF_RECORD_REQUIRED: the completion names no record (handoffId) or no positive version.
 //   - HANDOFF_RECORD_NOT_FOUND: Dispatch has no such record (its 404, or another refusal of the id).
@@ -528,14 +566,16 @@ func returnToRefusal(req HandoffCompleteRequest, canNameReturn bool, what string
 //   - CHECK_STATES_SERIAL_REQUIRED (409): the tester's own test record of testing carries no
 //     check_states_serial, as one written before Dispatch stored the serial does, while the
 //     testing move decides only through a serial (workflow's decideTesting). A serial of 0, a
-//     record written while the issue had no state event, is taken. Every tester completion of
-//     testing is refused so, on any plugin contract and whether or not the issue still stands in
-//     testing, and the refusal tells the tester to write its test handoff again, which Dispatch
-//     stores the serial on, then complete.
+//     record written while the issue had no state event, is taken. A completion the release
+//     before recorded (recordedBefore) is not refused for its serial: the route answers it
+//     HANDOFF_ALREADY_RECORDED (answerCompletion). Every other tester completion of testing is
+//     refused so, on any plugin contract and whether or not the issue still stands in testing,
+//     and the refusal tells the tester to write its test handoff again, which Dispatch stores the
+//     serial on, then complete.
 //
 // The claim holds session as the store keeps it (supervise's register), so the record Dispatch
 // answers is compared as the store would keep it (storetext.Strings).
-func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session string, issue *record.Issue, of phase.Phase, word string, req HandoffCompleteRequest) (dispatch.Handoff, bool) {
+func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session string, issue *record.Issue, of phase.Phase, word string, req HandoffCompleteRequest, recordedBefore bool) (dispatch.Handoff, bool) {
 	write := fmt.Sprintf("`dispatch handoff-write --issue %s --phase %s --body-file <file>`", issue.Key, word)
 	read := fmt.Sprintf("`dispatch handoff-read --issue %s --phase %s`", issue.Key, word)
 	if req.HandoffID == "" || req.HandoffVersion < 1 {
@@ -570,7 +610,7 @@ func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session s
 		return dispatch.Handoff{}, false
 	}
 	if handoff.Author.IsSession(session) {
-		if of == phase.Testing && handoff.CheckStatesSerial == nil {
+		if of == phase.Testing && handoff.CheckStatesSerial == nil && !recordedBefore {
 			s.writeFailure(w, r, http.StatusConflict, "CHECK_STATES_SERIAL_REQUIRED", fmt.Sprintf(
 				"test handoff record %s (version %d) of %s carries no check states serial, as a record written before Dispatch stored one does, and the testing move waits for Dispatch's check states through that serial: write the test handoff again with %s, which Dispatch stores the serial on, then complete again naming the new record; nothing was recorded",
 				req.HandoffID, handoff.Version, issue.Key, write))

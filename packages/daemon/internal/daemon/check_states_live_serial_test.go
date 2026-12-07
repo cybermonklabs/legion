@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -41,13 +42,14 @@ import (
 //     before it sends anything, CHECK_STATES_SERIAL_REQUIRED with its remedy, the handoff's write
 //     again and then a completion, and the daemon answers no completion of it (tool-refused) and
 //     records nothing (records-nothing); then the same rewrite, completion, wait and move follow.
-//   - resend: the tester is a real pane. The daemon's processed events hold the key the release
-//     before's route gave the tester's completion of the issue (the route's own spelling, with the
-//     verdict's segment empty), as that release's intake writes it, by plain SQL. The same
-//     completion through this release's route, from the pane's real `legion` tool, is answered 409
-//     HANDOFF_ALREADY_RECORDED (already-recorded), and records nothing: the issue stays in testing,
-//     the tester's row holds no completion, the processed events hold that one key of the issue's
-//     completions, and the architect is told nothing (records-nothing).
+//   - resend: the tester is a real pane. The daemon's processed events hold the keys the release
+//     before's route gave the tester's completion of the issue, its pass and its fail (that route's
+//     spelling, whose verdict segment holds the verdict the tester sent), as that release's intake
+//     writes them, by plain SQL. The same completion through this release's route, from the pane's
+//     real `legion` tool, is answered 409 HANDOFF_ALREADY_RECORDED (already-recorded), and records
+//     nothing: the issue stays in testing, the tester's row holds no completion, the processed
+//     events hold those two keys of the issue's completions and no other, and the architect is told
+//     nothing (records-nothing).
 //   - rollback: the tester is a real pane, started when the row starts, and k3's CI run is in
 //     progress at its head, so the move waits after the tester's completion with the completion
 //     standing in testing (waits).
@@ -269,11 +271,12 @@ func (r *statesProof) completionKeys(issue *statesIssue) []string {
 }
 
 // releaseBeforeKey is the key the release before's completion route gave the tester's completion of
-// testing of issue naming its test record: the issue, its tree's run and its own generation, the
-// serving run (the issue's generation, the one a completion the route takes serves), the role, the
-// issue's phase, its pass, the handoff record and the verdict's segment, empty, as the completion
-// route spells it (api's answerCompletion).
-func (r *statesProof) releaseBeforeKey(issue *statesIssue) string {
+// testing of issue naming its test record with verdict: the issue, its tree's run and its own
+// generation, the serving run (the issue's generation, the one a completion the route takes
+// serves), the role, the issue's phase, its pass, the handoff record and the verdict, pass or fail,
+// which that route required of a tester. This release's route leaves the verdict's segment empty
+// (api's answerCompletion).
+func (r *statesProof) releaseBeforeKey(issue *statesIssue, verdict string) string {
 	r.t.Helper()
 	var key string
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -285,8 +288,8 @@ func (r *statesProof) releaseBeforeKey(issue *statesIssue) string {
 		if err != nil {
 			return err
 		}
-		key = fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%d:%s:", issue.key, held.TreeRun(), held.Generation, held.Generation, claim.RoleTester,
-			held.Phase, record.ImplementerCounts(rows).Pass, issue.testRecord)
+		key = fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%d:%s:%s", issue.key, held.TreeRun(), held.Generation, held.Generation, claim.RoleTester,
+			held.Phase, record.ImplementerCounts(rows).Pass, issue.testRecord, verdict)
 		return nil
 	}); err != nil {
 		r.t.Fatalf("read the completion key of %s: %v", issue.key, err)
@@ -301,11 +304,15 @@ func (r *statesProof) serialResend() {
 	r.opened(issue)
 	r.record(issue, issue.session, "tester", statesResult{"k1", "pass"}, statesResult{"k2", "pass"})
 	r.writeTestRecord(issue)
-	before := r.releaseBeforeKey(issue)
-	if _, err := r.st.Pool().Exec(context.Background(), `insert into processed_events (source, event_id) values ('api', $1)`, before); err != nil {
-		r.t.Fatalf("record the release before's completion of %s: %v", issue.key, err)
+	// A tester of the release before could send a pass and then a fail naming one test record, each
+	// a completion of its own key, so its processed events may hold both.
+	before := []string{r.releaseBeforeKey(issue, "fail"), r.releaseBeforeKey(issue, "pass")}
+	for _, key := range before {
+		if _, err := r.st.Pool().Exec(context.Background(), `insert into processed_events (source, event_id) values ('api', $1)`, key); err != nil {
+			r.t.Fatalf("record the release before's completion of %s: %v", issue.key, err)
+		}
 	}
-	r.note("recorded the release before's completion of %s in the daemon's processed events under its key %s", issue.key, before)
+	r.note("recorded the release before's completions of %s in the daemon's processed events under its keys %q", issue.key, before)
 	result, done := r.completeAnswer(issue, "Every check passes.")
 	if !strings.Contains(result.text, "HANDOFF_ALREADY_RECORDED") {
 		r.fail("already-recorded", "the tester's legion tool answered the resent completion of %s (error %t): %q, want the daemon's 409 HANDOFF_ALREADY_RECORDED",
@@ -319,13 +326,13 @@ func (r *statesProof) serialResend() {
 	if row := r.testerRow(issue); row.record != "" || row.commit != "" || !row.open {
 		r.fail("records-nothing", "the daemon's row of %s's tester holds %+v after the resent completion, want no handoff", issue.key, row)
 	}
-	if keys := r.completionKeys(issue); len(keys) != 1 || keys[0] != before {
+	if keys := r.completionKeys(issue); !slices.Equal(keys, before) {
 		r.fail("records-nothing", "the daemon's processed events hold the completion keys %q of %s, want only the release before's %q", keys, issue.key, before)
 	}
 	if notices := r.testerNotices(issue.key); len(notices) != 0 {
 		r.fail("records-nothing", "%s's architect was told %+v after the resent completion, want nothing", issue.key, notices)
 	}
-	r.note("read back: %s stays in %s, its tester's row holds no handoff, the processed events hold only the release before's key, and its architect was told nothing",
+	r.note("read back: %s stays in %s, its tester's row holds no handoff, the processed events hold only the release before's keys, and its architect was told nothing",
 		issue.key, phase.Testing)
 	r.noVerdictKey(issue)
 }
