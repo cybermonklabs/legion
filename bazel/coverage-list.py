@@ -123,9 +123,10 @@ of each bazel-test step that runs it). A target holds, by its rule:
   job-steps.sh         each test file among its job's step files, which run when the job does;
   any other sh_test    its srcs, the harness itself;
 and any test target, each lean_exe and lean_lib of a lakefile in its data. With them, each job
-that runs in every merge group (always_run of ci-ok-classes.jq) holds each test file its steps'
-run: lines name (a word that is a file of the checkout, from the step's working-directory or the
-root). --units reads the units from a file of `bazel/bazel-select.sh units` instead.
+that runs in every merge group (always_run or same_head of ci-ok-classes.jq) holds each test file
+its steps' run: lines name (a word that is a file of the checkout, from the step's
+working-directory or the root). --units reads the units from a file of
+`bazel/bazel-select.sh units` instead.
 
 --compare <run list> <head list>: each test of the run, one a line: `held` with the head's holders
 (`<job>/<unit> <label>`, or the job), `deleted` with the reason, where the head has no such file,
@@ -1057,14 +1058,18 @@ def head_jobs(checkout, units, listing):
         raise Failed(f"ci-ok-classes.jq could not read {workflow}: {error}") from error
     exempt = json.loads((document.get("env") or {}).get("CI_OK_EXEMPT") or "[]")
     always = set(classes.get("always_run", []))
+    # A same_head job runs on every run but a pull request's skip run, so every merge group runs it.
+    same_head = set(classes.get("same_head", []))
     for job in document.get("jobs", {}):
         if job in units:
             listing.add("job", job, job, "units " + ", ".join(sorted(units[job])))
         elif job in always:
             listing.add("job", job, job, "always_run, which runs in every merge group")
+        elif job in same_head:
+            listing.add("job", job, job, "same_head, which runs in every merge group")
         elif job in exempt:
             listing.add("job", job, job, "CI_OK_EXEMPT, which runs in every merge group")
-    for job in sorted(always):
+    for job in sorted(always | same_head):
         for source, step in job_steps(checkout, document, job, ".github/workflows/ci.yaml", set()):
             run = step.get("run")
             if not isinstance(run, str):

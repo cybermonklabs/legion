@@ -1,6 +1,6 @@
 """ci-ok's class of a router's jobs, as ci-ok-classes.jq reads it off each job's `if:` (its header
-says how), for the Python reader: check-workflow-files.sh (rule 16), which refuses each job the
-program leaves unclassified.
+says how), for the Python readers: check-workflow-files.sh (rule 16), which refuses each job the
+program leaves unclassified, and bazel/coverage-list.py, which lists the jobs every merge group runs.
 
 One program, run by jq for every reader, so the ci-ok job, ci-ok-report.sh and this never read a
 job's class two ways. It needs jq on PATH, as the shell readers do.
@@ -18,7 +18,7 @@ class Unreadable(Exception):
 
 
 def classes(document: dict, program: Path = PROGRAM) -> dict:
-    """{always_run, unclassified} of a workflow loaded with
+    """{always_run, same_head, unclassified} of a workflow loaded with
     yaml.safe_load. A key YAML 1.1 reads as a boolean (`on:`) is written as JSON's "true", which
     the program never reads."""
     try:

@@ -1,0 +1,283 @@
+{
+  "url": "https://api.github.com/repos/cybermonklabs/legion/compare/a0e2b05e40e6eec97bac0211a367718b421879b4...4c4b5987a486877e83a03d4c0b89911be30f8096",
+  "html_url": "https://github.com/cybermonklabs/legion/compare/a0e2b05e40e6eec97bac0211a367718b421879b4...4c4b5987a486877e83a03d4c0b89911be30f8096",
+  "permalink_url": "https://github.com/cybermonklabs/legion/compare/cybermonklabs:a0e2b05...cybermonklabs:4c4b598",
+  "diff_url": "https://github.com/cybermonklabs/legion/compare/a0e2b05e40e6eec97bac0211a367718b421879b4...4c4b5987a486877e83a03d4c0b89911be30f8096.diff",
+  "patch_url": "https://github.com/cybermonklabs/legion/compare/a0e2b05e40e6eec97bac0211a367718b421879b4...4c4b5987a486877e83a03d4c0b89911be30f8096.patch",
+  "base_commit": {
+    "sha": "a0e2b05e40e6eec97bac0211a367718b421879b4",
+    "node_id": "C_kwDORFy7dtoAKGEwZTJiMDVlNDBlNmVlYzk3YmFjMDIxMWEzNjc3MThiNDIxODc5YjQ",
+    "commit": {
+      "author": {
+        "name": "legion-implementer[bot]",
+        "email": "343353655+legion-implementer[bot]@users.noreply.github.com",
+        "date": "2026-12-05T18:18:37Z"
+      },
+      "committer": {
+        "name": "legion-implementer[bot]",
+        "email": "343353655+legion-implementer[bot]@users.noreply.github.com",
+        "date": "2026-12-05T19:24:00Z"
+      },
+      "message": "fix(ci): refuse unrecorded suite requests at an open pull request head commit\n\nOmp-Session: 01a241d9-59ba-7344-93ef-ecebfabf501f\nLegion-Role: implementer",
+      "tree": {
+        "sha": "53f5f5084cc60869785b016a5c14c6c860113529",
+        "url": "https://api.github.com/repos/cybermonklabs/legion/git/trees/53f5f5084cc60869785b016a5c14c6c860113529"
+      },
+      "url": "https://api.github.com/repos/cybermonklabs/legion/git/commits/a0e2b05e40e6eec97bac0211a367718b421879b4",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/cybermonklabs/legion/commits/a0e2b05e40e6eec97bac0211a367718b421879b4",
+    "html_url": "https://github.com/cybermonklabs/legion/commit/a0e2b05e40e6eec97bac0211a367718b421879b4",
+    "comments_url": "https://api.github.com/repos/cybermonklabs/legion/commits/a0e2b05e40e6eec97bac0211a367718b421879b4/comments",
+    "author": {
+      "login": "legion-implementer[bot]",
+      "id": 343353655,
+      "node_id": "BOT_kgDOFHcpNw",
+      "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/legion-implementer%5Bbot%5D",
+      "html_url": "https://github.com/apps/legion-implementer",
+      "followers_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/followers",
+      "following_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/following{/other_user}",
+      "gists_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/subscriptions",
+      "organizations_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/orgs",
+      "repos_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/repos",
+      "events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/received_events",
+      "type": "Bot",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "legion-implementer[bot]",
+      "id": 343353655,
+      "node_id": "BOT_kgDOFHcpNw",
+      "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/legion-implementer%5Bbot%5D",
+      "html_url": "https://github.com/apps/legion-implementer",
+      "followers_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/followers",
+      "following_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/following{/other_user}",
+      "gists_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/subscriptions",
+      "organizations_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/orgs",
+      "repos_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/repos",
+      "events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/received_events",
+      "type": "Bot",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "394161802ef2f9eb4002dcf03104143c88657767",
+        "url": "https://api.github.com/repos/cybermonklabs/legion/commits/394161802ef2f9eb4002dcf03104143c88657767",
+        "html_url": "https://github.com/cybermonklabs/legion/commit/394161802ef2f9eb4002dcf03104143c88657767"
+      }
+    ]
+  },
+  "merge_base_commit": {
+    "sha": "a0e2b05e40e6eec97bac0211a367718b421879b4",
+    "node_id": "C_kwDORFy7dtoAKGEwZTJiMDVlNDBlNmVlYzk3YmFjMDIxMWEzNjc3MThiNDIxODc5YjQ",
+    "commit": {
+      "author": {
+        "name": "legion-implementer[bot]",
+        "email": "343353655+legion-implementer[bot]@users.noreply.github.com",
+        "date": "2026-12-05T18:18:37Z"
+      },
+      "committer": {
+        "name": "legion-implementer[bot]",
+        "email": "343353655+legion-implementer[bot]@users.noreply.github.com",
+        "date": "2026-12-05T19:24:00Z"
+      },
+      "message": "fix(ci): refuse unrecorded suite requests at an open pull request head commit\n\nOmp-Session: 01a241d9-59ba-7344-93ef-ecebfabf501f\nLegion-Role: implementer",
+      "tree": {
+        "sha": "53f5f5084cc60869785b016a5c14c6c860113529",
+        "url": "https://api.github.com/repos/cybermonklabs/legion/git/trees/53f5f5084cc60869785b016a5c14c6c860113529"
+      },
+      "url": "https://api.github.com/repos/cybermonklabs/legion/git/commits/a0e2b05e40e6eec97bac0211a367718b421879b4",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/cybermonklabs/legion/commits/a0e2b05e40e6eec97bac0211a367718b421879b4",
+    "html_url": "https://github.com/cybermonklabs/legion/commit/a0e2b05e40e6eec97bac0211a367718b421879b4",
+    "comments_url": "https://api.github.com/repos/cybermonklabs/legion/commits/a0e2b05e40e6eec97bac0211a367718b421879b4/comments",
+    "author": {
+      "login": "legion-implementer[bot]",
+      "id": 343353655,
+      "node_id": "BOT_kgDOFHcpNw",
+      "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/legion-implementer%5Bbot%5D",
+      "html_url": "https://github.com/apps/legion-implementer",
+      "followers_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/followers",
+      "following_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/following{/other_user}",
+      "gists_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/subscriptions",
+      "organizations_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/orgs",
+      "repos_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/repos",
+      "events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/received_events",
+      "type": "Bot",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "legion-implementer[bot]",
+      "id": 343353655,
+      "node_id": "BOT_kgDOFHcpNw",
+      "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/legion-implementer%5Bbot%5D",
+      "html_url": "https://github.com/apps/legion-implementer",
+      "followers_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/followers",
+      "following_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/following{/other_user}",
+      "gists_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/subscriptions",
+      "organizations_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/orgs",
+      "repos_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/repos",
+      "events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/received_events",
+      "type": "Bot",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "394161802ef2f9eb4002dcf03104143c88657767",
+        "url": "https://api.github.com/repos/cybermonklabs/legion/commits/394161802ef2f9eb4002dcf03104143c88657767",
+        "html_url": "https://github.com/cybermonklabs/legion/commit/394161802ef2f9eb4002dcf03104143c88657767"
+      }
+    ]
+  },
+  "status": "diverged",
+  "ahead_by": 1,
+  "behind_by": 1,
+  "total_commits": 1,
+  "commits": [
+    {
+      "sha": "4c4b5987a486877e83a03d4c0b89911be30f8096",
+      "node_id": "C_kwDORFy7dtoAKDRjNGI1OTg3YTQ4Njg3N2U4M2EwM2Q0YzBiODk5MTFiZTMwZjgwOTY",
+      "commit": {
+        "author": {
+          "name": "legion-implementer[bot]",
+          "email": "343353655+legion-implementer[bot]@users.noreply.github.com",
+          "date": "2026-12-05T18:18:37Z"
+        },
+        "committer": {
+          "name": "legion-implementer[bot]",
+          "email": "343353655+legion-implementer[bot]@users.noreply.github.com",
+          "date": "2026-12-05T19:24:03Z"
+        },
+        "message": "refactor(ci): keep causal verdict checks and clarify request-mode reporting\n\nOmp-Session: 01a241d9-59ba-7344-93ef-ecebfabf501f\nLegion-Role: implementer",
+        "tree": {
+          "sha": "0a1bcc7f0a7824d6727d84c3344cbd1d153c6904",
+          "url": "https://api.github.com/repos/cybermonklabs/legion/git/trees/0a1bcc7f0a7824d6727d84c3344cbd1d153c6904"
+        },
+        "url": "https://api.github.com/repos/cybermonklabs/legion/git/commits/4c4b5987a486877e83a03d4c0b89911be30f8096",
+        "comment_count": 0,
+        "verification": {
+          "verified": false,
+          "reason": "unsigned",
+          "signature": null,
+          "payload": null,
+          "verified_at": null
+        }
+      },
+      "url": "https://api.github.com/repos/cybermonklabs/legion/commits/4c4b5987a486877e83a03d4c0b89911be30f8096",
+      "html_url": "https://github.com/cybermonklabs/legion/commit/4c4b5987a486877e83a03d4c0b89911be30f8096",
+      "comments_url": "https://api.github.com/repos/cybermonklabs/legion/commits/4c4b5987a486877e83a03d4c0b89911be30f8096/comments",
+      "author": {
+        "login": "legion-implementer[bot]",
+        "id": 343353655,
+        "node_id": "BOT_kgDOFHcpNw",
+        "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/legion-implementer%5Bbot%5D",
+        "html_url": "https://github.com/apps/legion-implementer",
+        "followers_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/followers",
+        "following_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/following{/other_user}",
+        "gists_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/subscriptions",
+        "organizations_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/orgs",
+        "repos_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/repos",
+        "events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/received_events",
+        "type": "Bot",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "committer": {
+        "login": "legion-implementer[bot]",
+        "id": 343353655,
+        "node_id": "BOT_kgDOFHcpNw",
+        "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/legion-implementer%5Bbot%5D",
+        "html_url": "https://github.com/apps/legion-implementer",
+        "followers_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/followers",
+        "following_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/following{/other_user}",
+        "gists_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/subscriptions",
+        "organizations_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/orgs",
+        "repos_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/repos",
+        "events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/received_events",
+        "type": "Bot",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "parents": [
+        {
+          "sha": "a0e2b05e40e6eec97bac0211a367718b421879b4",
+          "url": "https://api.github.com/repos/cybermonklabs/legion/commits/a0e2b05e40e6eec97bac0211a367718b421879b4",
+          "html_url": "https://github.com/cybermonklabs/legion/commit/a0e2b05e40e6eec97bac0211a367718b421879b4"
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "sha": "b517462a715639f10982f1c8a1ad4f3e9e9b2df3",
+      "filename": ".github/scripts/ci-ok.sh",
+      "status": "modified",
+      "additions": 24,
+      "deletions": 18,
+      "changes": 42,
+      "blob_url": "https://github.com/cybermonklabs/legion/blob/4c4b5987a486877e83a03d4c0b89911be30f8096/.github%2Fscripts%2Fci-ok.sh",
+      "raw_url": "https://github.com/cybermonklabs/legion/raw/4c4b5987a486877e83a03d4c0b89911be30f8096/.github%2Fscripts%2Fci-ok.sh",
+      "contents_url": "https://api.github.com/repos/cybermonklabs/legion/contents/.github%2Fscripts%2Fci-ok.sh?ref=4c4b5987a486877e83a03d4c0b89911be30f8096"
+    },
+    {
+      "sha": "21cb02529c7217178cca9935bd8fe91413784d60",
+      "filename": ".github/scripts/ci-ok.test.sh",
+      "status": "modified",
+      "additions": 2,
+      "deletions": 10,
+      "changes": 12,
+      "blob_url": "https://github.com/cybermonklabs/legion/blob/4c4b5987a486877e83a03d4c0b89911be30f8096/.github%2Fscripts%2Fci-ok.test.sh",
+      "raw_url": "https://github.com/cybermonklabs/legion/raw/4c4b5987a486877e83a03d4c0b89911be30f8096/.github%2Fscripts%2Fci-ok.test.sh",
+      "contents_url": "https://api.github.com/repos/cybermonklabs/legion/contents/.github%2Fscripts%2Fci-ok.test.sh?ref=4c4b5987a486877e83a03d4c0b89911be30f8096"
+    }
+  ]
+}

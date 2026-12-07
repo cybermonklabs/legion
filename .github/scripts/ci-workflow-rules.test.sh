@@ -126,7 +126,7 @@ jobs:
       - name: Judge every job of this run
         run: echo verdict
       - name: Set every other ci-ok on this head to this job's conclusion
-        if: ${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
+        if: ${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') && !needs.changes.outputs.same_head_run && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
         run: echo reconcile
 YAML
   echo "$root"
@@ -262,6 +262,93 @@ replace "$root/.github/workflows/ci.yaml" "  lint:
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 
+# lint_if <root> <if>: the fixture's lint job with that if: in place of its own.
+lint_if() {
+  replace "$1/.github/workflows/ci.yaml" "  lint:
+    needs: changes
+    if: (github.event_name != 'merge_group' || github.run_attempt == '1')" "  lint:
+    needs: changes
+    if: $2"
+}
+# classes_program_copy <root> <python re.sub pattern> <replacement>: the fixture's ci-ok-classes.jq
+# made a copy of the real program changed by one substitution, so a case runs rule 16 over a broken
+# program; fails when the pattern matches nothing.
+classes_program_copy() {
+  rm "$1/.github/scripts/ci-ok-classes.jq"
+  python3 - "$script_dir/ci-ok-classes.jq" "$1/.github/scripts/ci-ok-classes.jq" "$2" "$3" <<'PY'
+import re
+import sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+changed, n = re.subn(sys.argv[3], sys.argv[4], text)
+if n == 0:
+    sys.exit(f"classes_program_copy: {sys.argv[1]} holds nothing that matches {sys.argv[3]!r}")
+open(sys.argv[2], "w", encoding="utf-8").write(changed)
+PY
+}
+# fixed_in <text> <string>: true/false for check, a fixed-string match.
+fixed_in() { grep -Fq -- "$2" <<<"$1" && echo true || echo false; }
+skip_term='!needs.changes.outputs.same_head_run'
+
+echo "case: rule 16 accepts the same-head skip term on each of ci.yaml's five work jobs"
+# The skip term is the one form in which a job's if: may test an output of changes: ci-ok-classes.jq
+# reads a job whose if: holds it as a conjunct of the whole condition, and tests no other output,
+# as the same-head class, which ci-ok holds to success on every run but a skip run
+# (.github/ci-notes/ci.md#the-same-head-read-and-the-skip-run). Each of the five work jobs' if:,
+# read from the real ci.yaml, stands on the fixture's lint job and passes. Negative control: the
+# same if: under a copy of the program that counts the skip term as a test of an output, a rule 16
+# that refuses the skip term, fails.
+real_workflow="$script_dir/../workflows/ci.yaml"
+for job in shard browser lint browser-report priority-conflicts; do
+  given=$(yq -r ".jobs[\"$job\"].if" "$real_workflow")
+  root=$(fixture "skip-term-$job")
+  lint_if "$root" "$given"
+  run_check "$root"
+  accepted=$([ "$status" -eq 0 ] && [ "$(fixed_in "$given" "&& $skip_term &&")" = true ] && echo true || echo false)
+  check "$job: its if: holds the skip term as a conjunct, and passes" "$accepted"
+  root=$(fixture "skip-term-refused-$job")
+  lint_if "$root" "$given"
+  classes_program_copy "$root" 'def holds_skip_term: [^\n]*;' 'def holds_skip_term: false;'
+  run_check "$root"
+  check "$job: negative control: a rule 16 that refuses the skip term fails it" \
+    "$([ "$accepted" = true ] && [ "$status" -eq 1 ] && echo true || echo false)"
+done
+
+echo "case: rule 16 refuses every other new form of a job's if: that tests an output of changes"
+# A test of same_head_run that holds on a skip run (`!= 'true'`, `== ''`, the term behind a `||`
+# outside or inside parentheses) would start the job there, and the skip term beside another
+# output's test still tests an output that selects nothing. Each is refused, and the error names
+# the one term an if: may hold. Negative control: a copy of the program that reads same_head_run as
+# no output wherever it stands, a rule 16 that accepts another form, passes the four forms that
+# test same_head_run otherwise.
+guard="(github.event_name != 'merge_group' || github.run_attempt == '1')"
+forms=(
+  "\${{ needs.changes.outputs.same_head_run != 'true' && $guard }}"
+  "\${{ needs.changes.outputs.same_head_run == '' && $guard }}"
+  "\${{ github.event_name == 'merge_group' || $skip_term && $guard }}"
+  "\${{ (github.event_name == 'merge_group' || $skip_term) && $guard }}"
+  "\${{ $skip_term && needs.changes.outputs.app == 'true' && $guard }}"
+)
+n=0
+accepted_by_copy=0
+for given in "${forms[@]}"; do
+  n=$((n + 1))
+  root=$(fixture "skip-term-other-$n")
+  lint_if "$root" "$given"
+  run_check "$root"
+  check "form $n, if: $given: fails, naming the job and the one term an if: may hold" \
+    "$([ "$status" -eq 1 ] && [ "$(fixed_in "$out" "job lint's if: tests output")" = true ] \
+      && [ "$(fixed_in "$out" "the one term an if: may hold is \`$skip_term\`, as a conjunct of the whole condition")" = true ] \
+      && echo true || echo false)"
+  root=$(fixture "skip-term-other-accepted-$n")
+  lint_if "$root" "$given"
+  classes_program_copy "$root" '\| unique;\n\nexempt' '| map(select(. != "same_head_run")) | unique;\n\nexempt'
+  run_check "$root"
+  [ "$status" -ne 0 ] || accepted_by_copy=$((accepted_by_copy + 1))
+done
+check "negative control: a rule 16 that reads same_head_run as no output wherever it stands passes the four forms that test it otherwise" \
+  "$(is "$accepted_by_copy" 4)"
+
 echo "case: ci-ok-classes.jq that cannot run"
 root=$(fixture ci-ok-program-broken)
 rm "$root/.github/scripts/ci-ok-classes.jq"
@@ -353,7 +440,7 @@ check "names the job and the check" \
 # check_ci_ok holds them and prints them.
 ciok_name="\${{ github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}"
 prtitle_name="\${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}"
-reconcile_if="\${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}"
+reconcile_if="\${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') && !needs.changes.outputs.same_head_run && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}"
 ref_run='if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"'
 # has <text> <string>: true/false for check, a fixed-string match: these strings hold [ and $,
 # which contains would read as a regex.
@@ -427,15 +514,18 @@ replace "$root/.github/workflows/ci.yaml" $'\n  image:\n' \
 run_check "$root"
 check "a name expression that names no required check passes" "$(is "$status" 0)"
 
-echo "case: the verdict job's reconcile step runs on a dispatch of another ref, or after the hold"
+echo "case: the verdict job's reconcile step runs on a dispatch of another ref, after the hold, or on a skip run"
 # On a dispatch of another ref every other ci-ok of the head is a pull request's or the queue's,
 # and the step would set each posted one to that run's verdict; `if: always()` alone runs the step
 # there, and the expression's comparison of github.ref reads refs/heads/Main as main. The third
 # shape runs the step on a merge group's first attempt whose verdict failed too, after the hold
-# step, which must end the job so its check run concludes the moment the group is the front.
+# step, which must end the job so its check run concludes the moment the group is the front. The
+# fourth, the step's if: before the same-head skip, runs it on a skip run, whose verdict is another
+# run's at its head, so a refused read of that run would set that run's ci-ok to failure.
 n=0
 for given in "always()" "\${{ always() && !(github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main') }}" \
-  "\${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') }}"; do
+  "\${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') }}" \
+  "\${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}"; do
   n=$((n + 1))
   root=$(fixture "ci-ok-reconcile-if-$n")
   replace "$root/.github/workflows/ci.yaml" "        if: $reconcile_if" "        if: $given"
@@ -610,7 +700,7 @@ echo "case: the file has no ci-ok job"
 # The job is the last of the fixture, and `replace` reads the file without its trailing newline,
 # so the block to cut starts at the newline before it and ends at its last line.
 root=$(fixture ci-ok-absent)
-replace "$root/.github/workflows/ci.yaml" $'\n  ci-ok:\n    name: ${{ github.event_name == \'workflow_dispatch\' && needs.changes.outputs.ref_is_main != \'true\' && \'ci-ok (dispatch)\' || \'ci-ok\' }}\n    needs: [changes, app, image, lint]\n    if: ${{ always() }}\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Judge every job of this run\n        run: echo verdict\n      - name: Set every other ci-ok on this head to this job\'s conclusion\n        if: ${{ always() && (github.event_name != \'workflow_dispatch\' || needs.changes.outputs.ref_is_main == \'true\') && !(steps.verdict.outcome == \'failure\' && github.event_name == \'merge_group\' && github.run_attempt == \'1\') }}\n        run: echo reconcile' ""
+replace "$root/.github/workflows/ci.yaml" $'\n  ci-ok:\n    name: ${{ github.event_name == \'workflow_dispatch\' && needs.changes.outputs.ref_is_main != \'true\' && \'ci-ok (dispatch)\' || \'ci-ok\' }}\n    needs: [changes, app, image, lint]\n    if: ${{ always() }}\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Judge every job of this run\n        run: echo verdict\n      - name: Set every other ci-ok on this head to this job\'s conclusion\n        if: ${{ always() && (github.event_name != \'workflow_dispatch\' || needs.changes.outputs.ref_is_main == \'true\') && !needs.changes.outputs.same_head_run && !(steps.verdict.outcome == \'failure\' && github.event_name == \'merge_group\' && github.run_attempt == \'1\') }}\n        run: echo reconcile' ""
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the check nothing would carry" \

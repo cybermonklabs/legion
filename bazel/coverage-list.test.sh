@@ -307,11 +307,13 @@ check "names the log, the job and the reports" \
 
 # --------------------------------------------------------------------------------- --from-bep
 
-# The checkout the head's jobs are read from: lint and changes run on every change, ci-ok is
-# exempt, text-checks is selected by its output; lint runs a test file in a step of its own.
+# The checkout the head's jobs are read from: lint and changes run on every change, held runs on
+# every run but a pull request's skip run (ci-ok-classes.jq's same-head class), ci-ok is exempt,
+# text-checks is selected by its output; lint and held each run a test file in a step of their own.
 root="$work/root-bep"
 mkdir -p "$root/.github/workflows" "$root/scripts"
 echo 'test("own", () => {});' > "$root/scripts/own.test.ts"
+echo 'test("held", () => {});' > "$root/scripts/held-run.test.ts"
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: CI
 on: [merge_group]
@@ -329,6 +331,13 @@ jobs:
     steps:
       - name: Test the repository's own scripts
         run: bun test scripts/own.test.ts
+  held:
+    needs: changes
+    if: ${{ !cancelled() && !needs.changes.outputs.same_head_run }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Test the held scripts
+        run: bun test scripts/held-run.test.ts
   text-checks:
     needs: changes
     if: ${{ needs.changes.outputs.text_checks == 'true' }}
@@ -336,7 +345,7 @@ jobs:
     steps:
       - run: echo
   ci-ok:
-    needs: [changes, lint, text-checks]
+    needs: [changes, lint, held, text-checks]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     steps:
@@ -376,6 +385,10 @@ check "the selected job has a job line with its units" \
 check "a job that runs on every change has one" \
   "$(has "$list" "job${tab}lint${tab}lint${tab}always_run, which runs in every merge group")"
 check "an exempt job has one" "$(has "$list" "job${tab}ci-ok${tab}ci-ok${tab}CI_OK_EXEMPT, which runs in every merge group")"
+check "a job the skip term holds back on a skip run alone has one, as every merge group runs it" \
+  "$(has "$list" "job${tab}held${tab}held${tab}same_head, which runs in every merge group")"
+check "and a test file a step of it names is that job's" \
+  "$(has "$list" "bun${tab}scripts/held-run.test.ts${tab}held${tab}its step \"Test the held scripts\" of .github/workflows/ci.yaml")"
 check "a test file a step of a job that runs on every change names is that job's" \
   "$(has "$list" "bun${tab}scripts/own.test.ts${tab}lint${tab}its step \"Test the repository's own scripts\" of .github/workflows/ci.yaml")"
 check "one query, of the seven targets the legs ran" \

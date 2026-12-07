@@ -1440,8 +1440,9 @@ def check_ci_results_workflow(problems: list) -> None:
 
 # ------------------------------------------------- the jobs ci-ok's accounting reads
 # Rule 16. ci-ok.sh fails a job of the always-run list ci-ok-classes.jq reads off each job's own
-# if: unless the job succeeded, and ci-ok-report.sh reads every one of those jobs' results for the
-# verdict it posts. What they read only holds while ci.yaml's jobs keep the shape below.
+# if: unless the job succeeded, and a job of its same-head list unless it succeeded, or, on a skip
+# run, was skipped; ci-ok-report.sh reads every one of those jobs' results for the verdict it
+# posts. What they read only holds while ci.yaml's jobs keep the shape below.
 #
 # Lists of ci-ok's classes, which nothing reads: ci-ok-classes.jq reads each job's class off its
 # own if:. A list of every job beside the jobs is the line two pull requests that each add a job
@@ -1504,14 +1505,18 @@ DISPATCH_NAMES = {
 PR_TITLE_IF = "${{ !github.event.pull_request.draft }}"
 # The verdict job's step that sets every other ci-ok on the head to its conclusion, and the one
 # `if:` it carries: it runs after a failed verdict (always()), on no dispatch but one of exactly
-# refs/heads/main, since every other ci-ok on such a head is a pull request's or the queue's, and
-# not where the hold step runs (HOLD_TERM): a merge group's first attempt whose verdict failed,
-# where every ci-ok posted on the head is failure already and the hold must be the job's last
-# step (.github/scripts/ci-ok-hold.sh's header).
+# refs/heads/main, since every other ci-ok on such a head is a pull request's or the queue's, not
+# where the hold step runs (HOLD_TERM): a merge group's first attempt whose verdict failed, where
+# every ci-ok posted on the head is failure already and the hold must be the job's last step
+# (.github/scripts/ci-ok-hold.sh's header), and not on a skip run (SKIP_TERM), whose verdict is
+# another run's at the same head, so a failure of its own read never sets that run's ci-ok.
 RECONCILE_STEP = "Set every other ci-ok on this head to this job's conclusion"
 HOLD_TERM = "steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1'"
+# The skip term, the one form in which a job's if: may test an output of changes
+# (ci-ok-classes.jq reads it as the same-head class): it holds the job back on a skip run alone.
+SKIP_TERM = "!needs.changes.outputs.same_head_run"
 RECONCILE_IF = (f"${{{{ always() && (github.event_name != 'workflow_dispatch' || "
-                f"needs.changes.outputs.{REF_OUTPUT} == 'true') && !({HOLD_TERM}) }}}}")
+                f"needs.changes.outputs.{REF_OUTPUT} == 'true') && {SKIP_TERM} && !({HOLD_TERM}) }}}}")
 # ci.yaml's env entry naming the jobs outside ci-ok's accounting: the job that exists to stop a
 # doomed merge-group run, VERDICT_JOB, which reports no verdict to itself, every other
 # REQUIRED_CHECKS job, whose own check run the queue reads, and the jobs a pull request alone runs
@@ -1527,9 +1532,11 @@ def quoted_names(named: str) -> set:
 
 def check_ci_ok(documents: dict, problems: list) -> None:
     """Rule 16. ci-ok-classes.jq leaves unclassified each job CI_OK_EXEMPT does not name whose if:
-    tests an output of changes, since no output selects a job (every job runs on every run, and
-    ci-ok.sh fails a job in no class); this rule refuses each such job, and works no class out
-    again. The env binds no list of those classes (OLD_CLASS_LISTS). Every job but `changes` must
+    tests an output of changes in any form but the skip term (SKIP_TERM, a conjunct of the whole
+    condition, which it reads as the same-head class), since no output selects a job (every job
+    runs on every run, and ci-ok.sh fails a job in no class); this rule refuses each such job, and
+    works no class out again. The env binds no list of those classes (OLD_CLASS_LISTS). Every job
+    but `changes` must
     end with the report step, or a merge-group run that job's failure decides posts no ci-ok until
     the verdict job has waited for every other job, and a job that calls a workflow must hand that
     workflow `ci-ok-changes` for its job's report step. Each REQUIRED_CHECKS name is a job of this
@@ -1577,7 +1584,9 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                                         f"{', '.join(outputs)} of changes, and no output of changes selects a job: "
                                         f"changes plans the run's requested targets into the shard, browser and lint jobs, every "
                                         f"job runs on every run and ci-ok.sh fails a job in no class; drop the term, "
-                                        f"or name the job in {EXEMPT_LIST}"))
+                                        f"or name the job in {EXEMPT_LIST}; the one term an if: may hold is `{SKIP_TERM}`, "
+                                        f"as a conjunct of the whole condition, which holds the job back on a skip run "
+                                        f"alone"))
     for job_id, job in jobs.items():
         named = str((job or {}).get("name", job_id))
         if job_id in REQUIRED_CHECKS:
@@ -1616,8 +1625,9 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                                             f"{squash(str(step.get('if', '')))}`: give it `if: {RECONCILE_IF}`, so that "
                                             f"it runs after a failed verdict, on no workflow_dispatch run but one of "
                                             f"exactly refs/heads/main, since any other dispatch's verdict is no pull "
-                                            f"request's and must set none of a pull request's ci-ok check runs, and not "
-                                            f"after the hold step, which must end the job"))
+                                            f"request's and must set none of a pull request's ci-ok check runs, not "
+                                            f"after the hold step, which must end the job, and not on a skip run, whose "
+                                            f"verdict is another run's at its head"))
     # The output the name and the reconcile step read, and the one step that writes it.
     changes = jobs.get(ROUTER_JOB) or {}
     have_output = (changes.get("outputs") or {}).get(REF_OUTPUT)

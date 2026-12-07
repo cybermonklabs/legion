@@ -5,9 +5,19 @@
 # check run carries the verdict — and a job's check run is in its run's own check suite, where a
 # check run POSTed with POST /repos/.../check-runs joins the first suite at that commit, which is
 # another workflow's as often as not (post-check-run.sh's header holds the measurement). It
-# passes only when every job ALWAYS_RUN names succeeded: `changes`, which plans the run's
-# requested targets into the shard, browser and lint jobs, and each of those jobs, since every job runs on
-# every run and the remote cache, not a selection, decides which targets run again.
+# passes only when every job ALWAYS_RUN and SAME_HEAD name succeeded: `changes`, which plans the
+# run's requested targets into the shard, browser and lint jobs, and each of those jobs, since every
+# job runs on every run and the remote cache, not a selection, decides which targets run again.
+#
+# A skip run is the one run on which the jobs SAME_HEAD names do not run: a pull_request run whose
+# `changes` published `same_head_run`, the id of another run of the pull request at this head that
+# does or did this run's work (ci-pull-request-runs.sh same-head), and whose skip term
+# `!needs.changes.outputs.same_head_run` then holds each of those jobs back. Its own jobs say nothing
+# of the head, so its verdict takes that run's: it passes only when the `ci-ok` job of that run's
+# latest attempt, read through the jobs API, completed `success`, every job ALWAYS_RUN names
+# succeeded and every job SAME_HEAD names was skipped. It fails naming that run when that ci-ok
+# ended otherwise, has not completed, or the read is refused at every attempt
+# (.github/ci-notes/ci.md#a-skip-runs-verdict).
 #
 # A job that did not succeed fails ci-ok, and the error says which of skipped, cancelled, failure
 # or absent it was, because they are not one fault. A skip means the job's `if:` did not admit the
@@ -50,20 +60,25 @@
 #   ALWAYS_RUN   a JSON array of the jobs no `changes` output gates, `changes` among them:
 #                ci-ok-classes.sh reads it off ci.yaml's jobs, and check-workflow-files.sh (rule
 #                16) refuses a job of that file, but those CI_OK_EXEMPT names, whose `if:` tests an
-#                output of `changes`.
+#                output of `changes` but in the skip term.
+#   SAME_HEAD    a JSON array of the jobs whose `if:` tests no output of `changes` but in the skip
+#                term, none of them in ALWAYS_RUN: ci-ok-classes.sh reads it off ci.yaml's jobs
+#                too. Held to success as ALWAYS_RUN's on every run but a skip run, and to a skip
+#                on that.
 #   GH_TOKEN     the job's github.token, with `checks: write` (or `checks: read`): a job that ends
 #                `failure` is asked about on the commit's check runs, where the runner's shutdown
-#                annotation tells a platform kill from a fault of the change (runner-shutdown.sh).
+#                annotation tells a platform kill from a fault of the change (runner-shutdown.sh);
+#                and with `actions: read`, which reads the jobs of the run a skip run names.
 #   HEAD_SHA     the commit this run's check runs are on: a pull request's head or github.sha,
 #                which is the expression ci.yaml's ci-ok job and the ci-ok-report action both
 #                already pass.
 #   GITHUB_REPOSITORY, GITHUB_RUN_ID, as Actions sets them: the run those check runs are of.
-# A job of NEEDS that ALWAYS_RUN does not name fails (ci-ok does not know what to make of its
-# result), and so does a job ALWAYS_RUN names that is absent from NEEDS. It prints every job's
-# result, and an `::error::` for each failure naming the job, its result and why.
+# A job of NEEDS that neither list names fails (ci-ok does not know what to make of its result),
+# and so does a job either names that is absent from NEEDS. It prints every job's result, and an
+# `::error::` for each failure naming the job, its result and why.
 #
 # Run from anywhere:
-#   NEEDS=... EVENT=... ALWAYS_RUN=... GH_TOKEN=... HEAD_SHA=... .github/scripts/ci-ok.sh
+#   NEEDS=... EVENT=... ALWAYS_RUN=... SAME_HEAD=... GH_TOKEN=... HEAD_SHA=... .github/scripts/ci-ok.sh
 # ci.yaml's ci-ok job runs it over every job's result, and ci-ok-report.sh over the results it
 # reads for the failing ci-ok it posts at once on a decided merge-group run; its tests are in
 # ci-ok.test.sh.
@@ -73,7 +88,7 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/runner-shutdown.sh
 source "$script_dir/runner-shutdown.sh"
-for input in NEEDS EVENT ALWAYS_RUN GH_TOKEN HEAD_SHA GITHUB_REPOSITORY GITHUB_RUN_ID; do
+for input in NEEDS EVENT ALWAYS_RUN SAME_HEAD GH_TOKEN HEAD_SHA GITHUB_REPOSITORY GITHUB_RUN_ID; do
   if [ -z "${!input:-}" ]; then
     echo "::error::ci-ok.sh needs $input in its environment"
     exit 1
@@ -87,6 +102,37 @@ if ! jq -e 'type == "array" and all(.[]; type == "string") and any(. == "changes
   <<<"$ALWAYS_RUN" >/dev/null 2>&1; then
   echo "::error::ALWAYS_RUN is not a JSON array of job names naming changes, which plans every other job's targets: $ALWAYS_RUN"
   exit 1
+fi
+if ! jq -e --argjson always "$ALWAYS_RUN" \
+  'type == "array" and all(.[]; type == "string" and (. as $job | $always | index($job) | not))' \
+  <<<"$SAME_HEAD" >/dev/null 2>&1; then
+  echo "::error::SAME_HEAD is not a JSON array of job names, none of them in ALWAYS_RUN: $SAME_HEAD"
+  exit 1
+fi
+
+# A skip run (the header says how it is judged): the run its changes job names did or does this
+# head's work, and that run's ci-ok is this run's verdict. same_head_error is why it cannot be.
+same_head_run=$(jq -r '.changes.outputs.same_head_run // ""' <<<"$NEEDS")
+same_head_error=
+if [ -n "$same_head_run" ]; then
+  if ! [[ $same_head_run =~ ^[1-9][0-9]*$ ]]; then
+    same_head_error="needs.changes.outputs.same_head_run is '$same_head_run', which is no run id"
+  elif ! verdict=$(gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$same_head_run/jobs?filter=latest&per_page=100" \
+    --jq '.jobs[] | select(.name == "ci-ok") | "\(.status) \(.conclusion // "")"'); then
+    same_head_error="GitHub refused the read of run $same_head_run's jobs at every attempt, so this skip run has no verdict of run $same_head_run, whose work it found at this head, to take"
+  else
+    read -r status conclusion <<<"$verdict" || true
+    if [ "${status:-}" != completed ]; then
+      same_head_error="the ci-ok of run $same_head_run, whose work this skip run found at this head, has not completed (${status:-not started}), so this run has no verdict to take; run $same_head_run's own ci-ok gives the head's"
+    elif [ "$conclusion" != success ]; then
+      same_head_error="the ci-ok of run $same_head_run, whose work this skip run found at this head, ended $conclusion, and this run takes its verdict"
+    fi
+  fi
+  held=$SAME_HEAD
+  judged=$ALWAYS_RUN
+else
+  held='[]'
+  judged=$(jq -c --argjson same "$SAME_HEAD" '. + $same' <<<"$ALWAYS_RUN")
 fi
 
 # Which of this run's failures were a runner shutdown rather than a fault of the change: the
@@ -103,10 +149,11 @@ if [ "${#failed[@]}" -gt 0 ] && killed_jobs=$(runner_shutdown_kills "${failed[@]
 fi
 
 # One row per line, tab-separated: `info` and the line to print, or `error` and the ::error::
-# text. Every job is printed in NEEDS order, after each ALWAYS_RUN job NEEDS lacks. A job
-# $shutdown names ended `failure` only because its runner was shut down, so `result` reads it as
-# cancelled. `cut_off` is why a job that did not succeed failed: the causes those results carry
-# are not one fault.
+# text. Every job is printed in NEEDS order, after each judged or held job NEEDS lacks. $always is
+# the jobs held to success: ALWAYS_RUN, and SAME_HEAD's too but on a skip run, where $held is
+# SAME_HEAD's, each held to a skip. A job $shutdown names ended `failure` only because its runner
+# was shut down, so `result` reads it as cancelled. `cut_off` is why a job that did not succeed
+# failed: the causes those results carry are not one fault.
 read -r -d '' program <<'JQ' || true
 def killed($job): $shutdown | any(. == $job);
 def result($job; $result):
@@ -129,7 +176,11 @@ def cut_off($job; $result):
   end;
 def rows($job; $raw):
   result($job; $raw) as $result
-  | if ($always | any(. == $job)) then
+  | if ($held | any(. == $job)) then
+      ["info", "\($job): \($result) (held back on this skip run)"],
+      (select($result != "skipped")
+       | ["error", "\($job) ended \($result) on this skip run, whose changes job found run \($same_head_run) doing or done with this head's work; the skip term of its if: holds it back there, so it runs on every run but a skip run and must have been skipped"])
+    elif ($always | any(. == $job)) then
       ["info", "\($job): \($result)"],
       (select($result != "success")
        | ["error", "\($job) ended \($result); every job runs on every run, so ci-ok passes only when it succeeded, and \(cut_off($job; $result))"])
@@ -138,12 +189,12 @@ def rows($job; $raw):
       ["error", "\($job) ended \($result), and ci-ok does not know what to make of it; leave every output of changes out of its if:, since every job runs on every run, or name it in CI_OK_EXEMPT when it is outside ci-ok's accounting"]
     end;
 . as $needs
-| ($always[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent")),
+| ($always[], $held[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent")),
   ($needs | to_entries[] | rows(.key; .value.result // "absent"))
 | @tsv
 JQ
-rows=$(jq -r --arg event "$EVENT" --argjson always "$ALWAYS_RUN" --argjson shutdown "$shutdown" \
-  "$program" <<<"$NEEDS")
+rows=$(jq -r --arg event "$EVENT" --argjson always "$judged" --argjson held "$held" \
+  --arg same_head_run "$same_head_run" --argjson shutdown "$shutdown" "$program" <<<"$NEEDS")
 
 errors=()
 while IFS=$'\t' read -r level text; do
@@ -153,13 +204,18 @@ while IFS=$'\t' read -r level text; do
   esac
 done <<<"$rows"
 
+[ -z "$same_head_error" ] || errors+=("$same_head_error")
 if [ "${#errors[@]}" -gt 0 ]; then
   for error in "${errors[@]}"; do
     echo "::error::$error"
   done
   exit 1
 fi
-# The pass line names the jobs it held to success, as the errors above name theirs: ALWAYS_RUN in
-# the file's order, "a, b and c".
-always_run_text=$(jq -r 'if length > 1 then (.[:-1] | join(", ")) + " and " + .[-1] else .[0] end' <<<"$ALWAYS_RUN")
-echo "$always_run_text succeeded"
+# The pass line names the jobs it held to success, as the errors above name theirs, in the file's
+# order, "a, b and c"; on a skip run, the jobs it held back and the run whose verdict it took too.
+said() { jq -r 'if length > 1 then (.[:-1] | join(", ")) + " and " + .[-1] else .[0] // "no job" end' <<<"$1"; }
+if [ -n "$same_head_run" ]; then
+  echo "$(said "$judged") succeeded, this skip run held back $(said "$held"), and the ci-ok of run $same_head_run, which does or did this head's work, ended success"
+else
+  echo "$(said "$judged") succeeded"
+fi

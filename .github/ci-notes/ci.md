@@ -26,6 +26,7 @@ The package doc of `tools/bazelci/cmd/bazel-shards` says what each field is.
 No step reads what the change touched.
 Merge groups, full dispatches and schedules request every required target, while ordinary pull requests omit the sixteen held-back slow suites unless a lane enables one (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 `--event-name` and `--event-path` carry only that membership policy; each requested target keeps its configuration's flags, tagged filter and environment in every event, so its cache key does not change with the policy.
+On a pull request's run, a step right after the checkout reads whether another run of the pull request at its head does or did this run's work, and when one does, every later step, the copy and the plan among them, skips (#the-same-head-read-and-the-skip-run).
 The base script runs first, and its answer reaches the plan as `--base` (#the-commit-a-change-is-measured-against).
 The changes job also classifies the move-registry check as `merged-range` only for a dispatch of main, and `head` for every other run, merge groups included, and passes that normalized value as `--registry-mode`.
 Only the registry check's dedicated configuration forwards REGISTRY_MODE and REGISTRY_HEAD_SHA, so this classification changes no other target's key.
@@ -305,7 +306,7 @@ A new test or check joins the run as a Bazel target in the `BUILD.bazel` beside 
 A target that needs flags no configuration has gets a configuration of its own: its architecture, its job, its command, its flags and its patterns.
 A flag is a fixed string, the same in every run, so a target has one key in each kind of run; `bazel-shards plan` refuses a flag that takes its value from the workflow (`${{ ... }}`).
 `bazel/test-inventory.sh` holds every test file to a Bazel test target.
-check-workflow-files.sh (rules 12 to 19 in `.github/scripts/ci_workflow_rules.py`) refuses a job whose `if:` tests an output of `changes`, and holds the report step to every job, the ci-ok job's `needs:` to every job of the file but the exempt ones, and the re-run term to every job but `ci-ok` and `pr-title`: each of those two is named for a check main's ruleset requires, where a skip is a passing required check, so each refuses such an attempt in a step of its own instead.
+check-workflow-files.sh (rules 12 to 19 in `.github/scripts/ci_workflow_rules.py`) refuses a job whose `if:` tests an output of `changes` but in the same-head skip term, and holds the report step to every job, the ci-ok job's `needs:` to every job of the file but the exempt ones, and the re-run term to every job but `ci-ok` and `pr-title`: each of those two is named for a check main's ruleset requires, where a skip is a passing required check, so each refuses such an attempt in a step of its own instead.
 
 Caches: no step of this workflow saves an Actions cache entry.
 Its jobs restore only `setup-bazel`'s three families, `bazel-repository` (the repository and repository contents caches), `go-modules` and `bun-cache`, which `.github/workflows/ci-caches.yaml` fills on a push to main (.github/ci-notes/ci-caches.md#the-bazel-caches).
@@ -391,8 +392,8 @@ pending run of a group when another is queued in it, whatever cancel-in-progress
 existing pending job or workflow run in the same group is canceled"). It is keyed on the run id,
 not the commit, because main can stay at one commit for a day and a re-run of an older scheduled
 run keeps that run's id, so no two scheduled runs share a group either. No run of another event
-can have such a group: a pull request keys on its number, a merge group and a dispatch of main on
-a commit, and a dispatch of any other ref on that ref.
+can have such a group: a pull request keys on its number and its head, a merge group and a
+dispatch of main on a commit, and a dispatch of any other ref on that ref.
 
 The browser image pin is a separate cause of failure: the daily run can fail after a new
 recipe merges and before the reviewed pin update merges. See
@@ -488,13 +489,25 @@ no base and the script exits 2, as before.
 
 ## What a newer push cancels, and what is never cancelled
 
-A newer push to a pull request cancels its older run, waiting or running. On pull_request the key
-is the pull request's number: tests-closed.yaml joins this same group when the pull request
-closes, cancelling what still waits or runs, and a merged pull request's closed event carries
-github.ref = the base branch, so the number is the only key that names the pull request on every
-event. A reopen within about a minute of the close can race tests-closed.yaml's run:
-tests-closed.yaml says what happens and what to do. A merge group is a group of its own per
-commit (its head) and is never cancelled: the queue waits for its ci-ok. A dispatched run of a
+On pull_request the key is the pull request's number and its head, `ci-<number>-<head sha>`, with
+cancel-in-progress off and `queue: max`. A second event at the same head, a `reopened` or a
+`ready_for_review` with no push, neither cancels the run of that head nor replaces a run that
+waits behind it: it waits in the group until the run ahead of it ends, and then finds that run's
+work done (#the-same-head-read-and-the-skip-run). A push of a new head opens a group of its own,
+so the group cancels nothing on it: the cancel step of the new head's changelog-fragments job
+cancels the runs of older heads, by head and never by event, since GitHub does not promise that
+runs enter a group in the order of their events (#the-cancel-of-a-pull-requests-older-heads).
+`queue` is `max` on pull_request alone, through the expression
+`github.event_name == 'pull_request' && 'max' || 'single'`, which GitHub accepted on a run of
+2026-12-05 (47562216671): GitHub refuses `queue: max` beside a cancel-in-progress that is true,
+which a dispatch of a branch keeps, so every other event keeps the default, `single`.
+tests-closed.yaml joins the group of the closed head when the pull request closes, with
+cancel-in-progress, cancelling what of that head still waits or runs; a merged pull request's
+closed event carries github.ref = the base branch, so the number and the head, not the ref, name
+the pull request's run on every event. A reopen within about a minute of the close can race
+tests-closed.yaml's run: tests-closed.yaml says what happens and what to do. A merge group is a
+group of its own per commit (its head) and is never cancelled: the queue waits for its ci-ok.
+A dispatched run of a
 ref other than main keys on that ref (`ci-refs/heads/<branch>`) and cancels the ref's older
 dispatched run, waiting or running: the newer dispatch tests the ref's newer state, and the
 older run's `ci-ok (dispatch)` is required by nothing
@@ -523,6 +536,65 @@ A scheduled run is a group of its own, keyed on its run id (`ci-schedule-<run id
 cancelled; it cancels nothing either, since no run of another event can have that group
 (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
 
+## The cancel of a pull request's older heads
+
+The step "Cancel the runs of this pull request's older heads" of changelog-fragments runs
+`.github/scripts/ci-pull-request-runs.sh cancel`, whose header says what it reads, in what order,
+and what each line of its log means. It is a step of that job because the job runs on every
+pull_request run, a draft's included, needs no job and installs nothing: it starts with the run,
+and its `actions: write` reaches no step that runs the change's code.
+
+It cancels a run of the same pull request, waiting or running, only when that run tests an older
+head: only when three reads of the pull request's head, the first two at least ten seconds apart
+and the third after its lists of the runs, all give this run's own head, and then only a run of
+another head created before this one (a re-run keeps its run's id and creation time). It never
+cancels a run created after its own, whatever that run's head. When the three reads agree on
+another head, it cancels no other run, and cancels itself only on attempt 1, when that head is a
+fast-forward descendant of its own and not the event's `before`: a re-run never cancels itself.
+So a stale read, a push back, a rebase or a late event can leave an older head's run to run to its
+end, with its reason in the log; its verdict lands on its own head, not on the pull request's, so
+that costs runner time and changes no verdict, where a cancel on less evidence could cancel the
+run of the current head.
+
+A fork's pull request has a read-only token, so its cancel is refused, and the step warns. A run
+that has already ended answers 409, a notice. Any other refused cancel, and any refused read, fails
+the step once every cancel it decided was asked. The job's `continue-on-error: true` keeps that
+failure off the job's conclusion, so the step's own conclusion is the one to read. The step's 3
+minutes hold its ten-second wait, its two lists in five statuses, the completed list, three reads
+and the cancels, each through gh-read.sh's ladder.
+
+## The same-head read and the skip run
+
+On a pull_request run, the changes job's step "Read whether another run at this head does or did
+its work" runs `.github/scripts/ci-pull-request-runs.sh same-head` right after the checkout, with
+the `actions: read` the job holds for it. It prints the group the run evaluated,
+`ci-<number>-<head sha>`, and lists the pull request's runs at its head. Another run counts when it
+did not end `cancelled`, was created before this run, and either its `changes` job has not
+completed or its latest attempt shows a work job that did not end skipped: any job but `changes`,
+`ci-ok`, `pr-title` and `changelog-fragments`. The step then writes that run's id to the output
+`same_head_run`, with a notice naming it. A draft's run and a skip run start no work job, so
+neither counts: marking a draft ready runs the work, and so does a reopen after a close cancelled
+the run. A run created after this one waits behind it in the group, so it never counts. The step
+runs on pull_request alone, since large-pr-lanes.yaml calls this file under pull_request_review,
+whose payload carries a pull request too.
+
+With `same_head_run` set, the run is a skip run. Every later step of changes skips, and `shard`,
+`browser`, `lint`, `browser-report` and `priority-conflicts` each carry the skip term
+`!needs.changes.outputs.same_head_run`, a conjunct of their `if:`, so none starts;
+`browser-report` and `priority-conflicts` run on `!cancelled()`, so they need the term as much as
+the jobs a plan feeds. `pr-title`, which main's ruleset requires and which reads the pull
+request's text, which an event can change with no push, and the advisory `changelog-fragments`
+still run, and `ci-ok` takes the verdict of the run `same_head_run` names
+(#a-skip-runs-verdict). ci-ok-classes.jq reads the five as the same-head class
+(#ci-oks-classes-are-read-off-each-jobs-if).
+
+A read GitHub refuses at every attempt of gh-read.sh writes no `same_head_run`, fails nothing, and
+warns under the title `same-head read refused`, so the run does its work, as every run did before
+the read: a refused read on a run with no other run at its head, which is most runs, must not turn
+the head red. The step's 3 minutes hold its list and the jobs read of each run it counts, each
+through gh-read.sh's ladder, and the step is `continue-on-error`: a step that fails or runs out of
+time writes no output either, so the run does its work.
+
 ## Why the router's permissions block is empty
 
 Every job of this file declares a `permissions:` block of its own, so nothing runs under the workflow-level default.
@@ -534,17 +606,19 @@ Each job's block holds the scopes its own steps use, and the line of each scope 
   `actions: read` reads the run's jobs, which that step names in the check it posts, and `checks: write` posts ci-ok.
   lint's quality-report step posts its own check run with that `checks: write` too (#the-quality-report-in-the-lint-job).
 
-- changes: the ghcr.io push its copy makes (#why-the-changes-job-holds-packages-write), and setup-bazel's `id-token: write`.
+- changes: the ghcr.io push its copy makes (#why-the-changes-job-holds-packages-write), setup-bazel's `id-token: write`, and `actions: read`, the same-head step's read of the pull request's runs at its head and their jobs (#the-same-head-read-and-the-skip-run).
 
 - priority-conflicts: its read of the priority pull requests, beside the ci-ok-report step's two scopes (#what-the-priority-conflicts-jobs-scopes-are-for).
 
-- ci-ok: `actions: read` and `checks: write` for its hold, verdict and reconcile steps (#the-verdict-one-of-the-checks-mains-ruleset-requires-of-this-router).
+- ci-ok: `actions: read` and `checks: write` for its hold, verdict and reconcile steps (#the-verdict-one-of-the-checks-mains-ruleset-requires-of-this-router); the verdict step of a skip run reads the jobs of the run whose work it found with that `actions: read` (#a-skip-runs-verdict).
 
 - pr-title: what check-pr-text.sh and find-pr-payload.sh read, and neither of the ci-ok-report step's two scopes, since it posts nothing (#what-the-pr-title-jobs-scopes-are-for).
 
 - cancel-started: `actions: write`, the cancel.
 
-- private-names and changelog-fragments: `contents: read` alone.
+- private-names: `contents: read` alone.
+
+- changelog-fragments: `contents: read`, and `actions: write`, the cancel of the pull request's runs of older heads (#the-cancel-of-a-pull-requests-older-heads).
 
 docs-pages.yaml publishes the site to GitHub Pages.
 
@@ -554,24 +628,30 @@ ci-ok holds every job CI_OK_EXEMPT does not name to success, and no list beside 
 them: ci-ok-classes.jq reads each job's own `if:`, and a job whose `if:` tests no output of
 `changes` is in its always-run list. No output of `changes` selects a job: `changes` plans the
 run's requested targets into the shard, browser and lint jobs, and the remote cache, not a selection,
-decides which targets run again. So a job whose `if:` tests an output of `changes`, for 'true' or
-for not, is in no class, and ci-ok.sh fails its result.
-The ci-ok job's "Read ci-ok's classes off each job's condition" step reads the list out of this
-file (.github/scripts/ci-ok-classes.sh) and hands it to its verdict; ci-ok-report.sh, which runs
-from a composite action this file hands its job's own inputs alone, reads it the same way out of
+decides which targets run again. One term may test an output: the skip term
+`!needs.changes.outputs.same_head_run`, a conjunct of the whole `if:`, which holds the job back
+on a skip run alone (#the-same-head-read-and-the-skip-run). A job whose `if:` tests no other
+output is in the same-head list, which ci-ok holds to success on every run but a skip run, where
+it holds each of them to a skip. So a job whose `if:` tests an output of `changes` in any other
+way, for 'true' or for not, the skip term behind a `||` among them, is in no class, and ci-ok.sh
+fails its result.
+The ci-ok job's "Read ci-ok's classes off each job's condition" step reads the lists out of this
+file (.github/scripts/ci-ok-classes.sh) and hands them to its verdict; ci-ok-report.sh, which runs
+from a composite action this file hands its job's own inputs alone, reads them the same way out of
 this file at the commit the run checked out.
 No reader works a job's class out a second way: rule 16 of check-workflow-files.sh
 (`.github/scripts/ci_workflow_rules.py#check_ci_ok`) refuses each job the program leaves in no
 class and refuses an env that still binds `CI_OK_SELECTED_BY`, `CI_OK_PULL_REQUEST_ONLY` or
-`CI_OK_ALWAYS_RUN`, and `ci-ok-report.test.sh` holds the program to each shape of `if:`.
+`CI_OK_ALWAYS_RUN`; `ci-ok-report.test.sh` and `ci-workflow-rules.test.sh` hold the program to each shape of `if:`.
 
 ## The jobs that run on every change
 
 The jobs that run on every change are every job of this file but those CI_OK_EXEMPT names:
 `changes`, `shard`, `browser`, `lint`, `browser-report` and `priority-conflicts`. ci-ok passes
 only when each of them succeeded — a skipped, cancelled or absent one fails the verdict, since
-nothing else says the job ran, and a matrix job's result is the worst of its entries'. ci-ok.sh
-reads this list rather than knowing those names.
+nothing else says the job ran, and a matrix job's result is the worst of its entries'. A skip run
+is the one run on which the last five do not run, and ci-ok judges it apart (#a-skip-runs-verdict).
+ci-ok.sh reads these lists rather than knowing those names.
 
 ## The jobs outside ci-ok's accounting
 
@@ -587,6 +667,7 @@ required check wait for the other.
 `changelog-fragments` gives pull request authors warnings and never gates a merge.
 It checks out the pull request's merge commit and checks only fragments added relative to its first parent.
 It runs on a pull request's run, a draft's included, and needs no other job.
+Its first step cancels the runs of the pull request's older heads (#the-cancel-of-a-pull-requests-older-heads), and the warning step runs whatever that step concluded.
 Use `--custom Issue=pr<number>` for the filename's issue part and the `Issue` field.
 The checker finds deployment project prefixes in the repository's `legion/<KEY>-<number>` branches.
 In other fields and the body, it warns only for keys with one of those prefixes, apart from `LEGION` and the placeholder `ACME`.
@@ -1868,10 +1949,25 @@ annotations, to tell a job a runner shutdown killed from one the change broke (c
 call of runner_shutdown_kills, runner-shutdown.sh), which `checks: read` covers and the
 `checks: write` here carries, and
 the reconcile step reads this head's ci-ok check runs and PATCHes them with that scope.
-`actions: read` is the hold step's one read of this run's creation time. The checkout needs no
+`actions: read` is the hold step's one read of this run's creation time, and a skip run's verdict
+step's read of the jobs of the run whose work it found (#a-skip-runs-verdict). The checkout needs no
 `contents: read`, as `cancel-started`'s does not — this repository is public, and GitHub serves
 a public repository's git data to any valid token — and the hold step's `git ls-remote` of the
 queue's refs needs no token at all.
+
+## A skip run's verdict
+
+A skip run (#the-same-head-read-and-the-skip-run) starts no work job, so its own jobs say nothing
+of the head. ci-ok.sh reads the jobs of the run `same_head_run` names, that run's latest attempt,
+through the jobs API with this job's `actions: read`, and passes only when that run's `ci-ok`
+completed `success`, `changes` succeeded, and each job of the same-head class was skipped. It
+fails, naming that run, when that run's ci-ok ended otherwise, has not completed, or the read is
+refused at every attempt of gh-read.sh, and it fails naming a same-head job that ran on the skip
+run, whose `if:` then lost the skip term. The skip run waited behind that run in the group of its
+head, so that run's ci-ok has completed when the skip run starts. The reconcile step does not run on
+a skip run (#why-every-other-ci-ok-on-this-head-is-set-to-this-jobs-conclusion), so a failure of the
+skip run's own read never sets that run's ci-ok; and a re-run of that run that passes sets the skip
+run's ci-ok to its own conclusion.
 
 ## The job reads nothing of the tree but ci-ok.sh, ci-ok-classes.sh and the scripts they source
 
@@ -1970,7 +2066,10 @@ after the verdict, the "Judge every job of this run" step, failed. On a dispatch
 exactly refs/heads/main the step is skipped: that run's verdict is not the head's ci-ok, so it
 sets no ci-ok of the head either (the next section says why). On a merge group's first attempt
 whose verdict failed it is skipped too: the hold step ends that job, and every ci-ok posted on
-that head is failure already.
+that head is failure already. On a skip run it is skipped as well
+(`!needs.changes.outputs.same_head_run`): a skip run's verdict is that of the run at its head
+whose work it found (#a-skip-runs-verdict), so a failure of its own read must not set that run's
+ci-ok, and the head keeps one verdict, that run's.
 
 ## Why a dispatched run off main reports under names of its own
 
