@@ -40,8 +40,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
-	"math"
 	"net/http"
 	"os"
 	"strconv"
@@ -52,8 +50,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // Image is the NATS server image the daemon's NATS tests use: ghcr.io/cybermonklabs/legion/ci, the
@@ -164,12 +160,10 @@ func Main(m *testing.M) int {
 // one carries no message into the next test, though it does carry its sequence, and one whose
 // consumers were deleted first carries no consumer's position. The purge and the consumer deletes
 // in empty, the reset's one implementation, state the mechanism and name the source lines; the
-// comments elsewhere in this package point to them rather than stating it again. The reset then
-// waits until the server is done with the account's directories after those deletes, and after
-// any the previous test made itself, so the test's first create cannot lose its stream's
-// directory to them (DeleteStream). Last, the reset arms the leak check (leakcheck.go), which
-// fails t at its end for a client connection t left open on the server, and after that check
-// leaveEmpty empties the server once more, so t leaves it as it was handed over.
+// comments elsewhere in this package point to them rather than stating it again. Last, the reset
+// arms the leak check (leakcheck.go), which fails t at its end for a client connection t left open
+// on the server, and after that check leaveEmpty empties the server once more, so t leaves it as it
+// was handed over.
 func URL(t testing.TB) string {
 	t.Helper()
 	return reset(t).url
@@ -189,9 +183,6 @@ func reset(t testing.TB) *server {
 	if err := empty(t.Context(), js); err != nil {
 		t.Fatalf("%v", err)
 	}
-	// Wait out the server's cleanup after these deletes and after any the previous test made of
-	// its own: a test's first create must not meet it (DeleteStream says how it can).
-	cleanedUp(t, s)
 	// Registered before the leak check so that it runs after it, cleanups running last first: the
 	// test's own cleanups, the leak check, this, and then take's release of the server.
 	t.Cleanup(func() { leaveEmpty(t, s) })
@@ -583,121 +574,6 @@ func Connect(t testing.TB, url string, options ...nats.Option) *nats.Conn {
 		fixtureOpened(s, conn)
 	}
 	return conn
-}
-
-// DeleteStream deletes stream name from the server URL gave t, and returns once nats-server has
-// finished with the account's directories, so a create that follows cannot lose its stream's
-// directory to the delete. It fails t when either cannot be done, or when t holds no server of
-// the package.
-//
-// nats-server 2.15.1 answers a stream delete before it is done with those directories: the delete
-// starts a goroutine (server/stream.go:8926-8931, in stream.stop) that removes the account's
-// streams directory and then the account's own, each only if it is empty, so only when the deleted
-// stream was the account's last and the deleted store's own removal (filestore.go:12246) has run.
-// A create that comes before that goroutine has run can lose the streams directory between
-// os.MkdirAll finding it and making the stream's directory inside it (filestore.go:438-440): the
-// server logs "could not create storage directory - mkdir .../streams/<stream>: no such file or
-// directory" and answers the create "error creating store for stream", err_code 10049
-// (jetstream_api.go:1630-1636). The directories cannot say when the goroutine has run: an empty
-// streams directory is both what a goroutine still to run removes and what one that ran before
-// the store's removal finished leaves for good, and on a 2.15.1 server the second is the common
-// end. The goroutine itself is the fact, and the server lists it on its monitoring endpoint's
-// /stacksz until it returns (cleanedUp). nats-server 2.15.3 starts no such goroutine
-// (nats-io/nats-server 68144dbd65b5), and there the wait returns at its first read.
-func DeleteStream(t testing.TB, js jetstream.JetStream, name string) {
-	t.Helper()
-	s := heldBy(t)
-	if s == nil {
-		t.Fatalf("testnats: %s holds no NATS server of the package: take one through URL or JetStream first", t.Name())
-	}
-	// A cleanup of the test that deletes its stream runs after t's context is cancelled.
-	if err := js.DeleteStream(context.WithoutCancel(t.Context()), name); err != nil {
-		t.Fatalf("delete stream %s: %v", name, err)
-	}
-	cleanedUp(t, s)
-}
-
-// streamCleanup ends the record of a goroutine stream.stop started in a goroutine dump of
-// nats-server 2.15.1 (runtime.Stack, which /stacksz serves), followed by " in goroutine <id>".
-// The removal of the account's directories after a delete is the one goroutine stream.stop starts
-// (server/stream.go:8740-8938).
-const streamCleanup = "created by github.com/nats-io/nats-server/v2/server.(*stream).stop"
-
-// serverFrame begins each frame of nats-server's own server package in such a dump. A dump with
-// none is not the server's, and would show no cleanup whatever the server held.
-const serverFrame = "github.com/nats-io/nats-server/v2/server."
-
-// cleanedUp waits until s, the server t holds, lists no goroutine stream.stop started
-// (DeleteStream says why), for as long as the test binary's deadline leaves, less a second to
-// report in, and fails t naming what it read last when that does not happen.
-func cleanedUp(t testing.TB, s *server) {
-	t.Helper()
-	bound := time.Duration(math.MaxInt64)
-	if test, ok := t.(*testing.T); ok {
-		bound = testwait.Bounded(test, bound, time.Second)
-	}
-	var pending []string
-	var err error
-	started := time.Now()
-	if testwait.Holds(bound, testwait.Poll, func() bool {
-		pending, err = streamCleanups(s)
-		return err == nil && len(pending) == 0
-	}) {
-		return
-	}
-	if err != nil {
-		t.Fatalf("read the NATS server's goroutines to wait for its cleanup after a stream delete: %v", err)
-	}
-	t.Fatalf("the NATS server still runs %d cleanups of an account's directories after a stream delete, %s on:\n%s",
-		len(pending), time.Since(started).Round(time.Millisecond), strings.Join(pending, "\n\n"))
-}
-
-// streamCleanups reads s's goroutines from its monitoring endpoint's /stacksz and answers the
-// record of each one stream.stop started (cleanupsIn).
-func streamCleanups(s *server) ([]string, error) {
-	response, err := monitorClient.Get(s.monitor + "/stacksz")
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET %s/stacksz answered %s", s.monitor, response.Status)
-	}
-	dump, err := io.ReadAll(response.Body)
-	if err != nil {
-		return nil, fmt.Errorf("read %s/stacksz: %w", s.monitor, err)
-	}
-	cleanups, err := cleanupsIn(dump)
-	if err != nil {
-		return nil, fmt.Errorf("GET %s/stacksz: %w", s.monitor, err)
-	}
-	return cleanups, nil
-}
-
-// cleanupsIn answers the record of each goroutine stream.stop started in dump, a goroutine dump
-// as runtime.Stack writes it: records apart by a blank line, each ending in the line that names
-// what created it. It refuses a dump that holds no goroutine of nats-server's server package.
-func cleanupsIn(dump []byte) ([]string, error) {
-	var cleanups []string
-	servers := 0
-	for record := range strings.SplitSeq(string(dump), "\n\n") {
-		if !strings.HasPrefix(record, "goroutine ") {
-			continue
-		}
-		if strings.Contains(record, serverFrame) {
-			servers++
-		}
-		for line := range strings.SplitSeq(record, "\n") {
-			if line == streamCleanup || strings.HasPrefix(line, streamCleanup+" ") {
-				cleanups = append(cleanups, record)
-				break
-			}
-		}
-	}
-	if servers == 0 {
-		return nil, fmt.Errorf("the dump (%d bytes) lists no goroutine of nats-server's server package, so it cannot show a cleanup either", len(dump))
-	}
-	return cleanups, nil
 }
 
 // CreateStream creates the stream config describes on js, a client of the server URL has emptied

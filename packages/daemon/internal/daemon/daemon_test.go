@@ -2335,7 +2335,9 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 func TestRunRefusesToBootWithoutTheNotificationStream(t *testing.T) {
 	t.Parallel()
 	natsURL := workflowNATS(t)
-	testnats.DeleteStream(t, workflowJetStream(t, natsURL), "ENVOY_NOTIFICATIONS")
+	if err := workflowJetStream(t, natsURL).DeleteStream(context.Background(), "ENVOY_NOTIFICATIONS"); err != nil {
+		t.Fatalf("delete the notification stream: %v", err)
+	}
 	cfg := workflowConfig(t, natsURL)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

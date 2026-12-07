@@ -1563,7 +1563,7 @@ const (
 )
 
 // RecreateKeyValue creates the KV bucket config names in place of one the test has just deleted,
-// once nats-server has finished with the account's directories after that delete, and returns it.
+// and returns it.
 //
 // nats-server answers a stream delete before it is done with the account's directories: a
 // goroutine of its own then removes the account's streams directory, which it can only do once
