@@ -271,8 +271,6 @@ has merged and `gh pr view <n> -R <owner>/<repo> --json baseRefName` reads the d
 `compare/<merge commit>...<head>`, says the rest.
 Decide a head whose base moved, parent integration and stacked work included, by **A head whose base
 moved** in the shared daemon prompt.
-A parent's pass naming no base commit, or one without a needed child's merge, goes back to `testing`
-(`implementing` where no tester step comes before acceptance).
 A later base commit that carries no needed child's merge asks for no new round.
 A merge of the base by itself restarts no phase.
 File a child for a parent's code fix.
