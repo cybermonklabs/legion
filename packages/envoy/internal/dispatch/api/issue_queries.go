@@ -2221,6 +2221,30 @@ func (s *server) loadIssueWithProgress(ctx context.Context, q queryer, key strin
 	return issue, progress, nil
 }
 
+// queueIssueRead queues on b loadIssue's two statements for key, the issue's row and its external
+// links (issueRowStatementAt, issueExternalLinksStatement), and fills into from them as b's Send
+// reads their results, as loadIssue reads them. A key no issue carries fails Send with the row's
+// pgx.ErrNoRows, as loadIssue answers it. It is for a write that reads its issue in a round trip
+// it shares with other statements of its transaction (ownerIssueRead).
+func queueIssueRead(ctx context.Context, b *store.WriteBatch, key string, into *model.Issue) {
+	b.Queue("", issueRowStatementAt(ctx), issueReadArguments(ctx, key)...).QueryRow(func(row pgx.Row) error {
+		issue, _, err := scanIssueRow(row)
+		if err != nil {
+			return err
+		}
+		*into = issue
+		return nil
+	})
+	b.Queue("", issueExternalLinksStatement, key).Query(func(rows pgx.Rows) error {
+		links, err := scanExternalLinks(rows)
+		if err != nil {
+			return err
+		}
+		into.ExternalLinks = links
+		return nil
+	})
+}
+
 // issueChildrenStatement reads the issue's direct children, $1 its key, each with a rollup over
 // its whole subtree (the child itself included, every status): done/total counts and the newest
 // updated_at. The recursive walk uses `union` with parentDepthCap, so it terminates even if a

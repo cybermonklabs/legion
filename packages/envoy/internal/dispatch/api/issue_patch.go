@@ -831,7 +831,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// first write, and only by a write that appends the event.
 	ownerBefore := before
 	if changed || input.ExternalLinks != nil {
-		if ownerBefore, err = s.ownerIssueRead(ctx, tx, key, before); err != nil {
+		if _, ownerBefore, err = s.ownerIssueRead(ctx, tx, key, &before); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -950,8 +950,10 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// took (appendedIssueLastSeq, model.IssueEventPayload.WithOwnerLastSeq) rather than counted
 	// here. A close's closed_at is its first stamp here, the start of its transaction: the stamp
 	// queued before the status event below is the row's final one, which that event's insert and
-	// the response take.
-	after, err := s.loadIssue(ctx, tx, key)
+	// the response take. The event records the issue as the owner reads it before and after the
+	// write, whoever writes, and the answer gives after, the writer's own read: ownerIssueRead
+	// reads the two together, in one round trip of the write's window while a project is private.
+	after, ownerAfter, err := s.ownerIssueRead(ctx, tx, key, nil)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -962,13 +964,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// What the write changed, the issue's ancestors, and, for a status or an assignee move, whose
 	// Inbox rows it can move. A retitle keeps the issue's child_of and blocked_by edges but moves
 	// the excerpt they show, so it names their targets; a blocked_by change moves the count of
-	// each blocker it added or removed, so it names those. The event records the issue as the owner
-	// reads it before and after the write (ownerIssueRead), whoever writes; the answer gives after,
-	// the writer's own read.
-	ownerAfter, err := s.ownerIssueRead(ctx, tx, key, after)
-	if err != nil {
-		return issueWriteResult{}, err
-	}
+	// each blocker it added or removed, so it names those.
 	changedFields := issueChangedFields(ownerBefore, ownerAfter)
 	edgeChanges, err := issueEdgeChanges(ctx, tx, ownerBefore, ownerAfter, slices.Contains(changedFields, "title"))
 	if err != nil {
