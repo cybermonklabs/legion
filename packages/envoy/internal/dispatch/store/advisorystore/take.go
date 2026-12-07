@@ -253,6 +253,14 @@ func LockMergeWindowPostBudget(installation string) Take {
 	return take(&MergeWindowPostBudget, Exclusive, Transaction, installation, MergeWindowPostBudgetNamespace, installation)
 }
 
+// InExecMode answers t sent with pgx.QueryExecModeExec, and its Unlock the same: one round trip
+// that names no prepared statement, for a connection whose statement cache a reset empties, or
+// that the caller closes next, where a cached statement would be prepared for one use.
+func (t Take) InExecMode() Take {
+	t.args = append([]any{pgx.QueryExecModeExec}, t.args...)
+	return t
+}
+
 func (t Take) Exec(ctx context.Context, q Execer) (pgconn.CommandTag, error) {
 	a := newAttempt(t)
 	tag, err := q.Exec(a.context(ctx), t.statement.sql, t.args...)
