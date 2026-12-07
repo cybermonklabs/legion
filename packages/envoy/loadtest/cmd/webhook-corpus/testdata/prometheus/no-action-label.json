@@ -1,0 +1,32 @@
+{
+  "status": "success",
+  "data": {
+    "resultType": "vector",
+    "result": [
+      {"metric": {"route": "github", "event": "check_run", "hook": "1000001", "le": "4096"}, "value": [1796601600, "0"]},
+      {"metric": {"route": "github", "event": "check_run", "hook": "1000001", "le": "16384"}, "value": [1796601600, "5210"]},
+      {"metric": {"route": "github", "event": "check_run", "hook": "1000001", "le": "65536"}, "value": [1796601600, "8102"]},
+      {"metric": {"route": "github", "event": "check_run", "hook": "1000001", "le": "262144"}, "value": [1796601600, "8371"]},
+      {"metric": {"route": "github", "event": "check_run", "hook": "1000001", "le": "1048576"}, "value": [1796601600, "8386"]},
+      {"metric": {"route": "github", "event": "check_run", "hook": "1000001", "le": "+Inf"}, "value": [1796601600, "8386"]},
+      {"metric": {"route": "github", "event": "pull_request", "hook": "1000001", "le": "4096"}, "value": [1796601600, "0"]},
+      {"metric": {"route": "github", "event": "pull_request", "hook": "1000001", "le": "16384"}, "value": [1796601600, "12"]},
+      {"metric": {"route": "github", "event": "pull_request", "hook": "1000001", "le": "65536"}, "value": [1796601600, "240"]},
+      {"metric": {"route": "github", "event": "pull_request", "hook": "1000001", "le": "262144"}, "value": [1796601600, "279"]},
+      {"metric": {"route": "github", "event": "pull_request", "hook": "1000001", "le": "1048576"}, "value": [1796601600, "282"]},
+      {"metric": {"route": "github", "event": "pull_request", "hook": "1000001", "le": "+Inf"}, "value": [1796601600, "282"]},
+      {"metric": {"route": "github", "event": "push", "hook": "1000001", "le": "4096"}, "value": [1796601600, "3"]},
+      {"metric": {"route": "github", "event": "push", "hook": "1000001", "le": "16384"}, "value": [1796601600, "180"]},
+      {"metric": {"route": "github", "event": "push", "hook": "1000001", "le": "65536"}, "value": [1796601600, "204"]},
+      {"metric": {"route": "github", "event": "push", "hook": "1000001", "le": "262144"}, "value": [1796601600, "206"]},
+      {"metric": {"route": "github", "event": "push", "hook": "1000001", "le": "1048576"}, "value": [1796601600, "206"]},
+      {"metric": {"route": "github", "event": "push", "hook": "1000001", "le": "+Inf"}, "value": [1796601600, "206"]},
+      {"metric": {"route": "slack", "event": "event_callback", "hook": "slack", "le": "4096"}, "value": [1796601600, "1"]},
+      {"metric": {"route": "slack", "event": "event_callback", "hook": "slack", "le": "16384"}, "value": [1796601600, "3"]},
+      {"metric": {"route": "slack", "event": "event_callback", "hook": "slack", "le": "65536"}, "value": [1796601600, "3"]},
+      {"metric": {"route": "slack", "event": "event_callback", "hook": "slack", "le": "262144"}, "value": [1796601600, "3"]},
+      {"metric": {"route": "slack", "event": "event_callback", "hook": "slack", "le": "1048576"}, "value": [1796601600, "3"]},
+      {"metric": {"route": "slack", "event": "event_callback", "hook": "slack", "le": "+Inf"}, "value": [1796601600, "3"]}
+    ]
+  }
+}

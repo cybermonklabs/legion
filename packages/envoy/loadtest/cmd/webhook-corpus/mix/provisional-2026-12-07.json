@@ -1,0 +1,76 @@
+{
+  "provisional": true,
+  "reading": "Provisional, built 2026-12-07 from three readings: the webhook relay's request sizes of 2026-11-30 to 2026-12-07, the hook inventory's reading of the listener's log lines of 2026-12-07T11:16:37Z, and the check-run and check-suite lists of the last 50 commits of main of cybermonklabs/legion in testdata/ratio (read 2026-12-07T13:15:16Z to 13:17:51Z).",
+  "about": [
+    "This mix is provisional. It stands until the listener's webhook series by route, event, action and hook have a reading in production; the mix builder (webhook-corpus mix) then makes the mix from that reading, and this file is replaced.",
+    "Shares. Each pair's share is of all deliveries, GitHub's and Slack's. Slack holds 3,663 of the 7 days' 12,896,602 deliveries from 2026-11-30T08:00Z (12,892,939 from GitHub): its share is 3,663 / 12,896,602.",
+    "Of GitHub's, 9% publish (the intake measurements' reading). Their shares by event and action are the hook inventory's reading: the distinct deliveries of the listener's 'github published' log lines in 24 one-minute windows, one each hour from 2026-12-06T11:30Z to 2026-12-07T10:30Z, 2,338 deliveries of 27 pairs, every one from the App legion-envoy's webhook. A pair's 'published' basis is its count there.",
+    "That reading's issues status_changed (2 of the 2,338) is left out: octokit/webhooks holds no schema for it at the pinned commit, so no derived payload of it can be checked. The other 26 pairs share the 9% by their counts over 2,336.",
+    "The other 91% are the deliveries that publish nothing, which the listener does not log. They are check_run and check_suite in the ratio that testdata/ratio gives: its 8,386 check runs of 50 heads are 8,386 created and 8,386 completed deliveries, its 1,553 check suites of the App github-actions are 1,553 check_suite completed deliveries, and its 50 heads are 50 check_suite requested deliveries, one for the suite GitHub makes on each head for legion-envoy, which holds checks: write. A pair's 'ratio' basis is its count there, of 18,375. [inference: no reading gives the events of the deliveries that do not publish; the records of the CI state bucket keep the latest observation of each check and no delivery; GitHub's page 'Webhook events and payloads' sends check_suite requested only to an App with write access, for its own suites.]",
+    "So a GitHub pair's share is (12,892,939 / 12,896,602) * (0.09 * published / 2,336 + 0.91 * ratio / 18,375), rounded to 8 places.",
+    "Slack's one pair is event_callback with the inner event reaction_added, the one published Slack body with an inner event (internal/intake/receiver/testdata/slack/event_callback.json). [inference: no reading gives the inner event types of Slack's deliveries.]",
+    "Body sizes, GitHub. The relay reads a request with its headers: p50 15.1 KB, p99 67 to 68 KB, a mean of 17,902 and 18,313 bytes in the two largest hours of 2026-11-30, 3,172 requests above 512 KiB in the 7 days (0.025%), the largest 13,976,537 bytes. The histogram is of body bytes: each reading less 485 bytes, the request line and header lines of GitHub's documented example delivery (internal/intake/receiver/testdata/github-headers.txt, its first head, with CRLF line ends). So p50 is 14,615 bytes, p99 67,015, the share above 524,288 bytes 0.025%, the largest 13,976,052, and the two means 17,417 and 17,828. [inference: KB read as 1,000 bytes, p99 as 67,500 bytes of request; the points at 4,096, 8,192, 12,288, 20,480, 32,768, 49,152, 131,072, 262,144 and 2,097,152 bytes are chosen so that the histogram's mean, 17,853 bytes, is near those two; no reading gives them.]",
+    "Body sizes, Slack. None above 13,262 bytes and a mean of 5,722, taken as body sizes with the headers left in. [inference: the points at 1,024 and 8,192 bytes are chosen so that the histogram's mean is 5,709 bytes; no reading gives them.]",
+    "A bucket's share is the share of deliveries whose body is at most its le bytes, as in a Prometheus histogram; within a bucket the sizes spread evenly."
+  ],
+  "routes": [
+    {
+      "route": "github",
+      "body_bytes": [
+        {"le": 4096, "share": 0},
+        {"le": 8192, "share": 0.1},
+        {"le": 12288, "share": 0.35},
+        {"le": 14615, "share": 0.5},
+        {"le": 20480, "share": 0.82},
+        {"le": 32768, "share": 0.96},
+        {"le": 49152, "share": 0.984},
+        {"le": 67015, "share": 0.99},
+        {"le": 131072, "share": 0.997},
+        {"le": 262144, "share": 0.9993},
+        {"le": 524288, "share": 0.99975},
+        {"le": 2097152, "share": 0.99995},
+        {"le": 13976052, "share": 1}
+      ]
+    },
+    {
+      "route": "slack",
+      "body_bytes": [
+        {"le": 1024, "share": 0},
+        {"le": 8192, "share": 0.82},
+        {"le": 13262, "share": 1}
+      ]
+    }
+  ],
+  "pairs": [
+    {"route": "github", "event": "check_run", "action": "completed", "share": 0.43618018, "basis": {"published": 545, "ratio": 8386}},
+    {"route": "github", "event": "check_run", "action": "created", "share": 0.41518871, "basis": {"ratio": 8386}},
+    {"route": "github", "event": "check_suite", "action": "completed", "share": 0.07688863, "basis": {"ratio": 1553}},
+    {"route": "github", "event": "workflow_run", "action": "in_progress", "share": 0.01209417, "basis": {"published": 314}},
+    {"route": "github", "event": "workflow_run", "action": "requested", "share": 0.0119401, "basis": {"published": 310}},
+    {"route": "github", "event": "workflow_run", "action": "completed", "share": 0.01186307, "basis": {"published": 308}},
+    {"route": "github", "event": "push", "action": "", "share": 0.00793439, "basis": {"published": 206}},
+    {"route": "github", "event": "pull_request", "action": "edited", "share": 0.0060856, "basis": {"published": 158}},
+    {"route": "github", "event": "pull_request_review_comment", "action": "created", "share": 0.00550785, "basis": {"published": 143}},
+    {"route": "github", "event": "pull_request_review", "action": "submitted", "share": 0.00469901, "basis": {"published": 122}},
+    {"route": "github", "event": "pull_request", "action": "synchronize", "share": 0.00285022, "basis": {"published": 74}},
+    {"route": "github", "event": "check_suite", "action": "requested", "share": 0.00247549, "basis": {"ratio": 50}},
+    {"route": "github", "event": "issue_comment", "action": "created", "share": 0.00238802, "basis": {"published": 62}},
+    {"route": "github", "event": "pull_request", "action": "closed", "share": 0.00061626, "basis": {"published": 16}},
+    {"route": "github", "event": "merge_group", "action": "destroyed", "share": 0.00050071, "basis": {"published": 13}},
+    {"route": "github", "event": "pull_request", "action": "dequeued", "share": 0.0004622, "basis": {"published": 12}},
+    {"route": "github", "event": "merge_group", "action": "checks_requested", "share": 0.00038516, "basis": {"published": 10}},
+    {"route": "github", "event": "issue_comment", "action": "deleted", "share": 0.00030813, "basis": {"published": 8}},
+    {"route": "github", "event": "pull_request", "action": "enqueued", "share": 0.00030813, "basis": {"published": 8}},
+    {"route": "github", "event": "pull_request", "action": "opened", "share": 0.00030813, "basis": {"published": 8}},
+    {"route": "github", "event": "pull_request_review", "action": "edited", "share": 0.00019258, "basis": {"published": 5}},
+    {"route": "github", "event": "issue_comment", "action": "edited", "share": 0.00011555, "basis": {"published": 3}},
+    {"route": "github", "event": "pull_request", "action": "labeled", "share": 0.00011555, "basis": {"published": 3}},
+    {"route": "github", "event": "pull_request", "action": "review_requested", "share": 0.00007703, "basis": {"published": 2}},
+    {"route": "github", "event": "pull_request_review", "action": "dismissed", "share": 0.00007703, "basis": {"published": 2}},
+    {"route": "github", "event": "issues", "action": "closed", "share": 0.00003852, "basis": {"published": 1}},
+    {"route": "github", "event": "issues", "action": "edited", "share": 0.00003852, "basis": {"published": 1}},
+    {"route": "github", "event": "issues", "action": "opened", "share": 0.00003852, "basis": {"published": 1}},
+    {"route": "github", "event": "pull_request", "action": "ready_for_review", "share": 0.00003852, "basis": {"published": 1}},
+    {"route": "slack", "event": "event_callback", "action": "reaction_added", "share": 0.00028403, "basis": {"slack": 3663, "all": 12896602}}
+  ]
+}
