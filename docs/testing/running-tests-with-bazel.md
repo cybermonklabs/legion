@@ -30,7 +30,7 @@ To make a change to a file run a check, make the file an input of the check's te
 `.github/ci-notes/ci.md`, "How the changes job selects jobs and targets with Bazel", says how the selection works; each point below says where one kind of check goes.
 
 1. **A Go test or package:** run `bazel run //:gazelle`, which writes each package's `go_test` target, `<dir>_test`.
-   Gazelle puts nothing in a test's `data` but `glob(["testdata/**"])`, so a test that reads any other file at run time (a fixture of another package, a migration, a tree walk) names that file in its `data`, with `# keep` after the label.
+   The `go_test` macro (`bazel/go/defs.bzl`) adds the package's own files (`:all_files`) and `//:bazel_pins` to the test's `data`, and Gazelle writes `glob(["testdata/**"])`, so a test names in its `data` only each file outside its package that it reads at run time (a fixture of another package, a migration, a tree walk), with `# keep` after the label.
 
 2. **A Bun test (`*.test.ts`, `*.test.tsx`):** a `bun_test` (`bazel/bun/defs.bzl`) in the package's `BUILD.bazel`, named `bun_test` (`bun_test_<lane>` for a second run the job reports on its own).
    Its `srcs` are the test files, and its `data` names every other file the tests read.
