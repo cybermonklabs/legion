@@ -1,0 +1,596 @@
+#!/usr/bin/env bash
+# The two checks that the shard plan spreads over the `shard (<entry>)` jobs of
+# .github/workflows/ci.yaml and that no one of those jobs can make alone: the comparison of the
+# full-lane shard targets' row ids, and the count of the arm64 shards' database skips. Each is a
+# step of every shard job that owes it an item, under one rule: the step checks its own entry's
+# items first; it acts only once it sees every item the run owes; it never waits for another job;
+# and it takes each other entry's item from the newest attempt in which that entry's job ran. So
+# among the jobs that end success, the one whose upload completes last always acts, and neither
+# check needs a job of its own on the verdict's path.
+#
+#   .github/scripts/shard-owed.sh rows
+#   .github/scripts/shard-owed.sh skip-item
+#   .github/scripts/shard-owed.sh skips
+#
+# Who runs it: each shard job of ci.yaml, after "Compare the daily test results with the cache"
+# and before "Stop the cache reader and collect its request record", so the one Bazel invocation
+# a step makes still reads the remote cache. `rows` runs at the step "Compare the full-lane shard
+# targets' row ids" of every entry, after the step "Keep this entry's browser row lists" uploaded
+# the entry's lists as browser-rows-<entry>-<attempt>. `skip-item` runs at the step "Keep this
+# entry's counted invocations" of each arm64 entry, before the upload of
+# skip-count-<entry>-<attempt>, and `skips` at the step "Count the database skips of the arm64
+# shards' Go tests" of each arm64 entry, after that upload.
+#
+# It reads everything from the environment, never from an argument:
+#   ENTRY               the job's plan entry, such as x86-64-3 or arm64-1;
+#   RUNNER_TEMP         which holds the run's plan, shard-plan/shard-plan.json, each group's labels
+#                       in the file its labels_file names
+#                       (`tools/bazelci/cmd/bazel-shards/plan.go#writePlan`), and the job's own
+#                       results, bazel-results/<configuration>-0000/ (bep.json, manifest.json,
+#                       testlogs/);
+#   RUN_OUTCOME         for `skips`: the outcome of the job's step "Run this entry's configuration
+#                       groups";
+#   AUDIT               not empty: the step's one `bazel run` adds --config=audit, as the run's
+#                       other Bazel invocations do;
+#   GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT
+#                       for the reads of the run, and JOB_TIMEOUT_MINUTES for gh-read.sh's wait.
+#
+# The owed set. `rows`: each label //packages/dispatch:e2e_full_shard_<n> of a group of the plan's
+# shard entries, with the entry that holds it. Its item is its two row lists,
+# shard-<n>.selection.jsonl and shard-<n>.ran.jsonl (packages/dispatch/e2e/shard-reporter.ts),
+# in its entry's artifact browser-rows-<entry>-<attempt>, wherever the upload's layout put them.
+# `skips`: each arm64 entry of the plan's shard entries that holds a group of a counted
+# configuration, one of those `tools/bazelci/cmd/bazel-shards/report.go#skipSuites` counts, named
+# once below, so the same list decides the owed set and the item. Its item is its artifact
+# skip-count-<entry>-<attempt>. An entry that owes nothing, and an owed set that is empty (an
+# ordinary pull request holds the full lane back), print one line that says so and exit 0, with
+# no read of the run.
+#
+# `skip-item` copies, of the job's own results, the invocation <configuration>-0000 of each
+# counted configuration ENTRY holds a group of, and nothing else, into $RUNNER_TEMP/skip-count/,
+# which the upload after it keeps. An entry with no counted group copies nothing.
+#
+# Its own items first. `rows` and `skips` read this attempt's jobs, then the run's artifacts, each
+# list every page, through `.github/scripts/gh-read.sh#gh_read`. The jobs are read first, so a job
+# that ends without its item between the two reads is read as still open. `rows` then downloads its
+# own entry's artifact of this attempt, and needs it to hold both lists of each full-lane target
+# ENTRY holds: it reads the upload and never the job's results, so an upload that leaves out one
+# target's lists fails here, and this holds when one entry holds every full-lane target too.
+# `skips` needs the run to list its own entry's artifact of this attempt. An own item that is
+# absent or cannot be read fails the step, with an ::error:: line naming it, when the target that
+# owes it passed (the label's testSummary in its group's bep.json says PASSED or FLAKY, a pass the
+# cache served included) or, for `skips`, when RUN_OUTCOME is success. Otherwise a ::notice:: line
+# names it and says that the target's own result decides, and the step goes on. So a job that ends
+# success has uploaded every item it owes.
+#
+# The other items: the newest attempt, the rule of #7184's `rows` mode. An entry's item is its
+# artifact of this attempt, which only this attempt's run of its job can make, or one of an earlier
+# attempt created at or after the started_at that this attempt's jobs list gives the job
+# `shard (<entry>)`, where that job has started (in_progress or completed). A job that a re-run of
+# failed jobs carried keeps its earlier attempt's started_at in that list (run 42468236584: a leg
+# at attempt 6 carries attempt 1's), so its earlier item counts; a job that ran again has a new
+# one, so only its new item counts. Of several, the highest attempt and then the highest id; an
+# expired artifact is none. `rows` downloads each other entry's item that the run lists, and a
+# target is seen only where that item holds both its lists: a listed artifact without them leaves
+# the target not seen. An owed entry whose job this attempt's jobs list does not hold is a failed
+# read of the jobs, and fails the step naming it.
+#
+# When it acts. Only when it sees every owed item. Otherwise it names each item it did not see,
+# with its job's status, compares or counts nothing, does not wait, and exits 0, but for an item
+# whose job completed with the conclusion success, which fails the step, naming it: that job was
+# carried from an earlier attempt and runs no own step in this one (S16 of #7184). An item whose
+# job ended otherwise gets a notice that the job's own result decides the run.
+#
+# Acting, `rows` copies every owed target's two lists, as the run's artifacts hold them, into one
+# directory, its own entry's from the copy its own check downloaded and the others' from their
+# downloads, with cp -R, so a directory in a list's place reaches leg-rows.ts and is named there,
+# and runs //packages/dispatch:e2e_leg_rows (packages/dispatch/e2e/tools/leg-rows.ts, over
+# `packages/dispatch/e2e/leg-rows.ts#legRowFaults`) over it and shard-1 to shard-<n>. Two entries
+# that act at once judge the same lists. `skips` checks that each owed entry's item, its own copy
+# in $RUNNER_TEMP/skip-count and each download, holds the invocation <configuration>-0000 of each
+# counted configuration the plan gives that entry a group of, and fails naming the entry, the item
+# and the invocation it lacks. It then places each item in <dir>/bazel-results-shard-<entry>-<a>/,
+# <a> being the attempt of the origin in its invocations' manifest.json, and runs bazel-shards'
+# report-skips over that directory, the command browser-report ran, so the count fails where it
+# failed there, with the same names. A listed item that cannot be downloaded or read fails the
+# step, naming it. After its one `bazel run` the step collects that invocation, rows-0000 or
+# skips-0000, into the job's own results with .github/actions/setup-bazel/collect-invocation.sh.
+# Its status is the bazel run's, and a failed collect fails it too. A step that does not act runs
+# no Bazel and collects nothing.
+#
+# Each list read is one `gh api --paginate`, each attempt bounded by `timeout 30`, as #7184's reads
+# of the same routes were: at thirty jobs to a page, the five pages of the 122 jobs of run
+# 46179591750 answered in 19 s together. Each download is the artifact's zip by its id, each
+# attempt bounded by `timeout 120`, unzipped into a directory of its own; the size of a
+# skip-count item is not measured yet.
+#
+# Run from anywhere: .github/scripts/shard-owed.sh rows|skip-item|skips
+# Its tests are .github/scripts/shard-owed.test.sh.
+set -euo pipefail
+shopt -s inherit_errexit
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=.github/scripts/gh-read.sh
+source "$script_dir/gh-read.sh"
+# The root of the checkout: `bazel run` and collect-invocation.sh run there, and report-skips reads
+# its --configurations from there.
+cd "$script_dir/../.."
+
+# The configurations whose database skips report-skips counts
+# (`tools/bazelci/cmd/bazel-shards/report.go#skipSuites`).
+counted_configurations=(arm64-envoy arm64-race-4200)
+full_lane_label='^//packages/dispatch:e2e_full_shard_([1-9][0-9]*)$'
+
+usage() {
+  echo "::error::shard-owed.sh takes one mode: .github/scripts/shard-owed.sh rows, which compares" \
+    "the full-lane shard targets' row ids, .github/scripts/shard-owed.sh skip-item, which keeps" \
+    "this entry's counted invocations for its upload, or .github/scripts/shard-owed.sh skips," \
+    "which counts the arm64 shards' database skips. It was given: $*"
+  exit 1
+}
+[ "$#" -eq 1 ] || usage "$@"
+case $1 in
+  rows | skip-item | skips) mode=$1 ;;
+  *) usage "$@" ;;
+esac
+
+# need <variable>...: refuses, naming the first that is empty or unset.
+need() {
+  local name
+  for name in "$@"; do
+    if [ -z "${!name:-}" ]; then
+      echo "::error::shard-owed.sh $mode needs $name in its environment"
+      exit 1
+    fi
+  done
+}
+need ENTRY RUNNER_TEMP
+if [ "$mode" != skip-item ]; then
+  need GH_TOKEN GITHUB_REPOSITORY GITHUB_RUN_ID GITHUB_RUN_ATTEMPT
+  if ! [[ $GITHUB_RUN_ATTEMPT =~ ^[1-9][0-9]*$ ]]; then
+    echo "::error::GITHUB_RUN_ATTEMPT is '$GITHUB_RUN_ATTEMPT', not a run attempt"
+    exit 1
+  fi
+  attempt=$GITHUB_RUN_ATTEMPT
+fi
+[ "$mode" != skips ] || need RUN_OUTCOME
+
+is_counted() {
+  local configuration
+  for configuration in "${counted_configurations[@]}"; do
+    [ "$1" != "$configuration" ] || return 0
+  done
+  return 1
+}
+
+plan="$RUNNER_TEMP/shard-plan/shard-plan.json"
+# One line per group of the plan's shard entries: its entry, architecture, configuration and
+# labels file.
+if ! groups=$(jq -r '.shard[] | .entry as $entry | .architecture as $architecture
+    | .groups[] | [$entry, $architecture, .configuration, .labels_file] | @tsv' "$plan"); then
+  echo "::error::shard-owed.sh cannot read the run's shard plan, $plan"
+  exit 1
+fi
+
+if [ "$mode" = skip-item ]; then
+  out="$RUNNER_TEMP/skip-count"
+  mkdir -p "$out"
+  kept=0
+  while IFS=$'\t' read -r entry _ configuration _; do
+    if [ "$entry" != "$ENTRY" ] || ! is_counted "$configuration"; then
+      continue
+    fi
+    invocation="$RUNNER_TEMP/bazel-results/$configuration-0000"
+    if [ -d "$invocation" ]; then
+      cp -R "$invocation" "$out/"
+      echo "kept $configuration-0000 of shard ($ENTRY)'s results in $out, for its upload"
+      kept=$((kept + 1))
+    else
+      echo "::notice::shard ($ENTRY) holds a group of $configuration, and its results hold no" \
+        "$configuration-0000 to keep, so its upload lacks it and the skip count names it"
+    fi
+  done <<<"$groups"
+  if [ "$kept" -eq 0 ]; then
+    echo "shard ($ENTRY) keeps no invocation for the skip count: it holds no group of a counted" \
+      "configuration (${counted_configurations[*]}) whose invocation its results hold"
+  fi
+  exit 0
+fi
+
+# The owed set, in the plan's order: owed_entries, each entry that owes an item; for `rows`,
+# targets_of[<entry>], the numbers n of its full-lane targets, with target_configuration[<n>], the
+# configuration of the group that holds it; for `skips`, configurations_of[<entry>], its counted
+# configurations.
+owed_entries=()
+declare -A targets_of=() target_configuration=() configurations_of=()
+while IFS=$'\t' read -r entry architecture configuration labels_file; do
+  [ -n "$entry" ] || continue
+  if [ "$mode" = rows ]; then
+    labels="$(dirname "$plan")/$labels_file"
+    if [ ! -f "$labels" ]; then
+      echo "::error::the run's shard plan gives shard ($entry) a group of $configuration whose" \
+        "labels are in $labels, and there is no such file"
+      exit 1
+    fi
+    while IFS= read -r label; do
+      if [[ $label =~ $full_lane_label ]]; then
+        [ -n "${targets_of[$entry]:-}" ] || owed_entries+=("$entry")
+        targets_of[$entry]+="${targets_of[$entry]:+ }${BASH_REMATCH[1]}"
+        target_configuration[${BASH_REMATCH[1]}]=$configuration
+      fi
+    done < "$labels"
+  elif [ "$architecture" = arm64 ] && is_counted "$configuration"; then
+    [ -n "${configurations_of[$entry]:-}" ] || owed_entries+=("$entry")
+    configurations_of[$entry]+="${configurations_of[$entry]:+ }$configuration"
+  fi
+done <<<"$groups"
+
+if [ "${#owed_entries[@]}" -eq 0 ]; then
+  if [ "$mode" = rows ]; then
+    echo "no shard entry of the run's plan holds a full-lane shard target" \
+      "(//packages/dispatch:e2e_full_shard_<n>), so no row lists are owed and none are compared:" \
+      "this run holds the full lane back"
+  else
+    echo "no arm64 shard entry of the run's plan holds a group of a counted configuration" \
+      "(${counted_configurations[*]}), so no skip count is owed and none is made: this run holds" \
+      "those suites back"
+  fi
+  exit 0
+fi
+owes=false
+for entry in "${owed_entries[@]}"; do
+  [ "$entry" != "$ENTRY" ] || owes=true
+done
+if [ "$owes" != true ]; then
+  if [ "$mode" = rows ]; then
+    echo "shard ($ENTRY) holds no full-lane shard target, so it owes no row lists and compares" \
+      "none: each entry that holds one compares them"
+  else
+    echo "shard ($ENTRY) holds no group of a counted configuration" \
+      "(${counted_configurations[*]}), so it owes no skip count item and counts nothing: each" \
+      "arm64 entry that holds one counts them"
+  fi
+  exit 0
+fi
+if [ "$mode" = rows ]; then
+  prefix=browser-rows
+  # Every owed target's number, in numeric order.
+  numbers=()
+  for entry in "${owed_entries[@]}"; do
+    read -ra entry_numbers <<<"${targets_of[$entry]}"
+    numbers+=("${entry_numbers[@]}")
+  done
+  mapfile -t numbers < <(printf '%s\n' "${numbers[@]}" | sort -n)
+else
+  prefix=skip-count
+fi
+
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+
+# read_list <what> <route> <filter> <name>: every page of the route, each through the filter,
+# into $scratch/<name>.json as one array. A list GitHub refused at every attempt fails the step.
+read_list() {
+  if ! gh_read timeout 30 gh api --paginate "$2" --jq "$3" > "$scratch/$4.jsonl"; then
+    echo "::error::GitHub refused $1 (GET $2) at every attempt gh-read.sh made: a failed read" \
+      "of the run, not a failed row or count"
+    exit 1
+  fi
+  jq -s . "$scratch/$4.jsonl" > "$scratch/$4.json"
+}
+read_list "this attempt's jobs" \
+  "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$attempt/jobs?per_page=30" \
+  '.jobs[] | {name, status, conclusion, started_at}' jobs
+read_list "the run's artifacts" \
+  "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
+  '.artifacts[] | {id, name, created_at, expired}' artifacts
+
+# choose <entry> <job JSON|null>: the entry's item, as the artifact's JSON with its attempt
+# added, or nothing: its artifact of this attempt, or, given its job, one of an earlier attempt
+# that the header's rule takes.
+choose() {
+  jq -c --arg prefix "$prefix-$1-" --argjson attempt "$attempt" --argjson job "$2" '
+    [.[] | select(.expired == false and (.name | startswith($prefix)))
+      | (.name | ltrimstr($prefix)) as $a | select($a | test("^[0-9]+$"))
+      | .attempt = ($a | tonumber)
+      | select(.attempt == $attempt or (.attempt < $attempt and $job != null
+          and ($job.status == "in_progress" or $job.status == "completed")
+          and $job.started_at != null and .created_at >= $job.started_at))]
+    | max_by([.attempt, .id]) // empty' "$scratch/artifacts.json"
+}
+
+# download <artifact JSON> <directory>: the artifact's zip by its id, unzipped into the
+# directory, which is its own. Where it cannot, it sets download_failure and fails.
+download() {
+  local name id zip
+  name=$(jq -r .name <<<"$1")
+  id=$(jq -r .id <<<"$1")
+  zip="$scratch/zips/$id.zip"
+  mkdir -p "$scratch/zips"
+  # gh_read hands on the command's stdout through a shell variable, which drops a zip's NUL bytes,
+  # so the command writes the zip itself.
+  # shellcheck disable=SC2016
+  if ! gh_read bash -c 'timeout 120 gh api "$1" > "$2"' bash \
+    "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" "$zip"; then
+    download_failure="GitHub refused the download of $name (id $id) at every attempt gh-read.sh made"
+    return 1
+  fi
+  mkdir -p "$2"
+  if ! unzip -q "$zip" -d "$2"; then
+    download_failure="$name (id $id) downloaded as nothing unzip can read"
+    return 1
+  fi
+  echo "downloaded $name (id $id) into a directory of its own: $(find "$2" -type f | wc -l) files"
+}
+
+# lists_in <directory> <n>: whether the directory holds both row lists of target n, once each,
+# file or not: it sets selection_path[<n>] and ran_path[<n>], or list_fault to what keeps them.
+declare -A selection_path=() ran_path=()
+lists_in() {
+  local name found count
+  local -a paths=()
+  list_fault=''
+  for name in "shard-$2.selection.jsonl" "shard-$2.ran.jsonl"; do
+    found=$(find "$1" -name "$name")
+    count=$(grep -c . <<<"$found" || true)
+    if [ "$count" -eq 1 ]; then
+      paths+=("$found")
+    elif [ "$count" -eq 0 ]; then
+      list_fault+="${list_fault:+, }no $name"
+    else
+      list_fault+="${list_fault:+, }$count paths named $name"
+    fi
+  done
+  [ -z "$list_fault" ] || return 1
+  selection_path[$2]=${paths[0]}
+  ran_path[$2]=${paths[1]}
+}
+
+# target_status <n>: the testSummary overallStatus of target n in its group's bep.json, or
+# nothing where that file holds none.
+target_status() {
+  local bep="$RUNNER_TEMP/bazel-results/${target_configuration[$1]}-0000/bep.json"
+  [ -f "$bep" ] || return 0
+  jq -r --arg label "//packages/dispatch:e2e_full_shard_$1" \
+    'select(.id.testSummary.label == $label) | .testSummary.overallStatus // empty' "$bep" \
+    2> /dev/null | tail -n 1 || true
+}
+
+# Its own items. own_failed counts those whose absence fails the step; unseen holds one line per
+# owed item not seen, `<entry> <what>`.
+own_item=$(choose "$ENTRY" null)
+own_name="$prefix-$ENTRY-$attempt"
+own_failed=0
+unseen=()
+if [ "$mode" = rows ]; then
+  own_dir=''
+  if [ -z "$own_item" ]; then
+    why="the run lists no $own_name"
+  else
+    own_dir="$scratch/items/$own_name"
+    if ! download "$own_item" "$own_dir"; then
+      why=$download_failure
+      own_dir=''
+    fi
+  fi
+  read -ra own_numbers <<<"${targets_of[$ENTRY]}"
+  for n in "${own_numbers[@]}"; do
+    label="//packages/dispatch:e2e_full_shard_$n"
+    if [ -n "$own_dir" ]; then
+      if lists_in "$own_dir" "$n"; then
+        echo "$label: its two row lists are in this job's upload, $own_name"
+        continue
+      fi
+      why="$own_name holds $list_fault"
+    fi
+    status=$(target_status "$n")
+    unseen+=("$ENTRY the row lists of $label (this job, whose target's result is ${status:-not in its results})")
+    case $status in
+      PASSED | FLAKY)
+        echo "::error::$label passed ($status in this job's results), and its row lists" \
+          "shard-$n.selection.jsonl and shard-$n.ran.jsonl cannot be read from this job's upload:" \
+          "$why. A target that passes owes them to the comparison of the full-lane shard targets'" \
+          "row ids"
+        own_failed=$((own_failed + 1))
+        ;;
+      *)
+        echo "::notice::the row lists of $label cannot be read from this job's upload ($why)," \
+          "and the target did not pass (${status:-no result in the BEP}): its own" \
+          "result decides the run, so this step does not fail for it"
+        ;;
+    esac
+  done
+elif [ -n "$own_item" ]; then
+  echo "shard ($ENTRY): the run lists its skip count item, $own_name"
+else
+  unseen+=("$ENTRY the skip count item $own_name (this job; its run's outcome $RUN_OUTCOME)")
+  if [ "$RUN_OUTCOME" = success ]; then
+    echo "::error::shard ($ENTRY) ran its configuration groups with the outcome success, and the" \
+      "run lists no $own_name, the item of its counted invocations it owes to the count of the" \
+      "arm64 shards' database skips"
+    own_failed=1
+  else
+    echo "::notice::the run lists no $own_name, and shard ($ENTRY) ran its configuration groups" \
+      "with the outcome $RUN_OUTCOME: its own result decides the run, so this step does not fail" \
+      "for it"
+  fi
+fi
+[ "$own_failed" -eq 0 ] || exit 1
+
+# Every owed entry's job must be in the read; then select each other entry's item.
+declare -A job_of=() item_of=() item_dir=()
+absent=0
+for entry in "${owed_entries[@]}"; do
+  job_of[$entry]=$(jq -c --arg name "shard ($entry)" 'map(select(.name == $name)) | first // empty' \
+    "$scratch/jobs.json")
+  if [ -z "${job_of[$entry]}" ]; then
+    echo "::error::shard ($entry) owes an item by the run's plan, and this attempt's jobs list" \
+      "holds no job of that name: a failed read of the jobs, so this step decides nothing"
+    absent=$((absent + 1))
+  fi
+done
+[ "$absent" -eq 0 ] || exit 1
+for entry in "${owed_entries[@]}"; do
+  [ "$entry" != "$ENTRY" ] || continue
+  item_of[$entry]=$(choose "$entry" "${job_of[$entry]}")
+  if [ -z "${item_of[$entry]}" ]; then
+    if [ "$mode" = rows ]; then
+      read -ra entry_numbers <<<"${targets_of[$entry]}"
+      for n in "${entry_numbers[@]}"; do
+        unseen+=("$entry the row lists of //packages/dispatch:e2e_full_shard_$n (the run lists no $prefix-$entry-<attempt> this step takes)")
+      done
+    else
+      unseen+=("$entry the skip count item $prefix-$entry-<attempt>")
+    fi
+    continue
+  fi
+  [ "$mode" = rows ] || continue
+  name=$(jq -r .name <<<"${item_of[$entry]}")
+  item_dir[$entry]="$scratch/items/$name"
+  if ! download "${item_of[$entry]}" "${item_dir[$entry]}"; then
+    echo "::error::$download_failure: shard ($entry)'s item, which this step cannot read"
+    exit 1
+  fi
+  read -ra entry_numbers <<<"${targets_of[$entry]}"
+  for n in "${entry_numbers[@]}"; do
+    lists_in "${item_dir[$entry]}" "$n" ||
+      unseen+=("$entry the row lists of //packages/dispatch:e2e_full_shard_$n ($name holds $list_fault)")
+  done
+done
+
+if [ "${#unseen[@]}" -gt 0 ]; then
+  carried=0
+  waits=()
+  for line in "${unseen[@]}"; do
+    entry=${line%% *}
+    what=${line#* }
+    if [ "$entry" = "$ENTRY" ]; then
+      waits+=("$what")
+      continue
+    fi
+    status=$(jq -r .status <<<"${job_of[$entry]}")
+    conclusion=$(jq -r '.conclusion // "none"' <<<"${job_of[$entry]}")
+    started=$(jq -r '.started_at // "unknown"' <<<"${job_of[$entry]}")
+    expected="$prefix-$entry-$attempt"
+    [ "$attempt" -eq 1 ] || expected+=", or an earlier attempt's created at or after $started"
+    if [ "$status" != completed ]; then
+      waits+=("$what, from shard ($entry), $status")
+    elif [ "$conclusion" = success ]; then
+      echo "::error::shard ($entry) completed with the conclusion success without $what" \
+        "(expected $expected): a job that a re-run carried from an earlier attempt runs no own" \
+        "step in this one, so this step fails for it"
+      carried=$((carried + 1))
+    else
+      echo "::notice::shard ($entry) ended with the conclusion $conclusion without $what" \
+        "(expected $expected): its own result decides the run, so this step does not fail for it"
+    fi
+  done
+  if [ "${#waits[@]}" -gt 0 ]; then
+    joined=$(printf '%s; ' "${waits[@]}")
+    echo "::notice::this step does not see every owed item, so it acts on none and does not" \
+      "wait: the step of the entry whose upload completes last acts. Not seen: ${joined%; }"
+  fi
+  [ "$carried" -eq 0 ] || exit 1
+  exit 0
+fi
+
+audit=()
+[ -z "${AUDIT:-}" ] || audit=(--config=audit)
+
+# finish <invocation> <the bazel run's status>: collects the step's invocation into the job's own
+# results, and exits with the bazel run's status, or with the collect's where only that failed.
+finish() {
+  local collected=0
+  CACHE_JOB="shard-$ENTRY" CACHE_INVOCATION=$1 bash .github/actions/setup-bazel/collect-invocation.sh ||
+    collected=$?
+  if [ "$collected" -ne 0 ]; then
+    echo "::error::the collect of this step's Bazel invocation, $1, into shard ($ENTRY)'s" \
+      "results failed (exit $collected)"
+  fi
+  [ "$2" -eq 0 ] || exit "$2"
+  exit "$collected"
+}
+
+if [ "$mode" = rows ]; then
+  item_of[$ENTRY]=$own_item
+  lists="$scratch/lists"
+  mkdir "$lists"
+  for entry in "${owed_entries[@]}"; do
+    item_label=$(jq -r '"\(.name) (id \(.id), attempt \(.attempt))"' <<<"${item_of[$entry]}")
+    echo "shard ($entry): $item_label, for e2e_full_shard_${targets_of[$entry]// /, e2e_full_shard_}"
+  done
+  legs=()
+  for n in "${numbers[@]}"; do
+    cp -R "${selection_path[$n]}" "$lists/shard-$n.selection.jsonl"
+    cp -R "${ran_path[$n]}" "$lists/shard-$n.ran.jsonl"
+    legs+=("shard-$n")
+  done
+  status=0
+  bazel run --config=ci "${audit[@]}" //packages/dispatch:e2e_leg_rows -- "$lists" "${legs[@]}" ||
+    status=$?
+  finish rows-0000 "$status"
+fi
+
+# skips: each item, its own entry's from the job's own copy, must hold each owed invocation.
+item_dir[$ENTRY]="$RUNNER_TEMP/skip-count"
+declare -A item_name=([$ENTRY]="$own_name (this job's $RUNNER_TEMP/skip-count)")
+for entry in "${owed_entries[@]}"; do
+  [ "$entry" != "$ENTRY" ] || continue
+  item_name[$entry]=$(jq -r .name <<<"${item_of[$entry]}")
+  item_dir[$entry]="$scratch/items/${item_name[$entry]}"
+  if ! download "${item_of[$entry]}" "${item_dir[$entry]}"; then
+    echo "::error::$download_failure: shard ($entry)'s item, which this step cannot read"
+    exit 1
+  fi
+done
+lacking=0
+for entry in "${owed_entries[@]}"; do
+  for configuration in ${configurations_of[$entry]}; do
+    if [ ! -d "${item_dir[$entry]}/$configuration-0000" ]; then
+      echo "::error::shard ($entry)'s item ${item_name[$entry]} lacks the invocation" \
+        "$configuration-0000 of the group of $configuration that the run's plan gives that entry," \
+        "so the count cannot read that group"
+      lacking=$((lacking + 1))
+    fi
+  done
+done
+[ "$lacking" -eq 0 ] || exit 1
+
+# origin_attempt <directory> <item>: sets item_attempt to the attempt every invocation's origin
+# in the item names, or fails naming the item.
+origin_attempt() {
+  local manifest found
+  item_attempt=''
+  for manifest in "$1"/*/manifest.json; do
+    [ -f "$manifest" ] || continue
+    found=$(jq -r '.origin.attempt' "$manifest" 2> /dev/null) || found=''
+    if ! [[ $found =~ ^[1-9][0-9]*$ ]]; then
+      echo "::error::$2: ${manifest#"$1"/} names no attempt in its origin, so where the count" \
+        "reads it from cannot be told"
+      return 1
+    fi
+    if [ -n "$item_attempt" ] && [ "$found" != "$item_attempt" ]; then
+      echo "::error::$2: its invocations' origins name attempt $item_attempt and attempt $found"
+      return 1
+    fi
+    item_attempt=$found
+  done
+  if [ -z "$item_attempt" ]; then
+    echo "::error::$2 holds no invocation's manifest.json, so its attempt cannot be read"
+    return 1
+  fi
+}
+results="$scratch/results"
+mkdir "$results"
+for entry in "${owed_entries[@]}"; do
+  origin_attempt "${item_dir[$entry]}" "${item_name[$entry]}" || exit 1
+  placed="bazel-results-shard-$entry-$item_attempt"
+  mkdir "$results/$placed"
+  cp -R "${item_dir[$entry]}/." "$results/$placed/"
+  echo "shard ($entry): ${item_name[$entry]}, placed as $placed"
+done
+status=0
+bazel run --config=ci "${audit[@]}" //tools/bazelci/cmd/bazel-shards -- report-skips \
+  --plan "$plan" --configurations .github/ci/configurations.json --results "$results" ||
+  status=$?
+finish skips-0000 "$status"

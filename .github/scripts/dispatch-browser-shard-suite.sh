@@ -35,9 +35,10 @@
 # and check, the record) read and write under $RUNNER_TEMP, as they did in a job's step: here
 # that is the test's own $TEST_TMPDIR.
 #
-# It fails where its blob report holds results for more or fewer rows than the count its run
-# printed, as well as where its Playwright run or the file store's check fails; a failed run keeps
-# its own status.
+# At its end, after the file store's check, it checks its own outputs with
+# .github/scripts/dispatch-browser-own-check.sh: its blob report, its two row lists and the count
+# it printed, against the rows that blob holds. The target fails where the Playwright run or that
+# check failed, and ends on the run's own status where the run failed.
 #
 # Run from packages/dispatch under bazel test, through dispatch-browser-target.sh:
 #   bazel test --config=ci <the flags of .github/ci/configurations.json's x86-64-browser-full> \
@@ -226,8 +227,7 @@ esac
 # at once under `set -e` and pipefail, before the row count and the sampler's readings
 # below are written. The `||` writes the status and lets the pipeline succeed. Each side
 # of a pipeline is its own subshell, so a variable set in the left-hand one does not
-# survive it, which is why the status goes into a file; the script exits on it at the end,
-# or on the row check below where the run passed.
+# survive it, which is why the status goes into a file; the script exits on it at the end.
 rm -f "$RUNNER_TEMP/suite-status"
 { bunx playwright test --config e2e/playwright.config.ts $projects $lane_grep $lane_files --shard=$shard/$legs --workers 4 \
     --reporter=list,blob,json,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts --output "$out/test-results" 2>&1 ||
@@ -239,32 +239,10 @@ kill "$sampler" 2>/dev/null || true
 # `merge-reports` sees zips alone.
 sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$RUNNER_TEMP/playwright-log.txt" |
   tail -n 1 > "$out/rows/shard-$shard.txt"
-# The rows of the blob report, held to that count: a row is a test that has an `onTestEnd` event
-# in the zip's report.jsonl, Playwright's own event stream, counted once by its testId whatever
-# its outcome, so a retried row is one row and a skipped or failed row is a row. The leg fails
-# where the two differ, where the blob report is missing or cannot be read, and where the run
-# printed no count, and the one line it prints is the proof test.log keeps
-# (.github/ci-notes/dispatch-browser.md#why-a-shard-or-alone-leg-counts-the-rows-of-its-blob-report).
-# unzip and jq are the browser image's.
-blob=$PLAYWRIGHT_BLOB_OUTPUT_DIR/$PLAYWRIGHT_BLOB_OUTPUT_NAME
-count=$out/rows/shard-$shard.txt
-printed=$(cat "$count")
-reported=$(unzip -p "$blob" report.jsonl |
-  jq -n '[inputs | select(.method == "onTestEnd") | .params.test.testId] | unique | length') || reported=
-rows_status=1
-if [ -z "$reported" ]; then
-  echo "::error::rows: $blob is missing or cannot be read; $count holds ${printed:-no count}"
-elif [ -z "$printed" ]; then
-  echo "::error::rows: $blob holds results for $reported rows; $count holds no count, since the run printed no 'Running N tests' line"
-elif [ "$reported" -ne "$printed" ]; then
-  echo "::error::rows: $blob holds results for $reported rows; $count holds $printed, the count the run printed; they differ"
-else
-  echo "rows: $blob holds results for $reported rows; $count holds $printed, the count the run printed"
-  rows_status=0
-fi
 # The sampler's two readings, titled with this leg so a run's notices say which leg each is from,
 # then what the run left behind, kept under the leg's record. After the suite and before the exit
-# below, so a failed run or a failed row check still keeps them.
+# below, so this leg still ends on the suite's own status, or on its own check's where the suite
+# passed.
 title="shard $shard"
 [ "$lane" != references ] || title="shard $shard references"
 "$root/.github/scripts/dispatch-browser-samples.sh" report "$RUNNER_TEMP/dispatch-e2e-record" "$title"
@@ -273,7 +251,9 @@ cp -R "$RUNNER_TEMP/dispatch-e2e-record" "$out/record"
 # After the run: a write the stacks made that grew the store's collection fails the leg
 # (.github/ci-notes/dispatch-browser.md#why-the-file-store-is-checked-again-after-the-browser-step).
 (cd "$root" && timeout 120 packages/envoy/internal/tests3/one-collection.sh check dispatch-e2e-objects "$RUNNER_TEMP/weed.log")
-# A failed run ends the leg on its own status, so the row check never turns it green; a run that
-# passed ends it on the row check's.
-[ "$status" -ne 0 ] || status=$rows_status
+# Last, the own check of what this leg wrote (the header says what it reads), whatever the
+# suite's status: a suite that failed keeps its own status, and one that passed takes the check's.
+own=0
+"$root/.github/scripts/dispatch-browser-own-check.sh" "$out" "shard-$shard" || own=$?
+[ "$status" -ne 0 ] || status=$own
 exit "$status"

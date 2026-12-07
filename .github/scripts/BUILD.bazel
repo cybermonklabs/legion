@@ -807,10 +807,11 @@ harness_test(
 
 # Job test: what every Dispatch browser target runs before its leg: the placement of its binaries,
 # dashboard and contracts' dist, the refusal of a connection limit the store does not count, the
-# JSON report it names; the reporters the shard and alone legs run and the row check each makes of
-# its blob report, over real Playwright blob reports; and the row check the embedder, multiprocess
-# and visual legs make of each run against the `--list` of its selection, over real Playwright
-# output, the visual leg through the real e2e/visual-run.sh (stand-in bun, bunx, docker and weed).
+# JSON report it names; the reporters the shard and alone legs run and the own check each runs at
+# its end of its blob report against the count it printed (dispatch-browser-own-check.sh), over
+# real Playwright blob reports; and the row check the embedder, multiprocess and visual legs make
+# of each run against the `--list` of its selection, over real Playwright output, the visual leg
+# through the real e2e/visual-run.sh (stand-in bun, bunx, docker and weed).
 harness_test(
     name = "dispatch_browser_target_test",
     src = "dispatch-browser-target.test.sh",
@@ -819,6 +820,7 @@ harness_test(
         "dispatch-browser-embedder-suite.sh",
         "dispatch-browser-list-rows.sh",
         "dispatch-browser-multiprocess-suite.sh",
+        "dispatch-browser-own-check.sh",
         "dispatch-browser-shard-suite.sh",
         "dispatch-browser-target.sh",
         "dispatch-browser-visual-suite.sh",
@@ -855,6 +857,43 @@ harness_test(
         "testdata/browser-list-rows/skip.txt",
         "testdata/browser-list-rows/skip-colour.txt",
     ],
+)
+
+# Job test: the own check each shard and alone browser target makes of its outputs at its end,
+# over real blob reports. It reads them with packages/dispatch's Playwright, run by the pinned Bun's
+# bunx, from the install the target places in the checkout from @bun_deps where the checkout has
+# none (bun_checkout, bazel/tools/defs.bzl): the harness runs in the checkout, outside the
+# sandbox, and the install's inputs decide which Playwright that is.
+harness_test(
+    name = "dispatch_browser_own_check_test",
+    src = "dispatch-browser-own-check.test.sh",
+    checkout = True,
+    data = glob(["testdata/dispatch-browser-own-check/**"]) + [
+        "dispatch-browser-own-check.sh",
+        "test-lib.sh",
+        "//:bun_frozen_install_inputs",
+    ],
+    tags = ["no-sandbox"],
+    tools = [
+        "bun",
+        "bun_checkout",
+    ],
+)
+
+# The rows comparison and database skip gate of each shard entry, with stand-in GitHub, Bazel and
+# cache collector. The row comparison runs the real Bun CLI; the normal harness copy needs no
+# workspace install. arm64's test/test pattern holds this target through :all.
+harness_test(
+    name = "shard_owed_test",
+    src = "shard-owed.test.sh",
+    data = glob(["testdata/shard-owed/**"]) + [
+        "gh-read.sh",
+        "shard-owed.sh",
+        "test-lib.sh",
+        "//.github/actions/setup-bazel:all_files",
+        "//packages/dispatch:e2e_leg_rows",
+    ],
+    tools = ["bun"],
 )
 
 # Job test: the browser lane's memory and CPU sampler.
@@ -1816,8 +1855,10 @@ exports_files(
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",
         "dispatch-browser-embedder-suite.sh",
+        "dispatch-browser-leg-rows.sh",
         "dispatch-browser-list-rows.sh",
         "dispatch-browser-multiprocess-suite.sh",
+        "dispatch-browser-own-check.sh",
         "dispatch-browser-reading-flake-rate.sh",
         "dispatch-browser-reading-row-durations.sh",
         "dispatch-browser-report.sh",
@@ -1847,6 +1888,7 @@ exports_files(
         "release-push.sh",
         "repo-paths.sh",
         "runner-shutdown.sh",
+        "shard-owed.sh",
         "testcontainers_links.py",
         "tool-fallback-final-state.sh",
         "tool-fallback-installed-versions.sh",

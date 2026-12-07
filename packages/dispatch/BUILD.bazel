@@ -418,6 +418,7 @@ _SHARDS = 6
             ":e2e-bin/dispatch",
             ":e2e_dashboard",
             ":e2e_data",
+            "//.github/scripts:dispatch-browser-own-check.sh",
             "//.github/scripts:dispatch-browser-samples.sh",
             "//.github/scripts:dispatch-browser-shard-record.sh",
             "//.github/scripts:dispatch-browser-shard-suite.sh",
@@ -460,6 +461,7 @@ _SHARDS = 6
             ":e2e_data",
             "//.github/scripts:dispatch-browser-alone-record.sh",
             "//.github/scripts:dispatch-browser-alone-suite.sh",
+            "//.github/scripts:dispatch-browser-own-check.sh",
             "//.github/scripts:dispatch-browser-samples.sh",
         ],
         directory = "packages/dispatch",
@@ -649,6 +651,23 @@ sh_binary(
         "//bazel/tools:with_tools",
     ] + _REPORT_TOOLS.data,
     env = _REPORT_TOOLS.env,
+)
+
+# Each shard entry that sees every full-lane target's uploaded row lists compares their row ids.
+# Unlike the report merger this tool imports no package, so it needs the pinned Bun but no install.
+_LEG_ROWS_TOOLS = tool_attributes(["bun"])
+
+sh_binary(
+    name = "e2e_leg_rows",
+    srcs = ["//.github/scripts:dispatch-browser-leg-rows.sh"],
+    data = [
+        "e2e/leg-rows.ts",
+        "e2e/tools/leg-rows.ts",
+        "//:bazel_pins",
+        "//bazel/tools:with_tools",
+    ] + _LEG_ROWS_TOOLS.data,
+    env = _LEG_ROWS_TOOLS.env,
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # The e2e harness and the API modules it imports, which the typechecks of the docs site and of

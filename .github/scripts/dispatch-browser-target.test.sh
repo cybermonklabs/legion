@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests for .github/scripts/dispatch-browser-target.sh, what every Dispatch browser target runs
 # before its leg, for the suites the browser targets run through it: the reporters of the shard
-# and alone suites and the row check each makes of its blob report, and the row check that the
-# embedder, multiprocess and visual suites make of each Playwright run against the `--list` of its
+# and alone suites and the own check each runs at its end of its blob report against the count it
+# printed (.github/scripts/dispatch-browser-own-check.sh), and the row check that the embedder,
+# multiprocess and visual suites make of each Playwright run against the `--list` of its
 # declared selection; and the class case: every browser target that configurations.json names
 # makes the row comparison of its kind.
 #
@@ -14,10 +15,23 @@
 # the stand-in Playwright writes the report where PLAYWRIGHT_JSON_OUTPUT_FILE names it only when
 # `json` is a reporter it was given, as Playwright does. It writes the blob report the same way,
 # when `blob` is one, and that report is a real one Playwright 1.64.1 wrote, printed beside the
-# list reporter's output of the same run (testdata/browser-rows/README.md), so the row check is
+# list reporter's output of the same run (testdata/browser-rows/README.md), so the own check is
 # held to Playwright's own format. What it prints for the other three suites, a run's output and a
 # `--list`'s, is real Playwright output too (testdata/browser-list-rows/README.md). The visual
 # suite's cases run the real e2e/visual-run.sh, with Bun's and Docker's parts stood in for.
+#
+# The shard and alone suites' cases run the real .github/scripts/dispatch-browser-own-check.sh over
+# what the stand-in run wrote: that blob report, the count the suite wrote and, for a shard leg,
+# the shard reporter's two row lists. The stand-in's merge-reports writes the rows of the blob
+# reports it is given as a JSON report's stats, all under `expected` since the own check reads only
+# their sum: a row each test with an `onTestEnd` event in a zip's report.jsonl, counted once by its
+# testId, as Playwright's stats count each row once whatever its outcome and its retries (real
+# Playwright 1.64.1 gives retried.zip 3 expected, 1 flaky and 2 skipped, and failed.zip 3
+# expected, 1 unexpected and 2 skipped). It writes them to PLAYWRIGHT_JSON_OUTPUT_FILE where that
+# is set, else to PLAYWRIGHT_JSON_OUTPUT_NAME, as Playwright's json reporter does, so a check that
+# let the target's PLAYWRIGHT_JSON_OUTPUT_FILE through would write over the leg's
+# playwright-report.json. The own check over real Playwright is
+# .github/scripts/dispatch-browser-own-check.test.sh's.
 #
 # The class case's members are every //packages/dispatch:e2e_* pattern of each pattern set of
 # .github/ci/configurations.json whose from starts with dispatch-browser/ or dispatch-browser-pr/,
@@ -54,7 +68,7 @@ checkout() {
   cp "$script_dir/dispatch-browser-target.sh" "$script_dir/dispatch-browser-shard-suite.sh" \
     "$script_dir/dispatch-browser-alone-suite.sh" "$script_dir/dispatch-browser-embedder-suite.sh" \
     "$script_dir/dispatch-browser-multiprocess-suite.sh" "$script_dir/dispatch-browser-visual-suite.sh" \
-    "$script_dir/dispatch-browser-list-rows.sh" "$root/.github/scripts/"
+    "$script_dir/dispatch-browser-list-rows.sh" "$script_dir/dispatch-browser-own-check.sh" "$root/.github/scripts/"
   cp "$repo_root/packages/dispatch/e2e/visual-run.sh" "$root/packages/dispatch/e2e/"
   chmod +x "$root/packages/dispatch/e2e/visual-run.sh"
   for binary in broker dev-oidc-issuer dispatch natsd requestseed; do
@@ -171,11 +185,15 @@ listings="$script_dir/testdata/browser-list-rows"
 # and a stand-in Playwright, which bunx runs, `bun run <script> --` runs as package.json's script
 # would, and docker runs as e2e/visual-run.sh's container would. The stand-in Playwright appends
 # each call to $STAND_IN_CALLS: how it was run, the variables of the environment that pick a
-# multiprocess run's rows, and its arguments. A `--list` prints $STAND_IN_LIST, and a
-# `merge-reports` writes the JSON report. A run records its arguments in $STAND_IN_ARGS, writes the
-# JSON report where Playwright would when `json` is among its reporters, copies $STAND_IN_BLOB where
-# the blob report goes when `blob` is among them and $STAND_IN_BLOB is not empty, prints
-# $STAND_IN_LOG as Playwright's output and exits $STAND_IN_STATUS. A run or a `--list` that carries
+# multiprocess run's rows, and its arguments. A `--list` prints $STAND_IN_LIST. A `merge-reports`
+# of a directory that holds blob reports writes their rows as the JSON report's stats, as this
+# file's header says, and writes nothing and fails where one of them cannot be read; of one that
+# holds none, as the multiprocess cases' runs write none, it writes `{"suites": []}`. A run records
+# its arguments in $STAND_IN_ARGS, writes the JSON report where Playwright would when `json` is
+# among its reporters, copies $STAND_IN_BLOB where the blob report goes when `blob` is among them
+# and $STAND_IN_BLOB is not empty, writes the shard reporter's two row lists where it is sharded and
+# DISPATCH_E2E_LEG_ROWS_DIR names a directory, prints $STAND_IN_LOG as Playwright's output and
+# exits $STAND_IN_STATUS. A run or a `--list` that carries
 # `--grep-invert=row 3` prints what real Playwright printed for that filter instead
 # (filtered.txt and list-filtered.txt). The docker stand-in prints none.txt, every row skipped,
 # where no DISPATCH_E2E_VISUAL_SEED reaches the container, as each row of visual.e2e.ts skips
@@ -213,7 +231,20 @@ case " $* " in
     exit 0
     ;;
   " merge-reports "*)
-    echo '{"suites": []}' > "$PLAYWRIGHT_JSON_OUTPUT_FILE"
+    blobs=${*: -1}
+    rows=0
+    for blob in "$blobs"/*.zip; do
+      [ -f "$blob" ] || continue
+      events=$(unzip -p "$blob" report.jsonl) || exit 1
+      blob_rows=$(jq -n '[inputs | select(.method == "onTestEnd") | .params.test.testId] | unique | length' \
+        <<< "$events") || exit 1
+      rows=$((rows + blob_rows))
+      read_any=true
+    done
+    report='{"suites": []}'
+    [ -z "${read_any:-}" ] ||
+      report="{\"stats\": {\"expected\": $rows, \"unexpected\": 0, \"flaky\": 0, \"skipped\": 0}}"
+    echo "$report" > "${PLAYWRIGHT_JSON_OUTPUT_FILE:-$PLAYWRIGHT_JSON_OUTPUT_NAME}"
     exit 0
     ;;
 esac
@@ -227,6 +258,16 @@ for argument in "$@"; do
       if [[ $reporters == *,blob,* && -n $STAND_IN_BLOB ]]; then
         mkdir -p "$PLAYWRIGHT_BLOB_OUTPUT_DIR"
         cp "$STAND_IN_BLOB" "$PLAYWRIGHT_BLOB_OUTPUT_DIR/$PLAYWRIGHT_BLOB_OUTPUT_NAME"
+      fi
+      ;;
+    --shard=*)
+      shard=${argument#--shard=}
+      if [ -n "${DISPATCH_E2E_LEG_ROWS_DIR:-}" ]; then
+        mkdir -p "$DISPATCH_E2E_LEG_ROWS_DIR"
+        for list in selection ran; do
+          printf '["chromium","e2e/rows.e2e.ts","row %s"]\n' 1 2 3 4 5 6 \
+            > "$DISPATCH_E2E_LEG_ROWS_DIR/shard-${shard%/*}.$list.jsonl"
+        done
       fi
       ;;
   esac
@@ -314,14 +355,14 @@ suite_cases() {
   check "exits 0" "$(is "$status" 0)"
   check "names json among the reporters, beside list and blob" \
     "$(contains "$(cat "$root/args.txt")" "^--reporter=$reporters$")"
-  check "writes the JSON report at the top of the test's undeclared outputs" \
+  check "writes the JSON report at the top of the test's undeclared outputs, which the own check leaves as the run wrote it" \
     "$(is "$(cat "$outputs/playwright-report.json" 2>/dev/null)" '{"suites": []}')"
   check "writes its blob report there too, named for the leg" \
     "$(contains "$(cat "$root/args.txt")" "^blob=$blob$")"
   check "keeps the traces of failed rows there" "$(contains "$(cat "$root/args.txt")" "^$outputs/test-results$")"
   check "writes the row count it printed" "$(is "$(cat "$count")" 6)"
-  check "prints the report's rows and the count, equal, with their files: a retried row is one row, a skipped row a row" \
-    "$(contains "$out" "^rows: $blob holds results for 6 rows; $count holds 6, the count the run printed$")"
+  check "the own check reads the report's rows against the count, equal, with their files: a retried row is one row, a skipped row a row" \
+    "$(contains "$out" "^leg $leg: read $blob (6 rows) against $count (6 printed)$")"
   check "keeps its record" "$(is "$([ -d "$outputs/record" ] && echo kept)" kept)"
 
   echo "case: the $suite leg's blob report holds one row fewer than the count it printed"
@@ -330,40 +371,42 @@ suite_cases() {
   run_suite "$root" "$root/log.txt" "$fixtures/retried.zip" 0 "$suite" "$@"
   check "fails" "$(is "$status" 1)"
   check "names both numbers and both files" \
-    "$(contains "$out" "^::error::rows: $blob holds results for 6 rows; $count holds 7, the count the run printed; they differ$")"
+    "$(contains "$out" "^::error::leg $leg blob report $blob holds 6 rows, against 7 printed in $count$")"
   check "keeps its record all the same" "$(is "$([ -d "$outputs/record" ] && echo kept)" kept)"
 
   echo "case: the $suite leg's run wrote no blob report"
   leg_checkout missing
   run_suite "$root" "$fixtures/retried.txt" "" 0 "$suite" "$@"
   check "fails" "$(is "$status" 1)"
-  check "names the missing report and the count" \
-    "$(contains "$out" "^::error::rows: $blob is missing or cannot be read; $count holds 6$")"
+  check "names the missing report" \
+    "$(contains "$out" "^::error::leg $leg is missing its blob report $blob$")"
 
   echo "case: the $suite leg's blob report is no zip"
   leg_checkout unreadable
   run_suite "$root" "$fixtures/retried.txt" "$fixtures/retried.txt" 0 "$suite" "$@"
   check "fails" "$(is "$status" 1)"
   check "names the report it cannot read" \
-    "$(contains "$out" "^::error::rows: $blob is missing or cannot be read; $count holds 6$")"
+    "$(contains "$out" "^::error::leg $leg cannot read its blob report $blob$")"
 
   echo "case: the $suite leg's run printed no count"
   leg_checkout no-count
   : > "$root/log.txt"
   run_suite "$root" "$root/log.txt" "$fixtures/retried.zip" 0 "$suite" "$@"
   check "fails" "$(is "$status" 1)"
-  check "says so, with the report's rows" \
-    "$(contains "$out" "^::error::rows: $blob holds results for 6 rows; $count holds no count, since the run printed no 'Running N tests' line$")"
+  check "says it cannot read its count back" \
+    "$(contains "$out" "^::error::leg $leg cannot read its own count back from $count$")"
 
   echo "case: a failed run of the $suite leg keeps its own status"
   leg_checkout failed
   run_suite "$root" "$fixtures/failed.txt" "$fixtures/failed.zip" 1 "$suite" "$@"
-  check "exits 1, the run's own status, though the row check passed" "$(is "$status" 1)"
+  check "exits 1, the run's own status, though the own check passed" "$(is "$status" 1)"
   check "counts the failed row as a row" \
-    "$(contains "$out" "^rows: $blob holds results for 6 rows; $count holds 6, the count the run printed$")"
+    "$(contains "$out" "^leg $leg: read $blob (6 rows) against $count (6 printed)$")"
   leg_checkout interrupted
   run_suite "$root" "$fixtures/retried.txt" "" 130 "$suite" "$@"
-  check "an interrupted run with no blob report exits 130, its own status, not the row check's 1" "$(is "$status" 130)"
+  check "an interrupted run with no blob report exits 130, its own status, not the own check's 1" "$(is "$status" 130)"
+  check "and the own check still ran, naming the blob report it lacks" \
+    "$(contains "$out" "^::error::leg $leg is missing its blob report $blob$")"
 }
 
 suite_cases shard shard-1 'list,blob,json,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts' 1 full 1012 6
