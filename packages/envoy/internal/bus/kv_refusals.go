@@ -54,60 +54,93 @@ func refusedAfterOn[T any](kv KeyValue, subjects func() []string, call func() (T
 
 // writtenOn is refusedAfterOn for send, a write of one key through the legacy handle (Put,
 // PutString, Create, Update, Delete, Purge), sent again while the server answers that no stream
-// took it (sentAgainWhileNoStream): for up to kv's noStreamWait from the first send
+// took it (sentAgainWhileNoStream): for up to kv's noStreamLimit from the first send
 // (RequestTimeout, the JetStream wait every production handle is opened with), no send again
-// starting within noStreamMargin of that span's end (noStreamSpan). The legacy handle's calls take
-// no context, so the send in flight when the span ends runs out its own wait, nats.go's own sends
+// starting within noStreamMargin of that span's end. The span is armed only once the first send
+// draws that answer, so a write the stream takes arms none. The legacy handle's calls take no
+// context, so the send in flight when the span ends runs out its own wait, nats.go's own sends
 // again included, and such a write costs at most about two RequestTimeouts. The refusal of the
 // key's subject is read around the whole of it: a write whose last send the server left unanswered
 // names the refusal after that send's own wait (refusedAfterOn).
 func writtenOn[T any](kv KeyValue, subjects func() []string, send func() (T, error)) (T, error) {
-	span, cancel := kv.noStreamSpan(context.Background())
-	defer cancel()
-	return sentAgainOn(kv, span, subjects, send)
+	return refusedAfterOn(kv, subjects, func() (T, error) {
+		started := time.Now()
+		value, err := send()
+		if !isNoStreamResponse(err) {
+			return value, err
+		}
+		span, cancel := context.WithDeadline(context.Background(), started.Add(kv.noStreamLimit()))
+		defer cancel()
+		return sentAgainOn(kv, span, value, err, send)
+	})
 }
 
 // writtenWithin is writtenOn for a write through the jetstream handle under its caller's context
 // (CreateWithin, UpdateWithin, PutWithin, DeleteWithin): sent again within caller and kv's
-// noStreamWait, each send under a context that ends noStreamMargin before that span does, and so
-// before caller's deadline, and at once when caller is canceled. nats.go sends no request once
-// that context has ended, its own sends again included (nats.go v1.55.0
+// noStreamLimit (noStreamDeadline), each send under a context that ends noStreamMargin before that
+// span does, and so before caller's deadline, and at once when caller is canceled. nats.go sends no
+// request once that context has ended, its own sends again included (nats.go v1.55.0
 // jetstream/publish.go:281-287). So while the lag of a deadline's timer stays under
 // noStreamMargin, no part of a write its caller has given up on is sent after the caller's
 // deadline, and none after the caller canceled; a request already on the wire still reaches the
-// server. Each method reads the answer as it did before writes were sent again (tooLarge,
-// kvAnswer, legacyAnswer), a send whose context ended answering that end.
+// server. The span's own context is armed only once the first send draws "no response from
+// stream". Each method reads the answer returned as the answer of one send (tooLarge, kvAnswer,
+// legacyAnswer), a send whose context ended answering that end.
 func writtenWithin[T any](kv KeyValue, caller context.Context, subjects func() []string, send func(context.Context) (T, error)) (T, error) {
-	span, cancel := kv.noStreamSpan(caller)
-	defer cancel()
-	deadline, _ := span.Deadline()
-	sends, cancelSends := context.WithDeadline(span, deadline.Add(-noStreamMargin))
+	deadline := kv.noStreamDeadline(caller)
+	sends, cancelSends := context.WithDeadline(caller, deadline.Add(-noStreamMargin))
 	defer cancelSends()
-	return sentAgainOn(kv, span, subjects, func() (T, error) { return send(sends) })
+	return refusedAfterOn(kv, subjects, func() (T, error) {
+		value, err := send(sends)
+		if !isNoStreamResponse(err) {
+			return value, err
+		}
+		span, cancel := context.WithDeadline(caller, deadline)
+		defer cancel()
+		return sentAgainOn(kv, span, value, err, func() (T, error) { return send(sends) })
+	})
 }
 
-// noStreamSpan is the span a write of kv's that no stream took is sent again over (writtenOn,
-// writtenWithin): caller, ended after kv's noStreamWait, RequestTimeout when zero. It runs on the
-// wall clock, as the legacy handle's own wait does (RequestTimeout).
-func (kv KeyValue) noStreamSpan(caller context.Context) (context.Context, context.CancelFunc) {
-	wait := kv.noStreamWait
-	if wait <= 0 {
-		wait = RequestTimeout
+// noStreamLimit is how long a write of kv's that no stream took is sent again for (writtenOn,
+// writtenWithin): kv's noStreamWait, RequestTimeout when zero. It runs on the wall clock, as the
+// legacy handle's own wait does (RequestTimeout).
+func (kv KeyValue) noStreamLimit() time.Duration {
+	if kv.noStreamWait > 0 {
+		return kv.noStreamWait
 	}
-	return context.WithTimeout(caller, wait)
+	return RequestTimeout
 }
 
-// sentAgainOn sends send through sentAgainWhileNoStream within span, reading kv's bucket stream
-// after each "no responders" answer (streamGone), and the refusal of subjects around the whole of
-// it (refusedAfterOn).
-func sentAgainOn[T any](kv KeyValue, span context.Context, subjects func() []string, send func() (T, error)) (T, error) {
+// noStreamDeadline is the end of the span a write of kv's under caller that no stream took is
+// sent again over (writtenWithin): kv's noStreamLimit from now, or caller's deadline when that
+// comes first.
+func (kv KeyValue) noStreamDeadline(caller context.Context) time.Time {
+	deadline := time.Now().Add(kv.noStreamLimit())
+	if callerDeadline, ok := caller.Deadline(); ok && callerDeadline.Before(deadline) {
+		return callerDeadline
+	}
+	return deadline
+}
+
+// sentAgainOn is sentAgainWhileNoStream within span for a write whose first send answered value
+// and err, "no response from stream": that answer is the loop's first, each later one is send's,
+// and kv's bucket stream is read after each such answer (streamGone).
+func sentAgainOn[T any](kv KeyValue, span context.Context, value T, err error, send func() (T, error)) (T, error) {
+	first := true
+	replay := func() (T, error) {
+		if first {
+			first = false
+			return value, err
+		}
+		return send()
+	}
 	gone := func(ctx context.Context) bool {
 		return kv.streams != nil && streamGone(ctx, func() error {
 			_, err := kv.streams.Stream(ctx, "KV_"+kv.Bucket())
 			return err
 		})
 	}
-	return refusedAfterOn(kv, subjects, func() (T, error) { return sentAgainWhileNoStream(span, send, gone) })
+	return sentAgainWhileNoStream(span, replay, gone)
 }
 
 // keySubjects is the subject a write of key publishes to: "$KV.<bucket>.<key>" (nats.go@v1.55.0

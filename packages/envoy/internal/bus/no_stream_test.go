@@ -29,15 +29,6 @@ import (
 // whose writes the server never takes, not a wait any passing row spends.
 const noStreamRowWait = 30 * time.Second
 
-// untilTheRowsEnd is a context that ends 30 s before the test binary's deadline: the bound of a
-// row's wait for something that comes.
-func untilTheRowsEnd(t *testing.T) context.Context {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, 24*time.Hour, 30*time.Second))
-	t.Cleanup(cancel)
-	return ctx
-}
-
 // scriptedWrite answers each send of a write as script says, in order, and nil once it is spent:
 // each step is the error that send answers. gone answers whether the stream was found gone, and
 // counts how often it was asked. No server is behind it.
@@ -65,7 +56,7 @@ func (s *scriptedWrite) streamGone(context.Context) bool {
 // and returns the first other answer: here two such answers, then the write is taken.
 func TestAWriteNoStreamTookIsSentAgainUntilAStreamTakesIt(t *testing.T) {
 	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse, nats.ErrNoStreamResponse}}
-	value, err := sentAgainWhileNoStream(untilTheRowsEnd(t), write.send, write.streamGone)
+	value, err := sentAgainWhileNoStream(rowWait(t), write.send, write.streamGone)
 	if err != nil || value != 3 || write.sends != 3 || write.reads != 2 {
 		t.Fatalf("a write answered no stream twice = %d, %v after %d sends and %d reads; want the third send taken, the stream read after each no-stream answer", value, err, write.sends, write.reads)
 	}
@@ -75,7 +66,7 @@ func TestAWriteNoStreamTookIsSentAgainUntilAStreamTakesIt(t *testing.T) {
 // "no response from stream": here a timeout, which may have reached a stream.
 func TestAWriteAnsweredOtherwiseIsSentOnce(t *testing.T) {
 	write := &scriptedWrite{script: []error{nats.ErrTimeout}}
-	if _, err := sentAgainWhileNoStream(untilTheRowsEnd(t), write.send, write.streamGone); !errors.Is(err, nats.ErrTimeout) || write.sends != 1 || write.reads != 0 {
+	if _, err := sentAgainWhileNoStream(rowWait(t), write.send, write.streamGone); !errors.Is(err, nats.ErrTimeout) || write.sends != 1 || write.reads != 0 {
 		t.Fatalf("a write that timed out = %v after %d sends and %d reads, want the timeout after one send and no read", err, write.sends, write.reads)
 	}
 }
@@ -84,7 +75,7 @@ func TestAWriteAnsweredOtherwiseIsSentOnce(t *testing.T) {
 // not reach it.
 func TestAWriteToAStreamFoundGoneIsSentOnce(t *testing.T) {
 	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse, nats.ErrNoStreamResponse}, gone: true}
-	if _, err := sentAgainWhileNoStream(untilTheRowsEnd(t), write.send, write.streamGone); !errors.Is(err, nats.ErrNoStreamResponse) || write.sends != 1 {
+	if _, err := sentAgainWhileNoStream(rowWait(t), write.send, write.streamGone); !errors.Is(err, nats.ErrNoStreamResponse) || write.sends != 1 {
 		t.Fatalf("a write to a stream found gone = %v after %d sends, want nats.ErrNoStreamResponse after one send", err, write.sends)
 	}
 }
@@ -216,7 +207,7 @@ func countedBucket(t *testing.T, bucket string) (KeyValue, *countedLegacy, nats.
 	if err != nil {
 		t.Fatalf("open the jetstream context: %v", err)
 	}
-	watch, err := streams.KeyValue(untilTheRowsEnd(t), bucket)
+	watch, err := streams.KeyValue(rowWait(t), bucket)
 	if err != nil {
 		t.Fatalf("open the jetstream handle: %v", err)
 	}
@@ -255,8 +246,8 @@ func TestAPutNoStreamTookIsSentAgainOnceTheStreamIsThere(t *testing.T) {
 	}
 }
 
-// A put to a bucket whose stream is gone fails with nats.ErrNoStreamResponse after one send, as it
-// did before writes were sent again: the read after the answer finds no stream.
+// A put to a bucket whose stream is gone fails with nats.ErrNoStreamResponse after one send: the
+// read after the answer finds no stream.
 func TestAPutToABucketWhoseStreamIsGoneIsSentOnce(t *testing.T) {
 	kv, legacy, js, config := countedBucket(t, "envoy_no_stream_gone_test")
 	if err := js.DeleteStream("KV_" + config.Bucket); err != nil {
@@ -272,27 +263,27 @@ func TestAPutToABucketWhoseStreamIsGoneIsSentOnce(t *testing.T) {
 func keyUnserved(t *testing.T, js nats.JetStreamContext, config *nats.KeyValueConfig) func() error {
 	t.Helper()
 	stream := "KV_" + config.Bucket
-	info, err := js.StreamInfo(stream, nats.Context(untilTheRowsEnd(t)))
+	info, err := js.StreamInfo(stream, nats.Context(rowWait(t)))
 	if err != nil {
 		t.Fatalf("read the bucket's stream: %v", err)
 	}
 	served := info.Config
 	unserved := served
 	unserved.Subjects = []string{"$KV." + config.Bucket + ".unserved.>"}
-	if _, err := js.UpdateStream(&unserved, nats.Context(untilTheRowsEnd(t))); err != nil {
+	if _, err := js.UpdateStream(&unserved, nats.Context(rowWait(t))); err != nil {
 		t.Fatalf("move the bucket's stream off its keys: %v", err)
 	}
 	return func() error {
-		_, err := js.UpdateStream(&served, nats.Context(untilTheRowsEnd(t)))
+		_, err := js.UpdateStream(&served, nats.Context(rowWait(t)))
 		return err
 	}
 }
 
 // awaitMessagesSent waits, until the test binary's deadline less 30 s, until conn has sent n
-// messages since before, and returns what it has sent.
-func awaitMessagesSent(t *testing.T, conn *nats.Conn, before, n uint64, what string) uint64 {
+// messages since before.
+func awaitMessagesSent(t *testing.T, conn *nats.Conn, before, n uint64, what string) {
 	t.Helper()
-	return testwait.Until(t, what, func() (uint64, bool) {
+	testwait.Until(t, what, func() (uint64, bool) {
 		sent := conn.Stats().OutMsgs - before
 		return sent, sent >= n
 	})
@@ -308,7 +299,7 @@ func TestABoundPutNoStreamTookIsSentAgainAndStored(t *testing.T) {
 	before := legacy.conn.Stats().OutMsgs
 	put := make(chan error, 1)
 	go func() {
-		_, err := kv.PutWithin(untilTheRowsEnd(t), "key", []byte("value"))
+		_, err := kv.PutWithin(rowWait(t), "key", []byte("value"))
 		put <- err
 	}()
 	awaitMessagesSent(t, legacy.conn, before, 4, "the put's first send and the read of the stream after it")
@@ -450,7 +441,7 @@ func offSubjectClient(t *testing.T) (*Client, *countedPublisher, func() error) {
 	}
 	t.Cleanup(client.Close)
 	js := client.JS()
-	info, err := js.StreamInfo(Stream, nats.Context(untilTheRowsEnd(t)))
+	info, err := js.StreamInfo(Stream, nats.Context(rowWait(t)))
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
 	}
@@ -460,7 +451,7 @@ func offSubjectClient(t *testing.T) (*Client, *countedPublisher, func() error) {
 	if len(off.Subjects) == len(original.Subjects) {
 		t.Fatalf("the stream carries no notifications.agent.> to move off: %v", original.Subjects)
 	}
-	if _, err := js.UpdateStream(&off, nats.Context(untilTheRowsEnd(t))); err != nil {
+	if _, err := js.UpdateStream(&off, nats.Context(rowWait(t))); err != nil {
 		t.Fatalf("move the stream off notifications.agent.>: %v", err)
 	}
 	counted := &countedPublisher{JetStreamContext: js, conn: client.Conn}
@@ -468,7 +459,7 @@ func offSubjectClient(t *testing.T) (*Client, *countedPublisher, func() error) {
 	client.js = counted
 	client.mu.Unlock()
 	restore := func() error {
-		_, err := js.UpdateStream(&original, nats.Context(untilTheRowsEnd(t)))
+		_, err := js.UpdateStream(&original, nats.Context(rowWait(t)))
 		return err
 	}
 	return client, counted, restore
@@ -491,7 +482,7 @@ var offSubjectEnvelope = contracts.Envelope{
 // its own end, a send that may have stored the message.
 func TestAStoredPublishNoStreamTakesSendsOneRequestEachSendAndStoresNothing(t *testing.T) {
 	client, counted, _ := offSubjectClient(t)
-	ctx, end := context.WithCancel(untilTheRowsEnd(t))
+	ctx, end := context.WithCancel(rowWait(t))
 	defer end()
 	counted.read = func(sent int) {
 		if sent == 2 {
@@ -518,7 +509,7 @@ func TestAStoredPublishNoStreamTookIsSentAgainAndStored(t *testing.T) {
 			restored = restore()
 		}
 	}
-	ack, err := client.PublishStoredAck(untilTheRowsEnd(t), offSubjectEnvelope.Topic, offSubjectEnvelope, "")
+	ack, err := client.PublishStoredAck(rowWait(t), offSubjectEnvelope.Topic, offSubjectEnvelope, "")
 	sent := counted.messages()
 	if err != nil || restored != nil {
 		t.Fatalf("a publish no stream took, the stream then moved back = %v (move back %v, messages a send %v)", err, restored, sent)
@@ -536,7 +527,7 @@ func TestAStoredPublishToAStreamThatIsGoneIsSentOnceAndStoresNothing(t *testing.
 	if err := client.JS().DeleteStream(Stream); err != nil {
 		t.Fatalf("delete the stream: %v", err)
 	}
-	_, err := client.PublishStoredAck(untilTheRowsEnd(t), offSubjectEnvelope.Topic, offSubjectEnvelope, "")
+	_, err := client.PublishStoredAck(rowWait(t), offSubjectEnvelope.Topic, offSubjectEnvelope, "")
 	if !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, ErrUnacknowledged) {
 		t.Fatalf("a publish to a stream that is gone = %v, want nats.ErrNoStreamResponse without ErrUnacknowledged", err)
 	}
@@ -600,7 +591,7 @@ func TestAStoredPublishIsNotSentAgainWhenItsReconnectBringsItsDeadlineNear(t *te
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	before, err := client.JS().StreamInfo(Stream, nats.Context(untilTheRowsEnd(t)))
+	before, err := client.JS().StreamInfo(Stream, nats.Context(rowWait(t)))
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
 	}
@@ -623,7 +614,7 @@ func TestAStoredPublishIsNotSentAgainWhenItsReconnectBringsItsDeadlineNear(t *te
 	if ctx.near.Load() == 0 {
 		t.Fatal("the deadline was never read after the reconnect, so the rule was not read where this row holds it")
 	}
-	after, err := client.JS().StreamInfo(Stream, nats.Context(untilTheRowsEnd(t)))
+	after, err := client.JS().StreamInfo(Stream, nats.Context(rowWait(t)))
 	if err != nil {
 		t.Fatalf("read the stream again: %v", err)
 	}

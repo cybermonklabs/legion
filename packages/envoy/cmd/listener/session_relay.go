@@ -877,7 +877,7 @@ func (m *sessionRelays) stop(ctx context.Context) {
 	m.events = nil
 	m.eventsMu.Unlock()
 	ended := fmt.Errorf("the listener's stop gave its relays' hand-overs %s", m.handOverWait)
-	end := time.AfterFunc(m.handOverWait, func() { m.handOverEnd(ended) })
+	end := m.clk().AfterFunc(m.handOverWait, func() { m.handOverEnd(ended) })
 	defer func() {
 		end.Stop()
 		m.handOverEnd(ended)
@@ -1598,14 +1598,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 // (relayHandOverLines). pull is the run's current pull (relayNATS) or the one that itself ended
 // (relayRun.lost).
 func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason relayCancelReason) {
-	// What the line says depends on the reason, because a session with no record is delivered
-	// these messages only when it registers again, and not at all where the delete that took the
-	// record took its consumer: the line for every other reason promises the delivery of a next
-	// pull that neither case makes (relayHandOverLines).
-	whole, failed := relayHandOverLines(reason)
-	// Every hand-over waits under the one context a stop ends (handOverCtx), whatever cancelled
-	// its run, so a stop also ends one already under way. A hand-over that wait ended is written
-	// as failed, naming what the server had not confirmed.
+	// Let a test observe the hand-over's reason before it waits.
 	if m.handOverBegins != nil {
 		m.handOverBegins(run.sessionID, reason)
 	}
@@ -1618,6 +1611,9 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 	// naked. TestSessionConsumerRelayLosingItsSessionReturnsEveryMessageItHoldsInStreamOrder
 	// holds that order. The detach's error is not read here: Release calls Detach again, which
 	// answers the same result, and joins it into the error it returns.
+	// Every hand-over waits under the one context a stop ends (handOverCtx), whatever cancelled
+	// its run, so a stop also ends one already under way. A hand-over that wait ended is written
+	// as failed, naming what the server had not confirmed.
 	_ = pull.Detach(m.handOverCtx)
 	// Every frame the run published was read from the pull's queue before anything still in it,
 	// so the frames are naked first and the queue after, each in the order it was sent or queued.
@@ -1635,6 +1631,11 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 	// The logger stamps every line with the machine id of the process it runs in; the
 	// relay_machine_id field is the relay set's own, which a test rig names apart from its logger,
 	// and a second machine_id key in one record would leave a reader to guess which won.
+	// What the line says depends on the reason, because a session with no record is delivered
+	// these messages only when it registers again, and not at all where the delete that took the
+	// record took its consumer: the line for every other reason promises the delivery of a next
+	// pull that neither case makes (relayHandOverLines).
+	whole, failed := relayHandOverLines(reason)
 	if err := errors.Join(err, pullErr); err != nil {
 		m.logger.Warn(failed,
 			slog.String("session_id", run.sessionID),

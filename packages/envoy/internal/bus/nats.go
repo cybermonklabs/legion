@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -3807,9 +3808,7 @@ func (c *Client) sendStored(ctx context.Context, subject string, data []byte, op
 		err error
 	}
 	publishCtx := requestContext(options)
-	// The full slice expression makes append copy options into one new array of their length plus
-	// one, so the caller's slice is never written.
-	once := append(options[:len(options):len(options)], nats.RetryAttempts(0))
+	once := append(slices.Clip(options), nats.RetryAttempts(0))
 	// send makes one send, one request, and returns the moment it began with the first of its own
 	// answer and the server's refusal of it (deniedPublish), which is an ErrPublishDenied.
 	send := func() (time.Time, *nats.PubAck, error) {

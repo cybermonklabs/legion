@@ -121,20 +121,7 @@ func TestABoundCreateOnAClientWithStreamMessageReadsSendsNoDirectGet(t *testing.
 	const key = "ses_bound"
 	stream := "KV_" + bucket
 	uri := testnats.URL(t)
-	client, err := Connect([]string{uri}, WithStreamMessageReads())
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream()
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
-	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
-	if err != nil {
-		t.Fatalf("create bucket %s: %v", bucket, err)
-	}
-	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
+	kv := withinBucket(t, uri, bucket, nil, WithStreamMessageReads())
 
 	watcher, err := Connect([]string{uri})
 	if err != nil {
@@ -256,20 +243,7 @@ func markerGetsOn(t *testing.T, kv *KeyValue, fail bool) *markerGets {
 // the client's own handle on it.
 func liveBucket(t *testing.T, bucket, key string) KeyValue {
 	t.Helper()
-	client, err := Connect([]string{testnats.URL(t)}, WithStreamMessageReads())
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream()
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
-	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
-	if err != nil {
-		t.Fatalf("create bucket %s: %v", bucket, err)
-	}
-	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
+	kv := withinBucket(t, testnats.URL(t), bucket, nil, WithStreamMessageReads())
 	if _, err := kv.Put(key, []byte("live")); err != nil {
 		t.Fatalf("put %s: %v", key, err)
 	}

@@ -33,9 +33,9 @@ import (
 // ctx, the write's own bound, ends.
 //
 // A stream that is gone answers the same, so after each such answer the stream is read (gone):
-// when the read is answered that the stream is not there, the answer is returned at once, as it
-// was before any send again, and a deleted stream costs a write no more than it did. A read that
-// finds the stream, or draws no answer, says nothing against sending again.
+// when the read is answered that the stream is not there, that answer is returned at once, so a
+// write to a deleted stream is sent once. A read that finds the stream, or draws no answer, says
+// nothing against sending again.
 //
 // Between two sends it waits noStreamPause, which grows with each send, so the writes of every
 // client a recovering cluster has made wait do not all come back at once. No send again starts
@@ -52,18 +52,24 @@ import (
 // options (nats.DeleteOpt) cannot be read outside nats.go to build the publish here. Any other
 // answer is returned at once.
 // A send already in flight when the bound ends is answered by its own wait, which the stored path
-// reads as a send that may have stored the message, as it did before writes were sent again.
+// reads as a send that may have stored the message (sendUnanswered).
 func sentAgainWhileNoStream[T any](ctx context.Context, send func() (T, error), gone func(context.Context) bool) (T, error) {
 	for sent := 1; ; sent++ {
 		value, err := send()
-		noStream := errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, jetstream.ErrNoStreamResponse)
-		if !noStream || gone(ctx) {
+		if !isNoStreamResponse(err) || gone(ctx) {
 			return value, err
 		}
 		if nearEnd(ctx) || pause(ctx, noStreamPause(sent, rand.Int64N)) != nil || nearEnd(ctx) {
 			return value, err
 		}
 	}
+}
+
+// isNoStreamResponse reports whether err is nats.go's answer "no response from stream", from its
+// legacy JetStream (nats.ErrNoStreamResponse) or its jetstream package
+// (jetstream.ErrNoStreamResponse): the answer sentAgainWhileNoStream sends a write again on.
+func isNoStreamResponse(err error) bool {
+	return errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, jetstream.ErrNoStreamResponse)
 }
 
 // noStreamMargin is how long before its context's deadline a write no stream took is no longer
@@ -85,9 +91,8 @@ func nearEnd(ctx context.Context) bool {
 }
 
 // noStreamPause is the wait after the sent'th send of a write no stream took
-// (sentAgainWhileNoStream): the waits of a prompt redial (promptRedialWait), at once but for up to
-// 50 ms after the first, then drawn between half and all of a bound that starts at 250 ms, nats.go's
-// own pause between its sends, and doubles with each send up to 2 s.
+// (sentAgainWhileNoStream): a prompt redial's wait in its sent'th round (promptRedialWait), which
+// grows with each send up to a cap and is drawn anew each time.
 func noStreamPause(sent int, draw func(n int64) int64) time.Duration {
 	return promptRedialWait(sent, draw)
 }

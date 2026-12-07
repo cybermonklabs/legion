@@ -45,7 +45,7 @@ var censusContextWrites = map[string]bool{
 // call running when their context ends, so a write inside one sent through a handle given no
 // context runs on to its own wait, sent again for the whole of it, and can land after the caller's
 // next write: a session's registration after its delete, or a spent-proof record after the 503
-// that gave the request's proof back (Tester4926's finding on #4926).
+// that gave the request's proof back.
 //
 // The census reads every non-test Go file under the module's root (testdata, vendor and
 // node_modules left out) and finds each function literal passed to one of those calls
@@ -59,7 +59,7 @@ var censusContextWrites = map[string]bool{
 //     caller's (the same identifier or selector text), and is given another context than its
 //     caller's otherwise. DeleteAt and DeleteAtRead count by that argument because each of their
 //     deletes goes through DeleteWithin under it
-//     (TestEveryDeleteOfDeleteAtAndDeleteAtReadGoesUnderItsCallersContext, control C-4926-10).
+//     (TestEveryDeleteOfDeleteAtAndDeleteAtReadGoesUnderItsCallersContext).
 //   - a call of a parameter of the function the literal is declared in, as kvchunk.Write's
 //     head(ctx, value), is read at every call of that function in the module's non-test files:
 //     a function by its name in its own package and by pkg.Name in a package that imports it, a
@@ -117,13 +117,13 @@ var censusContextWrites = map[string]bool{
 //     package alone, so a function called through a value of its own (f := kvchunk.Write)
 //     hands its parameters values the census does not read.
 //
-// Control (C-4926-12): the base's give-up sites (821db41e), each legacy write of which goes
-// through a handle given no context. With this file laid over the base, the census fails there
-// naming each by file and line, `through a handle given no context`: `s.kv.Create(key, nil)` in
-// cmd/listener's CheckAndSetDPoPProofUsed (Tester4926's qJ), `kv.Put(key, buf)` in cistore's
-// requestVerify, the head writes kvchunk.Write's head reaches in session's known.go and
-// known_principal.go and store's interest_chunks.go, and the writes of a roleClaimWrite's send in
-// store's role_release.go and role_renewal.go.
+// Control: the give-up sites with each of their legacy writes sent through a handle given no
+// context. With this file laid over that code, the census fails there naming each by file and
+// line, `through a handle given no context`: `s.kv.Create(key, nil)` in cmd/listener's
+// CheckAndSetDPoPProofUsed, `kv.Put(key, buf)` in cistore's requestVerify, the head writes
+// kvchunk.Write's head reaches in session's known.go and known_principal.go and store's
+// interest_chunks.go, and the writes of a roleClaimWrite's send in store's role_release.go and
+// role_renewal.go.
 func TestEveryGivenUpBucketWritePassesItsCallersContext(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join("..", "..")

@@ -9,6 +9,7 @@ package cistore
 import (
 	"context"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
@@ -30,7 +31,7 @@ type twinned struct {
 // is taken off first (twinned), since kv replaces that swap's wrapper: a test that puts another
 // wrapper over the bucket's own legacy handle, or that handle back, would otherwise keep the
 // earlier wrapper's fault on the jetstream handle.
-func watchHandleFor(kv any, inner jetstream.KeyValue) jetstream.KeyValue {
+func watchHandleFor(kv natsgo.KeyValue, inner jetstream.KeyValue) jetstream.KeyValue {
 	if earlier, ok := inner.(twinned); ok {
 		inner = earlier.own
 	}

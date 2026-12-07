@@ -14,19 +14,19 @@ import (
 )
 
 // A spent-proof create its request gave up on writes nothing after the request has answered, so
-// the proof presented again is not refused as a replay. Tester4926 found the case on #4926: with
-// the bucket's stream moved off its keys, a check given 700 ms gave up, and once the stream took
-// its keys again the create the request had left running landed, and the same proof read as spent
-// 4 s later, 3 runs of 3, with the create sent through the handle given no context. A 503 is what
-// such a check answers (refuseBrokerToken's check_failed), and the client and the balancer in front
-// of an edge both send the request again with the same proof, which #4820 exists to serve.
+// the proof presented again is not refused as a replay. A create sent through the handle given no
+// context goes on after its request gave up: with the bucket's stream moved off its keys the check
+// gives up, and once the stream takes its keys again the create the request left running lands,
+// and the same proof reads as spent. A 503 is what such a check answers (refuseBrokerToken's
+// check_failed), and the client and the balancer in front of an edge both send the request again
+// with the same proof, which #4820 exists to serve.
 //
 // Here no clock decides: the create's first send is held at a gate once it has started, the
 // request's context ends while it is held, the check answers, and only then does the send go on.
 // Sent under the request's context (bus.KeyValue.CreateWithin) it sends nothing, so the
-// proof presented again is unspent. Control (Tester4926's qJ): the create through the handle given
-// no context, `s.kv.Create(key, nil)` in CheckAndSetDPoPProofUsed; the held send goes on, stores
-// the record after the request answered, and the proof presented again reads as spent.
+// proof presented again is unspent. Control: the create through the handle given no context,
+// `s.kv.Create(key, nil)` in CheckAndSetDPoPProofUsed; the held send goes on, stores the record
+// after the request answered, and the proof presented again reads as spent.
 func TestASpentProofCreateItsRequestGaveUpOnWritesNothingLater(t *testing.T) {
 	client := setupPublishTestClient(t)
 	js, err := client.Conn.JetStream()
