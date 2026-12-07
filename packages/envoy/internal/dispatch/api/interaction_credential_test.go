@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -205,7 +206,13 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		t.Fatalf("ask under alice's personal token: status=%d body=%s", asked.Code, asked.Body.String())
 	}
 	run := decodeBody[askedRun](t, asked).ID
-	goingRoutesRig{handler: handler, server: server, database: database}.awaitTerminal(t, run)
+	// The rig reads the run's frames on the request store, under the viewer of the credential that
+	// asked it, alice's personal token: a run about no project is read by its own credential alone.
+	asker, err := access.ResolveCaller(ctx, database.Pool, alice.actor)
+	if err != nil {
+		t.Fatalf("resolve the viewer of alice's personal token: %v", err)
+	}
+	goingRoutesRig{handler: handler, server: server, asker: store.WithViewer(ctx, asker), database: database}.awaitTerminal(t, run)
 	runWindowAhead(t, database, run)
 	requireTheRowProjectsTheNode(t, database, "the run alice's token recorded", run, alice.actor)
 	// A personal token proves no session, so a bearer's write names the one it acts for in its body

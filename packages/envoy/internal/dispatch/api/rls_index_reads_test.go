@@ -955,7 +955,10 @@ var indexDisposition = map[string]indexUse{
 	}},
 	"events_outbox_fresh": {group: "H", systemOnly: "the outbox reads it on its own system pool"},
 	"events_outbox_owner": {group: "H", systemOnly: "the outbox reads it on its own system pool"},
-	"events_outbox_retry": {group: "H", systemOnly: "the outbox reads it on its own system pool"},
+	// main's partial index of the interaction nodes of the going POST that are not gone (migration
+	// 20261122230407): its predicate calls ->> (jsonb_object_field_text), which is not leakproof.
+	"graph_nodes_interaction_live": {group: "H", systemOnly: "the going sweep's read of the runs past the hour whose rows are gone (api/going.go goingRowlessRuns, from maintenancePass) and the graph census's backfill of gone runs (graphcensus/backfill.go, graphstore.RowlessRunSQL) read it, each on the system store; no request read binds its source literal"},
+	"events_outbox_retry":          {group: "H", systemOnly: "the outbox reads it on its own system pool"},
 	// The Legion facts consumer's partial index of an issue's status-bearing events: its predicate
 	// calls textlike and ->>, neither leakproof.
 	"events_issue_status_marks": {group: "H", systemOnly: "no request read keys it: the Legion facts consumer's read of the status marks of its trees' issues (legion/metrics/population.go readStatusMarks, which metrics.ReadIssues and metrics.ReadProject run from legionfacts.Run) reads it on the system pool"},
