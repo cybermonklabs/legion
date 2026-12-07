@@ -111,13 +111,7 @@ func TestTheBlockIndexTickReportsTheBacklogAndTheAgeOfItsOldestDocument(t *testi
 		if err != nil {
 			t.Fatalf("read the live text of %s: %v", document, err)
 		}
-		if _, err := database.Pool.Exec(ctx, `
-			insert into artifact_versions (artifact_id, number, markdown, authors)
-			select $1, coalesce(max(number), 0) + 1, $2, '[{"kind":"user","id":"alice"}]'
-			from artifact_versions where artifact_id = $1
-		`, document, live); err != nil {
-			t.Fatalf("write the settled version of %s: %v", document, err)
-		}
+		nextVersionRow(t, database, document, live)
 	}
 	drained := reconcileBlockIndex(t, service, "")
 	if drained.Documents != len(ages) || drained.OwedDocuments != 0 {

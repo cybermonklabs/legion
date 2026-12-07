@@ -381,8 +381,10 @@ func (drained formsDocumentDrain) count(tick *RefsFormsTick) {
 // clearRetiredDebt). The settle of a refs_forms_owed row relays it into refs_decisions_forms_owed
 // (migration 20261126040100), and the pass over that queue, which the duty runs after this one in
 // the same tick (refsFormsTick), settles the relayed row here again, and relays nothing. A
-// retirement that commits after latestDocumentVersion's read is read under the owner's lock by
-// indexOwedDocument, which then leaves the row owed for the next pass to settle here.
+// retirement that commits after latestDocumentVersion's read goes on to indexOwedDocument: a read
+// that holds the latest version's text is indexed, settling the row; otherwise the pass clears the
+// mark (clearRetiredDebt) or, with a settlement pending, finds the document live ahead, and the row
+// is left owed for a later pass to settle here.
 func (s *Service) drainFormsDocument(ctx context.Context, source refs.Owed, document owedDocument, retired bool, liveAhead formsLiveAhead) (formsDocumentDrain, error) {
 	liveAhead.forget(document.id)
 	if document.version == 0 || retired {

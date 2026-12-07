@@ -1614,17 +1614,20 @@ func (s *Service) Blocks(ctx context.Context, artifactID string) ([]model.Artifa
 // TextWithBlocks renders the document the caller sees (readDocument) once and returns its
 // canonical markdown beside the blocks whose byte ranges index into it. The blocks are the
 // caller's own: it may write into them (References). A document with no stored state answers ""
-// with no blocks, as an empty document does; liveTextWithBlocks tells the two apart.
+// with no blocks, as an empty document does; textWithBlocksAndState tells the two apart.
 func (s *Service) TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, error) {
-	markdown, blocks, _, err := s.liveTextWithBlocks(ctx, artifactID)
+	markdown, blocks, _, err := s.textWithBlocksAndState(ctx, artifactID)
 	return markdown, blocks, err
 }
 
-// liveTextWithBlocks is TextWithBlocks with live, whether the document has stored state to read:
-// false where readDocument answers no rendering, no tree and no error, which it does only for a
-// document with no stored state, and true for every rendering, an empty document's included,
-// which renders no text and no blocks too. With an error, live is false.
-func (s *Service) liveTextWithBlocks(ctx context.Context, artifactID string) (markdown string, blocks []model.ArtifactBlock, live bool, err error) {
+// textWithBlocksAndState is TextWithBlocks with hasState, whether the document has stored state to
+// read: false where readDocument answers no rendering, no tree and no error, which it does only for
+// a document with no stored state, and true for every rendering, an empty document's included,
+// which renders no text and no blocks too. With an error, hasState is false. Only hasState tells an
+// empty document from one with no stored state, so a caller holds an empty read to a version's text
+// as any other read: taken for a document with no stored state, an older read of an empty version
+// would stand for that version's stored markdown with no blocks, and be indexed or recorded so.
+func (s *Service) textWithBlocksAndState(ctx context.Context, artifactID string) (markdown string, blocks []model.ArtifactBlock, hasState bool, err error) {
 	read, tree, err := s.readDocument(ctx, artifactID)
 	switch {
 	case err != nil:
@@ -2066,7 +2069,7 @@ func holdsRendering(stored string, stamp *int, rendering string) bool {
 // A nil rendering requests no text. A non-nil empty-string result then confirms that the version
 // stores markdown. The excerpt reconciliation needs only that presence check for a document it
 // could not read or that has no stored state (recordReconciledExcerpts); an empty read is the
-// rendering "", compared as any other is.
+// rendering "", compared as any other is (textWithBlocksAndState).
 //
 // A missing version or a null markdown answers nil, without an error. So does a text excluded by
 // the size filter.

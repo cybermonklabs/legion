@@ -163,9 +163,26 @@ func shownMentions(rows map[refs.Target]storedRefRow) map[refs.Target]string {
 	shown := make(map[refs.Target]string, len(rows))
 	for target, row := range rows {
 		shown[target] = fmt.Sprintf("block %v text %v version %v source_seq %v",
-			derefString(row.ExcerptBlockID), derefString(row.ExcerptText), derefInt(row.ExcerptVersion), derefInt64(row.SourceSeq))
+			derefOrNil(row.ExcerptBlockID), derefOrNil(row.ExcerptText), derefOrNil(row.ExcerptVersion), derefOrNil(row.SourceSeq))
 	}
 	return shown
+}
+
+// assertSameIndex fails for each of the block rows, block references and mention rows the block
+// index holds of a document (indexHeld) that pass changed from before to after, leaving out the
+// version its blocks are indexed at. Each failure names the rows as whose: "the", or a document's
+// name with its "'s".
+func assertSameIndex(t *testing.T, before, after indexHeld, pass, whose string) {
+	t.Helper()
+	if !maps.Equal(after.blocks, before.blocks) {
+		t.Errorf("%s changed %s block rows from %d rows %v to %d rows %v", pass, whose, len(before.blocks), before.blocks, len(after.blocks), after.blocks)
+	}
+	if !reflect.DeepEqual(after.pairs, before.pairs) {
+		t.Errorf("%s changed %s block references from %+v to %+v", pass, whose, before.pairs, after.pairs)
+	}
+	if !reflect.DeepEqual(after.mentions, before.mentions) {
+		t.Errorf("%s changed %s mention rows from %v to %v", pass, whose, shownMentions(before.mentions), shownMentions(after.mentions))
+	}
 }
 
 // assertHeldAsBefore fails for each part of what the block index holds of the document that pass
@@ -173,17 +190,9 @@ func shownMentions(rows map[refs.Target]storedRefRow) map[refs.Target]string {
 func (c olderRead) assertHeldAsBefore(t *testing.T, before indexHeld, pass string) {
 	t.Helper()
 	after := indexHeldOf(t, c.database, c.document)
-	if !maps.Equal(after.blocks, before.blocks) {
-		t.Errorf("%s changed the block rows from %d rows %v to %d rows %v", pass, len(before.blocks), before.blocks, len(after.blocks), after.blocks)
-	}
-	if !reflect.DeepEqual(after.pairs, before.pairs) {
-		t.Errorf("%s changed the block references from %+v to %+v", pass, before.pairs, after.pairs)
-	}
-	if !reflect.DeepEqual(after.mentions, before.mentions) {
-		t.Errorf("%s changed the mention rows from %v to %v", pass, shownMentions(before.mentions), shownMentions(after.mentions))
-	}
+	assertSameIndex(t, before, after, pass, "the")
 	if !reflect.DeepEqual(after.at, before.at) {
-		t.Errorf("%s moved the block index from version %v to %v", pass, derefInt(before.at), derefInt(after.at))
+		t.Errorf("%s moved the block index from version %v to %v", pass, derefOrNil(before.at), derefOrNil(after.at))
 	}
 }
 
@@ -211,7 +220,7 @@ func (c olderRead) assertIndexesVersion2(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
 	if at := blockIndexAt(t, c.database, c.document); at == nil || *at != 2 {
-		t.Fatalf("the block index stands at %v, want 2", derefInt(at))
+		t.Fatalf("the block index stands at %v, want 2", derefOrNil(at))
 	}
 	held := documentBlockRows(t, c.database, c.document)
 	heldIDs := slices.Sorted(maps.Keys(held))
@@ -247,24 +256,24 @@ func (c olderRead) assertIndexesVersion2(t *testing.T) {
 	case !ok:
 		t.Errorf("the block index left no mention row of CORE-2")
 	case row.ExcerptVersion == nil || *row.ExcerptVersion != 2:
-		t.Errorf("the mention of CORE-2 stands at version %v, want 2", derefInt(row.ExcerptVersion))
+		t.Errorf("the mention of CORE-2 stands at version %v, want 2", derefOrNil(row.ExcerptVersion))
 	case row.ExcerptText == nil || *row.ExcerptText != cut.Text || row.ExcerptBlockID == nil || *row.ExcerptBlockID != cut.BlockID:
 		t.Errorf("the mention of CORE-2, stamped 2, holds block %v text %q, want version 2's cut: block %s text %q",
-			derefString(row.ExcerptBlockID), derefString(row.ExcerptText), cut.BlockID, cut.Text)
+			derefOrNil(row.ExcerptBlockID), derefOrNil(row.ExcerptText), cut.BlockID, cut.Text)
 	}
 }
 
 // A block index pass (indexOwedDocument) and a window pass (windowDocument) each read the document
-// the server serves (liveTextWithBlocks) with no transaction held, before the owner lock. Each case
-// makes the first such read after version 2 answer version 1's stored state, through the real cold
-// read of a second document service on the database whose first load answers a load of version 1
-// taken before version 2 existed (staleFirstLoad), as the excerpt reconciliation's same read can
-// (TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne). It holds each
-// pass to version 2's text: no block row, block reference, excerpt or window of version 2 may come
-// from version 1's text (R5, c-block-index). Version 1 is either a paragraph that cites CORE-2 in
-// other words, or empty, which renders no text and no blocks, as a document with no stored state
-// reads; version 2 cites CORE-2 in a paragraph of its own words and holds a list too long to index
-// in its own request, so the block index owes it.
+// the server serves (textWithBlocksAndState) with no transaction held, before the owner lock. Each
+// case makes the first such read after version 2 answer version 1's stored state, through the real
+// cold read of a second document service on the database whose first load answers a load of
+// version 1 taken before version 2 existed (staleFirstLoad), as the excerpt reconciliation's same
+// read can (TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne). It
+// holds each pass to version 2's text: no block row, block reference, excerpt or window of version
+// 2 may come from version 1's text (R5, c-block-index). Version 1 is either a paragraph that cites
+// CORE-2 in other words, or empty, which renders no text and no blocks, as a document with no
+// stored state reads; version 2 cites CORE-2 in a paragraph of its own words and holds a list too
+// long to index in its own request, so the block index owes it.
 //
 // With no settlement pending, the owed-document pass on that read writes nothing and answers
 // neither indexed nor live ahead, so its caller remembers nothing and the document stays owed; a
@@ -326,7 +335,7 @@ func indexAfterAnOlderRead(t *testing.T, olderText string) {
 	ticks := 0
 	for at := blockIndexAt(t, c.database, c.document); at == nil || *at != 2; at = blockIndexAt(t, c.database, c.document) {
 		if ticks == 3 {
-			t.Fatalf("after %d ticks of the block index its blocks stand at %v, want 2", ticks, derefInt(at))
+			t.Fatalf("after %d ticks of the block index its blocks stand at %v, want 2", ticks, derefOrNil(at))
 		}
 		reconcileBlockIndex(t, c.reader, "")
 		ticks++
@@ -419,21 +428,8 @@ func windowAfterARead(t *testing.T, olderText string, control bool) {
 	}
 }
 
-func derefInt(v *int) any {
-	if v == nil {
-		return nil
-	}
-	return *v
-}
-
-func derefInt64(v *int64) any {
-	if v == nil {
-		return nil
-	}
-	return *v
-}
-
-func derefString(v *string) any {
+// derefOrNil is what v points at, or nil for a nil v, so a value prints and compares as the value.
+func derefOrNil[T any](v *T) any {
 	if v == nil {
 		return nil
 	}
@@ -475,7 +471,6 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 	const typed = "Typed as the document is retired."
 	const first = "First paragraph cites " + olderReadMention + ".\n"
 	database, service := blockIndexService(t)
-	alice := model.Actor{Kind: "user", ID: "alice"}
 
 	windowed := writeIndexedDocument(t, database, service, "retired-typing", first)
 	settle(t, database, windowed)
@@ -511,7 +506,7 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 
 	for _, document := range documents {
 		if at := blockIndexAt(t, database, document.id); document.versions == 1 && (at == nil || *at != 1) {
-			t.Fatalf("%s's block index stands at %v, want version 1", document.name, derefInt(at))
+			t.Fatalf("%s's block index stands at %v, want version 1", document.name, derefOrNil(at))
 		}
 		document.held = indexHeldOf(t, database, document.id)
 		if row := document.held.mentions[olderReadCORE2]; len(document.held.pairs) == 0 || row.ExcerptText == nil {
@@ -524,7 +519,7 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 				t.Fatalf("before its retirement the pinned read of %s's block %s at version 1 answers %s, want its text", document.name, id, read)
 			}
 		}
-		if queues := formsQueuesHolding(t, database, document.id); !slices.Contains(queues, "refs_forms_owed") {
+		if queues := formsQueuesHolding(t, database, document.id); !slices.Contains(queues, refs.RefsFormsOwed.Table()) {
 			t.Fatalf("before its retirement %s is owed in %v, want a row of the forms queue", document.name, queues)
 		}
 
@@ -532,40 +527,15 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 		if err != nil {
 			t.Fatalf("read %s: %v", document.name, err)
 		}
-		browserReplaceText(t, service, document.id, live+"\n"+typed+"\n", alice)
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the retirement of %s: %v", document.name, err)
-		}
-		defer tx.Rollback(ctx)
-		if _, err := RetireDocument(ctx, tx, document.id, alice, "The test retires it."); err != nil {
-			t.Fatalf("retire %s: %v", document.name, err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit the retirement of %s: %v", document.name, err)
-		}
-		settleCurrentGeneration(t, service, document.id)
-		var versions, pending int
-		if err := database.Pool.QueryRow(ctx, `
-			select (select count(*) from artifact_versions where artifact_id = $1),
-			       (select count(*) from doc_settlements_pending where artifact_id = $1)
-		`, document.id).Scan(&versions, &pending); err != nil {
-			t.Fatalf("read %s's versions and pending settlement: %v", document.name, err)
-		}
-		live, _, err = service.TextWithBlocks(ctx, document.id)
-		if err != nil || !strings.Contains(live, typed) || versions != document.versions || pending != 0 {
-			t.Fatalf("after the retired save %s holds %d version(s) and %d pending settlement(s) and reads %q (%v); want %d version(s), none pending and the typing kept",
-				document.name, versions, pending, live, err, document.versions)
-		}
+		retireKeepingTyping(t, database, service, document.id, document.name, live+"\n"+typed+"\n", typed, document.versions)
 	}
 
 	if _, err := database.Pool.Exec(ctx, graphcensus.BlockBatchMarkStatement, []string{windowed, unindexed}, service.markingRule); err != nil {
 		t.Fatalf("mark the documents owed a block index: %v", err)
 	}
 	for _, document := range documents {
-		var marked bool
-		if err := database.Pool.QueryRow(ctx, `select store_owed_at is not null from document_block_versions where artifact_id = $1`, document.id).Scan(&marked); err != nil || !marked {
-			t.Fatalf("the census's mark left %s with no owed mark (%v): this test proves nothing", document.name, err)
+		if !blockRowOf(t, database, document.id).marked {
+			t.Fatalf("the census's mark left %s with no owed mark: this test proves nothing", document.name)
 		}
 	}
 
@@ -580,7 +550,7 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 		}
 	}
 	if at := blockIndexAt(t, database, windowed); at == nil || *at != 1 {
-		t.Errorf("after the forms drain the first document's blocks stand at %v, want version 1: the drain owed the retired document a block index", derefInt(at))
+		t.Errorf("after the forms drain the first document's blocks stand at %v, want version 1: the drain owed the retired document a block index", derefOrNil(at))
 	}
 
 	var tick BlockIndexTick
@@ -636,6 +606,42 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 	}
 }
 
+// retireKeepingTyping keeps typing in document as the save of a retired document keeps it
+// (TestTheSaveOfARetiredDocumentsTypingKeepsItAndWritesNoVersion): service takes text as a
+// browser's edit (browserReplaceText), the document is retired, and the settlement then stores the
+// edit (settleCurrentGeneration). It fails unless the document then holds versions versions, owes
+// no settlement and reads typed. name names the document in each failure.
+func retireKeepingTyping(t *testing.T, database *store.Store, service *Service, document, name, text, typed string, versions int) {
+	t.Helper()
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	browserReplaceText(t, service, document, text, alice)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the retirement of %s: %v", name, err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := RetireDocument(ctx, tx, document, alice, "The test retires it."); err != nil {
+		t.Fatalf("retire %s: %v", name, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the retirement of %s: %v", name, err)
+	}
+	settleCurrentGeneration(t, service, document)
+	var stored, pending int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from artifact_versions where artifact_id = $1),
+		       (select count(*) from doc_settlements_pending where artifact_id = $1)
+	`, document).Scan(&stored, &pending); err != nil {
+		t.Fatalf("read %s's versions and pending settlement: %v", name, err)
+	}
+	live, _, err := service.TextWithBlocks(ctx, document)
+	if err != nil || !strings.Contains(live, typed) || stored != versions || pending != 0 {
+		t.Fatalf("after the retired save %s holds %d version(s) and %d pending settlement(s) and reads %q (%v); want %d version(s), none pending and the typing kept",
+			name, stored, pending, live, err, versions)
+	}
+}
+
 // retiredDocument is one document of
 // TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog: how many versions it
 // holds, what the block index held of it before its retirement, and what a pinned read of each
@@ -669,17 +675,9 @@ func (d *retiredDocument) assertKept(t *testing.T, database *store.Store, pass, 
 	}
 	after := indexHeldOf(t, database, d.id)
 	if after.at == nil || *after.at != 1 {
-		t.Errorf("after %s %s's blocks stand at %v, want version 1, the last version indexed", pass, d.name, derefInt(after.at))
+		t.Errorf("after %s %s's blocks stand at %v, want version 1, the last version indexed", pass, d.name, derefOrNil(after.at))
 	}
-	if !maps.Equal(after.blocks, d.held.blocks) {
-		t.Errorf("%s changed %s's block rows from %d rows %v to %d rows %v", pass, d.name, len(d.held.blocks), d.held.blocks, len(after.blocks), after.blocks)
-	}
-	if !reflect.DeepEqual(after.pairs, d.held.pairs) {
-		t.Errorf("%s changed %s's block references from %+v to %+v", pass, d.name, d.held.pairs, after.pairs)
-	}
-	if !reflect.DeepEqual(after.mentions, d.held.mentions) {
-		t.Errorf("%s changed %s's mention rows from %v to %v", pass, d.name, shownMentions(d.held.mentions), shownMentions(after.mentions))
-	}
+	assertSameIndex(t, d.held, after, pass, d.name+"'s")
 	if read := pinnedReads(t, database, d.id, d.held.blocks); !maps.Equal(read, d.pinned) {
 		t.Errorf("after %s the pinned reads of %s's blocks at version 1 answer %v, want what they answered before its retirement, %v", pass, d.name, read, d.pinned)
 	}

@@ -115,11 +115,11 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 // text, and defers a read of other text with no row or freshness written (docs'
 // recordReconciledExcerpts). Only a document that is unreadable, or has no stored state, stands
 // for that stored text with no blocks, so its mentions are stored with no excerpt. Every other
-// read, an empty one included, is compared with that stored text: an empty document renders no
-// text and no blocks, so an older read of an empty version would otherwise be recorded at the
-// listed version. It lists no retired document (DriftedExcerptsAt): a save of one keeps its typing
-// and writes no version, so no read of it is ever its latest version's text, and its rows, its
-// freshness and its owed row stay as they are.
+// read, an empty one included, is compared with that stored text (docs' textWithBlocksAndState).
+// It lists no retired document (DriftedExcerptsAt): a save of one can keep typing no version holds
+// and writes no version, so its read may never again be its latest version's text. The drift, the
+// retry reads and the marking leave it out whatever it owes, typed or not, so its rows, its
+// freshness and its owed row stay as they are, and a mention it owed when retired stays owed.
 //
 // A reconciliation of the previous build takes no owner lock and reads no latest version, and the
 // record needs no lock of its own against it. Its write of a row this build's version write left as
@@ -498,21 +498,21 @@ type ExcerptDrift struct {
 // the moment the caller passes ($2, the database's now() where null) is left out, so the limit is
 // spent on documents a batch can still record; a row naming an older version is a failure of a
 // version the document has since replaced, and holds nothing back. A retired document
-// (artifact_retirements, docs' RetireDocument) is left out of both arms too, by a probe of that
-// table's primary key (documentRetired): a save of it keeps its typing in its stored state and
-// writes no version (docs' settlement.commitVersion), so its live text stays ahead of its latest
-// version for ever with no settlement pending, and no read the reconciliation takes of it is that
-// version's text (docs' recordReconciledExcerpts). Listed, it would be read and deferred at each
-// of its due times for ever. Nothing records it instead: its mention rows keep what they hold, an
-// owed one included, and nothing stamps one or ends its owed row (reference_excerpt_owed), since a
-// cut of its read is a cut of text no version holds, and a stamp of its latest version with no cut
-// would say that each row holds that version's cut (RecordExcerpts), which no pass made. The route
-// keeps answering each of its owed mentions with the document's name (StoredExcerpts), and every
-// other with the excerpt it holds. Both exclusions sit inside the limited distinct, so they are
-// judged only for the rows the two arms list, and a plan that merges the ordered walk of
-// refs_excerpt_drift with the owed rows, sorted once read, stops after limit documents, whatever
-// the visibility map says; the backoff table holds only failing documents and is read whole once,
-// and artifact_retirements is probed through its key for each row listed.
+// (artifact_retirements, docs' RetireDocument) is left out of both arms too, typed or not, by a
+// probe of that table's primary key (documentRetired): a save of it can keep typing no version
+// holds in its stored state and writes no version (docs' settlement.commitVersion), so its read
+// may never again be its latest version's text (docs' recordReconciledExcerpts). Listed, a typed
+// one would be read and deferred at each of its due times for ever. Nothing records it instead:
+// its mention rows keep what they hold, an owed one included, and nothing stamps one or ends its
+// owed row (reference_excerpt_owed), since a cut of its read can be a cut of text no version
+// holds, and a stamp of its latest version with no cut would say that each row holds that
+// version's cut (RecordExcerpts), which no pass made. The route keeps answering each of its owed
+// mentions with the document's name (StoredExcerpts), and every other with the excerpt it holds.
+// Both exclusions sit inside the limited distinct, so they are judged only for the rows the two
+// arms list, and a plan that merges the ordered walk of refs_excerpt_drift with the owed rows,
+// sorted once read, stops after limit documents, whatever the visibility map says; the backoff
+// table holds only failing documents and is read whole once, and artifact_retirements is probed
+// through its key for each row listed.
 var driftedExcerptsAtQuery = `
 	select d.from_id,
 	       (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = d.from_id::uuid),
@@ -543,9 +543,10 @@ var driftedExcerptsAtQuery = `
 // 0092, each one rebuild-refs inserts, one a version write of a process beside a build that reads
 // no owed row set null (ClearExcerpts), one MarkStaleExcerpts found behind, and each document a
 // version too large to cut, or an unrendered one, owed whole (OweExcerpts). It lists no retired
-// document, whatever it owes: a save of one keeps its typing and writes no version, so no read of
-// it is ever its latest version's text, and its rows, its freshness and its owed row stay as they
-// are (driftedExcerptsAtQuery).
+// document, whatever it owes, typed or not: a save of one can keep typing no version holds and
+// writes no version, so its read may never again be its latest version's text; its rows, its
+// freshness and its owed row stay as they are, so a mention it owed when retired stays owed
+// (driftedExcerptsAtQuery).
 //
 // at is the moment a backoff is judged due by: nil, as the reference-excerpt reconciliation passes
 // in production, is the database's own now(), the clock DeferExcerptsAt stamps a retry by where it
@@ -869,12 +870,12 @@ func withStaleExcerptsSeams(ctx context.Context, seams staleExcerptsSeams) conte
 //
 // It leaves a retired document (artifact_retirements, docs' RetireDocument) as it is, its rows,
 // its freshness and its owed row, in its walk and in its statement alike (documentRetired). A save
-// of a retired document keeps its typing and writes no version, so the drift lists the document no
-// more (DriftedExcerptsAt) and no recorder records it again: a row the marking owed would stay
-// owed for good, answering the document's name where it served an excerpt recorded at one of the
-// document's versions. The statement reads the retirement again under the batch's owner locks,
-// which RetireDocument takes too, so a document retired between the walk and its batch is left as
-// it is as well.
+// of a retired document can keep typing no version holds and writes no version, and the drift
+// leaves a retired document out whatever it owes, typed or not (DriftedExcerptsAt), so no recorder
+// records it again: a row the marking owed would stay owed for good, answering the document's name
+// where it served an excerpt recorded at one of the document's versions. The statement reads the
+// retirement again under the batch's owner locks, which RetireDocument takes too, so a document
+// retired between the walk and its batch is left as it is as well.
 //
 // It walks, in id order and staleExcerptsBatch documents to a transaction, the documents that hold
 // a mention, that are not retired, and whose freshness and owed row are both missing or below

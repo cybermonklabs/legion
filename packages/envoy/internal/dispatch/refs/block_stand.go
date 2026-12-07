@@ -181,8 +181,10 @@ func (b BlockIndexing) queueStand(batch *store.WriteBatch) {
 	})
 }
 
-// RevisionFenceStatement is the revision fence's statement (queueStand), which binds the document
-// as $1, the version the pass indexes as $2 and the pass's marking rule as $3. Its arm at the
+// RevisionFenceStatement is the revision fence's statement. Its text stands once, here in
+// queueStand's file, and two writers queue it: queueStand, and docs' clearRetiredDebt, which clears
+// a retired document's owed mark at the version its blocks stand at. It binds the document as $1,
+// the version the pass indexes as $2 and the pass's marking rule as $3. Its arm at the
 // version the row already stands at is OwedMarkListed over the row: that arm holds the row's
 // version equal to excluded.version, so the condition the owed listing reads (docs'
 // owedDocuments) decides there whether the pass wins, and a change to that rule lands in the

@@ -591,9 +591,9 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 }
 
 // windowDocument writes the windows of one document whose windows do not stand for its blocks,
-// in a transaction of its own: it reads the document the server serves (liveTextWithBlocks) with
-// no transaction held, then, under the document owner's advisory lock, which every version write
-// takes first, writes the windows of the stored latest version's blocks (lockArtifactOwner,
+// in a transaction of its own: it reads the document the server serves (textWithBlocksAndState)
+// with no transaction held, then, under the document owner's advisory lock, which every version
+// write takes first, writes the windows of the stored latest version's blocks (lockArtifactOwner,
 // refs.WriteDocumentWindows). It writes no block row and no reference: the index of this
 // document's blocks stands, and only its windows are missing. Since a version write records its
 // blocks and leaves their windows here (refs.BlockIndexing.Queue, INFRA-988), this is where
@@ -611,15 +611,14 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 // owed-document arm leaves such a document owed, for its settlement to index at the version it
 // writes or, with none pending, for a later pass whose read is the version's text, and clears the
 // mark of a retired one, whose save writes no version (indexOwedDocument, clearRetiredDebt). This
-// arm windows a retired document as it windows any. An empty rendering of a document that has
-// stored state is a read like any other, which only liveTextWithBlocks tells apart from a document
-// with no stored state: one that is not the version's markdown takes the version's own rendering
-// too. A version this build cannot read back is windowed as whole text under no block, and a
-// document the server cannot read at all, or that has no stored state, is windowed the same way,
-// as indexOwedDocument indexes one: its blocks came from its version's own markdown, which is what
-// is embedded.
+// arm windows a retired document as it windows any. An empty read of a document that has stored
+// state is a read like any other (textWithBlocksAndState): one that is not the version's markdown
+// takes the version's own rendering too. A version this build cannot read back is windowed as
+// whole text under no block, and a document the server cannot read at all, or that has no stored
+// state, is windowed the same way, as indexOwedDocument indexes one: its blocks came from its
+// version's own markdown, which is what is embedded.
 func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, error) {
-	markdown, blocks, live, err := s.liveTextWithBlocks(ctx, artifactID)
+	markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, artifactID)
 	unreadable := false
 	switch {
 	case ctx.Err() != nil:
@@ -653,7 +652,7 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 		return false, fmt.Errorf("re-read the latest version of %s for its windows: %w", artifactID, err)
 	}
 	switch {
-	case unreadable || !live:
+	case unreadable || !hasState:
 		markdown, blocks = stored, nil
 	case markdown != stored:
 		markdown, blocks, err = heldVersionBlocks(ctx, s.logger, tx, artifactID, stored, markdown, blocks,
@@ -1072,11 +1071,11 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 // indexOwedDocument indexes one owed document at its latest version with the full version index
 // (indexRenderedVersion): references, excerpts recorded by the record rule (refs.RecordExcerpts),
 // blocks, block texts and the indexed version. It reads the document the server serves
-// (liveTextWithBlocks) with no transaction held, then, under the document owner's lock, which every
-// version write holds first, re-checks that the latest version is still the one listed and the
-// document still owed, by either mark owedDocuments lists it by and with the same rule for a mark
-// of a higher marking rule (refs.OwedMarkListed); otherwise another writer has indexed it or will,
-// and it does nothing.
+// (textWithBlocksAndState) with no transaction held, then, under the document owner's lock, which
+// every version write holds first, re-checks that the latest version is still the one listed and
+// the document still owed, by either mark owedDocuments lists it by and with the same rule for a
+// mark of a higher marking rule (refs.OwedMarkListed); otherwise another writer has indexed it or
+// will, and it does nothing.
 //
 // The live text is indexed only where it is the latest version's text, and never the version's own
 // stored rendering, which the window arm alone reads (windowDocument). A document that owes a
@@ -1101,10 +1100,8 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 //
 // A document the server cannot read (ErrDocumentUnloadable, ErrDocOutsideSchema) or that has no
 // stored state has no block to show, so its latest version's markdown is indexed with no blocks.
-// An empty rendering of a document that has stored state is a read like any other, held to the
-// version's text as one: an empty document renders no text and no blocks, as a document with no
-// stored state reads, and only liveTextWithBlocks tells the two apart. Taken for the version's
-// markdown, an older read of an empty version would index that version with no blocks.
+// An empty read of a document that has stored state is held to the version's text as any other
+// read (textWithBlocksAndState).
 //
 // A retired document (RetireDocument; artifactOwner.Retired, read beside the owner's lock)
 // takes neither of the two ends above where its read cannot be indexed: unreadable, with no
@@ -1159,7 +1156,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if document.version == 0 {
 		return false, false, nil
 	}
-	markdown, blocks, live, err := s.liveTextWithBlocks(ctx, document.id)
+	markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, document.id)
 	var unreadable error
 	switch {
 	case ctx.Err() != nil:
@@ -1211,7 +1208,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, nil
 	}
 	switch {
-	case unreadable != nil || !live:
+	case unreadable != nil || !hasState:
 		if owner.Retired {
 			return false, false, s.clearRetiredDebt(queued, tx, ledger, document.id, version)
 		}

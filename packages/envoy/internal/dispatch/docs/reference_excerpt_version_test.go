@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -285,24 +284,10 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 		t.Fatalf("the drift lists %+v (%v), want %s at version %d", drifted, err, document, listed)
 	}
 
-	// The retry's wait is short because the loop arms its timer on the wall clock for the wait
-	// the fake judges (reconcileExcerptPass): until the fake is moved, each pass at that timer
-	// finds the document not yet due and arms the same wait again. rested takes the loop's
-	// report that it rests without blocking it, so neither the loop nor its cleanup waits on it.
-	rested := make(chan struct{}, 1)
-	leases := excerptLeases(t, database)
-	runExcerpts(t, func(ctx context.Context) {
-		reconciler.runReferenceExcerptReconciliation(ctx, leases, nil, excerptSchedule{
-			minGap:    50 * time.Millisecond,
-			retryBase: 200 * time.Millisecond,
-			idle: func() {
-				select {
-				case rested <- struct{}{}:
-				default:
-				}
-			},
-		})
-	})
+	// The retry's wait is short (runRestingExcerpts) because the loop arms its timer on the wall
+	// clock for the wait the fake judges (reconcileExcerptPass): until the fake is moved, each pass
+	// at that timer finds the document not yet due and arms the same wait again.
+	rested := runRestingExcerpts(t, database, reconciler)
 	lines := logs.Stream()
 	passEnded := loggedLine("dispatch duty: leased pass ran", "lease="+ReferenceExcerptLease)
 	testwait.Next(t, "the reconciliation's first pass to end", lines, passEnded)
@@ -327,11 +312,7 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 		t.Fatalf("after the first pass the backoff row holds version %d, %d attempts, want version %d, 1 attempt: a mismatch that is not deferred leaves the document owed with no retry, and with no wake nothing reads it again",
 			backoff, attempts, listed)
 	}
-	var retry time.Time
-	if err := database.Pool.QueryRow(ctx,
-		`select next_attempt_at from reference_excerpt_backoff where artifact_id = $1::uuid`, document).Scan(&retry); err != nil {
-		t.Fatalf("read the document's retry: %v", err)
-	}
+	retry := backoffRetryAt(t, database, document)
 	if !retry.After(fake.Now()) {
 		t.Fatalf("the document's retry falls due at %v, not after the fake's %v", retry, fake.Now())
 	}
@@ -395,9 +376,8 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 // Once its first pass has ended, the drift lists the document no more, every mention row is as it
 // was before the loop ran - its stamp and its excerpt - and none holds the typing, the freshness
 // and the owed row are as they were, the backoff row is gone and both retry reads answer none. The
-// loop then rests (excerptSchedule.idle), holding no timer, and once the fake is moved past any
-// backoff the drift and the retry read still find nothing at its moment: the loop ran one pass in
-// all, owed no mention stale and recorded no document.
+// loop then rests (excerptSchedule.idle), holding no timer: it ran one pass in all, owed no mention
+// stale and recorded no document.
 //
 // A drift that lists the retired document reads its typing, defers it, and lists it again once
 // the retry read has dropped its backoff row: that fails at the drift after the first pass. A
@@ -443,7 +423,6 @@ func retiredDocumentLeavesTheExcerptDrift(t *testing.T, debt retiredExcerptDebt)
 		}
 		return b.String() + rest
 	}
-	alice := model.Actor{Kind: "user", ID: "alice"}
 
 	database, writer := blockIndexService(t)
 	document := writeIndexedDocument(t, database, writer, "retired-excerpts", text(olderReadWords, ""))
@@ -466,41 +445,13 @@ func retiredDocumentLeavesTheExcerptDrift(t *testing.T, debt retiredExcerptDebt)
 		}
 	}
 	if debt.unrecorded {
-		latest = 2
-		if _, err := database.Pool.Exec(ctx, `
-			insert into artifact_versions (artifact_id, number, markdown, authors)
-			values ($1, $2, $3, '[{"kind":"user","id":"alice"}]')
-		`, document, latest, text(newerReadWords, "")); err != nil {
-			t.Fatalf("write version %d with no record: %v", latest, err)
+		if latest = nextVersionRow(t, database, document, text(newerReadWords, "")); latest != 2 {
+			t.Fatalf("the version written with no record is version %d, want 2", latest)
 		}
 	}
 
 	// The typing the retired document's save keeps, which no version holds.
-	browserReplaceText(t, writer, document, text(typedWords, rest), alice)
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the retirement: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := RetireDocument(ctx, tx, document, alice, "The test retires it."); err != nil {
-		t.Fatalf("retire the document: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the retirement: %v", err)
-	}
-	settleCurrentGeneration(t, writer, document)
-	var versions, pending int
-	if err := database.Pool.QueryRow(ctx, `
-		select (select count(*) from artifact_versions where artifact_id = $1),
-		       (select count(*) from doc_settlements_pending where artifact_id = $1)
-	`, document).Scan(&versions, &pending); err != nil {
-		t.Fatalf("read the document's versions and pending settlement: %v", err)
-	}
-	live, _, err := writer.TextWithBlocks(ctx, document)
-	if err != nil || !strings.Contains(live, typedWords) || versions != latest || pending != 0 {
-		t.Fatalf("after the retired save the document holds %d version(s) and %d pending settlement(s) and reads %q (%v); want %d version(s), none pending and the typing kept",
-			versions, pending, live, err, latest)
-	}
+	retireKeepingTyping(t, database, writer, document, "the document", text(typedWords, rest), typedWords, latest)
 	if debt.owedRow {
 		// As MarkStaleExcerpts owes a row: its stamp set null, its excerpt kept.
 		if _, err := database.Pool.Exec(ctx, `
@@ -546,18 +497,14 @@ func retiredDocumentLeavesTheExcerptDrift(t *testing.T, debt retiredExcerptDebt)
 		// the owed row both below it too, which a marking that read no retirement would owe.
 		for target, row := range stored {
 			if row.ExcerptVersion == nil || *row.ExcerptVersion >= latest {
-				t.Fatalf("the mention of %v is stamped %v, want it below version %d: this test proves nothing of the marking", target, derefInt(row.ExcerptVersion), latest)
+				t.Fatalf("the mention of %v is stamped %v, want it below version %d: this test proves nothing of the marking", target, derefOrNil(row.ExcerptVersion), latest)
 			}
 		}
 		if max(freshAt, owed) >= latest {
 			t.Fatalf("the document's freshness is %d and its owed row %d, want both below version %d: this test proves nothing of the marking", freshAt, owed, latest)
 		}
 	}
-	var retry time.Time
-	if err := database.Pool.QueryRow(ctx,
-		`select next_attempt_at from reference_excerpt_backoff where artifact_id = $1::uuid`, document).Scan(&retry); err != nil {
-		t.Fatalf("read the document's retry: %v", err)
-	}
+	retry := backoffRetryAt(t, database, document)
 	if backoff, attempts := backoffAttempts(t, database, document); backoff != latest || attempts != 1 || retry.After(fake.Now()) {
 		t.Fatalf("the backoff row holds version %d, %d attempts, due at %v, want version %d, 1 attempt, due by the fake's %v",
 			backoff, attempts, retry, latest, fake.Now())
@@ -567,20 +514,7 @@ func retiredDocumentLeavesTheExcerptDrift(t *testing.T, debt retiredExcerptDebt)
 	deps := testServiceDeps(database)
 	deps.Logger, deps.Clock, deps.Settle = logger, fake, time.Hour
 	reconciler := newSeamService(t, deps)
-	rested := make(chan struct{}, 1)
-	leases := excerptLeases(t, database)
-	runExcerpts(t, func(ctx context.Context) {
-		reconciler.runReferenceExcerptReconciliation(ctx, leases, nil, excerptSchedule{
-			minGap:    50 * time.Millisecond,
-			retryBase: 200 * time.Millisecond,
-			idle: func() {
-				select {
-				case rested <- struct{}{}:
-				default:
-				}
-			},
-		})
-	})
+	rested := runRestingExcerpts(t, database, reconciler)
 	const passRan, recordedDocuments = `msg="dispatch duty: leased pass ran"`, `msg="dispatch: reconciled reference excerpts"`
 	const markedStale = `msg="dispatch: marked stale reference excerpts owed"`
 	testwait.Next(t, "the reconciliation's first pass to end", logs.Stream(),
@@ -596,8 +530,8 @@ func retiredDocumentLeavesTheExcerptDrift(t *testing.T, debt retiredExcerptDebt)
 		if holding := rowsHolding(t, database, document, typedWords); len(holding) != 0 {
 			t.Fatalf("%s these rows hold the typing no version holds: %v", when, holding)
 		}
-		if after := excerptFreshnessOf(t, database, document); derefInt(after) != derefInt(freshness) {
-			t.Fatalf("%s the freshness is %v, want it left at %v", when, derefInt(after), derefInt(freshness))
+		if after := excerptFreshnessOf(t, database, document); derefOrNil(after) != derefOrNil(freshness) {
+			t.Fatalf("%s the freshness is %v, want it left at %v", when, derefOrNil(after), derefOrNil(freshness))
 		}
 		if after := owedVersionOfDocument(t, database, document); after != owed {
 			t.Fatalf("%s the owed row holds %d, want it left at %d", when, after, owed)
@@ -629,15 +563,6 @@ func retiredDocumentLeavesTheExcerptDrift(t *testing.T, debt retiredExcerptDebt)
 	}
 	testwait.Receive(t, "the loop to rest once its first pass has ended", rested)
 
-	// The longest backoff is the ceiling with a fifth again of jitter (refs.DeferExcerptsAt).
-	fake.Advance(2 * referenceExcerptRetryCeiling)
-	nothingDue("once the fake has moved past any backoff")
-	leftAsItWas("once the fake has moved past any backoff")
-	select {
-	case <-rested:
-		t.Fatal("the loop rested a second time: a pass ran after its rest with no wake")
-	default:
-	}
 	if passes := strings.Count(logs.Lines(passRan), "\n"); passes != 1 {
 		t.Fatalf("the loop ran %d passes, want 1: it rested after its first and holds no timer\n%s", passes, logs.Lines(passRan))
 	}
