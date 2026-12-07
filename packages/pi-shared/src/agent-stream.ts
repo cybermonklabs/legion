@@ -490,7 +490,10 @@ function cardParts(content: unknown): AgentStreamPart[] {
  *  each message its bound kept (`detached`). A message's frame carries the entry's position, which
  *  the conversation order can have moved past the message's own stamp (`ConversationOrder`); a
  *  tool result's carries its stamp, which is its position. */
-function frameFor(entry: RingEntry, hasHistory: boolean): AgentStreamFrame {
+function frameFor(
+  entry: RingEntry,
+  hasHistory: boolean
+): Extract<AgentStreamFrame, { kind: "message" | "tool-result" }> {
   const { dispatchMessageId, message } = entry;
   if (message.role === "toolResult" && message.toolCallId !== undefined) {
     return {
@@ -848,7 +851,7 @@ export class AgentStreamPublisher {
    * away. The `{tokens: 0, contextWindow, percent: null}` answer reports a window and no figure,
    * so it leaves the slot as it is, neither replacing nor clearing it.
    *
-   * In Oh My Pi 18.18.6-sami.20261204-164134 (`.omp-pin`), `ExtensionRunner` returns undefined
+   * In Oh My Pi 18.18.6-sami.20261206-172929 (`.omp-pin`), `ExtensionRunner` returns undefined
    * before it binds the host's context actions. After binding, `SessionStats.getContextUsage`
    * returns a window of zero when the model has no usable window or there is no model.
    * The `percent: null` guard stays for an older pinned build,
@@ -972,7 +975,10 @@ export class AgentStreamPublisher {
       published !== undefined && now - published < AGENT_STREAM_LIMITS.snapshotIntervalMs;
     if (entry.streaming && tooSoon) return true;
     if (this.#history.has(entry.key)) this.#publishedAt.set(entry.key, now);
-    const frame = frameFor(entry, this.#attachedHistory(subject) !== undefined);
+    // Keep the throttle's clock above separate from the stamp on the finished wire frame.
+    const frame = Object.assign(frameFor(entry, this.#attachedHistory(subject) !== undefined), {
+      publishedAt: this.#deps.now(),
+    });
     this.#deps.publish(subject, JSON.stringify(frame));
     return true;
   }

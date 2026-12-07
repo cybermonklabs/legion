@@ -1,6 +1,7 @@
 import { expect } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
+import { rowProbe } from "./extension-harness";
 import { natsState } from "./listener-stand-in";
 
 /** The replay answer for a viewer that attaches to `session`. */
@@ -10,7 +11,10 @@ export const replayAnswer = async (session: string, inbox: string) => {
   control?.push(JSON.stringify({ type: "watch", v: 1 }));
   control?.push(JSON.stringify({ type: "replay", v: 1 }), inbox);
   const answered = () => natsState.published.filter((each) => each.subject === inbox);
-  await until(`the replay answer on ${inbox}`, () => answered().length > 0);
+  await until(
+    `the replay answer on ${inbox}`,
+    rowProbe(() => answered().length > 0)
+  );
   const answer = answered().at(-1);
   return z
     .object({

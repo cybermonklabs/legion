@@ -17,6 +17,13 @@ import {
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { Message } from "../../api/types";
+import {
+  DISPATCH_TURN_PREFIX,
+  dispatchId,
+  rowKeyFromSendId,
+  sendRowId,
+  streamId,
+} from "../../lib/dispatch-turn-id";
 import { compareTimestamps } from "../../lib/timestamps";
 import { withdrawnFromSession } from "../agents/attempts";
 import type { SessionSends } from "../conversation/useSessionSends";
@@ -38,8 +45,6 @@ import {
   dispatchMetadata,
   type KeyedMessage,
   messageKey,
-  rowKeyFromSendId,
-  sendRowId,
 } from "./dispatch-marks";
 import { type LivePlace, useLiveViews } from "./live-views";
 import { storedMessages } from "./stored-messages";
@@ -62,24 +67,6 @@ function otherAuthor(message: Message, viewer: string | undefined): DispatchAuth
   return isViewer(message.author, viewer)
     ? undefined
     : { actor: message.author, issue: message.issue_key ?? undefined };
-}
-
-const DISPATCH_ID_PREFIX = "dispatch:";
-const STREAM_ID_PREFIX = "stream:";
-
-/** The id a stored Dispatch message is rendered under, which a streamed turn that took that
- *  message over carries as its `turn` mark: one key for both, spelt here alone. */
-function dispatchId(messageId: string): string {
-  return `${DISPATCH_ID_PREFIX}${messageId}`;
-}
-
-/** Escape the reserved prefixes so raw frame IDs cannot claim another row's rendered ID. */
-function streamId(rawId: string): string {
-  const reserved =
-    rawId.startsWith(DISPATCH_ID_PREFIX) ||
-    rawId.startsWith(STREAM_ID_PREFIX) ||
-    rowKeyFromSendId(rawId) !== undefined;
-  return reserved ? `${STREAM_ID_PREFIX}${rawId}` : rawId;
 }
 
 /** An exact takeover uses the original Markdown part, with shell output in a separate part.
@@ -208,7 +195,7 @@ function indexDrawnRows(previous: readonly TranscriptMessage[] | undefined) {
     const key = messageKey(row);
     drawn.set(key, row);
     if (key !== row.id && !drawn.has(row.id)) drawn.set(row.id, row);
-    if (row.stream !== undefined && row.id.startsWith(DISPATCH_ID_PREFIX)) {
+    if (row.stream !== undefined && row.id.startsWith(DISPATCH_TURN_PREFIX)) {
       borrowed ??= new Map();
       borrowed.set(row.stream.id, row.id);
     }
@@ -241,7 +228,7 @@ function borrowStreamIds(
       }
       if (neededStoredIds.has(id)) id = undefined;
     }
-    if (id === undefined && key.startsWith(DISPATCH_ID_PREFIX)) {
+    if (id === undefined && key.startsWith(DISPATCH_TURN_PREFIX)) {
       const before = drawn.get(key);
       if (before?.id === key && before.stream === undefined) id = key;
     }
@@ -356,7 +343,7 @@ function mergeTranscript(
       const known = priorRows?.drawn.get(id);
       const keepsFrame =
         known?.stream !== undefined &&
-        !known.id.startsWith(DISPATCH_ID_PREFIX) &&
+        !known.id.startsWith(DISPATCH_TURN_PREFIX) &&
         (known.id === echo?.drawn?.id || !hasStreamRow(known.stream.id));
       first = known?.id === id || keepsFrame ? known : echo?.drawn;
       // With no earlier paint, stored reports take their reply time, even with replay present.
@@ -524,6 +511,7 @@ export function AgentRuntimeThread({
   commands,
   conversation,
   empty,
+  firstScreenReady,
   front,
   history,
   modes,
@@ -549,6 +537,7 @@ export function AgentRuntimeThread({
   commands: readonly AgentStreamCommand[] | undefined;
   conversation: AgentConversation;
   empty: string;
+  firstScreenReady: boolean;
   /** Whether this is the view the person is looking at; the transcript's own scrolling reads
    *  it (`AgentThread`). */
   front: boolean;
@@ -561,7 +550,7 @@ export function AgentRuntimeThread({
   /** Picks the mode the next message goes in, as the row under the message box does. */
   onPickMode: (mode: MessageDeliveryMode) => void;
   /** Hands `body` to the session as a write of its own, as the page's delivery mode stands. */
-  onSend: (body: string) => void;
+  onSend: (body: string, again?: string, press?: Event) => void;
   /** Bumped once per message this viewer sent that the session accepted, so their own send takes
    *  them back to the live end (`AgentThread`'s `useLiveFollow`). */
   ownSendCount: number;
@@ -636,6 +625,7 @@ export function AgentRuntimeThread({
   // unmounted altogether (D6). So neither the box nor this component owns what the person has
   // written or where they were reading: the session's entry in the live-view store does.
   const views = useLiveViews();
+  const submittedAt = useRef<Event | undefined>(undefined);
 
   const runtime = useExternalStoreRuntime({
     // The frames already arrive in assistant-ui's own message shape, so the store's converter
@@ -663,7 +653,9 @@ export function AgentRuntimeThread({
         .map((part) => part.text ?? "")
         .join("\n")
         .trim();
-      onSend(body);
+      const press = submittedAt.current;
+      submittedAt.current = undefined;
+      onSend(body, undefined, press);
     },
   });
 
@@ -748,6 +740,7 @@ export function AgentRuntimeThread({
         earlierIds={earlierIds}
         earlierTurns={history.control}
         empty={empty}
+        firstScreenReady={firstScreenReady}
         front={front}
         gapControls={gapControls}
         held={sendDisabled}
@@ -766,6 +759,7 @@ export function AgentRuntimeThread({
         sessionId={sessionId}
         stop={stop}
         storedPending={storedPending}
+        submittedAt={submittedAt}
       />
     </AssistantRuntimeProvider>
   );

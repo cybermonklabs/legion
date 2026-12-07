@@ -260,19 +260,25 @@ export function compareMessages(left: AgentStreamMessage, right: AgentStreamMess
   );
 }
 
-export function applyFrame(
-  state: AgentConversation,
+/** The frame the view applies once its active chain began at `afterSeq`: one that checks out, and
+ *  not a message or tool result queued from the chain it replaced, which has a lower sequence. */
+export function liveFrame(
   frame: unknown,
   afterSeq = 0
-): AgentConversation {
-  if (!isRenderableFrame(frame)) return state;
+): Exclude<AgentStreamFrame, { kind: "conversation" }> | undefined {
+  if (!isRenderableFrame(frame)) return undefined;
   if ((frame.kind === "message" || frame.kind === "tool-result") && frame.seq <= afterSeq) {
-    return state;
+    return undefined;
   }
-  return applyRenderableFrame(state, frame);
+  return frame;
 }
 
-function applyRenderableFrame(
+export function applyFrame(state: AgentConversation, frame: unknown): AgentConversation {
+  return isRenderableFrame(frame) ? applyRenderableFrame(state, frame) : state;
+}
+
+/** Applies a frame that already passed `isRenderableFrame` at the input boundary. */
+export function applyRenderableFrame(
   state: AgentConversation,
   frame: Exclude<AgentStreamFrame, { kind: "conversation" }>
 ): AgentConversation {
@@ -344,7 +350,12 @@ export function applyFrames(
   state: AgentConversation,
   frames: readonly unknown[]
 ): AgentConversation {
-  return frames.reduce<AgentConversation>((current, frame) => applyFrame(current, frame), state);
+  let conversation = state;
+  for (const frame of frames) {
+    if (!isRenderableFrame(frame)) continue;
+    conversation = applyRenderableFrame(conversation, frame);
+  }
+  return conversation;
 }
 
 /** Replays add turns but do not take back a newer live frame. Sequence numbers belong
@@ -527,7 +538,7 @@ export function toThreadMessages(
  * assistant turn's own live report. A fetched turn says nothing about the current model.
  * A session whose client never reports a model shows nothing rather than a guess.
  * `state.messages` is kept sorted ascending by `at`
- * (`applyFrame`), so walking from the end finds the newest assistant entry first;
+ * (`applyRenderableFrame`), so walking from the end finds the newest assistant entry first;
  * `Array.prototype.findLast` would read the same way but needs ES2023, past this package's ES2022
  * `lib`.
  */

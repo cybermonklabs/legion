@@ -17,6 +17,7 @@ import {
 
 import { api, isAgentHistoryNoAnswer } from "../../api/client";
 import { type LiveSocketConnection, liveSocketFor } from "../../api/live-socket";
+import { trackLiveDisplay } from "../../lib/browser-timings";
 import {
   type AgentHistory,
   acceptHistoryPage,
@@ -36,9 +37,10 @@ import {
 } from "./agent-history";
 import {
   type AgentConversation,
-  applyFrame,
+  applyRenderableFrame,
   EMPTY_CONVERSATION,
   isRenderableFrame,
+  liveFrame,
   resetStreamedTurns,
 } from "./conversation";
 
@@ -200,6 +202,8 @@ export function useAgentStream(sessionID: string): AgentStreamState {
 
   useLayoutEffect(() => {
     setSnapshot((previous) => (previous?.scope === scope ? previous : undefined));
+    // One timing per view of a session: each replay keeps only the replies it still holds.
+    const timing = trackLiveDisplay(scope.sessionID);
     const stopRead = () => {
       current.revision += 1;
       current.request?.abort();
@@ -264,12 +268,14 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           if (next !== undefined && activeChain !== undefined && next.seq < activeChain.seq) {
             return;
           }
+          const observeReplay = timing?.beginReplay();
           // The IDs this replay's own frames supply, not the frames that arrive with it.
           const replayedIds = new Set<string>();
           for (const frame of frames) {
-            if (isRenderableFrame(frame) && frame.kind === "message") {
-              replayedIds.add(frame.message.id);
-            }
+            if (!isRenderableFrame(frame)) continue;
+            // Timing sees every valid snapshot, even when the reducer keeps a different one.
+            observeReplay?.(frame);
+            if (frame.kind === "message") replayedIds.add(frame.message.id);
           }
           const boundary = next !== undefined && observeConversation(next) ? next.seq : undefined;
           let freshRecovery = false;
@@ -310,7 +316,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
             };
           });
         },
-        onFrame: (frame) => {
+        onFrame: (frame, receivedAt, roundTrip) => {
           const through = readReplayNotice(frame);
           if (through !== undefined) {
             if (through <= handledUnwatchedThrough) return;
@@ -338,8 +344,13 @@ export function useAgentStream(sessionID: string): AgentStreamState {
               return;
             }
           }
+          const renderable = liveFrame(frame, afterSeq);
+          if (renderable !== undefined) timing?.observe(renderable, receivedAt, roundTrip);
           update((previous) => {
-            const conversation = applyFrame(previous.conversation, frame, afterSeq);
+            const conversation =
+              renderable === undefined
+                ? previous.conversation
+                : applyRenderableFrame(previous.conversation, renderable);
             if (
               previous.answered &&
               previous.responding === true &&
@@ -355,6 +366,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           });
         },
         onUnavailable: () => {
+          timing?.cancelDraws();
           stopRead();
           update((previous) => (previous.refused ? previous : { ...previous, refused: true }));
         },
@@ -395,6 +407,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       active.current = null;
       off();
       unsubscribe();
+      timing?.cancelDraws();
     };
   }, [scope, update]);
 
