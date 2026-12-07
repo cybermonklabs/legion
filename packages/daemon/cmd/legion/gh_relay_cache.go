@@ -294,18 +294,16 @@ func (r *ghCacheRead) load() *ghCacheEntry {
 	if os.IsNotExist(err) || errors.Is(err, errGhReplaced) {
 		return nil
 	}
-	if err != nil {
-		// info is the refused file's where the open opened one: remove that file alone.
-		r.failed(errGhCachePrivate)
-		r.failed(c.remove(r.ctx, r.name, info))
-		return nil
-	}
-	defer file.Close()
 	bad := func(err error) *ghCacheEntry {
 		r.failed(err)
 		r.failed(c.remove(r.ctx, r.name, info))
 		return nil
 	}
+	if err != nil {
+		// info is the refused file's where the open opened one: remove that file alone.
+		return bad(errGhCachePrivate)
+	}
+	defer file.Close()
 	size := info.Size()
 	// The constant clamp lets CodeQL prove the allocation bound; settings only lower it.
 	if size < ghCacheHeaderSize+ghCacheTagSize+4 ||
@@ -671,17 +669,13 @@ func (c *ghRelayCache) trim() (int64, error) {
 			if len(name) != 64 || strings.Trim(name, "0123456789abcdef") != "" {
 				continue
 			}
-			file, _, openErr := ghOpenPrivate(c.dir, name, c.uid)
+			file, info, openErr := ghOpenPrivate(c.dir, name, c.uid)
 			if openErr != nil {
 				continue
 			}
-			info, statErr := file.Stat()
 			var header [ghCacheHeaderSize]byte
 			_, readErr := io.ReadFull(file, header[:])
 			_ = file.Close()
-			if statErr != nil {
-				return 0, statErr
-			}
 			if readErr != nil || header[ghCacheVersionOffset] != ghCacheVersion || c.expired(header[:]) {
 				if err := os.Remove(filepath.Join(c.dir, name)); err != nil && !os.IsNotExist(err) {
 					return 0, err

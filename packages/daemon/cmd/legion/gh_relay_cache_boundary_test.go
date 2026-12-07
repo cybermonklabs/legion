@@ -51,6 +51,18 @@ func ghCacheBoundaryStore(t *testing.T, cache *ghRelayCache, uri, body string) s
 	return filepath.Join(cache.dir, ghCacheKey(request))
 }
 
+// ghCacheBoundaryPublished stores another call's answer for uri and returns the entry's path and
+// its sealed bytes. The other call seals its answer under the same token, beside this cache.
+func ghCacheBoundaryPublished(t *testing.T, uri, body string) (published string, sealed []byte) {
+	t.Helper()
+	published = ghCacheBoundaryStore(t, ghCacheBoundary(t), uri, body)
+	sealed, err := os.ReadFile(published)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return published, sealed
+}
+
 func ghCacheBoundaryHit(t *testing.T, cache *ghRelayCache, uri, body string) {
 	t.Helper()
 	request := ghCacheBoundaryRequest(t, uri)
@@ -605,22 +617,17 @@ func TestConcurrentCacheStoresKeepTheirRecordedTotalAndBound(t *testing.T) {
 }
 
 // A lookup tells a miss from a refused entry by its open's answer alone. Another call of the pod
-// may publish the key just after that open, as two stores of one key did in the test above about
-// once in 60 runs. The lookup must not count an absent key as a cache error, and must not remove
-// the entry published after its open, whether the open found the key absent or refused what was
-// there. The cache's openEntry publishes it right after the real open answers: no timing decides.
+// may publish the key just after that open. The lookup must not count an absent key as a cache
+// error, and must not remove the entry published after its open, whether the open found the key
+// absent or refused what was there. The cache's openEntry publishes it right after the real open
+// answers: no timing decides.
 func TestALookupKeepsAnEntryPublishedAfterItsOpen(t *testing.T) {
 	t.Parallel()
 	for _, found := range []string{"absent", "refused"} {
 		t.Run(found, func(t *testing.T) {
 			t.Parallel()
 			const uri = "/repos/acme/widgets/pulls"
-			// The other call seals its answer under the same token, beside this cache.
-			published := ghCacheBoundaryStore(t, ghCacheBoundary(t), uri, ghRelayBody)
-			sealed, err := os.ReadFile(published)
-			if err != nil {
-				t.Fatal(err)
-			}
+			published, sealed := ghCacheBoundaryPublished(t, uri, ghRelayBody)
 			cache := ghCacheBoundary(t)
 			request := ghCacheBoundaryRequest(t, uri)
 			path := filepath.Join(cache.dir, ghCacheKey(request))
@@ -682,12 +689,7 @@ func TestALookupMissesAnEntryReplacedAfterItsOpen(t *testing.T) {
 	const replacedBody = `{"replaced":true}`
 	cache := ghCacheBoundary(t)
 	path := ghCacheBoundaryStore(t, cache, uri, ghRelayBody)
-	// The other call seals its answer under the same token, beside this cache.
-	published := ghCacheBoundaryStore(t, ghCacheBoundary(t), uri, replacedBody)
-	sealed, err := os.ReadFile(published)
-	if err != nil {
-		t.Fatal(err)
-	}
+	published, sealed := ghCacheBoundaryPublished(t, uri, replacedBody)
 	openAt := ghOpenAt
 	t.Cleanup(func() { ghOpenAt = openAt })
 	replaced := false

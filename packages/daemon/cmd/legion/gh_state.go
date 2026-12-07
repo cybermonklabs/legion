@@ -36,8 +36,9 @@ func ghStateDir(dir string, uid int) bool {
 	return true
 }
 
-// ghOpenDir and ghOpenAt are ghOpenPrivate's opens of its directory and of the file in it. A test
-// replaces them with opens that follow a link.
+// ghOpenDir and ghOpenAt are ghOpenPrivate's opens of its directory and of the file in it. Tests
+// replace them with opens that follow a link, and with an open after which another writer renames
+// a file over the one it opened.
 var (
 	ghOpenDir = func(dir string) (*os.File, error) {
 		return os.OpenFile(dir, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
