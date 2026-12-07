@@ -171,6 +171,7 @@ const snapshotOwners = `with
 	ns as (select oid from pg_catalog.pg_namespace where nspname not in ('pg_catalog', 'information_schema', 'pg_toast') and nspname !~ '^pg_toast_temp_'),
 	member as (select classid, objid from pg_catalog.pg_depend where deptype = 'e'),
 	owned as (select d.objid as seq, d.refobjid as tab, d.refobjsubid as col from pg_catalog.pg_depend d
+		join pg_catalog.pg_class s on s.oid = d.objid and s.relkind = 'S'
 		where d.classid = 'pg_catalog.pg_class'::regclass and d.refclassid = 'pg_catalog.pg_class'::regclass
 		and d.objsubid = 0 and d.refobjsubid > 0 and d.deptype in ('a', 'i')),
 	rel as (select c.oid, case

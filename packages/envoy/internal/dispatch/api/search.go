@@ -1752,10 +1752,9 @@ meaning_comment as (
 // answer. meaningOneProject and meaningEveryProject ignore it (candidateProject).
 const searchMeaningCommentProject = `coalesce(i.project_key, p.key)`
 
-// searchMeaningCommentArmJoined uses the comment's owner to check its project and
-// filters before the candidate limit. This keeps windows whose project label has
-// not been filled, and prevents windows outside the requested project, status,
-// author, date range, or visibility from consuming the candidate budget.
+// searchMeaningCommentArmJoined checks each comment window's project, and q's filters on the
+// comment's owner, before the candidate limit, so windows outside the requested project, status,
+// author, date range or visibility do not use up the candidate budget.
 func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindow, seen int) string {
 	return `meaning_comment_candidates as (
   select c.issue_key, c.artifact_id, c.anchor, c.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
