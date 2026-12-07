@@ -58,7 +58,6 @@ export const ROUTE_LOADERS = {
   person: () => import("./features/people/PersonPage").then((module) => module.PersonPage),
 } satisfies Record<LazyRouteId, () => Promise<RouteComponent>>;
 
-/** The ids of `HELD_ROUTE_COMPONENTS`. */
 const HELD_ROUTE_IDS = [
   "issue",
   "project",

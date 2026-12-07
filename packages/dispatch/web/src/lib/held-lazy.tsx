@@ -13,16 +13,6 @@ export type HeldLazy<P> = ((props: P) => ReactNode) & {
   readonly load: () => Promise<ComponentModule<P>>;
 };
 
-/** Every component `heldLazy` has made, which `isHeldLazy` answers from. */
-const madeByHeldLazy = new WeakSet<object>();
-
-/** Whether `value` is a component `heldLazy` made. A held lazy is a function component, which
- *  no tag of React's marks as loaded on demand, so this is how a reader tells it from a page
- *  drawn eagerly, as row T5 of `route-table.test.ts` does for every route's component. */
-export function isHeldLazy(value: unknown): boolean {
-  return typeof value === "function" && madeByHeldLazy.has(value);
-}
-
 /**
  * A component loaded with `import()` that renders without suspending once its module has
  * arrived.
@@ -55,7 +45,5 @@ export function heldLazy<P extends object>(load: () => Promise<ComponentModule<P
     const [Component] = useState(() => held ?? Lazy);
     return <Component {...props} />;
   };
-  const component = Object.assign(Held, { load: hold });
-  madeByHeldLazy.add(component);
-  return component;
+  return Object.assign(Held, { load: hold });
 }

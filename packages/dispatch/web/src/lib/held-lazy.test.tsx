@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { act, render, screen } from "@testing-library/react";
-import { lazy, type ReactNode, Suspense } from "react";
+import { type ReactNode, Suspense } from "react";
 
-import { heldLazy, isHeldLazy } from "./held-lazy";
+import { heldLazy } from "./held-lazy";
 
 /** The component each row loads: a line naming what it was handed. */
 function Line({ name }: { name: string }): ReactNode {
@@ -60,19 +60,4 @@ test("a component whose module is still out suspends until it arrives, and stays
   } finally {
     view.unmount();
   }
-});
-
-// The route table tells a held lazy page from an eager one by `isHeldLazy` (row T5 of
-// `route-table.test.ts`): a held lazy is a function component, which no tag of React's marks. So
-// it answers yes for what `heldLazy` made and no for anything else, a function with a held lazy's
-// `load` included.
-test("isHeldLazy answers yes for a component heldLazy made, and no for any other", () => {
-  const Loaded = heldLazy(async () => LINE_MODULE);
-  expect(isHeldLazy(Loaded)).toBe(true);
-  expect(isHeldLazy(lazy(async () => LINE_MODULE)), "a React lazy component").toBe(false);
-  expect(isHeldLazy(Line), "a function component").toBe(false);
-  expect(
-    isHeldLazy(Object.assign((props: { name: string }) => Line(props), { load: Loaded.load })),
-    "a function component with a held lazy's load"
-  ).toBe(false);
 });
