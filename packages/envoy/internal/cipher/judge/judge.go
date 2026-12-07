@@ -116,9 +116,9 @@ const (
 	answerUnknown    = "unknown"
 )
 
-// The six checks a run makes before the model, in the order it makes them. These are the names
-// a request.judged row calls them by, so a reader of the row and a reader of this package see
-// one set of words.
+// The six checks a run makes before the model, in the order it makes them, and the seventh, the
+// target check of R12. These are the names a request.judged row calls them by, so a reader of the
+// row and a reader of this package see one set of words.
 //
 // They read from the request outwards: what each key's tags give the judge, what the request
 // itself asks for, what the policy answers for each key now, what each key is, what this session has had
@@ -126,9 +126,10 @@ const (
 // because the two are one read of cipherd's per key (requests.Machine.JudgePolicy): the policy's
 // outcome and the key's admin tag come back together. Two of them refuse the request for good when
 // they fail — the policy denying a key, and a key withheld from the session — since no decision of
-// anyone's could grant it; the rest hand the request to its person, who may. checkProject comes
-// last, before the reads of what the reason points at, so that a private project's request costs
-// no Dispatch read of its issue or its ask: the judge leaves every such request to a person.
+// anyone's could grant it; the rest hand the request to its person, who may. checkProject and then
+// checkTarget come last, before the reads of what the reason points at, so that a private
+// project's request, and one that names no target its keys can be held to, cost no Dispatch read
+// of its issue or its ask: the judge leaves every such request to a person.
 const (
 	checkJudgeTag = "judge-tag"
 	checkLifetime = "lifetime"
@@ -136,6 +137,7 @@ const (
 	checkAdmin    = "admin"
 	checkWithheld = "withheld"
 	checkProject  = "project"
+	checkTarget   = "target"
 	// checkDispatch is no check of the request: it is the run's read of what the reason points
 	// at, recorded as a failed check when a read fails, so the row says why the request went to
 	// its person.
@@ -538,7 +540,7 @@ func (r *Runner) beforeTheModel(ctx context.Context, p request) ([]wire.JudgeChe
 	for _, f := range p.Checks {
 		facts[f.Name] = f
 	}
-	data := Data{Reason: p.Reason}
+	data := Data{Reason: p.Reason, Target: targetData(p.Target)}
 
 	if ok, detail := judgeTags(p, facts); !add(checkJudgeTag, ok, detail, false) {
 		return checks, data
@@ -624,6 +626,11 @@ func (r *Runner) beforeTheModel(ctx context.Context, p request) ([]wire.JudgeChe
 	if !add(checkProject, projectOK, projectDetail, false) {
 		return checks, data
 	}
+	// The target check (R12): a judged grant reaches only the target its request names, so a key
+	// that declares a target kind is decided only for a request that names one target of it.
+	if ok, detail := targetNamed(p); !add(checkTarget, ok, detail, false) {
+		return checks, data
+	}
 
 	// What the reason points at, read as data. A key or an id Dispatch holds nothing under is
 	// shown to the model as that; a read that failed hands the request to its person, since
@@ -660,6 +667,52 @@ func inputFits(data Data) (bool, string) {
 		}
 	}
 	return true, ""
+}
+
+// targetNamed is the target check (R12): every key the run decides that declares a target kind
+// (wire.JudgeKey.TargetKind, its target tag) is decided only for a request whose signed locations
+// name a target of that kind (wire.JudgeHeldRecord.Target), and, for a GitHub repository, not
+// GitHub's account form, which names no one repository a grant could be held to. A request that
+// names none, the account form, a target of another kind, or locations no request could sign goes
+// to its person with no model call. A request of several names signs no target at all (record's
+// one-detail rule), so its words tell the requester to ask for each such name alone with --target.
+// A key that declares no kind, as AIRLOCK_JUDGE_PROBE and DATADOG_DISPATCH_RUM_READ declare none,
+// asks nothing of the target.
+func targetNamed(p request) (bool, string) {
+	var target record.Target
+	if p.Target != nil {
+		read, err := record.ParseTarget(p.Target.Locations)
+		switch {
+		case err != nil:
+			return false, fmt.Sprintf("the request's target %q could not be read: %v", p.Target.Locations, err)
+		case read.Kind() != p.Target.Kind:
+			return false, fmt.Sprintf("the request's target %q is of kind %s, not the %s cipherd named", p.Target.Locations, read.Kind(), p.Target.Kind)
+		}
+		target = read
+	}
+	for _, name := range p.decided {
+		key, _ := keyNamed(p, name)
+		switch {
+		case key.TargetKind == "":
+		case target.Kind() == "" && len(p.Names) > 1:
+			return false, fmt.Sprintf("%s takes a target of kind %s, and a request of several names names none: ask for %s alone, with --target naming its target", name, key.TargetKind, name)
+		case target.Kind() == "":
+			return false, fmt.Sprintf("%s takes a target of kind %s, and the request names none: ask again with --target naming its target", name, key.TargetKind)
+		case target.Kind() != key.TargetKind:
+			return false, fmt.Sprintf("%s takes a target of kind %s, and the request names %s, of kind %s", name, key.TargetKind, target.String(), target.Kind())
+		case target.AccountForm():
+			return false, fmt.Sprintf("%s takes a GitHub repository, and the request names the account %s whole: ask again with --target %s/REPOSITORY", name, target.Account, target.Account)
+		}
+	}
+	return true, ""
+}
+
+// targetData is the target the model is shown, as the held answer gives it, nil for none.
+func targetData(target *wire.JudgeTarget) *TargetData {
+	if target == nil {
+		return nil
+	}
+	return &TargetData{Kind: target.Kind, Locations: target.Locations}
 }
 
 // judgeTags is the first check: every key the judge decides carries a judge tag in the policy

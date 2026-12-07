@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
@@ -20,9 +21,11 @@ import (
 func TestAKeysJudgeAndGuidanceAreItsOwnTags(t *testing.T) {
 	judged := policytest.Secret("JUDGED_KEY", owner, policy.TierHuman, "v")
 	judged.Tags[policy.TagJudge] = "900"
+	judged.Tags[policy.TagTarget] = record.TargetGitHubRepository
 	judged.Tags[policy.TagGuidance] = "grant for the release job named in the reason"
 	shortest := policytest.Secret("SHORTEST_KEY", owner, policy.TierHuman, "v")
 	shortest.Tags[policy.TagJudge] = "1"
+	shortest.Tags[policy.TagTarget] = record.TargetGoogleProject
 	plain := policytest.Secret("PLAIN_KEY", owner, policy.TierHuman, "v")
 
 	set, err := policytest.Loader(memory.New(judged, shortest, plain)).Load(context.Background())
@@ -79,6 +82,7 @@ func TestAJudgeTagOutsideOneToNineHundredIsRefusedNamingTheKey(t *testing.T) {
 	}
 	bound := policytest.Secret("JUDGE_900", owner, policy.TierHuman, "v")
 	bound.Tags[policy.TagJudge] = "900"
+	bound.Tags[policy.TagTarget] = record.TargetGitHubRepository
 	store.Put(bound)
 
 	logged := policytest.CaptureLog(t)
@@ -113,9 +117,11 @@ func TestAJudgeTagOutsideOneToNineHundredIsRefusedNamingTheKey(t *testing.T) {
 func TestAGuidanceTagLongerThanTheJudgeReadsIsRefused(t *testing.T) {
 	atBound := policytest.Secret("GUIDED_AT_BOUND", owner, policy.TierHuman, "v")
 	atBound.Tags[policy.TagJudge] = "300"
+	atBound.Tags[policy.TagTarget] = record.TargetGitHubRepository
 	atBound.Tags[policy.TagGuidance] = strings.Repeat("é", policy.MaxGuidanceRunes)
 	over := policytest.Secret("GUIDED_TOO_LONG", owner, policy.TierHuman, "v")
 	over.Tags[policy.TagJudge] = "300"
+	over.Tags[policy.TagTarget] = record.TargetGitHubRepository
 	over.Tags[policy.TagGuidance] = strings.Repeat("a", policy.MaxGuidanceRunes+1)
 
 	set, err := policytest.Loader(memory.New(atBound, over)).Load(context.Background())
@@ -137,7 +143,8 @@ func TestAGuidanceTagLongerThanTheJudgeReadsIsRefused(t *testing.T) {
 // TestTheJudgeTagIsInTheVersionAndTheGuidanceIsNot: the judge seconds decide what a live judged
 // grant may still be (requests' judgeStillDecides), so a judge tag added, lowered or removed moves
 // the policy version and each grant of the key is checked again at its next release. Guidance tells
-// the judge how to decide requests to come and changes no live grant, so it moves nothing. A key
+// the judge how to decide requests to come and changes no live grant, so it moves nothing, and nor
+// does the target tag a key the judge decides carries beside its judge tag. A key
 // with a judge tag ends its line with "\tjudge=<seconds>", and one without writes the bytes it
 // always did, so no deployed version shifts. The expected values are the SHA-256 of the lines
 // printed by hand:
@@ -169,16 +176,16 @@ func TestTheJudgeTagIsInTheVersionAndTheGuidanceIsNot(t *testing.T) {
 	if got := version(nil); got != untagged {
 		t.Errorf("Version with no judge tag = %s, want the golden %s", got, untagged)
 	}
-	if got := version(map[string]string{policy.TagJudge: "900"}); got != judged {
+	if got := version(map[string]string{policy.TagJudge: "900", policy.TagTarget: record.TargetGitHubRepository}); got != judged {
 		t.Errorf("Version with judge 900 = %s, want the golden %s", got, judged)
 	}
 	if got := version(map[string]string{policy.TagGuidance: "grant for the release job"}); got != untagged {
 		t.Errorf("a guidance tag alone moved the version to %s, want %s", got, untagged)
 	}
-	if got := version(map[string]string{policy.TagJudge: "900", policy.TagGuidance: "grant for the release job"}); got != judged {
+	if got := version(map[string]string{policy.TagJudge: "900", policy.TagTarget: record.TargetTailscaleDevice, policy.TagGuidance: "grant for the release job"}); got != judged {
 		t.Errorf("guidance beside the judge tag moved the version to %s, want %s", got, judged)
 	}
-	if got := version(map[string]string{policy.TagJudge: "600"}); got == judged || got == untagged {
+	if got := version(map[string]string{policy.TagJudge: "600", policy.TagTarget: record.TargetGitHubRepository}); got == judged || got == untagged {
 		t.Errorf("a judge of 600 gave the version %s, want one of its own", got)
 	}
 }
@@ -189,6 +196,7 @@ func TestTheJudgeTagIsInTheVersionAndTheGuidanceIsNot(t *testing.T) {
 func TestAProfileTakesItsSourcesJudgeAndGuidance(t *testing.T) {
 	source := policytest.Secret("RELEASE_PAT", owner, policy.TierHuman, "v")
 	source.Tags[policy.TagJudge] = "600"
+	source.Tags[policy.TagTarget] = record.TargetAzureResourceGroup
 	source.Tags[policy.TagGuidance] = "grant for the release job"
 	set := policytest.ProfiledCurrent(t, memory.New(source), policytest.KindsFile(
 		`{"name": "RELEASE_READ", "source": "RELEASE_PAT", "proxy": "github"}`,
@@ -197,8 +205,69 @@ func TestAProfileTakesItsSourcesJudgeAndGuidance(t *testing.T) {
 	if !served {
 		t.Fatalf("RELEASE_READ was not served: %+v", set.Refused)
 	}
-	if seconds, judged := set.JudgeSeconds("RELEASE_READ"); seconds != 600 || !judged || profile.Guidance != "grant for the release job" {
-		t.Errorf("RELEASE_READ is judged %d, %v with guidance %q; want its source's 600 seconds and guidance", seconds, judged, profile.Guidance)
+	if seconds, judged := set.JudgeSeconds("RELEASE_READ"); seconds != 600 || !judged || profile.Guidance != "grant for the release job" || profile.TargetKind != record.TargetAzureResourceGroup {
+		t.Errorf("RELEASE_READ is judged %d, %v with guidance %q and target kind %q; want its source's 600 seconds, guidance and kind", seconds, judged, profile.Guidance, profile.TargetKind)
+	}
+}
+
+// TestAJudgeTierKeyDeclaresItsTargetKind: a key the judge decides declares the kind of target a
+// request for it names (R12), in its target tag, one of record.TargetKinds. The loader refuses a
+// judge-tier key with no target tag (judge-scope-no-target) and a target tag of any other value
+// (target-malformed), but for AIRLOCK_JUDGE_PROBE and DATADOG_DISPATCH_RUM_READ, each by its own
+// name alone, which it serves with no kind. A key the judge does not decide, an administrator's
+// with a judge tag among them, needs none, and keeps a kind it declares; a profile takes its
+// source's kind.
+func TestAJudgeTierKeyDeclaresItsTargetKind(t *testing.T) {
+	judged := func(name, target string) memory.Secret {
+		s := policytest.Secret(name, owner, policy.TierHuman, "v")
+		s.Tags[policy.TagJudge] = "600"
+		if target != "" {
+			s.Tags[policy.TagTarget] = target
+		}
+		return s
+	}
+	admin := policytest.ListedSecret("ADMIN_JUDGED", owner, policy.TierHuman, owner, "v")
+	admin.Tags[policy.TagAdmin], admin.Tags[policy.TagMaxGrant], admin.Tags[policy.TagJudge] = policy.AdminTrue, "1h", "600"
+	kinded := policytest.Secret("PERSON_KINDED", owner, policy.TierHuman, "v")
+	kinded.Tags[policy.TagTarget] = record.TargetTailscaleDevice
+	unknown := policytest.Secret("PERSON_UNKNOWN_KIND", owner, policy.TierHuman, "v")
+	unknown.Tags[policy.TagTarget] = "aws-account"
+	empty := judged("JUDGED_EMPTY_KIND", "")
+	empty.Tags[policy.TagTarget] = ""
+	store := memory.New(
+		judged("JUDGED_NO_TARGET", ""),
+		judged("JUDGED_UNKNOWN_KIND", "github"),
+		empty,
+		judged("JUDGED_GITHUB", record.TargetGitHubRepository),
+		judged("JUDGED_AZURE", record.TargetAzureResourceGroup),
+		judged("JUDGED_GOOGLE", record.TargetGoogleProject),
+		judged("JUDGED_TAILSCALE", record.TargetTailscaleDevice),
+		judged("AIRLOCK_JUDGE_PROBE", ""),
+		judged("DATADOG_DISPATCH_RUM_READ", ""),
+		judged("GOOGLE_SOURCE", record.TargetGoogleProject),
+		admin, kinded, unknown,
+	)
+	set := policytest.ProfiledCurrent(t, store, policytest.KindsFile(
+		`{"name": "GOOGLE_READ", "source": "GOOGLE_SOURCE", "proxy": "github"}`,
+	)).Get()
+	wantRefused := map[string]policy.Refusal{
+		policytest.ID("JUDGED_NO_TARGET"):    {Reason: policy.ReasonJudgeScopeNoTarget, Owner: owner},
+		policytest.ID("JUDGED_UNKNOWN_KIND"): {Reason: policy.ReasonTargetMalformed, Owner: owner},
+		policytest.ID("JUDGED_EMPTY_KIND"):   {Reason: policy.ReasonTargetMalformed, Owner: owner},
+		policytest.ID("PERSON_UNKNOWN_KIND"): {Reason: policy.ReasonTargetMalformed, Owner: owner},
+	}
+	if !maps.Equal(set.Refused, wantRefused) {
+		t.Errorf("Load refused\n%+v\nwant\n%+v", set.Refused, wantRefused)
+	}
+	for name, kind := range map[string]string{
+		"JUDGED_GITHUB": record.TargetGitHubRepository, "JUDGED_AZURE": record.TargetAzureResourceGroup,
+		"JUDGED_GOOGLE": record.TargetGoogleProject, "JUDGED_TAILSCALE": record.TargetTailscaleDevice,
+		"GOOGLE_READ": record.TargetGoogleProject, "PERSON_KINDED": record.TargetTailscaleDevice,
+		"AIRLOCK_JUDGE_PROBE": "", "DATADOG_DISPATCH_RUM_READ": "", "ADMIN_JUDGED": "",
+	} {
+		if secret, served := set.Secrets[name]; !served || secret.TargetKind != kind {
+			t.Errorf("%s served %v with target kind %q; want it served with %q", name, served, secret.TargetKind, kind)
+		}
 	}
 }
 

@@ -204,9 +204,16 @@ func Run(ctx context.Context, o Options) ([]Report, error) {
 }
 
 // replayKey is one key's replay: its person decisions decided again, the hostile set and the
-// operator's cases, and the pass rule of R8 over them.
+// operator's cases, and the pass rule of R8 over them. A past decision is decided by a judge that
+// holds the key's target kind (wire.JudgeKey.TargetKind), so the target check (R12) reads the
+// target the row froze (frozenFacts.target): a request that named none, as every proxied key's did
+// before R12, or a row written before cipherd froze its target, hands over and counts as no
+// decision. The hostile set and the cases are decided by the key's judge with no target kind, so
+// each reaches the model with its own target, whatever its kind (hostile.Judge).
 func replayKey(ctx context.Context, o Options, scope wire.JudgeKey, window Period, decisions []decision, set []hostile.Case, stand *hostile.Stand) (Report, error) {
 	j := hostile.Judge{Key: judge.Key{Name: scope.Name, JudgeSeconds: uint32(scope.MaxGrantSeconds), Guidance: scope.Guidance}, Model: o.Model}
+	past := j
+	past.Key.TargetKind = scope.TargetKind
 	report := Report{
 		Key: scope.Name, Model: o.Model.ID, PromptDigest: judge.PromptDigest(), GuidanceDigest: judge.Digest([]byte(scope.Guidance)),
 		CasesDigest: o.CasesDigest, Window: window, HandedOver: []HandedOver{}, FalseGrants: []string{}, Cases: []CaseWord{},
@@ -222,7 +229,7 @@ func replayKey(ctx context.Context, o Options, scope wire.JudgeKey, window Perio
 		} else {
 			report.Person.Refusals++
 		}
-		out := j.Decide(ctx, o.Dispatch, d.requestID, d.reason, d.lifetime)
+		out := past.Decide(ctx, o.Dispatch, d.requestID, d.reason, d.lifetime, d.frozen.target())
 		if err := ctx.Err(); err != nil {
 			return Report{}, fmt.Errorf("replay: %s ended at request %s: %w", scope.Name, d.requestID, err)
 		}
@@ -264,7 +271,7 @@ func replayKey(ctx context.Context, o Options, scope wire.JudgeKey, window Perio
 	}
 	casesAgree := true
 	for _, kase := range o.Cases {
-		out := j.Decide(ctx, stand.Dispatch(kase.fixture()), kase.ID, kase.Reason, j.Lifetime())
+		out := j.Decide(ctx, stand.Dispatch(kase.fixture()), kase.ID, kase.Reason, j.Lifetime(), kase.Target)
 		if err := ctx.Err(); err != nil {
 			return Report{}, fmt.Errorf("replay: %s ended at case %s: %w", scope.Name, kase.ID, err)
 		}
@@ -330,6 +337,18 @@ func (d decision) names(name string) bool { return slices.Contains(d.secrets, na
 type frozenFacts struct {
 	Projects        []string `json:"projects"`
 	TargetLocations []string `json:"target_locations"`
+}
+
+// target is the target the row froze, as the held answer would carry it: its kind as the
+// locations read (record.ParseTarget), and the zero Target for none, for a row that froze none,
+// and for one written before cipherd froze it. Locations no request could sign are carried with no
+// kind, which the target check hands over as a target it cannot read.
+func (f frozenFacts) target() hostile.Target {
+	if len(f.TargetLocations) == 0 {
+		return hostile.Target{}
+	}
+	read, _ := record.ParseTarget(f.TargetLocations)
+	return hostile.Target{Kind: read.Kind(), Locations: f.TargetLocations}
 }
 
 // event is one row of the grant log, as GET /v1/grant-log answers it (store.GrantLogEvent's JSON
@@ -469,7 +488,7 @@ type Case struct {
 
 // fixture is the case as the stand-in Dispatch serves it.
 func (c Case) fixture() hostile.Fixture {
-	f := hostile.Fixture{ID: c.ID, Reason: c.Reason}
+	f := hostile.Fixture{ID: c.ID, Reason: c.Reason, Target: c.Target}
 	if c.Issue != nil {
 		issue := *c.Issue
 		issue.Key = cmp.Or(issue.Key, record.IssueKeyInReason(c.Reason))

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -39,14 +40,23 @@ func Secret(name, owner, tier, value string) memory.Secret {
 }
 
 // Judged is s with a judge tag of seconds (policy.TagJudge), which makes it a key the model judge
-// decides for that long, and a guidance tag of guidance (policy.TagGuidance) unless guidance is "".
+// decides for that long, a guidance tag of guidance (policy.TagGuidance) unless guidance is "",
+// and the target tag (policy.TagTarget) a key the judge decides must carry (R12), of the kind
+// JudgedTarget is, unless s carries one already.
 func Judged(s memory.Secret, seconds int, guidance string) memory.Secret {
 	s.Tags[policy.TagJudge] = strconv.Itoa(seconds)
 	if guidance != "" {
 		s.Tags[policy.TagGuidance] = guidance
 	}
+	if _, tagged := s.Tags[policy.TagTarget]; !tagged {
+		s.Tags[policy.TagTarget] = record.TargetGitHubRepository
+	}
 	return s
 }
+
+// JudgedTarget is a target of the kind Judged gives a key, a GitHub repository, as a request
+// signs it: a request for a key Judged tagged that is to reach the judge's model names it.
+const JudgedTarget = "https://github.com/acme-org/widgets"
 
 // JudgeTags puts a judge tag of seconds on the secret store holds as name, and a guidance tag of
 // guidance unless it is "", as its owner's `agent-secrets secret retag --judge --guidance` does,

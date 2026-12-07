@@ -117,7 +117,7 @@ func (m *Machine) JudgeHeld(ctx context.Context, after, recordID string) (wire.J
 
 // heldRecord is one held request with its facts, read now (JudgeHeld).
 func (m *Machine) heldRecord(ctx context.Context, row heldRow) (wire.JudgeHeldRecord, error) {
-	set, digest, err := m.RecordScope(ctx, row.recordID)
+	set, digest, target, err := m.recordScope(ctx, row.recordID)
 	if err != nil {
 		return wire.JudgeHeldRecord{}, fmt.Errorf("read the scope of record %s: %w", row.recordID, err)
 	}
@@ -152,6 +152,9 @@ func (m *Machine) heldRecord(ctx context.Context, row heldRow) (wire.JudgeHeldRe
 		Projects:  nonNil(projects), LifetimeSeconds: row.lifetime, HoldEnds: row.holdEnds,
 		Names: make([]string, 0, len(names)), Keys: make([]wire.JudgeKey, 0, len(names)), Checks: make([]wire.JudgeKeyChecks, 0, len(names)),
 		ScopeDigest: digest, PolicyRevision: set.Head.Revision,
+	}
+	if kind := target.Kind(); kind != "" {
+		record.Target = &wire.JudgeTarget{Kind: kind, Locations: target.Locations()}
 	}
 	// One bound on Dispatch for the record's reads, as the judge's run has one for its checks.
 	phase, cancel := JudgeDispatchOn(ctx, m.clock(), time.Time{})
@@ -196,11 +199,11 @@ func judgeCandidate(*policy.Set, string) bool { return false }
 
 // judgeKeyOf is name's entry of a held request's keys, off set: its tier (wire.JudgeTier for a key
 // the judge decides, else its policy tier, "" for a name set does not serve), its guidance and that
-// guidance's digest, the longest grant the judge may make of it, and, for a profile, the stored
-// secret it is made from.
+// guidance's digest, the longest grant the judge may make of it, the kind of target it declares
+// (policy.Secret.TargetKind), and, for a profile, the stored secret it is made from.
 func (m *Machine) judgeKeyOf(set *policy.Set, name string) wire.JudgeKey {
 	secret, served := set.Secrets[name]
-	key := wire.JudgeKey{Name: name, Guidance: secret.Guidance, GuidanceDigest: GuidanceDigest(secret.Guidance)}
+	key := wire.JudgeKey{Name: name, Guidance: secret.Guidance, GuidanceDigest: GuidanceDigest(secret.Guidance), TargetKind: secret.TargetKind}
 	switch seconds, judged := m.judgeKey(set, name); {
 	case judged:
 		key.Tier, key.MaxGrantSeconds = wire.JudgeTier, int64(seconds)

@@ -165,6 +165,15 @@ const (
 	// refuses the key (ReasonGuidanceTooLong). It decides nothing a live grant may do, so it is
 	// in no policy version.
 	TagGuidance = "guidance"
+	// TagTarget declares the kind of target a request for the key names (R12): one of
+	// record.TargetKinds, github-repository, azure-resource-group, google-project or
+	// tailscale-device. Any other value refuses the key (ReasonTargetMalformed). A key the model
+	// judge decides must carry it (ReasonJudgeScopeNoTarget), but for the two names
+	// judgeScopesWithNoTarget lists, by their own names alone, and a profile takes its source's.
+	// A request for a key that declares a kind takes a target of that kind alone (requests'
+	// checkTarget), and the judge hands one that names none to its person. It decides nothing a
+	// live grant may do, so it is in no policy version.
+	TagTarget = "target"
 	// TagProject names the one Dispatch project the secret belongs to, by its key as written
 	// (ParseProject): a secret of a private project goes only to a credential that names that
 	// project (Evaluate, ReasonProjectNotNamed), and one whose tag names a project Dispatch does
@@ -764,6 +773,10 @@ type Secret struct {
 	// is not in Version: it tells the judge how to decide requests to come and changes nothing a
 	// live grant may do, so writing it ends no grant.
 	Guidance string
+	// TargetKind is the secret's target tag (TagTarget), one of record.TargetKinds, and "" for a
+	// secret carrying none: the kind of target a request for it names. A profile's is its
+	// source's.
+	TargetKind string
 	// ProfileDigest is the fingerprint of what a name is served as, for each name a grant of which
 	// a tag or the profiles file can widen:
 	// a profile's entry's, with the kind it is behind, its source's proxy-narrowed tag and, behind

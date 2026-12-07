@@ -330,6 +330,104 @@ func TestATargetIsReadBackFromItsLocations(t *testing.T) {
 	}
 }
 
+// TestARequestHoldsEachTargetKind: a request's one detail signs a target of one of R12's four
+// kinds. GitHub's are its account and repository forms, as before; each other kind is one location
+// of R12's form, in lower case: an Azure resource group under its subscription, a Google project,
+// a Tailscale device. A verified request keeps the location it signed, Target reads its kind and
+// resource, Locations builds the one location back, String names it as the approval page prints
+// it, and ParseTarget reads the same target from the locations alone, as request_secrets and the
+// judge's held answer carry them. A location of another kind beside it, a second resource of its
+// own kind, and a location that is not in its kind's lower-case form are refused.
+func TestARequestHoldsEachTargetKind(t *testing.T) {
+	key, _ := proof.NewKey()
+	now := time.Now()
+	const (
+		azure     = "https://management.azure.com/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-a"
+		google    = "https://cloudresourcemanager.googleapis.com/projects/p-a"
+		tailscale = "https://api.tailscale.com/api/v2/device/1234567890123"
+	)
+	for _, row := range []struct {
+		name, kind  string
+		locations   []string
+		resource    Resource
+		accountForm bool
+	}{
+		{"a github repository", TargetGitHubRepository, []string{"https://github.com/acme-org/widgets"}, Resource{}, false},
+		{"github's account form", TargetGitHubRepository, []string{"https://github.com/acme-org"}, Resource{}, true},
+		{"an azure resource group", TargetAzureResourceGroup, []string{azure}, Resource{Kind: TargetAzureResourceGroup, Subscription: "00000000-0000-4000-8000-000000000001", Name: "rg-a"}, false},
+		{"a google project", TargetGoogleProject, []string{google}, Resource{Kind: TargetGoogleProject, Name: "p-a"}, false},
+		{"a tailscale device", TargetTailscaleDevice, []string{tailscale}, Resource{Kind: TargetTailscaleDevice, Name: "1234567890123"}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			compact, err := Sign(key, "https://secrets.test", []AuthorizationDetail{targetDetail(row.locations...)}, "read", "", nil, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			obj, err := VerifyRequestObject(compact, "https://secrets.test", time.Minute, now)
+			if err != nil {
+				t.Fatalf("VerifyRequestObject: %v", err)
+			}
+			target := obj.Details[0].Target()
+			if target.Kind() != row.kind || target.Resource != row.resource || target.AccountForm() != row.accountForm {
+				t.Fatalf("Target() = %+v of kind %q, account form %v; want kind %q, resource %+v, account form %v", target, target.Kind(), target.AccountForm(), row.kind, row.resource, row.accountForm)
+			}
+			if got := target.Locations(); !slices.Equal(got, row.locations) {
+				t.Fatalf("Target().Locations() = %q, want the signed %q", got, row.locations)
+			}
+			if row.resource.Kind != "" && target.String() != row.locations[0] {
+				t.Fatalf("Target().String() = %q, want the location %q", target.String(), row.locations[0])
+			}
+			parsed, err := ParseTarget(row.locations)
+			if err != nil || !parsed.Equal(target) {
+				t.Fatalf("ParseTarget(%q) = %+v, %v; want %+v", row.locations, parsed, err, target)
+			}
+		})
+	}
+	if !slices.Equal(TargetKinds, []string{TargetGitHubRepository, TargetAzureResourceGroup, TargetGoogleProject, TargetTailscaleDevice}) {
+		t.Errorf("TargetKinds = %q, want R12's four kinds", TargetKinds)
+	}
+	if none, err := ParseTarget(nil); err != nil || none.Kind() != "" || none.Locations() != nil {
+		t.Errorf("ParseTarget(nil) = %+v, %v; want no target", none, err)
+	}
+	if a, b := (Target{Resource: Resource{Kind: TargetGoogleProject, Name: "p-a"}}), (Target{Resource: Resource{Kind: TargetGoogleProject, Name: "p-b"}}); a.Equal(b) || !a.Equal(a) {
+		t.Errorf("p-a.Equal(p-b) = %v, p-a.Equal(p-a) = %v; want false and true", a.Equal(b), a.Equal(a))
+	}
+
+	for _, row := range []struct {
+		name      string
+		locations []string
+		says      string
+	}{
+		{"a resource beside a github repository", []string{azure, "https://github.com/acme-org/widgets"}, "its one location alone"},
+		{"two resources of one kind", []string{google, "https://cloudresourcemanager.googleapis.com/projects/p-b"}, "its one location alone"},
+		{"a resource of another kind beside it", []string{google, tailscale}, "its one location alone"},
+		{"an upper-case resource group", []string{strings.Replace(azure, "rg-a", "RG-A", 1)}, "is no GitHub target"},
+		{"an upper-case subscription", []string{strings.Replace(azure, "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-00000000000A", 1)}, "is no GitHub target"},
+		{"a subscription that is no guid", []string{strings.Replace(azure, "00000000-0000-4000-8000-000000000001", "sub-a", 1)}, "is no GitHub target"},
+		{"the group segment in another case", []string{strings.Replace(azure, "resourceGroups", "resourcegroups", 1)}, "is no GitHub target"},
+		{"a path below the group", []string{azure + "/providers/Microsoft.Compute"}, "is no GitHub target"},
+		{"a trailing slash", []string{google + "/"}, "is no GitHub target"},
+		{"google's wildcard project", []string{"https://cloudresourcemanager.googleapis.com/projects/-"}, "is no GitHub target"},
+		{"a project number", []string{"https://cloudresourcemanager.googleapis.com/projects/123456789012"}, "is no GitHub target"},
+		{"an upper-case project", []string{"https://cloudresourcemanager.googleapis.com/projects/P-A"}, "is no GitHub target"},
+		{"a tailscale nodeId in its own case", []string{"https://api.tailscale.com/api/v2/device/nTRXgsNCNTRL"}, "is no GitHub target"},
+		{"another host", []string{"https://compute.googleapis.com/compute/v1/projects/p-a"}, "is no GitHub target"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			compact, err := Sign(key, "https://secrets.test", []AuthorizationDetail{targetDetail(row.locations...)}, "read", "", nil, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := VerifyRequestObject(compact, "https://secrets.test", time.Minute, now); !errors.Is(err, ErrRequestInvalid) || !strings.Contains(err.Error(), row.says) {
+				t.Fatalf("VerifyRequestObject(%q) = %v; want ErrRequestInvalid saying %q", row.locations, err, row.says)
+			}
+			if _, err := ParseTarget(row.locations); err == nil || !strings.Contains(err.Error(), row.says) {
+				t.Fatalf("ParseTarget(%q) = %v; want a refusal saying %q", row.locations, err, row.says)
+			}
+		})
+	}
+}
+
 func TestSignExpiresTenMinutesAfterIat(t *testing.T) {
 	key, _ := proof.NewKey()
 	now := time.Now()

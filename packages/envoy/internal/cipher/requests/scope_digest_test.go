@@ -1,6 +1,8 @@
 package requests
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"maps"
 	"reflect"
@@ -10,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
@@ -84,6 +87,71 @@ func TestTheScopeDigestCoversIdLifetimeAndEachNamesFingerprint(t *testing.T) {
 			t.Fatal("session lifetime equals fifteen minutes")
 		}
 	})
+}
+
+// TestTheScopeDigestHoldsTheTarget: the digest holds the target the record's signed request names
+// (RecordDetail.Target), its kind and its locations, so a decision shown one target commits for no
+// other: each of R12's kinds gives a digest of its own, another resource of the kind, and GitHub's
+// account form beside one of its repositories, move it, and a record of no target keeps the digest
+// of the document with no target member, the one it had before the target was in it. The machine's
+// own reads give one digest for a record: ReadRecord's, which the page shows beside the target each
+// RecordProfile.Target names, RecordScope's, which the judge reads, and the one a decision compares.
+func TestTheScopeDigestHoldsTheTarget(t *testing.T) {
+	t.Parallel()
+	set := &policy.Set{Secrets: map[string]policy.Secret{"A": {Name: "A", Tier: policy.TierHuman, ProfileDigest: "first"}}}
+	shown := RecordDetail{RecordID: "record-one", Identifiers: []string{"A"}, LifetimeSeconds: new(600)}
+	none := ScopeDigest(set, shown)
+	sum := sha256.Sum256([]byte(`{"id":"record-one","lifetime_seconds":600,"names":[{"kind":null,"name":"A","fingerprint":"first","served":true}]}`))
+	if none != hex.EncodeToString(sum[:]) {
+		t.Errorf("the digest of a record of no target = %s; want the digest of the document with no target member, %s", none, hex.EncodeToString(sum[:]))
+	}
+	seen := map[string]string{none: "no target"}
+	for _, row := range []struct{ name, location string }{
+		{"a github repository", "https://github.com/acme/widgets"},
+		{"github's account form", "https://github.com/acme"},
+		{"another github repository", "https://github.com/acme/site"},
+		{"an azure resource group", azureRGA},
+		{"another azure resource group", azureRGB},
+		{"a google project", googlePA},
+		{"another google project", googlePB},
+		{"a tailscale device", tailscaleDA},
+		{"another tailscale device", tailscaleDB},
+	} {
+		target, err := record.ParseTarget([]string{row.location})
+		if err != nil {
+			t.Fatalf("ParseTarget(%s): %v", row.location, err)
+		}
+		later := shown
+		later.Target = target
+		digest := ScopeDigest(set, later)
+		if other, taken := seen[digest]; taken {
+			t.Errorf("%s gives the digest of %s; want one of its own", row.name, other)
+		}
+		seen[digest] = row.name
+		if ScopeDigest(set, later) != digest {
+			t.Errorf("%s gives two digests; want one", row.name)
+		}
+	}
+
+	m, enrollmentID, key, _ := newFixture(t)
+	retag(t, m, kindedSecret("GOOGLE_KINDED", policy.TierHuman, record.TargetGoogleProject))
+	pending, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "GOOGLE_KINDED", googlePA), "")
+	if err != nil || pending.RecordID == nil {
+		t.Fatalf("Create(GOOGLE_KINDED --target p-a) = %+v, %v; want it pending with a record", pending, err)
+	}
+	read, err := m.ReadRecord(t.Context(), *pending.RecordID)
+	if err != nil {
+		t.Fatalf("ReadRecord: %v", err)
+	}
+	_, scoped, err := m.RecordScope(t.Context(), *pending.RecordID)
+	if err != nil {
+		t.Fatalf("RecordScope: %v", err)
+	}
+	untargeted := read
+	untargeted.Target = record.Target{}
+	if read.Target.Kind() != record.TargetGoogleProject || read.ScopeDigest != scoped || read.ScopeDigest != ScopeDigest(m.Policy.Get(), read) || ScopeDigest(m.Policy.Get(), untargeted) == scoped {
+		t.Errorf("ReadRecord's target %+v and digest %s, RecordScope's %s; want the google target, one digest, and another digest without the target", read.Target, read.ScopeDigest, scoped)
+	}
 }
 
 func scopeKindSet(t *testing.T, k proxyrules.Kind, other proxyrules.Kind) *policy.Set {

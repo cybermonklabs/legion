@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
@@ -88,21 +89,24 @@ const agentKey = "AGENT_KEY"
 
 // pendingRequest is a request cipherd holds for the judge, as a test makes one: its record and
 // request, the enrollment and session that asked, the names it asks for and those of them that
-// need a decision, its lifetime, reason and approver, and when its hold ends. The fake broker
-// answers it in the held answer with the facts its own fields give each name (fakeBroker.record).
+// need a decision, its lifetime, reason, signed target (nil for none) and approver, and when its
+// hold ends. The fake broker answers it in the held answer with the facts its own fields give each
+// name (fakeBroker.record).
 type pendingRequest struct {
 	RecordID, RequestID     string
 	EnrollmentID, SessionID string
 	Secrets, Decided        []string
 	LifetimeSeconds         *int
 	Reason, Approver        string
+	Target                  *wire.JudgeTarget
 	HoldEnds                time.Time
 }
 
 // pending is a request the judge holds: one judge key, which is the key it decides, a signed
-// lifetime of 15 minutes, a reason naming an issue, and the whole of the judge's hold
-// (requests.JudgeHold) ahead of it on the wall clock. citedPending is the same request whose
-// reason also cites the ask its approver answered on that issue.
+// lifetime of 15 minutes, a reason naming an issue, the target of the kind policytest.Judged gives
+// a judge key (policytest.JudgedTarget), and the whole of the judge's hold (requests.JudgeHold)
+// ahead of it on the wall clock. citedPending is the same request whose reason also cites the ask
+// its approver answered on that issue.
 func pending() pendingRequest {
 	return pendingRequest{
 		RecordID: "record-1", RequestID: "request-1", EnrollmentID: "enrollment-1",
@@ -110,6 +114,7 @@ func pending() pendingRequest {
 		LifetimeSeconds: new(900),
 		Reason:          "Running the broker's own tests for " + testIssue,
 		Approver:        testApprover,
+		Target:          &wire.JudgeTarget{Kind: record.TargetGitHubRepository, Locations: []string{policytest.JudgedTarget}},
 		HoldEnds:        time.Now().Add(requests.JudgeHold),
 	}
 }
@@ -661,7 +666,7 @@ func (f *fakeBroker) recordLocked(p pendingRequest) wire.JudgeHeldRecord {
 	set := f.policy.Get()
 	rec := wire.JudgeHeldRecord{
 		RecordID: p.RecordID, RequestID: p.RequestID, Names: slices.Clone(p.Secrets), Reason: p.Reason, Approver: p.Approver,
-		Requester: wire.JudgeRequester{EnrollmentID: p.EnrollmentID, SessionID: p.SessionID}, Projects: []string{},
+		Requester: wire.JudgeRequester{EnrollmentID: p.EnrollmentID, SessionID: p.SessionID}, Projects: []string{}, Target: p.Target,
 		LifetimeSeconds: p.LifetimeSeconds, HoldEnds: p.HoldEnds, Keys: []wire.JudgeKey{}, Checks: []wire.JudgeKeyChecks{},
 		ScopeDigest:    requests.ScopeDigest(set, requests.RecordDetail{RecordID: p.RecordID, Identifiers: p.Secrets, LifetimeSeconds: p.LifetimeSeconds}),
 		PolicyRevision: set.Head.Revision,
@@ -669,7 +674,7 @@ func (f *fakeBroker) recordLocked(p pendingRequest) wire.JudgeHeldRecord {
 	for _, name := range p.Secrets {
 		seconds, judged := set.JudgeSeconds(name)
 		secret := set.Secrets[name]
-		key := wire.JudgeKey{Name: name, Tier: secret.Tier, Guidance: secret.Guidance, GuidanceDigest: Digest([]byte(secret.Guidance))}
+		key := wire.JudgeKey{Name: name, Tier: secret.Tier, Guidance: secret.Guidance, GuidanceDigest: Digest([]byte(secret.Guidance)), TargetKind: secret.TargetKind}
 		if judged {
 			key.Tier, key.MaxGrantSeconds = wire.JudgeTier, int64(seconds)
 		}

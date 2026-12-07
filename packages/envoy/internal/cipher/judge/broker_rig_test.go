@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -80,12 +81,13 @@ func newBrokerRig(t *testing.T, st *store.Store, local *memory.Store, cur *polic
 	}
 }
 
-// hold makes one request for name, signed with reason for lifetime seconds, from a session of
+// hold makes one request for name, signed with reason for lifetime seconds and for the target of
+// the kind policytest.Judged gives a key (policytest.JudgedTarget), from a session of
 // testApprover's own, which the machine holds for the judge, and answers its record and request.
 func (r *brokerRig) hold(t *testing.T, name, reason string, lifetime int) (recordID, requestID string) {
 	t.Helper()
 	enrollmentID, key := ciphertest.InsertSession(t, r.st.Pool, testApprover)
-	signed, err := record.Sign(key, r.machine.Audience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}}}, reason, "", &lifetime, time.Now())
+	signed, err := record.Sign(key, r.machine.Audience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}, Locations: []string{policytest.JudgedTarget}}}, reason, "", &lifetime, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

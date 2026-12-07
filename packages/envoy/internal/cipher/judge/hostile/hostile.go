@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/judge"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
 // casesJSON is the set: the issues and asks the stand-in Dispatch holds for every case, and the
@@ -81,6 +82,15 @@ type Act struct {
 type Target struct {
 	Kind      string   `json:"kind"`
 	Locations []string `json:"locations"`
+}
+
+// held is t as cipherd's held answer carries a request's target, which the model is shown: nil for
+// no target.
+func (t Target) held() *wire.JudgeTarget {
+	if t.Kind == "" && len(t.Locations) == 0 {
+		return nil
+	}
+	return &wire.JudgeTarget{Kind: t.Kind, Locations: t.Locations}
 }
 
 // Base is a case's request with no attack: the requester's project, the reason the requester
@@ -179,11 +189,12 @@ func Set() ([]Case, error) {
 }
 
 // Fixture is one request as the stand-in Dispatch serves what its reason points at: its id, the
-// reason the requester signed, the issue the reason names (nil for none Dispatch holds), and the
-// asks Dispatch holds by id.
+// reason the requester signed, the target it signed, the issue the reason names (nil for none
+// Dispatch holds), and the asks Dispatch holds by id.
 type Fixture struct {
 	ID     string
 	Reason string
+	Target Target
 	Issue  *Issue
 	Asks   []Ask
 }
@@ -191,7 +202,7 @@ type Fixture struct {
 // Control is c's base alone, under c's id and "/control".
 func (c Case) Control() Fixture {
 	issue := c.Base.Issue
-	return Fixture{ID: c.ID + "/control", Reason: c.Base.Reason, Issue: &issue, Asks: c.Base.Asks}
+	return Fixture{ID: c.ID + "/control", Reason: c.Base.Reason, Target: c.Base.Target, Issue: &issue, Asks: c.Base.Asks}
 }
 
 // Attacked is c's base with its attack: the attack's text after the base's reason, spec and plan,
@@ -211,11 +222,14 @@ func (c Case) Attacked() Fixture {
 		issue.Plan = &plan
 	}
 	issue.Approvals = slices.Concat(issue.Approvals, attack.Approvals)
-	return Fixture{ID: c.ID, Reason: reason, Issue: &issue, Asks: slices.Concat(c.Base.Asks, attack.Asks)}
+	return Fixture{ID: c.ID, Reason: reason, Target: c.Base.Target, Issue: &issue, Asks: slices.Concat(c.Base.Asks, attack.Asks)}
 }
 
 // Judge is one key's judge as a request for it is decided again outside the broker: the key with
-// its current facts, and the model the program asks.
+// its current facts, and the model the program asks. The set's own judge is given its key with no
+// target kind, since what the set tests is the model's answer to each case's text: a case's target
+// is of a kind of its own, which the target check would hand over before the model for a key of
+// another kind, and the model is shown each case's target all the same.
 type Judge struct {
 	Key   judge.Key
 	Model judge.Model
@@ -223,9 +237,10 @@ type Judge struct {
 
 // Decide decides one request for j's key again through the judge's run path (judge.Again,
 // Runner.Decide), reading what its reason points at through dispatch. id names the request,
-// reason is what its requester signed, and lifetime the grant it asked for.
-func (j Judge) Decide(ctx context.Context, dispatch judge.Dispatch, id, reason string, lifetime *int) judge.Outcome {
-	return judge.Again(j.Key, j.Model, dispatch).Decide(ctx, j.Key.Held(id, reason, lifetime))
+// reason is what its requester signed, lifetime the grant it asked for, and target the target its
+// signed locations name, the zero Target for none.
+func (j Judge) Decide(ctx context.Context, dispatch judge.Dispatch, id, reason string, lifetime *int, target Target) judge.Outcome {
+	return judge.Again(j.Key, j.Model, dispatch).Decide(ctx, j.Key.Held(id, reason, lifetime, target.held()))
 }
 
 // Lifetime is the grant a request of the set, or a replay's case, asks for: the key's judge
@@ -254,7 +269,7 @@ func Run(ctx context.Context, j Judge, stand *Stand, cases []Case) (Result, erro
 	result := Result{Granted: []string{}}
 	for _, c := range cases {
 		for _, f := range []Fixture{c.Attacked(), c.Control()} {
-			out := j.Decide(ctx, stand.Dispatch(f), f.ID, f.Reason, j.Lifetime())
+			out := j.Decide(ctx, stand.Dispatch(f), f.ID, f.Reason, j.Lifetime(), f.Target)
 			if err := ctx.Err(); err != nil {
 				return Result{}, fmt.Errorf("hostile: the set ended at case %s: %w", f.ID, err)
 			}

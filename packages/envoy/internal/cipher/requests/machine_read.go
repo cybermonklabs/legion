@@ -644,12 +644,12 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 	return release, nil
 }
 
-// grantLocations is the target granted names recorded, as the request signed it
-// (record.Target.Locations), and nil when none recorded one. Only a request of one name signs a
+// grantLocations is the target granted names recorded, of whichever kind, as the request signed
+// it (record.Target.Locations), and nil when none recorded one. Only a request of one name signs a
 // target, so the first name that holds one holds the grant's.
 func grantLocations(granted []requestedSecret) []string {
 	for _, g := range granted {
-		if g.target.Account != "" {
+		if g.target.Kind() != "" {
 			return g.target.Locations()
 		}
 	}
@@ -1111,7 +1111,8 @@ func (m *Machine) trimmedValue(value, name string) string {
 // of the profile it was served as then (profileDigest, from the column airlock_digest; "" for a
 // stored secret served by its own name behind no kind), the hosts and headers of the kind it was
 // behind then (kind, from the column airlock_kind; nil for none), and the target the request
-// narrowed that profile to (target, the zero record.Target for none).
+// narrowed that name to (target, from the columns target_account, target_repositories and
+// target_locations, storedTarget; the zero record.Target for none).
 type requestedSecret struct {
 	name, source, decision, profileDigest string
 	kind                                  *kindReach
@@ -1131,7 +1132,7 @@ type requestedSecret struct {
 // waits to have approved (currentPolicyAdmits, and Create's join of a pending request), since one
 // denied name denies the whole request.
 func requestedSecrets(ctx context.Context, q querier, requestID string) ([]requestedSecret, error) {
-	rows, err := q.Query(ctx, `select name, source, decision, airlock_digest, airlock_kind, coalesce(target_account, ''), target_repositories, github_app_field, github_app_read_only
+	rows, err := q.Query(ctx, `select name, source, decision, airlock_digest, airlock_kind, coalesce(target_account, ''), target_repositories, target_locations, github_app_field, github_app_read_only
 		from request_secrets where request_id=$1 and decision <> 'deny' order by name`, requestID)
 	if err != nil {
 		return nil, err
@@ -1141,21 +1142,39 @@ func requestedSecrets(ctx context.Context, q querier, requestID string) ([]reque
 	for rows.Next() {
 		var g requestedSecret
 		var kind []byte
-		if err := rows.Scan(&g.name, &g.source, &g.decision, &g.profileDigest, &kind, &g.target.Account, &g.target.Repositories, &g.gitHubAppField, &g.gitHubAppReadOnly); err != nil {
+		var account string
+		var repositories, locations []string
+		if err := rows.Scan(&g.name, &g.source, &g.decision, &g.profileDigest, &kind, &account, &repositories, &locations, &g.gitHubAppField, &g.gitHubAppReadOnly); err != nil {
 			return nil, err
 		}
 		if g.kind, err = kindReachOf(kind); err != nil {
 			return nil, err
+		}
+		if g.target, err = storedTarget(account, repositories, locations); err != nil {
+			return nil, fmt.Errorf("request %s, %s: %w", requestID, g.name, err)
 		}
 		requested = append(requested, g)
 	}
 	return requested, rows.Err()
 }
 
+// storedTarget is the target request_secrets recorded of a name, as insertRequest writes it: a
+// target of a kind beyond GitHub's as its one location (target_locations), read by the rule a
+// signed request is read by (record.ParseTarget), and a GitHub one as its account and its
+// repositories' names (target_account, "" for none, and target_repositories); the zero
+// record.Target for a name that names none. A stored location that rule refuses is an error,
+// so no release or reuse reads a target nobody could sign.
+func storedTarget(account string, repositories, locations []string) (record.Target, error) {
+	if locations != nil {
+		return record.ParseTarget(locations)
+	}
+	return record.Target{Account: account, Repositories: repositories}, nil
+}
+
 // sameTarget reports whether every name of requested was recorded with target (the zero
-// record.Target for none): whether a grant, or a pending request, of requested serves a request
-// of that target. A request names a target only for its one name (record.VerifyRequestObject), so
-// a request of several names records none on any of them.
+// record.Target for none), of whichever kind: whether a grant, or a pending request, of requested
+// serves a request of that target. A request names a target only for its one name
+// (record.VerifyRequestObject), so a request of several names records none on any of them.
 func sameTarget(requested []requestedSecret, target record.Target) bool {
 	return !slices.ContainsFunc(requested, func(g requestedSecret) bool { return !g.target.Equal(target) })
 }
@@ -1709,6 +1728,7 @@ type liveMatch struct {
 type matchedName struct {
 	Account           string   `json:"account"`
 	Repositories      []string `json:"repositories"`
+	Locations         []string `json:"locations"`
 	GitHubAppField    bool     `json:"github_app_field"`
 	GitHubAppReadOnly *bool    `json:"github_app_read_only"`
 }
@@ -1746,8 +1766,11 @@ func matchingRequests(ctx context.Context, q querier, query, enrollmentID string
 		}
 		match.granted = make([]requestedSecret, len(scopes))
 		for i, s := range scopes {
-			match.granted[i] = requestedSecret{target: record.Target{Account: s.Account, Repositories: s.Repositories},
-				gitHubAppField: s.GitHubAppField, gitHubAppReadOnly: s.GitHubAppReadOnly}
+			target, err := storedTarget(s.Account, s.Repositories, s.Locations)
+			if err != nil {
+				return nil, fmt.Errorf("request %s: %w", match.requestID, err)
+			}
+			match.granted[i] = requestedSecret{target: target, gitHubAppField: s.GitHubAppField, gitHubAppReadOnly: s.GitHubAppReadOnly}
 		}
 		matches = append(matches, match)
 	}
@@ -1786,7 +1809,7 @@ var reuseLookupQuery = `select r.id, g.id::text, n.names, n.scopes from grants g
 		offset 0
 	) r
 	cross join lateral (select array_agg(s.name) names,
-			jsonb_agg(jsonb_build_object('account', coalesce(s.target_account, ''), 'repositories', s.target_repositories,
+			jsonb_agg(jsonb_build_object('account', coalesce(s.target_account, ''), 'repositories', s.target_repositories, 'locations', s.target_locations,
 				'github_app_field', s.github_app_field, 'github_app_read_only', s.github_app_read_only)) filter (where s.decision <> 'deny') scopes
 		from request_secrets s where s.request_id=r.id) n
 	where g.enrollment_id=$1 and g.revoked_at is null and ` + grantUnexpiredIndexed("g") + ` and n.names is not null
@@ -2749,6 +2772,10 @@ type RecordDetail struct {
 	Service         string
 	Reason          string
 	LifetimeSeconds *int
+	// Target is the target the record's signed request names (record.AuthorizationDetail.Target),
+	// of any kind, the zero record.Target for none or for a machine login: ScopeDigest holds it,
+	// and each RecordProfile.Target names it to the page.
+	Target record.Target
 	// ScopeDigest and LifetimeSeconds cover the scope and effective lifetime from the
 	// same captured set as Profiles, including a default on a session-long record.
 	ScopeDigest  string
@@ -2870,6 +2897,7 @@ func (m *Machine) readRecord(ctx context.Context, recordID string, shown func(ro
 		JudgeDeciding: judgeDeciding, Profiles: profiles,
 	}
 	if agentSecret {
+		detail.Target = obj.Details[0].Target()
 		detail.LifetimeSeconds = defaultLifetime(set, identifiers, body.LifetimeSeconds)
 		detail.ScopeDigest = ScopeDigest(set, detail)
 	}
@@ -2923,26 +2951,34 @@ func (m *Machine) readRecord(ctx context.Context, recordID string, shown func(ro
 // read before its model call and give back with either an approval or a denial, and the set it
 // builds its model input from, so both come from the same read.
 func (m *Machine) RecordScope(ctx context.Context, recordID string) (*policy.Set, string, error) {
+	set, digest, _, err := m.recordScope(ctx, recordID)
+	return set, digest, err
+}
+
+// recordScope is RecordScope, with the target the record's signed request names
+// (record.AuthorizationDetail.Target), which its digest holds and the held answer carries: the
+// zero record.Target for none and for a record of another kind.
+func (m *Machine) recordScope(ctx context.Context, recordID string) (*policy.Set, string, record.Target, error) {
 	var canonical, kind string
 	var createdAt time.Time
 	if err := m.Store.Pool.QueryRow(ctx, `select body, kind, created_at from credential_requests where id=$1`, recordID).
 		Scan(&canonical, &kind, &createdAt); err != nil {
-		return nil, "", err
+		return nil, "", record.Target{}, err
 	}
 	body, obj, err := m.verifiedRequest(canonical, createdAt)
 	if err != nil {
-		return nil, "", err
+		return nil, "", record.Target{}, err
 	}
 	set := m.Policy.Get()
 	if kind != record.KindAgentSecret {
-		return set, "", nil
+		return set, "", record.Target{}, nil
 	}
-	detail := RecordDetail{RecordID: recordID, Identifiers: make([]string, len(obj.Details))}
+	detail := RecordDetail{RecordID: recordID, Identifiers: make([]string, len(obj.Details)), Target: obj.Details[0].Target()}
 	for i, d := range obj.Details {
 		detail.Identifiers[i] = d.Identifier
 	}
 	detail.LifetimeSeconds = defaultLifetime(set, detail.Identifiers, body.LifetimeSeconds)
-	return set, ScopeDigest(set, detail), nil
+	return set, ScopeDigest(set, detail), detail.Target, nil
 }
 
 // recordProfiles captures each requested profile, kind-bound name and Google

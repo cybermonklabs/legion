@@ -216,6 +216,15 @@ const (
 	// ReasonGuidanceTooLong: the guidance tag is longer than MaxGuidanceRunes (TagRules). The
 	// judge shows a key's guidance whole to its model, and a cut instruction is not its owner's.
 	ReasonGuidanceTooLong = "guidance-too-long"
+	// ReasonTargetMalformed: the target tag (TagTarget) is not one of the four kinds of
+	// record.TargetKinds. A value the broker cannot read declares no kind a request could be
+	// held to, so the key goes to nobody.
+	ReasonTargetMalformed = "target-malformed"
+	// ReasonJudgeScopeNoTarget: a key the model judge decides (a judge tag, and no administrator's
+	// or federation secret's, Secret.PersonApprovesEveryRelease) carries no target tag (R12), and is
+	// none of the two names judgeScopesWithNoTarget lists. A judged grant reaches only the target
+	// its request names, so a judge-tier key declares the kind that target is of.
+	ReasonJudgeScopeNoTarget = "judge-scope-no-target"
 	// ReasonScopesMalformed: the scopes tag holds a comma, names no scope, names one twice, or
 	// holds an entry that is no scope name — a whole https://www.googleapis.com/auth/… URL
 	// included (ParseScopes).
@@ -786,6 +795,13 @@ func ownershipOf(owner string) ownerKind {
 	return ownerService
 }
 
+// judgeScopesWithNoTarget are the two stored keys the judge may decide that declare no target kind
+// (R12), each exempt by its own name alone: AIRLOCK_JUDGE_PROBE, the fake-value probe of the
+// airlock's judged path, which names no resource at all, and DATADOG_DISPATCH_RUM_READ, whose
+// reads are of an account and of none of R12's kinds. A profile takes its source's kind
+// (Profiles.serve), so a profile of either declares none here either.
+var judgeScopesWithNoTarget = []string{"AIRLOCK_JUDGE_PROBE", "DATADOG_DISPATCH_RUM_READ"}
+
 // storedSecret is secret up to its proxy tags and its value: the secret's name and every tag but
 // proxy and proxy-narrowed, answering the reason it is refused when it is, and the detail for a
 // refusal of the word-name or namespace rule. Its name is the one its slug gives back
@@ -885,6 +901,18 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Li
 		BoundAccount: l.ServiceAccounts[s.Name],
 	}); reason != "" {
 		return Secret{}, reason, "", nil
+	}
+	// Read after the rules, since whether the judge decides the key at all weighs its admin tag
+	// and its type (Secret.PersonApprovesEveryRelease); no rule of TagRules reads the target. A
+	// value that is no kind is the tag's own fault, and a key the judge decides declares its kind.
+	if raw, tagged := ls.Tags[TagTarget]; tagged {
+		if !slices.Contains(record.TargetKinds, raw) {
+			return Secret{}, ReasonTargetMalformed, "", nil
+		}
+		s.TargetKind = raw
+	}
+	if s.Judge != 0 && !s.PersonApprovesEveryRelease() && s.TargetKind == "" && !slices.Contains(judgeScopesWithNoTarget, s.Name) {
+		return Secret{}, ReasonJudgeScopeNoTarget, "", nil
 	}
 	// Read after the rules that weigh the other tags: no rule of TagRules reads the project.
 	// A misspelled key, and then a malformed tag, is the tag's own fault, refused before whether

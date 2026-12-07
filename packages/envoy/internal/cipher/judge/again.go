@@ -56,24 +56,27 @@ func (r *Runner) outcome(row verdictRow) Outcome {
 }
 
 // Key is the one key a Runner Again builds decides, with its current facts as the broker serves
-// them: its name, the longest grant of it the judge may make, and its guidance.
+// them: its name, the longest grant of it the judge may make, its guidance, and the kind of target
+// it declares (wire.JudgeKey.TargetKind), "" for none, which the target check holds a request to.
 type Key struct {
 	Name         string
 	JudgeSeconds uint32
 	Guidance     string
+	TargetKind   string
 }
 
-// Held is a request for k alone, record and request id, its signed reason and lifetime, as
-// cipherd's held answer would answer it on the key's current facts: k of tier judge, with its
-// guidance and judge seconds, which the policy held for approval, which is no administrator's, is
-// withheld from nobody and belongs to no private project, as the broker answered each request it
-// held for a person.
-func (k Key) Held(id, reason string, lifetime *int) wire.JudgeHeldRecord {
+// Held is a request for k alone, record and request id, its signed reason, lifetime and target
+// (nil for none), as cipherd's held answer would answer it on the key's current facts: k of tier
+// judge, with its guidance, judge seconds and target kind, which the policy held for approval,
+// which is no administrator's, is withheld from nobody and belongs to no private project, as the
+// broker answered each request it held for a person.
+func (k Key) Held(id, reason string, lifetime *int, target *wire.JudgeTarget) wire.JudgeHeldRecord {
 	return wire.JudgeHeldRecord{
 		RecordID: id, RequestID: id, Names: []string{k.Name}, Reason: reason, Projects: []string{}, LifetimeSeconds: lifetime,
+		Target: target,
 		Keys: []wire.JudgeKey{{
 			Name: k.Name, Tier: wire.JudgeTier, Guidance: k.Guidance, GuidanceDigest: Digest([]byte(k.Guidance)),
-			MaxGrantSeconds: int64(k.JudgeSeconds),
+			MaxGrantSeconds: int64(k.JudgeSeconds), TargetKind: k.TargetKind,
 		}},
 		Checks: []wire.JudgeKeyChecks{{Name: k.Name, Decided: true, JudgeSeconds: int64(k.JudgeSeconds), Outcome: outcomeApproval}},
 	}

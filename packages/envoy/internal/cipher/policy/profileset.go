@@ -412,7 +412,8 @@ func (p Profiles) serve(i int, set *Set, prefix string) (Secret, Refusal) {
 	// line in Version moves when the source is tagged. So are its judge and guidance tags, which
 	// say who decides a request for the source's credential, under whichever name it is asked for;
 	// behind the proxy its judge seconds are in its fingerprint too, where its proxy block once
-	// held them (proxied, servedDigest).
+	// held them (proxied, servedDigest). So is its target tag, the kind of target a request for
+	// the source's credential names.
 	secret := Secret{
 		Name:            profile.Name,
 		Source:          source.Source,
@@ -428,6 +429,7 @@ func (p Profiles) serve(i int, set *Set, prefix string) (Secret, Refusal) {
 		Admin:           source.Admin,
 		Judge:           source.Judge,
 		Guidance:        source.Guidance,
+		TargetKind:      source.TargetKind,
 		SessionDefault:  source.SessionDefault,
 		Profile:         profile,
 	}

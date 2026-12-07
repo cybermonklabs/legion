@@ -265,9 +265,10 @@ type SecretDecision struct {
 	// request_secrets.airlock_kind, and a release ends the grant once the kind the policy holds
 	// then has lost one of them (kindLost).
 	Kind *kindReach `json:"-"`
-	// Target is the target the request's signed locations narrow this name's GitHub profile to
+	// Target is the target the request's signed locations narrow this name to
 	// (record.AuthorizationDetail.Target), the zero record.Target for none. The request records
-	// it in request_secrets.target_account and target_repositories, which the release mints for.
+	// it in request_secrets: a GitHub one in target_account and target_repositories, one of
+	// another kind in target_locations, which the release answers and a reuse compares.
 	Target record.Target `json:"-"`
 }
 
@@ -850,9 +851,10 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 // each such profile first (checkProfiles, profile_check.go), for the scope in effect, so a profile
 // the broker cannot mint costs nobody an approval.
 //
-// A request's target, the account or repositories of one account its signed locations narrow its
-// one GitHub profile to (record.AuthorizationDetail.Target), is refused when the profile cannot
-// serve it (checkTarget, ErrTargetRefused), once the policy has decided the names and before
+// A request's target, the one target of one of R12's kinds its signed locations narrow its one
+// name to (record.AuthorizationDetail.Target), is refused when the name cannot take it: a target
+// of another kind than the one the name declares, or one its GitHub profile cannot serve
+// (checkTarget, ErrTargetRefused), once the policy has decided the names and before
 // anybody is asked, and otherwise recorded beside its name. Only a name the policy does not deny
 // is held to its profile, so a requester the profile does not list is denied as such and is never
 // told what the profile names. A live grant is handed back, and a pending request joined, only for
@@ -1637,7 +1639,8 @@ func (r newRequest) decisionDetail() string {
 // (approvalload) keys a request by them: written empty, they tell a request that named no scope
 // from a line written before the broker recorded one, which has neither key. projects, the
 // projects the requester's credential names, and target_locations, the target's locations
-// (record.Target.Locations: the GitHub URLs of its account or of each of its repositories), each
+// (record.Target.Locations: the GitHub URLs of its account or of each of its repositories, or the
+// one location of a target of another kind), each
 // [] for none, are the facts the judge's project and target checks read of the request when it
 // was made, frozen here for a replay of it (cipher-judge replay), which hands over a row written
 // before them, since that row has neither key. target keeps its string form, which a deployed
@@ -1717,12 +1720,22 @@ func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest, cr
 		return err
 	}
 	for _, d := range r.decisions {
-		if _, err := tx.Exec(ctx, `insert into request_secrets (request_id, name, decision, source, airlock_digest, airlock_kind, target_account, target_repositories, github_app_field, github_app_read_only) values ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10)`,
-			r.id, d.Name, d.Decision, d.Source, d.ProfileDigest, d.Kind.column(), nullable(d.Target.Account), d.Target.Repositories, r.narrowing != nil, r.gitHubAppReadOnly()); err != nil {
+		if _, err := tx.Exec(ctx, `insert into request_secrets (request_id, name, decision, source, airlock_digest, airlock_kind, target_account, target_repositories, target_locations, github_app_field, github_app_read_only) values ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11)`,
+			r.id, d.Name, d.Decision, d.Source, d.ProfileDigest, d.Kind.column(), nullable(d.Target.Account), d.Target.Repositories, resourceLocations(d.Target), r.narrowing != nil, r.gitHubAppReadOnly()); err != nil {
 			return err
 		}
 	}
 	return audit(ctx, tx, "request.created", r.enrollmentID, r.id, nil, "session:"+r.enrollmentID, created)
+}
+
+// resourceLocations is request_secrets.target_locations for target: the one location of a target
+// of a kind beyond GitHub's, and nil (null) for a GitHub target, which target_account and
+// target_repositories hold, and for none.
+func resourceLocations(target record.Target) []string {
+	if target.Resource.Kind == "" {
+		return nil
+	}
+	return target.Locations()
 }
 
 // createPending writes, in Create's transaction, a pending request and its credential-request
@@ -2946,7 +2959,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		return Decision{}, false, err
 	}
 	scope := RecordDetail{RecordID: recordID, LifetimeSeconds: parsed.LifetimeSeconds,
-		Identifiers: make([]string, len(obj.Details))}
+		Identifiers: make([]string, len(obj.Details)), Target: obj.Details[0].Target()}
 	for i, detail := range obj.Details {
 		scope.Identifiers[i] = detail.Identifier
 	}

@@ -106,6 +106,9 @@ type JudgeHeldRecord struct {
 	// operator's entry maps its account to), which the judge's project check reads; an empty array
 	// for none.
 	Projects []string `json:"projects"`
+	// The target the record's signed request names, which the judge's target check reads and the
+	// model is shown; absent for a request that names none.
+	Target *JudgeTarget `json:"target,omitempty"`
 	// The grant's lifetime as the record holds it; null for a grant that lasts until its session
 	// ends, which the judge decides none of.
 	LifetimeSeconds *int `json:"lifetime_seconds"`
@@ -133,6 +136,16 @@ type JudgeRequester struct {
 	SessionID string `json:"session_id"`
 }
 
+// JudgeTarget is the target a held request's signed locations name (R12): its kind and the
+// locations as the request signed them.
+type JudgeTarget struct {
+	// github-repository, azure-resource-group, google-project or tailscale-device.
+	Kind string `json:"kind"`
+	// The signed locations: the GitHub URL of each repository, or of the account alone for
+	// GitHub's account form, or the one location of a target of another kind.
+	Locations []string `json:"locations"`
+}
+
 // JudgeKey is one key as the judge reads it: an entry of a held request's keys, and GET
 // /v1/judge/scopes's answer for a name of tier judge.
 type JudgeKey struct {
@@ -153,6 +166,10 @@ type JudgeKey struct {
 	// For a profile, the stored secret it is made from, as the broker resolves it, whose judge and
 	// guidance tags these are; absent for a name served as itself.
 	Source string `json:"source,omitempty"`
+	// The kind of target a request for the key names (its target tag, R12): github-repository,
+	// azure-resource-group, google-project or tailscale-device; "" for a key that declares none.
+	// The judge hands a request that names no target of it to its person, with no model call.
+	TargetKind string `json:"target_kind"`
 }
 
 // JudgeKeyChecks is what the judge's six checks read of one name of a held request, as cipherd
