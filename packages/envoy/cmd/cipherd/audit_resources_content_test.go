@@ -232,7 +232,7 @@ func runResourceJudgedProof(t *testing.T, in auditInputs, e *auditEvidence, sele
 			e.judge("judged-large-reference", "verifier-"+strconv.Itoa(i), code == 0 && witnessed, "independent verifier reconstructs actual judged content inside 1GiB", map[string]any{"exit": code, "witness_matches": witnessed})
 		}
 	}
-	e.judge("judged-large-reference", "two-complete-source-reads", all, "both complete reads confirm the committed row and equal its independent reference", map[string]any{"both_complete": all})
+	e.judge("judged-large-reference", "two-complete-source-reads", all, "both complete reads confirm the committed row and equal its independent reference", map[string]any{"both_complete": all, "failed_round_classes": r.failedRoundClasses()})
 	r.stop(0, false)
 	r.stop(1, false)
 	r.assertPremise("resource-judged-all-source-transactions", started, nil)

@@ -1,0 +1,141 @@
+//go:build multiprocess
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"regexp"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/auditexport"
+	"github.com/sjawhar/envoy/internal/cipher/store"
+)
+
+// auditRoundFailed is the line an exporter logs for a round that left work unexported
+// (auditexport.Exporter.Run); its error field says why, in text that can carry row positions,
+// object keys and server messages, so evidence keeps only its class (auditRoundErrorClass).
+const auditRoundFailed = "audit export: a round left work unexported"
+
+// auditSQLState finds the code pgx's PgError writes at the end of its text.
+var auditSQLState = regexp.MustCompile(`\(SQLSTATE ([0-9A-Z]{5})\)`)
+
+// auditRoundErrorClasses are the classes auditRoundErrorClass names after a SQLSTATE, each with
+// the text it is matched by, first match winning. Where this module or the standard library names
+// the error, the text is that error's own, which a wrapping error carries as errors.Is matches it:
+// the exporter's and the store's refusals first, then the transport's failures, then any other
+// archive storage failure, then a bare end of input.
+var auditRoundErrorClasses = []struct{ class, text string }{
+	{"cursor-ahead", store.ErrAuditExportCursorAhead.Error()},
+	{"cursor-anchor-missing", store.ErrAuditExportAnchorMissing.Error()},
+	{"beyond-horizon", store.ErrAuditExportBeyondHorizon.Error()},
+	{"projection-row-missing", store.ErrAuditProjectionRowMissing.Error()},
+	{"unsupported-version", auditexport.ErrUnsupportedVersion.Error()},
+	{"archive-size-limit", auditexport.ErrTooLarge.Error()},
+	{"archive-collision", auditexport.ErrCollision.Error()},
+	{"archive-incomplete", "audit archive " + auditexport.ErrIncomplete.Error() + ":"},
+	{"archive-corrupt", "audit archive " + auditexport.ErrCorrupt.Error() + ":"},
+	{"archive-foreign", "audit archive " + auditexport.ErrForeign.Error() + ":"},
+	{"projection-no-progress", "projection window made no valid progress"},
+	{"projection-continuity", "store: the projection"},
+	{"projection-continuity", "store: a projection FETCH answered"},
+	{"projection-continuity", "store: a projection span row"},
+	{"projection-continuity", "store: an invalid projection source position"},
+	{"context-deadline", context.DeadlineExceeded.Error()},
+	{"canceled", context.Canceled.Error()},
+	{"unexpected-eof", io.ErrUnexpectedEOF.Error()},
+	{"connection-reset", syscall.ECONNRESET.Error()},
+	{"connection-refused", syscall.ECONNREFUSED.Error()},
+	{"broken-pipe", syscall.EPIPE.Error()},
+	{"io-timeout", "i/o timeout"},
+	{"archive-storage", "archive object"},
+	{"eof", io.EOF.Error()},
+}
+
+// auditRoundErrorOther is the class of an error no class matches.
+const auditRoundErrorOther = "other"
+
+// auditRoundErrorClass classifies a failed round's logged error without keeping any of its text:
+// "sqlstate-" and the code of the first `(SQLSTATE XXXXX)` it carries, otherwise the first class
+// of auditRoundErrorClasses whose text it holds, otherwise auditRoundErrorOther; "" for no error.
+func auditRoundErrorClass(err string) string {
+	if err == "" {
+		return ""
+	}
+	if code := auditSQLState.FindStringSubmatch(err); code != nil {
+		return "sqlstate-" + code[1]
+	}
+	for _, c := range auditRoundErrorClasses {
+		if strings.Contains(err, c.text) {
+			return c.class
+		}
+	}
+	return auditRoundErrorOther
+}
+
+// auditFailedRoundClasses is the class of each round log reports failing after its first after
+// such rounds, in order.
+func auditFailedRoundClasses(log string, after int) []string {
+	rows := recordsWith(log, auditRoundFailed, nil)
+	if len(rows) <= after {
+		return nil
+	}
+	classes := make([]string, 0, len(rows)-after)
+	for _, row := range rows[after:] {
+		err, _ := row["error"].(string)
+		classes = append(classes, auditRoundErrorClass(err))
+	}
+	return classes
+}
+
+// A failed round's error is kept as its class alone: the code of a server error, or one fixed
+// class of the exporter's own refusals, the transport's failures, archive storage and end of
+// input, matched in the text each wrapping keeps; nothing else of the text, which carries row
+// positions, object keys, server messages and connection parameters.
+func TestAuditRoundErrorClassKeepsNoneOfTheText(t *testing.T) {
+	t.Parallel()
+	key := "audit/0b1c/row-7/part-0"
+	for _, c := range []struct{ err, want string }{
+		{"", ""},
+		{"audit generation 0b1c: audit archive row 1/7: audit projection of audit row 7: ERROR: cursor can only scan forward (SQLSTATE 55000)", "sqlstate-55000"},
+		{"audit generation 0b1c: audit row 1/7: context canceled: ERROR: canceling statement due to user request (SQLSTATE 57014)", "sqlstate-57014"},
+		{fmt.Errorf("audit generation 0b1c: %w", fmt.Errorf("%w: generation 0b1c's cursor 9/7, snapshot xmax 5", store.ErrAuditExportCursorAhead)).Error(), "cursor-ahead"},
+		{fmt.Errorf("%w: generation 0b1c's cursor 9/7", store.ErrAuditExportAnchorMissing).Error(), "cursor-anchor-missing"},
+		{fmt.Errorf("%w: generation 0b1c's range through 9/7, snapshot xmin 4", store.ErrAuditExportBeyondHorizon).Error(), "beyond-horizon"},
+		{fmt.Errorf("audit projection of audit row 7: %w", store.ErrAuditProjectionRowMissing).Error(), "projection-row-missing"},
+		{fmt.Errorf("audit archive batch: version %d: %w", 9, auditexport.ErrUnsupportedVersion).Error(), "unsupported-version"},
+		{fmt.Errorf("create archive object %q: %d bytes, limit %d: %w", key, 9<<20, 8<<20, auditexport.ErrTooLarge).Error(), "archive-size-limit"},
+		{fmt.Errorf("create archive object %q: %w: %w", key, auditexport.ErrCollision, errors.New("googleapi: Error 412: conditionNotMet")).Error(), "archive-collision"},
+		{(&auditexport.ArchiveError{Kind: auditexport.ErrIncomplete, Key: key, Code: "missing-part"}).Error(), "archive-incomplete"},
+		{(&auditexport.ArchiveError{Kind: auditexport.ErrCorrupt, Key: key, Code: "sha256"}).Error(), "archive-corrupt"},
+		{(&auditexport.ArchiveError{Kind: auditexport.ErrForeign, Key: key, Code: "identity"}).Error(), "archive-foreign"},
+		{"audit generation 0b1c: audit row 1/7: projection window made no valid progress", "projection-no-progress"},
+		{"audit archive row 1/7: audit projection of audit row 7: store: the projection header counts 3 spans in segment 2", "projection-continuity"},
+		{"audit archive row 1/7: store: a projection FETCH answered 2 of the 3 rows its header counts", "projection-continuity"},
+		{"audit archive row 1/7: audit projection of audit row 7: timeout: context deadline exceeded", "context-deadline"},
+		{"list the audit generations: context canceled", "canceled"},
+		{"audit archive row 1/7: audit projection of audit row 7: unexpected EOF", "unexpected-eof"},
+		{"read tcp 127.0.0.1:41000->127.0.0.1:5432: read: connection reset by peer", "connection-reset"},
+		{"failed to connect to `user=audit database=scenario`: 127.0.0.1:5432 (localhost): dial error: dial tcp 127.0.0.1:5432: connect: connection refused", "connection-refused"},
+		{"write tcp 127.0.0.1:41000->127.0.0.1:5432: write: broken pipe", "broken-pipe"},
+		{"read tcp 127.0.0.1:41000->127.0.0.1:5432: i/o timeout", "io-timeout"},
+		{fmt.Errorf("create archive object %q: %w", key, errors.New("googleapi: Error 503: backendError")).Error(), "archive-storage"},
+		{"audit archive row 1/7: audit projection of audit row 7: EOF", "eof"},
+		{"audit generation 0b1c: something no class names", auditRoundErrorOther},
+	} {
+		got := auditRoundErrorClass(c.err)
+		if got != c.want {
+			t.Errorf("auditRoundErrorClass(%q) = %q, want %q", c.err, got, c.want)
+		}
+		known := got == "" || got == auditRoundErrorOther || strings.HasPrefix(got, "sqlstate-") && auditSQLState.MatchString("(SQLSTATE "+strings.TrimPrefix(got, "sqlstate-")+")") ||
+			slices.ContainsFunc(auditRoundErrorClasses, func(k struct{ class, text string }) bool { return k.class == got })
+		if !known {
+			t.Errorf("auditRoundErrorClass(%q) = %q, which is no fixed class", c.err, got)
+		}
+	}
+}

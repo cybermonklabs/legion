@@ -335,17 +335,28 @@ func (r *exportRig) awaitSettled(c audit.Cursor) bool {
 
 // unexported reports whether a running exporter logged that a round left work unexported.
 func (r *exportRig) unexported() bool {
-	const message = "audit export: a round left work unexported"
 	for _, broker := range r.brokers {
 		if broker == nil {
 			continue
 		}
 		// The substring test skips parsing a log that cannot hold the record.
-		if log := broker.p.Log(); strings.Contains(log, message) && len(recordsWith(log, message, nil)) > 0 {
+		if log := broker.p.Log(); strings.Contains(log, auditRoundFailed) && len(recordsWith(log, auditRoundFailed, nil)) > 0 {
 			return true
 		}
 	}
 	return false
+}
+
+// failedRoundClasses is the class of each round every running exporter logged failing, slot by
+// slot (auditFailedRoundClasses), none of the errors' text.
+func (r *exportRig) failedRoundClasses() [][]string {
+	classes := make([][]string, len(r.brokers))
+	for slot, broker := range r.brokers {
+		if broker != nil {
+			classes[slot] = auditFailedRoundClasses(broker.p.Log(), 0)
+		}
+	}
+	return classes
 }
 func (r *exportRig) awaitRound(slot int, after time.Time) bool {
 	return auditWait(30*time.Second, func() bool {

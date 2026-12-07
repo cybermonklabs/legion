@@ -157,7 +157,7 @@ func (r *resourceRig) warm() {
 	before := r.failedRounds(0)
 	p := publishAuditFixture(t, r.ctx, r.admin, small.Name)
 	if _, _, waited := r.awaitRow(0, p, before); waited != auditPass {
-		t.Fatal("warm small export did not confirm")
+		t.Fatalf("warm small export did not confirm; failed round classes %v", auditFailedRoundClasses(r.brokers[0].Log(), before))
 	}
 }
 
@@ -187,7 +187,7 @@ func (r *resourceRig) warmAnother() {
 	before := r.failedRounds(index)
 	p := publishAuditFixture(r.t, r.ctx, r.admin, f.Name)
 	if _, _, waited := r.awaitRow(index, p, before); waited != auditPass {
-		r.t.Fatal("second reader small warm export did not confirm")
+		r.t.Fatalf("second reader small warm export did not confirm; failed round classes %v", auditFailedRoundClasses(r.brokers[index].Log(), before))
 	}
 	once.Do(func() { close(release) })
 }

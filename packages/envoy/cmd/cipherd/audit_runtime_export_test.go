@@ -109,7 +109,7 @@ func exportHeldXID(t *testing.T, x *exportRun) {
 	r.restart(0)
 	drained := r.await(hi)
 	rows := exportRecords(t, r.storage)
-	x.judge("held-xid-not-skipped", "held-lower-commit", fenced && drained && exportAllOnce(rows, []audit.Cursor{lo, hi}) && exportOccurrences(rows, gone) == 0, "no cursor or object passes xmin; committed lower and higher rows appear once; aborted row never appears", map[string]any{"discovery_finished": round, "fenced": fenced, "lower_occurrences": exportOccurrences(rows, lo), "higher_occurrences": exportOccurrences(rows, hi), "aborted_occurrences": exportOccurrences(rows, gone), "drained": drained})
+	x.judge("held-xid-not-skipped", "held-lower-commit", fenced && drained && exportAllOnce(rows, []audit.Cursor{lo, hi}) && exportOccurrences(rows, gone) == 0, "no cursor or object passes xmin; committed lower and higher rows appear once; aborted row never appears", map[string]any{"discovery_finished": round, "fenced": fenced, "lower_occurrences": exportOccurrences(rows, lo), "higher_occurrences": exportOccurrences(rows, hi), "aborted_occurrences": exportOccurrences(rows, gone), "drained": drained, "failed_round_classes": r.failedRoundClasses()})
 	// The abort arm releases xmin without ever making its row visible.
 	r.stop(0, false)
 	tx2, err := lower.Begin(r.ctx)
@@ -128,7 +128,7 @@ func exportHeldXID(t *testing.T, x *exportRun) {
 	r.restart(0)
 	drained = r.await(hi2)
 	rows = exportRecords(t, r.storage)
-	x.judge("held-xid-not-skipped", "held-lower-abort", round && blocked && drained && exportOccurrences(rows, lo2) == 0 && exportOccurrences(rows, hi2) == 1, "aborting the lower transaction releases the committed higher row without archiving the aborted row", map[string]any{"fenced": blocked, "drained": drained, "aborted_occurrences": exportOccurrences(rows, lo2), "committed_occurrences": exportOccurrences(rows, hi2)})
+	x.judge("held-xid-not-skipped", "held-lower-abort", round && blocked && drained && exportOccurrences(rows, lo2) == 0 && exportOccurrences(rows, hi2) == 1, "aborting the lower transaction releases the committed higher row without archiving the aborted row", map[string]any{"fenced": blocked, "drained": drained, "failed_round_classes": r.failedRoundClasses(), "aborted_occurrences": exportOccurrences(rows, lo2), "committed_occurrences": exportOccurrences(rows, hi2)})
 }
 
 func exportByteBoundary(t *testing.T, x *exportRun) {
@@ -188,7 +188,7 @@ func exportByteBoundary(t *testing.T, x *exportRun) {
 			}
 		}
 	}
-	x.judge("batch-bounds", "encoded-byte-split-xid", newlines && drained && bounded && len(indices) > 1 && allInline && maximal && exportAllOnce(records, expected), "each complete ordinary record stays inline, a byte-cut batch resumes inside one xid, and encoded objects include envelopes/newlines within 8 MiB", map[string]any{"source_newlines_single_backslashes": newlines, "drained": drained, "objects": counts, "indexes": len(indices), "inline": allInline, "maximal_batches": maximal, "once": exportAllOnce(records, expected)})
+	x.judge("batch-bounds", "encoded-byte-split-xid", newlines && drained && bounded && len(indices) > 1 && allInline && maximal && exportAllOnce(records, expected), "each complete ordinary record stays inline, a byte-cut batch resumes inside one xid, and encoded objects include envelopes/newlines within 8 MiB", map[string]any{"source_newlines_single_backslashes": newlines, "drained": drained, "failed_round_classes": r.failedRoundClasses(), "objects": counts, "indexes": len(indices), "inline": allInline, "maximal_batches": maximal, "once": exportAllOnce(records, expected)})
 }
 
 func exportBacklogDelivery(t *testing.T, x *exportRun) {
@@ -244,8 +244,8 @@ func exportBacklogDelivery(t *testing.T, x *exportRun) {
 			batchRows = append(batchRows, bytes.Count(o.Body, []byte{'\n'}))
 		}
 	}
-	x.judge("backlog-drain", "25000-small-rows", delivered && exportAllOnce(rows, expected) && bounded && len(batchRows) >= 3, "all 25000 rows drain through unchanged 10000-row/8-MiB batches, including an xid split", map[string]any{"expected": len(expected), "once": exportAllOnce(rows, expected), "delivered": delivered, "batch_rows": batchRows, "objects": counts, "seconds": elapsed.Seconds()})
-	x.judge("two-minute-delivery", "ordinary-normal-round", delivered && elapsed <= 2*time.Minute && releaseOK && good > 0 && bad == 0, "new ordinary rows deliver within two minutes at 500m/1GiB with two racing exporters, real pages and successful CLI releases", map[string]any{"seconds": elapsed.Seconds(), "rows": len(expected), "release": releaseOK, "page_successes": good, "page_failures": bad})
+	x.judge("backlog-drain", "25000-small-rows", delivered && exportAllOnce(rows, expected) && bounded && len(batchRows) >= 3, "all 25000 rows drain through unchanged 10000-row/8-MiB batches, including an xid split", map[string]any{"expected": len(expected), "once": exportAllOnce(rows, expected), "delivered": delivered, "failed_round_classes": r.failedRoundClasses(), "batch_rows": batchRows, "objects": counts, "seconds": elapsed.Seconds()})
+	x.judge("two-minute-delivery", "ordinary-normal-round", delivered && elapsed <= 2*time.Minute && releaseOK && good > 0 && bad == 0, "new ordinary rows deliver within two minutes at 500m/1GiB with two racing exporters, real pages and successful CLI releases", map[string]any{"seconds": elapsed.Seconds(), "rows": len(expected), "failed_round_classes": r.failedRoundClasses(), "release": releaseOK, "page_successes": good, "page_failures": bad})
 	for slot := range 2 {
 		isolation := r.brokers[slot].container.Isolation(t)
 		x.judge("two-minute-delivery", "timed-container-isolation-"+strconv.Itoa(slot), isolation.Valid, "effective500m CPU,1GiB memory, read-only non-root process", isolation)
@@ -314,7 +314,7 @@ func exportNetwork(t *testing.T, x *exportRun) {
 		if r.awaitSettled(expected[len(expected)-1]) {
 			unchanged := r.cursor(start.Generation) == start
 			available := r.release()
-			x.judge("release-availability", "bucket-failure", unchanged && available, "a failed bucket write advances nothing and stops no actual CLI release", map[string]any{"cursor_unchanged": unchanged, "release": available})
+			x.judge("release-availability", "bucket-failure", unchanged && available, "a failed bucket write advances nothing and stops no actual CLI release", map[string]any{"cursor_unchanged": unchanged, "failed_round_classes": r.failedRoundClasses(), "release": available})
 		} else {
 			x.unknown("release-availability", "bucket-failure", "the exporter neither refused the failed index create nor advanced within the bounded wait")
 		}
@@ -357,7 +357,7 @@ func exportNetwork(t *testing.T, x *exportRun) {
 	replayed := r.await(newRows[len(newRows)-1])
 	createdAfter := exportCreatedCount(r.storage)
 	rows := exportRecords(t, r.storage)
-	x.judge("replay-reconciles", "index-confirmed-before-cas", drained && beforeCAS && replayed && createdAfter == createdBefore && exportAllOnce(rows, append(expected, newRows...)), "restart reconciles the recorded deterministic index, uploads no new object and archives each identity once", map[string]any{"cursor_old_before_crash": beforeCAS, "drained": replayed, "creates_before": createdBefore, "creates_after": createdAfter, "once": exportAllOnce(rows, append(expected, newRows...))})
+	x.judge("replay-reconciles", "index-confirmed-before-cas", drained && beforeCAS && replayed && createdAfter == createdBefore && exportAllOnce(rows, append(expected, newRows...)), "restart reconciles the recorded deterministic index, uploads no new object and archives each identity once", map[string]any{"cursor_old_before_crash": beforeCAS, "drained": replayed, "failed_round_classes": r.failedRoundClasses(), "creates_before": createdBefore, "creates_after": createdAfter, "once": exportAllOnce(rows, append(expected, newRows...))})
 	if x.seed == "export-restored-cursor" {
 		exportRewoundCursor(t, x, r, start, append(expected, newRows...))
 	}
@@ -369,7 +369,7 @@ func exportNetwork(t *testing.T, x *exportRun) {
 	testwait.Receive(t, "lost real storage response", lost.entered)
 	recovered := r.await(uncertainRows[0])
 	occurrences := exportOccurrences(exportRecords(t, r.storage), uncertainRows[0])
-	x.judge("replay-reconciles", "uncertain-index-response", recovered && occurrences == 1, "create then lost answer reconciles the existing object", map[string]any{"recovered": recovered, "occurrences": occurrences})
+	x.judge("replay-reconciles", "uncertain-index-response", recovered && occurrences == 1, "create then lost answer reconciles the existing object", map[string]any{"recovered": recovered, "failed_round_classes": r.failedRoundClasses(), "occurrences": occurrences})
 }
 
 // exportRewoundCursor is the export-restored-cursor seed: it rewinds the committed cursor
@@ -421,7 +421,7 @@ func exportRewoundCursor(t *testing.T, x *exportRun, r *exportRig, start audit.C
 	}
 	createdAfter := exportCreatedCount(r.storage)
 	archived := exportRecords(t, r.storage)
-	x.judge("replay-reconciles", "rewound-committed-cursor", injected && reconciled && recorded >= 2 && foreign == 0 && contiguous && lastEnd == last.Position() && reused && createdAfter == createdBefore && exportAllOnce(archived, rows), "a cursor rewound behind existing indexes reconciles each recorded index and sets its recorded end, with no new object", map[string]any{"before": committed.Position(), "after": rewound.Position(), "reconciled": reconciled, "batches_confirmed": recorded, "existing_indexes": len(indexes), "other_indexes_confirmed": foreign, "contiguous_from_rewound": contiguous, "last_end": lastEnd, "objects_unchanged": reused, "creates_before": createdBefore, "creates_after": createdAfter, "once": exportAllOnce(archived, rows)})
+	x.judge("replay-reconciles", "rewound-committed-cursor", injected && reconciled && recorded >= 2 && foreign == 0 && contiguous && lastEnd == last.Position() && reused && createdAfter == createdBefore && exportAllOnce(archived, rows), "a cursor rewound behind existing indexes reconciles each recorded index and sets its recorded end, with no new object", map[string]any{"before": committed.Position(), "after": rewound.Position(), "reconciled": reconciled, "failed_round_classes": r.failedRoundClasses(), "batches_confirmed": recorded, "existing_indexes": len(indexes), "other_indexes_confirmed": foreign, "contiguous_from_rewound": contiguous, "last_end": lastEnd, "objects_unchanged": reused, "creates_before": createdBefore, "creates_after": createdAfter, "once": exportAllOnce(archived, rows)})
 }
 func exportNoSourceTransaction(r *exportRig, slot int) bool {
 	for _, tx := range r.relays[slot].Transactions() {
@@ -564,7 +564,7 @@ func exportWinner(t *testing.T, x *exportRun) {
 		}
 		return false
 	})
-	x.judge("actual-winner-fresh-snapshot", "two-different-candidates", won && held && !bytes.Equal(candidate.Body, winner.Body) && freshCoverage && exportAllOnce(rows, append(first, later...)), "the loser validates the actual larger winner under a new coverage snapshot and reloads its CAS state", map[string]any{"winner_committed": won, "candidate_bytes": len(candidate.Body), "winner_bytes": len(winner.Body), "different_candidates": !bytes.Equal(candidate.Body, winner.Body), "fresh_range_read": freshCoverage, "once": exportAllOnce(rows, append(first, later...))})
+	x.judge("actual-winner-fresh-snapshot", "two-different-candidates", won && held && !bytes.Equal(candidate.Body, winner.Body) && freshCoverage && exportAllOnce(rows, append(first, later...)), "the loser validates the actual larger winner under a new coverage snapshot and reloads its CAS state", map[string]any{"winner_committed": won, "failed_round_classes": r.failedRoundClasses(), "candidate_bytes": len(candidate.Body), "winner_bytes": len(winner.Body), "different_candidates": !bytes.Equal(candidate.Body, winner.Body), "fresh_range_read": freshCoverage, "once": exportAllOnce(rows, append(first, later...))})
 	r.stop(0, false)
 	r.stop(1, false)
 	// Each injected archive fault is judged by successful refusal, not by
@@ -594,7 +594,7 @@ func exportWinner(t *testing.T, x *exportRun) {
 		if seed == "export-missing-local-row" || seed == "export-conflicting-projection" {
 			property = "coverage-validation"
 		}
-		x.judge(property, seed, ok, "valid matching archive ranges reconcile; malformed, foreign, unsupported or locally incomplete/conflicting ranges stop without progress", map[string]any{"fault": seed, "advanced": advanced, "refused": refused, "discovery_finished": round})
+		x.judge(property, seed, ok, "valid matching archive ranges reconcile; malformed, foreign, unsupported or locally incomplete/conflicting ranges stop without progress", map[string]any{"fault": seed, "advanced": advanced, "refused": refused, "failed_round_classes": r.failedRoundClasses(), "discovery_finished": round})
 		if x.seed != "" {
 			stored, _ := other.gcs.Inspect(candidate.Key)
 			different := !bytes.Equal(stored.Body, winner.Body)
@@ -709,7 +709,7 @@ func exportLag(t *testing.T, x *exportRun) {
 	empty := auditWait(40*time.Second, func() bool {
 		return scrapeMetric(t, r.brokers[0].p.MetricsAddr(t), "cipher_audit_export_lag_seconds")[""] == 0
 	})
-	x.judge("lag-includes-held", "verified-empty-backlog", drained && empty, "zero is published only after the verified backlog is empty", map[string]any{"drained": drained, "empty_lag": empty})
+	x.judge("lag-includes-held", "verified-empty-backlog", drained && empty, "zero is published only after the verified backlog is empty", map[string]any{"drained": drained, "failed_round_classes": r.failedRoundClasses(), "empty_lag": empty})
 }
 
 func exportRotation(t *testing.T, x *exportRun) {
@@ -828,5 +828,5 @@ func exportOpenFill(t *testing.T, x *exportRun) {
 			bStarted = true
 		}
 	}
-	x.judge("open-fill-horizon", "second-broker-starts-before-fill-end", selected && bStarted && time.Since(began) < 10*time.Second, "broker B starts a real round before A's fill ends and selects a row committed while A was open", map[string]any{"selected": selected, "B_round_before_A_end": bStarted, "held_seconds": time.Since(began).Seconds()})
+	x.judge("open-fill-horizon", "second-broker-starts-before-fill-end", selected && bStarted && time.Since(began) < 10*time.Second, "broker B starts a real round before A's fill ends and selects a row committed while A was open", map[string]any{"selected": selected, "failed_round_classes": r.failedRoundClasses(), "B_round_before_A_end": bStarted, "held_seconds": time.Since(began).Seconds()})
 }

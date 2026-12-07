@@ -302,6 +302,7 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 	for i, b := range r.brokers {
 		isolations[i] = b.Isolation(t)
 		drain.OOM = drain.OOM || isolations[i].OOMKilled
+		drain.FailedRounds = append(drain.FailedRounds, auditFailedRoundClasses(b.Log(), beforeErrors[i]))
 	}
 	defer func() {
 		if !drain.explained(selected) {
@@ -342,7 +343,7 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 		resourceSeedObserved(e, selected, "header-count-rewrite", reached, reach)
 		err := resourceSourceError(r.brokers[0], beforeErrors[0])
 		causal := resourceContinuityRefusal(err)
-		obs := map[string]any{"injection_reached_fill": reached, "continuity_refused": causal, "source_error": err != "", "complete": complete}
+		obs := map[string]any{"injection_reached_fill": reached, "continuity_refused": causal, "source_error": err != "", "source_error_class": auditRoundErrorClass(err), "complete": complete}
 		switch {
 		case !reached:
 			resourceUnknown(e, selected, "continuity-check", "seeded-header", "no rewritten native header count reached the broker's fill")
@@ -388,7 +389,7 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 		if continuity {
 			drain.Causes = append(drain.Causes, "continuity-check")
 		}
-		obs := map[string]any{"native_no_scroll_error": noScroll, "continuity_refusal": continuity, "source_error": err != "", "complete": false}
+		obs := map[string]any{"native_no_scroll_error": noScroll, "continuity_refusal": continuity, "source_error": err != "", "source_error_class": auditRoundErrorClass(err), "failed_round_classes": drain.FailedRounds, "complete": false}
 		status, why := resourceGate(noScroll, "the drain ended without the native NO SCROLL refusal, SQLSTATE 55000", false)
 		resourceRecord(e, selected, "rewind-same-portal", "native-rewind", status, why, "complete rewind with one SCROLL portal", obs)
 		status, why = resourceGate(continuity, "the drain ended without a header, segment or ordinal refusal", false)

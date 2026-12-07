@@ -431,7 +431,7 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, confi
 	placement["header_fill"], placement["header_plan"], placement["header_planned"] = headerFill, plan, planned
 	placement["replay_header_fill_first_row"], placement["probe"] = replayFirst, probe
 	placement["counters_read_in_publishing_transaction"] = countersExact
-	x.judge("source-error-not-eof", caseName, attempted && hit && replayed && confirmed && wireError && native && !substitute && !manifest && old && clean && prefixEqual, "after a confirmed fragment, the exact injected native error is reported at this site, in the observed candidate state, with no manifest/progress/unsafe or end-redacted object bytes", map[string]any{"site": site, "state": state, "injection_fired": hit, "round_settled": settled, "placement": placement, "wire_error_observed": wireError, "fragment_preconfirmed": confirmed, "exact_native_error": native, "substitute_error": substitute, "manifest": manifest, "cursor_unchanged": old, "source_closed": clean, "confirmed_prefix_reference_equal": prefixEqual, "fills": fills})
+	x.judge("source-error-not-eof", caseName, attempted && hit && replayed && confirmed && wireError && native && !substitute && !manifest && old && clean && prefixEqual, "after a confirmed fragment, the exact injected native error is reported at this site, in the observed candidate state, with no manifest/progress/unsafe or end-redacted object bytes", map[string]any{"site": site, "state": state, "injection_fired": hit, "round_settled": settled, "failed_round_classes": auditFailedRoundClasses(log, 0), "placement": placement, "wire_error_observed": wireError, "fragment_preconfirmed": confirmed, "exact_native_error": native, "substitute_error": substitute, "manifest": manifest, "cursor_unchanged": old, "source_closed": clean, "confirmed_prefix_reference_equal": prefixEqual, "fills": fills})
 	row, found := exportFind(exportRecords(t, r.storage), p.Cursor)
 	equal := false
 	if found {
@@ -443,7 +443,7 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, confi
 		reused = reused && ok && now.Generation == o.Generation && bytes.Equal(now.Body, o.Body)
 	}
 	occurrences := exportOccurrences(exportRecords(t, r.storage), p.Cursor)
-	x.judge("source-error-not-eof", caseName+"/byte-identical-retry", done && equal && reused && occurrences == 1, "retry starts from the same immutable source, reuses byte-identical parts and completes once without a spool", map[string]any{"delivered": done, "full_reference_equal": equal, "preconfirmed_objects_reused": reused, "occurrences": occurrences})
+	x.judge("source-error-not-eof", caseName+"/byte-identical-retry", done && equal && reused && occurrences == 1, "retry starts from the same immutable source, reuses byte-identical parts and completes once without a spool", map[string]any{"delivered": done, "failed_round_classes": r.failedRoundClasses(), "full_reference_equal": equal, "preconfirmed_objects_reused": reused, "occurrences": occurrences})
 }
 
 // exportConfirmedPrefix reports whether p's stored parts, in order, are a prefix of its
@@ -491,7 +491,7 @@ func exportVerifierError(t *testing.T, x *exportRun, state string) {
 	done := r.await(p.Cursor)
 	row, found := exportFind(exportRecords(t, r.storage), p.Cursor)
 	if !done || !found {
-		x.judge("verifier-error-not-eof", state, false, "real broker exports the complete valid source before a read fault", map[string]any{"delivered": done, "found": found})
+		x.judge("verifier-error-not-eof", state, false, "real broker exports the complete valid source before a read fault", map[string]any{"delivered": done, "failed_round_classes": r.failedRoundClasses(), "found": found})
 		return
 	}
 	r.stop(0, false)

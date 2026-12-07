@@ -98,7 +98,7 @@ func runResourceSourceFailures(t *testing.T, in auditInputs, e *auditEvidence, s
 			clean, lifetime, state = resourceWaitClean(t, r, badPID.Load(), 5100*time.Millisecond)
 		}
 		status, why := resourceSourceFaultVerdict(injected.Load(), sourceErr, after == before, manifest, clean)
-		resourceRecord(e, selected, "source-error-no-progress", "injected-error-after-confirmed-part", status, why, "the injected operational error leaves no manifest, progress or open source transaction", map[string]any{"injected": injected.Load(), "injected_error_observed": strings.Contains(sourceErr, pgrelay.FaultCode), "source_error": sourceErr != "", "cursor_unchanged": after == before, "manifest": manifest, "clean": clean, "cleanup_ms": lifetime.Milliseconds(), "backend_present": state.Present})
+		resourceRecord(e, selected, "source-error-no-progress", "injected-error-after-confirmed-part", status, why, "the injected operational error leaves no manifest, progress or open source transaction", map[string]any{"injected": injected.Load(), "injected_error_observed": strings.Contains(sourceErr, pgrelay.FaultCode), "source_error": sourceErr != "", "source_error_class": auditRoundErrorClass(sourceErr), "cursor_unchanged": after == before, "manifest": manifest, "clean": clean, "cleanup_ms": lifetime.Milliseconds(), "backend_present": state.Present})
 		// Retry under the same serving process and immutable source, using the already confirmed parts.
 		// The normal 60-second round is not replaced by a test interval. The retry's own baseline
 		// starts after the fault's failed round, which must not end the retry's wait.
@@ -116,7 +116,7 @@ func runResourceSourceFailures(t *testing.T, in auditInputs, e *auditEvidence, s
 		default:
 			status, why = resourceGate(true, "", waited == auditPass && same)
 		}
-		resourceRecord(e, selected, "source-error-no-progress", "immutable-source-retry", status, why, "normal retry completes the identical reference from the database without files", map[string]any{"complete": waited == auditPass, "reference_equal": same})
+		resourceRecord(e, selected, "source-error-no-progress", "immutable-source-retry", status, why, "normal retry completes the identical reference from the database without files", map[string]any{"complete": waited == auditPass, "reference_equal": same, "failed_round_classes": auditFailedRoundClasses(r.brokers[0].Log(), errorsBefore)})
 	}
 	if selected["native-cancellation-observed"] {
 		runResourceCancellation(t, r, e, selected)

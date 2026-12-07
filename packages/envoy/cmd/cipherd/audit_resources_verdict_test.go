@@ -66,6 +66,9 @@ type resourceDrain struct {
 	Served   bool     `json:"served"`           // every ordinary release succeeded
 	OOM      bool     `json:"oom"`              // a measured reader's container was OOM-killed
 	Causes   []string `json:"causes,omitempty"` // properties whose observed causal refusal ended the drain
+	// FailedRounds is, for each reader, the class of each round it logged failing during the drain
+	// (auditFailedRoundClasses), none of the error's text.
+	FailedRounds [][]string `json:"failed_round_classes,omitempty"`
 }
 
 // explained reports whether the drain reached a judged outcome: it completed and served, or a

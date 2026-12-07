@@ -201,9 +201,9 @@ func exportHistories(t *testing.T, x *exportRun) {
 		drainedOld := dst.await(old[len(old)-1])
 		drainedNew := dst.await(active[len(active)-1])
 		rows := exportRecords(t, dst.storage)
-		x.judge("sealed-drain", "copied-high-ids-lower-destination-horizon", lower && code == 0 && lowIDs && drainedOld && exportAllOnce(rows, old), "sealed predecessor rows drain without comparison to the destination's lower transaction horizon", map[string]any{"different_system_identifiers": sourceSystem != destinationSystem, "destination_xmax": horizon, "copied_min_xid": old[0].XactID, "destination_below_copied": lower, "rotation_exit": code, "new_xid_below_copied": lowIDs, "old_drained": drainedOld})
+		x.judge("sealed-drain", "copied-high-ids-lower-destination-horizon", lower && code == 0 && lowIDs && drainedOld && exportAllOnce(rows, old), "sealed predecessor rows drain without comparison to the destination's lower transaction horizon", map[string]any{"different_system_identifiers": sourceSystem != destinationSystem, "destination_xmax": horizon, "copied_min_xid": old[0].XactID, "destination_below_copied": lower, "rotation_exit": code, "new_xid_below_copied": lowIDs, "old_drained": drainedOld, "failed_round_classes": dst.failedRoundClasses()})
 		allOnce := exportAllOnce(rows, append(old, active...))
-		x.judge("once-across-histories", "logical-move-fresh-generation", drainedOld && drainedNew && allOnce && active[0].Generation != copiedGeneration, "old high-counter and new low-counter identities each appear once under their own UUID", map[string]any{"old_rows": len(old), "new_rows": len(active), "all_once": allOnce, "fresh_generation": active[0].Generation != copiedGeneration})
+		x.judge("once-across-histories", "logical-move-fresh-generation", drainedOld && drainedNew && allOnce && active[0].Generation != copiedGeneration, "old high-counter and new low-counter identities each appear once under their own UUID", map[string]any{"old_rows": len(old), "new_rows": len(active), "all_once": allOnce, "failed_round_classes": dst.failedRoundClasses(), "fresh_generation": active[0].Generation != copiedGeneration})
 		dst.stop(0, false)
 	}
 	rewound := x.wants("archive-only-rows", "once-across-histories")
@@ -237,6 +237,7 @@ func exportHistories(t *testing.T, x *exportRun) {
 	visible := auditWait(120*time.Second, func() bool { return exportXmin(t, src.db) > more[0].XactID })
 	src.start(0, true, false)
 	archived := src.await(more[len(more)-1])
+	sourceFailed := src.failedRoundClasses()
 	src.stop(0, false)
 	if rewound {
 		sourceRange := exportStartRange(src.storage, copiedGeneration)
@@ -249,11 +250,11 @@ func exportHistories(t *testing.T, x *exportRun) {
 		if err := rewind.db.QueryRow(rewind.ctx, "select count(*) from audit where source_generation=$1 and id=any($2::bigint[])", copiedGeneration.String(), []int64{more[0].AuditID, more[1].AuditID}).Scan(&local); err != nil {
 			t.Fatal(err)
 		}
-		x.judge("archive-only-rows", "rewind-sealed-range", rotated == 0 && visible && archived && singleRange && reconciled && reported && local == 0, "the sealed chain covers all local rows and reports preserved archive-only rows without claiming them local", map[string]any{"source_visible": visible, "source_archived": archived, "source_start_range_rows": sourceRange, "reconciled": reconciled, "reported_archive_only": reported, "archive_only_local_count": local})
+		x.judge("archive-only-rows", "rewind-sealed-range", rotated == 0 && visible && archived && singleRange && reconciled && reported && local == 0, "the sealed chain covers all local rows and reports preserved archive-only rows without claiming them local", map[string]any{"source_visible": visible, "source_archived": archived, "source_failed_round_classes": sourceFailed, "source_start_range_rows": sourceRange, "reconciled": reconciled, "failed_round_classes": rewind.failedRoundClasses(), "reported_archive_only": reported, "archive_only_local_count": local})
 		repeatedDone := rewind.await(repeated)
 		rewindRows := exportRecords(t, rewind.storage)
 		repeatedOnce, moreOnce := exportOccurrences(rewindRows, repeated) == 1, exportOccurrences(rewindRows, more[0]) == 1
-		x.judge("once-across-histories", "restored-row-counter-fresh-uuid", repeatedDone && repeated.AuditID == more[0].AuditID && repeated.XactID == more[0].XactID && repeated.Generation.String() == fresh2 && repeatedOnce && moreOnce, "rewound row and actual transaction counters are distinct under a fresh UUID and export once", map[string]any{"prepared_second_history_xmax": prepared, "row_counter_repeated": repeated.AuditID == more[0].AuditID, "transaction_counter_repeated": repeated.XactID == more[0].XactID, "xid": repeated.XactID, "fresh_uuid": repeated.Generation.String() == fresh2, "exported": repeatedDone})
+		x.judge("once-across-histories", "restored-row-counter-fresh-uuid", repeatedDone && repeated.AuditID == more[0].AuditID && repeated.XactID == more[0].XactID && repeated.Generation.String() == fresh2 && repeatedOnce && moreOnce, "rewound row and actual transaction counters are distinct under a fresh UUID and export once", map[string]any{"prepared_second_history_xmax": prepared, "row_counter_repeated": repeated.AuditID == more[0].AuditID, "transaction_counter_repeated": repeated.XactID == more[0].XactID, "xid": repeated.XactID, "fresh_uuid": repeated.Generation.String() == fresh2, "exported": repeatedDone, "failed_round_classes": rewind.failedRoundClasses()})
 		rewind.stop(0, false)
 	}
 	if !x.wants("skipped-rotation-diagnostic") {
@@ -283,7 +284,7 @@ func exportHistories(t *testing.T, x *exportRun) {
 	})
 	lag := scrapeMetric(t, skipped.brokers[0].p.MetricsAddr(t), "cipher_audit_export_lag_seconds")[""]
 	unchanged := skipped.cursor(copiedGeneration) == ahead
-	x.judge("skipped-rotation-diagnostic", "active-cursor-at-or-above-xmax", stopped && unchanged && lagKnown && lag > 0, "detectable missed rotation stops only that generation and preserves unresolved lag", map[string]any{"round_finished": round, "round_refused": refused, "diagnostic": stopped, "cursor_unchanged": unchanged, "lag_present": lagKnown, "lag_seconds": lag})
+	x.judge("skipped-rotation-diagnostic", "active-cursor-at-or-above-xmax", stopped && unchanged && lagKnown && lag > 0, "detectable missed rotation stops only that generation and preserves unresolved lag", map[string]any{"round_finished": round, "round_refused": refused, "failed_round_classes": skipped.failedRoundClasses(), "diagnostic": stopped, "cursor_unchanged": unchanged, "lag_present": lagKnown, "lag_seconds": lag})
 	skipped.stop(0, false)
 	// An active archive/source mismatch is not the sealed archive-only case.
 	skipped.restoreCursor(audit.GenerationStart(copiedGeneration))
@@ -295,7 +296,7 @@ func exportHistories(t *testing.T, x *exportRun) {
 	})
 	mismatch := strings.Contains(skipped.brokers[0].p.Log(), "coverage absent")
 	unchanged = skipped.cursor(copiedGeneration) == audit.GenerationStart(copiedGeneration)
-	x.judge("skipped-rotation-diagnostic", "active-archive-source-mismatch", mismatch && unchanged, "archive-only identities in an active generation stop progress instead of adopting a rewind as local truth", map[string]any{"round_finished": round, "round_refused": refused, "active_mismatch": mismatch, "cursor_unchanged": unchanged})
+	x.judge("skipped-rotation-diagnostic", "active-archive-source-mismatch", mismatch && unchanged, "archive-only identities in an active generation stop progress instead of adopting a rewind as local truth", map[string]any{"round_finished": round, "round_refused": refused, "failed_round_classes": skipped.failedRoundClasses(), "active_mismatch": mismatch, "cursor_unchanged": unchanged})
 	skipped.stop(0, false)
 	missing := audit.Cursor{Generation: copiedGeneration, Phase: audit.CursorXact, XactID: old[0].XactID, AuditID: snapshot.sequence + 1}
 	skipped.restoreCursor(missing)
@@ -321,5 +322,5 @@ func exportHistories(t *testing.T, x *exportRun) {
 	sealedReported := exportArchiveOnlyReported(skipped, len(more))
 	releaseContinues := skipped.release()
 	activeUnchanged := skipped.cursor(validNew.Generation) == badActive
-	x.judge("skipped-rotation-diagnostic", "other-valid-generation-and-release-continue", rotationExit == 0 && otherDrained && sealedReported && releaseContinues && activeUnchanged, "one stopped active generation stops neither a valid sealed archive chain nor actual CLI releases", map[string]any{"sealed_drained": otherDrained, "sealed_archive_only_reported": sealedReported, "release": releaseContinues, "active_cursor_unchanged": activeUnchanged})
+	x.judge("skipped-rotation-diagnostic", "other-valid-generation-and-release-continue", rotationExit == 0 && otherDrained && sealedReported && releaseContinues && activeUnchanged, "one stopped active generation stops neither a valid sealed archive chain nor actual CLI releases", map[string]any{"sealed_drained": otherDrained, "failed_round_classes": skipped.failedRoundClasses(), "sealed_archive_only_reported": sealedReported, "release": releaseContinues, "active_cursor_unchanged": activeUnchanged})
 }

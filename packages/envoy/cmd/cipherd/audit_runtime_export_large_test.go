@@ -257,6 +257,7 @@ func exportLargeCrash(t *testing.T, x *exportRun, stage string) {
 	if stage == "restart-after-cursor" {
 		r.start(0, true, false)
 		done := r.await(p.Cursor)
+		failed := r.failedRoundClasses()
 		before := exportCreatedCount(r.storage)
 		r.stop(0, false)
 		began := time.Now()
@@ -264,7 +265,7 @@ func exportLargeCrash(t *testing.T, x *exportRun, stage string) {
 		round := r.awaitRound(0, began)
 		rows := exportRecords(t, r.storage)
 		created, occurrences := exportCreatedCount(r.storage)-before, exportOccurrences(rows, p.Cursor)
-		x.judge("no-partial-progress", stage, done && round && created == 0 && occurrences == 1, "the restarted exporter finishes a round and its committed cursor restarts strictly after the logical row", map[string]any{"drained": done, "restarted_round": round, "new_creates": created, "occurrences": occurrences})
+		x.judge("no-partial-progress", stage, done && round && created == 0 && occurrences == 1, "the restarted exporter finishes a round and its committed cursor restarts strictly after the logical row", map[string]any{"drained": done, "failed_round_classes": failed, "restarted_round": round, "new_creates": created, "occurrences": occurrences})
 		return
 	}
 	var hold *exportStorageBarrier
@@ -322,8 +323,9 @@ func exportLargeCrash(t *testing.T, x *exportRun, stage string) {
 		}
 	}
 	needManifest := stage == "crash-after-manifest" || stage == "crash-before-cursor"
-	x.judge("manifest-last", stage, reached && manifestExists == needManifest, "a manifest exists only after EOF and every part is confirmed", map[string]any{"stage_reached": reached, "manifest": manifestExists, "expected_manifest": needManifest, "confirmed_parts": parts})
-	x.judge("no-partial-progress", stage, reached && cursorOld, "no partial row or confirmed object before CAS advances the durable cursor", map[string]any{"stage_reached": reached, "cursor_unchanged": cursorOld, "confirmed_parts": parts})
+	failed := r.failedRoundClasses()
+	x.judge("manifest-last", stage, reached && manifestExists == needManifest, "a manifest exists only after EOF and every part is confirmed", map[string]any{"stage_reached": reached, "manifest": manifestExists, "expected_manifest": needManifest, "confirmed_parts": parts, "failed_round_classes": failed})
+	x.judge("no-partial-progress", stage, reached && cursorOld, "no partial row or confirmed object before CAS advances the durable cursor", map[string]any{"stage_reached": reached, "cursor_unchanged": cursorOld, "confirmed_parts": parts, "failed_round_classes": failed})
 	if hold != nil {
 		quiet := exportNoSourceTransaction(r, 0)
 		x.judge("no-source-during-output", stage, reached && quiet, "every database query/portal/transaction ends before the actual held object create", map[string]any{"no_open_source": quiet})
@@ -356,7 +358,7 @@ func exportLargeCrash(t *testing.T, x *exportRun, stage string) {
 		reused = reused && ok && bytes.Equal(object.Body, now.Body) && object.Generation == now.Generation
 	}
 	occurrences := exportOccurrences(exportRecords(t, r.storage), p.Cursor)
-	x.judge("no-partial-progress", stage+"-retry", done && equal && reused && occurrences == 1, "retry rereads immutable source and reuses confirmed parts/manifest/index without a second logical occurrence", map[string]any{"drained": done, "content_equal": equal, "objects_reused": reused, "occurrences": occurrences})
+	x.judge("no-partial-progress", stage+"-retry", done && equal && reused && occurrences == 1, "retry rereads immutable source and reuses confirmed parts/manifest/index without a second logical occurrence", map[string]any{"drained": done, "failed_round_classes": r.failedRoundClasses(), "content_equal": equal, "objects_reused": reused, "occurrences": occurrences})
 }
 
 func exportLargeIntegrity(t *testing.T, x *exportRun, name string) {
@@ -376,7 +378,7 @@ func exportLargeIntegrity(t *testing.T, x *exportRun, name string) {
 		_, second := r.storage.gcs.Inspect(exportPartKey(p.Cursor, 1))
 		conflict := strings.Contains(r.brokers[0].p.Log(), "conflict")
 		unchanged := r.cursor(p.Cursor.Generation) == initial
-		x.judge("positional-conflict", name, conflict && !manifest && !second && unchanged, "the positional key's conflicting bytes cause an immediate content-conflict refusal, no subsequent part/manifest/progress, no overwrite", map[string]any{"conflict_error": conflict, "manifest": manifest, "second_part": second, "cursor_unchanged": unchanged})
+		x.judge("positional-conflict", name, conflict && !manifest && !second && unchanged, "the positional key's conflicting bytes cause an immediate content-conflict refusal, no subsequent part/manifest/progress, no overwrite", map[string]any{"conflict_error": conflict, "failed_round_classes": r.failedRoundClasses(), "manifest": manifest, "second_part": second, "cursor_unchanged": unchanged})
 		return
 	}
 	if name == "uncertain-part-create" {
@@ -393,7 +395,7 @@ func exportLargeIntegrity(t *testing.T, x *exportRun, name string) {
 		heldDone := r.await(p.Cursor)
 		rows := exportRecords(t, r.storage)
 		allOnce := exportAllOnce(rows, append([]audit.Cursor{p.Cursor}, later...))
-		x.judge("concurrent-large-row", name, done && heldDone && allOnce, "two real exporters with different candidates confirm one authoritative start-index chain", map[string]any{"drained": done, "held_row_drained": heldDone, "all_once": allOnce})
+		x.judge("concurrent-large-row", name, done && heldDone && allOnce, "two real exporters with different candidates confirm one authoritative start-index chain", map[string]any{"drained": done, "held_row_drained": heldDone, "failed_round_classes": r.failedRoundClasses(), "all_once": allOnce})
 		return
 	}
 	r.start(0, true, false)
@@ -410,11 +412,11 @@ func exportLargeIntegrity(t *testing.T, x *exportRun, name string) {
 				readback = true
 			}
 		}
-		x.judge("positional-conflict", name, done && equal && readback, "an uncertain positional create reads actual bytes and verifies/reuses the immutable key", map[string]any{"drained": done, "read_back": readback, "equal": equal})
+		x.judge("positional-conflict", name, done && equal && readback, "an uncertain positional create reads actual bytes and verifies/reuses the immutable key", map[string]any{"drained": done, "failed_round_classes": r.failedRoundClasses(), "read_back": readback, "equal": equal})
 		return
 	}
 	if !found {
-		x.judge("witness-refused", name, false, "real export prepares a referenced row before corruption", map[string]any{"drained": done})
+		x.judge("witness-refused", name, false, "real export prepares a referenced row before corruption", map[string]any{"drained": done, "failed_round_classes": r.failedRoundClasses()})
 		return
 	}
 	r.stop(0, false)
@@ -429,7 +431,7 @@ func exportLargeIntegrity(t *testing.T, x *exportRun, name string) {
 		}
 		code, out := r.verify(row, false)
 		unchanged := r.cursor(p.Cursor.Generation) == initial
-		x.judge("projection-version", name, code == 1 && exportNoWitness(out) && unchanged, "an unsupported recorded codec is refused rather than reinterpreted under current rules", map[string]any{"verifier_exit": code, "no_witness": exportNoWitness(out), "cursor_unchanged": unchanged})
+		x.judge("projection-version", name, code == 1 && exportNoWitness(out) && unchanged, "an unsupported recorded codec is refused rather than reinterpreted under current rules", map[string]any{"verifier_exit": code, "no_witness": exportNoWitness(out), "failed_round_classes": r.failedRoundClasses(), "cursor_unchanged": unchanged})
 		return
 	}
 	// Each fault runs against an actual exported row. Restoring the cursor makes
@@ -473,7 +475,7 @@ func exportLargeIntegrity(t *testing.T, x *exportRun, name string) {
 		settled := r.awaitSettled(p.Cursor)
 		unchanged := r.cursor(p.Cursor.Generation) == initial
 		if settled {
-			x.judge("witness-refused", name+"-"+fault, code == expectedExit && exportNoWitness(out) && unchanged, "missing/corrupt/repeated/reordered/foreign referenced content yields the exact refusal, no witness or progress", map[string]any{"fault": fault, "exit": code, "expected_exit": expectedExit, "no_witness": exportNoWitness(out), "cursor_unchanged": unchanged})
+			x.judge("witness-refused", name+"-"+fault, code == expectedExit && exportNoWitness(out) && unchanged, "missing/corrupt/repeated/reordered/foreign referenced content yields the exact refusal, no witness or progress", map[string]any{"fault": fault, "exit": code, "expected_exit": expectedExit, "no_witness": exportNoWitness(out), "failed_round_classes": r.failedRoundClasses(), "cursor_unchanged": unchanged})
 		} else {
 			x.unknown("witness-refused", name+"-"+fault, "the exporter neither refused the faulted row nor advanced within the bounded wait")
 		}

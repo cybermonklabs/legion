@@ -201,7 +201,7 @@ func runResourceWorkConnections(t *testing.T, in auditInputs, e *auditEvidence, 
 	}
 	upload.Release()
 	if _, _, waited := r.awaitRow(0, p, errorsBefore); waited != auditPass {
-		t.Fatal("resource connection fixture did not complete after upload release")
+		t.Fatalf("resource connection fixture did not complete after upload release; failed round classes %v", auditFailedRoundClasses(r.brokers[0].Log(), errorsBefore))
 	}
 	if !selected["work-pool-no-fallback"] {
 		return
@@ -256,7 +256,7 @@ func runResourceWorkConnections(t *testing.T, in auditInputs, e *auditEvidence, 
 	case exported == auditUnknown:
 		status, why = auditUnknown, "the reader's log stream ended and docker could not say whether its container stopped"
 	}
-	resourceRecord(e, selected, "work-pool-no-fallback", "four-real-work-acquisitions", status, why, "saturated work waits without request-pool export fallback; ordinary CLI release continues", map[string]any{"work_backends": len(pids), "source_statements_while_saturated": escaped, "premature_export": premature, "release_ok": releaseOK, "held_queries_completed": completed, "export_after_release": exported, "round_tick_held": covered, "round_waited": waited, "held_ms": heldFor.Milliseconds()})
+	resourceRecord(e, selected, "work-pool-no-fallback", "four-real-work-acquisitions", status, why, "saturated work waits without request-pool export fallback; ordinary CLI release continues", map[string]any{"work_backends": len(pids), "source_statements_while_saturated": escaped, "premature_export": premature, "release_ok": releaseOK, "held_queries_completed": completed, "export_after_release": exported, "failed_round_classes": auditFailedRoundClasses(r.brokers[0].Log(), nextErrors), "round_tick_held": covered, "round_waited": waited, "held_ms": heldFor.Milliseconds()})
 }
 
 func runResourceAdmittedBurst(t *testing.T, in auditInputs, e *auditEvidence, selected map[string]bool, suite *resourceSuite) {
@@ -298,5 +298,5 @@ func runResourceAdmittedBurst(t *testing.T, in auditInputs, e *auditEvidence, se
 	case waited == auditUnknown || within == auditUnknown || noXID == auditUnknown:
 		status, why = auditUnknown, "the reader's stop, the 100-ms sampler, or the end of a transaction without a confirmed end was not observed"
 	}
-	resourceRecord(e, selected, "admitted-burst", "two-brokers-four-active-work-backends-each", status, why, "two real exporters race under three admitted grant-log reads each, four actually active work backends, live-source premise and successful releases", map[string]any{"active_backends": burst.Active, "http_statuses": statuses, "release_ok": releaseOK, "export": waited, "samples": len(samples), "sampler_error": mon.Err() != nil, "premise": premise, "queries_per_account_per_broker": 3, "admitted_burst": 20})
+	resourceRecord(e, selected, "admitted-burst", "two-brokers-four-active-work-backends-each", status, why, "two real exporters race under three admitted grant-log reads each, four actually active work backends, live-source premise and successful releases", map[string]any{"active_backends": burst.Active, "http_statuses": statuses, "release_ok": releaseOK, "export": waited, "failed_round_classes": auditFailedRoundClasses(r.brokers[0].Log(), errorsBefore), "samples": len(samples), "sampler_error": mon.Err() != nil, "premise": premise, "queries_per_account_per_broker": 3, "admitted_burst": 20})
 }
