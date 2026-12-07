@@ -1824,10 +1824,11 @@ From either source it builds the contracts bundle and runs the commit's own
 `packages/envoy-client/scripts/build-dispatch-cli.sh`.
 
 The script chooses between two modes after its refusals and prints one note on stderr naming the
-mode taken (and, in archive mode at `HEAD`, `--archive` or each condition that failed):
+mode taken (and, in archive mode at `HEAD`, that `--checkout` was not given, or each condition that
+failed):
 
-- **Checkout mode** builds in the repository checkout itself. The script takes it only without
-  `--archive` and when all three hold: the resolved commit equals `HEAD`,
+- **Checkout mode** builds in the repository checkout itself. The script takes it only with
+  `--checkout` and when all three hold: the resolved commit equals `HEAD`,
   `git status --porcelain` prints nothing (no staged, unstaged, or untracked non-ignored file),
   and `node_modules` is a directory at the repository root. It makes no copy and no second
   `bun install`, and a later `go test -tags twobuild ./cmd/dispatch` in the checkout reuses the
@@ -1836,7 +1837,7 @@ mode taken (and, in archive mode at `HEAD`, `--archive` or each condition that f
   each path with its status code, restores nothing itself, and writes no `COMMIT`. Restore a
   tracked path with `git checkout HEAD -- <path>`, and remove an untracked one (`??`). The
   script's header gives the reasons.
-- **Archive mode** runs in every other case (`--archive`, a commit other than `HEAD`, a dirty
+- **Archive mode** runs in every other case (no `--checkout`, a commit other than `HEAD`, a dirty
   working tree, or absent `node_modules`). It first takes the server and the web app from the
   image the release published of the commit, `ghcr.io/cybermonklabs/legion/envoy:<full sha>` (the
   name `.github/scripts/repo-paths.sh envoy_image` prints), where
@@ -1864,11 +1865,16 @@ mode taken (and, in archive mode at `HEAD`, `--archive` or each condition that f
   the image did not give, copies the parts out, and removes `<dir>/src` and `<dir>/image` before
   writing `ORIGIN` and `COMMIT`. A source build needs only `git`, `tar`, `go` and `bun`.
 
-`--archive` takes archive mode whatever the commit, so a build of `HEAD` runs in a directory of
-its own and not in the checkout. CI's `dispatch-two-builds` job passes it to both of its earlier
-builds, since that job builds its dashboard in the checkout and compiles its tests from it at the
-same time: a build in the checkout would empty and rewrite the `web/dist` the dashboard writes,
-and regenerate the Go the compile reads. With `--resolve`, it changes only the mode note.
+`--checkout` asks for checkout mode, which the script then takes only when all three conditions
+hold; without it, every build runs in a directory of its own, a build of `HEAD` too. Only CI's
+`dispatch-two-builds-same` job passes it: its Go step reuses the compile of a build in its own
+checkout, and nothing else runs in that checkout while it builds. Each other caller with an
+installed checkout runs other work in it while it builds, or reads `packages/dispatch/web/dist`
+after it, which a build in the checkout writes, so it builds in a directory of its own:
+`dispatch-two-builds` builds its dashboard and compiles its tests in the checkout beside its
+earlier builds, and `dispatch-browser.yaml`'s multiprocess job places its own dashboard in
+`web/dist` after its previous build and refuses one it finds there. With `--resolve`,
+`--checkout` changes only the mode note.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"

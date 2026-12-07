@@ -4356,8 +4356,8 @@ build's server. Playwright installs as it does for dispatch-browser-multiprocess
 get a database of their own, since they truncate it. The called file's dispatch-two-builds-same
 job also runs the Go suite with this tree's own build as the previous build, beside this job and
 not after it, on the runs its own `if:` admits (that job's comment says why). That job builds this
-tree with build-dispatch-build.sh in its own checkout (the script's checkout mode), after its
-`bun install`, with no `git archive` copy and no second install.
+tree with build-dispatch-build.sh --checkout in its own checkout (the script's checkout mode),
+after its `bun install`, with no `git archive` copy and no second install.
 
 ## Why the two-builds jobs restore go-envoy-test
 

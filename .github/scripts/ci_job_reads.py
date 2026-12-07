@@ -832,7 +832,7 @@ TWO_BUILDS_SAME_STEP = "Two-build tests of the Dispatch server against its own b
 # The two-build job's step that starts the build of the browser steps' dashboard, detached, and
 # then builds the previous build and the first-rollout build, which the Go step and the browser
 # steps read, compiles the Go step's test binary and installs Chromium, all at once. Each earlier
-# build takes --archive, so it builds in a directory of its own and never in the checkout the
+# build passes no --checkout, so it builds in a directory of its own and never in the checkout the
 # dashboard writes and the compile reads, even at HEAD. The compile's -c and -o are outside the
 # simple form, so dispatch-two-builds.py pins the step whole, with that one go command: the
 # closure of the Go step's own go test.
@@ -846,8 +846,8 @@ setsid nice -n 19 bash -c 'start=$SECONDS status=0; env -C packages/dispatch bun
 exec 9>&-
 logs=$(mktemp -d "$RUNNER_TEMP/earlier-builds.XXXXXX")
 build() { local start=$SECONDS status=0; "${@:2}" > "$logs/$1.log" 2>&1 || status=$?; echo "$1: exit $status after $((SECONDS - start)) s" >> "$logs/$1.log"; return "$status"; }
-build previous packages/envoy/scripts/build-dispatch-build.sh --commit "$PREVIOUS_COMMIT" --archive --out "$DISPATCH_PREVIOUS_BUILD" & lanes=("previous:$!")
-build first-rollout packages/envoy/scripts/build-dispatch-build.sh --commit "$FIRST_ROLLOUT_COMMIT" --archive --out "$DISPATCH_FIRST_ROLLOUT_BUILD" & lanes+=("first-rollout:$!")
+build previous packages/envoy/scripts/build-dispatch-build.sh --commit "$PREVIOUS_COMMIT" --out "$DISPATCH_PREVIOUS_BUILD" & lanes=("previous:$!")
+build first-rollout packages/envoy/scripts/build-dispatch-build.sh --commit "$FIRST_ROLLOUT_COMMIT" --out "$DISPATCH_FIRST_ROLLOUT_BUILD" & lanes+=("first-rollout:$!")
 build chromium timeout 240 env -C packages/dispatch bunx playwright install chromium & lanes+=("chromium:$!")
 go_step="${{ inputs.dispatch_two_builds_go }}"
 if [[ "$go_step" == true ]]; then build tests env -C packages/envoy go test -tags twobuild -c -o "$logs/dispatch-twobuild.test" ./cmd/dispatch & lanes+=("tests:$!"); fi

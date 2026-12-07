@@ -10,11 +10,11 @@ on. A value's own arithmetic stays beside the value.
 dispatch-two-builds builds the previous build and the first-rollout build, compiles the Go step's
 test binary and installs Chromium in one step, all four at once, rather than in steps one after the
 other, and that step first starts the build of its browser steps' dashboard, which it does not wait
-for. None of them reads another. The step passes --archive to build-dispatch-build.sh, so each
-earlier build uses a directory of its own (the script's archive mode) even when its commit is HEAD,
-as it is when a dispatch names HEAD as the previous build or a scheduled run at a tagged tip of main
-resolves the previous release to HEAD. Without --archive the script builds HEAD in the checkout (its
-checkout mode), where its `build:web` empties and rewrites the web/dist the dashboard writes and its
+for. None of them reads another. Each earlier build uses a directory of its own (the script's
+archive mode) even when its commit is HEAD, as it is when a dispatch names HEAD as the previous
+build or a scheduled run at a tagged tip of main resolves the previous release to HEAD: the script
+builds in the checkout (its checkout mode) only with --checkout, which only dispatch-two-builds-same
+passes. There its `build:web` empties and rewrites the web/dist the dashboard writes, and its
 codegen rewrites Go files the test compile reads. The compile writes Go's build cache and a binary
 the step removes, Chromium goes to Playwright's own directory, and the dashboard is the checkout's
 `build:web`, which only the browser steps after the Go step read. A restored earlier build is
@@ -97,8 +97,8 @@ gives.
 ## The same-build job builds in its checkout
 
 dispatch-two-builds-same's "Build this tree as the previous build" runs build-dispatch-build.sh
-in the job's checkout (the script's checkout mode), after the job's `bun install`, with no
-`git archive` copy and no second install, so the twobuild step's go test, in the same checkout,
+with --checkout in the job's checkout (the script's checkout mode), after the job's `bun install`,
+with no `git archive` copy and no second install, so the twobuild step's go test, in that checkout,
 reuses the build's compile of the module's packages the server imports. The compile of a build in
 the script's `git archive` directory could not be reused: without -trimpath Go keys the compile of
 a package outside the module cache on its directory, and the archive is another directory. Nor
