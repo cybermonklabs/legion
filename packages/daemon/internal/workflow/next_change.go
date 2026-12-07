@@ -51,11 +51,12 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 // change where the issue stands (ChangeInPlace), and each door of a request for new work, through
 // StartRequestedChange, each of which decides place first.
 //
-// In order: an open production check of the issue is closed as not run, with no claim retirement
-// and no IssueSuspend, since the change's own roles work in that pod, while a closed check of the
-// issue's merge that names no generation, as one that closed under an older binary does, takes the
-// generation the change leaves (checkOfMerge): the change's end with no pull request then opens
-// the check of the change's own generation (endChange); the reasons are marked as carried by the
+// In order: each open production check of a run before the change is closed as not run
+// (closeOpenChecksBefore), with no claim retirement and no IssueSuspend, since the change's own
+// roles work in that pod. A closed check of the issue's merge that names no generation, as one that
+// closed under an older binary does, stays as it is: it counts for no generation
+// (record.ProductionCheck.CountsFor), so the change's end with no pull request still opens the
+// check of the change's own generation (endChange). Then the reasons are marked as carried by the
 // new generation, so the merge of this change ends them and no later reason starts a second change
 // for them; the record takes its next generation in place, at admitted with the status todo, the
 // merge snapshot, the number of the merge the change follows (Issue.NextChangeFollows), the mark of
@@ -85,23 +86,8 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	now := e.now()
 	next := nextGeneration(issue)
-	check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
-	if err != nil {
+	if err := e.closeOpenChecksBefore(ctx, tx, issue.Key, next, ""); err != nil {
 		return nil, err
-	}
-	switch {
-	case check == nil:
-	case check.Open():
-		if err := e.markCheckClosed(ctx, tx, check, record.CheckNotRun, ""); err != nil {
-			return nil, err
-		}
-	case check.OpenedGeneration == 0 && check.Generation == 0 && e.checksMerge(*check, issue.Merge):
-		check.Generation, check.OpenedGeneration = issue.Generation, issue.Generation
-		if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
-			return nil, err
-		}
-		e.logOnCommit(ctx, "workflow: a check of the merge that names no generation takes the generation the next change leaves", "issue", issue.Key,
-			"generation", issue.Generation, "mergeCommit", check.MergeSHA)
 	}
 	// A request is a reason of its own kind, written here or kept by its door until this change
 	// starts (KeepRequest), and carried by the change it starts, so the checks that passed before
@@ -109,6 +95,7 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	// (Request.Person), whose own done alone ends it with no pull request (personClosedPast).
 	if place.Request != nil {
 		request := requestRow(issue, *place.Request, now)
+		var err error
 		if request.ID, err = e.store.PutDefect(ctx, tx, request); err != nil {
 			return nil, err
 		}

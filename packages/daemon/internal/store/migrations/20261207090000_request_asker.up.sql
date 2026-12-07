@@ -1,4 +1,4 @@
--- 20261206230000_request_asker.up.sql — the person who asked for a request for new work is kept on
+-- 20261207090000_request_asker.up.sql — the person who asked for a request for new work is kept on
 -- the request's row, so only that person's done ends it with no pull request, and a status write
 -- the daemon makes for a caller keeps who asked for it whichever of its own fact and its Dispatch
 -- event applies first.
@@ -55,7 +55,7 @@
 --
 -- This is the one migration of the release whose request on a closed issue starts one next
 -- change, so its way back is the rollback of that release to the release before it. That release
--- holds every migration through 20261205224500_pod_releases_issue_suspending, among them
+-- holds every migration through 20261207001429_production_check_of_each_merge, among them
 -- 20261201135504_slot_binding, 20261201223437_done_by_checks, 20261201223438_merged_new_work,
 -- 20261202160500_branch_refusals, 20261204000500_stacked_merge_snapshots and
 -- 20261205212853_claim_launch_failure_times, and none of the doors. It decodes a merge_read row
@@ -96,7 +96,7 @@
 -- delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' = 'merge-unread';
 -- drop table if exists own_write_askers;
 -- alter table defects drop column if exists person;
--- delete from schema_version where version = 20261206230000;
+-- delete from schema_version where version = 20261207090000;
 -- commit;
 alter table defects add column person text not null default '',
   add constraint defects_person_check check (person = '' or (kind = 'request' and role = 'person'));

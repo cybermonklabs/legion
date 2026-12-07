@@ -141,7 +141,7 @@ func (o mnwOutcome) holds(t *testing.T, pool *pgxpool.Pool, key string) {
 	var check *record.ProductionCheck
 	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
-		if check, err = record.NewStore().ProductionCheck(context.Background(), tx, key); err != nil {
+		if check, err = record.NewStore().NewestProductionCheck(context.Background(), tx, key); err != nil {
 			t.Fatalf("read the production check of %s: %v", key, err)
 		}
 	})

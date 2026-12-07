@@ -100,7 +100,7 @@ func TestARootsTodoQueuesTheRetirementOfItsLooksTask(t *testing.T) {
 			var check *record.ProductionCheck
 			inTx(t, pool, func(tx pgx.Tx) {
 				var err error
-				if check, err = record.NewStore().ProductionCheck(context.Background(), tx, root.Key); err != nil {
+				if check, err = record.NewStore().NewestProductionCheck(context.Background(), tx, root.Key); err != nil {
 					t.Fatalf("read the check of %s: %v", root.Key, err)
 				}
 			})

@@ -9,21 +9,21 @@ import "testing"
 
 // The way back of the release whose request on a closed issue starts one next change, to the
 // release before it, stands in two files: the header of store migration
-// 20261206230000_request_asker, the one migration of that release, which ships the block with the
+// 20261207090000_request_asker, the one migration of that release, which ships the block with the
 // migration, and a fenced block of the migration's rollback file,
-// docs/rollbacks/20261206230000_request_asker.md, under "Rolling back the release whose request on
+// docs/rollbacks/20261207090000_request_asker.md, under "Rolling back the release whose request on
 // a closed issue starts one next change", which is where an operator reads it at a rollback. This
 // test holds the rollback file's block to the header's, as the merged-new-work way back is held
 // (merged_new_work_way_back_doc_test.go).
 const (
 	// requestAskerVersion is the migration whose header carries the block.
-	requestAskerVersion = 20261206230000
+	requestAskerVersion = 20261207090000
 	// requestAskerWayBackSection is the heading of the rollback file's section that gives the way
 	// back.
 	requestAskerWayBackSection = "Rolling back the release whose request on a closed issue starts one next change"
 	// requestAskerWayBackMark is the line that deletes the migration's version row, which no other
 	// rollback's block carries.
-	requestAskerWayBackMark = "delete from schema_version where version = 20261206230000;"
+	requestAskerWayBackMark = "delete from schema_version where version = 20261207090000;"
 )
 
 // The rollback file's way back of the release whose request on a closed issue starts one next

@@ -27,14 +27,14 @@ const branchRefusalsRelease = "the release that ends a branch row GitHub refuses
 // above this one. The store is migrated through the outbox kinds' 20261203030347 and no migration
 // above them, so it holds two of them and none of those from 20261203085337_phase_step_key up,
 // including the cap prompt's, the starting time's, the release holds', the claim launch failure
-// times' and the request asker's, whose own ways back would run before theirs, newest first, and
-// the ways back of the two it holds run first, the outbox kinds' and then 20261203030000's, since
-// the ways back of a rollback run
-// newest first. This way back then deletes the two branch-refused notices, which the release
-// before does not decode, keeps every other row of the outbox and every issue, drops the table and
-// deletes the migration's version row. The store is then the store the release before migrated,
-// every migration below this one, which is the store that release boots on, but for the order of
-// the outbox's kind check, which the outbox kinds' way back writes from the rows of outbox_kinds in
+// times', the production check of each merge's and the request asker's, whose own ways back would
+// run before theirs, newest first, and the ways back of the two it holds run first, the outbox
+// kinds' and then 20261203030000's, since the ways back of a rollback run newest first. This way
+// back then deletes the two branch-refused notices, which the release before does not decode, keeps
+// every other row of the outbox and every issue, drops the table and deletes the migration's
+// version row. The store is then the store the release before migrated, every migration below this
+// one, which is the store that release boots on, but for the order of the outbox's kind check,
+// which the outbox kinds' way back writes from the rows of outbox_kinds in
 // the order of their names (withoutTheKindCheck): that check must admit the kinds the release
 // before's check admits. The rollback file says each statement runs again with no error, so the
 // branch refusals' block runs a second time and must leave the store as the first run left it.

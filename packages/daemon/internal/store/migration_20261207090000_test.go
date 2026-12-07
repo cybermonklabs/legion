@@ -9,7 +9,7 @@ import (
 
 // requestAskerVersion is the version of the migration this file tests, so each test can migrate
 // through everything before it whatever lands beside it.
-const requestAskerVersion = 20261206230000
+const requestAskerVersion = 20261207090000
 
 // requestAskerRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
