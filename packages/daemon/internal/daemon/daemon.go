@@ -1008,14 +1008,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	defer halting()
 	failed := make(chan error, 1)
 	lived := make(chan error, 1)
-	// The settle's two steps run on ctx, each on a budget of its own, not on starting: the steps of
-	// supervision's start before them can spend the whole of starting's budget. The restore of the
-	// held catch-ups is bounded as each read and fact of the replay is (replayTerminal): it waits at
-	// most replayAcquire for a connection of the pool, and each transaction it opens runs at most
-	// bootTimeout from the moment it holds one (store.BoundAfterAcquire). The replay takes that bound
-	// per read and per fact, since one budget would end it on the number of facts no daemon applied.
-	// Both are boot steps run one after another on start's goroutine after the claims' restore, so
-	// they share one hold mark (a sequential flow).
+	// The settle's three steps (the restore of the held catch-ups, the replay of unapplied launch
+	// rows, replayLaunches, and the replay of terminal facts, replayTerminal) run on ctx, each on a
+	// budget of its own, not on starting: the steps of supervision's start before them can spend the
+	// whole of starting's budget. The restore is bounded as each read and fact of a replay is: it
+	// waits at most replayAcquire for a connection of the pool, and each transaction it opens runs
+	// at most bootTimeout from the moment it holds one (store.BoundAfterAcquire). Each replay takes
+	// that bound per read and per fact, since one budget would end it on the number of facts no
+	// daemon applied. All three are boot steps run one after another on start's goroutine after the
+	// claims' restore, so they share one hold mark (a sequential flow).
 	var settle func() error
 	if workflow != nil {
 		settle = func() error {
@@ -1026,7 +1027,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			if err != nil {
 				return err
 			}
-			if err := workflow.replayLaunches(settling, cfg.Project, bootTimeout); err != nil {
+			if err := workflow.replayLaunches(settling, bootTimeout); err != nil {
 				return err
 			}
 			return workflow.replayTerminal(settling, s.claims, bootTimeout)

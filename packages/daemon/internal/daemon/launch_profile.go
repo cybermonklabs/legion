@@ -43,10 +43,13 @@ func (w *workflowRuntime) applyLaunch(ctx context.Context, fact intake.ClaimLaun
 }
 
 // replayLaunches recovers a stop between a launch row's first insert and its process-start fact.
-// Final totals or the locator write can insert that row first. Read only this project's rows with
-// no applied launch fact, in generation order, and use each row's own profile, including unknown.
+// Final totals or the locator write can insert that row first. Read only the rows of this daemon's
+// claims, whose project is projectID (the project token the claims table holds, not the Dispatch
+// project key), with no applied launch fact, in generation order, and use each row's own profile,
+// including unknown. Boot runs it before it launches any claim again (supervision.start), so a
+// launch row the stop left unapplied splits its run before the relaunch's own fact applies.
 // Replaying an old launch cannot split a later run: its start generation fences splitAtProfile.
-func (w *workflowRuntime) replayLaunches(ctx context.Context, project string, budget time.Duration) error {
+func (w *workflowRuntime) replayLaunches(ctx context.Context, budget time.Duration) error {
 	read, cancel := store.BoundAfterAcquire(ctx, replayAcquire, budget)
 	facts, err := store.ReadOnly(read, w.pool, "read unapplied actual launches", func(ctx context.Context, tx pgx.Tx) ([]intake.ClaimLaunched, error) {
 		rows, err := tx.Query(ctx, `select c.issue, l.claim, l.generation, coalesce(l.role_profile, '')
@@ -54,7 +57,7 @@ func (w *workflowRuntime) replayLaunches(ctx context.Context, project string, bu
 			where c.project = $1 and c.role <> 'controller' and not exists (
 				select 1 from processed_events p where p.source = $2
 				and p.event_id = 'launch-started:' || l.claim || ':' || l.generation::text)
-			order by l.claim, l.generation`, project, terminalSource)
+			order by l.claim, l.generation`, w.projectID, terminalSource)
 		if err != nil {
 			return nil, fmt.Errorf("read unapplied actual launches: %w", err)
 		}
