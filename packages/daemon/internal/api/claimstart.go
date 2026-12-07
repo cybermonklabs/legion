@@ -222,12 +222,17 @@ func (s *server) worksPhase(ctx context.Context, recorded *record.Issue, role cl
 }
 
 // heldTaskOfRole is the held task a retry of role's claim on recorded is of, read in a short
-// read-only transaction of its own: the one held task of the plan of recorded's run, not stopped,
-// whose held step is role's (record.HeldTasks, the rule the owner's retry_or_escalate reads the held
-// tasks by), whatever the plan's count of tasks, and ok, whether recorded itself stands held or
-// another of its tasks runs, so that the issue stands in that task's phase. ok is false for an
-// issue the daemon does not record, where its run holds no plan rows, and where no held task's
-// step, or two or more, are role's: the retry then names no task.
+// read-only transaction of its own: the one held task of the plan of recorded's run, not stopped
+// and not held for its children, whose held step is role's (record.HeldTasks, the rule the owner's
+// retry_or_escalate reads the held tasks by), whatever the plan's count of tasks, and ok, whether
+// recorded itself stands held or another of its tasks runs, so that the issue stands in that task's
+// phase. A task held for its children (record.HoldForChildren) is held for no claim's failure: the
+// end of its children's work releases it, the workflow refuses its retry
+// (intake.HeldParentWaitsBefore), and its issue stands at its retro on every line
+// (record.StandsAt), where worksPhase reads it, while the hold is from merging on the line of the
+// retro beside the merge and from retro on the other, so a retry that named it would answer the
+// two lines apart. ok is false for an issue the daemon does not record, where its run holds no plan
+// rows, and where no held task's step, or two or more, are role's: the retry then names no task.
 func (s *server) heldTaskOfRole(ctx context.Context, recorded *record.Issue, role claim.Role) (held record.HeldTask, ok bool, err error) {
 	if recorded == nil {
 		return record.HeldTask{}, false, nil
@@ -239,7 +244,7 @@ func (s *server) heldTaskOfRole(ctx context.Context, recorded *record.Issue, rol
 			return err
 		}
 		for _, task := range record.HeldTasks(*recorded, stored) {
-			if !task.Stopped && task.Role == role {
+			if row, _ := stored.TaskOf(task.Task); !task.Stopped && task.Role == role && row.HoldReason != record.HoldForChildren {
 				ofRole = append(ofRole, task)
 			}
 		}
