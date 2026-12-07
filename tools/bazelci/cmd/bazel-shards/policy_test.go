@@ -74,6 +74,11 @@ func TestPlanRunPolicy(t *testing.T) {
 	wantPR[[2]string{"mixed", "//fast:unit"}] = true
 	configs := filepath.Join(root, "configurations.json")
 	writeJSON(t, configs, file)
+	cold := evenColdSeconds(t, file)
+	costs, err := readColdSeconds(cold, &file)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	for _, tc := range []struct {
 		name, event, state, association, userType string
@@ -114,7 +119,7 @@ func TestPlanRunPolicy(t *testing.T) {
 			writeJSON(t, event, payload)
 			out := filepath.Join(t.TempDir(), "plan.json")
 			var stdout, stderr bytes.Buffer
-			status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--shards-x64", "6", "--shards-arm64", "4", "--base", "HEAD^", "--registry-mode", "head", "--event-name", tc.event, "--event-path", event, "--out", out}, &stdout, &stderr, d())
+			status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold, "--shards-x64", "6", "--shards-arm64", "4", "--base", "HEAD^", "--registry-mode", "head", "--event-name", tc.event, "--event-path", event, "--out", out}, &stdout, &stderr, d())
 			if status != 0 {
 				t.Fatalf("exit %d: %s", status, &stderr)
 			}
@@ -158,7 +163,7 @@ func TestPlanRunPolicy(t *testing.T) {
 	// Every lane adds only its suite, including a mixed configuration's additional labels.
 	for job, lane := range slowSuites {
 		t.Run("lane "+lane, func(t *testing.T) {
-			p, err := plan(&file, planOptions{root: root, shards: map[string]int{"x86-64": 6, "arm64": 4}, base: "HEAD^", registryMode: "head", policy: runPolicy{pullRequest: true, lanes: map[string]bool{lane: true}}}, d(), &bytes.Buffer{})
+			p, err := plan(&file, planOptions{root: root, shards: map[string]int{"x86-64": 6, "arm64": 4}, cold: costs, base: "HEAD^", registryMode: "head", policy: runPolicy{pullRequest: true, lanes: map[string]bool{lane: true}}}, d(), &bytes.Buffer{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -234,8 +239,12 @@ func TestPlanKeepsTaggedFilterAcrossPolicy(t *testing.T) {
 	fast.PatternSets = fast.PatternSets[:1]
 	file := configurations.File{HeldBackSuites: slowSuites, Configurations: []configurations.Configuration{c}}
 	answers := map[string][]target{c.Expression(): {{Label: "//fast:test"}, {Label: "//slow:test"}}, fast.Expression(): {{Label: "//fast:test"}}}
+	costs, err := readColdSeconds(evenColdSeconds(t, file), &file)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, policy := range []runPolicy{{}, {pullRequest: true}} {
-		p, err := plan(&file, planOptions{root: root, shards: map[string]int{"arm64": 1}, base: "HEAD^", registryMode: "head", policy: policy}, deps{query: (&fakeQuery{answers: answers}).query}, &bytes.Buffer{})
+		p, err := plan(&file, planOptions{root: root, shards: map[string]int{"arm64": 1}, cold: costs, base: "HEAD^", registryMode: "head", policy: policy}, deps{query: (&fakeQuery{answers: answers}).query}, &bytes.Buffer{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -264,6 +273,7 @@ func TestPlanKeepsTheFastEmbedderOnAPullRequest(t *testing.T) {
 	}
 	configs := filepath.Join(root, "configurations.json")
 	writeJSON(t, configs, configurations.File{HeldBackSuites: slowSuites, Configurations: []configurations.Configuration{embedder}})
+	cold := evenColdSeconds(t, configurations.File{Configurations: []configurations.Configuration{embedder}})
 	event := filepath.Join(t.TempDir(), "event.json")
 	writeJSON(t, event, map[string]any{"pull_request": map[string]any{"labels": []any{}}})
 	for _, tc := range []struct {
@@ -275,7 +285,7 @@ func TestPlanKeepsTheFastEmbedderOnAPullRequest(t *testing.T) {
 	} {
 		out := filepath.Join(t.TempDir(), "plan.json")
 		var stdout, stderr bytes.Buffer
-		if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--shards-x64", "6", "--shards-arm64", "4", "--base", "HEAD^", "--registry-mode", "head", "--event-name", tc.event, "--event-path", event, "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
+		if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold, "--shards-x64", "6", "--shards-arm64", "4", "--base", "HEAD^", "--registry-mode", "head", "--event-name", tc.event, "--event-path", event, "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
 			t.Fatalf("%s: exit %d: %s", tc.event, status, &stderr)
 		}
 		p, err := readPlan(out)

@@ -159,6 +159,7 @@ jobs:
           cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
       # Event policy changes membership alone; base and normalized mode reach the plan as flags.
       # why: .github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request
+      # why: .github/ci-notes/ci.md#the-plan-places-each-shard-label-by-its-cold-seconds
       - name: Plan the required targets for this run into shard, browser and lint jobs
         id: plan
         timeout-minutes: 15
@@ -171,9 +172,9 @@ jobs:
           # No OIDC request variable in this Bazel command's build events (setup-bazel's Go SDK step).
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- plan \
-            --configurations .github/ci/configurations.json --shards-x64 6 --shards-arm64 4 \
-            --event-name "$GITHUB_EVENT_NAME" --event-path "$GITHUB_EVENT_PATH" \
-            --out "$RUNNER_TEMP/shard-plan.json" \
+            --configurations .github/ci/configurations.json --cold-seconds .github/ci/cold-seconds.tsv \
+            --shards-x64 6 --shards-arm64 5 --event-name "$GITHUB_EVENT_NAME" --event-path "$GITHUB_EVENT_PATH" \
+            --out "$RUNNER_TEMP/shard-plan.json" --summary "$GITHUB_STEP_SUMMARY" \
             --base "$CI_BASE_SHA" --registry-mode "$REGISTRY_MODE" \
             ${TWO_BUILDS_PREVIOUS:+--two-builds-previous "$TWO_BUILDS_PREVIOUS"}
           for job in shard browser lint; do

@@ -7,9 +7,10 @@
 // ($BUILD_WORKSPACE_DIRECTORY) and the directory relative paths start from
 // ($BUILD_WORKING_DIRECTORY):
 //
-//	bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file>
-//	                  --base <commit> --registry-mode <head|merged-range>
-//	                  [--event-name <event>] [--event-path <payload>]
+//	bazel-shards plan --configurations <file> --cold-seconds <file> --shards-x64 <n>
+//	                  --shards-arm64 <n> --out <file> --base <commit>
+//	                  --registry-mode <head|merged-range> [--event-name <event>]
+//	                  [--event-path <payload>] [--summary <file>]
 //	                  [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]
 //	bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir>
 //	                  --results <dir> --cache <dir> [--disk-cache <dir>] [--audit]
@@ -41,12 +42,17 @@
 // selects a target. Run policy changes membership alone, never the flags or tagged filter of a
 // target that remains requested.
 //
-// The shard configurations' labels of one architecture, as (label, configuration) pairs sorted by
-// label, are split over that architecture's shard entries (--shards-x64 x86-64 ones, --shards-arm64
-// arm64 ones) in contiguous runs of equal count, the first runs one longer, as
-// bazel/bazel-select.sh's leg verb splits a unit's labels over its legs; an entry with no label is
-// left out. Each browser configuration goes whole to its browser job (alone, multiprocess,
-// embedder, visual), and each lint configuration to the lint job.
+// The shard configurations' labels of one architecture, as (configuration, label) items, are
+// placed over that architecture's shard entries (--shards-x64 x86-64 ones, --shards-arm64 arm64
+// ones) longest processing time first: taken by their cold seconds, the most first, then by label,
+// then by configuration, each item goes to the entry with the fewest cold seconds so far, the
+// lowest-numbered of those that tie; an entry with no label is left out. An item's cold seconds
+// are its row of the cold-seconds file (below), else the median row of its configuration, else
+// the median row of its architecture; plan prints how many labels have no row. Each browser
+// configuration goes whole to its browser job (alone, multiprocess, embedder, visual), and each
+// lint configuration to the lint job. plan prints each entry's predicted cold Bazel seconds, its
+// labels' cold seconds summed, and with --summary appends them to that file as a Markdown table;
+// the shard plan holds none of these seconds.
 //
 // The base commit of a base-reading check is the commit --base names: the one
 // .github/scripts/edited-migrations-base.sh printed in the changes job, whose header gives the rule
@@ -94,6 +100,18 @@
 // the job sets that names a service, a tool or the runner (the same string on every runner of one
 // architecture), and a tag's --test_filter is not written but computed (a --test_filter beside a
 // tag is refused).
+//
+// # The cold-seconds file
+//
+// The file --cold-seconds names (.github/ci/cold-seconds.tsv) is text: each line that starts
+// with # is a comment, the first other line is the header, the four words configuration, label,
+// seconds and source separated by tabs, and each line after it is a row of those four fields: a
+// configuration of the configuration file, a label, the label's cold seconds in that
+// configuration (a number of 0 or more: the Bazel seconds it adds to its entry in a run that reads
+// no cache) and where they were read. The file's comments say how its seconds were measured. plan
+// refuses, before any query, a file it cannot read, a row of any other shape, a configuration the
+// configuration file does not hold, a second row of one (configuration, label), and a file with
+// no row of an architecture a configuration runs on, whose median a label could need.
 //
 // # The shard plan
 //
@@ -225,8 +243,8 @@
 // setup-bazel's LEGION_RUNNER_TOOLS fingerprints.
 //
 // Exit codes: 0 done; 1 a refusal, a failure of git, the query, the download or a write, a group's
-// Bazel command that failed, or a report-skips report that failed; 2 a usage or configuration file
-// error.
+// Bazel command that failed, or a report-skips report that failed; 2 a usage error, or an error of
+// the configuration file or the cold-seconds file.
 package main
 
 import (
@@ -256,7 +274,7 @@ type deps struct {
 	retryWait time.Duration
 }
 
-const usage = "usage: bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file> --base <commit> --registry-mode <head|merged-range> [--event-name <event>] [--event-path <payload>] [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
+const usage = "usage: bazel-shards plan --configurations <file> --cold-seconds <file> --shards-x64 <n> --shards-arm64 <n> --out <file> --base <commit> --registry-mode <head|merged-range> [--event-name <event>] [--event-path <payload>] [--summary <file>] [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> --results <dir> --cache <dir> [--disk-cache <dir>] [--audit] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards tagged-tests --tag <tag> [--root <checkout>] <target or directory>...\n" +
 	"       bazel-shards report-skips --plan <file> --configurations <file> --results <dir> [--root <checkout>]\n"
