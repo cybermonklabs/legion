@@ -1,4 +1,4 @@
-package main
+package fixturedoc
 
 import "github.com/swaggest/jsonschema-go"
 

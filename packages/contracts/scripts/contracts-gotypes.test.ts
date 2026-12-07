@@ -30,7 +30,7 @@ import { type Entry, FIXTURE_REGISTER, fileId, loadRegister } from "./contracts-
 // file, run the entry's two steps by hand from the repository root, with `$dir` a scratch
 // directory, and commit the result:
 //
-//   GOWORK=off go -C packages/contracts/scripts/testdata/contracts-fixture run . --out "$dir/openapi.json" --values "$dir/values.json"
+//   go -C packages/envoy run ./contracttest/internal/fixturedoc/cmd/emit --out "$dir/openapi.json" --values "$dir/values.json"
 //   GOWORK=off go -C tools tool oapi-codegen -config ../packages/contracts/scripts/testdata/gotypes/oapi-codegen.yaml -o ../packages/contracts/scripts/testdata/gotypes/fixture/types_generated.go "$dir/openapi.json"
 
 const root = resolve(import.meta.dir, "../../..");

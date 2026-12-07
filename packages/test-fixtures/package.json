@@ -9,6 +9,10 @@
       "types": "./src/bun-child-environment.ts",
       "bun": "./src/bun-child-environment.ts"
     },
+    "./contracts": {
+      "types": "./src/contracts.ts",
+      "bun": "./src/contracts.ts"
+    },
     "./deadline": {
       "types": "./src/deadline.ts",
       "bun": "./src/deadline.ts"
@@ -117,6 +121,10 @@
     "typecheck": "bunx tsc --noEmit",
     "test": "bun test --timeout 30000 --preload @legion/test-fixtures/row-deadline",
     "lint": "bunx biome check src/"
+  },
+  "dependencies": {
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.15",

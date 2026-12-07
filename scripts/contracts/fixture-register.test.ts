@@ -14,7 +14,6 @@ import { fixtureSuite, write } from "./fixture";
 import { resolveInputs } from "./inputs";
 import { checkRegister } from "./register-check";
 import { checkContracts } from "./run";
-import { spawn } from "./spawn";
 import { collectSteps, runSteps } from "./steps";
 
 // The fixture register of the repository itself: the production register's eight entries, apart,
@@ -154,27 +153,20 @@ compatibility: {none: "a test fixture"}
     ]);
   });
 
-  test("its emitter requires the swaggest versions the Dispatch server's emitter requires", () => {
-    const step = fixtureEntry(loadRegister(root, FIXTURE_REGISTER)).steps[0];
-    const versions = (gomod: string) => {
-      const read = spawn(["go", "mod", "edit", "-json", gomod], root, { GOWORK: "off" });
-      expect(read.stderr).toBe("");
-      const requires: { Path: string; Version: string }[] = JSON.parse(read.stdout).Require;
-      return Object.fromEntries(
-        requires
-          .filter((require) => require.Path.startsWith("github.com/swaggest/"))
-          .filter((require) => require.Path !== "github.com/swaggest/refl")
-          .map((require) => [require.Path, require.Version])
-      );
-    };
-    const fixture = versions(step?.generator.pin as string);
-    expect(Object.keys(fixture).sort()).toEqual([
-      "github.com/swaggest/jsonschema-go",
-      "github.com/swaggest/openapi-go",
-    ]);
-    const envoy = versions("packages/envoy/go.mod");
-    for (const [module, version] of Object.entries(fixture)) expect(envoy[module]).toBe(version);
-  }, 60_000);
+  // The fixture's emitter is a package of the Dispatch server's module, so it reflects with the
+  // swaggest openapi-go that module's go.mod pins for the Dispatch server's emitter.
+  test("its emitter is pinned and run as the Dispatch server's emitter is", () => {
+    const entries = loadRegister(root, FIXTURE_REGISTER);
+    const [emit] = fixtureEntry(entries).steps;
+    const [v2Emit] = (entries.find((entry) => entry.id === "dispatch-api-v2") as Entry).steps;
+    if (emit === undefined || v2Emit === undefined) throw new Error("no emitter step");
+    expect({ generator: emit.generator, cwd: emit.cwd, env: emit.env }).toEqual({
+      generator: v2Emit.generator,
+      cwd: v2Emit.cwd,
+      env: v2Emit.env,
+    });
+    expect(emit.generator.pin).toBe("packages/envoy/go.mod");
+  });
 });
 
 /** A component schema of `document` by its `$ref`. */

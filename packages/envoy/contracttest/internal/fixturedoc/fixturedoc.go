@@ -1,53 +1,31 @@
-// The emitter of the fixture contract, the contracts-fixture entry of the fixture register
-// (packages/contracts/scripts/testdata/register): it reflects the Go types of shapes.go with the
-// swaggest openapi-go the Dispatch server's emitter uses, and writes the OpenAPI document to --out,
-// as `envoy-dispatch openapi --out` does. Its document holds what the command's tests read: an open
-// answer (Thing), a closed answer (Receipt), a component a request and an answer share (Label), an
-// open set (ThingState), a bounded integer (Thing.count), a no-content answer and a text/plain one.
-// It also writes the entry's values output to --values: data of one of its schemas, a Thing, which
-// the entry's reader module exports typed.
-package main
+// Package fixturedoc builds the fixture contract, the document of the contracts-fixture entry of
+// the fixture register (packages/contracts/scripts/testdata/register). It reflects the Go types of
+// shapes.go with the swaggest openapi-go the Dispatch server's emitter uses, and renders the
+// OpenAPI document as `envoy-dispatch openapi --out` does. The document holds what the tests of
+// the contracts command and of contracttest read: an open answer (Thing), a closed answer
+// (Receipt), a component a request and an answer share (Label), an open set (ThingState), a
+// bounded integer (Thing.count), a no-content answer and a text/plain one. Values is the entry's
+// values output: data of one of its schemas, a Thing, which the entry's reader module exports
+// typed.
+//
+// The registered emitter step runs cmd/emit, which writes both; contracttest's own tests call
+// Document in their process, so they need no step to run first.
+package fixturedoc
 
 import (
 	"bytes"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"net/http"
-	"os"
+	"reflect"
 
+	"github.com/swaggest/jsonschema-go"
 	"github.com/swaggest/openapi-go"
 	"github.com/swaggest/openapi-go/openapi31"
 )
 
 // values is the data of the values output.
 var values = Thing{ID: "first", Count: 1, State: "new", Label: Label{Key: "colour", Value: "green"}}
-
-func main() {
-	out := flag.String("out", "", "the file to write the document to")
-	valuesOut := flag.String("values", "", "the file to write the values output to")
-	flag.Parse()
-	if *out == "" || *valuesOut == "" || flag.NArg() > 0 {
-		fmt.Fprintln(os.Stderr, "usage: go run . --out <file> --values <file>")
-		os.Exit(2)
-	}
-	rendered, err := document()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "contracts-fixture: %v\n", err)
-		os.Exit(1)
-	}
-	data, err := indented(values)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "contracts-fixture: %v\n", err)
-		os.Exit(1)
-	}
-	for file, text := range map[string][]byte{*out: rendered, *valuesOut: data} {
-		if err := os.WriteFile(file, text, 0o644); err != nil {
-			fmt.Fprintf(os.Stderr, "contracts-fixture: %v\n", err)
-			os.Exit(1)
-		}
-	}
-}
 
 // thingPath is the path of one thing, whose id the request names.
 type thingPath struct {
@@ -67,10 +45,13 @@ type answer struct {
 	contentType string
 }
 
-// document renders the fixture's OpenAPI 3.1 document, two spaces to the level and a newline at
-// its end, as the Dispatch server's emitter writes its own.
-func document() ([]byte, error) {
+// Document renders the fixture's OpenAPI 3.1 document, two spaces to the level and a newline at
+// its end, as the Dispatch server's emitter writes its own. A component is named after its Go
+// type alone, as a type of a main package is, so the package's path is no part of the name.
+func Document() ([]byte, error) {
 	reflector := openapi31.NewReflector()
+	reflector.DefaultOptions = append(reflector.DefaultOptions,
+		jsonschema.InterceptDefName(func(t reflect.Type, _ string) string { return t.Name() }))
 	reflector.Spec.Info.WithTitle("contracts fixture").WithVersion("1")
 	operations := []operation{
 		{method: http.MethodGet, path: "/things/{id}", request: new(thingPath),
@@ -100,6 +81,11 @@ func document() ([]byte, error) {
 		}
 	}
 	return indented(reflector.Spec)
+}
+
+// Values renders the values output, a Thing, as Document renders the document.
+func Values() ([]byte, error) {
+	return indented(values)
 }
 
 // indented is value as JSON, two spaces to the level and a newline at its end.

@@ -497,6 +497,7 @@ def contracts_package_reads():
         (f"{ENVOY}/go.work", "`packages/contracts/scripts/gen-go.ts#moduleGofmt`, which the gen-go.test.ts rows run, asks go in packages/envoy for its toolchain, and this workspace's `go` line selects it"),
         ("tools/go.mod", "`packages/contracts/scripts/contracts-gotypes.test.ts` runs the fixture register's gotypes step, `go tool oapi-codegen` in tools/ with GOWORK=off, which builds the tool its tool directive and require pin"),
         ("tools/go.sum", "`packages/contracts/scripts/contracts-gotypes.test.ts`: the gotypes step's `go tool oapi-codegen` checks the tool's modules against it"),
+        (f"{ENVOY}/contracttest/answer_test.go", "`packages/contracts/scripts/contracts-gotypes.test.ts#the register's rules hold the test entry, its pins among them` and scripts/contracts/fixture-register.test.ts hold that each reader of the fixture register's contracts-fixture entry exists, and the entry names it"),
         (TEST_FIXTURES_SRC, "packages/contracts/src/*.test.ts import @legion/test-fixtures"),
     ) + bun_job("contracts") + bun_test_run("contracts", "Test contracts") + setup_go(
         "contracts", f"{ENVOY}/go.mod", CONTRACTS_FILE
@@ -566,6 +567,21 @@ def contract_runs(started_by):
                        f'run: "go run {{overlay}} ./cmd/dispatch openapi --version {number} --out {{out}}/packages/contracts/schemas/{document}"',
                        f"run by scripts/contracts.ts in {started_by}", ENVOY, ["./cmd/dispatch"], mode="build")
             for version, number, document in CONTRACT_DOCUMENTS]
+
+
+# The fixture contract's register file. No command reads the fixture register: the tests that hold
+# its contracts-fixture entry run the entry's emitter step themselves, through the fixture register,
+# into a directory of their own, and the emitter is a Go program of packages/envoy's module.
+FIXTURE_CONTRACT = "packages/contracts/scripts/testdata/register/contracts-fixture.yaml"
+
+
+def fixture_contract_run(started_by):
+    """The go command the fixture contract's emitter step starts, pinned to the register file that
+    holds its text as contract_runs pins the Dispatch server's, so the filter takes the emitter's
+    closure in packages/envoy. `started_by` cites the tests that run the step."""
+    return script_run(FIXTURE_CONTRACT,
+                      'run: "go run {overlay} ./contracttest/internal/fixturedoc/cmd/emit --out {out}/packages/contracts/generated/contracts-fixture/openapi.json --values {out}/packages/contracts/generated/contracts-fixture/values.json"',
+                      f"run by {started_by}", ENVOY, ["./contracttest/internal/fixturedoc/cmd/emit"], mode="build")
 
 
 def contract_outputs(step, src=True):

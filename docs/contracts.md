@@ -40,6 +40,11 @@ It fails, naming the table and the reader, on a reader that does not call the ha
 An entry whose `compatibility` is `cases` names one table at least, and each of its tables has a Go reader and a TypeScript reader: it fails otherwise, naming the entry, and the table where one is at fault.
 The tables of an entry of another `compatibility` keep every other rule, with readers in either language.
 
+The harness reads a table by its path from the repository's root, the first directory from the test's working directory up that holds `.git` or `.jj`, so a test of any package finds it, a package of `packages/envoy`, whose `go.work` is not the root's, among them (`packages/envoy/contracttest/cases.go#Cases`, `packages/test-fixtures/src/contracts.ts#cases`).
+It runs one test per case, named by the case, and fails it, naming the case and the table, where the answer, as JSON, is not the case's `want`.
+It fails the test that reads the table, naming the table, where the table is missing, is not JSON or is not of the shape above.
+`TestCasesFailsNamingTheCase`, `TestCasesFailsNamingAMalformedTable` and `TestCasesFindsRepositoryPastNestedGoWorkspace` in `packages/envoy/contracttest`, and the `cases` rows of `packages/test-fixtures/src/contracts.test.ts`, hold each of these.
+
 Cases are only added.
 `bun run contracts:check` reads the base, `origin/main`, and each case of a table the base registers must still be held, equal in `name`, `input` and `want`, by a table the tree registers for the same rule, wherever that table now lies (`scripts/contracts/base.ts`).
 It reads a base register file for its `id` and its case tables' paths alone, so a key this tree's reader no longer knows is no fault of the base, and it refuses only a base register file that is not YAML (`packages/contracts/scripts/contracts-register.ts#parseBaseRegisterFile`).
@@ -113,11 +118,23 @@ The rows of `scripts/contracts/register-check.test.ts`, `scripts/contracts/step-
 The command's tests also read a fixture register: the production register's entries, then each entry of `packages/contracts/scripts/testdata/register` and `packages/envoy/contracttest/testdata/register`, through the same reader and held by the same checks (`packages/contracts/scripts/contracts-register.ts#FIXTURE_REGISTER`).
 No field turns a check off for a fixture entry, and one that takes a production entry's id, writes a production output or names a production step with another invocation fails.
 `bun run contracts` and `bun run contracts:check` read `contracts/register` alone, so neither sees a fixture entry.
-The fixture contract, `contracts-fixture`, is the document its own emitter step writes, a Go program on the swaggest versions of the Dispatch server's emitter (`packages/contracts/scripts/testdata/contracts-fixture`).
+The fixture contract, `contracts-fixture`, is the document its own emitter step writes: `packages/envoy/contracttest/internal/fixturedoc`, a package of the Dispatch server's module on that module's swaggest pins, which the step runs through `cmd/emit` and the Go tests of `contracttest` call in their own process.
 It holds an open answer, a closed answer, a component a request and an answer share, an open set, a bounded integer, a no-content answer and a `text/plain` answer, and the emitter also writes a `values` output.
 Its reader step writes its reader module, which checks two answers and one request.
 Its gotypes step writes the Go types of its document into `packages/contracts/scripts/testdata/gotypes` (below, "A Go reader in another module").
 The rows of `scripts/contracts/fixture-register.test.ts` hold the fixture register and its contract, and those of `packages/contracts/scripts/contracts-ajv.test.ts` build its reader module through the same steps into a directory of their own.
+
+## A writer's tests check its answers
+
+A server's handler tests check each answer they write with `contracttest.Answer(t, document, method, path, status, body)`, and a TypeScript stand-in of a server checks each answer it serves with `answer(document, method, path, status, body)` of `@legion/test-fixtures/contracts`.
+Both check the answer against the writer's emitted OpenAPI document as the document states it, and neither opens a schema: a closed schema refuses a member it does not declare, naming it, and an open one takes it.
+Both refuse a missing required member and a member of another type, naming the member, and take a value of an open set (`x-extensible-enum`) that its list does not name.
+A concrete path is on the template that declares the method, a literal segment before a parameter at the first segment where two templates differ; both read the table `packages/test-fixtures/testdata/cases/answer-route.json` of that rule.
+The answer is the one the operation declares at the status, else at the status's range (`2XX`), else at `default`, and an operation or a status the document does not declare fails, naming the method, the path and the status.
+A response with no content takes no body, empty bytes in Go and `null` in TypeScript.
+A response with content takes a body that holds to one of its media types: a JSON type is read as JSON, a `text/*` type as text, and any other type as its bytes, each held to the schema the type declares; so a `text/plain` answer is checked as text, and is no answer with no content.
+The schemas are JSON Schema 2020-12, with the formats they name asserted, but `int32`, `int64`, `float`, `double` and `base64`, which take any value, as the readers' checks take them.
+The `TestAnswer*` rows of `packages/envoy/contracttest` and the `answer` rows of `packages/test-fixtures/src/contracts.test.ts` hold these on the fixture contract.
 
 ## Readers check what they read
 

@@ -2,7 +2,9 @@ CHECK_STEP = at("check", CONTRACTS_CHECK, CONTRACTS_FILE)
 COMMAND_TESTS = "Test the contracts command"
 BASE_STEP = at("check", "Point origin/main at the commit this run's tree lands onto", CONTRACTS_FILE)
 
-GATE = gate("contracts", "contracts", runs=contract_runs(CHECK_STEP), reads=contracts_package_reads() + reads(
+GATE = gate("contracts", "contracts", runs=contract_runs(CHECK_STEP) + [fixture_contract_run(
+    f"scripts/contracts/fixture-register.test.ts in {at('check', COMMAND_TESTS, CONTRACTS_FILE)}")],
+    reads=contracts_package_reads() + reads(
     ("packages/contracts/**", f"{CHECK_STEP}: the generator scripts, the sources they import, the register reader and "
                               "stamp modules the command imports, and the committed documents and fixtures it compares"),
     (f"{CONTRACTS_REGISTER}/**", f"{CHECK_STEP}: `bun run contracts:check` reads every register file"),

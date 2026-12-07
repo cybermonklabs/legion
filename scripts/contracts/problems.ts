@@ -14,10 +14,13 @@ export type ProblemKind =
   | "base"
   | "report";
 
+// entry and file may be undefined as well as absent, so a module that builds a Problem compiles
+// under exactOptionalPropertyTypes too: packages/test-fixtures's tsconfig.json sets it, and its
+// src/contracts.test.ts imports steps.ts.
 export interface Problem {
   kind: ProblemKind;
-  entry?: string;
-  file?: string;
+  entry?: string | undefined;
+  file?: string | undefined;
   message: string;
 }
 

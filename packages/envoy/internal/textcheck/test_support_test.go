@@ -135,6 +135,11 @@ var envoySupportList = []supportListEntry{
 		reason: "Runs the independent check of stored Legion facts against production's database after a deploy.",
 	},
 	{
+		kind:   entryNamedMain,
+		entry:  "contracttest/internal/fixturedoc/cmd/emit",
+		reason: "Writes the fixture contract as the emitter step of the fixture register's contracts-fixture entry, which only tests run.",
+	},
+	{
 		kind:   entryKeptImport,
 		entry:  "internal/dispatch/docs/testhooks.go",
 		target: "internal/dispatch/pmdoc/pmdoctest/crafted",
