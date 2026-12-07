@@ -58,6 +58,10 @@ OTHER=sha256:9f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a3021
 BROWSER=sha256:60718293a4b5c6d760718293a4b5c6d760718293a4b5c6d760718293a4b5c6d7
 BROWSER_NEXT=sha256:8293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f9
 REGISTRY=ghcr.io/cybermonklabs/legion/ci
+# The identity of the one signer pin-built and the gate's rule 12 accept: the publisher, on
+# main. It is written out here rather than read from ci_images.py, so a caller that asks gh for
+# another identity differs from it.
+PUBLISHER_IDENTITY=https://github.com/cybermonklabs/legion/.github/workflows/browser-image-publish.yaml@refs/heads/main
 
 # The stand-in crane: `digest` prints what the registry's tag points at, and exits 1 where it
 # points at nothing, as crane does for a tag the registry does not hold. `copy` reads the
@@ -446,9 +450,7 @@ SH
   recipe=$(recipe "$root")
   printf '%s\t%s\n' "$REGISTRY:browser-recipe-${recipe:0:12}" "$BROWSER_NEXT" >> "$root/state/tags"
   printf '%s\t%s\n' "$REGISTRY@$BROWSER_NEXT" "$recipe" >> "$root/state/config-labels"
-  printf '%s\t%s\n' "oci://$REGISTRY@$BROWSER_NEXT" \
-    "https://github.com/cybermonklabs/legion/.github/workflows/browser-image-publish.yaml@refs/heads/main" \
-    >> "$root/state/attested"
+  printf '%s\t%s\n' "oci://$REGISTRY@$BROWSER_NEXT" "$PUBLISHER_IDENTITY" >> "$root/state/attested"
   echo "$root"
 }
 
@@ -548,7 +550,7 @@ echo "case: pin-built and the gate's rule 12 ask gh one question"
 # its own arguments, with another identity say, differs from that list.
 root=$(pin_fixture pin-same-question)
 ln -s "$gate_script" "$root/.github/scripts/check-ci-images.sh"
-main_publisher_call="attestation verify oci://$REGISTRY@$BROWSER_NEXT --repo cybermonklabs/legion --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/browser-image-publish.yaml@refs/heads/main --source-ref refs/heads/main --deny-self-hosted-runners"
+main_publisher_call="attestation verify oci://$REGISTRY@$BROWSER_NEXT --repo cybermonklabs/legion --cert-identity $PUBLISHER_IDENTITY --source-ref refs/heads/main --deny-self-hosted-runners"
 run_pin "$root"
 check "pin-built exits 0" "$(is "$status" 0)"
 # The stand-in package now holds every row of the tree pin-built wrote, and the image it pinned
@@ -585,7 +587,7 @@ mkdir -p "$state"
 : > "$state/copied"
 : > "$state/references"
 held_back=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$repository/.github/scripts" \
-  python3 - "$repository" "$state" <<'PY'
+  python3 - "$repository" "$state" "$PUBLISHER_IDENTITY" <<'PY'
 import os
 import sys
 
@@ -593,7 +595,7 @@ import yaml
 
 from ci_images import recipe_sha256
 
-repository, state = sys.argv[1], sys.argv[2]
+repository, state, publisher = sys.argv[1], sys.argv[2], sys.argv[3]
 document = yaml.safe_load(open(f"{repository}/.github/ci-images.yaml"))
 registry, rows = document["registry"], document["images"]
 # The rows this script copies. A row carrying `built:` names a Dockerfile and no upstream:
@@ -637,7 +639,6 @@ with open(f"{state}/tags", "w") as tags, open(f"{state}/package", "w") as packag
 # gh for, through CI_IMAGES_ATTESTATION_VERIFY, before rule 10 reads the row: `attested` holds
 # one `<subject>\t<certificate identity>` line per built row, naming the publisher on main, which
 # is the signer rule 12 holds every built row the package holds to.
-publisher = "https://github.com/cybermonklabs/legion/.github/workflows/browser-image-publish.yaml@refs/heads/main"
 os.chdir(repository)
 with open(f"{state}/labels", "w") as labels, open(f"{state}/attested", "w") as attested:
     for row in rows:

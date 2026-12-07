@@ -181,7 +181,7 @@ attest() {
 # rather than read from .github/scripts/ci_images.py, so a caller that drops, adds or changes an
 # argument differs from it.
 main_publisher_call() {
-  echo "attestation verify oci://ghcr.io/cybermonklabs/legion/ci@$1 --repo cybermonklabs/legion --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/browser-image-publish.yaml@refs/heads/main --source-ref refs/heads/main --deny-self-hosted-runners"
+  echo "attestation verify oci://$REGISTRY@$1 --repo cybermonklabs/legion --cert-identity $PUBLISHER_IDENTITY --source-ref refs/heads/main --deny-self-hosted-runners"
 }
 
 # The state every case runs with, but the rule 12 cases, which each write their own: main's

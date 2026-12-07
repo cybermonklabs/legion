@@ -147,7 +147,13 @@ PY
     echo "::error::gh could not name this checkout's repository; set GITHUB_REPOSITORY to <owner>/<name>." >&2
     return 1
   fi
-  identity="https://github.com/$repository/.github/workflows/browser-image-publish.yaml@refs/heads/main"
+  identity=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 -c '
+import sys
+
+from ci_images import browser_publisher_identity
+
+print(browser_publisher_identity(sys.argv[1]))
+' "$repository")
   if ! verified=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 -c '
 import os
 import sys

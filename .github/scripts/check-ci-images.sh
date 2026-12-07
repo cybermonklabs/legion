@@ -352,12 +352,13 @@ def key_line(mapping: object, name: str) -> int:
 PACKAGE = "package"
 MODE = os.environ["CI_IMAGES_MODE"]
 
-REGISTRY = "ghcr.io/cybermonklabs/legion/ci"
-REPOSITORY = "cybermonklabs/legion/ci"
 # The GitHub repository whose publisher rule 12 asks about: the <owner>/<name> gh's
 # `attestation verify` takes as --repo, and the one ci_images.py's browser_publisher_identity
-# names the publisher's workflow in. REPOSITORY above is the package's path under it, not this.
+# names the publisher's workflow in. REPOSITORY below is the package's path under it, and
+# REGISTRY that package on ghcr.io.
 GITHUB_REPOSITORY = "cybermonklabs/legion"
+REPOSITORY = f"{GITHUB_REPOSITORY}/ci"
+REGISTRY = f"ghcr.io/{REPOSITORY}"
 # How long rule 12 waits for its one call to answer, in seconds.
 ATTESTATION_TIMEOUT = 120
 CI_IMAGES = Path(".github/ci-images.yaml")
