@@ -152,7 +152,7 @@ func TestABoundCreateOnAClientWithStreamMessageReadsSendsNoDirectGet(t *testing.
 	if _, err := kv.PutWithin(t.Context(), key, []byte("live")); err != nil {
 		t.Fatalf("put %s: %v", key, err)
 	}
-	if err := kv.Delete(key); err != nil {
+	if err := kv.DeleteWithin(t.Context(), key); err != nil {
 		t.Fatalf("delete %s: %v", key, err)
 	}
 	if _, err := kv.CreateWithin(t.Context(), key, []byte("again")); err != nil {

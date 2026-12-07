@@ -647,7 +647,7 @@ func TestAKnownSessionChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) 
 	// Write the chunks as a store does, but keep the manifest back until the watcher has taken
 	// them. When the manifest then reaches Apply, the gate leaves it out of the copy.
 	var manifest []byte
-	written, err := kvchunk.Write(ctx, kv, id, record, nil, kvchunk.Layout{}, func(head []byte) (uint64, error) {
+	written, err := kvchunk.Write(ctx, kv, id, record, nil, kvchunk.Layout{}, func(_ context.Context, head []byte) (uint64, error) {
 		manifest = head
 		return 0, nil
 	}, clock.Now, log, knownRecord)

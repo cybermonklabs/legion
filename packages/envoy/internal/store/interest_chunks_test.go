@@ -403,7 +403,7 @@ func TestAnInterestChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) {
 	}
 	// Use the chunk writer but publish its manifest only once the copy can join it.
 	var manifest []byte
-	written, err := kvchunk.Write(ctx, kv, id, record, nil, kvchunk.Layout{}, func(head []byte) (uint64, error) {
+	written, err := kvchunk.Write(ctx, kv, id, record, nil, kvchunk.Layout{}, func(_ context.Context, head []byte) (uint64, error) {
 		manifest = head
 		return 0, nil
 	}, clock.Now, log, interestRecord)

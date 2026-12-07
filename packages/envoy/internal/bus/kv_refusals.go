@@ -68,15 +68,15 @@ func writtenOn[T any](kv KeyValue, subjects func() []string, send func() (T, err
 }
 
 // writtenWithin is writtenOn for a write through the jetstream handle under its caller's context
-// (CreateWithin, UpdateWithin, PutWithin): sent again within caller and kv's noStreamWait, each
-// send under a context that ends noStreamMargin before that span does, and so before caller's
-// deadline, and at once when caller is canceled. nats.go sends no request once that context has
-// ended, its own sends again included (nats.go v1.55.0 jetstream/publish.go:281-287). So while
-// the lag of a deadline's timer stays under noStreamMargin, no part of a write its caller has
-// given up on is sent after the caller's deadline, and none after the caller canceled; a request
-// already on the wire still reaches the server. Each method reads the answer as it did before
-// writes were sent again (tooLarge, kvAnswer, legacyAnswer), a send whose context ended answering
-// that end.
+// (CreateWithin, UpdateWithin, PutWithin, DeleteWithin): sent again within caller and kv's
+// noStreamWait, each send under a context that ends noStreamMargin before that span does, and so
+// before caller's deadline, and at once when caller is canceled. nats.go sends no request once
+// that context has ended, its own sends again included (nats.go v1.55.0
+// jetstream/publish.go:281-287). So while the lag of a deadline's timer stays under
+// noStreamMargin, no part of a write its caller has given up on is sent after the caller's
+// deadline, and none after the caller canceled; a request already on the wire still reaches the
+// server. Each method reads the answer as it did before writes were sent again (tooLarge,
+// kvAnswer, legacyAnswer), a send whose context ended answering that end.
 func writtenWithin[T any](kv KeyValue, caller context.Context, subjects func() []string, send func(context.Context) (T, error)) (T, error) {
 	span, cancel := kv.noStreamSpan(caller)
 	defer cancel()

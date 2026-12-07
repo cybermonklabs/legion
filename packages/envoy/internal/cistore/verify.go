@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -153,7 +154,8 @@ type verifyRequest struct {
 // requestVerify writes the verify request of head for the episode of generation and answers the
 // revision the write got. It is a put, never a compare-and-swap: every write gets a revision past
 // every earlier one, which is all a request needs, and a request another listener wrote for the
-// head is served by the same read.
+// head is served by the same read. The put is sent under ctx (bus.KeyValue.PutWithin), as every
+// write kvCall leaves running when ctx ends is.
 func (s *Store) requestVerify(ctx context.Context, head contracts.CIHead, generation uint64) (uint64, error) {
 	buf, err := json.Marshal(verifyRequest{Kind: verifyKeyPrefix, Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA, Generation: generation})
 	if err != nil {
@@ -161,18 +163,19 @@ func (s *Store) requestVerify(ctx context.Context, head contracts.CIHead, genera
 	}
 	kv := s.kv()
 	key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
-	return kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) { return kv.Put(key, buf) })
+	return kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) { return kv.PutWithin(ctx, key, buf) })
 }
 
 // dropRequest deletes the verify request of the record under key where the bucket still holds it
 // at revision, the summary loop's own: a request written since is another listener's, or a later
-// one, and stays.
+// one, and stays. The delete is sent under the RecordWait it waits within
+// (bus.KeyValue.DeleteWithin).
 func (s *Store) dropRequest(key string, revision uint64) {
 	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
 	kv := s.kv()
 	_, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (struct{}, error) {
-		return struct{}{}, kv.Delete(verifyKeyPrefix+"."+key, nats.LastRevision(revision))
+		return struct{}{}, kv.DeleteWithin(ctx, verifyKeyPrefix+"."+key, jetstream.LastRevision(revision))
 	})
 	if err != nil && !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyNotFound) {
 		s.logger.Warn("checks verify request not deleted", slog.String("key", key), slog.Uint64("request", revision), slog.String("error", err.Error()))
@@ -293,12 +296,13 @@ func (w *Writer) MarkVerified(ctx context.Context, head contracts.CIHead, revisi
 // the caller answered or gave up. A request written since is a newer one, which the delete leaves
 // for the next read, and a request already gone is no error. A request it deleted, or found gone,
 // leaves the process's watch of the requests at once (VerifyWatch.drop): one gone with no delete
-// marker brings the watch nothing that would take it out.
+// marker brings the watch nothing that would take it out. The delete is sent under ctx
+// (bus.KeyValue.DeleteWithin).
 func (w *Writer) DoneVerifying(ctx context.Context, head contracts.CIHead, revision uint64) error {
 	kv := w.store.kv()
 	key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
 	_, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
-		return struct{}{}, kv.Delete(key, nats.LastRevision(revision))
+		return struct{}{}, kv.DeleteWithin(ctx, key, jetstream.LastRevision(revision))
 	})
 	if err != nil && !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyNotFound) {
 		return err

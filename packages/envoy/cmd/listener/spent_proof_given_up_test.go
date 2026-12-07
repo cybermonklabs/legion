@@ -23,7 +23,7 @@ import (
 //
 // Here no clock decides: the create's first send is held at a gate once it has started, the
 // request's context ends while it is held, the check answers, and only then does the send go on.
-// Through the handle given the request's context (bus.KeyValue.Within) it sends nothing, so the
+// Sent under the request's context (bus.KeyValue.CreateWithin) it sends nothing, so the
 // proof presented again is unspent. Control (Tester4926's qJ): the create through the handle given
 // no context, `s.kv.Create(key, nil)` in CheckAndSetDPoPProofUsed; the held send goes on, stores
 // the record after the request answered, and the proof presented again reads as spent.
@@ -93,9 +93,9 @@ func (k gatedProofLegacy) Create(key string, value []byte) (uint64, error) {
 	return k.gate.hold(func() (uint64, error) { return k.KeyValue.Create(key, value) })
 }
 
-// gatedProofJS is gatedProofLegacy's jetstream twin: the create a handle given its caller's context
-// sends is held at the same gate, a Create and the Update a stream-message-reads handle sends in
-// its place alike.
+// gatedProofJS is gatedProofLegacy's jetstream twin: the create a write under its caller's context
+// sends (bus.KeyValue.CreateWithin) is held at the same gate, a Create and the Update a
+// stream-message-reads handle sends in its place alike.
 type gatedProofJS struct {
 	jetstream.KeyValue
 	gate *proofCreateGate

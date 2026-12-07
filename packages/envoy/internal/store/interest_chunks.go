@@ -125,8 +125,10 @@ func (r *Registry) malformedRecordAs(msg, sessionID string, revision uint64, err
 // through. A bucket that refused the write holds another writer's entry since, which is no error
 // here (bus.IsCASConflict), leaving the caller to retry or skip. Each call waits no
 // longer than ctx and ends at the loss of the connection it went out on (bus.BoundedOn, in
-// kvchunk.Write); a write ctx abandoned may still land, and is safe for the same reason a
-// conditional delete is: it stores only over the very entry read, so it cannot undo a
+// kvchunk.Write), and each write is sent under ctx (bus.KeyValue.UpdateWithin for the head), so
+// no part of it is sent once ctx has ended, while the lag of a deadline's timer stays under
+// 100 ms; a write given up on that was sent before may still land, and is safe for the same
+// reason a conditional delete is: it stores only over the very entry read, so it cannot undo a
 // write or a delete that landed after that read. A Create would not be: at revision 0, refused over
 // a marker, nats.go's Create updates at the marker's revision (nats.go v1.55.0 kv.go:729-739), so a
 // create planned before an unsubscribe or a reap, or one landing after it, would bring the record
@@ -156,8 +158,8 @@ func (r *Registry) putInterestAt(ctx context.Context, sessionID string, row Inte
 			return json.Marshal(seen)
 		})
 	}
-	written, err := kvchunk.Write(ctx, kv, sessionID, record, view, replaced, func(head []byte) (uint64, error) {
-		return kv.Update(sessionID, head, revision)
+	written, err := kvchunk.Write(ctx, kv, sessionID, record, view, replaced, func(ctx context.Context, head []byte) (uint64, error) {
+		return kv.UpdateWithin(ctx, sessionID, head, revision)
 	}, r.now, r.logger(), interestRecord)
 	return written, epoch, err
 }

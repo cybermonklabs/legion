@@ -1116,11 +1116,13 @@ func readLatest(ctx context.Context, kv bus.KeyValue, sessionID string, fromLead
 // caller put in it (SessionEntry.unknown, encodeSessionEntry), each caller deciding which keys of
 // the record it read it keeps, written as an Update at revision, the revision of the key's
 // newest entry its caller read, and never as a create (write says why), waiting no longer than ctx
-// (bus.BoundedOn), and put in the copy through epoch once it lands (kvwatch.Copy.Put), so a write
-// made through a handle on a bucket since recreated is dropped rather than fencing out the new
-// bucket's rows. written is the revision it landed at. lost reports a write another writer landed
-// first, as bus.IsCASConflict reads it (it reads a replicated bucket's answer too): the entry is
-// left as that writer wrote it, and the error is nil.
+// (bus.BoundedOn) and sent under it (bus.KeyValue.UpdateWithin), so no part of it is sent once ctx
+// has ended, while the lag of a deadline's timer stays under 100 ms, and put in the copy through
+// epoch once it lands (kvwatch.Copy.Put), so a write made through a handle on a bucket since
+// recreated is dropped rather than fencing out the new bucket's rows. written is the revision it
+// landed at. lost reports a write another writer landed first, as bus.IsCASConflict reads it (it
+// reads a replicated bucket's answer too): the entry is left as that writer wrote it, and the
+// error is nil.
 //
 // The stop rule of every caller: a conditional write loses to a write that landed, which is
 // another writer's progress, or to a read that a copy of a replicated bucket answered a write
@@ -1137,7 +1139,7 @@ func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epo
 	if err != nil {
 		return 0, false, err
 	}
-	written, _, err = bus.BoundedOn(ctx, kv, func() (uint64, error) { return kv.Update(sessionID, buf, revision) })
+	written, _, err = bus.BoundedOn(ctx, kv, func() (uint64, error) { return kv.UpdateWithin(ctx, sessionID, buf, revision) })
 	if err != nil {
 		if bus.IsCASConflict(err) {
 			return 0, true, nil
