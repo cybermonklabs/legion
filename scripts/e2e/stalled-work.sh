@@ -168,12 +168,12 @@ fi
 
 status=0
 (
-  # lib/live-daemon-proof.sh empties `evidence` as it loads.
-  proof_evidence=$evidence
+  # lib/live-daemon-proof.sh empties `evidence` and `driver` as it loads.
+  proof_evidence=$evidence proof_driver=${driver:-}
   # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
   . "$root/scripts/e2e/lib/live-daemon-proof.sh"
   live_daemon_proof "stalled work part one $arm" "stalled-work-one-$arm" TestTheArchitectIsToldOfStalledWorkFromTheCapLive \
-    "$proof_evidence" 20m "$driver"
+    "$proof_evidence" 20m "$proof_driver"
 ) || status=$?
 say "the run exited $status (its transcript: $evidence/transcript.log)"
 steps=$(grep -E '^(ok|FAIL) [a-z0-9-]+ ' "$evidence/proof.log" 2>/dev/null || true)
