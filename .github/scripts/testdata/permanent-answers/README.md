@@ -89,7 +89,7 @@ mise is the pod's 2026.8.12, the version both the mise row and `ARG MISE_VERSION
 Every mise run set `CI=true`, used fresh scratch data, cache, state and configuration directories, and ran `mise install`, not `mise x`, as `.github/actions/install-jj/action.yml` does.
 The real 404 and 504 runs used `MISE_GITHUB_TOKEN` as that action does; the 401 run used an invalid token and the 403 stand-in needed no credential.
 
-`<sdk>` was freshly unpacked from `google-cloud-cli-594.0.0-linux-x86_64.tar.gz`, downloaded from dl.google.com's rapid channel and verified against the worker Dockerfile's `ARG GCLOUD_SHA256`, `1f7233537c26bba94a3ea3f9085a60396745eaf44b21b8454fc6fdd15bb6fcde`.
+`<sdk>` was freshly unpacked from `google-cloud-cli-594.0.0-linux-x86_64.tar.gz`, downloaded from dl.google.com's rapid channel and verified against `packages/daemon/docker/worker.Dockerfile#ARG GCLOUD_SHA256`, `1f7233537c26bba94a3ea3f9085a60396745eaf44b21b8454fc6fdd15bb6fcde`.
 The archive had no pre-existing installation properties, and neither command set a snapshot URL override.
 The proxy answered `CONNECT dl.google.com:443` and terminated TLS with a scratch-CA-signed certificate for dl.google.com.
 It answered `GET /dl/cloudsdk/channels/rapid/components-2.json`, the production component-list path.
