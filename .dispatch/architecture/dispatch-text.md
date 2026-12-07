@@ -1,5 +1,5 @@
 ---
 title: Text extraction and diff
-parent: dispatch-server
+parent: dispatch-lib
 paths: [packages/envoy/internal/dispatch/text]
 ---

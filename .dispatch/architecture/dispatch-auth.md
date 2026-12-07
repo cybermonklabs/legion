@@ -1,6 +1,6 @@
 ---
-title: Dispatch identity and GitHub App client
-parent: dispatch-server
+title: Dispatch sign-in
+parent: dispatch-identity
 depends_on: [dispatch-api, dispatch-architecture, dispatch-text]
-paths: [packages/envoy/internal/dispatch/auth, packages/envoy/internal/dispatch/githubapp, packages/envoy/internal/dispatch/githubreads, packages/envoy/internal/dispatch/githubapi]
+paths: [packages/envoy/internal/dispatch/auth]
 ---
