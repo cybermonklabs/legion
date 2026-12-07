@@ -338,7 +338,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.version.outputs.skip != 'true'
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
 
       - name: Set release version
         if: steps.version.outputs.skip != 'true'
@@ -467,7 +467,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.version.outputs.skip != 'true'
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
 
       # The committed manifest declares no contract number: the pack writes the one of this tree
       # (scripts/daemon-contract.sh), which the prepack's bundle inlines with the rest of the
@@ -603,7 +603,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.version.outputs.skip != 'true'
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
 
       - name: Set release version
         if: steps.version.outputs.skip != 'true'

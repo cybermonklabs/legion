@@ -107,10 +107,15 @@ func jsPackageAt(root string) bool {
 
 // PrepareJS readies the JavaScript tree at root for the tools that read it whole (tsc,
 // dependency-cruiser and Knip), once per root for the life of the process: `bun install
-// --frozen-lockfile`; then, where packages/contracts/package.json exists, the check that the
-// install's postinstall left packages/contracts/src/dispatch-api.generated.ts, and `bun run --cwd
-// packages/contracts build`. A failed step is *run.Unreadable. Every later call for the root returns
-// the first call's answer, but a call that its context ended is run again by the next caller.
+// --frozen-lockfile --ignore-scripts`; then the root package.json's own postinstall, where it has
+// one (`bun run --if-present postinstall`); then, where packages/contracts/package.json exists, the
+// check that the postinstall left packages/contracts/src/dispatch-api.generated.ts, and `bun run
+// --cwd packages/contracts build`. The install runs no lifecycle script: a dependency's fetches what
+// the lockfile's integrity does not cover (better-sqlite3's, its prebuilt binary from a GitHub
+// release, else Node's headers for node-gyp). The root's own postinstall, which renders the
+// Dispatch API types tsc reads, runs after it by name. A failed step is *run.Unreadable. Every later
+// call for the root returns the first call's answer, but a call that its context ended is run again
+// by the next caller.
 func PrepareJS(ctx context.Context, root string) error {
 	prepareJSMu.Lock()
 	state, ok := prepareJSRoots[root]
@@ -133,12 +138,19 @@ func PrepareJS(ctx context.Context, root string) error {
 }
 
 func prepareJSRun(ctx context.Context, root string) error {
-	out, err := command(ctx, root, nil, "bun", "install", "--frozen-lockfile")
+	out, err := command(ctx, root, nil, "bun", "install", "--frozen-lockfile", "--ignore-scripts")
 	if err != nil {
 		return err
 	}
 	if out.Exit != 0 {
-		return &run.Unreadable{Reason: fmt.Sprintf("bun install --frozen-lockfile exited %d in %s: %s", out.Exit, root, lastLines(out.Stderr, 20))}
+		return &run.Unreadable{Reason: fmt.Sprintf("bun install --frozen-lockfile --ignore-scripts exited %d in %s: %s", out.Exit, root, lastLines(out.Stderr, 20))}
+	}
+	out, err = command(ctx, root, nil, "bun", "run", "--if-present", "postinstall")
+	if err != nil {
+		return err
+	}
+	if out.Exit != 0 {
+		return &run.Unreadable{Reason: fmt.Sprintf("bun run --if-present postinstall exited %d in %s: %s", out.Exit, root, lastLines(out.Stderr, 20))}
 	}
 	if _, err := os.Stat(filepath.Join(root, "packages", "contracts", "package.json")); err != nil {
 		if os.IsNotExist(err) {
@@ -147,7 +159,7 @@ func prepareJSRun(ctx context.Context, root string) error {
 		return err
 	}
 	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(prepareJSGeneratedAPI))); err != nil {
-		return &run.Unreadable{Reason: fmt.Sprintf("%s is missing after bun install in %s: its postinstall deletes it when packages/contracts/scripts/gen-api.ts fails", prepareJSGeneratedAPI, root)}
+		return &run.Unreadable{Reason: fmt.Sprintf("%s is missing after the install and the root package.json's postinstall in %s: the postinstall deletes it when packages/contracts/scripts/gen-api.ts fails", prepareJSGeneratedAPI, root)}
 	}
 	out, err = command(ctx, root, nil, "bun", "run", "--cwd", "packages/contracts", "build")
 	if err != nil {

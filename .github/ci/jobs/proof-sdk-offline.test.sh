@@ -13,10 +13,14 @@
 # the proxy for one of those hosts, and the verdict below fails, printing every refused line.
 #
 # github.com itself is not faulted, and that is measured rather than assumed. A cold runner install
-# makes one request to github.com and one to release-assets.githubusercontent.com, and none to any
-# of the three hosts above (job 128647167946's own tally). That pair is a release asset, which is
-# how a dependency's install script fetches a prebuilt binary; it is not this route, and faulting
-# github.com turned the job red on it (job 128643900648). The host this route has to use is
+# that ran its dependencies' lifecycle scripts made one request to github.com and one to
+# release-assets.githubusercontent.com, and none to any of the three hosts above (job
+# 128647167946's own tally). That pair was better-sqlite3's install script fetching its prebuilt
+# binary from a GitHub release; it is not this route, and faulting github.com turned the job red
+# on it (job 128643900648). Both installs below run with --ignore-scripts, as every install of the
+# workspace in CI does, so the pair is gone from the tally, and this proof still faults only the
+# route's own hosts; the flag skips the root package.json's postinstall too, which writes the
+# Dispatch API modules, and nothing here reads them. The host this route has to use is
 # api.github.com, which the merge-base drive showed, failing on
 # https://api.github.com/repos/sjawhar/proof-sdk/tarball/dc6a852 with six refusals on that host and
 # none on the others. The verdict's tally of what the proxy passed through is where every other host
@@ -99,9 +103,9 @@ grep -F 'ci-fault-proxy: pass CONNECT registry.npmjs.org:443' "$log"
 # left: the requirement is that no install reaches those hosts, warm or cold. The warm one is
 # skipped when the cold one failed.
 cold=failure warm=skipped
-if behind bun install --frozen-lockfile; then
+if behind bun install --frozen-lockfile --ignore-scripts; then
   cold=success
-  if behind bun install --frozen-lockfile; then warm=success; else warm=failure; fi
+  if behind bun install --frozen-lockfile --ignore-scripts; then warm=success; else warm=failure; fi
 fi
 
 # The verdict, read off the proxy's log: every refusal it wrote while the two installs ran. In
