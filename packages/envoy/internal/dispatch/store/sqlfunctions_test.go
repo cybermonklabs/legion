@@ -13,6 +13,7 @@ import (
 )
 
 func TestTheMigrationsFunctionListIsTheMigrations(t *testing.T) {
+	t.Parallel()
 	classes, err := functionlist.Read(migrationFiles, "migrations")
 	if err != nil {
 		t.Fatal(err)
@@ -31,6 +32,7 @@ func TestTheMigrationsFunctionListIsTheMigrations(t *testing.T) {
 }
 
 func TestTheFunctionListReadsEveryDefinitionForm(t *testing.T) {
+	t.Parallel()
 	got, err := functionlist.Read(os.DirFS("testdata"), "sqlfunctions")
 	if err != nil {
 		t.Fatal(err)

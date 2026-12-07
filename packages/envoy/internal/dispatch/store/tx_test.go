@@ -64,6 +64,7 @@ func commit(t *testing.T, ctx context.Context, tx pgx.Tx) {
 }
 
 func TestEveryWayToOpenATransactionGivesTheType(t *testing.T) {
+	t.Parallel()
 	database, ctx := transactionFixture(t)
 	p := database.Pool
 	cut, err := asof.ParseCut("2026-10-01T00:00:00Z")
@@ -146,6 +147,7 @@ func openRun(ctx context.Context, run func(pgx.Tx) error, open func() (pgx.Tx, e
 }
 
 func TestASavepointsRecordIsDroppedOnRollbackAndKeptOnRelease(t *testing.T) {
+	t.Parallel()
 	database, ctx := transactionFixture(t)
 	for _, row := range []struct {
 		name                       string
@@ -219,6 +221,7 @@ func requireRefusalPanic(t *testing.T, call func()) {
 }
 
 func TestTheTransactionRefusesEachWayAroundItsRecord(t *testing.T) {
+	t.Parallel()
 	database, ctx := transactionFixture(t)
 	sent := new(storetest.SentStatements)
 	p := storetest.SentStore(t, database, sent).Pool
@@ -285,6 +288,7 @@ func TestTheTransactionRefusesEachWayAroundItsRecord(t *testing.T) {
 }
 
 func TestABareBatchMayOnlyBeASelfContainedRead(t *testing.T) {
+	t.Parallel()
 	database, ctx := transactionFixture(t)
 	p := database.Pool
 	var b pgx.Batch
@@ -314,6 +318,7 @@ func TestABareBatchMayOnlyBeASelfContainedRead(t *testing.T) {
 }
 
 func TestTheBeforeCommitStepsRunOnlyOnATransactionThatWrote(t *testing.T) {
+	t.Parallel()
 	database, ctx := transactionFixture(t)
 	sent := new(storetest.SentStatements)
 	pool := storetest.SentStore(t, database, sent).Pool
@@ -399,6 +404,7 @@ func TestTheBeforeCommitStepsRunOnlyOnATransactionThatWrote(t *testing.T) {
 }
 
 func TestTheTransactionTellsATestEachStatementsClass(t *testing.T) {
+	t.Parallel()
 	database, ctx := transactionFixture(t)
 	var got []store.RanStatement
 	tx := begin(t, store.ObserveStatements(ctx, func(s store.RanStatement) { got = append(got, s) }), database.Pool)
@@ -434,6 +440,7 @@ func TestTheTransactionTellsATestEachStatementsClass(t *testing.T) {
 }
 
 func TestTheAttemptRecordsWhatMadeItDurable(t *testing.T) {
+	t.Parallel()
 	database, ctx := transactionFixture(t)
 	p := database.Pool
 	for _, row := range []struct {
@@ -514,6 +521,7 @@ func TestTheAttemptRecordsWhatMadeItDurable(t *testing.T) {
 }
 
 func TestARefusalIsRecordedWherePostgresReturnsIt(t *testing.T) {
+	t.Parallel()
 	database, ctx := transactionFixture(t)
 	const match = `select 78 /* conflict target */`
 	for _, row := range []struct {
@@ -572,6 +580,7 @@ func TestARefusalIsRecordedWherePostgresReturnsIt(t *testing.T) {
 }
 
 func TestACommitWithNoAnswerIsRecordedDurable(t *testing.T) {
+	t.Parallel()
 	database, ctx := transactionFixture(t)
 	p := storetest.CutAfterCommit(t, database)
 	c, a := store.WithAttempt(ctx)
@@ -592,6 +601,7 @@ func TestACommitWithNoAnswerIsRecordedDurable(t *testing.T) {
 }
 
 func TestASnapshotReadsOneViewAndRefusesEveryStatementButARead(t *testing.T) {
+	t.Parallel()
 	database, ctx := transactionFixture(t)
 	sent := new(storetest.SentStatements)
 	p := storetest.SentStore(t, database, sent).Pool

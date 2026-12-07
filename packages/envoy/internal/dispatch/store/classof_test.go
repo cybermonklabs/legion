@@ -97,6 +97,7 @@ var transactionCommands = []string{
 }
 
 func TestClassOfReadsEachStatementsClass(t *testing.T) {
+	t.Parallel()
 	for _, row := range statementClassesCorpus {
 		if got := ClassOf(row.sql); got != row.want {
 			t.Errorf("ClassOf(%q) = %v, want %v", row.sql, got, row.want)
@@ -119,6 +120,7 @@ func TestClassOfReadsEachStatementsClass(t *testing.T) {
 }
 
 func TestClassOfAgreesWithLibpgQuery(t *testing.T) {
+	t.Parallel()
 	check := func(row classRow) {
 		t.Helper()
 		if got := ClassOf(row.sql); got != row.want {
@@ -200,6 +202,7 @@ func TestClassOfAgreesWithLibpgQuery(t *testing.T) {
 }
 
 func TestTheClassCacheKeepsItsBound(t *testing.T) {
+	t.Parallel()
 	cache := classCache{entries: make(map[string]statementClass)}
 	for i := range classCacheBound - 1 {
 		cache.inspect(fmt.Sprintf("select %d", i))
