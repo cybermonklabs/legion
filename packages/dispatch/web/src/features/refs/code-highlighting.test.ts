@@ -213,3 +213,74 @@ test("unknown languages never create a worker and valid plain output is cached",
   cancel();
   cancelCached();
 });
+
+test("a focused code block keeps the focus once its colours arrive", () => {
+  const root = body("wide");
+  const source = root.firstElementChild as HTMLElement;
+  source.tabIndex = 0;
+  document.body.append(root);
+  const cancel = drawCodeHighlights(root);
+  try {
+    source.focus();
+    expect(document.activeElement).toBe(source);
+    const worker = FakeWorker.created[0];
+    worker.reply({ ready: true });
+    succeed(worker, 0);
+    const focused = document.activeElement as HTMLElement;
+    expect(focused).not.toBe(document.body);
+    expect(focused).not.toBe(source);
+    expect(focused.tagName).toBe("PRE");
+    expect(root.contains(focused)).toBe(true);
+    expect(colours(focused)).toEqual(["wide"]);
+  } finally {
+    cancel();
+    root.remove();
+  }
+});
+
+test("a focused compact-preview code keeps the focus once its colours arrive", () => {
+  const root = document.createElement("div");
+  const source = root.appendChild(document.createElement("code"));
+  source.dataset.language = "js";
+  source.textContent = "inline";
+  source.tabIndex = 0;
+  document.body.append(root);
+  const cancel = drawCodeHighlights(root);
+  try {
+    source.focus();
+    expect(document.activeElement).toBe(source);
+    const worker = FakeWorker.created[0];
+    worker.reply({ ready: true });
+    succeed(worker, 0);
+    const focused = document.activeElement as HTMLElement;
+    expect(focused).not.toBe(source);
+    expect(focused.tagName).toBe("CODE");
+    expect(root.contains(focused)).toBe(true);
+    expect(colours(focused)).toEqual(["inline"]);
+  } finally {
+    cancel();
+    root.remove();
+  }
+});
+
+test("colouring a code block leaves the focus on a control outside it", () => {
+  const root = body("beside");
+  const source = root.firstElementChild as HTMLElement;
+  source.tabIndex = 0;
+  const button = root.appendChild(document.createElement("button"));
+  document.body.append(root);
+  const cancel = drawCodeHighlights(root);
+  try {
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    const worker = FakeWorker.created[0];
+    worker.reply({ ready: true });
+    succeed(worker, 0);
+    expect(root.firstElementChild).not.toBe(source);
+    expect(colours(root)).toEqual(["beside"]);
+    expect(document.activeElement).toBe(button);
+  } finally {
+    cancel();
+    root.remove();
+  }
+});
