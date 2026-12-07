@@ -12,7 +12,8 @@ module corpus_INFRA_3193_normal_variant2 {
   action init = wf::init
   action step = wf::step
 
-  // Every property, by its name: TLC's configuration names the ones a run checks (tlc.sh).
+  // Every property, by its name: TLC's configuration names the ones a run checks (.github/scripts/quint-check.sh,
+  // its tlc kind).
   val attestedDone = wf::attestedDone
   val attestedMerge = wf::attestedMerge
   val noOwnPass = wf::noOwnPass

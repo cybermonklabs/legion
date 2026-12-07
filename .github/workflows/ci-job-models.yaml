@@ -274,38 +274,19 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The plan-workflow model's fast check (tests/models/plan-workflow/README.md, "Run it"): one job,
-  # keyed by its caller's id, in the legs of a matrix, each the check run
-  # `model-plan-workflow / model-plan-workflow (<leg>)`. Quint exits 1 for a violation and for an
-  # error alike, so each run's step passes only on the status its `--out` reads (README.md, "Run
-  # it"). Each check step runs after a failed check too, and only once its leg's tools are
-  # installed, so a check that could not run reads `skipped`.
+  # The plan-workflow model's fast check (tests/models/plan-workflow/README.md, "Run it"). A check step runs
+  # after a failed check too, and only once its leg's tools are installed: one that could not run reads skipped.
   model-plan-workflow:
     if: inputs.job == 'model-plan-workflow'
     runs-on: ubuntu-24.04-arm
     strategy:
       fail-fast: false
       matrix:
-        # `gen` is a leg of this job rather than the job of a second caller in ci.yaml: a caller
-        # job costs about 411 bytes of ci.yaml, which is 63,704 bytes against the 64,000 that
-        # .github/scripts/check-workflow-files.sh's LIMIT allows.
         leg: [checks, approved, variant, variant2, witnesses, gen]
-    # Each leg's timeout-minutes: its checker steps' time in an issue pod of 2 CPUs on 2026-12-07,
-    # which is about 2.5 times GitHub's runner's (106.3 s on the runner for checks the pod ran in
-    # 215 to 285 s), rounded up to the minute, and 2 minutes for the checkout and the install of
-    # Quint (3 with Java). The legs are set again from GitHub's own times.
-    # - checks, 6: the typechecks 63.9 s and the tests 166.2 s, 230.1 s.
-    # - approved, 5: the hold run 46.2 s and the five violate runs 94.6 s, 140.8 s.
-    # - variant, 9: the hold run, with the three violate properties the variant keeps, 34.8 s, and
-    #   the simulator's runs of the two it breaks 46.8 s, 81.6 s. The TLC part of `completion`,
-    #   which the simulator does not break in the variant, did not run in the pod (no Java there):
-    #   on GitHub's runner at 16be535f a violate run's TLC took 50.4 s at most and a transpile
-    #   35.6 s (README.md, "The two runs"), 3.6 minutes at 2.5 times, so 4 more, and Java's install.
-    # - variant2, 3: the hold run, with all five violate properties, none of which breaks, 29.9 s.
-    # - witnesses, 10: the 23 witnesses' runs, 16.4 s to 23.4 s each, 432.7 s.
-    # - gen, 5: the tests 9.3 s and the typecheck 2.1 s, and a frozen Bun install took 86.83 s at
-    #   most in the seven days to 2026-12-03 (.github/ci-notes/ci.md, "The Claude Envoy frozen Bun
-    #   install budget").
+    # Each leg's limit: its checks' pod time (2 CPUs, 2026-12-07; about 2.5 times the runner's) rounded up, and
+    # 2 minutes for the checkout and install (3 with Java): checks 230.1 s; approved 140.8 s; variant 81.6 s and 4 min
+    # for TLC, which no pod runs (README.md, "The two runs"); variant2 29.9 s; witnesses 432.7 s; gen 11.4 s and a
+    # Bun install of 86.83 s at most (.github/ci-notes/ci.md, "The Claude Envoy frozen Bun install budget").
     timeout-minutes: ${{ fromJSON('{"checks":6,"approved":5,"variant":9,"variant2":3,"witnesses":10,"gen":5}')[matrix.leg] }}
     defaults:
       run:
@@ -314,342 +295,190 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Java, for the TLC run of `completion`, which the simulator does not break in the variant.
       - id: tools
         name: Install the pinned Quint
         if: matrix.leg != 'gen'
         uses: ./.github/actions/install-model-tools
         with:
           java: ${{ matrix.leg == 'variant' }}
+      - if: matrix.leg == 'variant'
+        name: Start the pinned Apalache server
+        run: &apalache-server |
+          (cd "$RUNNER_TEMP" && nohup "$QUINT_HOME/apalache-dist-$APALACHE_VERSION/apalache/bin/apalache-mc" server --port=8822 > "$RUNNER_TEMP/apalache-server.log" 2>&1 &)
+          for _ in $(seq 120); do
+            if (: < /dev/tcp/localhost/8822) 2> /dev/null; then echo "the Apalache server answers on localhost:8822"; exit 0; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/apalache-server.log"
+          echo "::error::the Apalache server did not answer on localhost:8822 within 120 s"
+          exit 1
 
-      # The leg `checks`: the typecheck of each main module, and each test module.
       - id: typecheck-plan-workflow
         name: Typecheck plan_workflow.qnt
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'checks' }}
-        run: '"$QUINT" typecheck plan_workflow.qnt'
+        run: ../../../.github/scripts/quint-check.sh typecheck plan_workflow.qnt
       - id: typecheck-deep
         name: Typecheck deep.qnt
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'checks' }}
-        run: '"$QUINT" typecheck deep.qnt'
+        run: ../../../.github/scripts/quint-check.sh typecheck deep.qnt
       - id: typecheck-sim-deep
         name: Typecheck sim_deep.qnt
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'checks' }}
-        run: '"$QUINT" typecheck sim_deep.qnt'
-      # One sample: each test takes fixed actions, and the 19 tests of faults_deep_test.qnt that
-      # pick at random (README.md, "The two runs") pick once, from the seed.
+        run: ../../../.github/scripts/quint-check.sh typecheck sim_deep.qnt
       - id: test-workflow
         name: Test workflow_test.qnt, the plan form, the witnesses and the findings
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'checks' }}
-        run: '"$QUINT" test workflow_test.qnt --seed 0x6542 --max-samples 1'
+        run: ../../../.github/scripts/quint-check.sh test workflow_test.qnt --seed 0x6542 --samples 1
       - id: test-faults
         name: Test faults_test.qnt, the planted faults
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'checks' }}
-        run: '"$QUINT" test faults_test.qnt --seed 0x6542 --max-samples 1'
+        run: ../../../.github/scripts/quint-check.sh test faults_test.qnt --seed 0x6542 --samples 1
       - id: test-faults-deep
         name: Test faults_deep_test.qnt, the planted faults under the deeper run's reduction
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'checks' }}
-        run: '"$QUINT" test faults_deep_test.qnt --seed 0x6542 --max-samples 1'
+        run: ../../../.github/scripts/quint-check.sh test faults_deep_test.qnt --seed 0x6542 --samples 1
       - id: test-corpus-INFRA-1232-normal
         name: Test corpus/INFRA-1232-normal.qnt, the shape of the corpus plan the fast check holds
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'checks' }}
-        run: '"$QUINT" test corpus/INFRA-1232-normal.qnt --seed 0x6542 --max-samples 1'
+        run: ../../../.github/scripts/quint-check.sh test corpus/INFRA-1232-normal.qnt --seed 0x6542 --samples 1
 
-      # The leg `approved`: fast_approved.qnt, the approved text's plans and setups alone.
       - id: hold-approved
         name: Hold the hold properties in the approved text
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'approved' }}
-        run: |
-          "$QUINT" run fast_approved.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariants attestedDone noOwnPass \
-            oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable \
-            completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases \
-            --out "$RUNNER_TEMP/$GITHUB_ACTION.json" --out-itf "$RUNNER_TEMP/$GITHUB_ACTION.itf.json" || true
-          jq -r '"status: \(.status), expected: ok", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          status=$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")
-          [ "$status" != violation ] || jq -c '.states[]' "$RUNNER_TEMP/$GITHUB_ACTION.itf.json"
-          [ "$status" = ok ]
+        run: ../../../.github/scripts/quint-check.sh hold fast_approved.qnt --seed 0x6542 --samples 2000 --steps 30 attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases
       - id: violate-approved-attestedMerge
         name: Break attestedMerge in the approved text
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'approved' }}
-        run: |
-          "$QUINT" run fast_approved.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant attestedMerge \
-            --out "$RUNNER_TEMP/$GITHUB_ACTION.json" --out-itf "$RUNNER_TEMP/$GITHUB_ACTION.itf.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          status=$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")
-          [ "$status" != violation ] || jq -c '.states[]' "$RUNNER_TEMP/$GITHUB_ACTION.itf.json"
-          [ "$status" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate fast_approved.qnt --seed 0x6542 --samples 2000 --steps 30 attestedMerge
       - id: violate-approved-onlyAllowedStarts
         name: Break onlyAllowedStarts in the approved text
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'approved' }}
-        run: |
-          "$QUINT" run fast_approved.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant onlyAllowedStarts \
-            --out "$RUNNER_TEMP/$GITHUB_ACTION.json" --out-itf "$RUNNER_TEMP/$GITHUB_ACTION.itf.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          status=$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")
-          [ "$status" != violation ] || jq -c '.states[]' "$RUNNER_TEMP/$GITHUB_ACTION.itf.json"
-          [ "$status" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate fast_approved.qnt --seed 0x6542 --samples 2000 --steps 30 onlyAllowedStarts
       - id: violate-approved-oneRetroPerMerge
         name: Break oneRetroPerMerge in the approved text
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'approved' }}
-        run: |
-          "$QUINT" run fast_approved.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant oneRetroPerMerge \
-            --out "$RUNNER_TEMP/$GITHUB_ACTION.json" --out-itf "$RUNNER_TEMP/$GITHUB_ACTION.itf.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          status=$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")
-          [ "$status" != violation ] || jq -c '.states[]' "$RUNNER_TEMP/$GITHUB_ACTION.itf.json"
-          [ "$status" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate fast_approved.qnt --seed 0x6542 --samples 2000 --steps 30 oneRetroPerMerge
       - id: violate-approved-completion
         name: Break completion in the approved text
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'approved' }}
-        run: |
-          "$QUINT" run fast_approved.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant completion \
-            --out "$RUNNER_TEMP/$GITHUB_ACTION.json" --out-itf "$RUNNER_TEMP/$GITHUB_ACTION.itf.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          status=$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")
-          [ "$status" != violation ] || jq -c '.states[]' "$RUNNER_TEMP/$GITHUB_ACTION.itf.json"
-          [ "$status" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate fast_approved.qnt --seed 0x6542 --samples 2000 --steps 30 completion
       - id: violate-approved-noSilentStuck
         name: Break noSilentStuck in the approved text
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'approved' }}
-        run: |
-          "$QUINT" run fast_approved.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant noSilentStuck \
-            --out "$RUNNER_TEMP/$GITHUB_ACTION.json" --out-itf "$RUNNER_TEMP/$GITHUB_ACTION.itf.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          status=$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")
-          [ "$status" != violation ] || jq -c '.states[]' "$RUNNER_TEMP/$GITHUB_ACTION.itf.json"
-          [ "$status" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate fast_approved.qnt --seed 0x6542 --samples 2000 --steps 30 noSilentStuck
 
-      # The leg `variant`: fast_variant.qnt, the variant's plans and setups alone. The hold run checks
-      # the three violate properties this run keeps in the variant with the hold properties; the two
-      # it breaks run alone.
       - id: hold-variant
         name: Hold the hold properties in the variant
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'variant' }}
-        run: |
-          "$QUINT" run fast_variant.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariants attestedDone noOwnPass \
-            oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable \
-            completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases \
-            attestedMerge onlyAllowedStarts noSilentStuck \
-            --out "$RUNNER_TEMP/$GITHUB_ACTION.json" --out-itf "$RUNNER_TEMP/$GITHUB_ACTION.itf.json" || true
-          jq -r '"status: \(.status), expected: ok", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          status=$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")
-          [ "$status" != violation ] || jq -c '.states[]' "$RUNNER_TEMP/$GITHUB_ACTION.itf.json"
-          [ "$status" = ok ]
+        run: ../../../.github/scripts/quint-check.sh hold fast_variant.qnt --seed 0x6542 --samples 2000 --steps 30 attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases attestedMerge onlyAllowedStarts noSilentStuck
       - id: violate-variant-oneRetroPerMerge
         name: Break oneRetroPerMerge in the variant
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'variant' }}
-        run: |
-          "$QUINT" run fast_variant.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant oneRetroPerMerge \
-            --out "$RUNNER_TEMP/$GITHUB_ACTION.json" --out-itf "$RUNNER_TEMP/$GITHUB_ACTION.itf.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          status=$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")
-          [ "$status" != violation ] || jq -c '.states[]' "$RUNNER_TEMP/$GITHUB_ACTION.itf.json"
-          [ "$status" = violation ]
-      # The simulator does not break completion in the variant (status ok at 2,000 samples, and at
-      # 10,000 with done-target-restart-variant drawn most), where TLC does, on that setup
-      # (dispatch://INFRA-6542/artifact/report-md@v3, "ci, variant"). So where the simulator finds
-      # none, the step runs TLC on the same module with the same invariant, with the pinned Java
-      # first on PATH: Quint's `--out` of a TLC run reads `violation` only where TLC exits with its
-      # violation code, and `failure` or `error` for any other end, which then fails the step.
+        run: ../../../.github/scripts/quint-check.sh violate fast_variant.qnt --seed 0x6542 --samples 2000 --steps 30 oneRetroPerMerge
+      # The simulator gives ok where TLC breaks completion (README.md, "Run it"): --tlc-fallback lets TLC decide.
       - id: violate-variant-completion
         name: Break completion in the variant, in TLC where the simulator does not
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'variant' }}
-        run: |
-          "$QUINT" run fast_variant.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant completion \
-            --out "$RUNNER_TEMP/$GITHUB_ACTION.json" --out-itf "$RUNNER_TEMP/$GITHUB_ACTION.itf.json" || true
-          jq -r '"simulator: status \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          status=$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")
-          [ "$status" != violation ] || jq -c '.states[]' "$RUNNER_TEMP/$GITHUB_ACTION.itf.json"
-          if [ "$status" = ok ]; then
-            PATH="$JAVA_HOME/bin:$PATH" "$QUINT" verify fast_variant.qnt --backend=tlc --invariant completion --out "$RUNNER_TEMP/$GITHUB_ACTION.tlc.json" || true
-            jq -r '"TLC: status \(.status), expected: violation", (.message // empty), (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.tlc.json"
-            status=$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.tlc.json")
-          fi
-          [ "$status" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate fast_variant.qnt --seed 0x6542 --samples 2000 --steps 30 --tlc-fallback completion
 
-      # The leg `variant2`: fast_variant2.qnt, the second variant's plans and setups alone, where this
-      # run breaks no violate property: the hold run checks all five with the hold properties.
       - id: hold-variant2
         name: Hold the hold properties in the second variant
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'variant2' }}
-        run: |
-          "$QUINT" run fast_variant2.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariants attestedDone noOwnPass \
-            oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable \
-            completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases \
-            attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck \
-            --out "$RUNNER_TEMP/$GITHUB_ACTION.json" --out-itf "$RUNNER_TEMP/$GITHUB_ACTION.itf.json" || true
-          jq -r '"status: \(.status), expected: ok", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          status=$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")
-          [ "$status" != violation ] || jq -c '.states[]' "$RUNNER_TEMP/$GITHUB_ACTION.itf.json"
-          [ "$status" = ok ]
+        run: ../../../.github/scripts/quint-check.sh hold fast_variant2.qnt --seed 0x6542 --samples 2000 --steps 30 attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck
 
-      # The leg `witnesses`: each witness's negation on plan_workflow.qnt, the three texts together,
-      # which must break, so a run reaches the witness's case.
       - id: witness-didMerge
         name: Reach didMerge
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        run: |
-          "$QUINT" run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(didMerge)' --out "$RUNNER_TEMP/$GITHUB_ACTION.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          [ "$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didMerge)'
       - id: witness-didReturnAfterAttestation
         name: Reach didReturnAfterAttestation
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        run: |
-          "$QUINT" run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(didReturnAfterAttestation)' --out "$RUNNER_TEMP/$GITHUB_ACTION.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          [ "$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didReturnAfterAttestation)'
       - id: witness-didFix
         name: Reach didFix
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        run: |
-          "$QUINT" run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(didFix)' --out "$RUNNER_TEMP/$GITHUB_ACTION.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          [ "$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didFix)'
       - id: witness-didFixNoCommit
         name: Reach didFixNoCommit
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        run: |
-          "$QUINT" run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(didFixNoCommit)' --out "$RUNNER_TEMP/$GITHUB_ACTION.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          [ "$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didFixNoCommit)'
       - id: witness-didStalePass
         name: Reach didStalePass
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        run: |
-          "$QUINT" run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(didStalePass)' --out "$RUNNER_TEMP/$GITHUB_ACTION.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          [ "$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didStalePass)'
       - id: witness-didSubReport
         name: Reach didSubReport
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        run: |
-          "$QUINT" run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(didSubReport)' --out "$RUNNER_TEMP/$GITHUB_ACTION.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          [ "$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didSubReport)'
       - id: witness-didAddPart
         name: Reach didAddPart
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        run: |
-          "$QUINT" run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(didAddPart)' --out "$RUNNER_TEMP/$GITHUB_ACTION.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          [ "$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didAddPart)'
       - id: witness-didStopAndRestart
         name: Reach didStopAndRestart
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        run: |
-          "$QUINT" run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(didStopAndRestart)' --out "$RUNNER_TEMP/$GITHUB_ACTION.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          [ "$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didStopAndRestart)'
       - id: witness-didRestartedDone
         name: Reach didRestartedDone
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        run: |
-          "$QUINT" run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(didRestartedDone)' --out "$RUNNER_TEMP/$GITHUB_ACTION.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          [ "$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didRestartedDone)'
       - id: witness-didClose
         name: Reach didClose
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        run: |
-          "$QUINT" run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(didClose)' --out "$RUNNER_TEMP/$GITHUB_ACTION.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          [ "$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didClose)'
       - id: witness-didNoticeFailed
         name: Reach didNoticeFailed
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        run: |
-          "$QUINT" run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(didNoticeFailed)' --out "$RUNNER_TEMP/$GITHUB_ACTION.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          [ "$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didNoticeFailed)'
       - id: witness-didTakeHead
         name: Reach didTakeHead
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        run: |
-          "$QUINT" run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(didTakeHead)' --out "$RUNNER_TEMP/$GITHUB_ACTION.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          [ "$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didTakeHead)'
       - id: witness-didAgentWait
         name: Reach didAgentWait
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        run: |
-          "$QUINT" run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(didAgentWait)' --out "$RUNNER_TEMP/$GITHUB_ACTION.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          [ "$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didAgentWait)'
       - id: witness-didRetro
         name: Reach didRetro
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        run: |
-          "$QUINT" run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(didRetro)' --out "$RUNNER_TEMP/$GITHUB_ACTION.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          [ "$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didRetro)'
       - id: witness-didMergeRefused
         name: Reach didMergeRefused
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        run: |
-          "$QUINT" run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(didMergeRefused)' --out "$RUNNER_TEMP/$GITHUB_ACTION.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          [ "$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didMergeRefused)'
       - id: witness-didDefect
         name: Reach didDefect
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        run: |
-          "$QUINT" run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(didDefect)' --out "$RUNNER_TEMP/$GITHUB_ACTION.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          [ "$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didDefect)'
       - id: witness-didNextChange
         name: Reach didNextChange
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        run: |
-          "$QUINT" run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(didNextChange)' --out "$RUNNER_TEMP/$GITHUB_ACTION.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          [ "$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didNextChange)'
       - id: witness-didStopNoReturn
         name: Reach didStopNoReturn
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        run: |
-          "$QUINT" run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(didStopNoReturn)' --out "$RUNNER_TEMP/$GITHUB_ACTION.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          [ "$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didStopNoReturn)'
       - id: witness-didEarlyStart
         name: Reach didEarlyStart
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        run: |
-          "$QUINT" run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(didEarlyStart)' --out "$RUNNER_TEMP/$GITHUB_ACTION.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          [ "$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didEarlyStart)'
       - id: witness-didJoinedReturn
         name: Reach didJoinedReturn
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        run: |
-          "$QUINT" run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(didJoinedReturn)' --out "$RUNNER_TEMP/$GITHUB_ACTION.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          [ "$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didJoinedReturn)'
       - id: witness-didSubstitute
         name: Reach didSubstitute
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        run: |
-          "$QUINT" run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(didSubstitute)' --out "$RUNNER_TEMP/$GITHUB_ACTION.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          [ "$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didSubstitute)'
       - id: witness-didConfirm
         name: Reach didConfirm
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        run: |
-          "$QUINT" run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(didConfirm)' --out "$RUNNER_TEMP/$GITHUB_ACTION.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          [ "$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didConfirm)'
       - id: witness-didLateDefect
         name: Reach didLateDefect
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        run: |
-          "$QUINT" run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(didLateDefect)' --out "$RUNNER_TEMP/$GITHUB_ACTION.json" || true
-          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$RUNNER_TEMP/$GITHUB_ACTION.json"
-          [ "$(jq -r .status "$RUNNER_TEMP/$GITHUB_ACTION.json")" = violation ]
+        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didLateDefect)'
 
-      # The leg `gen`: the generators (tests/models/plan-workflow/gen), their tests and their
-      # typecheck under the tsconfig.json of the model's directory, which sets the four strict flags
-      # of the repository's quality report. The model's directory is no workspace; the root package
-      # pins its TypeScript and Bun types. Each step runs from the repository's root.
       - if: matrix.leg == 'gen'
         uses: ./.github/actions/setup-bun
       - id: install
@@ -666,16 +495,13 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.leg == 'gen' }}
         working-directory: .
         run: bunx tsc --noEmit -p tests/models/plan-workflow
-      # Only this leg runs bun test, and the upload fails a leg whose steps wrote no report.
       - name: Keep the bun test reports
         if: always() && matrix.leg == 'gen'
         uses: ./.github/actions/bun-test-reports-upload
         with:
           check-run-id: ${{ job.check_run_id }}
 
-      # One report for each leg, of that leg's checks alone: a leg reports no check of another leg,
-      # whose step it skips. On `main` today, the action takes no `outcomes` (INFRA-6586 adds it),
-      # so the step fails there, and continue-on-error keeps the job's result the checks' alone.
+      # One report per leg, of its own checks. main's action takes no outcomes yet (INFRA-6586): continue-on-error.
       - name: Report the checks leg to Dispatch
         if: ${{ !cancelled() && matrix.leg == 'checks' }}
         continue-on-error: true
@@ -789,10 +615,34 @@ jobs:
           - part: ${{ inputs.models != '' && !contains(format(' {0} ', inputs.models), ' fixture ') && 'fixture-simulate' || '' }}
           - part: ${{ inputs.models != '' && !contains(format(' {0} ', inputs.models), ' fixture ') && 'fixture-tlc' || '' }}
           - part: ${{ inputs.models != '' && !contains(format(' {0} ', inputs.models), ' airlock ') && 'airlock-fuzz' || '' }}
+        # plan-workflow's 47 parts, on the exclude entries' test, since 47 entries would pass 64,000 bytes.
+        include: ${{ fromJSON(inputs.models != '' && !contains(format(' {0} ', inputs.models), ' plan-workflow ') && '[]' || '[
+          {"part":"plan-workflow-setups-approved"},{"part":"plan-workflow-setups-variant"},{"part":"plan-workflow-setups-variant2"},
+          {"part":"plan-workflow-shard-approved-0"},{"part":"plan-workflow-shard-approved-1"},{"part":"plan-workflow-shard-approved-2"},
+          {"part":"plan-workflow-shard-approved-3"},{"part":"plan-workflow-shard-approved-4"},{"part":"plan-workflow-shard-approved-5"},
+          {"part":"plan-workflow-shard-approved-6"},{"part":"plan-workflow-shard-approved-7"},{"part":"plan-workflow-shard-approved-8"},
+          {"part":"plan-workflow-shard-approved-9"},{"part":"plan-workflow-shard-approved-10"},{"part":"plan-workflow-shard-approved-11"},
+          {"part":"plan-workflow-shard-approved-12"},{"part":"plan-workflow-shard-approved-13"},{"part":"plan-workflow-shard-approved-14"},
+          {"part":"plan-workflow-shard-approved-15"},{"part":"plan-workflow-shard-variant2-0"},{"part":"plan-workflow-shard-variant2-1"},
+          {"part":"plan-workflow-shard-variant2-2"},{"part":"plan-workflow-shard-variant2-3"},{"part":"plan-workflow-shard-variant2-4"},
+          {"part":"plan-workflow-shard-variant2-5"},{"part":"plan-workflow-shard-variant2-6"},{"part":"plan-workflow-shard-variant2-7"},
+          {"part":"plan-workflow-shard-variant2-8"},{"part":"plan-workflow-shard-variant2-9"},{"part":"plan-workflow-shard-variant2-10"},
+          {"part":"plan-workflow-shard-variant2-11"},{"part":"plan-workflow-shard-variant2-12"},{"part":"plan-workflow-shard-variant2-13"},
+          {"part":"plan-workflow-shard-variant2-14"},{"part":"plan-workflow-shard-variant2-15"},
+          {"part":"plan-workflow-corpus-INFRA-4681-normal-approved"},{"part":"plan-workflow-corpus-INFRA-4681-normal-variant"},
+          {"part":"plan-workflow-corpus-INFRA-4681-normal-variant2"},{"part":"plan-workflow-corpus-INFRA-3193-normal-approved"},
+          {"part":"plan-workflow-corpus-INFRA-3193-normal-variant"},{"part":"plan-workflow-corpus-INFRA-3193-normal-variant2"},
+          {"part":"plan-workflow-corpus-INFRA-3585-normal-approved"},{"part":"plan-workflow-corpus-INFRA-3585-normal-variant"},
+          {"part":"plan-workflow-corpus-INFRA-3585-normal-variant2"},{"part":"plan-workflow-simulator-approved"},
+          {"part":"plan-workflow-simulator-variant"},{"part":"plan-workflow-simulator-variant2"}]') }}
     # Each part's own limit, read off its leg: the simulator's 200000 samples took 40 s in a pod; TLC's
     # search of the fixture is seconds after the JRE's and Apalache's installs and the server's
     # start; the fuzz part fuzzes for 30 minutes after the build of the model and of the comparison.
-    timeout-minutes: ${{ fromJSON('{"fixture-simulate":15,"fixture-tlc":30,"airlock-fuzz":60}')[matrix.part] }}
+    # plan-workflow's, provisional until a dispatch measures them: 60 for the simulator's, 360, GitHub's limit,
+    # for a TLC part, and by name for plan-workflow-corpus-INFRA-3585-normal-variant, whose TLC took 18,132.3 s
+    # in a build Job, 13,200 to 14,300 s on the runner (0.73 to 0.79 of it, INFRA-6542 spec v26, Design): twice
+    # that passes 6 hours (dispatch://INFRA-6542/comment/ed03ce48-481d-459c-9428-c151ae7016ee).
+    timeout-minutes: ${{ fromJSON('{"fixture-simulate":15,"fixture-tlc":30,"airlock-fuzz":60,"plan-workflow-simulator-approved":60,"plan-workflow-simulator-variant":60,"plan-workflow-simulator-variant2":60,"plan-workflow-corpus-INFRA-3585-normal-variant":360}')[matrix.part] || startsWith(matrix.part, 'plan-workflow-') && 360 }}
     env:
       AIRLOCK_MODEL: ${{ github.workspace }}/packages/envoy/internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model
     steps:
@@ -913,3 +763,214 @@ jobs:
         with:
           name: airlock-FuzzAirlock-${{ steps.failing-input.outputs.input }}
           path: packages/envoy/internal/cipher/proxyrules/testdata/fuzz/FuzzAirlock/${{ steps.failing-input.outputs.input }}
+
+      # plan-workflow's parts (tests/models/plan-workflow/README.md, "The deep run's parts").
+      - id: tools
+        if: startsWith(matrix.part, 'plan-workflow-')
+        name: Install the pinned Quint, and Java and Apalache on a TLC part
+        uses: ./.github/actions/install-model-tools
+        with:
+          java: ${{ !startsWith(matrix.part, 'plan-workflow-simulator-') }}
+      # The part's text, shard and plan, off its name; its kind, empty where the install failed; and plan-workflow's
+      # properties, each list in this one place (its README, "The deep run's parts"), each *_KEEPS for the text.
+      - if: ${{ !cancelled() && startsWith(matrix.part, 'plan-workflow-') }}
+        name: Read the plan-workflow part's kind, text, shard, plan and properties
+        env:
+          PART: ${{ matrix.part }}
+          TOOLS: ${{ steps.tools.outcome }}
+          HOLDS: >-
+            attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone
+            closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures
+            attestedMergeOnFixtures measureDecreases
+          DEEP_KEEPS: '{"approved":"","variant":"attestedMerge onlyAllowedStarts noSilentStuck","variant2":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
+          FAMILY_KEEPS: '{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge noSilentStuck","variant":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck","variant2":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
+          CORPUS_KEEPS: '{"approved":"","variant":"attestedMerge noSilentStuck","variant2":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
+          SIM_KEEPS: '{"approved":"","variant":"attestedMerge noSilentStuck","variant2":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
+        run: |
+          part=${PART#plan-workflow-} && kind=${part%%-*} && part=${part#*-}
+          case $kind in
+            shard) text=${part%-*} shard=${part##*-} ;;
+            corpus) text=${part##*-} plan=${part%-*} ;;
+            *) text=$part ;;
+          esac
+          [[ $TOOLS == success ]] || kind=
+          printf 'KIND=%s\nTEXT=%s\nSHARD=%s\nPLAN=%s\nHOLDS=%s\n' "$kind" "$text" "${shard-}" "${plan-}" "$HOLDS" >> "$GITHUB_ENV"
+          for keeps in DEEP_KEEPS FAMILY_KEEPS CORPUS_KEEPS SIM_KEEPS; do
+            value=$(jq -er --arg text "$text" '.[$text]' <<< "${!keeps}"); printf '%s=%s\n' "$keeps" "$value" >> "$GITHUB_ENV"
+          done
+      - if: env.KIND == 'shard'
+        uses: ./.github/actions/setup-bun
+      - id: write-shard
+        if: env.KIND == 'shard'
+        name: Write the shard
+        run: bun tests/models/plan-workflow/gen/families.ts shards ci_shape_1232 16 "$SHARD"
+      - if: env.KIND != '' && env.KIND != 'simulator'
+        name: Start the pinned Apalache server
+        run: *apalache-server
+      - id: deep-hold
+        name: Hold HOLDS and DEEP_KEEPS in deep_${{ env.TEXT }}.qnt
+        if: ${{ !cancelled() && env.KIND == 'setups' }}
+        working-directory: tests/models/plan-workflow
+        run: ../../../.github/scripts/quint-check.sh tlc hold deep_$TEXT.qnt "$RUNNER_TEMP/traces/deep-hold-$TEXT.json" ${{ env.HOLDS }} ${{ env.DEEP_KEEPS }}
+      - id: deep-violate-attestedMerge
+        name: Break attestedMerge in deep_${{ env.TEXT }}.qnt
+        if: ${{ !cancelled() && env.KIND == 'setups' && !contains(format(' {0} ', env.DEEP_KEEPS), ' attestedMerge ') }}
+        working-directory: tests/models/plan-workflow
+        run: ../../../.github/scripts/quint-check.sh tlc violation deep_$TEXT.qnt "$RUNNER_TEMP/traces/deep-violate-$TEXT-attestedMerge.json" attestedMerge
+      - id: deep-violate-onlyAllowedStarts
+        name: Break onlyAllowedStarts in deep_${{ env.TEXT }}.qnt
+        if: ${{ !cancelled() && env.KIND == 'setups' && !contains(format(' {0} ', env.DEEP_KEEPS), ' onlyAllowedStarts ') }}
+        working-directory: tests/models/plan-workflow
+        run: ../../../.github/scripts/quint-check.sh tlc violation deep_$TEXT.qnt "$RUNNER_TEMP/traces/deep-violate-$TEXT-onlyAllowedStarts.json" onlyAllowedStarts
+      - id: deep-violate-oneRetroPerMerge
+        name: Break oneRetroPerMerge in deep_${{ env.TEXT }}.qnt
+        if: ${{ !cancelled() && env.KIND == 'setups' && !contains(format(' {0} ', env.DEEP_KEEPS), ' oneRetroPerMerge ') }}
+        working-directory: tests/models/plan-workflow
+        run: ../../../.github/scripts/quint-check.sh tlc violation deep_$TEXT.qnt "$RUNNER_TEMP/traces/deep-violate-$TEXT-oneRetroPerMerge.json" oneRetroPerMerge
+      - id: deep-violate-completion
+        name: Break completion in deep_${{ env.TEXT }}.qnt
+        if: ${{ !cancelled() && env.KIND == 'setups' && !contains(format(' {0} ', env.DEEP_KEEPS), ' completion ') }}
+        working-directory: tests/models/plan-workflow
+        run: ../../../.github/scripts/quint-check.sh tlc violation deep_$TEXT.qnt "$RUNNER_TEMP/traces/deep-violate-$TEXT-completion.json" completion
+      - id: deep-violate-noSilentStuck
+        name: Break noSilentStuck in deep_${{ env.TEXT }}.qnt
+        if: ${{ !cancelled() && env.KIND == 'setups' && !contains(format(' {0} ', env.DEEP_KEEPS), ' noSilentStuck ') }}
+        working-directory: tests/models/plan-workflow
+        run: ../../../.github/scripts/quint-check.sh tlc violation deep_$TEXT.qnt "$RUNNER_TEMP/traces/deep-violate-$TEXT-noSilentStuck.json" noSilentStuck
+      - id: family-hold
+        name: Hold HOLDS and FAMILY_KEEPS in family_1232_${{ env.TEXT }}.qnt
+        if: ${{ !cancelled() && env.KIND == 'setups' }}
+        working-directory: tests/models/plan-workflow
+        run: ../../../.github/scripts/quint-check.sh tlc hold family_1232_$TEXT.qnt "$RUNNER_TEMP/traces/family-hold-$TEXT.json" ${{ env.HOLDS }} ${{ env.FAMILY_KEEPS }}
+      - id: family-violate-completion
+        name: Break completion in family_1232_${{ env.TEXT }}.qnt
+        if: ${{ !cancelled() && env.KIND == 'setups' && !contains(format(' {0} ', env.FAMILY_KEEPS), ' completion ') }}
+        working-directory: tests/models/plan-workflow
+        run: ../../../.github/scripts/quint-check.sh tlc violation family_1232_$TEXT.qnt "$RUNNER_TEMP/traces/family-violate-$TEXT-completion.json" completion
+      - id: shard
+        name: Hold every property shards/${{ env.TEXT }}_${{ env.SHARD }}.qnt declares
+        if: ${{ !cancelled() && steps.write-shard.outcome == 'success' }}
+        working-directory: tests/models/plan-workflow
+        run: |
+          module=shards/${TEXT}_$SHARD.qnt
+          mapfile -t properties < <(sed -n 's/^  val \([A-Za-z]*\) = wf::.*/\1/p' "$module")
+          ../../../.github/scripts/quint-check.sh tlc hold "$module" "$RUNNER_TEMP/traces/shard-$TEXT-$SHARD.json" "${properties[@]}"
+      - id: corpus
+        name: Hold HOLDS and CORPUS_KEEPS on ${{ env.PLAN }} in the text ${{ env.TEXT }}
+        if: ${{ !cancelled() && env.KIND == 'corpus' }}
+        working-directory: tests/models/plan-workflow
+        run: ../../../.github/scripts/quint-check.sh tlc hold "corpus_${PLAN//-/_}_$TEXT.qnt" "$RUNNER_TEMP/traces/corpus-$PLAN-$TEXT.json" ${{ env.HOLDS }} ${{ env.CORPUS_KEEPS }}
+      - id: sim-hold
+        name: Hold HOLDS and SIM_KEEPS in sim_deep_${{ env.TEXT }}.qnt
+        if: ${{ !cancelled() && env.KIND == 'simulator' }}
+        working-directory: tests/models/plan-workflow
+        run: ../../../.github/scripts/quint-check.sh hold sim_deep_$TEXT.qnt --seed 0x6542 --samples 2000 --steps 60 ${{ env.HOLDS }} ${{ env.SIM_KEEPS }}
+      - id: sim-violate-attestedMerge
+        name: Break attestedMerge in sim_deep_${{ env.TEXT }}.qnt
+        if: ${{ !cancelled() && env.KIND == 'simulator' && !contains(format(' {0} ', env.SIM_KEEPS), ' attestedMerge ') }}
+        working-directory: tests/models/plan-workflow
+        run: ../../../.github/scripts/quint-check.sh violate sim_deep_$TEXT.qnt --seed 0x6542 --samples 2000 --steps 60 attestedMerge
+      - id: sim-violate-onlyAllowedStarts
+        name: Break onlyAllowedStarts in sim_deep_${{ env.TEXT }}.qnt
+        if: ${{ !cancelled() && env.KIND == 'simulator' && !contains(format(' {0} ', env.SIM_KEEPS), ' onlyAllowedStarts ') }}
+        working-directory: tests/models/plan-workflow
+        run: ../../../.github/scripts/quint-check.sh violate sim_deep_$TEXT.qnt --seed 0x6542 --samples 2000 --steps 60 onlyAllowedStarts
+      - id: sim-violate-oneRetroPerMerge
+        name: Break oneRetroPerMerge in sim_deep_${{ env.TEXT }}.qnt
+        if: ${{ !cancelled() && env.KIND == 'simulator' && !contains(format(' {0} ', env.SIM_KEEPS), ' oneRetroPerMerge ') }}
+        working-directory: tests/models/plan-workflow
+        run: ../../../.github/scripts/quint-check.sh violate sim_deep_$TEXT.qnt --seed 0x6542 --samples 2000 --steps 60 oneRetroPerMerge
+      - id: sim-violate-completion
+        name: Break completion in sim_deep_${{ env.TEXT }}.qnt
+        if: ${{ !cancelled() && env.KIND == 'simulator' && !contains(format(' {0} ', env.SIM_KEEPS), ' completion ') }}
+        working-directory: tests/models/plan-workflow
+        run: ../../../.github/scripts/quint-check.sh violate sim_deep_$TEXT.qnt --seed 0x6542 --samples 2000 --steps 60 completion
+      - id: sim-violate-noSilentStuck
+        name: Break noSilentStuck in sim_deep_${{ env.TEXT }}.qnt
+        if: ${{ !cancelled() && env.KIND == 'simulator' && !contains(format(' {0} ', env.SIM_KEEPS), ' noSilentStuck ') }}
+        working-directory: tests/models/plan-workflow
+        run: ../../../.github/scripts/quint-check.sh violate sim_deep_$TEXT.qnt --seed 0x6542 --samples 2000 --steps 60 noSilentStuck
+      # The traces quint-check.sh keeps where a run broke a property, in one artifact for the leg and attempt.
+      - name: Keep the leg's traces
+        if: ${{ !cancelled() && startsWith(matrix.part, 'plan-workflow-') }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: trace-${{ matrix.part }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/traces/
+          if-no-files-found: ignore
+      # One report for each leg, of its own checks, as the fast check's job reports.
+      - if: ${{ !cancelled() && matrix.part == 'plan-workflow-setups-approved' }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          project: INFRA
+          outcomes: |
+            deep-hold-approved=${{ steps.deep-hold.outcome }}
+            deep-violate-approved-attestedMerge=${{ steps.deep-violate-attestedMerge.outcome }}
+            deep-violate-approved-onlyAllowedStarts=${{ steps.deep-violate-onlyAllowedStarts.outcome }}
+            deep-violate-approved-oneRetroPerMerge=${{ steps.deep-violate-oneRetroPerMerge.outcome }}
+            deep-violate-approved-completion=${{ steps.deep-violate-completion.outcome }}
+            deep-violate-approved-noSilentStuck=${{ steps.deep-violate-noSilentStuck.outcome }}
+            family-hold-approved=${{ steps.family-hold.outcome }}
+            family-violate-approved-completion=${{ steps.family-violate-completion.outcome }}
+      - if: ${{ !cancelled() && matrix.part == 'plan-workflow-setups-variant' }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          project: INFRA
+          outcomes: |
+            deep-hold-variant=${{ steps.deep-hold.outcome }}
+            deep-violate-variant-oneRetroPerMerge=${{ steps.deep-violate-oneRetroPerMerge.outcome }}
+            deep-violate-variant-completion=${{ steps.deep-violate-completion.outcome }}
+            family-hold-variant=${{ steps.family-hold.outcome }}
+      - if: ${{ !cancelled() && matrix.part == 'plan-workflow-setups-variant2' }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          project: INFRA
+          outcomes: |
+            deep-hold-variant2=${{ steps.deep-hold.outcome }}
+            family-hold-variant2=${{ steps.family-hold.outcome }}
+      - if: ${{ !cancelled() && startsWith(matrix.part, 'plan-workflow-shard-') }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          project: INFRA
+          outcomes: |
+            shard-${{ env.TEXT }}-${{ env.SHARD }}=${{ steps.shard.outcome }}
+      - if: ${{ !cancelled() && startsWith(matrix.part, 'plan-workflow-corpus-') }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          project: INFRA
+          outcomes: |
+            corpus-${{ env.PLAN }}-${{ env.TEXT }}=${{ steps.corpus.outcome }}
+      - if: ${{ !cancelled() && matrix.part == 'plan-workflow-simulator-approved' }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          project: INFRA
+          outcomes: |
+            sim-hold-approved=${{ steps.sim-hold.outcome }}
+            sim-violate-approved-attestedMerge=${{ steps.sim-violate-attestedMerge.outcome }}
+            sim-violate-approved-onlyAllowedStarts=${{ steps.sim-violate-onlyAllowedStarts.outcome }}
+            sim-violate-approved-oneRetroPerMerge=${{ steps.sim-violate-oneRetroPerMerge.outcome }}
+            sim-violate-approved-completion=${{ steps.sim-violate-completion.outcome }}
+            sim-violate-approved-noSilentStuck=${{ steps.sim-violate-noSilentStuck.outcome }}
+      - if: ${{ !cancelled() && matrix.part == 'plan-workflow-simulator-variant' }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          project: INFRA
+          outcomes: |
+            sim-hold-variant=${{ steps.sim-hold.outcome }}
+            sim-violate-variant-onlyAllowedStarts=${{ steps.sim-violate-onlyAllowedStarts.outcome }}
+            sim-violate-variant-oneRetroPerMerge=${{ steps.sim-violate-oneRetroPerMerge.outcome }}
+            sim-violate-variant-completion=${{ steps.sim-violate-completion.outcome }}
+      - if: ${{ !cancelled() && matrix.part == 'plan-workflow-simulator-variant2' }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          project: INFRA
+          outcomes: |
+            sim-hold-variant2=${{ steps.sim-hold.outcome }}

@@ -19,21 +19,25 @@ checked against the daemon's Go code.
 
 R4 and R6 of the issue's spec run the model as ordinary CI jobs, each check a step that runs a checker's own command:
 the fast check, `ci.yaml`'s job `model-plan-workflow`, which each pull request that changes this directory or a file of
-its jobs waits for, and the deeper run, off the merge path, the job `formal-models-deep` of the same shared file, which
-`ci.yaml`'s job of that id calls ("The deep run's parts", below). The fast check is one job of
+its jobs waits for, and the deeper run, off the merge path, the model's parts of the job `formal-models-deep` of the
+same shared file, which `ci.yaml`'s job of that id calls ("The deep run's parts", below). The fast check is one job of
 `.github/workflows/ci-job-models.yaml`, which every model's jobs share, keyed by its caller's id: `model-plan-workflow`,
 in six legs, `checks`, `approved`, `variant`, `variant2` and `witnesses`, which run Quint, and `gen`, which runs the
-generators' tests and typecheck. GitHub names each leg's check run `model-plan-workflow / model-plan-workflow (<leg>)`,
-the leg being the matrix's one value, and the declarations' `test.job` names `model-plan-workflow / model-plan-workflow`,
-without the leg. Each check is a step whose id is its check id, the `<check>` of the selector `plan-workflow <check>`,
-and each leg reports its own checks' step outcomes to Dispatch.
+generators' tests and typecheck. `gen` is a leg of this job rather than the job of a caller of its own in `ci.yaml`,
+which keeps its room, about 411 bytes a caller, for other models' callers. GitHub names each leg's check run
+`model-plan-workflow / model-plan-workflow (<leg>)`, the leg being the matrix's one value, and the declarations'
+`test.job` names `model-plan-workflow / model-plan-workflow`, without the leg. Each check is a step whose id is its
+check id, the `<check>` of the selector `plan-workflow <check>`, and each leg reports its own checks' step outcomes to
+Dispatch.
 
 These are the legs' commands, run from the repository's root with Bun and the pinned Quint
 (`.github/actions/install-model-tools/install.sh <tools dir>` installs it and prints `QUINT` and the other settings to
-export). Every Quint run has the seed `0x6542`, 2,000 samples and 30 steps. Quint exits 1 for a violation and for an
-error alike, so each run writes `--out <file>` and its step passes only on the `status` that `jq -r .status <file>`
-reads: `ok` for a run that must hold, `violation` for a run that must break; the step also writes `--out-itf` and prints
-the counterexample's states from it. Only the TLC part of one step runs Java.
+export; `tests/models/README.md`, "Run a model"). Each Quint step is one call of `.github/scripts/quint-check.sh` from
+the model's directory, whose header says what each kind runs and passes on: Quint exits 1 for a violation and for an
+error alike, so the script reads the `status` of Quint's `--out` JSON, and `hold` passes only on `ok`, `violate` only
+on `violation`; on a violation it prints the trace's states and keeps the trace under `$RUNNER_TEMP/traces`. Every
+simulator run has the seed `0x6542`, 2,000 samples and 30 steps, and every test run one sample. Only the TLC half of
+one step runs Java.
 
 ```text
 # leg gen: the generators' tests and their types
@@ -43,34 +47,55 @@ bunx tsc --noEmit -p tests/models/plan-workflow
 cd tests/models/plan-workflow
 # leg checks: the typecheck of each main module; the tests: the plan form, the witnesses and the findings, the planted
 # faults, the planted faults under the deeper run's reduction, and the shape of the corpus plan the fast check holds
-$QUINT typecheck plan_workflow.qnt
-$QUINT typecheck deep.qnt
-$QUINT typecheck sim_deep.qnt
-$QUINT test workflow_test.qnt --seed 0x6542 --max-samples 1
-$QUINT test faults_test.qnt --seed 0x6542 --max-samples 1
-$QUINT test faults_deep_test.qnt --seed 0x6542 --max-samples 1
-$QUINT test corpus/INFRA-1232-normal.qnt --seed 0x6542 --max-samples 1
+../../../.github/scripts/quint-check.sh typecheck plan_workflow.qnt
+../../../.github/scripts/quint-check.sh typecheck deep.qnt
+../../../.github/scripts/quint-check.sh typecheck sim_deep.qnt
+../../../.github/scripts/quint-check.sh test workflow_test.qnt --seed 0x6542 --samples 1
+../../../.github/scripts/quint-check.sh test faults_test.qnt --seed 0x6542 --samples 1
+../../../.github/scripts/quint-check.sh test faults_deep_test.qnt --seed 0x6542 --samples 1
+../../../.github/scripts/quint-check.sh test corpus/INFRA-1232-normal.qnt --seed 0x6542 --samples 1
 # legs approved, variant and variant2, on the text's own module, fast_<text>.qnt: the hold properties together with each
 # violate property this run keeps in the text (the table below), which must hold (ok)
-$QUINT run fast_<text>.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariants attestedDone noOwnPass \
-  oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable \
-  completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases \
-  <each violate property kept in the text> --out <file> --out-itf <trace file>
+../../../.github/scripts/quint-check.sh hold fast_<text>.qnt --seed 0x6542 --samples 2000 --steps 30 attestedDone \
+  noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone \
+  restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures \
+  measureDecreases <each violate property kept in the text>
 # and each violate property this run breaks in the text, alone, which must break (violation)
-$QUINT run fast_<text>.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant <property> \
-  --out <file> --out-itf <trace file>
-# completion in the variant, where the simulator gives ok: TLC, with the settings install.sh --java prints
-PATH="$JAVA_HOME/bin:$PATH" $QUINT verify fast_variant.qnt --backend=tlc --invariant completion --out <file>
+../../../.github/scripts/quint-check.sh violate fast_<text>.qnt --seed 0x6542 --samples 2000 --steps 30 <property>
+# completion in the variant, where the simulator gives ok, so TLC decides: with the settings install.sh --java prints,
+# after the step "Start the pinned Apalache server" (below)
+../../../.github/scripts/quint-check.sh violate fast_variant.qnt --seed 0x6542 --samples 2000 --steps 30 --tlc-fallback \
+  completion
 # leg witnesses: each witness's negation on the fast check's module, which must break (violation)
-$QUINT run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(<witness>)' --out <file>
+../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(<witness>)'
 ```
+
+The variant leg runs Java and the pinned Apalache server for the TLC half of `violate-variant-completion`: its step
+"Start the pinned Apalache server", whose lines are the fixture's step of that name (`tests/models/fixture/README.md`,
+"Run it"), starts the server on `localhost:8822` after the install, and Quint's transpile uses it, where a server Quint
+started itself would write its log into the TLA+ that Quint prints. With `--tlc-fallback`, where the simulator gives
+`ok`, the script transpiles `fast_variant.qnt` with `--invariant completion`, runs TLC's own command on it with a heap of
+12G and 4 workers, passes only on TLC's exit 12, an invariant broken, and keeps TLC's trace at
+`$RUNNER_TEMP/traces/fast_variant-violate-completion-tlc.json`. In a pod, which holds no JDK, it refuses with exit 2
+there.
+
+Each leg's `timeout-minutes` is its checker steps' time in an issue pod of 2 CPUs on 2026-12-07, which is about 2.5
+times GitHub's runner's (106.3 s on the runner for checks the pod ran in 215 to 285 s), rounded up to the minute, and 2
+minutes for the checkout and the install of Quint (3 with Java), until GitHub's own times set it again: `checks` 6, the
+typechecks 63.9 s and the tests 166.2 s; `approved` 5, the hold run 46.2 s and the five violate runs 94.6 s; `variant` 9,
+the hold run 34.8 s and the simulator's runs of the two it breaks 46.8 s, and 4 minutes for the TLC half of
+`completion`, which no pod runs (on GitHub's runner at `16be535f` a violate run's TLC took 50.4 s at most and a
+transpile 35.6 s, "The two runs", 3.6 minutes at 2.5 times); `variant2` 3, the hold run 29.9 s; `witnesses` 10, the 23
+runs of 16.4 s to 23.4 s each, 432.7 s; `gen` 5, the tests 9.3 s and the typecheck 2.1 s, and a frozen Bun install that
+took 86.83 s at most in the seven days to 2026-12-03 (`.github/ci-notes/ci.md`, "The Claude Envoy frozen Bun install
+budget").
 
 Which `violate` properties each text's leg breaks and which it keeps is this run's own result at its seed and bounds:
 
 | Leg | Breaks (each alone, `violation`) | Keeps (in the hold run, `ok`) | Measured by |
 | --- | --- | --- | --- |
 | `approved` | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | none | the simulator on `fast_approved.qnt` in the issue pod on 2026-12-07, seed `0x6542`, 2,000 samples, 30 steps: each run alone gave `violation` |
-| `variant` | `oneRetroPerMerge`, `completion` | `attestedMerge`, `onlyAllowedStarts`, `noSilentStuck` | the simulator on `fast_variant.qnt`, the same seed and bounds: `oneRetroPerMerge` gave `violation`, the three kept ones `ok` each alone and `ok` with the hold properties; `completion` gave `ok` there (and at 10,000 samples), and TLC breaks it on the setup `done-target-restart-variant` (dispatch://INFRA-6542/artifact/report-md@v3, "ci, variant"), so its step runs TLC where the simulator gives `ok` and passes only on TLC's `violation` |
+| `variant` | `oneRetroPerMerge`, `completion` | `attestedMerge`, `onlyAllowedStarts`, `noSilentStuck` | the simulator on `fast_variant.qnt`, the same seed and bounds: `oneRetroPerMerge` gave `violation`, the three kept ones `ok` each alone and `ok` with the hold properties; `completion` gave `ok` there (and at 10,000 samples), and TLC breaks it on the setup `done-target-restart-variant` (dispatch://INFRA-6542/artifact/report-md@v3, "ci, variant"), so its step passes `--tlc-fallback`, and passes only on TLC's exit 12 where the simulator gives `ok` |
 | `variant2` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the simulator on `fast_variant2.qnt`, the same seed and bounds: each gave `ok` alone and with the hold properties |
 
 Each of the 23 witnesses is reached in the simulator.
@@ -92,10 +117,18 @@ MODELS_JAVA=1 bun tests/models/plan-workflow/gen/deadends.ts [--budget SECONDS]
 
 ### The deep run's parts
 
-The deep run is the job `formal-models-deep` of `.github/workflows/ci-job-models.yaml`, keyed by its caller's id,
-which a `formal-models-deep` dispatch of `ci.yaml` runs (dispatch://INFRA-6551 adds the caller). It runs in 44 legs,
-one for each part, and GitHub names each leg's check run `formal-models-deep / formal-models-deep (<part>, <text>, …)`,
-with the leg's matrix values:
+The deep run is the model's 47 parts, each a leg of the job `formal-models-deep` of
+`.github/workflows/ci-job-models.yaml`, which every model's deep parts share, keyed by its caller's id. `ci.yaml`'s job of
+that id runs it on the daily schedule and on a deep dispatch, `gh workflow run ci.yaml --ref <branch> -f
+formal-models-deep=true -f formal-models-models=plan-workflow`, and no merge waits for it. GitHub names each leg's check
+run `formal-models-deep / formal-models-deep (<part>)`, the part being the matrix's one value. A part's name is
+`plan-workflow-setups-<text>`, `plan-workflow-shard-<text>-<shard>`, `plan-workflow-corpus-<plan>-<text>` or
+`plan-workflow-simulator-<text>`: the leg's step "Read the plan-workflow part's kind, text, shard, plan and
+properties" reads them off it into the environment (`KIND`, `TEXT`, `SHARD`, `PLAN`), for the steps after it and for
+the check ids of the leg's report, and leaves `KIND` empty where the install failed, so that each check step, which
+tests it, reads `skipped` there. The job's matrix includes the 47 parts where its `models` input is empty or names
+`plan-workflow`, by the test that its `exclude` entries apply to the other models' parts: 47 such entries would take
+the file past the 64,000 bytes that `.github/scripts/check-workflow-files.sh` allows. The parts:
 
 - **setups**, one leg for each text: TLC on `deep_<text>.qnt`, which is `deep.qnt` with `TEXTS` and `SETUPS` cut to
   the text, then on `family_1232_<text>.qnt`, INFRA-1232 normal alone at the family's bounds (bound as `renderShardMain`
@@ -105,10 +138,10 @@ with the leg's matrix values:
   break of the family; a trace at the wider bounds of `deep_<text>.qnt` is a result of its own, at its own bounds.
 - **shard**, 32 legs: shard 0 to 15 of `ci_shape_1232` in 16, in `approved` and in `variant2`, each written by the leg
   before its one TLC run on `shards/<text>_<shard>.qnt`.
-- **corpus**, six legs: INFRA-4681 normal and INFRA-3193 normal, the corpus plans other than INFRA-1232 normal whose
-  TLC run of the `hold` properties alone ended in both texts measured (corpus README, "The modules that check each
-  plan"), in each text: TLC on `corpus_INFRA_<n>_normal_<text>.qnt`, the plan alone at the family's bounds, as the
-  implementer's measurement modules bound it.
+- **corpus**, nine legs: INFRA-4681 normal, INFRA-3193 normal and INFRA-3585 normal, the corpus plans other than
+  INFRA-1232 normal whose TLC run of the `hold` properties alone ended in each text measured (corpus README, "The modules
+  that check each plan", and the table below), in each text: TLC on `corpus_INFRA_<n>_normal_<text>.qnt`, the plan
+  alone at the family's bounds, as the implementer's measurement modules bound it.
 - **simulator**, one leg for each text: Quint's simulator on `sim_deep_<text>.qnt`, which is `sim_deep.qnt` with
   `TEXTS` and `SETUPS` cut to the text, at seed `0x6542`, 2,000 samples and 60 steps, the bounds of the deep
   simulator's run of `sim_deep.qnt` at `16be535f` (the manifest entry's `depths.deep.simulate`).
@@ -116,43 +149,58 @@ with the leg's matrix values:
 Each part runs, for each text it checks, one run of the 16 `hold` properties with the `violate` properties that the
 part keeps there, which must hold, and only in the setups' and the simulator's parts, one run of each `violate` property
 that the part breaks there, alone, which must break; a shard and a corpus part run no property alone. Each list of
-properties is in one place: the job's `env:` (`HOLDS`, and `DEEP_KEEPS`, `FAMILY_KEEPS`, `CORPUS_KEEPS` and
-`SIM_KEEPS` for each text), and for a shard `SHARD_HOLDS` and `SHARD_KEEPS` of `gen/families.ts`, which the shard's
-main module declares and its step passes whole. Each violate step runs where its part's list keeps no such property,
-and each leg's report to Dispatch lists its own checks. Each leg's `timeout-minutes` is provisional, 360 for a TLC leg
-and 60 for the simulator's, until the dispatch on the issue's branch measures each part.
+properties is in one place: the `env:` of that step (`HOLDS`, and `DEEP_KEEPS`, `FAMILY_KEEPS`, `CORPUS_KEEPS` and
+`SIM_KEEPS`, each a JSON map from the text to what the part keeps in it), which writes each list for the part's text
+into the environment of the steps after it. They are not the job's `env:`, which would reach the go command of the
+airlock's fuzz part that the job's gate pins whole (`.github/scripts/check-ci-filters.sh`, rule 5). For a shard,
+`SHARD_HOLDS` and `SHARD_KEEPS` of `gen/families.ts` are the lists, which the shard's main module declares and its step
+passes whole. Each violate step runs where its part's list keeps no such property, and each leg's report to Dispatch
+lists its own checks. Each leg's `timeout-minutes` is provisional until a deep dispatch on the issue's branch measures
+each part: 360, GitHub's limit for a job, for a TLC part (a shard of `variant2` took TLC up to 68 minutes in a build
+Job of 4 CPUs), and 60 for the simulator's. `plan-workflow-corpus-INFRA-3585-normal-variant` takes 360 for another
+reason, which the job's map names it for: its TLC run took 18,132.3 s in a build Job, about 13,200 to 14,300 s on
+GitHub's runner, which takes 0.73 to 0.79 of a build Job's time (dispatch://INFRA-6542/spec at version 26, Design), and
+a part whose doubled time passes GitHub's 6-hour limit for a job takes the limit itself
+(dispatch://INFRA-6542/comment/ed03ce48-481d-459c-9428-c151ae7016ee), about 1.5 times its time there.
 
-`tlc.sh` is one TLC run: it transpiles the main module once (`quint compile --target=tlaplus --main <module>
---invariant true`), writes a wrapper and its `.cfg` with one `INVARIANT` line for each property, so that TLC names the
-property that broke, and runs Apalache's TLC with `-deadlock` and `-dumpTrace json <trace file>`. It passes only on the
-result it is given: TLC's exit status 0 for `hold`, 12 (a safety violation) for `violation`; any other status fails.
-On a violation the trace is in the log and in the trace file, in a job `$RUNNER_TEMP/traces/<check id>.json`; the
-leg's last upload keeps that directory as the artifact `trace-<part>-<text>-<shard or plan>-<attempt>` (the setups'
-legs, which have neither, `trace-setups-<text>--<attempt>`), so a leg's broken checks are one artifact, a file for each.
-It prints the commands, the module, the properties, the count of distinct states and the time. Like `gen/deadends.ts`,
-it runs only with `MODELS_JAVA=1` and the settings that `install.sh --java <tools dir>` prints, in CI or in a build
-Job, never in a development pod. These are the legs' commands, from the model's directory:
+Each TLC step is one call of the `tlc` kind of `.github/scripts/quint-check.sh`, TLC's own command: it transpiles the
+main module once (`quint compile --target=tlaplus --main <module> --invariant true`) through the pinned Apalache server
+that the leg's step "Start the pinned Apalache server" starts before the TLC steps, writes a wrapper and its `.cfg` with
+one `INVARIANT` line for each property, so that TLC names the property that broke, and runs Apalache's TLC with
+`-deadlock` and `-dumpTrace json <trace file>`, with a heap of 12G and 4 workers. It passes only on TLC's exit status 0
+for `hold` and 12 (an invariant broken) for `violation`; any other status fails, and the script names it. On a violation
+the trace is in the log and in the trace file, `$RUNNER_TEMP/traces/<check id>.json`; a simulator step keeps its
+trace in that directory too, by module, property and seed (the script's header). The leg's last upload keeps the
+directory as the artifact `trace-<part>-<attempt>`, so a leg's broken checks are one artifact, a file for each. The
+`tlc` kind runs only with the settings that `install.sh --java <tools dir>` prints, in CI or in a build Job; in a
+development pod, which holds no JDK, it refuses with exit 2. These are the parts' commands, from the model's directory:
 
 ```text
-# leg setups: the one run of deep_<text>.qnt, which must hold, then each violate property it breaks, alone
-./tlc.sh hold deep_<text>.qnt <trace file> attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays \
-  noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures \
-  oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases <each violate property kept in the text>
-./tlc.sh violation deep_<text>.qnt <trace file> <property>
+# part setups: the one run of deep_<text>.qnt, which must hold, then each violate property it breaks, alone
+../../../.github/scripts/quint-check.sh tlc hold deep_<text>.qnt "$RUNNER_TEMP/traces/deep-hold-<text>.json" \
+  attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone \
+  closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures \
+  attestedMergeOnFixtures measureDecreases <each violate property kept in the text>
+../../../.github/scripts/quint-check.sh tlc violation deep_<text>.qnt \
+  "$RUNNER_TEMP/traces/deep-violate-<text>-<property>.json" <property>
 # and the same at the family's bounds
-./tlc.sh hold family_1232_<text>.qnt <trace file> <the 16 hold properties> <each violate property kept in the text>
-./tlc.sh violation family_1232_<text>.qnt <trace file> <property>
-# leg shard: write the shard (from the repository's root), then one run of every property its main module declares
+../../../.github/scripts/quint-check.sh tlc hold family_1232_<text>.qnt "$RUNNER_TEMP/traces/family-hold-<text>.json" \
+  <the 16 hold properties> <each violate property kept in the text>
+../../../.github/scripts/quint-check.sh tlc violation family_1232_<text>.qnt \
+  "$RUNNER_TEMP/traces/family-violate-<text>-<property>.json" <property>
+# part shard: write the shard (from the repository's root), then one run of every property its main module declares
 bun tests/models/plan-workflow/gen/families.ts shards ci_shape_1232 16 <shard>
-./tlc.sh hold shards/<text>_<shard>.qnt <trace file> \
-  $(sed -n 's/^  val \([A-Za-z]*\) = wf::.*/\1/p' shards/<text>_<shard>.qnt)
-# leg corpus: one run, which must hold
-./tlc.sh hold corpus_INFRA_<n>_normal_<text>.qnt <trace file> <the 16 hold properties> <each violate property kept>
-# leg simulator: the one run, which must give ok, then each violate property it breaks, alone, which must give violation
-$QUINT run sim_deep_<text>.qnt --seed 0x6542 --max-samples 2000 --max-steps 60 --invariants <the 16 hold properties> \
-  <each violate property kept in the text> --out <file> --out-itf <trace file>
-$QUINT run sim_deep_<text>.qnt --seed 0x6542 --max-samples 2000 --max-steps 60 --invariant <property> \
-  --out <file> --out-itf <trace file>
+module=shards/<text>_<shard>.qnt
+mapfile -t properties < <(sed -n 's/^  val \([A-Za-z]*\) = wf::.*/\1/p' "$module")
+../../../.github/scripts/quint-check.sh tlc hold "$module" "$RUNNER_TEMP/traces/shard-<text>-<shard>.json" \
+  "${properties[@]}"
+# part corpus: one run, which must hold
+../../../.github/scripts/quint-check.sh tlc hold corpus_INFRA_<n>_normal_<text>.qnt \
+  "$RUNNER_TEMP/traces/corpus-INFRA-<n>-normal-<text>.json" <the 16 hold properties> <each violate property kept>
+# part simulator: the one run, which must give ok, then each violate property it breaks, alone, which must give violation
+../../../.github/scripts/quint-check.sh hold sim_deep_<text>.qnt --seed 0x6542 --samples 2000 --steps 60 \
+  <the 16 hold properties> <each violate property kept in the text>
+../../../.github/scripts/quint-check.sh violate sim_deep_<text>.qnt --seed 0x6542 --samples 2000 --steps 60 <property>
 ```
 
 Which `violate` properties each part breaks and keeps in each text is that run's own result at its bounds (the shards'
@@ -160,43 +208,44 @@ and the corpus' by the rule of dispatch://INFRA-6542/spec at version 26, Design,
 
 | Part and module | Text | Breaks (each alone, `violation`) | Keeps (in the one run, `ok`) | Measured by |
 | --- | --- | --- | --- | --- |
-| setups, `deep_approved.qnt` | `approved` | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | none | `tlc.sh` on TLC, build Job `infra6542-setups-approved-88sw5` at `0fdebe00` (branch `infra-6542-measure2`): the `hold` run held over 110,855 states in 83 s, and each `violate` run broke (388 to 27,501 states, 2 to 21 s), each with its `-dumpTrace json` file |
+| setups, `deep_approved.qnt` | `approved` | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | none | TLC, build Job `infra6542-setups-approved-88sw5` at `0fdebe00` (branch `infra-6542-measure2`), through that commit's script of one TLC run, whose run the `tlc` kind of `quint-check.sh` makes with the same arguments: the `hold` run held over 110,855 states in 83 s, and each `violate` run broke (388 to 27,501 states, 2 to 21 s), each with its `-dumpTrace json` file |
 | setups, `deep_variant.qnt` | `variant` | `oneRetroPerMerge`, `completion` | `attestedMerge`, `onlyAllowedStarts`, `noSilentStuck` | the same, build Job `infra6542-setups-variant-c8dlf`: the `hold` run held over 104,959 states in 89 s; `onlyAllowedStarts` alone held over the same 104,959 states, since no variant setup reaches finding 1; `oneRetroPerMerge` and `completion` broke, each with its trace |
 | setups, `deep_variant2.qnt` | `variant2` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the same, build Job `infra6542-setups-variant2-hrxjh`: the `hold` run held over 45,363 states in 45 s |
-| setups, `family_1232_approved.qnt` | `approved` | `completion` | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `noSilentStuck` | TLC, exhaustive (dispatch://INFRA-6542/comment/052607c6-6b92-4f6a-b8e1-66c0bd59761c), and `tlc.sh` in build Job `infra6542-setups-approved-88sw5`: the `hold` run held and `completion` alone broke, with its trace |
-| setups, `family_1232_variant.qnt` | `variant` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | TLC, exhaustive, as above, and `tlc.sh` in build Job `infra6542-setups-variant-c8dlf`: the `hold` run held over 21,640 states in 20 s |
-| setups, `family_1232_variant2.qnt` | `variant2` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | TLC, exhaustive, as above, and `tlc.sh` in build Job `infra6542-setups-variant2-hrxjh`: the `hold` run held over 21,640 states in 21 s |
+| setups, `family_1232_approved.qnt` | `approved` | `completion` | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `noSilentStuck` | TLC, exhaustive (dispatch://INFRA-6542/comment/052607c6-6b92-4f6a-b8e1-66c0bd59761c), and TLC as above in build Job `infra6542-setups-approved-88sw5`: the `hold` run held and `completion` alone broke, with its trace |
+| setups, `family_1232_variant.qnt` | `variant` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | TLC, exhaustive, as above, and TLC as above in build Job `infra6542-setups-variant-c8dlf`: the `hold` run held over 21,640 states in 20 s |
+| setups, `family_1232_variant2.qnt` | `variant2` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | TLC, exhaustive, as above, and TLC as above in build Job `infra6542-setups-variant2-hrxjh`: the `hold` run held over 21,640 states in 21 s |
 | shard, `shards/approved_<n>.qnt` | `approved` | none alone | not measured yet | the shards' build Jobs measure which `violate` properties every shard of the text keeps; each shard's one run checks those that `SHARD_KEEPS` of `gen/families.ts` names for the text |
 | shard, `shards/variant2_<n>.qnt` | `variant2` | none alone | not measured yet | as above |
-| corpus, `corpus_INFRA_4681_normal_approved.qnt`, `corpus_INFRA_3193_normal_approved.qnt` | `approved` | none alone | none | the text's kept set ("Findings"), which a corpus part keeps; TLC's run of the `hold` properties held on each plan alone (corpus README) |
-| corpus, `corpus_INFRA_4681_normal_variant.qnt`, `corpus_INFRA_3193_normal_variant.qnt` | `variant` | none alone | `attestedMerge`, `noSilentStuck` | as above |
-| corpus, `corpus_INFRA_4681_normal_variant2.qnt`, `corpus_INFRA_3193_normal_variant2.qnt` | `variant2` | none alone | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | as above |
+| corpus, `corpus_INFRA_4681_normal_approved.qnt`, `corpus_INFRA_3193_normal_approved.qnt`, `corpus_INFRA_3585_normal_approved.qnt` | `approved` | none alone | none | the text's kept set ("Findings"), which a corpus part keeps; TLC's run of the `hold` properties held on each plan alone (corpus README); on INFRA-3585 normal, the 16 `hold` properties held over 903,040 states in 885.7 s in TLC on a build Job of 4 CPUs, `infra6542-m3585n-approved-xqp7k`, from the throwaway commit `89909839` |
+| corpus, `corpus_INFRA_4681_normal_variant.qnt`, `corpus_INFRA_3193_normal_variant.qnt`, `corpus_INFRA_3585_normal_variant.qnt` | `variant` | none alone | `attestedMerge`, `noSilentStuck` | as above; on INFRA-3585 normal, over 12,616,586 states in 18,132.3 s, build Job `infra6542-m3585n-variant-2qhhq`. So its leg's `timeout-minutes` is 360, GitHub's limit for a job: GitHub's runner takes 0.73 to 0.79 of a build Job's time (dispatch://INFRA-6542/spec at version 26, Design), about 13,200 to 14,300 s here, and a part whose doubled time passes 6 hours takes the limit itself, about 1.5 times its time (dispatch://INFRA-6542/comment/ed03ce48-481d-459c-9428-c151ae7016ee) |
+| corpus, `corpus_INFRA_4681_normal_variant2.qnt`, `corpus_INFRA_3193_normal_variant2.qnt`, `corpus_INFRA_3585_normal_variant2.qnt` | `variant2` | none alone | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | as above; on INFRA-3585 normal, over 12,616,586 states in 11,276.7 s, build Job `infra6542-m3585n-variant2-bcdd4` |
 | simulator, `sim_deep_approved.qnt` | `approved` | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | none | provisional, as the setups' part |
 | simulator, `sim_deep_variant.qnt` | `variant` | `onlyAllowedStarts`, `oneRetroPerMerge`, `completion` | `attestedMerge`, `noSilentStuck` | provisional, as above |
 | simulator, `sim_deep_variant2.qnt` | `variant2` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | provisional, as above |
 
-Each check id the job reports, the `<check>` of the selector `plan-workflow <check>`, built in each leg's report from
-its matrix values:
+Each part's name and the check ids its leg reports, the `<check>` of the selector `plan-workflow <check>`, built in the
+leg's report from the text, shard and plan that the part's name gives:
 
-| Leg | Check ids |
+| Part | Check ids |
 | --- | --- |
-| setups, `approved` | `deep-hold-approved`, `deep-violate-approved-attestedMerge`, `deep-violate-approved-onlyAllowedStarts`, `deep-violate-approved-oneRetroPerMerge`, `deep-violate-approved-completion`, `deep-violate-approved-noSilentStuck`, `family-hold-approved`, `family-violate-approved-completion` |
-| setups, `variant` | `deep-hold-variant`, `deep-violate-variant-oneRetroPerMerge`, `deep-violate-variant-completion`, `family-hold-variant` |
-| setups, `variant2` | `deep-hold-variant2`, `family-hold-variant2` |
-| shard, `approved`, `<n>` for each n of 0 to 15 | `shard-approved-<n>` |
-| shard, `variant2`, `<n>` for each n of 0 to 15 | `shard-variant2-<n>` |
-| corpus, INFRA-4681 normal, each text | `corpus-INFRA-4681-normal-approved`, `corpus-INFRA-4681-normal-variant`, `corpus-INFRA-4681-normal-variant2` |
-| corpus, INFRA-3193 normal, each text | `corpus-INFRA-3193-normal-approved`, `corpus-INFRA-3193-normal-variant`, `corpus-INFRA-3193-normal-variant2` |
-| simulator, `approved` | `sim-hold-approved`, `sim-violate-approved-attestedMerge`, `sim-violate-approved-onlyAllowedStarts`, `sim-violate-approved-oneRetroPerMerge`, `sim-violate-approved-completion`, `sim-violate-approved-noSilentStuck` |
-| simulator, `variant` | `sim-hold-variant`, `sim-violate-variant-onlyAllowedStarts`, `sim-violate-variant-oneRetroPerMerge`, `sim-violate-variant-completion` |
-| simulator, `variant2` | `sim-hold-variant2` |
+| `plan-workflow-setups-approved` | `deep-hold-approved`, `deep-violate-approved-attestedMerge`, `deep-violate-approved-onlyAllowedStarts`, `deep-violate-approved-oneRetroPerMerge`, `deep-violate-approved-completion`, `deep-violate-approved-noSilentStuck`, `family-hold-approved`, `family-violate-approved-completion` |
+| `plan-workflow-setups-variant` | `deep-hold-variant`, `deep-violate-variant-oneRetroPerMerge`, `deep-violate-variant-completion`, `family-hold-variant` |
+| `plan-workflow-setups-variant2` | `deep-hold-variant2`, `family-hold-variant2` |
+| `plan-workflow-shard-approved-<n>`, for each n of 0 to 15 | `shard-approved-<n>` |
+| `plan-workflow-shard-variant2-<n>`, for each n of 0 to 15 | `shard-variant2-<n>` |
+| `plan-workflow-corpus-INFRA-4681-normal-<text>`, for each text | `corpus-INFRA-4681-normal-approved`, `corpus-INFRA-4681-normal-variant`, `corpus-INFRA-4681-normal-variant2` |
+| `plan-workflow-corpus-INFRA-3193-normal-<text>`, for each text | `corpus-INFRA-3193-normal-approved`, `corpus-INFRA-3193-normal-variant`, `corpus-INFRA-3193-normal-variant2` |
+| `plan-workflow-corpus-INFRA-3585-normal-<text>`, for each text | `corpus-INFRA-3585-normal-approved`, `corpus-INFRA-3585-normal-variant`, `corpus-INFRA-3585-normal-variant2` |
+| `plan-workflow-simulator-approved` | `sim-hold-approved`, `sim-violate-approved-attestedMerge`, `sim-violate-approved-onlyAllowedStarts`, `sim-violate-approved-oneRetroPerMerge`, `sim-violate-approved-completion`, `sim-violate-approved-noSilentStuck` |
+| `plan-workflow-simulator-variant` | `sim-hold-variant`, `sim-violate-variant-onlyAllowedStarts`, `sim-violate-variant-oneRetroPerMerge`, `sim-violate-variant-completion` |
+| `plan-workflow-simulator-variant2` | `sim-hold-variant2` |
 
 ### The modules of R4's two runs
 
 | R4's run | Module | Its setups |
 | --- | --- | --- |
 | the fast check, the only model check a merge waits for | `plan_workflow.qnt`, module `plan_workflow` (its typecheck and the witnesses), and `fast_approved.qnt`, `fast_variant.qnt` and `fast_variant2.qnt` (the hold and violate runs of each text), each `plan_workflow` with `TEXTS` and `SETUPS` cut to its one text | the three texts over the setups of `examples.qnt` (`FIXTURES` and `WITNESSES`), each with its own bounds, and the corpus plan INFRA-1232 normal (three tasks, five steps) with one failed report for each step and no other act of the environment or the owner; every move of Legion runs to quiescence (the scope `all`, see "Reductions") |
-| the deeper run, exhaustive | `deep.qnt`, module `deep` (its typecheck), and `deep_approved.qnt`, `deep_variant.qnt` and `deep_variant2.qnt` (the setups' part's TLC runs of each text), each `deep` with `TEXTS` and `SETUPS` cut to its one text | as `plan_workflow`, with one refused merge for each task and one defect on INFRA-1232 normal, and only the daemon's one-transaction chains and the moves with no daemon code yet run to quiescence (the scope `chains+uncoded`, which the daemon's future code must keep, see "Reductions"); INFRA-1232 normal alone at the family's bounds (`family_1232_<text>.qnt`); the shards of the family `ci_shape_1232` (see "The two runs"); and INFRA-4681 normal and INFRA-3193 normal each alone at the family's bounds (`corpus_INFRA_<n>_normal_<text>.qnt`) |
+| the deeper run, exhaustive | `deep.qnt`, module `deep` (its typecheck), and `deep_approved.qnt`, `deep_variant.qnt` and `deep_variant2.qnt` (the setups' part's TLC runs of each text), each `deep` with `TEXTS` and `SETUPS` cut to its one text | as `plan_workflow`, with one refused merge for each task and one defect on INFRA-1232 normal, and only the daemon's one-transaction chains and the moves with no daemon code yet run to quiescence (the scope `chains+uncoded`, which the daemon's future code must keep, see "Reductions"); INFRA-1232 normal alone at the family's bounds (`family_1232_<text>.qnt`); the shards of the family `ci_shape_1232` (see "The two runs"); and INFRA-4681 normal, INFRA-3193 normal and INFRA-3585 normal each alone at the family's bounds (`corpus_INFRA_<n>_normal_<text>.qnt`) |
 | the deeper run, simulator, twelve tasks and three levels of parts | `sim_deep.qnt`, module `sim_deep` (its typecheck), and `sim_deep_approved.qnt`, `sim_deep_variant.qnt` and `sim_deep_variant2.qnt` (the simulator's part's runs of each text), each `sim_deep` with `TEXTS` and `SETUPS` cut to its one text | every interleaving, every bound 1: the example plans of `examples.qnt`, every corpus plan and the 20 plans of `plans/sim12.qnt` (each with twelve tasks of steps and 24 steps, under sub-owners in up to three levels; a seeded sample: Quint typechecks the plans of a module at each start, and the 200 plans an earlier sample held cost about five minutes of each start in the pod), with the setups |
 
 ## Files
@@ -210,9 +259,8 @@ its matrix values:
 | `fast_approved.qnt`, `fast_variant.qnt`, `fast_variant2.qnt` | The fast check's module of each text alone: `plan_workflow.qnt` with `TEXTS` and `SETUPS` cut to that text, on which its hold run and its violate runs check that text's plans and setups only (see "Run it"). |
 | `deep_approved.qnt`, `deep_variant.qnt`, `deep_variant2.qnt` | The deep run's setups part, one module for each text: `deep.qnt` with `TEXTS` and `SETUPS` cut to that text, every other binding as `deep.qnt` has it (see "The deep run's parts"). |
 | `family_1232_approved.qnt`, `family_1232_variant.qnt`, `family_1232_variant2.qnt` | The setups part's run at the family's bounds, one module for each text: INFRA-1232 normal alone, bound as a shard's main module of `ci_shape_1232` is, so that each break of it is a break of the family. |
-| `corpus_INFRA_4681_normal_<text>.qnt`, `corpus_INFRA_3193_normal_<text>.qnt` | The deep run's corpus parts, one module for each plan and text (six): the corpus plan alone, with one failed report for each step, every other count 0 and the scope `chains+uncoded`, no setup and no witness. |
+| `corpus_INFRA_4681_normal_<text>.qnt`, `corpus_INFRA_3193_normal_<text>.qnt`, `corpus_INFRA_3585_normal_<text>.qnt` | The deep run's corpus parts, one module for each plan and text (nine): the corpus plan alone, with one failed report for each step, every other count 0 and the scope `chains+uncoded`, no setup and no witness. |
 | `sim_deep_approved.qnt`, `sim_deep_variant.qnt`, `sim_deep_variant2.qnt` | The deep run's simulator part, one module for each text: `sim_deep.qnt` with `TEXTS` and `SETUPS` cut to that text, every other binding as `sim_deep.qnt` has it. |
-| `tlc.sh` | One TLC run of the deep run, which its jobs and a build Job call alike: the transpile, the wrapper and its `.cfg`, TLC, the trace file, and a pass only on the expected result (see "The deep run's parts"; with `MODELS_JAVA=1`, in CI or in a build Job). |
 | `faults_deep_test.qnt` | `quint test`: one fixed-action test for each planted fault that breaks a property but `v-late-defect`, from its fixture under the deeper run's reading of the reduction (`chains+uncoded`), checking that `enabledWork` offers every act (see "Rules and planted faults"). |
 | `workflow_test.qnt`, `faults_test.qnt` | `quint test`: the plan form, each witness and each finding by fixed actions, and each planted fault by fixed actions, unreduced and reduced; and an act that the reduction's two scopes tell apart (`reduceScopeTest`). |
 | `corpus/` | The corpus of real plans, with its own README. |
@@ -603,13 +651,15 @@ step and its run, below ten runs. Every action is bounded by them, so every run 
   (`recordStep`) is a nondeterministic choice on reduced fixtures with `ciFails: 0` (the other 26 run once). At
   `--seed=0x6542 --max-samples=2000`, the 45 tests took 451 s (494 s wall). With `--max-samples 1`, Quint reported the
   45 tests passing in 16.6 s, 34.1 s of wall time, in the issue pod of 2 CPUs on 2026-12-07.
-- **The corpus.** INFRA-1232 normal is a plan of the fast check's module and of `deep.qnt`; INFRA-4681 normal and
-  INFRA-3193 normal each have a corpus part of the deep run, alone at the family's bounds ("The deep run's parts");
-  every plan is in the deeper run's simulator (`sim_deep.qnt`).
+- **The corpus.** INFRA-1232 normal is a plan of the fast check's module and of `deep.qnt`; INFRA-4681 normal,
+  INFRA-3193 normal and INFRA-3585 normal each have a corpus part of the deep run, alone at the family's bounds ("The
+  deep run's parts"); every plan is in the deeper run's simulator (`sim_deep.qnt`).
   With one failed report for each step, TLC's hold run ends, for the approved text and the variant, in 27 s and 35 s on
   INFRA-1232 normal, 95 s and 143 s on INFRA-4681 normal (two tasks, eight steps), 464 s and 1,237 s on INFRA-3193
   normal, and 839 s on INFRA-3585 normal's approved text; on every other text and plan it does not end within 1,800 s,
-  and the simulator checks it. In `plan_workflow.qnt` the simulator checks INFRA-1232 normal, `quint test` checks its
+  and the simulator checks it. With no time limit, the run of the 16 `hold` properties on INFRA-3585 normal ends in each
+  text, in 885.7 s, 18,132.3 s and 11,276.7 s (build Jobs of 4 CPUs from `89909839`; "The deep run's parts").
+  In `plan_workflow.qnt` the simulator checks INFRA-1232 normal, `quint test` checks its
   shape, and the deeper run's TLC stage (`deep.qnt`) holds it too. At `5c0d7582`, in `deep.qnt` the hold run took
   127 s; with INFRA-4681 normal or INFRA-3193 normal added it takes 1,113 s or 1,648 s, and with INFRA-3585 normal it
   does not end within 3,600 s ("Corpus plans that the deeper run's TLC stage does not hold", below).
@@ -668,14 +718,17 @@ property's result for each text, at the heads it names.
 ### Corpus plans that the deeper run's TLC stage does not hold
 
 R7 lets the simulator check a corpus plan only when the plan's check does not fit the deeper run. `deep.qnt` holds only
-INFRA-1232 normal of the corpus, and the corpus parts INFRA-4681 normal and INFRA-3193 normal alone, so `sim_deep.qnt`
-checks the other 11 plans by itself (dispatch://INFRA-6542/artifact/report-md, "Corpus plans in the deeper run's TLC
-stage", gives every run):
+INFRA-1232 normal of the corpus, and the corpus parts INFRA-4681 normal, INFRA-3193 normal and INFRA-3585 normal alone,
+so `sim_deep.qnt` checks the other 10 plans by itself (dispatch://INFRA-6542/artifact/report-md, "Corpus plans in the
+deeper run's TLC stage", gives every run):
 
 - **INFRA-4681 normal and INFRA-3193 normal.** Added to `deep.qnt` as two setups (both texts, one failed report for
   each step and every other bound 0), at `5c0d7582`, the hold run ends in 1,113 s (739,723 states) and 1,648 s
   (904,374 states). Alone, each ends (corpus README), so each is a corpus part of the deep run, alone in each text.
 - **INFRA-3585 normal.** Added the same way, the hold run does not end within 3,600 s (2,831,761 states by then).
+  Alone, its run of the 16 `hold` properties ends in each text (at `89909839`: 903,040 states in 885.7 s for the
+  approved text, 12,616,586 states in 18,132.3 s for the variant and in 11,276.7 s for the second variant), so it is a
+  corpus part of the deep run too, alone in each text.
 - **The other ten plans.** TLC's hold run does not end within 1,800 s, with one failed report for each step and every
   other bound 0, for at least one text, alone, with no fixture beside it (corpus/README.md gives the states).
 
@@ -752,10 +805,10 @@ form of the root spec at version 30 cannot say (dispatch://INFRA-6542/comment/f0
 
 The model's results are not in git. R2 and R6 have the jobs of R4 give each property's result for each text, with each
 counterexample's trace, in their logs, and report each check's result to Dispatch at the head it ran. The fast check's
-job and the deep run's job, `formal-models-deep` ("The deep run's parts"), are written, in
-`.github/workflows/ci-job-models.yaml`, the file that every model's jobs share and that dispatch://INFRA-6551's branch
-adds, with `ci.yaml`'s caller `formal-models-deep`: this tree waits for that branch, as the fast check does, and the
-jobs' report to Dispatch waits for the action's `outcomes` of dispatch://INFRA-6586. The deep run's parts have not run
-yet: the `formal-models-deep` dispatch on the issue's branch is their first run, which measures each part's time and the
-breaks that the table there marks provisional. dispatch://INFRA-6542/artifact/report-md holds the earlier measurements,
-each with the head and the build Job it comes from.
+job and the deep run's parts, legs of `formal-models-deep` ("The deep run's parts"), are in
+`.github/workflows/ci-job-models.yaml`, the file that every model's jobs share (dispatch://INFRA-6551), with `ci.yaml`'s
+callers `model-plan-workflow` and `formal-models-deep`, and each Quint and TLC step calls `.github/scripts/quint-check.sh`;
+the jobs' report to Dispatch waits for the action's `outcomes` of dispatch://INFRA-6586. The deep run's parts have not
+run yet: the `formal-models-deep` dispatch on the issue's branch is their first run, which measures each part's time and
+the breaks that the table there marks provisional. dispatch://INFRA-6542/artifact/report-md holds the earlier
+measurements, each with the head and the build Job it comes from.
