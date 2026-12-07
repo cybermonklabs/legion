@@ -189,6 +189,15 @@ func BoundAuthorSQL(param string) string {
 	return authorKeySQL(bound+`->>'kind'`, bound+`->>'id'`)
 }
 
+// AuthorKeyCredential is the value BoundAuthorSQL reads as key, an author's key as AuthorSQL
+// renders it: the bound author alone, under the field ActingCredential puts the proved author in,
+// and no credential beside it. The backlink count's worker binds it to count an issue as that
+// author reads it (refs, backlink_worker.go), where it holds the key of a part and not a
+// request's credential.
+func AuthorKeyCredential(key string) []byte {
+	return []byte(`{"author": ` + key + `}`)
+}
+
 // AuthorCredentialIsSQL is the comparison of a kind whose predicate compares the whole acting
 // credential rather than the author it proved (refs' registry states which a kind compares), an
 // interaction alone: true when the author a node's `made_by` column records names a credential at

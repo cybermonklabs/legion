@@ -134,13 +134,14 @@ func WantBacklinkParts(t testing.TB, q Queryer, issue string) map[string]int {
 	return wantBacklinkParts(t, q, issue, backlinkAuthorKeys(t, q))
 }
 
-// wantBacklinkParts is WantBacklinkParts over authors, the keys backlinkAuthorKeys read.
+// wantBacklinkParts is WantBacklinkParts over authors, the keys backlinkAuthorKeys read, each
+// counted as its author reads it (graphstore.AuthorKeyCredential).
 func wantBacklinkParts(t testing.TB, q Queryer, issue string, authors []string) map[string]int {
 	t.Helper()
 	public := BacklinkCount(t, q, issue, nil)
 	want := map[string]int{"": public}
 	for _, author := range authors {
-		if part := BacklinkCount(t, q, issue, author) - public; part != 0 {
+		if part := BacklinkCount(t, q, issue, graphstore.AuthorKeyCredential(author)) - public; part != 0 {
 			want[author] = part
 		}
 	}

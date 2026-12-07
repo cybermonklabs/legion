@@ -709,7 +709,7 @@ func (w *BacklinkWorker) parts(ctx context.Context, tx pgx.Tx, issue string) ([]
 	}
 	parts, counts := []string{""}, []int{public}
 	for _, author := range authors {
-		count, err := backlinkCountAs(ctx, tx, build, issue, author)
+		count, err := backlinkCountAs(ctx, tx, build, issue, graphstore.AuthorKeyCredential(author))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -721,8 +721,9 @@ func (w *BacklinkWorker) parts(ctx context.Context, tx pgx.Tx, issue string) ([]
 }
 
 // backlinkCountAs is issue's count by build's statement for a reader bound as credential: nil for
-// a reader who proves no author, or an author's key as the stored side of the rule renders it
-// (graphstore.AuthorSQL), which the bound side reads as that same author.
+// a reader who proves no author, or the credential graphstore.AuthorKeyCredential makes of an
+// author's key as the stored side of the rule renders it (graphstore.AuthorSQL), which the bound
+// side reads as that same author.
 func backlinkCountAs(ctx context.Context, tx pgx.Tx, build *backlinkBuild, issue string, credential any) (int, error) {
 	rows, err := tx.Query(ctx, build.statement, issue, build.nodeKinds, credential)
 	if err != nil {
