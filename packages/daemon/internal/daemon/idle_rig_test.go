@@ -12,11 +12,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
+	"k8s.io/client-go/util/flowcontrol"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -71,9 +73,10 @@ const idleRigLinger = 72 * time.Hour
 // idleRigStopGrace is the rig's worker_stop_timeout_seconds: how long a release's role stop lets a
 // role process take to exit after its SIGTERM before the launcher kills it (the runtime's
 // LauncherStop names it as its grace). It is longer than the daemon's default of 10 seconds, so a
-// stop that a test holds past the daemon's 30-second wake retry (idleRigPlan.StopDelaySeconds)
-// ends on its own and not by the kill. A role process that holds nothing exits at its SIGTERM, so
-// the longer grace costs every other stop nothing.
+// stop that a test holds past the rig daemon's retry of a wake that came during a release
+// (idleRigPlan.StopDelaySeconds, idleRigWakeRetry) ends on its own and not by the kill. A role
+// process that holds nothing exits at its SIGTERM, so the longer grace costs every other stop
+// nothing.
 const idleRigStopGrace = 60 * time.Second
 
 // idleRigOutboxSweep is how often the rig's daemon sweeps its outbox lanes (overrides.outboxSweep,
@@ -81,6 +84,13 @@ const idleRigStopGrace = 60 * time.Second
 // teardown or a start whose slot opened, runs at the next sweep, and at outboxLease that is up to
 // 30 s of the wall clock per such row.
 const idleRigOutboxSweep = time.Second
+
+// idleRigWakeRetry is how long the rig's daemon waits before it applies again a listener's wake
+// report that found its claim in a release that has not ended (overrides.wakeRetryInRelease, the
+// workflow's 30 s in production). A release that a test holds open (idleRigPlan.StopDelaySeconds)
+// is read again every idleRigWakeRetry while it stands, and the wake is taken within
+// idleRigWakeRetry of the release's end rather than up to half a minute after it.
+const idleRigWakeRetry = 2 * time.Second
 
 // idleWakeRig is the acceptance rig of INFRA-945's A3: the Go daemon on a real Postgres, a real
 // nats-server, a real Envoy listener and the Sandbox runtime over a fake Kubernetes API whose
@@ -116,6 +126,9 @@ type idleWakeRig struct {
 	pods     *idleRigPods
 	agents   *idleRigAgents
 	listener *idleRigListener
+	// requests is the limiter the rig's runtime makes its Kubernetes requests through, at every
+	// boot (idleRigRequests).
+	requests *idleRigRequests
 	// listenerEnv is each NAME=VALUE the rig's listener is started with beside the rig's own
 	// (idleRigOptions.ListenerEnv), at its first start and at every start after.
 	listenerEnv []string
@@ -242,7 +255,7 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	cfg.DispatchURL = board.url
 	rig := &idleWakeRig{t: t, cfg: cfg, board: board, pool: pool, natsURL: natsURL, js: workflowJetStream(t, natsURL),
 		kube: newIssueSandboxAPI(), agents: newIdleRigAgents(t, pool), listener: listener, listenerEnv: opts.ListenerEnv,
-		records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}}
+		records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, requests: newIdleRigRequests()}
 	rig.pods = newIdleRigPods(t, func(string, string) (string, bool, bool) { return rig.address(), false, true },
 		cfg.Runtime.Kubernetes.SessionStore.Database,
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
@@ -282,6 +295,12 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	rig.awaitListenerReady()
 	for _, issue := range rig.issues {
 		rig.launch(issue)
+	}
+	// Every pod above was made through the runtime's requests, so each one asked the rig's
+	// limiter; a runtime that put a limiter of its own in its place would have asked none.
+	if asked := rig.requests.asked.Load(); asked == 0 {
+		t.Fatalf("the rig's runtime made %d Kubernetes requests through the limiter the rig handed it, want every one: it launched %d pods",
+			asked, len(rig.issues))
 	}
 	return rig
 }
@@ -511,6 +530,14 @@ func idleRigHead(key string) string {
 
 // boot runs the daemon over the rig until the test ends, returning once it answers /healthz. The
 // runtime it is given is the real Sandbox runtime over the rig's Kubernetes API.
+//
+// The daemon retries a failed outbox row on testRetryBackoff (overrides.retryBackoff): the shipped
+// backoff's shape at a hundredth, at most 640 ms between two tries. A row of the rig that waits for
+// a role's session — a notice to a role whose claim the rig's launch makes late, a hook prompt to a
+// woken role that has not claimed its role yet — runs again within a fraction of a second of that
+// session's claim, rather than at the next of the shipped 1, 2, 4 … 64 s steps, which held the pod
+// of the notice's role from the release wave for 16 s. No row of the rig holds how far apart its
+// tries are.
 func (r *idleWakeRig) boot() {
 	r.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -526,6 +553,7 @@ func (r *idleWakeRig) boot() {
 	go func() {
 		done <- run(ctx, r.cfg, logger, overrides{
 			listen: heldListen, runtime: r.newRuntime, clock: stillClock{}, idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep,
+			retryBackoff: testRetryBackoff, wakeRetryInRelease: idleRigWakeRetry,
 			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t),
 		})
 	}()
@@ -557,6 +585,7 @@ func (r *idleWakeRig) bootWithTicks(opts idleRigOptions) {
 	go func() {
 		done <- run(ctx, r.cfg, logger, overrides{
 			listen: heldListen, runtime: r.newRuntime, clock: stillClock{}, idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep,
+			retryBackoff: testRetryBackoff, wakeRetryInRelease: idleRigWakeRetry,
 			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t),
 			entrySweep: opts.EntrySweep, wakeTicked: opts.WakeTicked,
 		})
@@ -729,13 +758,48 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	opts.Agent = idleRigAgentTool(r.t, tools)
 	opts.DaemonURL = r.cfg.DaemonURL
 	opts.EnvoyURL = r.cfg.EnvoyURL
-	rt, err := sandbox.New(ctx, sandboxRESTConfig(r.kube.url), opts)
+	// The runtime's requests go through the rig's own limiter, which paces none of them
+	// (idleRigRequests), in place of the 50 a second the runtime holds a cluster's API server to.
+	rc := sandboxRESTConfig(r.kube.url)
+	rc.RateLimiter = r.requests
+	rt, err := sandbox.New(ctx, rc, opts)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox.New: %w", err)
 	}
 	listener.SetLauncherResolver(rt.LauncherResolver())
 	_ = tokens
 	return rt, nil
+}
+
+// idleRigRequests is the client-side limiter the rig hands its runtime (rest.Config.RateLimiter,
+// which the runtime keeps where its caller set one: runtime/sandbox's requestConfig). It lets every
+// request go at once and counts them. At the runtime's own 50 a second with a burst of 100, the
+// boot's launch of every pod of the rig at once — two dozen pods, each a Sandbox, a Secret per
+// launcher role and their reads — and a restart's relaunch of every live pod took 7 to 14 s of the
+// wall clock against a stand-in API that answers in microseconds. The count is what the rig reads
+// to know the runtime asked this limiter and no other (newIdleWakeRigWith).
+type idleRigRequests struct {
+	flowcontrol.RateLimiter
+	asked atomic.Int64
+}
+
+func newIdleRigRequests() *idleRigRequests {
+	return &idleRigRequests{RateLimiter: flowcontrol.NewFakeAlwaysRateLimiter()}
+}
+
+func (l *idleRigRequests) Wait(ctx context.Context) error {
+	l.asked.Add(1)
+	return l.RateLimiter.Wait(ctx)
+}
+
+func (l *idleRigRequests) Accept() {
+	l.asked.Add(1)
+	l.RateLimiter.Accept()
+}
+
+func (l *idleRigRequests) TryAccept() bool {
+	l.asked.Add(1)
+	return l.RateLimiter.TryAccept()
 }
 
 // toolsDir holds the rig's `legion` and `omp` stand-ins, made once for the test. The longest

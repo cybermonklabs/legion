@@ -844,7 +844,11 @@ func proveAppKeys(ctx context.Context, apps appauth.OwnerInstallations, installe
 //
 // appCalls are the start's App-call bounds (overrides.appCalls): nil, in production, is
 // productionAppCalls.
-func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds) (opened *workflowRuntime, _ error) {
+//
+// wakeRetry is how long a listener's wake report that meets a release that has not ended waits
+// before it is applied again (overrides.wakeRetryInRelease): zero, in production, leaves the
+// engine its own 30 s (workflow.Config.WakeRetryInRelease).
+func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, wakeRetry time.Duration) (opened *workflowRuntime, _ error) {
 	if cfg.DispatchURL == "" {
 		return nil, nil
 	}
@@ -958,6 +962,10 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// runtime's passes read too (dispatch://INFRA-3759).
 	engineCfg.Clock = clock
 	engineCfg.ExperimentSource = source
+	// Only a test retries a wake that meets a release sooner than the engine's own 30 s.
+	if wakeRetry != 0 {
+		engineCfg.WakeRetryInRelease = wakeRetry
+	}
 	// The status repair asks these locks whether a sign_off or a close_root is under way on an
 	// issue, which the API's routes and the outbox's status rows share (issueLocks).
 	w.issueLocks = &issuelock.Locks{}

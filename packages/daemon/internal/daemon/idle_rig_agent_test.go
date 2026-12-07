@@ -608,10 +608,10 @@ func newIdleRigRoleProcess(rig string, argv []string, getenv func(string) string
 	return p, nil
 }
 
-// run connects, registers, waits while its plan holds it (idleRigPlan.HoldsBeforeEnvoy),
-// registers with the Envoy listener, claims the role, reports ready, and then serves the daemon's
-// frames until it is shut down: by the daemon, or by a SIGTERM, which its plan may hold
-// (holdStop).
+// run connects and serves the daemon's frames from then on, and beside that registers, waits while
+// its plan holds it (idleRigPlan.HoldsBeforeEnvoy), registers with the Envoy listener, claims the
+// role and reports ready, until it is shut down: by the daemon, or by a SIGTERM, which its plan may
+// hold (holdStop).
 func (p *idleRigRoleProcess) run() error {
 	bootToken, err := p.bootToken()
 	if err != nil {
@@ -621,6 +621,17 @@ func (p *idleRigRoleProcess) run() error {
 		return err
 	}
 	defer p.conn.Close()
+	// The daemon's frames are answered from the hello on, beside the calls below, as the shim
+	// answers them while its Oh My Pi starts. A process that read no frame until it had reported
+	// ready left the daemon's first ask of it — whether it is in a turn (supervise's streaming,
+	// a get_state behind its negotiate_protocol) — unanswered for the daemon's RPC timeout at
+	// every first launch of a rig's boot, which held each pod of the boot five seconds from its
+	// release. A task is the one frame that reads the registration (prompted reports with the
+	// claim's token and secret), so it waits for that; none comes before the ready, which comes
+	// after it.
+	registered := make(chan struct{})
+	served := make(chan error, 1)
+	go func() { served <- p.serve(registered) }()
 	if err := p.openDelivery(); err != nil {
 		return err
 	}
@@ -628,6 +639,7 @@ func (p *idleRigRoleProcess) run() error {
 	if err := p.register(bootToken); err != nil {
 		return err
 	}
+	close(registered)
 	plan, err := p.plan()
 	if err != nil {
 		return err
@@ -678,8 +690,6 @@ func (p *idleRigRoleProcess) run() error {
 	defer end()
 	stopping := make(chan os.Signal, 1)
 	signal.Notify(stopping, syscall.SIGTERM, syscall.SIGINT)
-	served := make(chan error, 1)
-	go func() { served <- p.serve() }()
 	select {
 	case err := <-served:
 		return err
@@ -1023,8 +1033,9 @@ func (p *idleRigRoleProcess) report(kinds []string) error {
 	return err
 }
 
-// serve answers the daemon's frames until the connection ends or a shutdown arrives.
-func (p *idleRigRoleProcess) serve() error {
+// serve answers the daemon's frames until the connection ends or a shutdown arrives. A task waits
+// for registered to close, since prompted reports with what the registration set (run).
+func (p *idleRigRoleProcess) serve(registered <-chan struct{}) error {
 	for {
 		frame, err := p.next()
 		if err != nil {
@@ -1042,6 +1053,7 @@ func (p *idleRigRoleProcess) serve() error {
 				return err
 			}
 		case shimwire.Prompt:
+			<-registered
 			if err := p.prompted(f); err != nil {
 				return err
 			}

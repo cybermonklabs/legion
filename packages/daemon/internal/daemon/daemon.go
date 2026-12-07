@@ -213,6 +213,12 @@ type overrides struct {
 	// record.RetryBackoff, the shipped binary's one second doubled to RetryBackoffMost. Only a test
 	// sets it, to let a row's tries come in milliseconds rather than wait out the backoff's seconds.
 	retryBackoff func(attempts int) time.Duration
+	// wakeRetryInRelease is how long a listener's wake report that finds its claim in a release that
+	// has not ended waits before it is applied again (workflow.Config.WakeRetryInRelease, which
+	// openWorkflow hands the engine only when this is not zero); zero is the workflow's production
+	// 30 s. Only a test sets it, so a release it holds open for seconds is read again within them
+	// rather than half a minute later.
+	wakeRetryInRelease time.Duration
 	// controllerRetry is the first wait before a failed daemon-launched controller is retried; zero
 	// is controllerRetryFirst.
 	controllerRetry time.Duration
@@ -701,7 +707,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// The workflow reads the machines' clock (overrides.clock, the wall clock in production), so a
 	// test clock moves the engine's deadlines and the idle, wake and stuck passes with the
 	// machines (dispatch://INFRA-3759).
-	workflow, err := openWorkflow(ctx, cfg, st, plan.project, dispatchTransport, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls)
+	workflow, err := openWorkflow(ctx, cfg, st, plan.project, dispatchTransport, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, o.wakeRetryInRelease)
 	if err != nil {
 		st.Close()
 		// openWorkflow runs on ctx, so a stop ends whichever of its steps is under way: the Apps'
