@@ -377,10 +377,11 @@ type Issue struct {
 	// Merge is the issue's newest merge, its merge snapshot: the pull request that merged, its final
 	// reviewed head, the merge commit, the base it merged into, the repository the merge fact named
 	// and GitHub's merged_at of that pull request. It is zero before the issue's first merge.
-	// PutMergeSnapshot sets it, save a missing head, which FillMergeHead fills, and it replaces a
-	// snapshot only with a later merge. PutIssue neither writes nor clears it, and no clear of a
-	// generation touches it, so a copy of the issue read before a merge never writes that merge
-	// away, and a next change keeps the merge it continues.
+	// PutMergeSnapshot sets it, save a missing head, which FillMergeHead fills, and the fields an
+	// incomplete snapshot lacks, which CompleteMergeSnapshot fills, and it replaces a snapshot only
+	// with a later merge. PutIssue neither writes nor clears it, and no clear of a generation
+	// touches it, so a copy of the issue read before a merge never writes that merge away, and a
+	// next change keeps the merge it continues.
 	Merge Merge
 	// CloseWaitSince is since when the issue's close waits: GitHub's merged_at at an entry from a
 	// merge, or the time the request applied for a change a request started. Nil for an issue
@@ -465,6 +466,16 @@ type Merge struct {
 
 // Merged says whether the snapshot records a merge at all: it names the pull request that merged.
 func (m Merge) Merged() bool { return m.Number > 0 }
+
+// Complete says whether the snapshot names every field the close's reads of a merge need: the pull
+// request, its final head, which the read of a check at the merge head takes
+// (CloseFacts.checkAtMergeHead), and the merge commit, the base and the repository, which the
+// basis of a check on the merge's branch takes (CloseFacts.mergeBranchBasis). A snapshot that
+// lacks one leaves those reads uncounted, so the close of its issue never comes. MergedAt is not
+// among them: a merge whose time is unknown is still read at its commit.
+func (m Merge) Complete() bool {
+	return m.Number > 0 && m.Head != "" && m.SHA != "" && m.Base != "" && m.Repo != ""
+}
 
 // TreeRun is the tree's run of the issue's record: TreeGeneration as the record holds it, and on a
 // record that names none, one built and not read back, the issue's own generation, which is what
@@ -2262,6 +2273,13 @@ type PullRequest struct {
 	MergedIntoIssueBase bool
 }
 
+// MergeSnapshot is the merge p records as a merged row, in the merge snapshot's fields (Merge):
+// its number, its final head, its merge commit, its base, its repository and GitHub's merged_at,
+// each empty where the row names none.
+func (p PullRequest) MergeSnapshot() Merge {
+	return Merge{Number: p.Number, Head: p.HeadSHA, SHA: p.MergeSHA, Base: p.Base, Repo: p.Repo, MergedAt: p.MergedAt}
+}
+
 // StackedCheckWait is a close whose check waits for the queried branch to merge after After, and
 // the branch of the pull request of Issue that holds the wait, the row SetStackedCheckWait writes.
 type StackedCheckWait struct {
@@ -4005,13 +4023,15 @@ type Store interface {
 	// issue.
 	ClearChangeGeneration(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// PutMergeSnapshot records merge as issue's newest merge (Issue.Merge), in this transaction. It
-	// is the one writer of the snapshot, save a missing head, which FillMergeHead fills. Where one
-	// stands, merge replaces it if its merged_at is known and later than the stored one, or the
-	// stored one is unknown, and also, whatever its time, where merge is of one of the issue's pull
-	// request rows, the one its number names, in state merged, and the stored snapshot is of another
-	// pull request (Postgres.PutMergeSnapshot says why). It answers whether the snapshot was
-	// written: false leaves the snapshot as it stands, while a standing never-merged confirmation is
-	// taken all the same. A merge that names no pull request is refused.
+	// is the one writer that replaces a snapshot: FillMergeHead fills a missing head alone, and
+	// CompleteMergeSnapshot only the fields that name nothing, the whole merge where no snapshot
+	// stands. Where one stands, merge replaces it if its merged_at is known and later than the
+	// stored one, or the stored one is unknown, and also, whatever its time, where merge is of one
+	// of the issue's pull request rows, the one its number names, in state merged, and the stored
+	// snapshot is of another pull request (Postgres.PutMergeSnapshot says why). It answers whether
+	// the snapshot was written: false leaves the snapshot as it stands, while a standing
+	// never-merged confirmation is taken all the same. A merge that names no pull request is
+	// refused.
 	PutMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (bool, error)
 	// FillMergeHead writes head, the final head a read of pull request number answered, as the
 	// head of issue's merge snapshot (Issue.Merge.Head), in this transaction, and answers whether
@@ -4022,6 +4042,19 @@ type Store interface {
 	// written. The outbox's start of a next change writes the head GitHub answered with it
 	// (internal/daemon's startMergedHead), so the record names that head from then on.
 	FillMergeHead(ctx context.Context, tx pgx.Tx, issue string, number int, head string) (bool, error)
+	// CompleteMergeSnapshot fills each field of issue's merge snapshot (Issue.Merge) that names
+	// nothing with merge's value of it, in this transaction, and answers the snapshot as the record
+	// holds it after the write and whether it wrote. It never replaces a field the snapshot names,
+	// and writes only where the snapshot names no pull request or names merge's: merge is one pull
+	// request's merge, read from its merged row or from GitHub, so its fields are of that pull
+	// request alone (Postgres.CompleteMergeSnapshot). A write takes a standing never-merged
+	// confirmation, as PutMergeSnapshot does; false writes nothing and answers the zero Merge, and
+	// is the answer for an issue with no record too. A merge whose number is below 1 is refused,
+	// and nothing is written. The workflow completes a snapshot from its merged row at an entry
+	// into verifying from a merge and at the boot (workflow's completeSnapshotFromRow), and from
+	// GitHub's answer that the close read carries (internal/daemon's closeRead, workflow's
+	// mergeSnapshotRead), so the close's reads of the merge count (Merge.Complete).
+	CompleteMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (Merge, bool, error)
 	// MergeHistoryOf is issue key's merge history as its rows show it now (MergeHistoryRow): its
 	// evidence and the class derived from it, read through the one evidence projection. It writes
 	// nothing, and refuses a key the record holds no issue of. The merge read reads it before it
@@ -4036,8 +4069,9 @@ type Store interface {
 	// judges.
 	ConfirmNeverMerged(ctx context.Context, tx pgx.Tx, key string) error
 	// ConsumeNeverMergedConfirmation takes issue key's confirmation in one statement and answers
-	// whether one stood, so a confirmation set once is taken once. PutMergeSnapshot and every clear
-	// of a generation take it as well, and PutIssue keeps it.
+	// whether one stood, so a confirmation set once is taken once. PutMergeSnapshot, a
+	// CompleteMergeSnapshot that writes and every clear of a generation take it as well, and
+	// PutIssue keeps it.
 	ConsumeNeverMergedConfirmation(ctx context.Context, tx pgx.Tx, key string) (bool, error)
 	// PutDefect records a reason of a next change of the issue (Defect) and answers its id.
 	PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int64, error)
