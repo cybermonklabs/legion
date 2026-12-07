@@ -94,13 +94,20 @@ func compareMergeTargets(a, b mergeTarget) int {
 	return cmp.Or(cmp.Compare(a.issue, b.issue), cmp.Compare(a.branch, b.branch))
 }
 
-// wireMergeStateReads gives cfg the runtime's two merge-state queues, which the engine asks for
-// its reads of GitHub's merge state on the commit of a fact: a read of one pull request by its
+// buildMergeStateReads builds the runtime's merge-state reads and gives cfg the engine's two
+// requests for them. It builds the queue of the pull requests owed a ladder of their own
+// (mergeStates, taken in the order of their issues and branches, compareMergeTargets), the marks of
+// the ladders that run (mergeStateRunning) and the queue of the bases owed a batch (baseWake). It
+// sets the requests the engine makes on the commit of a fact: a read of one pull request by its
 // issue and its branch (Config.ReadMergeState, queueMergeState), and the reads of a base's batch
-// (Config.ReadBaseMergeStates, queueBaseMergeStates). It is the one place either is set:
-// openWorkflow wires the daemon's engine with it, and the daemon's tests wire theirs with it too,
-// so a test of the merge-state reads drives the wiring the daemon runs.
-func (w *workflowRuntime) wireMergeStateReads(cfg *workflow.Config) {
+// (Config.ReadBaseMergeStates, queueBaseMergeStates). It is the one place any of them is built or
+// set: openWorkflow builds the daemon's with it, and the daemon's tests build theirs with it too, so
+// a test of the merge-state reads drives the reads the daemon runs. The queues it builds are empty,
+// so it runs before anything queues a read or readMergeStates takes one.
+func (w *workflowRuntime) buildMergeStateReads(cfg *workflow.Config) {
+	w.mergeStates = newWakeSetBy(compareMergeTargets)
+	w.mergeStateRunning = map[mergeTarget]*mergeStateRun{}
+	w.baseWake = newWakeSet[string]()
 	cfg.ReadMergeState = w.queueMergeState
 	cfg.ReadBaseMergeStates = w.queueBaseMergeStates
 }
@@ -191,9 +198,6 @@ func (w *workflowRuntime) readMergeStates(ctx context.Context) {
 			return
 		}
 		w.mergeStateMu.Lock()
-		if w.mergeStateRunning == nil {
-			w.mergeStateRunning = map[mergeTarget]*mergeStateRun{}
-		}
 		started := make(map[mergeTarget]*record.PullRequest, len(targets))
 		for _, target := range targets {
 			follow, queued := w.mergeStateQueued[target]

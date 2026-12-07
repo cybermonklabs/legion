@@ -68,11 +68,12 @@ func readBatchRequest(t *testing.T, r *http.Request) []int {
 	return numbers
 }
 
-// batchNode is one pull request as the by-number query answers it: open on main at answeredBase
-// and at head, with GitHub's `mergeable` and `mergeStateStatus` in GraphQL's capitals, no review
-// request open, and the head's rollup SUCCESS, as GitHub answers a pull request whose checks are
-// done and that asks nobody for a review. A test that needs another count or rollup sets it on
-// the node.
+// batchNode is pull request number as the by-number query answers it: open on main at answeredBase
+// and at head, on legion/CAPTURE-<number-85>, the issue's own branch of the CAPTURE issue
+// seedOnMain records number for (86 is CAPTURE-1's, 87 CAPTURE-2's), with GitHub's `mergeable` and
+// `mergeStateStatus` in GraphQL's capitals, no review request open, and the head's rollup SUCCESS,
+// as GitHub answers a pull request whose checks are done and that asks nobody for a review. A test
+// that needs another branch, count or rollup sets it on the node.
 func batchNode(number int, head, mergeable, state string) map[string]any {
 	return map[string]any{"number": number, "state": "OPEN", "headRefOid": head, "headRefName": fmt.Sprintf("legion/CAPTURE-%d", number-85),
 		"baseRefName": "main", "baseRefOid": answeredBase, "mergeable": mergeable, "mergeStateStatus": state,
@@ -145,11 +146,11 @@ func batchAnswer(t *testing.T, asked []int, nodes ...map[string]any) string {
 	return string(body)
 }
 
-// graphQLAnswerOf is rest, an answer to GET /pulls/86, as the by-number query answers the same
-// pull request when asked: GitHub's `mergeable` null, true and false are UNKNOWN, MERGEABLE and
-// CONFLICTING, its `mergeStateStatus` is the `mergeable_state` in capitals, and its base, base
-// commit and head are the REST answer's. An answer that is no 2xx is the query's own status and
-// body.
+// graphQLAnswerOf is rest, an answer to GET /pulls/{number} of one pull request, as the by-number
+// query answers that pull request when asked: GitHub's `mergeable` null, true and false are
+// UNKNOWN, MERGEABLE and CONFLICTING, its `mergeStateStatus` is the `mergeable_state` in capitals,
+// and its number, state, base, base commit and head are the REST answer's. An answer that is no 2xx
+// is the query's own status and body.
 func graphQLAnswerOf(t *testing.T, rest pullAnswer, asked []int) (int, string) {
 	t.Helper()
 	if rest.status >= http.StatusMultipleChoices {

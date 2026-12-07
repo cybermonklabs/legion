@@ -104,7 +104,8 @@ func mergeReadsSettled(w *workflowRuntime) bool {
 // open on main at a head of its own, a's #86 at head-a on legion/CAPTURE-1 and b's #87 at head-b on
 // legion/CAPTURE-1.b, and b's step is the one the implementer's latest row runs
 // (seedTwoTasksOnMain). The reads are asked as the engine asks them, by a fact applied through the
-// runtime's engine, whose reads are wired as the daemon's are (readRuntime, wireMergeStateReads).
+// runtime's engine, whose merge-state reads are built as the daemon's are (readRuntime,
+// buildMergeStateReads).
 //
 // A synchronize of a's #86 to head-a2 owes a read of #86 (workflow's askMergeState): the ladder
 // reads #86 alone and records GitHub's `behind` on a's row at head-a2, and leaves b's row as it
@@ -115,16 +116,26 @@ func mergeReadsSettled(w *workflowRuntime) bool {
 // `unknown`, so a's climb reads it again, alone, and b's #87 `behind`, so b leaves the batch after
 // its one read; a's second read answers `unstable`, and the batch ends.
 //
+// A first read that finds b's #87 conflicting queues its second read, which GitHub answers
+// `unknown` at each of its attempts (runSecondReadOut on the read rig of #87, newReadRigOn): its
+// last attempt hands #87 to the reads after it under #87's own target (conflictConfirm,
+// mergeTargetOf), and they read #87 again and record GitHub's `clean` on b's row. #86 is never
+// read, and a's row stays as it was.
+//
 // The faults it catches are a read keyed by its issue alone, and a read that selects its pull
 // request from the issue rather than from the branch that asked. With the branch dropped from the
 // key (queueMergeState, or queueBaseMergeStates, keying the read by mergeTarget{issue: ...} alone,
 // or the daemon's wiring of the engine's read of one pull request dropping it on its way to
-// queueMergeState, wireMergeStateReads), a's read, and the batch's two places, are one read of the
+// queueMergeState, buildMergeStateReads), a's read, and the batch's two places, are one read of the
 // row of no branch, which CAPTURE-1 has none of: GitHub is asked nothing and a's row holds no
 // answer. Reading issueRecordSelectedTask instead of the branch's record also reads nothing, since
 // neither of the two tasks is the one task that merges. With the engine naming the pull request by
 // its issue alone (askMergeState or basePush asking with no branch), the reads are of no branch's
-// row again.
+// row again. With the second read's follow keyed by the issue's own branch (conflictConfirm
+// naming the target claim.IssueBranch in place of mergeTargetOf), the reads after it hold a's
+// target at b's head, which a's row is not at: they end without a read, and #87 is never read
+// again. With the queue of the bases owed a batch left unbuilt (buildMergeStateReads), neither the
+// push's batch nor the follow reads anything.
 func TestTwoPullRequestsOfOneIssueAreEachReadAnsweredAndReadAgainOnTheirOwn(t *testing.T) {
 	t.Parallel()
 
@@ -214,6 +225,35 @@ func TestTwoPullRequestsOfOneIssueAreEachReadAnsweredAndReadAgainOnTheirOwn(t *t
 		}
 		if pr := pullOn(t, pool, "legion/CAPTURE-1.b"); pr.MergeState != record.MergeStateBehind || pr.Mergeability != record.MergeabilityMergeable {
 			t.Fatalf("b's #87 holds %s/%s, want its one read's MERGEABLE/behind", pr.Mergeability, pr.MergeState)
+		}
+	})
+
+	t.Run("a second read of b's pull request that reads no answer hands b's to the reads after it, which read b's again", func(t *testing.T) {
+		t.Parallel()
+		const pullB = `{"number":87,"state":"open","base":{"ref":"main","sha":"` + answeredBase + `"},"head":{"ref":"legion/CAPTURE-1.b","sha":"head-b"},`
+		unknownB := pullAnswer{body: pullB + `"mergeable":null,"mergeable_state":"unknown"}`}
+		cleanB := pullAnswer{body: pullB + `"mergeable":true,"mergeable_state":"clean"}`}
+		rig := newReadRigOn(t, seedTwoTasksOnMain, openOn(87, "legion/CAPTURE-1.b", "head-b"), func(read int32) pullAnswer {
+			if read <= mergeStateLadderReads {
+				return unknownB
+			}
+			return cleanB
+		})
+
+		rig.runSecondReadOut(t)
+		testwait.Eventually(t, "the reads after b's second read to end", func() bool { return mergeReadsSettled(rig.w) })
+		follows, ends := rig.follows(t), loggedLines(t, rig.logs.String(), followEndLine)
+		if reads, others := rig.reads.Load(), rig.others.Load(); reads != mergeStateLadderReads+1 || others != 0 || len(ends) != 0 ||
+			len(follows) != 1 || follows[0]["branch"] != "legion/CAPTURE-1.b" || follows[0]["head"] != "head-b" {
+			t.Fatalf("after b's second read GitHub was read %d times for #87 and %d times for another pull request, and the reads after it logged %v and ended %v; "+
+				"want the second read's %d attempts and one read after them, of #87 on legion/CAPTURE-1.b at head-b, and no other pull request read",
+				reads, others, follows, ends, mergeStateLadderReads)
+		}
+		if pr := pullOn(t, rig.pool, "legion/CAPTURE-1.b"); pr.MergeState != record.MergeStateClean || pr.ConflictRead != nil {
+			t.Fatalf("b's #87 holds %s with first read %+v, want the read after the second read's clean and no first read", pr.MergeState, pr.ConflictRead)
+		}
+		if pr := pullOn(t, rig.pool, "legion/CAPTURE-1"); pr.MergeState != record.MergeStateClean || !pr.StateReadAt.IsZero() || pr.ConflictRead != nil {
+			t.Fatalf("a's #86 holds %s read at %s with first read %+v, want it as it was: clean and never read", pr.MergeState, pr.StateReadAt, pr.ConflictRead)
 		}
 	})
 }

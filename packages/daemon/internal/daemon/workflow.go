@@ -401,6 +401,8 @@ type workflowRuntime struct {
 	// count for the runtime, so a batch made again for a base whose last batch ended reuses no
 	// number a climb or a read still holds. All of it is guarded by mergeStateMu, so a request
 	// moves a pull request between a ladder of its own and its base's batch under one lock.
+	// mergeStates, mergeStateRunning and baseWake are built by buildMergeStateReads, with the
+	// engine's requests for them; a runtime that never builds them queues no read.
 	// baseChunk is how many pull requests one query of a batch asks for, baseReadChunk when zero,
 	// which a test shortens.
 	mergeStates       *wakeSet[mergeTarget]
@@ -876,8 +878,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1),
-		readied: newWakeSet[claim.Token](), handedOff: newWakeSetBy(compareTaskReads), mergeStates: newWakeSetBy(compareMergeTargets),
-		mergeStateRunning: map[mergeTarget]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
+		readied: newWakeSet[claim.Token](), handedOff: newWakeSetBy(compareTaskReads), etags: githubrest.NewETags(etagBytes),
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, graphQLShare: cfg.GitHubGraphQLShare, appCalls: appCalls,
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
 		rates:           rates, ownsTransport: ownsTransport,
@@ -914,7 +915,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		return nil, err
 	}
 	engineCfg.Repositories, engineCfg.NoteUnread = w, w.noteUnread
-	w.wireMergeStateReads(&engineCfg)
+	// The merge-state reads are built here, with the engine's requests for them: nothing above
+	// queues a read or reads the queues.
+	w.buildMergeStateReads(&engineCfg)
 	engineCfg.HearRepository = w.hearRecorded
 	engineCfg.FollowIssue = w.requestFollowOf
 	engineCfg.StepAgent = w.stepAgent

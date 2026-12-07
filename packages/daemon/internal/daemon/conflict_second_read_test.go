@@ -266,28 +266,37 @@ func secondReadRow(t *testing.T, pool *store.Pool) (due time.Time, attempts int,
 	return due, attempts, true
 }
 
-// readRig is CAPTURE-1 as seed leaves it, on its pull request 86 at head code, GitHub answering
-// its nth read of the pull request as answer says and counting the reads, listing no review on it,
-// the base main requiring lint (green nowhere) and pr-checks-result; the runtime that reads it, its
-// waits cut to readRigWait through its own seam (mergeStateRetry) and its log kept; and the runner
-// of its second read (secondReadRunner). The second read's tests and the merge-state reads' share
-// it, so a read of either kind meets the same GitHub. A batch's GraphQL query that asks for pull
-// request 86 by number (readBase) is a read of it too: it takes the next answer and counts as a
-// read, answered as GraphQL answers the same pull request (graphQLAnswerOf). refuseREST, once set,
-// has the next GET /pulls/86 answered refusedPull, whatever its count, and counted as a read, while
-// a batch's query takes its answer as before: a test sets it to refuse a climb's read and no
-// other, whichever reaches GitHub first.
+// readRig is CAPTURE-1 as seed leaves it, read on one pull request of it (pull: its number, branch
+// and head; for newReadRig its pull request 86 on legion/CAPTURE-1 at head code, capturePull),
+// GitHub answering its nth read of that pull request as answer says and counting the reads, listing
+// no review on it, the base main requiring lint (green nowhere) and pr-checks-result; the runtime
+// that reads it, its waits cut to readRigWait through its own seam (mergeStateRetry) and its log
+// kept; and the runner of its second read (secondReadRunner). The second read's tests and the
+// merge-state reads' share it, so a read of either kind meets the same GitHub. A batch's GraphQL
+// query that asks for that pull request alone by number (readBase) is a read of it too: it takes
+// the next answer and counts as a read, answered as GraphQL answers the same pull request
+// (graphQLAnswerOf). A read of any other pull request, its GET or a query that asks for another,
+// is refused and counted in others. refuseREST, once set, has the next GET of the pull request
+// answered refusedPull, whatever its count, and counted as a read, while a batch's query takes its
+// answer as before: a test sets it to refuse a climb's read and no other, whichever reaches GitHub
+// first.
 type readRig struct {
 	pool       *store.Pool
 	w          *workflowRuntime
 	runner     *outbox
 	logs       *syncBuffer
+	pull       record.PullRequest
 	reads      atomic.Int32
+	others     atomic.Int32
 	refuseREST atomic.Bool
 }
 
-// pullAnswer is GitHub's answer to one read of pull request 86: a status, the headers GitHub sends
-// with it beside the stand-in's own, and a body.
+// capturePull is CAPTURE-1's pull request 86 on legion/CAPTURE-1 at head code, the one seedCapture
+// records, which newReadRig reads.
+var capturePull = openOn(86, "legion/CAPTURE-1", "code")
+
+// pullAnswer is GitHub's answer to one read of the rig's pull request: a status, the headers GitHub
+// sends with it beside the stand-in's own, and a body.
 type pullAnswer struct {
 	status int
 	header http.Header
@@ -296,11 +305,19 @@ type pullAnswer struct {
 
 func newReadRig(t *testing.T, seed func(*testing.T, *store.Pool), answer func(read int32) pullAnswer) *readRig {
 	t.Helper()
-	rig := &readRig{pool: isolatedOutboxPool(t), logs: &syncBuffer{}}
+	return newReadRigOn(t, seed, capturePull, answer)
+}
+
+// newReadRigOn is newReadRig reading pull, a pull request of CAPTURE-1 that seed records open on
+// main: a first read of it (firstRead) is of its head on its branch.
+func newReadRigOn(t *testing.T, seed func(*testing.T, *store.Pool), pull record.PullRequest, answer func(read int32) pullAnswer) *readRig {
+	t.Helper()
+	rig := &readRig{pool: isolatedOutboxPool(t), logs: &syncBuffer{}, pull: pull}
 	seed(t, rig.pool)
+	path := fmt.Sprintf("/repos/acme/widgets/pulls/%d", pull.Number)
 	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/repos/acme/widgets/pulls/86":
+		case path:
 			read := rig.reads.Add(1)
 			got := refusedPull
 			if !rig.refuseREST.CompareAndSwap(true, false) {
@@ -315,20 +332,24 @@ func newReadRig(t *testing.T, seed func(*testing.T, *store.Pool), answer func(re
 			_, _ = io.WriteString(w, got.body)
 		case "/graphql":
 			asked := readBatchRequest(t, r)
-			if !slices.Equal(asked, []int{86}) {
-				http.Error(w, `{"message":"a query of pull requests other than 86 alone"}`, http.StatusBadRequest)
+			if !slices.Equal(asked, []int{pull.Number}) {
+				rig.others.Add(1)
+				http.Error(w, fmt.Sprintf(`{"message":"a query of pull requests other than %d alone"}`, pull.Number), http.StatusBadRequest)
 				return
 			}
 			status, body := graphQLAnswerOf(t, answer(rig.reads.Add(1)), asked)
 			w.WriteHeader(status)
 			_, _ = io.WriteString(w, body)
-		case "/repos/acme/widgets/pulls/86/reviews":
+		case path + "/reviews":
 			_, _ = io.WriteString(w, `[]`)
 		case "/repos/acme/widgets/rules/branches/main":
 			_, _ = io.WriteString(w, `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"lint"},{"context":"pr-checks-result"}]}}]`)
 		case "/repos/acme/widgets/branches/main":
 			_, _ = io.WriteString(w, `{"name":"main","protected":false}`)
 		default:
+			if strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/pulls/") {
+				rig.others.Add(1)
+			}
 			http.NotFound(w, r)
 		}
 	}})
@@ -358,15 +379,15 @@ func captureInImplementing(t *testing.T, pool *store.Pool) {
 	seedCapture(t, pool, phase.Implementing, "in_progress")
 }
 
-// firstRead applies a first read of the head that found it conflicting with main, read at at, as
-// the workflow receives it from any reader of the pull request.
+// firstRead applies a first read of the head of the rig's pull request that found it conflicting
+// with main, read at at, as the workflow receives it from any reader of the pull request.
 func (rig *readRig) firstRead(t *testing.T, at time.Time) {
 	t.Helper()
-	applyFact(t, rig.pool, "github", "first-read", intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main",
-		HeadSHA: "code", Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: at,
+	applyFact(t, rig.pool, "github", "first-read", intake.PullRequestMergeability{Repo: "acme/widgets", Number: rig.pull.Number, Base: "main",
+		HeadSHA: rig.pull.HeadSHA, Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: at,
 		Rules: &record.BaseRules{Required: []string{"lint"}}}, rig.w.handlers...)
-	if _, pr := capturePhase(t, rig.pool); pr.ConflictRead == nil || pr.ConflictRead.Head != "code" {
-		t.Fatalf("the first read left the record holding first read %+v, want one of head code", pr.ConflictRead)
+	if pr := pullOn(t, rig.pool, rig.pull.Branch); pr.ConflictRead == nil || pr.ConflictRead.Head != rig.pull.HeadSHA {
+		t.Fatalf("the first read left the record holding first read %+v, want one of head %s", pr.ConflictRead, rig.pull.HeadSHA)
 	}
 }
 
@@ -376,15 +397,17 @@ func (rig *readRig) lines(t *testing.T, msg string) []map[string]any {
 	return loggedMessages(t, rig.logs.String(), msg)
 }
 
-// answeredBase is the base commit GitHub's answers for pull request 86 name: the `base.sha` of
-// unknownPull, conflictingPull and cleanPull, and the `baseRefOid` of each pull request a batch's
-// query answers (batchNode, graphQLAnswerOf).
+// answeredBase is the base commit GitHub's answers for the rig's pull request name: the `base.sha`
+// of its REST answers (unknownPull, conflictingPull and cleanPull for #86, and the answers a test of
+// another pull request builds), and the `baseRefOid` of each pull request a batch's query answers
+// (batchNode, graphQLAnswerOf).
 const answeredBase = "main-tip"
 
-// GitHub answers for pull request 86 at head code on main at answeredBase: `mergeable` null
-// (unknown), false (conflicting) or true (clean), with the merge state that goes with each; a 502
-// (unavailable); and refusedPull, GitHub's answer once the implement App installation's REST budget
-// is spent: 403, with the budget's remaining count at 0.
+// GitHub's answers for capturePull, pull request 86 at head code on main at answeredBase: `mergeable`
+// null (unknown), false (conflicting) or true (clean), with the merge state that goes with each; a
+// 502 (unavailable); and refusedPull, GitHub's answer once the implement App installation's REST
+// budget is spent: 403, with the budget's remaining count at 0. The last two name no pull request,
+// so they answer a read of any.
 var (
 	unknownPull     = pullAnswer{body: `{"number":86,"state":"open","base":{"ref":"main","sha":"` + answeredBase + `"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":null,"mergeable_state":"unknown"}`}
 	conflictingPull = pullAnswer{body: `{"number":86,"state":"open","base":{"ref":"main","sha":"` + answeredBase + `"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":false,"mergeable_state":"dirty"}`}

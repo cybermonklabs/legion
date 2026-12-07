@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // pullRequestStandIn is GitHub's REST API for acme/widgets as the per-issue read reads it:
@@ -554,15 +553,13 @@ func (g *activityGitHub) serve(t *testing.T) *httptest.Server {
 }
 
 // reviewAppRuntime is readRuntime whose workflow knows the review App by reviewAppLogin, as a
-// workflow boot always does, with the merge-state queues wired as readRuntime wires them
-// (wireMergeStateReads).
+// workflow boot always does: readConfig with the design-gate steps, the review App's login and the
+// tester's production check (readRuntimeWith).
 func reviewAppRuntime(pool *store.Pool, api string, log *slog.Logger) *workflowRuntime {
-	w := readRuntime(pool, api, log)
-	cfg := workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		ReviewAppLogin: reviewAppLogin, ProductionCheckRole: claim.RoleTester}
-	w.wireMergeStateReads(&cfg)
-	w.engine = workflow.New(record.NewStore(), cfg, log)
-	w.handlers, w.reviewAppLogin = []intake.Handler{w.engine}, reviewAppLogin
+	cfg := readConfig
+	cfg.Steps, cfg.ReviewAppLogin, cfg.ProductionCheckRole = config.DesignGateRootIssues.Steps(), reviewAppLogin, claim.RoleTester
+	w := readRuntimeWith(pool, api, log, cfg)
+	w.reviewAppLogin = reviewAppLogin
 	return w
 }
 

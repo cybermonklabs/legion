@@ -83,11 +83,11 @@ func (rig *readRig) start(t *testing.T) {
 }
 
 // runSecondReadOut runs the runtime's reader until the test ends, applies a first read that found
-// head code conflicting with main, made an hour behind the runtime's clock, and makes each of its
-// second read's mergeStateLadderReads attempts, a minute apart from a minute after it, on that
-// clock: so each answer an attempt applies is older than one a read on the runtime's own clock
-// makes, and the workflow drops it as older (workflow's mergeability). It answers when the last
-// attempt began, on the runtime's clock.
+// the rig's pull request's head conflicting with main, made an hour behind the runtime's clock,
+// and makes each of its second read's mergeStateLadderReads attempts, a minute apart from a minute
+// after it, on that clock: so each answer an attempt applies is older than one a read on the
+// runtime's own clock makes, and the workflow drops it as older (workflow's mergeability).
+// It answers when the last attempt began, on the runtime's clock.
 func (rig *readRig) runSecondReadOut(t *testing.T) time.Time {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
