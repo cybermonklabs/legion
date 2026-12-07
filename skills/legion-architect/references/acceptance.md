@@ -54,7 +54,7 @@ A child's serving check proves its requirement, not a check of the parent.
 
 For evidence without the needed base commit, return to `testing`, or `implementing` if no tester precedes acceptance.
 Name the missing child merges in the reason.
-The worker tests the head merged with the base tip in its own scratch checkout, without pushing that merge.
+The worker runs those checks on a scratch merge of the head and the base tip (`skill://legion-worker/references/conflicts-and-rewrites-steps.md#a-scratch-merge`).
 A child closing alone starts no extra round or forward merge.
 
 If the parent's pull request already merged, move nothing back.

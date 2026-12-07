@@ -19,12 +19,20 @@ Use the repository's commit convention for `<message>`.
 Read its commit-lint configuration, or its recent commits on the base if it has none.
 For example, use `chore(<scope>): merge <base> into <branch>`, or `Merge <base> into <branch>` if neither shows a convention.
 
-Follow the target repository's documented forward-merge procedure when it applies, for example across a structural move.
+Fetch the base and read its agent guide from the fetched base, with `<base>` the pull request's base branch (`gh pr view <n> -R <owner>/<repo> --json baseRefName -q .baseRefName`):
+
+```bash
+jj -R "$LEGION_WORKSPACE" git fetch --remote origin --branch 'exact:<base>'
+git -C "$LEGION_WORKSPACE" show 'refs/remotes/origin/<base>:AGENTS.md'
+```
+
+Where the base has no `AGENTS.md`, read `refs/remotes/origin/<base>:CLAUDE.md` the same way.
+Where that guide names a forward-merge procedure, follow it as the fetched base documents it, for example across a structural move.
 If it cannot make the merge, stop and report its output to your architect.
 Do not make a plain merge instead.
 Set the resulting merge's description with `jj -R "$LEGION_WORKSPACE" describe -m "<message>"` while it is `@`.
 
-If no documented procedure applies, run this block as one shell command.
+Where the guide names none, run this block as one shell command.
 Replace `<KEY>`, `<message>`, `<n>` and `<owner>/<repo>` with the issue key, merge description, pull request number and target repository.
 
 ```bash
@@ -43,7 +51,7 @@ If the block fails, stop and report its output to your architect.
 
 ## A scratch merge
 
-Run a check that needs the base's newer code on a merge that you push nowhere, outside the issue workspace:
+Run the checks that need the base's newer code on a merge that you push nowhere, outside the issue workspace:
 
 ```bash
 tree=$(git -C "$LEGION_WORKSPACE" merge-tree --write-tree <head-sha> <base-sha>) &&
@@ -52,5 +60,5 @@ tree=$(git -C "$LEGION_WORKSPACE" merge-tree --write-tree <head-sha> <base-sha>)
 ```
 
 A conflict stops the block.
-Run the check in `$d/tree`, and record its result at `<head-sha>` with `<base-sha>` in its observed line.
-Then run `git -C "$LEGION_WORKSPACE" worktree remove --force "$d/tree" && rm -rf -- "$d"`.
+Run each such check in `$d/tree`, and record each result at `<head-sha>` with `<base-sha>` in its observed line.
+Once every check has run, remove the worktree: `git -C "$LEGION_WORKSPACE" worktree remove --force "$d/tree" && rm -rf -- "$d"`.

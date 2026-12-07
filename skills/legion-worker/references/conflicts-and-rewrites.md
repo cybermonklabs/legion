@@ -21,6 +21,8 @@ Never merge to refresh CI or pick up newer base code: each merge is a new head t
 Never with `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, below).
 
 1. Merge the bookmark, never `@`, with the base in one new commit.
+   First fetch the base and read the base's own agent guide from the fetched base, not from your checkout: `AGENTS.md`, or `CLAUDE.md` where the base has none.
+   Where that guide names a forward-merge procedure, follow it; else make the plain merge.
    Follow `skill://legion-worker/references/conflicts-and-rewrites-steps.md#the-forward-merge`.
    `@` after a split is an empty commit with no description, which `jj git push` refuses.
 

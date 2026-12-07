@@ -12,8 +12,7 @@ sha256=$4
 # Every installer, of any pin, runs under this lock, and the launcher's flock (no -o) passes the
 # locked file to the installer and each process it starts, so the lock stays held while any of them
 # lives and a staging directory found here belongs to a killed installer. Remove each one before
-# anything else: the cache is protected from the pod's trimmer, so nothing else would. Only this
-# installer's .install.* names are touched, never the launcher's install.*.log files.
+# anything else: the cache is protected from the pod's trimmer, so nothing else would.
 rm -rf -- "$cache"/.install.*
 
 # Another launch may have installed it while this one waited for the lock.
@@ -44,7 +43,5 @@ widevine=$(find "$stage/chrome-linux64" -iname '*widevine*' -print)
 [ -z "$widevine" ] || fail "Widevine files left in Chrome for Testing $version: $widevine"
 [ -x "$stage/chrome-linux64/chrome" ] || fail "Chrome for Testing $version has no executable chrome"
 # Only an incomplete install of this exact pin can be replaced, with the lock held.
-if [ -e "$install" ]; then
-	rm -rf -- "$install"
-fi
+rm -rf -- "$install"
 mv -- "$stage/chrome-linux64" "$install" || fail "installing Chrome for Testing $version failed"

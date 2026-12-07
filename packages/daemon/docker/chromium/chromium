@@ -37,11 +37,18 @@
 # 0.45.0 waits 30 seconds for the browser and then sends its process group SIGKILL
 # (cli/src/native/cdp/chrome.rs), and the next launch finds the install there. An installer killed
 # before its rename leaves staging that the next installer removes under the lock; one killed
-# after it leaves at most an empty staging directory (chromium-install).
+# after it leaves at most an empty staging directory (chromium-install). The installer's output
+# goes to a log the launcher unlinks as soon as it opens it, so a launcher killed mid-install
+# leaves no file in the cache; a failed install prints the log on stderr.
 set -eu
 pin=/opt/chromium-launcher/pin
-version=$(sed -n 's/^CHROMIUM_VERSION=//p' "$pin")
-sha256=$(sed -n 's/^CHROMIUM_SHA256=//p' "$pin")
+version='' sha256=''
+while IFS='=' read -r key value; do
+	case $key in
+	CHROMIUM_VERSION) version=$value ;;
+	CHROMIUM_SHA256) sha256=$value ;;
+	esac
+done <"$pin"
 case $version in
 '' | *[!0-9.]*)
 	echo "chromium: $pin names no Chrome for Testing version" >&2
@@ -49,10 +56,7 @@ case $version in
 	;;
 esac
 case $sha256 in
-'' | *[!0-9a-f]*)
-	echo "chromium: $pin names no SHA-256" >&2
-	exit 1
-	;;
+*[!0-9a-f]*) sha256= ;;
 esac
 if [ "${#sha256}" -ne 64 ]; then
 	echo "chromium: $pin names no SHA-256" >&2
@@ -74,15 +78,16 @@ install=$cache/$version-$sha256
 if [ ! -x "$install/chrome" ]; then
 	mkdir -p -- "$cache" 2>/dev/null || { rm -f -- "$cache" && mkdir -p -- "$cache"; }
 	log=$(mktemp "$cache/install.XXXXXX.log")
+	exec 3>"$log" 4<"$log"
+	rm -f -- "$log"
 	echo "chromium: installing Chrome for Testing $version into $install" >&2
 	if ! setsid -w /usr/bin/flock -w 600 -- "$cache" \
 		/opt/chromium-launcher/bin/chromium-install "$cache" "$install" "$version" "$sha256" \
-		</dev/null >"$log" 2>&1; then
-		cat "$log" >&2
-		rm -f -- "$log"
+		</dev/null >&3 2>&3 4<&-; then
+		cat <&4 >&2
 		echo "chromium: Chrome for Testing $version is not installed, so no browser was started" >&2
 		exit 1
 	fi
-	rm -f -- "$log"
+	exec 3>&- 4<&-
 fi
 exec "$install/chrome" "$@"

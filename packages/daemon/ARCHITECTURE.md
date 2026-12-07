@@ -154,7 +154,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   Playwright's browser cache also uses `XDG_CACHE_HOME` there.
   The image ships a `chromium` launcher and an exact download pin, not Chrome.
   Its first real launch verifies and installs Chrome for Testing without Widevine into `/legion/scratch/cache/ms-playwright/legion-chrome-for-testing`, shared across roles even under per-command XDG overrides.
-  The existing `ms-playwright` trimmer protection retains that install; `chromium --version` and the browser capability probe download nothing and do not prove the browser's libraries load.
+  The volume trimmer's `ms-playwright` exception keeps that install; `chromium --version` and the browser capability probe download nothing and do not prove the browser's libraries load.
   A final runtime-stage filesystem assertion rejects Chrome ELF payloads, archives, resources and downloaded caches after all setup and probes, before publication.
 
 - Idle release checks that no unpushed work remains, then ends every role process while keeping its session, phase and pending task (`internal/daemon/idle.go`).

@@ -56,7 +56,7 @@ Search first (`skill://dispatch-first`).
 An open issue that tracks the problem gets your evidence, or what you fixed, as a comment.
 Wait only when it is claimed and `in_progress`, and its holder said on Envoy that it works on it now.
 Then tell that holder what you need and by when, and fix it yourself once that time has passed.
-An open ask about it (`dispatch open-asks`) gets your evidence as a reply on that ask (`dispatch comment`).
+An open ask about it (`dispatch open-asks --project <PROJECT>`) gets your evidence as a reply on that ask: `dispatch comment --issue <the ask's issue> --reply-to-ask '<ask id>' --body-file -`.
 
 ## Write by a mention
 

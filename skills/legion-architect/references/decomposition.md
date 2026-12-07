@@ -100,8 +100,8 @@ A project's components are the `.dispatch/architecture/` files Dispatch imports 
 - They exist: attach the root before you decompose, so every child inherits them:
   `dispatch issue-update --issue <root> --components-json '{"mode":"explicit","ids":[…]}'`.
 
-- They do not: the root's first pull request writes `.dispatch/architecture/<id>.md` for each planned component (front matter `title`, `parent`, `depends_on`, `external`;
-  no `paths`) in the repository that holds it, with an id no other source uses.
+- They do not: the root's first pull request writes `.dispatch/architecture/<id>.md` for each planned component (front matter `title`, `parent`, `paths`, `depends_on`, `external`) in the repository that holds it, with an id no other source uses.
+  `paths` lists the repository-relative paths the component covers, which Dispatch imports and serves with it.
   Leave the root on `inherit` until it merges (an earlier attach answers `400 COMPONENTS_INPUT`), then run `dispatch architecture-sync --project <KEY>` and attach.
 
 - Give a child its own `--components-json` only for a narrower set, and `{"mode":"none","reason":"…"}` when it changes no code a component describes.

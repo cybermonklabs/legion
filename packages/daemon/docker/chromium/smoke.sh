@@ -6,7 +6,7 @@
 # Requires Linux user/mount namespaces, mount, curl, unzip, flock, setsid and Chrome's libraries.
 # This is not the uid-1000 built-image acceptance proof: inside the user namespace it runs as 0.
 set -eu
-here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 version=$(sed -n 's/^ARG CHROMIUM_VERSION=//p' "$here/../worker.Dockerfile")
 sha256=$(sed -n 's/^ARG CHROMIUM_SHA256=//p' "$here/../worker.Dockerfile")
 work=$(mktemp -d "${TMPDIR:?}/legion-chromium-smoke.XXXXXX")
@@ -71,10 +71,9 @@ echo "chromium-smoke: later call reused the same binary"
 # Change only the private fixture pin, not production code, environment handling or the URL.
 bad=$(printf "%064d" 0)
 printf "CHROMIUM_VERSION=%s\nCHROMIUM_SHA256=%s\n" "$version" "$bad" > /opt/chromium-launcher/pin
-# A killed installer left this staging; another caller is writing this log.
+# A killed installer left this staging; the verified install of the good pin stands beside it.
 mkdir "$cache/.install.killed"
 printf "partial" > "$cache/.install.killed/chrome.zip"
-printf "live" > "$cache/install.other.log"
 if launch profile-bad > "$TMPDIR/bad.html" 2> "$TMPDIR/bad.log"; then
     echo "chromium-smoke: a wrong hash unexpectedly launched Chrome" >&2
     exit 1
@@ -84,6 +83,7 @@ grep -q "SHA-256 mismatch" "$TMPDIR/bad.log"
 [ ! -e "$cache/$version-$bad" ]
 [ ! -s "$TMPDIR/bad.html" ]
 [ ! -e "$cache/.install.killed" ]
-[ "$(cat "$cache/install.other.log")" = live ]
-echo "chromium-smoke: hash mismatch unpacked and ran nothing; the next installer removed killed staging only"
+[ -x "$install/chrome" ]
+[ -z "$(find "$cache" -mindepth 1 -maxdepth 1 -name "install.*.log" -print)" ]
+echo "chromium-smoke: hash mismatch unpacked and ran nothing; the next installer removed killed staging only, and no launch left an install log"
 ' chromium-smoke "$work" "$version" "$sha256"

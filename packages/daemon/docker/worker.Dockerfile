@@ -88,10 +88,10 @@
 # and the license of every third-party piece of
 # all that at /usr/share/doc/legion/THIRD_PARTY_NOTICES (the notices stage; its Debian list comes from
 # the image's own dpkg database).
-# Six runtime-user RUNs gate the publish, followed by the root-only browser absence assertion. The first, right after
-# GNU tar's COPY and before the probe layer, holds /usr/bin/tar: it and the `tar` on PATH are the
-# tar stage's binary, by path and by SHA-256, and dpkg-divert names the diversion; then
-# tar-check.sh's tar commands and its two jail cases pass with openat2 answering and with it
+# Six runtime-user RUNs gate the publish, followed by the root-only browser absence assertion. The
+# first, right after GNU tar's COPY and before the probe layer, holds /usr/bin/tar: it and the `tar`
+# on PATH are the tar stage's binary, by path and by SHA-256, and dpkg-divert names the diversion;
+# then tar-check.sh's tar commands and its two jail cases pass with openat2 answering and with it
 # answering ENOSYS (openat2-enosys, a seccomp filter the tar stage compiles), and tar-options.sh
 # runs every tar option this repository calls, under ENOSYS. It prints the marker of the
 # tar-control stage, which runs the same checks on Debian's tar in the same build and shows that
@@ -225,14 +225,10 @@ ARG UV_SHA256=f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f
 # Node 24 LTS.
 ARG NODE_VERSION=24.22.1
 ARG NODE_SHA256=6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6
-# The Chrome for Testing pin that the launcher installs on first real use, never during the image
-# build. The version and SHA-256 remain the pin of chrome-linux64.zip from Google's public
-# Chrome for Testing archive. This release carries the Chrome Root Store revision that distrusts
-# the compromised emSign root. The toolchain stage writes these two values to
-# /opt/chromium-launcher/pin and ships the launcher alone. At runtime it verifies the download
-# before unpacking, removes WidevineCdm, then atomically installs it into the pod's shared cache.
-# --version prints the pin without downloading or loading a browser, so the image build and
-# capability probe never fetch Chrome. No image stage holds the archive, browser or browser cache.
+# The Chrome for Testing pin that the chromium launcher installs on first real use, never during the
+# image build: the version and SHA-256 of chrome-linux64.zip from Google's public Chrome for Testing
+# archive. This release carries the Chrome Root Store revision that distrusts the compromised emSign
+# root. packages/daemon/docker/chromium/chromium says how the launcher installs and runs it.
 ARG CHROMIUM_VERSION=158.0.8117.2
 ARG CHROMIUM_SHA256=80d11972d4c483716685fed17ca95cf69eb9c849b1146c0da55c07a58617f627
 ARG AWS_CLI_VERSION=2.38.4
@@ -808,15 +804,13 @@ RUN test -n "$LEGION_REVISION" \
 # python3 is trixie's, installed by the runtime-base stage for Oh My Pi's Python eval), Node with npm and
 # corepack, the AWS CLI v2, the Google Cloud SDK's gcloud and bq, azure-cli's az, kubectl, mikefarah's
 # yq, a chromium launcher and its first-use download pin (not a browser), agent-browser (which
-# drives that launcher), the Go
-# toolchain at go.work's version (the release the go stage builds `legion` with, so a worker builds
-# the daemon as CI does), and the TypeScript and Python language servers Oh My Pi's LSP tools
-# start. Every download
-# is checked against its pinned
-# SHA-256 before it is unpacked or installed (azure-cli's wheels against the hashes of their lock,
-# the CPython they run on against the SHA-256 uv carries for it, and agent-browser's npm package
-# against the sha512 its registry gives). uv, uvx, kubectl and yq are single
-# binaries, copied to /usr/local/bin as gh and jj are; Node, Go, the AWS CLI, the Google Cloud SDK,
+# drives that launcher), the Go toolchain at go.work's version (the release the go stage builds
+# `legion` with, so a worker builds the daemon as CI does), and the TypeScript and Python language
+# servers Oh My Pi's LSP tools start. Every download is checked against its pinned SHA-256 before it
+# is unpacked or installed (azure-cli's wheels against the hashes of their lock, the CPython they
+# run on against the SHA-256 uv carries for it, and agent-browser's npm package against the sha512
+# its registry gives). uv, uvx, kubectl and yq are single binaries, copied to /usr/local/bin as gh
+# and jj are; Node, Go, the AWS CLI, the Google Cloud SDK,
 # azure-cli and agent-browser keep their own trees under /opt, and /out/bin holds the
 # symlinks into them that the runtime stage copies to /usr/local/bin (the AWS installer's `--bin-dir`
 # writes its two). The pnpm, pnpx, yarn and yarnpkg links are the ones `corepack enable` would write
@@ -2212,8 +2206,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     printf 'package main\n' | gofmt; gopls version; \
     typescript-language-server --version; tsc --version; pyright --version; \
     python3 --version; python3 -c 'import yaml'; curl --version; wget --version; jq --version; chromium --version; \
-    test ! -e /opt/chromium; test ! -e /usr/bin/chromium; test ! -e /usr/lib/chromium/chromium; \
-    test ! -e /home/legion/.cache/ms-playwright/legion-chrome-for-testing; \
+    test ! -e /usr/bin/chromium; \
     agent-browser --version; ab_core="$(agent-browser skills path core)"; echo "agent-browser skills path core: $ab_core"; \
     test "$ab_core" = /opt/agent-browser/skill-data/core; \
     socat -V > "$scratch/socat-V"; sed -n '/^socat version/p' "$scratch/socat-V"; \
@@ -2575,6 +2568,8 @@ payloads = {
     "resources.pak", "chrome_100_percent.pak", "chrome_200_percent.pak",
     "icudtl.dat", "v8_context_snapshot.bin",
 }
+needle = b"ChromeMain\x00"
+tail = len(needle) - 1
 
 def refuse(detail):
     raise SystemExit("browser-free image assertion: " + detail)
@@ -2598,11 +2593,14 @@ for directory, dirs, files in os.walk("/", followlinks=False, onerror=walk_error
     for name in files:
         path = os.path.join(directory, name)
         info = os.lstat(path)
-        if not stat.S_ISREG(info.st_mode) or (info.st_dev, info.st_ino) in seen:
+        if not stat.S_ISREG(info.st_mode):
             continue
-        seen.add((info.st_dev, info.st_ino))
         if name in payloads:
             refuse("browser payload at " + path)
+        if info.st_nlink > 1:
+            if (info.st_dev, info.st_ino) in seen:
+                continue
+            seen.add((info.st_dev, info.st_ino))
         with open(path, "rb") as source:
             magic = source.read(4)
             if magic == b"\x7fELF":
@@ -2610,10 +2608,9 @@ for directory, dirs, files in os.walk("/", followlinks=False, onerror=walk_error
                 overlap = b""
                 while chunk := source.read(1024 * 1024):
                     elf_bytes += len(chunk)
-                    data = overlap + chunk
-                    if b"ChromeMain\x00" in data:
+                    if needle in chunk or needle in overlap + chunk[:tail]:
                         refuse("Chrome ELF payload at " + path)
-                    overlap = data[-32:]
+                    overlap = (overlap + chunk[-tail:])[-tail:]
             elif magic == b"PK\x03\x04":
                 source.seek(0)
                 # Malformed ZIPs in the Go SDK are fixtures, not usable browser archives.

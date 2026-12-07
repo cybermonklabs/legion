@@ -832,9 +832,9 @@ group, or with a merge group on which a required check failed. Then no removal c
 state can stay unknown for many minutes, and the daemon's two conflict reads find nothing. So at
 each read of its watch that gives `UNMERGEABLE`, the merger decides the cause itself, in its own
 turn, in this order. A head that conflicts with the tip of the base, which the merger fetches alone
-with an explicit refspec and tests with `git merge-tree`: the merger keeps the entry in the queue,
-merges the base forward as above and pushes; where GitHub takes the changed entry out, the merger
-queues the new head once the required reviews and checks pass. A required check
+with an explicit refspec and tests with `git merge-tree`: the merger makes no dequeue, merges the
+base forward as above and pushes, which takes the entry out, and queues the new head once the
+required reviews and checks pass. A required check
 other than `merge-window` that failed on the entry's own merge group, as a check run or as a commit
 status of that commit: the merger takes nothing out, reads the log of the job that decided each
 such check and acts by the cause, as above. A failure of the change itself sends the issue back,

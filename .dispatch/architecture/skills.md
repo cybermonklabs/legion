@@ -14,8 +14,7 @@ The root and package `ARCHITECTURE.md` files hold design guidance and link these
 Both Envoy plugins ship these skills.
 The legacy `dispatch`, `outside-message` and `approval-review` skills remain available until their callers are removed.
 
-The architect and the planner give each plan task that they write an estimate, as the block's `size`.
-The estimate is the task's expected working time, in minutes or hours.
+When a person asks for an estimate, the architect and the planner put each plan task's expected working time in the task's text, in minutes or hours.
 `legion-architect/references/plan.md` states this rule, and so do the two roles' prompts under `packages/daemon/internal/prompts/`.
 Those prompts are `legacy/go/architect-common.md` and `legacy/roles/planner.md`, or `roles/architect.md` and `roles/planner.md` under `rebuilt`.
 The rules against giving a person an estimated duration name that estimate as their one exception.

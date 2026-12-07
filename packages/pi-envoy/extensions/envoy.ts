@@ -2830,19 +2830,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         else relayed.done();
         return;
       }
-      if (hint.kind === "daemon" && reading.kind === "notice" && !readBackTold(reading.notice)) {
-        logger.info(
-          "envoy: a Legion controller is not told an alert its daemon answers on read-back",
-          {
-            key: hint.key,
-            event_id: rendered.envelope?.event_id ?? "unknown",
-            kind: String(reading.notice.kind),
-          }
-        );
-        relayed.done();
-        return;
-      }
       if (hint.kind === "daemon" && reading.kind === "notice") {
+        if (!readBackTold(reading.notice)) {
+          logger.info(
+            "envoy: a Legion controller is not told an alert its daemon answers on read-back",
+            {
+              key: hint.key,
+              event_id: rendered.envelope?.event_id ?? "unknown",
+              kind: String(reading.notice.kind),
+            }
+          );
+          relayed.done();
+          return;
+        }
         raw = JSON.stringify({
           ...rendered.envelope,
           event_id: hint.key,

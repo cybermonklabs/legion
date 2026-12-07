@@ -38,10 +38,11 @@ Each alert is one WARN line of the daemon's log (`alertline.Log`).
 Where `LEGION_ALERT_TOPIC` names a Pub/Sub topic, `alertline.Route.Deliver` also publishes the alert to that topic.
 The message has the shape that the deployment's alert sink reads: origin `agent-infra`, level `notification`, a subject, a link and a key (`programNotification`).
 A publish that fails is the caller's error, so the caller tries the alert again.
+On a route with no topic, `alertline.Route.Deliver` writes the alert line and a line at ERROR and returns `alertline.ErrNoTopic`, which no retry clears: the outbox ends that row with no retry (`permanentRefusal`), and the GitHub intake acknowledges that run (`internal/intake/consume.go`).
 Each kind of controller notice has one class: wake, escalation or alert (`record.ControllerNoticeClass`).
-With a topic, the outbox sends each notice of class alert to the alert route, and not to the controller (`alertsLeaveController`).
-With a topic, the daemon also sends each failed run of a watched workflow there, and the controller follows no watched workflow (`watchedWorkflowsFor`).
-With no topic, the controller gets an alert's notice as it gets every other notice, and follows the watched workflows itself.
+For a project of the `rebuilt` role profile, and for any project where an alert topic is set, the outbox sends each notice of class alert to the alert route and never to the controller (`alertsLeaveController` in `internal/daemon/alert_route.go`).
+For such a project the daemon's GitHub intake takes the watched workflows and sends each failed run of one to the alert route, and the controller follows no watched workflow (`watchedWorkflowsFor`).
+Only for a `legacy` project with no topic does the daemon tell the controller each alert's notice as it tells every other notice, and give the controller the watched workflows to follow itself.
 
 The daemon embeds the rebuilt prompts under `internal/prompts/roles` and the legacy catalog under `internal/prompts/legacy`. `projects.<KEY>.role_profile` selects them at boot (`prompts.New`), with omission and `legacy` preserving the current roles and `rebuilt` selecting the rebuilt roles.
 In `legion.yaml`, `role_prompt_files` replaces only the job text of `planner`, `implementer`, `tester` and `reviewer`.
@@ -61,10 +62,10 @@ So it has the planner read the plan with `dispatch doc-read` and upload with `--
 A token behind the live plan is refused `409 PRECONDITION_FAILED`, and the planner then reads the plan and decides again.
 Changing part of a plan that the issue already holds is a `dispatch doc-edit`, not an upload.
 The rebuilt planner's part (`roles/planner.md`) has the planner change only its own part of `plan.md`, with `dispatch doc-edit`.
-The planner's part and the owners' part tell each to write a plan task's estimate as its `size`: `legacy/roles/planner.md` and `legacy/go/architect-common.md`.
+When a person asks for an estimate, the planner's part and the owners' part tell each to put a plan task's expected working time in the task's text, in minutes or hours: `legacy/roles/planner.md` and `legacy/go/architect-common.md`.
 Under `rebuilt`, `roles/planner.md` and `roles/architect.md` do so.
 Four legacy rules against an estimated duration name that estimate as their one exception: `legacy/roles/core/common.md`, `legacy/go/architect-common.md`, `legacy/roles/merger.md` and `legacy/roles/controller-root.md`.
-Under `rebuilt`, `roles/core/common.md`, which every role's prompt holds, asks for no time estimate, and `roles/planner.md` and `roles/architect.md` name `size` as the field the person asked for.
+Under `rebuilt`, `roles/core/common.md`, which every role's prompt holds, asks for no time estimate unless a person asks.
 `legacy/roles/core/implementer.md` lets the implementer base its pull request on another open issue's branch only when its work needs that issue's code.
 That issue must be in the same repository and no issue above its own, and the task's steps must name `acceptance:owner`.
 The implementer merges the default branch forward once its pull request is retargeted.

@@ -23,5 +23,5 @@ The rows hold only what the prompt does not give.
 | `provider-errors` | "An agent of your tree that needs an action" in operations.md. |
 | `worker-background-stalled` | Read the activity hold. For an adoption hold, check the holding claim named in the reason. End a hung job, or ask the controller to stop or retry the claim. |
 | `held` | `reason: "escalated"`: the controller has it; start nothing. No `reason`: answer the `worker-died` that comes with it; only your `escalate` hands it to the controller. |
-| `volume-near-full` | The issue volume stayed above its low mark after a cache sweep; read the issue and pod it names, then free or report the bytes as "A full issue volume" in wake-routing-steps.md says. |
+| `volume-near-full` | The issue volume stayed above its low mark after a cache sweep; read the issue and the pod that `volume.podUid` names, then free or report the bytes as "A full issue volume" in wake-routing-steps.md says. |
 | A reply on an ask you follow | Answer in its thread (`dispatch comment --reply-to <comment id>`) when it carries a question, a disagreement, a correction or a fact you lack. Under an approval request you must revise or hand back, `--reply-to-ask <ask id> --turn agent`, since a default reply gives the turn to the person. An approval or a settled answer draws no reply. Relay it to the responsible role. |

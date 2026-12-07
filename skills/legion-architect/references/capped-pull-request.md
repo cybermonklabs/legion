@@ -3,6 +3,8 @@
 Part of `skill://legion-architect/references/wake-routing.md`: read it on a `pr-blocked` wake.
 
 A `pr-blocked` reason reads `<n> rounds counted, <m> conflict rounds not counted`: judge the cap by `<n>`.
+On an issue with plan rows, the reason opens `task <id>: `, and the counts are that task's.
+Where open Dispatch children hold the implementing round, the reason names them and says that no implementing round started.
 Only requests for changes count: no tester's fail, no move back.
 Read what every counted round found, choose one, act on it, and post the rounds you read and the choice as a `dispatch comment`:
 

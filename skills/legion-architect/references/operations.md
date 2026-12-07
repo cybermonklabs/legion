@@ -27,10 +27,13 @@ EOF
 - The controller replies under your comment with what it ran and the daemon's answer, or why it ran nothing.
   Wait for nothing: the rest of your tree's work goes on.
 
-- `provider-errors`: six turns of the agent in a row ended in a provider error, and the daemon keeps the task.
+- `provider-errors`: six turns of the agent in a row ended in a provider error.
+  Its `reason` names the cause and whether the daemon sends the task again: it keeps the task, but a run whose last turn ran no prompt of the daemon's leaves it no task to send.
   The daemon tells the controller too, which compacts the agent or starts it in a fresh session: ask it for nothing.
   For a rate limit or an overload, do nothing.
-  For a refusal of the content, ask the worker which step its turns end on and narrow that step, or move the issue back with `request_backward_move`.
+  For a refusal of the content (`cyber_policy`), ask the worker which step its turns end on and narrow that step, or move the issue back with `request_backward_move`.
+  For the session's cost cap (`cost_cap`), ask a person to raise the cap.
+  For `no_route`, no model the session may use can serve the turn, so the run sent no request: that cause clears when the usage that held the models back resets or a person raises the effort cap.
 
 - An agent that the operator or the controller suspended starts again only when one of them resumes the agent:
   the operator's resume lifts either suspension, and the controller's resume of the agent only its own.
@@ -85,8 +88,8 @@ The controller holds no enqueue: it writes its own request, or a person's in the
 5. Read the pull request again (`headRefOid`, `mergeQueueEntry`, `autoMergeRequest`), and again on each later wake while it is open.
 
 6. When the head moved after step 4, read what moved it.
-   A merge of the base keeps its entry or its auto-merge: read its remerge diff where it is not empty (`skill://legion-worker/references/conflicts-and-rewrites.md#reading-a-merge-of-the-base`).
-   Where GitHub took the entry out, enqueue the new head again (steps 3 to 5) once its required reviews and checks pass.
+   A merge of the base gets no `dequeuePullRequest` or `disablePullRequestAutoMerge`: read its remerge diff where it is not empty (`skill://legion-worker/references/conflicts-and-rewrites.md#reading-a-merge-of-the-base`).
+   Its push takes a queued entry out: enqueue the new head (steps 3 to 5) once its required reviews and checks pass.
    Any other push has no approval: post `dequeuePullRequest` or `disablePullRequestAutoMerge` at once, then begin again at step 1.
 
 ## A re-run of your tree's CI run

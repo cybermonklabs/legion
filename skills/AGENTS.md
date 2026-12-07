@@ -15,7 +15,7 @@ A new skill joins one list in `scripts/pi-plugin-prepack.sh` and that plugin's v
 - A procedure is numbered steps, with no narrative.
 
 - Detail goes in `references/`, one level deep.
-  `SKILL.md` names each reference where it is needed, with the condition for reading it ("Read `references/x.md` when ...").
+  `SKILL.md` names each reference where it is needed, with the condition for reading it ("Read `skill://<name>/references/x.md` when ...").
   Merge a small reference into `SKILL.md`, and delete one that nothing names.
 
 - No history: no dates, incidents, issue keys or pull request numbers.
@@ -24,6 +24,7 @@ A new skill joins one list in `scripts/pi-plugin-prepack.sh` and that plugin's v
 - A fact lives in one skill, and the others link to it.
 
 - Keep each skill file path that code, a prompt or another skill names, or change the namer in the same change.
+  The skills guards resolve `skill://` links only in skills and daemon prompts, not in Go or TypeScript source.
 
 ## Links and names
 

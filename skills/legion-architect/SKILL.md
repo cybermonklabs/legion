@@ -45,7 +45,7 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
    Before you stop a task or change a plan Legion runs, read `skill://legion-architect/references/plan-changes.md`.
 
 6. File every child before `dispatch request-approval` (or `register_gate` where your line gates no step):
-   an open child prevents the parent's phase from starting and stops a phase already running.
+   an open child holds the parent's phase (section 3).
 
 - Mark each requirement as a `requirement` block and write `verification.md` beside the spec:
   one `check` block per thing to prove, with `serves`, `surface` (`browser`, `cli` or `api`), `run`, `when` (`before_merge`, `after_merge` or `default_branch`) and `negative_control`.
