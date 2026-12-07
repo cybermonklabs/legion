@@ -157,7 +157,9 @@ func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string
 		if err != nil {
 			return model.HandoffSummary{}, err
 		}
-		serial = &read
+		if read != 0 {
+			serial = &read
+		}
 	}
 	handoff, err := scanHandoff(tx.QueryRow(ctx, `
 		insert into handoffs (issue_key, phase, version, body, author, check_states_serial)
