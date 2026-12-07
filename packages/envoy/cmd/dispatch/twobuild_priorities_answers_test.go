@@ -189,10 +189,12 @@ func TestTwoBuildsAnswerThePrioritiesReadAlike(t *testing.T) {
 			}
 		}},
 		{"ask-answer", func() {
-			// Each build answers the ask it opened: an ask's id is its database's own.
+			// Each build answers the ask it opened: an ask's id is its database's own. The answer
+			// names the wording it answers, null for the ask's unedited one, which the answer route
+			// requires (ASK_REVISION_REQUIRED).
 			for i, side := range sides {
 				side.write(t, sourceWrite{what: "answer the ask " + askIDs[i], method: http.MethodPost, path: "/api/v1/asks/" + askIDs[i] + "/answer",
-					body: map[string]string{"text": "Ship the latest revision."}, status: http.StatusOK})
+					body: map[string]any{"text": "Ship the latest revision.", "expected_edited_at": nil}, status: http.StatusOK})
 			}
 		}},
 		{"event", func() {

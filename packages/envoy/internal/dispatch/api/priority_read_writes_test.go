@@ -185,7 +185,7 @@ func checkPriorityWrites(t *testing.T, handler http.Handler, database *store.Sto
 			askID = decodeBody[model.Ask](t, response).ID
 		}},
 		{"ask-answer", func(t *testing.T) {
-			mustPriorityWrite(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{"text": "Ship the latest revision."}, http.StatusOK)
+			mustPriorityWrite(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{"text": "Ship the latest revision.", "expected_edited_at": nil}, http.StatusOK)
 		}},
 		{"event", func(t *testing.T) {
 			mustPriorityWrite(t, handler, http.MethodPost, "/api/v1/issues/"+target.Member+"/comments", map[string]any{"body": "The revision is ready."}, http.StatusCreated)
