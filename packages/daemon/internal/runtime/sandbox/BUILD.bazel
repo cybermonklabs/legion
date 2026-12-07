@@ -212,6 +212,7 @@ go_test(
         "volume_report_test.go",
         "watch_test.go",
         "workspace_dir_test.go",
+        "workspace_read_claim_test.go",
         "workspace_work_test.go",
     ],
     data = glob(["testdata/**"]) + [

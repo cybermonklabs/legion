@@ -21,6 +21,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
@@ -160,11 +161,12 @@ func newKeptRoleSweep() *keptRoleSweep {
 // A lane with copies left is handed over in a goroutine of its own, under the guard and the slot
 // the sweep took. The handover reads the lane head again rather than taking this one, as each of
 // its passes opens by reading it (handOverKeptRole). Each handover runs within
-// roleKeepHandoverWindow, a deadline on the real clock (handOverSweptLane). The goroutine gives the
-// role's guard back once the handover has ended, and only then reads for the role's wake report,
-// which it raises again when the handover found no live holder (raiseKeptRoleWake): that read, of
-// up to roleKeepDrainWindow, and the report's publish hold no guard, so a handover of the role
-// that the claim route, a keep or a registration started waits for the sweep's handover alone.
+// roleKeepHandoverWindow on the listener's clock (cfg.clk(), handOverSweptLane). The goroutine
+// gives the role's guard back once the handover has ended, and only then reads for the role's
+// wake report, which it raises again when the handover found no live holder
+// (raiseKeptRoleWake): that read, of up to roleKeepDrainWindow, and the report's publish hold no
+// guard, so a handover of the role that the claim route, a keep or a registration started waits
+// for the sweep's handover alone.
 // The goroutine gives its slot back last, after the wake read and the report: the pool bounds the
 // sweep's own work, the wake read included, and a pass that has every slot of its pool back knows
 // that every handover it started, and every wake report behind one, has ended. Where the next walk
@@ -477,11 +479,11 @@ func (s *keptRoleSweep) advance(cfg listenerDeliveryHandlerConfig, walk keptCopy
 }
 
 // handOverSweptLane is one handover the sweep started, for a caller holding role's guard: it hands
-// role's kept lane over (handOverKeptRole) within roleKeepHandoverWindow, a deadline on the real
-// clock (context.WithTimeout), after the passes of records, the role's takeover records that are
-// not finished as the sweep listed them. It reads the head only if the walk saw the lane
-// or a takeover pass may have stored a copy there. It logs failures (reportKeptRoleDrain) and
-// returns the sequence the role's wake read starts from
+// role's kept lane over (handOverKeptRole) within roleKeepHandoverWindow on the listener's clock
+// (cfg.clk()), after the passes of records, the role's takeover records that are not finished as
+// the sweep listed them (handOverTakenRole). It reads the head only if the walk saw the lane or a
+// takeover pass may have stored a copy there. It logs failures (reportKeptRoleDrain) and returns
+// the sequence the role's wake read starts from
 // (raiseKeptRoleWake), 0 for a handover after which the role's wake report is not raised again.
 // That sequence is the copy inside its hour the handover's walk with no holder stopped at, when
 // the handover's last pass resolved no live holder - roles.Unclaimed or roles.Lapsed
@@ -492,7 +494,7 @@ func (s *keptRoleSweep) advance(cfg listenerDeliveryHandlerConfig, walk keptCopy
 // guard back first, so no handover of the role waits on that read, and keeps its sweep slot
 // through the read and gives it back after it (sweepKeptRoleLanes).
 func handOverSweptLane(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, records []bus.StoredTakeoverRecord, sawLane bool) uint64 {
-	handoverCtx, cancel := context.WithTimeout(ctx, roleKeepHandoverWindow)
+	handoverCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 	defer cancel()
 	mayHaveCopied := runTakeoverPasses(handoverCtx, cfg, records)
 	if !sawLane && !mayHaveCopied {
@@ -541,6 +543,8 @@ func takenRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig) map[stri
 // which is given back after it (sweepKeptRoleLanes).
 func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, from uint64) {
 	now := cfg.now()
+	// On the machine's clock: the read stays inside the span the server's clock measures
+	// (roleKeepDrainWindow's doc says why).
 	readCtx, cancel := context.WithTimeout(ctx, roleKeepDrainWindow)
 	wakes, err := keptLaneWakesItsRole(readCtx, cfg.client, role, from, now, cfg.keptScanBound())
 	cancel()

@@ -278,11 +278,15 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const blockedBy = Array.isArray(args.blocked_by) ? (args.blocked_by as string[]) : undefined;
   const advances = optionalStringArray(args, "advances");
   const advancesRevision = optionalNumber(args, "advances_revision");
+  // The sequence is the caller's own read of the issue, never this command's: the read below comes
+  // after the caller decided, so a write fenced on it would still replace a blocked_by list another
+  // session changed in between.
+  const expectedSequence = optionalNumber(args, "expected_sequence");
   const requestedLinks = Array.isArray(args.external_links)
     ? [...new Set(args.external_links as string[])]
     : undefined;
-  // The schema refused an option beside any field but status and reason, include_children beside
-  // unlink_children, and include_children with done.
+  // The schema refused an option beside any field but status, reason and expected_sequence,
+  // include_children beside unlink_children, and include_children with done.
   const options = issueStatusOptionsOf(args);
   let before: IssueDetails;
   try {
@@ -390,6 +394,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       ...(dueDate === undefined ? {} : { due_date: dueDate === "" ? null : dueDate }),
       ...(sentLinks === undefined ? {} : { external_links: sentLinks }),
       ...(rank === undefined ? {} : { rank }),
+      ...defined("expected_sequence", expectedSequence),
       actor,
     });
   } catch (error) {

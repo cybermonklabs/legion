@@ -490,19 +490,26 @@ func copiesOf(ctx context.Context, tx pgx.Tx, document documentAsks) ([]string, 
 
 // copyOpenerArgs is what owedCopiesQuery binds for the openers of the ask blocks under blockIDs,
 // as the two lists it pairs by position: the LIKE patterns of each block's opener, and the block's
-// id once for each of them. A markdown holding the opener of a block matches
-// one of its two patterns: askOpenerMark, then the id as pmdoc.TypedBlockIDAttribute writes it
-// (likeLiteral), then the space before the block's next attribute or the brace that closes them,
-// so an id never matches the opener of a longer id it begins.
+// id once for each pattern. A waiting type's opener matches one of its two patterns: the opener
+// mark, the id as pmdoc.TypedBlockIDAttribute writes it, then a space before the next attribute
+// or the closing brace. The last character keeps a longer id from matching.
 func copyOpenerArgs(blockIDs ...string) (ids, patterns []string) {
 	ends := [...]string{` %`, `}%`}
-	ids = make([]string, 0, len(ends)*len(blockIDs))
-	patterns = make([]string, 0, len(ends)*len(blockIDs))
+	waiting := pmdoc.WaitingTypes()
+	prefixes := make([]string, len(waiting))
+	for i, typeName := range waiting {
+		prefixes[i] = "%" + likeLiteral(askOpenerMark(typeName))
+	}
+	count := len(ends) * len(blockIDs) * len(prefixes)
+	ids = make([]string, 0, count)
+	patterns = make([]string, 0, count)
 	for _, blockID := range blockIDs {
-		opener := `%` + askOpenerMark + likeLiteral(pmdoc.TypedBlockIDAttribute(blockID))
-		for _, end := range ends {
-			ids = append(ids, blockID)
-			patterns = append(patterns, opener+end)
+		id := likeLiteral(pmdoc.TypedBlockIDAttribute(blockID))
+		for _, prefix := range prefixes {
+			for _, end := range ends {
+				ids = append(ids, blockID)
+				patterns = append(patterns, prefix+id+end)
+			}
 		}
 	}
 	return ids, patterns
