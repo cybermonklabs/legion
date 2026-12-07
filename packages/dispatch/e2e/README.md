@@ -171,6 +171,11 @@ of the stubbed layer alone needs no stack at all, since it addresses none:
 
 `bun run e2e:ask-card` builds the contracts and the web app, then runs the Rewrite, Define,
 menu and Quote reply specs in Chromium and the iPhone project against the real stack.
+`e2e/ask-card-badge.e2e.ts` checks, on each surface of `SURFACES` and `ISSUE_PAGE_SURFACES`
+(`e2e/ask-card.ts`) at 1440 px and on the iPhone project's own screen, that the rewrite badge
+stands in the card's top row after who asked and when and moves nothing in any of its states,
+and runs with `bun run e2e -- --project=chromium --project=iphone e2e/ask-card-badge.e2e.ts`;
+`e2e:ask-card:run` does not name it, so it runs on the full lane.
 
 The ask card's 25 pictures (check e9277b51) are one row of
 `e2e/ask-card-pictures.e2e.ts`, which runs only where the command names its

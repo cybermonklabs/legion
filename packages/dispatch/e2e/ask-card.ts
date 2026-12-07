@@ -1,14 +1,14 @@
 /** The ask card's browser checks: the question they
  *  are read against, its surfaces, and the stand-in model's answers for Rewrite and Define.
- *  Shared by `ask-card-rewrite.e2e.ts`, `ask-card-define.e2e.ts`, `ask-card-menu.e2e.ts` and
- *  `ask-card-quote.e2e.ts`.
+ *  Shared by `ask-card-rewrite.e2e.ts`, `ask-card-define.e2e.ts`, `ask-card-menu.e2e.ts`,
+ *  `ask-card-quote.e2e.ts` and `ask-card-badge.e2e.ts`.
  *
  *  Everything here is made up: this repository is public, so nothing names a real person, host or
  *  project. The question is the shape of a Legion finding: a short first line
  *  the controller finds the finding by, the question, a link, a `Ref:` line and a picture line,
  *  each of which a rewrite keeps.
  */
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import type { Actor, Ask, AskOption } from "../web/src/api/types";
 import { type FakeSession, getSentMessages } from "./agents";
@@ -21,7 +21,7 @@ import {
   getAsk,
 } from "./api";
 import { itemOf, waitingOf } from "./dashboard-support";
-import { blockId, indexedBlockAsk } from "./editor";
+import { blockId, indexedBlockAsk, setSheet } from "./editor";
 import type { FakeModelRule } from "./fake-model";
 import { modelRequests } from "./fake-model-helpers";
 import { drawer, peekTrigger } from "./inbox-drawer";
@@ -204,15 +204,29 @@ export interface Hand {
   readonly grab: () => Promise<void>;
 }
 
-/** Opens `surface` on `seeded`'s question at 1440 px and waits for its card. An Inbox row is a
- *  row of the Inbox's drawer, the one Inbox that draws each row as its own card: below 1280 px
- *  the Inbox page's row names the ask alone, and the reading view it opens draws the card as the
- *  reading pane does. The thread record is the new issue page's, which this turns on
- *  for alice in the page's context before it loads. */
-export async function openSurface(page: Page, surface: Surface, seeded: Seeded): Promise<Hand> {
+/** The screen a surface is opened on: the desktop's, a 1440 px window, or the phone's own, the
+ *  viewport of the project's device as it is, which nothing resizes. */
+export type SurfaceScreen = "desktop" | "phone";
+
+/** Opens `surface` on `seeded`'s question on `screen`, at 1440 px unless it is the phone's, and
+ *  waits for its card. An Inbox row is a row of the Inbox's drawer, the one Inbox that draws each
+ *  row as its own card: below 1280 px the Inbox page's row names the ask alone, and the reading
+ *  view it opens draws the card as the reading pane does. On a phone the drawer covers the
+ *  screen and keeps its cards; the reading pane and the reply thread are the reading view the
+ *  address opens in place of the list; and the margin is a sheet over the document, which this
+ *  opens. The thread record is the new issue page's, which this turns on for alice in the
+ *  page's context before it loads. A surface that draws no card on `screen` fails here, named. */
+export async function openSurface(
+  page: Page,
+  surface: Surface,
+  seeded: Seeded,
+  screen: SurfaceScreen = "desktop"
+): Promise<Hand> {
   const { askId, issueKey } = seeded;
-  await page.setViewportSize({ height: 900, width: 1440 });
+  if (screen === "desktop") await page.setViewportSize({ height: 900, width: 1440 });
   const cardSelector = `[data-ask-card="${askId}"]`;
+  const drawn = (card: Locator) =>
+    expect(card, `the ${surface} draws the question's card on the ${screen}`).toBeVisible();
   const focusOption = (card: Locator) => async () => {
     const option = card.locator("[data-ask-option]").first();
     await option.focus();
@@ -229,14 +243,17 @@ export async function openSurface(page: Page, surface: Surface, seeded: Seeded):
       await page.goto("/agents");
       await peekTrigger(page).click();
       const card = drawer(page).locator(`[data-inbox-row="${askId}"] ${cardSelector}`);
-      await expect(card).toBeVisible();
+      await drawn(card);
       return ownHand(card);
     }
     case "reading pane": {
       await page.goto(`/?item=${askId}`);
       const row = inboxRow(page, askId);
       const card = inboxPane(page).locator(cardSelector);
-      await expect(card).toBeVisible();
+      await drawn(card);
+      // On a phone the reading view stands in place of the list, whose row is hidden under it,
+      // so the card takes the keys itself.
+      if (screen === "phone") return ownHand(card);
       await expect(row).toHaveAttribute("data-inbox-selected", "true");
       const grab = async () => {
         await row.focus();
@@ -247,19 +264,20 @@ export async function openSurface(page: Page, surface: Surface, seeded: Seeded):
     case "reply thread": {
       await page.goto(`/?item=reply:${askId}`);
       const card = inboxPane(page).locator(cardSelector);
-      await expect(card).toBeVisible();
+      await drawn(card);
       return ownHand(card);
     }
     case "conversation": {
       await page.goto(`/issues/${issueKey}/conversation`);
       const card = page.locator(`[data-turn] ${cardSelector}`);
-      await expect(card).toBeVisible();
+      await drawn(card);
       return ownHand(card);
     }
     case "margin": {
       await page.goto(`/issues/${issueKey}/spec`);
+      if (screen === "phone") await setSheet(page, test.info().project.name, true);
       const card = page.locator(`[data-margin-item="${askId}"] ${cardSelector}`);
-      await expect(card).toBeVisible();
+      await drawn(card);
       return ownHand(card);
     }
     case "decision block": {
@@ -268,7 +286,7 @@ export async function openSurface(page: Page, surface: Surface, seeded: Seeded):
         .locator('[data-proof-block-type="ask"]')
         .filter({ has: page.locator(cardSelector) });
       const card = frame.locator(cardSelector);
-      await expect(card).toBeVisible();
+      await drawn(card);
       return {
         card,
         frame,
@@ -283,7 +301,7 @@ export async function openSurface(page: Page, surface: Surface, seeded: Seeded):
         kind: "question",
       });
       const card = item.locator("[data-ask-body]");
-      await expect(card).toBeVisible();
+      await drawn(card);
       return ownHand(card);
     }
     case "thread record": {
@@ -292,7 +310,7 @@ export async function openSurface(page: Page, surface: Surface, seeded: Seeded):
       const card = page.locator(
         `[data-thread-record="${askId}"] [data-thread-entry="${askId}"] [data-ask-body]`
       );
-      await expect(card).toBeVisible();
+      await drawn(card);
       return ownHand(card);
     }
   }
