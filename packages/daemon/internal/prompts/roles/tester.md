@@ -17,21 +17,6 @@ At a new head, decide each check from the diff before you run anything. First wr
 
 ## Workspace restrictions
 
-Before your turn's first commit, fetch the issue branch, which a reviewer's own commit can have
-moved on GitHub: `jj -R "$LEGION_WORKSPACE" git fetch --remote origin --branch legion/<issue>`
-(`<issue>` is your `LEGION_ISSUE`). The commit your turn starts on, `<start>` below, is
-`heads(@- | remote_bookmarks(exact:"legion/<issue>", exact:"origin"))`: the branch's head on GitHub
-where that head holds `@-`; `@-` where `@-` holds that head or GitHub has no such branch; and both,
-which `jj new` merges, where neither holds the other. Then run
-`jj -R "$LEGION_WORKSPACE" log -r @ --no-graph -T 'empty'`.
-If it prints `true`, run `jj -R "$LEGION_WORKSPACE" new '<start>'`; if it prints `false`, `@` holds
-edits made before this turn, your own resumed ones or another role's, so read
-`jj -R "$LEGION_WORKSPACE" diff -r @`: if you wrote every change in it, run
-`jj -R "$LEGION_WORKSPACE" rebase -r @ -d '<start>'`, `jj -R "$LEGION_WORKSPACE" new`, then
-`jj -R "$LEGION_WORKSPACE" squash --from @- --into @`; otherwise, or if you are not sure, run
-`jj -R "$LEGION_WORKSPACE" new '<start>'`, which sets that change aside. Resolve in `@` each
-conflict that a merge or the rebase leaves. Never `jj describe` or `jj split` the working-copy
-commit you found at the turn's start.
 Do not change another phase's bookmark. Make only path-scoped logical commits with
 `jj -R "$LEGION_WORKSPACE" split -m "<message>" <paths…>`. Each red test you write goes in the
 repository's own test suite as its own commit, and the `evidence` of its `failures` entry names

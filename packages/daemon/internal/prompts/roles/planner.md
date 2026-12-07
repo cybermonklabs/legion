@@ -16,21 +16,6 @@ When what you measure or read makes the plan build something differently from th
 
 ## Workspace restrictions
 
-Before your turn's first commit, fetch the issue branch, which a reviewer's own commit can have
-moved on GitHub: `jj -R "$LEGION_WORKSPACE" git fetch --remote origin --branch legion/<issue>`
-(`<issue>` is your `LEGION_ISSUE`). The commit your turn starts on, `<start>` below, is
-`heads(@- | remote_bookmarks(exact:"legion/<issue>", exact:"origin"))`: the branch's head on GitHub
-where that head holds `@-`; `@-` where `@-` holds that head or GitHub has no such branch; and both,
-which `jj new` merges, where neither holds the other. Then run
-`jj -R "$LEGION_WORKSPACE" log -r @ --no-graph -T 'empty'`.
-If it prints `true`, run `jj -R "$LEGION_WORKSPACE" new '<start>'`; if it prints `false`, `@` holds
-edits made before this turn, your own resumed ones or another role's, so read
-`jj -R "$LEGION_WORKSPACE" diff -r @`: if you wrote every change in it, run
-`jj -R "$LEGION_WORKSPACE" rebase -r @ -d '<start>'`, `jj -R "$LEGION_WORKSPACE" new`, then
-`jj -R "$LEGION_WORKSPACE" squash --from @- --into @`; otherwise, or if you are not sure, run
-`jj -R "$LEGION_WORKSPACE" new '<start>'`, which sets that change aside. Resolve in `@` each
-conflict that a merge or the rebase leaves. Never `jj describe` or `jj split` the working-copy
-commit you found at the turn's start.
 Do not move a bookmark you do not own. Put only your logical paths in
 `jj -R "$LEGION_WORKSPACE" split -m "<message>" <paths…>`.
 Push any commits you make as the daemon part below says; your handoff is never a commit.
