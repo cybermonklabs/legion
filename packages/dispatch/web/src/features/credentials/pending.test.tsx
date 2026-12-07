@@ -1,12 +1,19 @@
 import { expect, spyOn, test } from "bun:test";
 import { type Query, QueryClientProvider } from "@tanstack/react-query";
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../__tests__/shared-api";
+import { createApiClient, type ReadAdmission } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
+import { openPageLoadScope, readInPlaceOf } from "../../api/read-purpose";
 import type { CredentialPendingResponse } from "../../api/types";
-import { credentialPendingQuery, useCredentialRequests } from "./pending";
+import {
+  CREDENTIAL_POLL_INTERVAL_MS,
+  credentialPendingQuery,
+  useCredentialRequests,
+} from "./pending";
 
 function renderPending() {
   const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -66,7 +73,7 @@ test("a poll that fails after a list already loaded keeps showing that list, not
     await waitFor(() => expect(view.result.current.status).toBe("listed"));
     expect(view.result.current.requests).toHaveLength(1);
 
-    await queryClient.refetchQueries({ queryKey: ["credential-pending"] });
+    await act(() => queryClient.refetchQueries({ queryKey: ["credential-pending"] }));
 
     expect(getCredentialPending).toHaveBeenCalledTimes(2);
     expect(view.result.current.status).toBe("listed");
@@ -76,4 +83,71 @@ test("a poll that fails after a list already loaded keeps showing that list, not
     view.unmount();
     getCredentialPending.mockRestore();
   }
+});
+
+test("a poll over a failed first load keeps reporting failed while the background budget hands out no start", async () => {
+  await onFakeClock(async () => {
+    const sent: (string | null)[] = [];
+    let waited = 0;
+    const admission: ReadAdmission = {
+      admit: ({ signal }) => {
+        waited += 1;
+        const { promise, reject } = Promise.withResolvers<never>();
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        return promise;
+      },
+    };
+    const client = new DispatchQueryClient({
+      api: createApiClient(
+        async (_path, init) => {
+          sent.push(new Headers(init?.headers).get("Dispatch-Web-Read"));
+          return Response.json({ code: "DATABASE_BUSY", error: "busy" }, { status: 503 });
+        },
+        undefined,
+        undefined,
+        "initial",
+        admission
+      ),
+      defaultOptions: { queries: { retry: false } },
+    });
+    openPageLoadScope(client);
+    const statuses: string[] = [];
+    const view = renderHook(
+      () => {
+        const reading = useCredentialRequests();
+        statuses.push(reading.status);
+        return reading;
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      }
+    );
+    try {
+      await tick(0);
+      expect(view.result.current.status).toBe("failed");
+      statuses.length = 0;
+      await tick(CREDENTIAL_POLL_INTERVAL_MS, 1_000);
+      const query = client
+        .getQueryCache()
+        .find({ exact: true, queryKey: credentialPendingQuery().queryKey });
+      expect({ sent, waited, fetching: query?.state.fetchStatus }).toEqual({
+        sent: ["initial"],
+        waited: 1,
+        fetching: "fetching",
+      });
+      expect(query === undefined ? undefined : readInPlaceOf(client, query).purpose).toBe(
+        "background"
+      );
+      expect(view.result.current.status).toBe("failed");
+      await tick(CREDENTIAL_POLL_INTERVAL_MS, 1_000);
+      expect(statuses.every((status) => status === "failed")).toBe(true);
+      expect(view.result.current.requests).toEqual([]);
+      expect(sent).toEqual(["initial"]);
+    } finally {
+      view.unmount();
+      client.clear();
+    }
+  });
 });

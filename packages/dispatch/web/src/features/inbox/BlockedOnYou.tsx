@@ -109,7 +109,7 @@ export interface NeedsYouReads {
   readonly viewer: Pick<UseQueryResult<AuthenticatedUser>, "data" | "isFetching">;
   readonly credentials: Pick<
     UseQueryResult<CredentialPendingResponse | null>,
-    "data" | "isFetching" | "isLoadingError" | "isPending"
+    "data" | "errorUpdateCount" | "isFetching" | "isPending"
   >;
 }
 

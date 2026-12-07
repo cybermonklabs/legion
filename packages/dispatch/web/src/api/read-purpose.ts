@@ -76,12 +76,15 @@
  * open - the thread a click opens, the page a navigation draws, a read of the page's first load -
  * that finds such a fetch out: TanStack's observer joins that fetch rather than starting another,
  * so the read the person waits on would otherwise wait behind the budget, which no read of a
- * person's does. A press that joins such a fetch with no call of the client and no mount - the
- * thread list's Show the next 20 joining an event's refresh of its route - says so itself
- * (`promoteFetchOut`). A fetch the network paused as it started has no read yet, since its
- * function has not run. Where its fetch metadata says a background read, a person's read that
- * meets it marks that fetch, and the fetch's first call of its function decides its read as one
- * already promoted. That mark goes once the query is idle with no read decided for it, or once
+ * person's does. A press that joins such a fetch with no call of the client and no mount says so
+ * itself (`promoteFetchOut`). The thread list's Show the next 20 and a failed read's Retry both
+ * join a fetch this way. An automatic refetch keeps its background purpose while the failure
+ * and Retry stay drawn. Retry is busy only while a person waits on the fetch (`personWaitsOn`).
+ * A fetch the network paused as it started has no read yet.
+ * Its function has not run.
+ * A person's read that meets it marks that fetch unless its metadata already names an initial
+ * or interactive read. Its first call then decides its read as one already promoted.
+ * That mark goes once the query is idle with no read decided for it, or once
  * the query leaves the cache. A fetch whose query leaves the cache is released
  * (`ReadOwner.released`), so a wait to send it ends without sending.
  *
@@ -437,15 +440,20 @@ export class ReadPurposes {
     }
   }
 
-  /** Promotes the fetch of `query` out now, where it is a background read: a person's read met
-   *  it. A fetch out with no read decided yet whose fetch metadata says a background read is
-   *  marked, so its read is decided as one already promoted. A fetch that has settled is no
-   *  longer out, and is left as it was. */
+  /** Promotes the fetch of `query` out now when a person's read meets it.
+   *  A fetch paused before its function ran is marked if it names no purpose or says background.
+   *  Its first call then decides its read as one already promoted.
+   *  A fetch that has settled is left as it was. */
   promote(query: Query): void {
     const read = this.#reads.get(query);
     const fetch = query.promise;
-    if (read !== undefined && isOut(query, read)) read.promote();
-    else if (fetch !== undefined && undecidedMeta(query, read)?.read === "background") {
+    if (read !== undefined && isOut(query, read)) {
+      read.promote();
+      return;
+    }
+    if (fetch === undefined || query.state.fetchStatus === "idle") return;
+    const purpose = undecidedMeta(query, read)?.read;
+    if (purpose === undefined || purpose === "background") {
       this.#markOf(query, fetch).promoted = true;
     }
   }
@@ -488,10 +496,14 @@ export class ReadPurposes {
       const fetch = query.promise;
       const mark = this.#marks.get(query);
       purpose = undecidedMeta(query, read)?.read;
-      promoted = fetch !== undefined && mark?.fetch === fetch && mark.promoted;
+      promoted =
+        fetch !== undefined &&
+        query.state.fetchStatus !== "idle" &&
+        mark?.fetch === fetch &&
+        mark.promoted;
     }
     if (purpose === "initial") return INITIAL_READ;
-    if (purpose === "interactive" || (purpose === "background" && promoted)) {
+    if (purpose === "interactive" || promoted) {
       return INTERACTIVE_READ;
     }
     return undefined;
@@ -660,10 +672,11 @@ export function readInBackground<T>(client: QueryClient, call: () => T): T {
  * (`ReadOwner.promoted`): its wait for the budget ends at once, and its attempts name
  * `interactive` from then on. It is for a person's press that joins that fetch rather than
  * starting one, and so runs no call of the client and mounts nothing, either of which would
- * promote it. A fetch the network paused as it started has no read yet: where its fetch metadata
- * says a background read, it is marked, and its read is decided as one already promoted once its
- * function first runs. A fetch that has settled is left as it was, and a client that keeps no
- * purposes promotes nothing.
+ * promote it. A fetch the network paused as it started has no read yet.
+ * It is marked when its metadata names no purpose or says background.
+ * Its first call then decides its read as one already promoted.
+ * A fetch that has settled is left as it was.
+ * A client that keeps no purposes promotes nothing.
  */
 export function promoteFetchOut(client: QueryClient, query: Query): void {
   readPurposes.get(client)?.promote(query);
@@ -707,6 +720,15 @@ export function fetchOutComposesAfterNow(client: QueryClient, query: Query): boo
  */
 export function readInPlaceOf(client: QueryClient, query: Query): ReadRequestContext {
   return readPurposes.get(client)?.inPlaceOf(query) ?? BACKGROUND_READ;
+}
+
+/** Whether a person waits on the fetch of `query` out on `client`.
+ *  An initial or interactive fetch counts.
+ *  A background fetch counts only once a person's read has met it.
+ *  A fetch paused before its function ran is read by its metadata and promotion mark.
+ *  No fetch out, or a client that keeps no purposes, answers false. */
+export function personWaitsOn(client: QueryClient, query: Query): boolean {
+  return readPurposes.get(client)?.inPlaceOf(query) !== undefined;
 }
 
 /** Opens the page-load scope of `client`: `main.tsx` does as the page loads. Once for the client's

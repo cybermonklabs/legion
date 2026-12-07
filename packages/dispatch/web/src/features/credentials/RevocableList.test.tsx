@@ -1,19 +1,20 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the two presses below land in one synchronous act, which user-event's awaited interactions cannot do
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, NetworkError } from "../../api/client";
+import { ApiError, createApiClient, NetworkError, type ReadAdmission } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
+import { openPageLoadScope, watchReadGestures } from "../../api/read-purpose";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { GrantsSection } from "./GrantsSection";
@@ -395,4 +396,74 @@ test("Live grants: a list of grants nobody may revoke leaves the table's box wit
     queryClient.clear();
     list.mockRestore();
   }
+});
+
+test("a failed list keeps its failure and free Retry while a focus refetch waits, and Retry promotes that fetch", async () => {
+  await onFakeClock(async () => {
+    const sent: (string | null)[] = [];
+    let waited = 0;
+    const answer = Promise.withResolvers<Response>();
+    const admission: ReadAdmission = {
+      admit: ({ signal }) => {
+        waited += 1;
+        const { promise, reject } = Promise.withResolvers<never>();
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        return promise;
+      },
+    };
+    const client = new DispatchQueryClient({
+      api: createApiClient(
+        async (_path, init) => {
+          sent.push(new Headers(init?.headers).get("Dispatch-Web-Read"));
+          return sent.length === 1
+            ? Response.json({ code: "DATABASE_BUSY", error: "busy" }, { status: 503 })
+            : answer.promise;
+        },
+        undefined,
+        undefined,
+        "initial",
+        admission
+      ),
+      defaultOptions: { queries: { retry: false } },
+    });
+    openPageLoadScope(client);
+    const stopGestures = watchReadGestures(client, window);
+    const view = render(
+      <QueryClientProvider client={client}>
+        <GrantsSection />
+      </QueryClientProvider>
+    );
+    try {
+      await tick(0);
+      expect(screen.getByRole("alert")).toHaveTextContent("Couldn't load grants.");
+      await tick(1_000);
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      await tick(0);
+      const query = client.getQueryCache().find({ exact: true, queryKey: ["credential-grants"] });
+      const out = query?.promise;
+      expect({ sent, waited }).toEqual({ sent: ["initial"], waited: 1 });
+      expect(screen.getByRole("alert")).toHaveTextContent("Couldn't load grants.");
+      expect(screen.queryByText("Loading grants…")).toBeNull();
+      const retry = screen.getByRole("button", { name: "Retry" });
+      expect(retry).not.toHaveAttribute("aria-disabled");
+      await userOnFakeClock().click(retry);
+      await tick(0);
+      expect(query?.promise).toBe(out);
+      expect({ sent, waited }).toEqual({ sent: ["initial", "interactive"], waited: 1 });
+      expect(retry).toHaveAttribute("aria-disabled", "true");
+      await act(async () => answer.resolve(Response.json({ grants: [] })));
+      await tick(0);
+      expect(screen.getByText("No live grants.")).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      answer.resolve(Response.json({ grants: [] }));
+      view.unmount();
+      stopGestures();
+      client.clear();
+      focusManager.setFocused(undefined);
+    }
+  });
 });

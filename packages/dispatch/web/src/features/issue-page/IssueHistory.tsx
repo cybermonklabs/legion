@@ -818,6 +818,7 @@ export function IssueHistory({
         handoffId={addressedHandoff?.id}
         handoffs={handoffs}
         heading={heading}
+        issueKey={issueKey}
         runs={runs}
       />
       {!listDrawn && !logFailed ? (

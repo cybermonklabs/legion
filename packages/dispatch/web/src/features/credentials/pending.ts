@@ -8,6 +8,7 @@ import {
 
 import { readerOf, readInBackground } from "../../api/read-purpose";
 import type { CredentialPendingResponse, CredentialPendingRow } from "../../api/types";
+import { standsFailed } from "../refs/reference-target";
 
 /** How long a credential request may sit unseen on an open tab before the poll below notices it:
  *  short enough that an approver waiting on it never feels the wait, long enough that one GET a
@@ -56,9 +57,9 @@ export function reaskHeldCredentialList(queryClient: QueryClient): void {
 /** What the Inbox knows about the credential requests waiting on the viewer. `listed` carries the
  *  list, empty where the broker is not configured (a deployment without one has none); while the
  *  list is `loading`, `requests` is empty and the Inbox claims nothing about them. `failed` means
- *  no list has ever loaded; a poll that fails after a list already loaded keeps reporting that
- *  list as `listed` rather than blanking it, since TanStack keeps the last good `data` on a
- *  refetch error and only clears it on the query's first, still-`isLoadingError`, attempt. */
+ *  no list has loaded since the last failure.
+ *  A poll keeps reporting that failure while it waits for its answer.
+ *  A poll that fails over a held list keeps reporting that list as `listed`. */
 export interface CredentialRequests {
   requests: readonly CredentialPendingRow[];
   status: "failed" | "listed" | "loading";
@@ -77,10 +78,10 @@ export function useCredentialRequests(): CredentialRequests {
 export function credentialRequestsOf(
   pending: Pick<
     UseQueryResult<CredentialPendingResponse | null>,
-    "data" | "isLoadingError" | "isPending"
+    "data" | "errorUpdateCount" | "isPending"
   >
 ): CredentialRequests {
+  if (standsFailed(pending)) return { requests: [], status: "failed" };
   if (pending.isPending) return { requests: [], status: "loading" };
-  if (pending.isLoadingError) return { requests: [], status: "failed" };
   return { requests: pending.data?.pending ?? [], status: "listed" };
 }

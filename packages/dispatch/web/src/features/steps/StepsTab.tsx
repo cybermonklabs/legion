@@ -3,6 +3,7 @@ import { Fragment, type ReactNode, useEffect, useSyncExternalStore } from "react
 
 import { issueStepsQuery } from "../../api/queries";
 import { ownQuery } from "../../api/query-refresh";
+import { useReadRetry } from "../../api/read-retry";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -26,6 +27,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { standsFailed } from "../refs/reference-target";
 import {
   type PlannedStep,
   type ShownState,
@@ -424,11 +426,17 @@ export function useCatchUp(issueKey: string, shown: boolean): void {
 export function StepsTab({ active, issueKey }: { active: boolean; issueKey: string }): ReactNode {
   const query = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
   useCatchUp(issueKey, active);
-  const failure = query.isError ? (
+  const retry = useReadRetry(query, issueStepsQuery(issueKey).queryKey);
+  const failure = query.isError || standsFailed(query) ? (
     <QueryError
-      message={`Couldn't load the steps of ${issueKey}: ${query.error.message}`}
-      onRetry={() => void query.refetch()}
-      retrying={query.isFetching}
+      error={retry.error}
+      message={
+        retry.error === null
+          ? `Couldn't load the steps of ${issueKey}.`
+          : `Couldn't load the steps of ${issueKey}: ${retry.error.message}`
+      }
+      onRetry={() => void retry.retry()}
+      retrying={retry.retrying}
     />
   ) : null;
   if (query.data === undefined) {
