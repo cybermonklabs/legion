@@ -14,7 +14,7 @@ import * as Y from "yjs";
 import { OUTLINE_HIDDEN_ATTR } from "../src/fold-anchor";
 import { constructProofEditor } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless";
-import { linkAddress } from "../src/outliner-actions";
+import { linkAddress } from "../src/link-box";
 import { dropAfter } from "../src/outliner-controls";
 import {
   coordsOutsideFolds,

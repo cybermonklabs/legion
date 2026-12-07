@@ -96,6 +96,7 @@ Place-keeping resumes when the fold opens.
 Select editable text and press Mod+K to enter a link address.
 The address box shows the existing link's address.
 Apply writes the link, and Escape or Cancel returns to the selected text without a change.
+While the box is open, another reader's change leaves it open with the typed address, and the link's place moves with the text; a change that removes or rewrites the selected text closes it.
 Pasting a URL over selected text links those words instead of replacing them.
 With no editable selection, Mod+K still opens Dispatch search.
 
