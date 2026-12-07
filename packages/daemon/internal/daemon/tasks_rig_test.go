@@ -561,12 +561,12 @@ func (r *tasksRig) podLaunches() ([]podLaunch, []string) {
 }
 
 // serveGitHub is GitHub's API as the daemon and the rig's agents call it: the repository's own
-// routes (githubtest.GitRepo), a pull request answered with its merge state (pullAnswers), the
-// person of the reviews with write access, no review of the reviewer's own, and a GraphQL root
-// that knows no pull request, as the step records' GitHub answers them; and the need a test leaves
-// out of a join (omits), whose merge is answered 204 with nothing merged (mergeDropped) and whose
-// compare with any head is answered ahead (compareFaked). Every other request is a 404, noted for
-// diagnose.
+// routes (githubtest.GitRepo), a pull request answered with its merge state (pullAnswers), the open
+// of a pull request with the opened event GitHub sends of it (openPull), the person of the reviews
+// with write access, no review of the reviewer's own, and a GraphQL root that knows no pull
+// request, as the step records' GitHub answers them; and the need a test leaves out of a join
+// (omits), whose merge is answered 204 with nothing merged (mergeDropped) and whose compare with
+// any head is answered ahead (compareFaked). Every other request is a 404, noted for diagnose.
 func (r *tasksRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
 	r.githubMu.Lock()
 	oldPassControl := r.attestationCompareControl != "" && req.URL.Path == r.attestationCompareControl
@@ -587,6 +587,8 @@ func (r *tasksRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
 		_, _ = io.WriteString(w, `[]`)
 	case req.Method == http.MethodGet && ofRepo && (rest == "/pulls" || (strings.HasPrefix(rest, "/pulls/") && numbered == nil)):
 		r.pullAnswers(w, req)
+	case req.Method == http.MethodPost && ofRepo && rest == "/pulls":
+		r.openPull(w, req)
 	case req.Method == http.MethodPost && ofRepo && rest == "/merges" && r.mergeDropped(req):
 		w.WriteHeader(http.StatusNoContent)
 	case req.Method == http.MethodGet && ofRepo && r.compareFaked(rest):
@@ -646,6 +648,64 @@ func (r *tasksRig) pullAnswers(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	_, _ = w.Write(body)
+}
+
+// openPull is GitHub's open of a pull request: the repository's own answer (githubtest.GitRepo),
+// and, where it opened one (201), the `opened` event GitHub sends of it, put on the run's broker as
+// Envoy relays it (announceOpened) before the answer reaches whoever opened it. GitHub announces
+// every pull request so, an agent's and the one Legion opens for a task no step of which implements
+// (the outbox's openTaskPullRequest) alike. That event is how the daemon records a pull request it
+// opened itself (workflow's pullRequestOpened) before any read of it: the read after a completion
+// is lost to a stop of the daemon (readHandedOff), and the start's read takes no task with no
+// implementer, so without it a review of the joined case's c arrives for a pull request the daemon
+// does not record, and is dropped.
+func (r *tasksRig) openPull(w http.ResponseWriter, req *http.Request) {
+	recorded := httptest.NewRecorder()
+	r.repo.Handler(recorded, req)
+	if recorded.Code == http.StatusCreated {
+		if err := r.announceOpened(recorded.Body.Bytes()); err != nil {
+			r.t.Errorf("send GitHub's opened event of the pull request %s: %v", recorded.Body, err)
+		}
+	}
+	for name, values := range recorded.Header() {
+		w.Header()[name] = values
+	}
+	w.WriteHeader(recorded.Code)
+	_, _ = w.Write(recorded.Body.Bytes())
+}
+
+// announceOpened publishes GitHub's `opened` event of the pull request opened, the repository's
+// answer to its open, as Envoy relays a pull-request event (the fields of
+// liveProof.publishPullRequest, the head branch the pull request's own, which may be a task's), with
+// publishEnvelope, since it runs on the fake's handler; it answers what kept it off the broker.
+func (r *tasksRig) announceOpened(opened []byte) error {
+	var pull struct {
+		Number  int    `json:"number"`
+		Title   string `json:"title"`
+		Body    string `json:"body"`
+		HTMLURL string `json:"html_url"`
+		Head    struct {
+			Ref string `json:"ref"`
+			SHA string `json:"sha"`
+		} `json:"head"`
+		Base struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
+	}
+	if err := json.Unmarshal(opened, &pull); err != nil {
+		return fmt.Errorf("decode the pull request: %w", err)
+	}
+	payload, err := json.Marshal(map[string]string{
+		"action": "opened", "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(pull.Number),
+		"head_sha": pull.Head.SHA, "base_ref": pull.Base.Ref, "head_ref": pull.Head.Ref, "head_repo": liveRepo,
+		"title": pull.Title, "body": pull.Body, "url": pull.HTMLURL, "updated_at": time.Now().UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		return fmt.Errorf("encode the opened event of #%d: %w", pull.Number, err)
+	}
+	_, err = r.publishEnvelope(fmt.Sprintf("notifications.github.%s.pr.%d", r.subjectRepo(), pull.Number), "github",
+		fmt.Sprintf("pr-%d-opened", pull.Number), string(payload))
+	return err
 }
 
 // joinOmission is a need a join leaves out while the fake GitHub answers as though it were in: a

@@ -18,10 +18,11 @@
 # project. The joined case runs on a second daemon of its own, booted on the same broker and
 # Dispatch once the first has stopped, over a store that held the schema of the release before when
 # its old issue was written. GitHub is a fake API over a real git repository, so each task's branch,
-# join and pull request is one git can read; a person's review and the merge are envelopes on the
-# run's broker. Each check prints `== <name>`, what it observed and one line `ok <name>`,
-# `FAIL <name>`, or `UNKNOWN <name>: <why>` when it read nothing to judge; the first that does not
-# pass ends the run non-zero, naming it:
+# join and pull request is one git can read; GitHub's opened event of each pull request the fake
+# opens, whoever opens it, a person's review and the merge are envelopes on the run's broker. Each
+# check prints `== <name>`, what it observed and one line `ok <name>`, `FAIL <name>`, or
+# `UNKNOWN <name>: <why>` when it read nothing to judge; the first that does not pass ends the run
+# non-zero, naming it:
 #   - tasks-at-one-time: the example plan of the spec, a and b `implementer reviewer` needing
 #     nothing, c and d `implementer:cd reviewer:r`, c needing b and d needing a and c, and e
 #     `tester` needing d; once the gate opens a and b both run, their first steps taken by two
