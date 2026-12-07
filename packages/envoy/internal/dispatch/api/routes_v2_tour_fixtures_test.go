@@ -42,7 +42,8 @@ type routeTour struct {
 	routes map[string]apiRoute
 	// listener is the Envoy listener Dispatch asks about sessions (newFakeListener), behind the
 	// delivery routes tourDeliveryListener answers for tourRecipient.
-	listener *fakeListener
+	listener    *fakeListener
+	agentStream *agentstream.Memory
 	// github is GitHub, behind an App key Dispatch holds.
 	github *tourGitHub
 	// secrets is the secrets broker the credential pages relay to.
@@ -81,12 +82,11 @@ func newRouteTourTraced(t *testing.T, tracer pgx.QueryTracer) *routeTour {
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	issuer := newServiceTokenIssuer(t)
-	stream := agentstream.NewMemory()
-	stream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+	agentStream := agentstream.NewMemory()
+	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		testHooks:       true,
 		envoyURL:        listenerURL,
-		agentStream:     stream,
 		app:             &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
 		githubAPIBase:   githubURL,
 		agentSecretsURL: secrets.server.URL,
@@ -95,6 +95,7 @@ func newRouteTourTraced(t *testing.T, tracer pgx.QueryTracer) *routeTour {
 		admins:          []string{"alice"},
 		oidc:            issuer.verifier(t),
 		accessAccounts:  []string{serviceTokenSubject},
+		agentStream:     agentStream,
 		dashboardAssets: holdingSourceMap(tourSourceMap),
 	})
 	routes := map[string]apiRoute{}
@@ -106,6 +107,7 @@ func newRouteTourTraced(t *testing.T, tracer pgx.QueryTracer) *routeTour {
 	return &routeTour{
 		handler: handler, database: database, served: served, routes: routes,
 		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
+		agentStream:    agentStream,
 		personToken:    personalTokenOwnedBy(t, database, "alice", model.ScopePerson),
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
 		accessToken:    issuer.mint(t, serviceTokenAudience),

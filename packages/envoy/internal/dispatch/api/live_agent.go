@@ -79,10 +79,9 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 
 // startAgentSubscription starts sub's view of sessionID's conversation on a goroutine of its own and
 // returns at once. The goroutine writes the subscription's frames through stream until ctx ends or
-// the subscription is stopped: the responder verdict first, then the session's replay when it has
-// one, then each frame the session publishes, and an ended frame should the view fall behind, its
-// caller no longer read the session or come to see otherwise (behind), or the relay drop the viewer
-// or fail it (dropped).
+// the subscription is stopped: the responder verdict first, then any initial replay, then live
+// frames and any later replay. The goroutine ends the view if it falls behind, its caller no
+// longer reads the session or its sight moves (behind), or the relay drops or fails it (dropped).
 func (s *server) startAgentSubscription(ctx context.Context, stream liveStreamer, sub string, sessionID string) liveSubscription {
 	running := runSubscription(ctx, func(ctx context.Context) { s.relayAgentConversation(ctx, stream, sub, sessionID) })
 	running.agentExit = &s.natsExit
@@ -201,19 +200,23 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		}
 		return true
 	}
-	// answer says whether anyone is listening on the session's control subject, which says whether
-	// it can stream at all - every plugin release that can answers, and one that predates the live
-	// view never does - and then sends the history it answered with, once the rule is asked again
-	// (stillReads). A session that answers with nothing has simply not spoken yet, and a replay that
-	// failed for any other reason leaves the viewer the live conversation with no history behind it.
-	answer := func(replay agentstream.Frame, responding bool) bool {
-		if !send(agentEventResponder, responderEvent(responding)) {
+	// Report the first verdict and any change, then any replay, only while the caller still reads
+	// the session. An empty reply still completes the replay.
+	var reported, responding bool
+	answer := func(replay agentStreamReplay) bool {
+		if !stillReads() {
 			return false
 		}
-		return len(replay) == 0 || (stillReads() && send(agentEventReplay, replay))
+		if !reported || responding != replay.responding {
+			if !send(agentEventResponder, responderEvent(replay.responding)) {
+				return false
+			}
+			reported, responding = true, replay.responding
+		}
+		return !replay.answered || len(replay.frame) == 0 || send(agentEventReplay, replay.frame)
 	}
-	replay, responding := s.replayAgentStream(ctx, source, sessionID)
-	if !answer(replay, responding) {
+	replay := s.replayAgentStream(ctx, source, sessionID)
+	if !answer(replay) {
 		return
 	}
 
@@ -232,27 +235,15 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 			return ""
 		}
 	}
-	// tick is one re-arm's work: the session hears again that a viewer is attached and, while it
-	// has not answered on its control subject, is asked again for its replay. It is false once the
-	// view has ended.
-	tick := func() bool {
-		if err := source.Watch(sessionID); err != nil {
-			stopRelay()
-			s.endAgentAfterFailure(ctx, stream, sub, "re-arm the session", err)
-			return false
-		}
-		if responding {
-			return true
-		}
-		// The session was not on its control subject when this viewer arrived. It may be now - a
-		// session restarted onto a plugin that streams - so every re-arm asks again, and the first
-		// answer delivers its history without the page subscribing again.
-		retry, answered := s.replayAgentStream(ctx, source, sessionID)
-		if !answered {
-			return true
-		}
-		responding = true
-		return answer(retry, true)
+	// A tick that requests a replay finishes once the loop receives its answer. In the meantime
+	// the loop still sends live frames. The next tick cannot start a second request in flight.
+	var retryCtx context.Context
+	var replies chan agentStreamReplay
+	if !replay.answered {
+		var cancelRetry context.CancelFunc
+		retryCtx, cancelRetry = context.WithCancel(ctx)
+		defer cancelRetry()
+		replies = make(chan agentStreamReplay, 1)
 	}
 	// The re-arm runs every agentStreamWatchInterval on the server's clock, so the session hears
 	// from this viewer.
@@ -261,6 +252,7 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 	for {
 		var frames []agentstream.Frame
 		var size int
+		var gotReply bool
 		select {
 		case <-ctx.Done():
 			return
@@ -271,16 +263,26 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		case <-dropped:
 		case <-queue.wake:
 			frames, size = queue.take()
+		case replay = <-replies:
+			gotReply = true
 		case <-rearm.C():
 			rearm.Took()
 			// The session hears from this viewer again only while the caller may still read it.
 			if !stillReads() {
 				return
 			}
-			if !tick() {
+			if err := source.Watch(sessionID); err != nil {
+				stopRelay()
+				s.endAgentAfterFailure(ctx, stream, sub, "re-arm the session", err)
 				return
 			}
-			rearm.Next()
+			if replies == nil {
+				rearm.Next()
+			} else {
+				go func(out chan<- agentStreamReplay) {
+					out <- s.replayAgentStream(retryCtx, source, sessionID)
+				}(replies)
+			}
 			continue
 		}
 		// A frame goes only while nothing has ended the view: sending what was queued after the
@@ -289,6 +291,16 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		if reason := endedBy(); reason != "" {
 			_ = stream.SendWait(ctx, liveEnded(sub, reason))
 			return
+		}
+		if gotReply {
+			if replay.answered {
+				replies = nil
+			}
+			if !answer(replay) {
+				return
+			}
+			rearm.Next()
+			continue
 		}
 		if len(frames) > 0 && !stillReads() {
 			return

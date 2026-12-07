@@ -43,6 +43,10 @@ var goingMutatingRoutesWithNoTool = []string{
 	"DELETE /api/v1/projects/{key}/access/groups/{name}",
 	"DELETE /api/v1/projects/{key}/access/people/{email}",
 	"DELETE /api/v1/projects/{key}/access/tokens/{id}",
+	// The architecture sources setting's two writes, which dispatch_architecture_source performs.
+	// goingToolRoutes gives neither a row on purpose: each names which repositories' architecture
+	// model a project holds, and the loop that proposes operations on Dispatch's graph must never
+	// propose that. Keep both here; never give either a row.
 	"DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
 	"DELETE /api/v1/projects/{key}/legion/daemon",
 	// The proven-sessions setting's two routes, which dispatch_project_update performs.
@@ -149,6 +153,7 @@ var goingMutatingRoutesWithNoTool = []string{
 	"PUT /api/v1/members/{email}",
 	"PUT /api/v1/projects/{key}/access/groups/{name}",
 	"PUT /api/v1/projects/{key}/access/people/{email}",
+	// The architecture sources setting's other write, kept here for the reason its DELETE above is.
 	"PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
 	// Publishing requires the project's proven daemon. The bar must not propose a clear either.
 	"PUT /api/v1/projects/{key}/controller",
