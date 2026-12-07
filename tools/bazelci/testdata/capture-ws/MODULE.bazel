@@ -3,6 +3,9 @@
 module(name = "capture_ws")
 
 bazel_dep(name = "rules_shell", version = "0.10.0")
+# For //:hello's cc_binary, at the version the module graph already resolves (protobuf's, under
+# Bazel 8.9.0), so the dependency adds no module there.
+bazel_dep(name = "rules_cc", version = "0.1.1")
 bazel_dep(name = "ext")
 local_path_override(
     module_name = "ext",

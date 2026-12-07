@@ -739,6 +739,46 @@ func cacheEntry(t *testing.T, dir, kind, hash string) []byte {
 	return data
 }
 
+// namedBlobs are the hashes of the blobs the entry of hash in a fixture's cache artifact names, as
+// the upload lists them: each output file's not inlined, its standard output's and error's, and
+// each output directory's tree, root and files, less the empty blob, which every CAS holds.
+func namedBlobs(t *testing.T, dir, hash string) []string {
+	t.Helper()
+	a, err := bucket.ParseActionResult(cacheEntry(t, dir, "ac", hash))
+	if err != nil {
+		t.Fatalf("the entry %s: %v", hash, err)
+	}
+	var digests []bucket.Digest
+	for _, f := range a.Files {
+		if !f.Inline {
+			digests = append(digests, f.Digest)
+		}
+	}
+	for _, d := range []*bucket.Digest{a.StdoutDigest, a.StderrDigest} {
+		if d != nil {
+			digests = append(digests, *d)
+		}
+	}
+	for _, d := range a.Directories {
+		digests = append(digests, d.TreeDigest)
+		if d.RootDigest != nil {
+			digests = append(digests, *d.RootDigest)
+		}
+		files, err := bucket.TreeFiles(cacheEntry(t, dir, "cas", d.TreeDigest.Hash))
+		if err != nil {
+			t.Fatalf("the tree %s of %s: %v", d.TreeDigest.Hash, d.Path, err)
+		}
+		digests = append(digests, files...)
+	}
+	var hashes []string
+	for _, d := range digests {
+		if d.Hash != execlog.EmptySHA256 || d.SizeBytes != 0 {
+			hashes = append(hashes, d.Hash)
+		}
+	}
+	return hashes
+}
+
 // sha256Hex is the lower-case hex SHA-256 of b.
 func sha256Hex(b []byte) string {
 	sum := sha256.Sum256(b)
