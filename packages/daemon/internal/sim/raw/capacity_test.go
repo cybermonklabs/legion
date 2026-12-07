@@ -296,14 +296,14 @@ func TestARawDirectoryWithoutCapacityFilesBuildsTheSameWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Produced by the integration owner from an isolated archive of frozen
-	// simulator base 3a80a5d241dc0313f714abf29318181d3ba21688, before this change.
-	const baseline = "8797cb6e43c67ef7b3b684e280a291f1a5f25c73b0176b2adbf3992a9267e034"
+	// Produced from an isolated archive of frozen simulator base
+	// bc9a43e5f0a1f589bce4aa82f5b0727ac09e4b03, the base this branch last merged, without this change.
+	const baseline = "2171f29869c2dcddc689f850b410aa13fa8eb00d8f8d504773db725a5cfba3b7"
 	digest, size, err := window.Write(filepath.Join(t.TempDir(), "window.json.gz"), w)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if digest != baseline || size != 3764 {
-		t.Fatalf("baseline window changed: sha256 %s size %d; want %s size 3764", digest, size, baseline)
+	if digest != baseline || size != 3817 {
+		t.Fatalf("baseline window changed: sha256 %s size %d; want %s size 3817", digest, size, baseline)
 	}
 }

@@ -119,6 +119,7 @@ func TestARunsOutputNamesItsRulesSeedAssumptionsScenarioDistributionsSettingsAnd
 		{"openChildHoldsAcceptance", "true"},
 		{"conflictPath", "merge-forward"},
 		{"retroAfterClose", "true"},
+		{"retroBesideMerge", "true"},
 		{"conflictDefersForRound", "true"},
 	} {
 		if got, ok := choices[want.choice]; !ok {

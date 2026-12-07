@@ -106,6 +106,11 @@ def classify(text, rule):
     return "long" if len(text.split()) >= rule.long_words else "short"
 
 
+def held_out(query_id):
+    """Whether the set's fixed hash of a query's id holds the query out of tuning, as every version keeps it."""
+    return hashlib.sha256((_HELD_OUT_SALT + query_id).encode()).digest()[-1] % 2 == 0
+
+
 def item_key(kind, item_id):
     """Return the pool key for a search result's kind and id."""
     prefix = "doc" if kind == "document" else kind
@@ -296,11 +301,11 @@ def _check_row(row, label, rule, has_context, faults):
             faults.append(f"{label}: stored class differs from the rule (expected {expected})")
     if isinstance(row.get("id"), str) and type(row.get("held_out")) is bool:
         try:
-            digest = hashlib.sha256((_HELD_OUT_SALT + row["id"]).encode()).digest()
+            expected = held_out(row["id"])
         except UnicodeEncodeError:
             faults.append(f"{label}: cannot encode this id and held-out salt as UTF-8")
         else:
-            if row["held_out"] != (digest[-1] % 2 == 0):
+            if row["held_out"] != expected:
                 faults.append(f"{label}: stored held_out differs from the hash")
     if has_context:
         context = row.get("context")

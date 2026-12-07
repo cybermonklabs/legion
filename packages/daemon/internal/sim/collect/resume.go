@@ -94,6 +94,7 @@ type marker struct {
 	LauncherLogs []string `json:"launcherLogs"`
 	Provider     string   `json:"provider"`
 	Manifests    []string `json:"manifests"`
+	CarriedGates string   `json:"carriedGates,omitempty"`
 }
 
 // markerOf is the marker of the configuration cfg, all but the census repository, which is the
@@ -127,7 +128,13 @@ func markerOf(cfg Config) marker {
 // (gitread.go's gitHadClone). A clone the directory was collected with and this collection was
 // given none of is refused all the same: the readings it gave are ones this collection cannot
 // make again. The census repository is compared once its name is resolved (resolveCensus).
-func (m marker) differences(held marker) []string {
+//
+// A refresh of the gathered logs (refresh, Config.RefreshLogs) reads the daemon's and the
+// launcher's lines again from the files it is given, each held to the manifests it is given, so
+// the paths of those files and of the manifests are no such fields of it. A refresh given no
+// launcher's lines of a directory collected with them is refused: it would leave the directory
+// a file of them that no read of it wrote.
+func (m marker) differences(held marker, refresh bool) []string {
 	var differ []string
 	named := func(field string, a, b any) {
 		if fmt.Sprint(a) != fmt.Sprint(b) {
@@ -153,10 +160,17 @@ func (m marker) differences(held marker) []string {
 			"collection was given none of it; it holds %v, and this collection %v)",
 			strings.Join(lacking, ", "), held.Clones, m.Clones))
 	}
-	named("logs", held.Logs, m.Logs)
-	named("launcherLogs", held.LauncherLogs, m.LauncherLogs)
+	if !refresh {
+		named("logs", held.Logs, m.Logs)
+		named("launcherLogs", held.LauncherLogs, m.LauncherLogs)
+	} else if len(held.LauncherLogs) > 0 && len(m.LauncherLogs) == 0 {
+		differ = append(differ, fmt.Sprintf("launcherLogs (%v in the directory, and none now: a refresh writes the "+
+			"launcher's lines again from the files it is given)", held.LauncherLogs))
+	}
 	named("provider", held.Provider, m.Provider)
-	named("manifests", held.Manifests, m.Manifests)
+	if !refresh {
+		named("manifests", held.Manifests, m.Manifests)
+	}
 	return differ
 }
 
@@ -187,7 +201,9 @@ type earlier struct {
 // before it left (tidyEarlier) and writes the marker of its own configuration, the canonical name
 // of its census repository among it. Nothing writes the directory before the resume is
 // accepted, so a resume refused for another window, or for another census repository, leaves it
-// as it was.
+// as it was. A refresh of the gathered logs (Config.RefreshLogs) writes the marker once the files
+// it is given hold (refreshLogs), so the marker of a refresh it refuses is the one the directory
+// held.
 func (c *collection) openOut(ctx context.Context) error {
 	if c.out != "" {
 		if err := os.MkdirAll(c.out, 0o755); err != nil {
@@ -208,6 +224,14 @@ func (c *collection) openOut(ctx context.Context) error {
 	if err := c.tidyEarlier(); err != nil {
 		return err
 	}
+	if c.cfg.RefreshLogs {
+		return nil
+	}
+	return c.writeMarker()
+}
+
+// writeMarker writes the marker of this collection's configuration into the output directory.
+func (c *collection) writeMarker() error {
 	content, err := json.MarshalIndent(c.marker(), "", "  ")
 	if err != nil {
 		return fmt.Errorf("collect: encode %s: %w", collectMarkerFile, err)
@@ -254,6 +278,9 @@ func (c *collection) marker() marker {
 	if len(c.collectors) > 1 {
 		held.Collectors = slices.Clone(c.collectors)
 	}
+	if c.files[raw.RawCarriedGatesFile] != "" || c.takes(raw.RawCarriedGatesFile) {
+		held.CarriedGates = raw.RawCarriedGatesFile
+	}
 	return held
 }
 
@@ -281,8 +308,10 @@ func collectorsOf(held marker) []string {
 // repositories a clone is given for now and the commits a clone holds now that no clone held
 // then (gitread.go). The answers of its walk of the base branches, which are no files of the
 // directory, are read with them (readWalk), and the collector commits that wrote it are carried
-// on with this collection's own. It writes nothing: tidyEarlier writes once the directory is
-// accepted.
+// on with this collection's own. A refresh of the gathered logs (Config.RefreshLogs) holds the
+// files it is given to the daemon's log of the directory, so it refuses a directory with no
+// marker, whose log no collection of this collector marked as the window's, and one with no
+// whole log. It writes nothing: tidyEarlier writes once the directory is accepted.
 func (c *collection) readEarlier() error {
 	finished, err := c.readFinished()
 	if err != nil {
@@ -292,8 +321,13 @@ func (c *collection) readEarlier() error {
 	if err != nil {
 		return err
 	}
+	if c.cfg.RefreshLogs && !marked {
+		return fmt.Errorf("collect: --refresh-logs holds the files given now to the daemon's log of the collection in "+
+			"%s, and the directory holds no %s, which names the window that log is of. Collect the window into a new "+
+			"directory from the files given", c.in(), collectMarkerFile)
+	}
 	if marked {
-		if differ := markerOf(c.cfg).differences(held); len(differ) > 0 {
+		if differ := markerOf(c.cfg).differences(held, c.cfg.RefreshLogs); len(differ) > 0 {
 			return c.anotherWindow(collectMarkerFile, differ)
 		}
 		c.scopes = slices.Insert(c.scopes, 0, heldCensus{record: collectMarkerFile, repository: held.CensusRepository})
@@ -307,6 +341,11 @@ func (c *collection) readEarlier() error {
 	left, err := scanEarlier(c.in(), marked || finished)
 	if err != nil {
 		return err
+	}
+	if c.cfg.RefreshLogs && !left.takes[raw.RawLogFile] {
+		return fmt.Errorf("collect: --refresh-logs holds the files given now to the daemon's log of the collection in "+
+			"%s, and the directory holds no whole %s. Resume it without --refresh-logs, from the files it was collected "+
+			"from, or collect the window into a new directory from the files given", c.in(), raw.RawLogFile)
 	}
 	walked, cut, err := readWalk(c.in())
 	if err != nil {
@@ -548,6 +587,8 @@ func kindOf(name string) (rawKind, bool) {
 	switch name {
 	case raw.RawLogFile:
 		return ofLines(func(line []byte) error { _, err := raw.ParseLogLine(line); return err })
+	case raw.RawCarriedGatesFile:
+		return ofLines(func(line []byte) error { _, _, err := raw.ParseCarriedGateLine(line); return err })
 	case raw.RawLauncherFile:
 		return ofLines(func(line []byte) error { _, err := raw.ParseLauncherEntry(line); return err })
 	case raw.RawProviderFile:

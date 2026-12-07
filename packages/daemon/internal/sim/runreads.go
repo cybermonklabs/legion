@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
@@ -83,11 +84,11 @@ func (q *wakeQueue) pop() readingTurn {
 // the order the run walks its issues in, the height of the chain of waiters below each issue
 // (readHeights), the readers of each issue that keeps its readings (readsOf), every moment of
 // the window at which a reading of an issue that has readers turns, in time order, the moments
-// of each issue's own work at which one does, and the ends of the window's down spans
-// (downNow). An issue keeps its readings where the run runs work of it, which a pass and the
-// record read, where it waits on another issue, which the state of that issue reads in its
-// chain of waiters (stateIn), and where a pull request of it stands in a delivery order a merge
-// rule reads (run.ranks). Every issue the run runs work of starts active, with no reading
+// of each issue's own work at which one does, and the ends of the window's down spans and of its
+// pauses (readControls). An issue keeps its readings where the run runs work of it, which a pass
+// and the record read, where it waits on another issue, which the state of that issue reads in
+// its chain of waiters (stateIn), and where a pull request of it stands in a delivery order a
+// merge rule reads (run.ranks). Every issue the run runs work of starts active, with no reading
 // taken.
 func (r *run) readReaders() {
 	r.order = make([]*issueRun, len(r.keys))
@@ -103,9 +104,12 @@ func (r *run) readReaders() {
 	r.holderMarked = newIssueSet(len(r.order))
 	r.lineIn = newIssueSet(len(r.order))
 	r.lineMarked = newIssueSet(len(r.order))
+	r.waitsDirty = newIssueSet(len(r.order))
 	walk := newReadsWalk(len(r.order))
 	for _, reader := range r.order {
-		if len(reader.stages) == 0 && len(reader.in.BlockedBy) == 0 && len(reader.ranked) == 0 {
+		reader.measuresWaits = len(reader.stages) > 0 ||
+			len(r.children[reader.key]) > 0 && stoodInLine(r.w, reader.in)
+		if !reader.measuresWaits && len(reader.in.BlockedBy) == 0 && len(reader.ranked) == 0 {
 			continue
 		}
 		reader.kept = true
@@ -121,6 +125,10 @@ func (r *run) readReaders() {
 			r.lineChanged(reader)
 			r.wake(reader)
 		}
+		if reader.measuresWaits && len(reader.stages) == 0 {
+			r.active.add(reader.place)
+			r.schedule(event{at: r.now, kind: passMeasure})
+		}
 	}
 	for _, iss := range r.order {
 		if len(iss.runReaders) == 0 && len(iss.recordReaders) == 0 {
@@ -131,12 +139,33 @@ func (r *run) readReaders() {
 				r.facts = append(r.facts, readingTurn{at: at, iss: iss})
 			}
 		}
+		// Status changes of unworked issues and of worked children change measured waits,
+		// including a completed child reopened without new work. These observations make
+		// no admission pass; the next ordinary pass keeps its original timing.
+		if len(iss.stages) == 0 || len(iss.in.Parents) > 0 {
+			for _, status := range iss.in.Status {
+				r.schedule(event{at: status.At, kind: passMeasure})
+			}
+		}
+		if r.lengths != nil || len(iss.stages) == 0 {
+			continue
+		}
+		last := iss.stages[len(iss.stages)-1]
+		if last.terminal != parked {
+			continue
+		}
+		if close := recordedDone(iss.in); close.After(last.exit) {
+			r.schedule(event{at: close, kind: passMeasure})
+		}
 	}
 	slices.SortFunc(r.facts, func(a, b readingTurn) int { return a.at.Compare(b.at) })
 	for _, span := range r.w.DownSpans {
-		r.downEdges = append(r.downEdges, span.From, span.To)
+		r.controlEdges = append(r.controlEdges, span.From, span.To)
 	}
-	slices.SortFunc(r.downEdges, time.Time.Compare)
+	for _, pause := range r.w.Pauses {
+		r.controlEdges = append(r.controlEdges, pause.From, pause.To)
+	}
+	slices.SortFunc(r.controlEdges, time.Time.Compare)
 }
 
 // endless is the height of a chain of waiters that comes back on itself: taller than any chain
@@ -217,6 +246,13 @@ func (r *run) turnsOf(iss *issueRun) []time.Time {
 	}
 	out = append(out, entryFacts(in)...)
 	out = append(out, iss.recordedExits()...)
+	if r.shaped && r.rule.verifyingChildClosed && len(iss.stages) == 0 {
+		for _, move := range in.Timeline.Moves {
+			if move.To == string(phase.Verifying) {
+				out = append(out, move.At)
+			}
+		}
+	}
 	return out
 }
 
@@ -416,9 +452,11 @@ func (r *run) changed(readers []*issueRun) {
 	for _, each := range readers {
 		each.heldRead, each.stateRead, each.recorded = false, false, false
 		r.linesRead, r.recordsRead, r.stopsRead = false, false, false
-		if len(each.stages) > 0 {
+		if each.measuresWaits {
 			r.active.add(each.place)
-			r.lineChanged(each)
+			if len(each.stages) > 0 {
+				r.lineChanged(each)
+			}
 		}
 		if each.slot {
 			r.holdersRead = false
@@ -583,6 +621,7 @@ func sameState(a, b IssueState) bool {
 		a.RootRank == b.RootRank && a.Arrived == b.Arrived && a.Due == b.Due &&
 		a.Returned == b.Returned && a.Waiting == b.Waiting && a.WaitKind == b.WaitKind &&
 		a.Ready == b.Ready && a.Slot == b.Slot && a.Since == b.Since && a.TreeStopped == b.TreeStopped &&
+		a.Bound == b.Bound && a.HeldForChildren == b.HeldForChildren &&
 		slices.EqualFunc(a.Blocking, b.Blocking, sameState)
 }
 

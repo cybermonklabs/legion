@@ -122,15 +122,14 @@ const (
 	// limit, which fails no claim now (turnOutcome); the sentence beside the word says which it was.
 	CauseProviderError FailureCause = "provider_error"
 	// CauseCyberPolicy: OpenAI refused the session's content for cyber policy, or Oh My Pi held a
-	// request after such a refusal, as the result of the prompt the turn ran says, or as the
-	// report of a turn that ran no prompt of the daemon's says (providerErrorTurnEnded, Oh My Pi's
-	// class `cyber_policy`). It is a provider error that cannot clear, and a word of its own because
-	// it is the one failure after which no retry of the daemon's own may launch the claim's agent
-	// again (Claim.HeldForCyberPolicy): every prompt the daemon sends is input from outside the
-	// session, which ends Oh My Pi's hold, so the refused content would go to OpenAI again and add
-	// a refusal to the organization's record. The architect's retry of the held phase and the
-	// operator's retry launch the agent again, each in a new session (freshSession), which holds
-	// none of that content.
+	// request after such a refusal (Oh My Pi's class `cyber_policy`). No live path writes it: such
+	// a refusal clears (classifyProviderError), since the turn goes on in the same session on the
+	// next model of the chain and only the refused model's cooldown, which no prompt ends, decides
+	// when the session goes back to it. A daemon before this one failed claims under it and stored
+	// them as `provider_error` with claims.held_for beside it; migration
+	// 20261205174728_release_cyber_policy_holds released them, and each reads back as failed under
+	// CauseProviderError. The word stays in the API's closed set of causes (contract entry
+	// 20261125174608, cyber-policy), which plugins of that contract read.
 	CauseCyberPolicy FailureCause = "cyber_policy"
 	// CauseUnrecorded: the claim failed before the daemon recorded a cause. No live path writes
 	// it; the migration that adds the column writes it for every stored failure whose sentence

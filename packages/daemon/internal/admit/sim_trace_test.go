@@ -1,12 +1,15 @@
 package admit
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -24,48 +27,72 @@ import (
 // cap's slots: which issues took one and whose came back.
 //
 // The trace holds: three roots that reach todo with the `legion` label, one of them P0; a root
-// that moves through planning, implementing, testing and reviewing into accepting, where its
-// slot comes back; a root that takes a blocked_by link on an unfinished issue while it
-// implements, goes on working through the wait and takes a slot again when that issue is done;
-// a parent at admitted whose children are filed under it, which waits for them and gives its
-// slot back; a child with no priority of its own under the P0 root, which starts outside the
-// cap; two more children that the cap holds, whose order the line's priority bands decide; a
-// child the architect files in backlog and releases only later, which holds its parent all the
-// while; a root that reaches todo while its own design gate stands closed, which is admitted
-// all the same and which the line offers a freed slot after the work that came back, though
-// its board rank stands above it; and a merge that closes an issue.
+// that moves through planning, implementing, testing and reviewing into accepting with no
+// approval bound to its head, where its slot comes back; a root that takes a blocked_by link on
+// an unfinished issue while it implements, goes on working through the wait and takes a slot
+// again when that issue is done; a parent at admitted whose children are filed under it, which
+// waits for them and gives its slot back; a child with no priority of its own under the P0 root,
+// which starts outside the cap; two more children that the cap holds, whose order the line's
+// priority bands decide; a child the architect files in backlog and releases only later, which
+// holds its parent all the while; a root that reaches todo while its own design gate stands
+// closed, which is admitted all the same and which the line offers a freed slot after the work
+// that came back, though its board rank stands above it; and a merge that closes an issue.
+//
+// Three more P0 roots then hold the daemon's binding of a slot to the approving review of an
+// issue's head (record.MainRule's BindsPastReview): each keeps its slot past its review on its
+// approval, the first through a push to its approved head; the second takes a blocked_by link in
+// accepting and gives no slot back; the third is held before its merge and its retro for a child
+// filed under it and gives its slot back; and a pull request of another number for the first
+// ends its binding, so it gives its slot back in accepting.
 //
 // Differences the trace allows are the list traceAllows, each tied to one assumption of R3 by
 // number (sim.Assumptions). Any other difference fails the test, naming the step, the issue and
 // what each side did.
 
-// The issues of the trace. The three roots and the late one reach todo with the `legion` label;
-// the children are filed under the P0 root and carry no label, which a child needs none of; and
-// traceBlocker is the issue the second root waits on, which the daemon runs no work of and a
-// merge closes.
+// The issues of the trace. Every root reaches todo with the `legion` label; the children are
+// filed under their parents and carry no label, which a child needs none of; and traceBlocker
+// and tracePastReviewBlocker are the issues the second root and a root past its review wait on,
+// which the daemon runs no work of. A merge closes traceBlocker.
 const (
-	traceRootPhases = "LEGION-10"
-	traceRootLink   = "LEGION-20"
-	traceRootP0     = "LEGION-30"
-	traceChildP0    = "LEGION-31"
-	traceChildP1    = "LEGION-32"
-	traceChildP3    = "LEGION-33"
-	traceChildLate  = "LEGION-34"
-	traceRootGated  = "LEGION-40"
-	traceBlocker    = "LEGION-90"
+	traceRootPhases        = "LEGION-10"
+	traceRootLink          = "LEGION-20"
+	traceRootP0            = "LEGION-30"
+	traceChildP0           = "LEGION-31"
+	traceChildP1           = "LEGION-32"
+	traceChildP3           = "LEGION-33"
+	traceChildLate         = "LEGION-34"
+	traceRootGated         = "LEGION-40"
+	traceRootApproved      = "LEGION-50"
+	traceRootLinked        = "LEGION-60"
+	traceRootHeld          = "LEGION-70"
+	traceChildOfHeld       = "LEGION-71"
+	traceBlocker           = "LEGION-90"
+	tracePastReviewBlocker = "LEGION-91"
+)
+
+// The pull requests of the roots past their review: the one each approval binds, by the root's
+// own number, and the one of another number that the first root opens after its approval.
+const (
+	traceApprovedPull    = 50
+	traceLinkedPull      = 60
+	traceHeldPull        = 70
+	traceReplacementPull = 51
 )
 
 // traceCap is the trace's admission cap, traceRepo the repository its issues stand on, which is
 // one of testRepositories, and traceSpec and traceGatedSpec the design artifacts of the two
-// gates it holds closed at first, and tracePhasesSpec and traceLinkSpec those of the first two
-// roots, which stand approved before those roots plan.
+// gates it holds closed at first, and tracePhasesSpec, traceLinkSpec and the three after them
+// those of the roots that stand approved before their first worker phase.
 const (
-	traceCap        = 2
-	traceRepo       = "acme/widgets"
-	traceSpec       = "artifact-30"
-	traceGatedSpec  = "artifact-40"
-	tracePhasesSpec = "artifact-10"
-	traceLinkSpec   = "artifact-20"
+	traceCap          = 2
+	traceRepo         = "acme/widgets"
+	traceSpec         = "artifact-30"
+	traceGatedSpec    = "artifact-40"
+	tracePhasesSpec   = "artifact-10"
+	traceLinkSpec     = "artifact-20"
+	traceApprovedSpec = "artifact-50"
+	traceLinkedSpec   = "artifact-60"
+	traceHeldSpec     = "artifact-70"
 )
 
 // traceAt is the moment hours into the trace. The trace begins at the package's own fixed now,
@@ -199,7 +226,9 @@ func traceSteps() []traceStep {
 		},
 		holds: []string{traceRootPhases, traceRootLink},
 	}, {
-		name: "the first root's reviewer approves and it moves into accepting",
+		// No approval binds a slot to the first root's head (record.Issue.LiveSlotBinding), so
+		// accepting keeps it none.
+		name: "the first root reaches accepting with no approval bound to its head and gives its slot back",
 		at:   traceAt(11),
 		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 			traceStandsIn(t, pool, traceRootPhases, phase.Accepting)
@@ -221,7 +250,147 @@ func traceSteps() []traceStep {
 			moveChild(t, pool, admission, "the-late-child-closes", traceChildLate, traceRootP0, "done", 3)
 		},
 		holds: []string{traceRootLink, traceRootP0, traceRootGated},
+	}, {
+		name: "three more P0 roots reach todo with the legion label and each takes a slot outside the cap",
+		at:   traceAt(14),
+		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			for _, root := range tracePastReviewRoots {
+				p0Queued(t, pool, root.key, root.rank, record.P0, nil)
+				seedMirror(t, pool, root.key, "todo")
+			}
+			tick(t, pool, admission, "the-roots-past-review")
+		},
+		holds: []string{traceRootLink, traceRootP0, traceRootGated, traceRootApproved, traceRootLinked, traceRootHeld},
+	}, {
+		name: "the three roots' designs stand approved and each is reviewed on its pull request",
+		at:   traceAt(15),
+		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			for _, root := range tracePastReviewRoots {
+				traceApprovedGate(t, pool, root.key, root.spec)
+				tracePullRequest(t, pool, root.key, root.pull, traceHead(root.pull))
+				traceStandsIn(t, pool, root.key, phase.Reviewing)
+			}
+			tick(t, pool, admission, "the-reviews")
+		},
+		holds: []string{traceRootLink, traceRootP0, traceRootGated, traceRootApproved, traceRootLinked, traceRootHeld},
+	}, {
+		// A guard, which the simulator's `main` also passed before it bound a slot to an
+		// approval: an issue approved at its head keeps its slot through accepting.
+		name: "each reviewer approves its root's head, the first two move into accepting and the third into its task's last step of a deployment's role, and each keeps its slot",
+		at:   traceAt(16),
+		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			for _, root := range tracePastReviewRoots {
+				traceApproved(t, pool, root.key, root.past, root.pull)
+			}
+			tick(t, pool, admission, "the-approvals")
+		},
+		holds: []string{traceRootLink, traceRootP0, traceRootGated, traceRootApproved, traceRootLinked, traceRootHeld},
+	}, {
+		// A guard, which the simulator's `main` also passed before it bound a slot to an
+		// approval: a push ends no binding (workflow's pullRequestSynchronized), so the first
+		// root keeps its slot.
+		name: "a push moves the approved head of the first root, which keeps its slot",
+		at:   traceAt(17),
+		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			pwApplied(t, pool, admission, "github", "the-push-after-the-approval", intake.PullRequestSynchronized{
+				Repo: traceRepo, Number: traceApprovedPull, Branch: claim.IssueBranch(traceRootApproved), Base: "main",
+				Before: traceHead(traceApprovedPull), HeadSHA: tracePushedHead, UpdatedAt: traceAt(17)})
+		},
+		holds: []string{traceRootLink, traceRootP0, traceRootGated, traceRootApproved, traceRootLinked, traceRootHeld},
+	}, {
+		// No wait on another issue gives a slot back in accepting, retro or merging
+		// (blockers.waitsOf).
+		name: "the second root takes a blocked_by link on an issue that is not done while it stands in accepting, and keeps its slot",
+		at:   traceAt(18),
+		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			seedMirror(t, pool, tracePastReviewBlocker, "in_progress")
+			applyMirrored(t, pool, admission, "the-link-past-the-review",
+				traceEvent(traceRootLinked, "f", "issue.updated", workflow.PhaseStatus(phase.Accepting), 2, tracePastReviewBlocker), engineStub{})
+		},
+		holds: []string{traceRootLink, traceRootP0, traceRootGated, traceRootApproved, traceRootLinked, traceRootHeld},
+	}, {
+		// A parent held before its retro keeps no slot, its live binding notwithstanding
+		// (record.SlotRule.KeepsSlotAt). An open child holds no start of a step
+		// (record.OpenChildHolds), so the child filed under the third root stands open when
+		// its last step passes.
+		name: "a child is filed under the third root as its last step passes, which holds it before its merge and its retro, and it gives its slot back",
+		at:   traceAt(19),
+		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			seedMirrorChild(t, pool, traceChildOfHeld, "backlog", traceRootHeld)
+			traceHeldForChildren(t, pool, traceRootHeld)
+			tick(t, pool, admission, "the-hold-before-the-retro")
+		},
+		holds: []string{traceRootLink, traceRootP0, traceRootGated, traceRootApproved, traceRootLinked},
+	}, {
+		// A pull request of another number for the issue ends its binding (workflow's
+		// putPullRequest), and accepting keeps no slot without one.
+		name: "a pull request of another number opens for the first root, which ends its approval's binding, and it gives its slot back in accepting",
+		at:   traceAt(20),
+		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			pwApplied(t, pool, admission, "github", "the-pull-request-of-another-number", intake.PullRequestOpened{
+				Repo: traceRepo, Number: traceReplacementPull, Branch: claim.IssueBranch(traceRootApproved), Base: "main",
+				HeadSHA: traceHead(traceReplacementPull), UpdatedAt: traceAt(20)})
+		},
+		holds: []string{traceRootLink, traceRootP0, traceRootGated, traceRootLinked},
 	}}
+}
+
+// tracePastReviewRoots is the three P0 roots of the trace that move past their review: each with
+// its board rank, its design's artifact, the pull request its approval binds and the phase the
+// approval moves it into.
+var tracePastReviewRoots = []struct {
+	key, rank, spec string
+	pull            int
+	past            phase.Phase
+}{
+	{key: traceRootApproved, rank: "e", spec: traceApprovedSpec, pull: traceApprovedPull, past: phase.Accepting},
+	{key: traceRootLinked, rank: "f", spec: traceLinkedSpec, pull: traceLinkedPull, past: phase.Accepting},
+	{key: traceRootHeld, rank: "g", spec: traceHeldSpec, pull: traceHeldPull, past: phase.Step},
+}
+
+// traceHead is the head the pull request of number stands on when it opens, and tracePushedHead
+// the head the push after the first root's approval moves its pull request to.
+func traceHead(number int) string { return fmt.Sprintf("head-%d", number) }
+
+const tracePushedHead = "head-50-pushed"
+
+// tracePullRequest records key's open pull request of number on the issue's own branch at head,
+// as the engine records an opened one.
+func tracePullRequest(t *testing.T, pool *pgxpool.Pool, key string, number int, head string) {
+	t.Helper()
+	inTx(t, pool, func(tx pgx.Tx) {
+		pr := record.PullRequest{Issue: key, Repo: traceRepo, Number: number, Branch: claim.IssueBranch(key), HeadSHA: head,
+			Generation: 1, State: record.PullRequestOpen, Base: "main", Failing: []string{}}
+		if err := record.NewStore().PutPullRequest(t.Context(), tx, pr); err != nil {
+			t.Fatalf("record the pull request of %s: %v", key, err)
+		}
+	})
+}
+
+// traceApproved moves key into past, the phase the approving review of its head moves it into,
+// with the binding the engine writes at that approval (workflow's oweSlot): the approval of its
+// own tree and generation, of its pull request of number at the head that pull request opened
+// at, owing the slot to the pass that accounts for it.
+func traceApproved(t *testing.T, pool *pgxpool.Pool, key string, past phase.Phase, number int) {
+	t.Helper()
+	traceStandsIn(t, pool, key, past)
+	inTx(t, pool, func(tx pgx.Tx) {
+		binding := record.SlotBinding{Tree: key, Generation: 1, Task: "default", PullRequest: number,
+			ReviewEntry: 1, Head: traceHead(number), ApprovedAt: traceAt(16), Owed: true}
+		if err := record.NewStore().BindSlot(t.Context(), tx, key, binding); err != nil {
+			t.Fatalf("bind the approved slot of %s: %v", key, err)
+		}
+	})
+}
+
+// traceHeldForChildren holds key before its merge and its retro for the issues beneath it, as
+// the engine's hold does on the line of the retro beside the merge (workflow's holdBeforeRetro):
+// the issue stands in held, from merging, for its children, with no status of the hold's own.
+func traceHeldForChildren(t *testing.T, pool *pgxpool.Pool, key string) {
+	t.Helper()
+	held := issue(t, pool, key)
+	held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Merging, Reason: record.HoldForChildren}
+	putIssue(t, pool, held)
 }
 
 // traceStandsIn moves key into the phase at with the Dispatch status a worker of that phase shows
@@ -278,17 +447,18 @@ func traceWindow() window.Window {
 		Format:       window.Format,
 		Project:      testProject,
 		From:         traceAt(0),
-		To:           traceAt(15),
+		To:           traceAt(22),
 		TickInterval: window.Duration(time.Hour),
 		GateSteps:    []string{"spec"},
-		Parts: []window.Part{{From: traceAt(0), To: traceAt(15), Release: "fixture",
+		Parts: []window.Part{{From: traceAt(0), To: traceAt(22), Release: "fixture",
 			Commit: "0000000", Rule: record.MainRule.Name}},
 		Caps: []window.CapAt{{At: traceAt(-1), Cap: traceCap}},
 		Issues: map[string]*window.Issue{
-			// The root that runs every phase up to its acceptance. Its slot comes back when it
-			// reaches accepting, which keeps none, and it is done when that work ends. Its
-			// architect's design is registered approved at the second hour: the trace moves it
-			// into planning itself (traceStandsIn), and the simulator starts that first worker
+			// The root that runs every phase up to its acceptance. Its review ends in no
+			// approval of its head, the move the daemon binds a slot at, so its slot comes back
+			// when it reaches accepting, which keeps it none, and it is done when that work ends.
+			// Its architect's design is registered approved at the second hour: the trace moves
+			// it into planning itself (traceStandsIn), and the simulator starts that first worker
 			// phase only on an open row, as the daemon's own first phase would.
 			traceRootPhases: func() *window.Issue {
 				in := traceRoot(traceRootPhases, "a", "", 0, window.IssueTimeline{
@@ -303,7 +473,7 @@ func traceWindow() window.Window {
 					Slots:  []window.SlotSpan{{Start: traceAt(0), End: traceAt(11)}},
 					Leaves: []window.Leave{{At: traceAt(12), Status: "done"}},
 				})
-				in.Gates = traceOpenedGate(tracePhasesSpec)
+				in.Gates = traceOpenedGate(tracePhasesSpec, 2)
 				return in
 			}(),
 			// The root that waits on another issue while it implements. Its slot comes back at
@@ -325,7 +495,7 @@ func traceWindow() window.Window {
 						EndedBy: "blocker_done", On: []string{traceBlocker}}},
 				})
 				in.BlockedBy = []window.BlockLink{{Blocker: traceBlocker, From: traceAt(6)}}
-				in.Gates = traceOpenedGate(traceLinkSpec)
+				in.Gates = traceOpenedGate(traceLinkSpec, 2)
 				return in
 			}(),
 			// The P0 root. Its architect writes the design, its gate opens with the child it
@@ -397,6 +567,61 @@ func traceWindow() window.Window {
 				in.Parents = []window.ParentLink{{Parent: traceRootP0, From: traceAt(3)}}
 				return in
 			}(),
+			// The P0 root whose approval binds its slot through accepting: a push to its approved
+			// head at the 17th hour ends nothing, and its pull request of another number at the
+			// 20th ends the binding, so its slot comes back there.
+			traceRootApproved: func() *window.Issue {
+				in := traceRoot(traceRootApproved, "e", "P0", 14, window.IssueTimeline{
+					Segments: []window.WorkSegment{
+						traceWork(phase.Admitted, 14, 15),
+						traceApproval(15, 16),
+						traceWork(phase.Accepting, 16, -1),
+					},
+					Slots: []window.SlotSpan{{Start: traceAt(14), End: traceAt(20)}},
+				})
+				in.Gates = traceOpenedGate(traceApprovedSpec, 15)
+				return in
+			}(),
+			// The P0 root whose approval binds its slot through accepting, where a blocked_by
+			// link on an unfinished issue gives no slot back.
+			traceRootLinked: func() *window.Issue {
+				in := traceRoot(traceRootLinked, "f", "P0", 14, window.IssueTimeline{
+					Segments: []window.WorkSegment{
+						traceWork(phase.Admitted, 14, 15),
+						traceApproval(15, 16),
+						traceWork(phase.Accepting, 16, -1),
+					},
+					Slots: []window.SlotSpan{{Start: traceAt(14)}},
+				})
+				in.BlockedBy = []window.BlockLink{{Blocker: tracePastReviewBlocker, From: traceAt(18)}}
+				in.Gates = traceOpenedGate(traceLinkedSpec, 15)
+				return in
+			}(),
+			// The P0 root whose approval moves it into the last step of its task, a step of a
+			// deployment's role. A child filed under it as that step ends at the 19th hour holds
+			// it before its merge and its retro, and keeps it from its slot, until the child
+			// closes at the 21st, where its merge starts.
+			traceRootHeld: func() *window.Issue {
+				in := traceRoot(traceRootHeld, "g", "P0", 14, window.IssueTimeline{
+					Segments: []window.WorkSegment{
+						traceWork(phase.Admitted, 14, 15),
+						traceApproval(15, 16),
+						traceWork(phase.Step, 16, 19),
+						traceWork(phase.Merging, 21, -1),
+					},
+					Slots: []window.SlotSpan{{Start: traceAt(14), End: traceAt(19)}, {Start: traceAt(21)}},
+				})
+				in.Gates = traceOpenedGate(traceHeldSpec, 15)
+				return in
+			}(),
+			// The child the third root's architect files in backlog, which the daemon holds no
+			// record of, and which Dispatch closes at the 21st hour.
+			traceChildOfHeld: {
+				Key: traceChildOfHeld, Project: testProject, Repo: traceRepo,
+				Status:  []window.StatusAt{{At: traceAt(19), Status: "backlog"}, {At: traceAt(21), Status: "done"}},
+				Rank:    []window.RankAt{{At: traceAt(19), Rank: "ga"}},
+				Parents: []window.ParentLink{{Parent: traceRootHeld, From: traceAt(19)}},
+			},
 			// The issue the second root waits on. The daemon runs no work of it; its pull
 			// request merges and Dispatch closes it.
 			traceBlocker: {
@@ -404,15 +629,28 @@ func traceWindow() window.Window {
 				Status: []window.StatusAt{{At: traceAt(0), Status: "in_progress"}, {At: traceAt(9), Status: "done"}},
 				Rank:   []window.RankAt{{At: traceAt(0), Rank: "z"}},
 			},
+			// The issue the root in accepting waits on, which the daemon runs no work of and which
+			// stays open.
+			tracePastReviewBlocker: {
+				Key: tracePastReviewBlocker, Project: testProject, Repo: traceRepo,
+				Status: []window.StatusAt{{At: traceAt(0), Status: "in_progress"}},
+				Rank:   []window.RankAt{{At: traceAt(0), Rank: "zz"}},
+			},
 		},
 		Repositories: map[string]*window.Repository{traceRepo: {
 			BaseBranch: "main",
-			PullRequests: []window.PullRequest{{
-				Number: 101, Issue: traceBlocker, State: "closed", Base: "main",
-				Created: traceAt(7), Merged: traceAt(9),
-				QueueStays: []window.QueueStay{{Entered: traceAt(8), Exited: traceAt(9), Merged: true,
-					ExitCause: "merged", ExitCauseSource: "classifier"}},
-			}},
+			PullRequests: []window.PullRequest{
+				{
+					Number: 101, Issue: traceBlocker, State: "closed", Base: "main",
+					Created: traceAt(7), Merged: traceAt(9),
+					QueueStays: []window.QueueStay{{Entered: traceAt(8), Exited: traceAt(9), Merged: true,
+						ExitCause: "merged", ExitCauseSource: "classifier"}},
+				},
+				tracePull(traceApprovedPull, traceRootApproved, 15, window.PRHead{SHA: tracePushedHead, At: traceAt(17), PathSet: -1}),
+				tracePull(traceReplacementPull, traceRootApproved, 20),
+				tracePull(traceLinkedPull, traceRootLinked, 15),
+				tracePull(traceHeldPull, traceRootHeld, 15),
+			},
 		}},
 	}
 }
@@ -435,10 +673,17 @@ func traceRoot(key, rank, priority string, from int, timeline window.IssueTimeli
 }
 
 // traceOpenedGate is the design gate of a root of the trace whose architect's document artifact
-// stands registered approved at the second hour, where the trace moves that root into planning:
-// the same row traceApprovedGate seeds the daemon with then.
-func traceOpenedGate(artifact string) []window.GateEvent {
-	return []window.GateEvent{{At: traceAt(2), Kind: "registered", Artifact: artifact, Step: "spec", Version: 1, Open: true}}
+// stands registered approved at the hour given, where the trace moves that root into its first
+// worker phase: the same row traceApprovedGate seeds the daemon with then.
+func traceOpenedGate(artifact string, hour int) []window.GateEvent {
+	return []window.GateEvent{{At: traceAt(hour), Kind: "registered", Artifact: artifact, Step: "spec", Version: 1, Open: true}}
+}
+
+// tracePull is an open pull request of issue as the window holds it: opened at the hour given
+// at the head it opens at (traceHead), and moved to each later head given.
+func tracePull(number int, issue string, hour int, later ...window.PRHead) window.PullRequest {
+	heads := append([]window.PRHead{{SHA: traceHead(number), At: traceAt(hour), PathSet: -1}}, later...)
+	return window.PullRequest{Number: number, Issue: issue, State: "open", Base: "main", Created: traceAt(hour), Heads: heads}
 }
 
 // traceMember is one child of the P0 root as the window holds it: the hour it reached todo, the
@@ -472,6 +717,15 @@ func traceWork(at phase.Phase, from, to int) window.WorkSegment {
 	if to >= 0 {
 		segment.End = traceAt(to)
 	}
+	return segment
+}
+
+// traceApproval is a recorded review of the trace from the hour from to the hour to that ends in
+// the reviewer's approval of the head: the daemon's move out of reviewing that binds the slot
+// (workflow.TriggerReviewApproved).
+func traceApproval(from, to int) window.WorkSegment {
+	segment := traceWork(phase.Reviewing, from, to)
+	segment.Outcome = string(workflow.TriggerReviewApproved)
 	return segment
 }
 

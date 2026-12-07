@@ -256,6 +256,30 @@ func TestGitsVerdictDecidesAConflictWhereTheRuleMovesTheWait(t *testing.T) {
 	}
 }
 
+// The base a pull request is read against is its own base branch's: a commit of another branch
+// is no commit of it, though GitHub merged it later. The stack branch stack-ACME-7 took s1 at
+// 12:07, after main's c2 at 12:05, and #10 is a pull request into main, so its read moved to
+// 12:10 stands on c2, as it does in a window that holds main's commits alone, and git's verdict
+// there decides it clean.
+func TestAPullRequestIntoMainReadsMainsBaseAndNoLaterCommitOfAStackBranch(t *testing.T) {
+	t.Parallel()
+	w := withPulls(
+		conflictWindow(t, 1,
+			ahead(t, "11:00", false),
+			reads(merger(t, "ACME-1"), stateRead(t, "11:10", firstPull, "h1", "c1", true))),
+		pull(firstPull, "ACME-1", []window.PRHead{readHead(t, "h1", verdict(1, false), verdict(2, false), verdict(3, true))}),
+	)
+	repo := w.Repositories[conflictRepo]
+	for i := range repo.BaseCommits {
+		repo.BaseCommits[i].Branch = "main"
+	}
+	repo.BaseCommits = append(repo.BaseCommits, window.BaseCommit{
+		SHA: "s1", At: at(t, "12:07"), Committed: at(t, "12:06"), Branch: "stack-ACME-7", PathSet: 0,
+	})
+	got := runFixture(t, w, Options{Admission: "test-cap+cap=1", Merge: "recorded", Priority: "test-arrival", Seed: 1})
+	requireDecisions(t, got, []string{"12:10:00 #10 base c2 clean git-with-the-base"})
+}
+
 // movedMerger is one issue of these fixtures whose recorded work began an hour after it reached
 // the line, where the record's own slots held it: it implements from eleven o'clock for an hour
 // and merges for half an hour after that. A rule that hands it a slot at its arrival moves its

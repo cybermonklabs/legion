@@ -1,3 +1,6 @@
+/** @stack real the rows draw what the server stored and indexed - a document's blocks, the
+ *  decisions read, a result, the one batched read of names - on the new page the reader's stored
+ *  preference turns on */
 import type { Locator, Page } from "@playwright/test";
 
 import type { Actor, IssueDecisions } from "../web/src/api/types";

@@ -56,7 +56,7 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 		return window.Window{}, fmt.Errorf("raw.Build: %w", err)
 	}
 
-	trace := buildTrace(manifest, parts, data.logLines, data.events)
+	trace := buildTrace(manifest, parts, data.logLines, data.carriedGates, data.events)
 	data.events = nil // the trace took them
 	priorities := resolvePriorities(manifest.Project, manifest.From.UTC(), manifest.To.Add(time.Duration(manifest.After)).UTC(), trace.issues)
 
@@ -552,25 +552,26 @@ func buildWindowRepo(
 	removalReasons []RemovalReasonEntry,
 	intern *window.PathInterner,
 ) (*window.Repository, []window.UnreadableInput, []window.ValidationRemovalReason, error) {
-	wr := &window.Repository{}
+	wr := &window.Repository{BaseBranch: defaultBranch(r.pulls)}
 	var unreadable []window.UnreadableInput
 	var valReasons []window.ValidationRemovalReason
+	if wr.BaseBranch == "" {
+		unreadable = append(unreadable, window.UnreadableInput{Kind: "base-branch", Subject: repoName, Reason: "unrecorded",
+			Detail: "no pull request of the repository records its default branch"})
+	}
 
 	// 1. Base commits and interned commit path sets.
 	gitCommitPaths := make(map[string][]string, len(r.gitCommits))
 	for _, c := range r.gitCommits {
 		gitCommitPaths[c.SHA] = c.Paths
 	}
-	baseIndexBySHA := make(map[string]int)
+	places := baseCommitPlaces{onBranch: make(map[branchCommit]int), first: make(map[string]int)}
 	for _, m := range r.merges {
-		if wr.BaseBranch == "" && m.Branch != "" {
-			wr.BaseBranch = m.Branch
-		}
 		pathSet := -1
 		if paths, ok := gitCommitPaths[m.SHA]; ok {
 			pathSet = intern.Intern(paths)
 		}
-		baseIndexBySHA[m.SHA] = len(wr.BaseCommits)
+		places.add(m.Branch, m.SHA, len(wr.BaseCommits))
 		wr.BaseCommits = append(wr.BaseCommits, window.BaseCommit{
 			SHA:       m.SHA,
 			At:        m.At.UTC(),
@@ -582,8 +583,8 @@ func buildWindowRepo(
 		})
 	}
 	for _, c := range r.gitCommits {
-		if _, exists := baseIndexBySHA[c.SHA]; !exists {
-			baseIndexBySHA[c.SHA] = len(wr.BaseCommits)
+		if _, exists := places.first[c.SHA]; !exists {
+			places.add(wr.BaseBranch, c.SHA, len(wr.BaseCommits))
 			wr.BaseCommits = append(wr.BaseCommits, window.BaseCommit{
 				SHA:     c.SHA,
 				Branch:  wr.BaseBranch,
@@ -595,9 +596,6 @@ func buildWindowRepo(
 	// 2. Queue settings (from ruleset history or taken with refusal + MostGroupsAtOnce).
 	for _, branch := range slices.Sorted(maps.Keys(r.rulesets)) {
 		rs := r.rulesets[branch]
-		if wr.BaseBranch == "" {
-			wr.BaseBranch = branch
-		}
 		bq, hasQueue, err := ParseBranchRules(rs.BranchRules)
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("branch rules for %s: %w", branch, err)
@@ -676,7 +674,7 @@ func buildWindowRepo(
 		repoName: repoName, lowerRepo: strings.ToLower(repoName),
 		prRuns: indexRuns(r.pullRequestRuns), mgRuns: r.mergeGroupRuns,
 		prToIssue: prToIssue, removalReasons: removalReasons,
-		baseIndexBySHA: baseIndexBySHA, intern: intern, valReasons: &valReasons,
+		bases: places, intern: intern, valReasons: &valReasons,
 	}
 	for _, num := range slices.Sorted(maps.Keys(prNums)) {
 		pr := build.pullRequest(num, r.pulls[num], r.timelines[num], r.gitPulls[num])
@@ -731,6 +729,55 @@ func buildWindowRepo(
 	}
 
 	return wr, unreadable, valReasons, nil
+}
+
+// defaultBranch is the repository's default branch as its pull requests record it
+// (PullRequest.DefaultBranch): GitHub gives it in each pull request read, as it stood at that
+// read, so where two record different branches the pull request of the highest number, the last
+// opened, names it. It is "" where no pull request records one, a base branch the window does not
+// read: no merge names it, since a merge names the branch the walk read it on, whichever that is.
+func defaultBranch(pulls map[int]PullRequest) string {
+	branch, number := "", 0
+	for _, pull := range pulls {
+		if pull.DefaultBranch != "" && pull.Number > number {
+			branch, number = pull.DefaultBranch, pull.Number
+		}
+	}
+	return branch
+}
+
+// baseCommitPlaces is the place in a repository's chain of each base commit: by the branch it
+// stands on and its sha, and by its sha alone, the first place of each. One commit stands once on
+// each branch whose walk read it, as a stack branch repeats the history of the branch it was cut
+// from.
+type baseCommitPlaces struct {
+	onBranch map[branchCommit]int
+	first    map[string]int
+}
+
+// branchCommit is a commit of one branch.
+type branchCommit struct{ branch, sha string }
+
+// add holds place as the place of the commit sha on branch, and as the first place of sha, each
+// where it holds none yet.
+func (p baseCommitPlaces) add(branch, sha string, place int) {
+	if _, held := p.onBranch[branchCommit{branch, sha}]; !held {
+		p.onBranch[branchCommit{branch, sha}] = place
+	}
+	if _, held := p.first[sha]; !held {
+		p.first[sha] = place
+	}
+}
+
+// of is the place of the commit sha on branch, and its first place on any branch where branch
+// holds none of it, as the chain of a pull request whose base was changed may: false for a commit
+// the chain does not hold.
+func (p baseCommitPlaces) of(branch, sha string) (int, bool) {
+	if place, held := p.onBranch[branchCommit{branch, sha}]; held {
+		return place, true
+	}
+	place, held := p.first[sha]
+	return place, held
 }
 
 func buildMergeGroups(runs []Run) []window.MergeGroup {
@@ -851,21 +898,24 @@ func (x *runIndex) matching(num int, heads map[string]int) []int {
 // repoBuild is what the build of one repository's pull requests reads beside the facts of each
 // pull request of its own: the repository's name as GitHub writes it and in lower case, the
 // runs of its pull requests and of its merge groups, the issue each pull request is of,
-// GitHub's own removal reasons, the place of each base commit, the window's paths, and the
-// validation's removal reasons, which the build adds each comparison to.
+// GitHub's own removal reasons, the place of each base commit on each branch, the window's
+// paths, and the validation's removal reasons, which the build adds each comparison to.
 type repoBuild struct {
 	repoName, lowerRepo string
 	prRuns              *runIndex
 	mgRuns              []Run
 	prToIssue           map[PullKey]string
 	removalReasons      []RemovalReasonEntry
-	baseIndexBySHA      map[string]int
+	bases               baseCommitPlaces
 	intern              *window.PathInterner
 	valReasons          *[]window.ValidationRemovalReason
 }
 
 // pullRequest is one pull request of the repository as the window holds it, from what GitHub
-// served of it, its timeline, and git's reading of its heads.
+// served of it, its timeline, and git's reading of its heads. Each verdict of a head names the
+// base commit it was read against on the branch git read the head's chain on, the pull request's
+// own base branch (baseCommitPlaces.of). A review a dismissal of the timeline names holds the
+// state it stood in until then and the time of that dismissal (TimelineEvent.Dismissed).
 func (b *repoBuild) pullRequest(num int, pull PullRequest, timeline []TimelineEvent, gitPull *GitPull) window.PullRequest {
 	issue := b.prToIssue[PullKey{Repo: b.lowerRepo, Number: num}]
 
@@ -902,7 +952,7 @@ func (b *repoBuild) pullRequest(num int, pull PullRequest, timeline []TimelineEv
 			}
 			var verdicts []window.HeadVerdict
 			for _, v := range gh.Verdicts {
-				baseIdx, ok := b.baseIndexBySHA[v.Base]
+				baseIdx, ok := b.bases.of(cmp.Or(gitPull.Base, wpr.Base), v.Base)
 				if !ok {
 					continue
 				}
@@ -944,13 +994,11 @@ func (b *repoBuild) pullRequest(num int, pull PullRequest, timeline []TimelineEv
 				})
 			}
 		case EventReviewed:
-			wpr.Reviews = append(wpr.Reviews, window.Review{
-				ID:    ev.ID,
-				At:    ev.At.UTC(),
-				Actor: ev.Actor,
-				Head:  ev.Commit,
-				State: ev.State,
-			})
+			review := window.Review{ID: ev.ID, At: ev.At.UTC(), Actor: ev.Actor, Head: ev.Commit, State: ev.State}
+			if !ev.Dismissed.IsZero() {
+				review.State, review.Dismissed = cmp.Or(ev.DismissedState, ev.State), ev.Dismissed.UTC()
+			}
+			wpr.Reviews = append(wpr.Reviews, review)
 		case EventMerged:
 			if wpr.Merged.IsZero() {
 				wpr.Merged = ev.At.UTC()

@@ -118,6 +118,7 @@ func TestAWindowFileReadsBackAsItWasWritten(t *testing.T) {
 								Verdicts: []HeadVerdict{{Base: 0, Conflict: true, PathCount: 1}}},
 						},
 						Reviews: []Review{
+							{ID: 699, At: at(t, "2001-03-05T12:00:00Z"), Actor: "person-2", Head: "1111111111111111111111111111111111111111", State: "approved", Dismissed: at(t, "2001-03-05T12:10:00Z")},
 							{ID: 700, At: at(t, "2001-03-05T12:30:00Z"), Actor: "person-1", Head: "1111111111111111111111111111111111111111", State: "approved"},
 						},
 						Checks: []CheckRun{

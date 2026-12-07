@@ -9,7 +9,6 @@ body: |-
     It records final heads, recorded ready seconds, copy counts and seed provenance in canonical JSON, without network reads.
     Each ready source gets ⌊target/N⌋ copies; a seeded PCG draw gives the remainder one extra copy each, with identities `<repository>#<number>/<k>`.
     Incomplete discovery or rows, no ready arrivals, and a target below N are refused before a manifest is written.
-    With `DISPATCH_PROXY_SOCKET` set, `collect` and `collect git-wants` read Dispatch over that Unix socket, read no token file, and never fall back to direct HTTP.
 time: 2026-12-06T22:23:35Z
 custom:
     Issue: capacity-inputs

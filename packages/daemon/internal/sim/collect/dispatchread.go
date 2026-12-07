@@ -32,8 +32,10 @@ const (
 // pull request GitHub does not have.
 var errNotFound = errors.New("the server answered 404 Not Found")
 
-// dispatchReader reads Dispatch's API with GET alone: the token goes in the Authorization header
-// of each request and nowhere else.
+// dispatchReader reads Dispatch's API with GET alone: at Dispatch's URL, the token in the
+// Authorization header of each request and nowhere else, or through the unix socket of a
+// `dispatch proxy`, which sends each request on with its session's own credential, so the reader
+// sends none.
 type dispatchReader struct {
 	base   string
 	token  string
@@ -43,9 +45,13 @@ type dispatchReader struct {
 	mu     *sync.Mutex
 }
 
+// proxyBase is the base of each request the reader sends through a proxy's socket: the proxy
+// reads no host of a URL, only the path and the query written after it.
+const proxyBase = "http://dispatch"
+
 // newDispatchReader is the reader of the Dispatch cfg names, counting its reads under mu.
 func newDispatchReader(cfg Config, reads *int, mu *sync.Mutex) *dispatchReader {
-	reader := &dispatchReader{
+	r := &dispatchReader{
 		base:   strings.TrimRight(cfg.DispatchURL, "/"),
 		token:  cfg.DispatchToken,
 		client: &http.Client{Timeout: time.Minute},
@@ -53,17 +59,19 @@ func newDispatchReader(cfg Config, reads *int, mu *sync.Mutex) *dispatchReader {
 		reads:  reads,
 		mu:     mu,
 	}
-	if cfg.DispatchProxySocket != "" {
-		reader.base, reader.token = "http://dispatch-proxy", ""
-		reader.client.Transport = &http.Transport{
-			Proxy: nil,
+	if socket := cfg.DispatchProxySocket; socket != "" {
+		r.base, r.token = proxyBase, ""
+		// A transport of its own rather than the default one, which sends a request through the
+		// HTTP proxy the environment names with the whole URL as its target: `dispatch proxy`
+		// refuses a target that names a host.
+		var dialer net.Dialer
+		r.client.Transport = &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, "unix", cfg.DispatchProxySocket)
+				return dialer.DialContext(ctx, "unix", socket)
 			},
-			DisableKeepAlives: true,
 		}
 	}
-	return reader
+	return r
 }
 
 // get reads target, a path of Dispatch's API with its query, into into. A read Dispatch refuses
@@ -129,6 +137,8 @@ type issueFacts struct {
 	related      []string
 	parents      []string
 	attributions []raw.DispatchAttribution
+	todos        []time.Time
+	lastStatus   string
 }
 
 // readDispatch reads, with GET alone, the project's settings events and the events of every
@@ -381,6 +391,10 @@ func (f *issueFacts) keep(event raw.DispatchEvent, element json.RawMessage) {
 		f.attributions = append(f.attributions, *event.Attribution)
 	}
 	if event.Issue != nil {
+		if event.Issue.Status == "todo" && f.lastStatus != "todo" {
+			f.todos = append(f.todos, event.At)
+		}
+		f.lastStatus = event.Issue.Status
 		f.related = append(f.related, event.Issue.BlockedBy...)
 		if event.Issue.Parent != "" && !slices.Contains(f.parents, event.Issue.Parent) {
 			f.parents = append(f.parents, event.Issue.Parent)

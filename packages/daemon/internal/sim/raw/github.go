@@ -113,28 +113,31 @@ func squashedPullRequest(message string) int {
 
 // PullRequest is a pull request as GitHub's REST API serves it whole (GET
 // /repos/<owner>/<name>/pulls/<n>) and in the list of a commit's pull requests: its number, state,
-// author, head and base branches and commits, the repository its base lies in, its times, and the
-// commit GitHub records as its merge. Merged is zero for a pull request that did not merge;
-// MergeCommit is "" where GitHub names none, as the list of a commit's pull requests may leave it
-// out. BaseRepo is the repository's canonical name, owner/name, whatever name the read took, so
-// the pull requests of a repository GitHub renamed name the one it has now; it is "" where the
-// answer read names none.
+// author, head and base branches and commits, the repository its base lies in and that
+// repository's default branch, its times, and the commit GitHub records as its merge. Merged is
+// zero for a pull request that did not merge; MergeCommit is "" where GitHub names none, as the
+// list of a commit's pull requests may leave it out. BaseRepo is the repository's canonical name,
+// owner/name, whatever name the read took, so the pull requests of a repository GitHub renamed
+// name the one it has now; it is "" where the answer read names none. DefaultBranch is the base
+// repository's default branch as GitHub gave it when the pull request was read
+// (base.repo.default_branch), "" where the answer names none.
 type PullRequest struct {
-	Number      int
-	State       string
-	Draft       bool
-	Author      string
-	HeadRef     string
-	HeadSHA     string
-	BaseRef     string
-	BaseSHA     string
-	BaseRepo    string
-	HeadRepo    string
-	Updated     time.Time
-	Created     time.Time
-	Closed      time.Time
-	Merged      time.Time
-	MergeCommit string
+	Number        int
+	State         string
+	Draft         bool
+	Author        string
+	HeadRef       string
+	HeadSHA       string
+	BaseRef       string
+	BaseSHA       string
+	BaseRepo      string
+	DefaultBranch string
+	HeadRepo      string
+	Updated       time.Time
+	Created       time.Time
+	Closed        time.Time
+	Merged        time.Time
+	MergeCommit   string
 }
 
 // pullFields is a pull request as GitHub serves it, the members the reader takes.
@@ -156,7 +159,8 @@ type pullFields struct {
 		Ref  string `json:"ref"`
 		SHA  string `json:"sha"`
 		Repo *struct {
-			FullName string `json:"full_name"`
+			FullName      string `json:"full_name"`
+			DefaultBranch string `json:"default_branch"`
 		} `json:"repo"`
 	} `json:"base"`
 	CreatedAt      *time.Time `json:"created_at"`
@@ -184,7 +188,7 @@ func (f pullFields) pull() (PullRequest, error) {
 		pull.Author = f.User.Login
 	}
 	if f.Base.Repo != nil {
-		pull.BaseRepo = f.Base.Repo.FullName
+		pull.BaseRepo, pull.DefaultBranch = f.Base.Repo.FullName, f.Base.Repo.DefaultBranch
 	}
 	if f.Head.Repo != nil {
 		pull.HeadRepo = f.Head.Repo.FullName
@@ -271,11 +275,14 @@ const (
 	EventReviewed            = "reviewed"
 	EventReadyForReview      = "ready_for_review"
 	EventConvertToDraft      = "convert_to_draft"
-	EventReviewDismissed     = "review_dismissed"
 	EventLabeled             = "labeled"
 	EventUnlabeled           = "unlabeled"
 	EventAutomaticBaseChange = "automatic_base_change_succeeded"
 )
+
+// eventReviewDismissed is the kind of a timeline event that dismisses a review, which the reader
+// keeps as the time of that review's dismissal and as no event of its own (ParseTimeline).
+const eventReviewDismissed = "review_dismissed"
 
 // TimelineEvent is one event of a pull request's timeline of a kind the reader keeps: its kind,
 // GitHub's id of it (0 for a commit, which GitHub gives none), its time, its actor's login ("" where
@@ -285,27 +292,36 @@ const (
 // commit a commit event is, and the head a review was made on; "" for a queue event, a base change
 // and a merge or a force push whose commit GitHub does not name. A review's state is as REST
 // writes it: approved, changes_requested, commented or dismissed.
+//
+// REST writes the state of a review dismissed at any time as dismissed, from its submission on.
+// Dismissed is the time a review_dismissed event of the timeline dismissed the review at, and
+// DismissedState the state that event says the review stood in until then
+// (dismissed_review.state); both are zero for a review no such event names.
 type TimelineEvent struct {
-	Kind      string
-	ID        int64
-	At        time.Time
-	Actor     string
-	Commit    string
-	State     string
-	ActorType string
-	Label     string
-	ReviewID  int64
+	Kind           string
+	ID             int64
+	At             time.Time
+	Actor          string
+	Commit         string
+	State          string
+	Dismissed      time.Time
+	DismissedState string
+	ActorType      string
+	Label          string
 }
 
 // ParseTimeline reads the pages of a pull request's timeline as GitHub's REST API serves them
 // (GET /repos/<owner>/<name>/issues/<n>/timeline), in the timeline's order, and keeps each event
 // of a kind the reader reads: the queue's adds and removals, the merge, each commit and force
-// push, each base change and each review. Every other kind is skipped. It refuses a page that is
-// no JSON array of events, an event with no kind, a kept event without its id or time, a commit
-// without its sha or its committer's time, a review without its state or the head it was made on,
-// and a commit named by no whole commit id.
+// push, each base change and each review. A review a review_dismissed event names keeps the time
+// of that dismissal and the state it stood in until then (dismiss). Every other kind is skipped.
+// It refuses a page that is no JSON array of events, an event with no kind, a kept event without
+// its id or time, a commit without its sha or its committer's time, a review without its state or
+// the head it was made on, a dismissal without its time, the review it names or that review's
+// state, and a commit named by no whole commit id.
 func ParseTimeline(pages ...[]byte) ([]TimelineEvent, error) {
 	events := []TimelineEvent{}
+	var dismissals []TimelineEvent
 	for i, page := range pages {
 		var items []json.RawMessage
 		if err := json.Unmarshal(page, &items); err != nil {
@@ -313,18 +329,47 @@ func ParseTimeline(pages ...[]byte) ([]TimelineEvent, error) {
 		}
 		for j, item := range items {
 			event, kept, err := timelineEvent(item)
-			if err != nil {
+			switch {
+			case err != nil:
 				return nil, fmt.Errorf("event %d of page %d of a timeline: %w", j+1, i+1, err)
-			}
-			if kept {
+			case !kept:
+			case event.Kind == eventReviewDismissed:
+				dismissals = append(dismissals, event)
+			default:
 				events = append(events, event)
 			}
 		}
 	}
+	dismiss(events, dismissals)
 	return events, nil
 }
 
-// timelineEvent reads one item of a timeline, and whether it is of a kind the reader keeps.
+// dismiss gives each review of events that one of dismissals names the time of its dismissal and
+// the state it stood in until then: the first dismissal of it, in the timeline's order, where the
+// timeline holds more than one. Each dismissal names its review by the review's id (ID). A
+// dismissal of a review the timeline holds none of names nothing the reader keeps.
+func dismiss(events, dismissals []TimelineEvent) {
+	if len(dismissals) == 0 {
+		return
+	}
+	reviews := make(map[int64]int, len(dismissals))
+	for at, event := range events {
+		if _, held := reviews[event.ID]; event.Kind == EventReviewed && !held {
+			reviews[event.ID] = at
+		}
+	}
+	for _, dismissal := range dismissals {
+		at, held := reviews[dismissal.ID]
+		if !held || !events[at].Dismissed.IsZero() {
+			continue
+		}
+		events[at].Dismissed, events[at].DismissedState = dismissal.At, dismissal.State
+	}
+}
+
+// timelineEvent reads one item of a timeline, and whether it is of a kind the reader keeps. A
+// dismissal reads as an event of its own kind whose ID is the id of the review it dismisses and
+// whose state is the state that review stood in, which ParseTimeline gives that review.
 func timelineEvent(item json.RawMessage) (TimelineEvent, bool, error) {
 	var fields struct {
 		Event     *string    `json:"event"`
@@ -350,9 +395,10 @@ func timelineEvent(item json.RawMessage) (TimelineEvent, bool, error) {
 		Label       *struct {
 			Name string `json:"name"`
 		} `json:"label"`
+		// A dismissal's own member: the review it dismisses and the state that review stood in.
 		DismissedReview *struct {
-			ReviewID int64  `json:"review_id"`
-			State    string `json:"state"`
+			ReviewID *int64  `json:"review_id"`
+			State    *string `json:"state"`
 		} `json:"dismissed_review"`
 	}
 	if err := json.Unmarshal(item, &fields); err != nil || fields.Event == nil {
@@ -361,7 +407,7 @@ func timelineEvent(item json.RawMessage) (TimelineEvent, bool, error) {
 	event := TimelineEvent{Kind: *fields.Event}
 	switch event.Kind {
 	case EventAddedToQueue, EventRemovedFromQueue, EventMerged, EventForcePushed, EventBaseChanged,
-		EventReadyForReview, EventConvertToDraft, EventReviewDismissed, EventLabeled, EventUnlabeled, EventAutomaticBaseChange:
+		EventReadyForReview, EventConvertToDraft, EventLabeled, EventUnlabeled, EventAutomaticBaseChange:
 		if fields.ID == nil || fields.CreatedAt == nil {
 			return TimelineEvent{}, false, fmt.Errorf("the %s event has no id or no created_at", event.Kind)
 		}
@@ -375,9 +421,6 @@ func timelineEvent(item json.RawMessage) (TimelineEvent, bool, error) {
 		}
 		if fields.Label != nil {
 			event.Label = fields.Label.Name
-		}
-		if fields.DismissedReview != nil {
-			event.ReviewID, event.State = fields.DismissedReview.ReviewID, fields.DismissedReview.State
 		}
 	case EventCommitted:
 		if fields.SHA == nil || fields.Committer == nil || fields.Committer.Date == nil {
@@ -398,6 +441,12 @@ func timelineEvent(item json.RawMessage) (TimelineEvent, bool, error) {
 			event.Actor = fields.User.Login
 			event.ActorType = fields.User.Type
 		}
+	case eventReviewDismissed:
+		dismissed := fields.DismissedReview
+		if fields.CreatedAt == nil || dismissed == nil || dismissed.ReviewID == nil || dismissed.State == nil {
+			return TimelineEvent{}, false, errors.New("the review_dismissed event has no created_at, or names no review or no state it dismissed")
+		}
+		event.ID, event.At, event.State = *dismissed.ReviewID, fields.CreatedAt.UTC(), *dismissed.State
 	default:
 		return TimelineEvent{}, false, nil
 	}

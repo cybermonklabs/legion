@@ -66,7 +66,7 @@ import { ProvidersSlot } from "./slots/providers";
 import { targetNaming, treeContext } from "./target-naming";
 import { nodesInOrder } from "./tree-keys";
 import { treeDocumentIds, useIssueTree } from "./useIssueTree";
-import { overflowing, wordsScrollRules, wordsScrollSheet } from "./words-scroll-fixtures";
+import { overflowing, wordsScrollSheet } from "./words-scroll-fixtures";
 
 /**
  * What one row of the tree draws, read as a reader reads it (R1, R6, R9,
@@ -1704,23 +1704,27 @@ test("a node whose read sends no reading of its text draws nothing while the eng
 // read, since no DOM of a unit test lays any out.
 test("a table and a code block in a row's words each scroll sideways on their own", () => {
   const text = "| One | Two |\n| --- | --- |\n| 1 | 2 |\n\n```\nconst wide = true;\n```";
-  const view = renderRow(
-    node({ id: "notes-md#b-n1", text, tree: displayTree(text), type: "callout" })
-  );
+  const sheet = wordsScrollSheet();
   try {
-    const rules = wordsScrollRules().filter(({ declared }) =>
-      ["display: block", "max-width: 100%"].every((one) => declared.has(one))
+    document.head.append(sheet);
+    const view = renderRow(
+      node({ id: "notes-md#b-n1", text, tree: displayTree(text), type: "callout" })
     );
-    for (const block of ["table", "pre"]) {
-      const drawn = view.container.querySelector(`[data-node-words] ${block}`);
-      if (drawn === null) throw new Error(`the row's words draw no ${block}`);
-      expect(
-        rules.some(({ selectors }) => [...document.querySelectorAll(selectors)].includes(drawn)),
-        `no rule of styles.css scrolls the ${block} in a row's words sideways on its own`
-      ).toBe(true);
+    try {
+      for (const block of ["table", "pre"]) {
+        const drawn = view.container.querySelector(`[data-node-words] ${block}`);
+        if (drawn === null) throw new Error(`the row's words draw no ${block}`);
+        const style = getComputedStyle(drawn);
+        expect(
+          [style.display, style.maxWidth, style.overflowX],
+          `no rule of styles.css scrolls the ${block} in a row's words sideways on its own`
+        ).toEqual(["block", "100%", "auto"]);
+      }
+    } finally {
+      view.unmount();
     }
   } finally {
-    view.unmount();
+    sheet.remove();
   }
 });
 

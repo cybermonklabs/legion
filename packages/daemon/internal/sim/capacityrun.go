@@ -710,19 +710,6 @@ func (c *capacityRun) emit(ev CapacityEvent) int {
 	return len(c.report.Events) - 1
 }
 
-// overlapped names a stay offered while an earlier stay of the same entry still stands in its
-// queue after the queue's step at that instant: the record holds two stays of one entry at once,
-// which the run plays neither of in place of the other.
-func (c *capacityRun) overlapped(entry *queueEntry, at time.Time) {
-	name := entry.stayID
-	if entry.copy == nil {
-		name = entry.repo + "#" + strconv.Itoa(entry.pullRequest)
-	}
-	c.report.Incomplete = append(c.report.Incomplete, fmt.Sprintf(
-		"%s: a stay offered at %s overlaps a stay of it still standing in the queue",
-		name, at.UTC().Format(time.RFC3339Nano)))
-}
-
 // capacityReport is the run's capacity report at its end: each copy still open there gets its
 // terminal outcome at the boundary, and the report names each distribution the run drew from.
 func (r *run) capacityReport() *CapacityReport {
@@ -795,7 +782,8 @@ func (r *run) copyConflict(name string, question ConflictQuestion) bool {
 	var other *copyRun
 	var otherPull *window.PullRequest
 	if base {
-		record.InitialBase = r.w.Repositories[name].BaseSHA(r.bases.index(name).at(cp.arrival.ReadyAt))
+		repo := r.w.Repositories[name]
+		record.InitialBase = repo.BaseSHA(r.bases.index(name, repo.BranchOf(cp.source)).at(cp.arrival.ReadyAt))
 		record.Question = "base:" + record.SubjectHead + "|" + record.InitialBase
 	} else {
 		if other = c.byHandle[question.Opposing.PullRequest]; other != nil {
@@ -847,7 +835,7 @@ func (r *run) copyConflict(name string, question ConflictQuestion) bool {
 // the source head against that base where the window holds it, else the copy conflict model over
 // the merges the base took from the head's push to the copy's arrival.
 func (r *run) decideCopyBase(name string, cp *copyRun, record *ConflictRecord) {
-	bases := r.bases.index(name)
+	bases := r.bases.index(name, r.w.Repositories[name].BranchOf(cp.source))
 	conflict, reason := gitVerdict(r.w, bases, cp.source, cp.head, bases.at(cp.arrival.ReadyAt))
 	if reason == "" {
 		record.Conflict, record.Source = conflict, FromGitBase

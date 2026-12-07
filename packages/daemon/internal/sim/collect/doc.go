@@ -41,12 +41,6 @@
 // inventory remains known empty. Unknown historical base membership is not inferred from the
 // current base or an unlabelled base-change event.
 //
-// When DISPATCH_PROXY_SOCKET is configured, Dispatch reads use plain HTTP over that Unix
-// socket, with no bearer or DPoP header and no token-file read, whether or not the collection
-// names a census repository. dispatch proxy supplies authentication and the upstream URL
-// prefix. A configured socket failure does not fall back to direct HTTP. Without a socket, the
-// existing Dispatch URL and file token are used.
-//
 // `legion-sim capacity inputs --raw <dir> --window <file> --git-dir <clone> --out <file>`
 // binds the collected facts to that window, reads local immutable files without transport,
 // and writes a strict versioned gzip JSON input. It performs no network reads. Its selection

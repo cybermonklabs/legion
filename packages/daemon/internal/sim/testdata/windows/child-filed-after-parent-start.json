@@ -52,7 +52,14 @@
       "rank": [{ "at": "2001-03-05T10:00:00Z", "rank": "a1" }],
       "children": [{ "child": "ACME-3", "at": "2001-03-05T10:15:00Z" }],
       "gates": [
-        { "at": "2001-03-05T10:00:00Z", "kind": "registered", "artifact": "art-1", "step": "spec", "version": 1, "open": true }
+        {
+          "at": "2001-03-05T10:00:00Z",
+          "kind": "registered",
+          "artifact": "art-1",
+          "step": "spec",
+          "version": 1,
+          "open": true
+        }
       ],
       "timeline": {
         "slots": [
@@ -149,7 +156,7 @@
           "startedWithoutSlot.max": 1,
           "startedWithoutSlot.hours": 1,
           "slotHours.inTurn": 2.5,
-          "waitingPods.hours": 1,
+          "waitingPods.hours": 0.16666666666666666,
           "priorityTaken": 0.25,
           "priorityTaken.rank": 0.25,
           "priorityTaken.priorityFirst": 0.25,

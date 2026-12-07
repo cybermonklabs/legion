@@ -39,6 +39,10 @@ const (
 	EndedByChildrenClosed = window.EndedByChildrenClosed
 	// EndedByGateClosed is the design gate of the issue's tree closing.
 	EndedByGateClosed = window.EndedByGateClosed
+	// EndedByLeftWorkflow is an issue leaving flight or its admitted generation.
+	EndedByLeftWorkflow = window.EndedByLeftWorkflow
+	// EndedByMovedOn is a children wait whose phase visit advanced.
+	EndedByMovedOn = window.EndedByMovedOn
 	// EndedByWindowEnd is a wait still standing at the end of the scorecard's span.
 	EndedByWindowEnd = window.EndedByWindowEnd
 )
@@ -46,7 +50,8 @@ const (
 // WaitEnders is every word a wait on another issue ends by, in the order the output lists them.
 // A word no wait of the window ended by stands at no waits.
 var WaitEnders = []string{
-	EndedByBlockerDone, EndedByLinkRemoved, EndedByChildrenClosed, EndedByGateClosed, EndedByWindowEnd,
+	EndedByBlockerDone, EndedByLinkRemoved, EndedByChildrenClosed, EndedByGateClosed,
+	EndedByLeftWorkflow, EndedByMovedOn, EndedByWindowEnd,
 }
 
 // RemovalCauses is every cause a pull request leaves a merge queue by other than its merge, in
@@ -173,8 +178,10 @@ type Scorecard struct {
 	SlotHoursInTurn float64 `json:"slotHoursInTurn"`
 	SlotHoursNoTurn float64 `json:"slotHoursNoTurn"`
 	// WaitingPodHours is the pod-hours of the issues that wait for a slot with a pod, which
-	// assumption 11 asks to be given apart from the slots.
-	WaitingPodHours float64       `json:"waitingPodHours"`
+	// assumption 11 asks to be given apart from the slots; nil, null in the JSON, where the
+	// span's source cannot give it: a record in which an issue waits for a slot over the span and
+	// that observed no pod before the span's end (Timeline.PodsFrom). A zero is a measured zero.
+	WaitingPodHours *float64      `json:"waitingPodHours"`
 	PriorityTaken   PriorityTaken `json:"priorityTaken"`
 	LineWait        LineWait      `json:"lineWait"`
 	// Loops is the rounds and hours of the send-back loops by the word of their cause, Waits
@@ -226,7 +233,8 @@ func GroupOf(name string) string {
 
 // MeasuresOf is every number of card by its name, in a fixed order: what a run's output and a
 // record's scorecard are read measure by measure through, and what a run over seeds takes the
-// mean, the 95% interval and the standard error of (Summary).
+// mean, the 95% interval and the standard error of (Summary). A number the card cannot give
+// (Scorecard.WaitingPodHours) is not among them.
 func MeasuresOf(card Scorecard) []Measured {
 	measured := measuresOf(card, "")
 	if card.FirstDay != nil {
@@ -290,7 +298,9 @@ func measuresOf(card Scorecard, prefix string) []Measured {
 			add(fmt.Sprintf("queue[%s].removals[%s]", repo, cause), float64(queue.Removals[cause]))
 		}
 	}
-	add("waitingPods.hours", card.WaitingPodHours)
+	if card.WaitingPodHours != nil {
+		add("waitingPods.hours", *card.WaitingPodHours)
+	}
 	return measured
 }
 

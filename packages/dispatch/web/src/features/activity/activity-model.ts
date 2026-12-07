@@ -252,6 +252,8 @@ function describe(
     }
     case "message.accepted":
       return "took a message as its own turn";
+    case "message.withdrawn":
+      return "withdrew a queued message";
     case "message.answered":
       return "answered a message";
     case "message.edited":

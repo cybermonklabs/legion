@@ -650,21 +650,23 @@ func recordedLoop(w window.Window, segments []window.WorkSegment, in phase.Phase
 
 // issueStretches is the stretches of one issue's recorded work, each read from the end the
 // reader gives it (raw.StretchEnds), which the reader of a window whose log holds no read of a
-// merge state builds one read at: the phase the stretch stood in, what its base branch did
-// while it stood, and whether it ended in a conflict. A stretch the window's own span does not
-// hold whole is left out, as the fit reads that span alone.
+// merge state builds one read at: the phase the stretch stood in, what its pull request's own
+// base branch did while it stood (window.Repository.BranchOf), and whether it ended in a
+// conflict. A stretch the window's own span does not hold whole is left out, as the fit reads
+// that span alone.
 func issueStretches(w window.Window, bases *baseIndexes, iss *window.Issue) []ConflictStretch {
 	var out []ConflictStretch
+	repo := w.Repositories[iss.Repo]
 	for _, end := range raw.StretchEnds(iss) {
 		if end.Opened.Before(w.From) || !end.Move.At.Before(w.To) {
 			continue
 		}
-		pull := w.Repositories[iss.Repo].PullAt(iss.Key, end.Move.At)
+		pull := repo.PullAt(iss.Key, end.Move.At)
 		head := ""
 		if pull != nil {
 			head = pull.HeadAt(end.Move.At)
 		}
-		merges, shares, boot := conflictFeatures(w, bases.index(iss.Repo), pull, head, end.Opened, end.Move.At)
+		merges, shares, boot := conflictFeatures(w, bases.index(iss.Repo, repo.BranchOf(pull)), pull, head, end.Opened, end.Move.At)
 		out = append(out, ConflictStretch{
 			Phase: phase.Phase(end.Phase), Merges: merges, Shares: shares, Boot: boot,
 			Conflict: end.Conflict,
@@ -878,11 +880,15 @@ func unreadableKeys(decision ConflictDecision) []string {
 // The head is the read's own, which is the head the issue's work had reached when it read:
 // the commit GitHub answered of, else the one the daemon recorded, and the commit the record
 // shows at the read's own moment where it names neither. Only the base follows the run's
-// clock, so a rule that moves the work reads the same head against another base.
+// clock, so a rule that moves the work reads the same head against another base. That base is
+// a commit of the branch the read names, else of the pull request's own base branch
+// (window.Repository.BranchOf), and never of another branch GitHub merged into later.
 //
 // It then acts on the issue's work where the answer differs from the work the issue stands to
-// run (conflictWork), and answers whether that work moved, which asks for a pass.
-func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead) bool {
+// run (conflictWork), and answers whether that work moved, which asks for a pass. ending says
+// the read is the one at the end of the piece under way, which the piece decides as it ends
+// (run.decideEndReads).
+func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead, ending bool) bool {
 	name := cmp.Or(read.Repo, iss.in.Repo)
 	repo := r.w.Repositories[name]
 	pull := r.pullOf(name, read.PullRequest)
@@ -890,7 +896,7 @@ func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead) bool {
 	if head == "" && pull != nil {
 		head = pull.HeadAt(read.At)
 	}
-	bases := r.bases.index(name)
+	bases := r.bases.index(name, cmp.Or(read.Base, repo.BranchOf(pull)))
 	base := bases.at(r.now)
 	decision := ConflictDecision{
 		At: r.now, Recorded: read.At, Issue: iss.key, Repo: name, Built: read.Built,
@@ -905,7 +911,7 @@ func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead) bool {
 		// and no outcome of it, and a forecast's reader weighs the model's share of its
 		// conflicts by it (unansweredReads). A read git could have answered names none.
 		decision.Reason = reason
-		r.drawnConflict(iss, &decision, pull)
+		r.drawnConflict(iss, &decision, bases, pull)
 	case known && decision.Base == recordedBase:
 		// The head is the read's own whatever the rule did, so a base the branch stands at
 		// now as it stood at the read is a wait the rule moved nowhere.
@@ -914,29 +920,30 @@ func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead) bool {
 		decision.Conflict, decision.Source = conflict, FromGitBase
 	default:
 		decision.Reason = reason
-		r.drawnConflict(iss, &decision, pull)
+		r.drawnConflict(iss, &decision, bases, pull)
 	}
 	r.conflicts.add(decision)
-	return r.conflictWork(iss, decision.Conflict)
+	return r.conflictWork(iss, decision.Conflict, ending)
 }
 
 // drawnConflict answers the decision from the run's conflict model, read over the stretch of
-// work the issue stands in.
-func (r *run) drawnConflict(iss *issueRun, decision *ConflictDecision, pull *window.PullRequest) {
-	merges, shares, boot := conflictFeatures(r.w, r.bases.index(decision.Repo), pull, decision.Head, iss.stretchFrom(r.now), r.now)
+// work the issue stands in and the branch whose chain bases holds.
+func (r *run) drawnConflict(iss *issueRun, decision *ConflictDecision, bases *baseIndex, pull *window.PullRequest) {
+	merges, shares, boot := conflictFeatures(r.w, bases, pull, decision.Head, iss.stretchFrom(r.now), r.now)
 	decision.Source = FromModel
 	decision.Conflict = r.conflicts.drawn(decision.Phase, merges, shares, boot)
 }
 
 // conflictWork is what a conflict decision does to the issue's work (R2): where the run
-// answers clean and the work the issue stands to run holds a conflict loop, that loop — its
-// send-back and the rework it caused — is dropped; where the run answers a conflict and the
-// work holds none, a loop drawn from the fitted conflict loops is added, shaped by the rule's
-// conflict path. An answer the work already agrees with moves nothing. It answers whether the
-// work moved.
-func (r *run) conflictWork(iss *issueRun, conflict bool) bool {
+// answers clean and the work the read is of ends in a conflict loop the record shows, that
+// loop — its send-back and the rework it caused — is dropped; where the run answers a conflict
+// and the work holds no answer to it, a loop drawn from the fitted conflict loops is added,
+// shaped by the rule's conflict path. An answer the work already agrees with moves nothing.
+// ending says the read is the one at the end of the piece under way. It answers whether the work
+// moved.
+func (r *run) conflictWork(iss *issueRun, conflict, ending bool) bool {
 	if conflict {
-		return r.addConflictLoop(iss)
+		return r.addConflictLoop(iss, ending)
 	}
 	return r.dropConflictLoop(iss)
 }
@@ -993,16 +1000,16 @@ func gitVerdict(w window.Window, bases *baseIndex, pull *window.PullRequest, hea
 	return read.Verdicts[at].Conflict, ""
 }
 
-// chainScan is the walk of a base chain gitVerdict makes for one head read, kept so that each
+// chainScan is the walk of a branch's chain gitVerdict makes for one head read, kept so that each
 // question of that read walks only the places no question before it reached: the walk goes from
-// the place after the read's merge base on, in the chain's order, past the pull request's own
-// merge (own), and every place it walks is a fact of the window that no run changes.
+// the first place of the chain after the read's merge base on, in the chain's order, past the pull
+// request's own merge (own), and every place it walks is a fact of the window that no run changes.
 type chainScan struct {
-	// scanned is the last place walked, touching each place walked whose commit changes a
-	// path the head changes, in order, and stop the first place at which the walk stops with
-	// the reason why (stopReason), -1 where it has met none.
+	// next is where in the chain (baseIndex.chain) the place the walk walks next stands, touching
+	// each place walked whose commit changes a path the head changes, in order, and stop the first
+	// place at which the walk stops with the reason why (stopReason), -1 where it has met none.
 	own        int
-	scanned    int
+	next       int
 	touching   []int
 	stop       int
 	stopReason string
@@ -1013,7 +1020,8 @@ func (b *baseIndex) scanOf(read *window.PRHead, pull *window.PullRequest) *chain
 	if scan, held := b.scans[read]; held {
 		return scan
 	}
-	scan := &chainScan{own: b.ownPlace(pull), scanned: b.placeOf(read.MergeBase), stop: -1}
+	next, _ := slices.BinarySearch(b.chain, b.placeOf(read.MergeBase)+1)
+	scan := &chainScan{own: b.ownPlace(pull), next: next, stop: -1}
 	if b.scans == nil {
 		b.scans = map[*window.PRHead]*chainScan{}
 	}
@@ -1025,8 +1033,8 @@ func (b *baseIndex) scanOf(read *window.PRHead, pull *window.PullRequest) *chain
 // for none), or the reason the walk to last stops: a commit whose paths git did not read, or
 // one that touches the head after the pull request's own merge.
 func (s *chainScan) upTo(w window.Window, bases *baseIndex, read *window.PRHead, last int) (int, string) {
-	for s.stop < 0 && s.scanned < last {
-		at := s.scanned + 1
+	for s.stop < 0 && s.next < len(bases.chain) && bases.chain[s.next] <= last {
+		at := bases.chain[s.next]
 		commit := bases.repo.BaseCommits[at]
 		switch {
 		case at == s.own:
@@ -1039,7 +1047,7 @@ func (s *chainScan) upTo(w window.Window, bases *baseIndex, read *window.PRHead,
 			s.touching = append(s.touching, at)
 		}
 		if s.stop < 0 {
-			s.scanned = at
+			s.next++
 		}
 	}
 	if s.stop >= 0 && last >= s.stop {

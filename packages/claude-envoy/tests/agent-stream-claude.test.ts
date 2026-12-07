@@ -41,7 +41,6 @@ import { modSession } from "../src/mod-session"
 const SESSION = "0c3b6f6e-0000-4000-8000-000000000001"
 const SUBJECT = agentStreamFramesSubject(SESSION)
 
-/** One recorded session: every `ModEvent` its mod sent, and what its `$` calls answered. */
 interface Fixture {
   readonly sessionId: string
   readonly answers: {
@@ -60,16 +59,12 @@ async function fixture(name: string): Promise<Fixture> {
 interface Harness {
   readonly stream: ClaudeAgentStream
   readonly publisher: AgentStreamPublisher
-  /** Every frame the publisher put on the wire, in order. */
   readonly published: AgentStreamFrame[]
-  /** Move the clock on, so the next message is stamped later than the last. */
   readonly tick: (ms: number) => void
   readonly feed: (...events: readonly ModEvent[]) => void
   readonly replay: () => AgentStreamReplay
 }
 
-/** What a test gives the mapper besides the events: the deps the server wires from the session
- *  it runs beside (`../src/agent-stream-runner`), each absent by default. */
 interface HarnessOptions {
   readonly tagFor?: (row: string) => string | undefined
   readonly isPane?: boolean
@@ -130,7 +125,6 @@ function reasoningOf(message: AgentStreamMessage): string[] {
   return message.parts.flatMap((part) => (part.type === "reasoning" ? [part.text] : []))
 }
 
-/** One `turn.step` snapshot, with the fields a test does not care about filled in. */
 function step(
   overrides: Partial<Extract<ModEvent, { kind: "step" }>> & {
     readonly parts: Extract<ModEvent, { kind: "step" }>["parts"]
@@ -239,7 +233,6 @@ test("a streaming step's snapshots stay one message, and its text grows", () => 
 
 test("two steps of one turn are two messages, and two steps in one millisecond do not collide", () => {
   const live = harness()
-  // The clock never moves: both steps are first seen in the same millisecond.
   live.feed(
     step({ done: true, index: 0, parts: [{ text: "first", type: "text" }] }),
     step({ done: true, index: 1, parts: [{ text: "second", type: "text" }] }),
@@ -418,8 +411,6 @@ test("a card carrying the unread prompt's own words is drawn for the person", as
     },
     warn: () => undefined,
   })
-  // As the server wires the two (`../src/envoy-channel-server`): the session takes each event,
-  // then the view records it, and the view asks the session whose row it is.
   const live = harness({ runsUnreadPrompt: (row) => session.runsUnreadPrompt(row) })
   const card = [
     "Dispatch message from carol: the reviewer asked why a message sent",
@@ -427,8 +418,6 @@ test("a card carrying the unread prompt's own words is drawn for the person", as
   ].join("\n\n")
   const framed = `The claude-envoy plugin sent a message:\n${card}`
 
-  // The session is idle, so the card is the prompt of a turn and reaches the conversation
-  // nowhere else (`../src/mod-session`, `show`).
   const showing = session.show({ content: [{ text: card, type: "text" }], text: card })
   const row = appendRow("prompt", [{ text: framed, type: "text" }], {
     origin: { kind: "plugin", name: "claude-envoy" },
@@ -474,11 +463,8 @@ test("another plugin's meta row is not the person's, and this session's appended
   const card = "Dispatch message from alice: the migration is approved."
   const theirs = "<system-reminder>The repository's branch is main.</system-reminder>"
 
-  // A turn is running, so the card is a row of the conversation rather than a prompt.
   feed({ kind: "turn-start", turnId: "turn-1" })
   await session.show({ content: [{ text: card, type: "text" }], text: card })
-  // What the mod reports of the row it appended: the `note` door, `isMeta`, and a `plugin`
-  // origin naming this plugin (`../hooks/mod.ts`).
   feed(
     appendRow("note", [{ text: card, type: "text" }], {
       message: {
@@ -492,7 +478,6 @@ test("another plugin's meta row is not the person's, and this session's appended
       wrote: "message",
     }),
   )
-  // Another mod's own append, as the engine hands it to this mod's hook.
   feed(
     appendRow("note", [{ text: theirs, type: "text" }], {
       message: {
@@ -555,7 +540,6 @@ test("a card appended during a turn is drawn when its row arrives before the app
     }),
   )
 
-  // Drawn out of the event alone: the call has answered nothing yet.
   expect(messages(live.replay()).map(textOf)).toEqual([card])
   appending.resolve({ as: "row", uuid: "row-card" })
   await showing
@@ -652,21 +636,15 @@ test("the echo of a command this session ran shows nothing, and one typed at the
     warn: () => undefined,
   })
   const live = harness({ runsCommandRow: (row) => session.runsCommandRow(row) })
-  // As the runner wires the two (`../src/agent-stream-runner`): the session takes each event,
-  // then the view records it.
   const feed = (event: ModEvent): void => {
     session.observe(event)
     live.feed(event)
   }
 
-  // The person sent `/cost`, and the result carries its own text: the run is answered before
-  // any row of it has arrived.
   const printed = session.runCommand("cost", "")
   ran.resolve({ text: "Total cost:            $0.0993" })
   expect(await printed).toBe("Total cost:            $0.0993")
 
-  // What Claude Code ran it as, echoed after the call answered, and a `/config` the person
-  // typed at the session's own terminal in the same moment.
   feed(commandEcho("usage", "", "row-usage", { kind: "engine" }))
   feed(commandEcho("config", "", "row-config"))
 
@@ -738,16 +716,12 @@ test("a command typed at the terminal shows while a command this session ran is 
     warn: () => undefined,
   })
   const live = harness({ runsCommandRow: (row) => session.runsCommandRow(row) })
-  // As the runner wires the two (`../src/agent-stream-runner`): the session takes each event,
-  // then the view records it.
   const feed = (event: ModEvent): void => {
     session.observe(event)
     live.feed(event)
   }
 
-  // The person's `/cost` is still waiting on a dialog at the terminal.
   void session.runCommand("cost", "")
-  // What they typed there meanwhile, and what it printed.
   feed(commandEcho("config", "", "row-config"))
   feed(commandStdout("Set model to sonnet", "row-config-stdout"))
 
@@ -895,7 +869,6 @@ test("Claude Code's note of where it put a picture's bytes records nothing", () 
     }),
   )
 
-  // The person's message, and nothing of where the bytes went.
   expect(messages(live.replay()).map((message) => message.parts)).toEqual([
     [
       { text: "What colour is this picture?", type: "text" },
@@ -976,13 +949,11 @@ test("a row with nothing to show records nothing, and the rows around it still p
       origin: { kind: "engine" },
       uuid: "row-duration",
     }),
-    // A row whose only block is an empty text block shows as little, and goes the same way.
     appendRow("notice", [{ text: "", type: "text" }], {
       message: { content: [{ text: "", type: "text" }], type: "system" },
       origin: { kind: "engine" },
       uuid: "row-blank",
     }),
-    // A notice that carries text is a row of the conversation, and still reaches the viewer.
     appendRow("notice", [{ text: "the Stop hook was skipped", type: "text" }], {
       message: {
         content: [{ text: "the Stop hook was skipped", type: "text" }],
@@ -992,8 +963,6 @@ test("a row with nothing to show records nothing, and the rows around it still p
       origin: { kind: "engine" },
       uuid: "row-notice",
     }),
-    // A tool result with no output is a result, not a message: it keeps its own path, where its
-    // call's id is its slot.
     appendRow("tool-result", [{ content: [], tool_use_id: "toolu_1", type: "tool_result" }], {
       origin: { kind: "tool", tool: "Bash" },
       uuid: "row-result",
@@ -1023,7 +992,6 @@ test("a thinking block with no text publishes one fixed sentence, once per step"
   const kept = messages(live.replay())
   expect(reasoningOf(kept[0] as AgentStreamMessage)).toEqual([CLAUDE_THINKING_HIDDEN])
   expect(CLAUDE_THINKING_HIDDEN).toContain("showThinkingSummaries")
-  // One sentence: one full stop, at the end.
   expect(CLAUDE_THINKING_HIDDEN.split(". ")).toHaveLength(1)
   expect(CLAUDE_THINKING_HIDDEN.endsWith(".")).toBe(true)
 })
@@ -1063,7 +1031,6 @@ test("a real 2.1.310 turn replays as the prompt, three steps and two tool result
   expect(reasoningOf(kept[1] as AgentStreamMessage)).toEqual([CLAUDE_THINKING_HIDDEN])
   expect(reasoningOf(kept[3] as AgentStreamMessage)).toEqual([CLAUDE_THINKING_HIDDEN])
 
-  // Each tool result joins the call the step streamed, by the id the call carried.
   const calls = kept.flatMap((message) =>
     message.parts.flatMap((part) => (part.type === "tool-call" ? [part] : [])),
   )
@@ -1075,7 +1042,6 @@ test("a real 2.1.310 turn replays as the prompt, three steps and two tool result
   expect(results[1]?.isError).toBe(true)
   expect(results[1]?.output).toContain("File does not exist.")
   expect(results.map((result) => result.toolName)).toEqual(["Read", "Read"])
-  // The call's arguments are shown as JSON the viewer can read, not as an escaped string.
   expect(calls[0]?.argsText).toContain('"file_path"')
 })
 
@@ -1111,10 +1077,8 @@ test("the settings frame reports the models a pick can send and the level the st
   const live = harness()
   const rows = recorded.answers["config.list"]
 
-  // Nothing read yet: the session cannot say what it runs.
   expect(live.stream.settings(undefined, undefined)).toEqual({ reported: false })
 
-  // Read, and before the session's first request: a selector, and no level in force.
   const before = live.stream.settings("claude-opus-5-5", rows)
   expect(before.reported).toBe(true)
   if (!before.reported) throw new Error("the settings were not reported")
@@ -1133,7 +1097,6 @@ test("the settings frame reports the models a pick can send and the level the st
   ])
   expect(before.thinking).toEqual({ level: null, levels: CLAUDE_EFFORT_LEVELS })
 
-  // After the first request, the step's own effort is the level.
   for (const event of recorded.events) live.feed(event)
   const after = live.stream.settings("claude-opus-5-5", rows)
   if (!after.reported) throw new Error("the settings were not reported")
@@ -1145,12 +1108,10 @@ test("a thinking pick is the level the header shows at once, until a step report
   const live = harness()
   const rows = recorded.answers["config.list"]
 
-  // Before the session's first request and before any pick there is no level to show.
   const before = live.stream.settings("claude-opus-5-5", rows)
   if (!before.reported) throw new Error("the settings were not reported")
   expect(before.thinking).toEqual({ level: null, levels: CLAUDE_EFFORT_LEVELS })
 
-  // The session has run: the recorded turn's steps ran at max.
   for (const event of recorded.events) live.feed(event)
   const ran = live.stream.settings("claude-opus-5-5", rows)
   if (!ran.reported) throw new Error("the settings were not reported")
@@ -1164,7 +1125,6 @@ test("a thinking pick is the level the header shows at once, until a step report
   if (!picked.reported) throw new Error("the settings were not reported")
   expect(picked.thinking).toEqual({ level: "low", levels: CLAUDE_EFFORT_LEVELS })
 
-  // The next turn's step reports the level the pick set, and the step is the fact from there on.
   live.feed(
     step({
       done: true,
@@ -1235,14 +1195,11 @@ test("a step of a model that reports no effort ends a thinking pick", async () =
   const rows = recorded.answers["config.list"]
   const model = recorded.answers["session.model"]
 
-  // The pick is the level in force from the moment it lands, the session being idle.
   live.stream.pickedEffort("low")
   const picked = live.stream.settings(model, rows)
   if (!picked.reported) throw new Error("the settings were not reported")
   expect(picked.thinking).toEqual({ level: "low", levels: CLAUDE_EFFORT_LEVELS })
 
-  // The recorded turn's steps name no effort at all, which is a model with no thinking to
-  // adjust: the pick is over, and the header has no level to show.
   for (const event of recorded.events) live.feed(event)
   const reported = live.stream.settings(model, rows)
   if (!reported.reported) throw new Error("the settings were not reported")

@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -21,8 +25,10 @@ import (
 // branch confirms the conflict, which R0 then decides on with the base's rules this read carries,
 // and MERGEABLE releases the first read.
 //
-// Each attempt first reads the issue and its pull request record in one transaction
-// (issueRecord), and finishes the row without reading GitHub, with one line naming why, once the
+// Each attempt first reads the issue and the record of the pull request the row names by its number,
+// whichever task's it is, in one read-only transaction (record.Store.Issue, TaskPullRequestRows,
+// each pull request as its row alone), and finishes the row without reading GitHub, with one line
+// naming why, once the
 // pull request is not open at the row's head or the record no longer holds the row's first read,
 // of that head and made at the row's FirstReadAt (conflictReadLeft): a later read already
 // confirmed or released it, a new head left it behind, or it was released and a later read of the
@@ -54,9 +60,20 @@ func (r *outbox) conflictConfirm(ctx context.Context, row record.OutboxRow, payl
 	if r.readPullRequest == nil || r.applyMergeability == nil || r.mergeStateWait == nil || r.queueMergeStateFollow == nil {
 		return errors.New("conflict confirm executor has no read of a pull request from GitHub")
 	}
-	issue, pr, err := issueRecord(ctx, r.pool, r.records, row.Issue)
-	if err != nil {
+	var issue *record.Issue
+	var pr *record.PullRequest
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if issue, err = r.records.Issue(ctx, tx, row.Issue); err != nil || issue == nil {
+			return err
+		}
+		prs, err := r.records.TaskPullRequestRows(ctx, tx, row.Issue)
+		if at := slices.IndexFunc(prs, func(pr record.PullRequest) bool { return pr.Number == payload.Number }); at >= 0 {
+			pr = &prs[at]
+		}
 		return err
+	}); err != nil {
+		return fmt.Errorf("read the record of %s: %w", row.Issue, err)
 	}
 	attributes := []any{"row", row.ID, "issue", row.Issue, "pullRequest", payload.Number, "head", payload.Head}
 	if left := conflictReadLeft(issue, pr, payload); left != "" {
@@ -132,9 +149,7 @@ func conflictReadLeft(issue *record.Issue, pr *record.PullRequest, payload recor
 	case issue == nil:
 		return "the issue is not recorded"
 	case pr == nil:
-		return "the record holds no pull request for the issue"
-	case pr.Number != payload.Number:
-		return fmt.Sprintf("the record holds pull request #%d for the issue", pr.Number)
+		return fmt.Sprintf("the record holds no pull request #%d for the issue", payload.Number)
 	case pr.State != record.PullRequestOpen:
 		return fmt.Sprintf("the pull request is %s", pr.State)
 	case pr.HeadSHA != payload.Head:

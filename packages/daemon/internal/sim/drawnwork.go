@@ -121,13 +121,16 @@ func (r *run) drawStage(stage *stage, own bool, segment, sendBack *rand.Rand) {
 		}
 		cause, to := r.lengths.SendBack(each.phase, sendBack)
 		r.drew[DrawnSendBack]++
-		each.back, each.backFrom = "", ""
+		each.back, each.backFrom, each.backTo = "", "", ""
 		if cause == "" || rounds == drawnRounds {
 			pieces = append(pieces, each)
 			return
 		}
 		rounds++
-		each.back, each.backFrom = cause, each.phase
+		// The piece sent back ends in no approval and no merge: those come at the end of the
+		// piece the issue comes back in.
+		approved, merged := each.approved, each.merged
+		each.back, each.backFrom, each.backTo, each.approved, each.merged = cause, each.phase, to, false, false
 		pieces = append(pieces, each)
 		walk := reworkOf(path, to, each.phase)
 		if walk == nil && to != "" {
@@ -136,7 +139,7 @@ func (r *run) drawStage(stage *stage, own bool, segment, sendBack *rand.Rand) {
 		for _, rework := range walk {
 			draw(piece{phase: rework, recStart: each.recEnd, recEnd: each.recEnd})
 		}
-		draw(piece{phase: each.phase, recStart: each.recEnd, recEnd: each.recEnd})
+		draw(piece{phase: each.phase, recStart: each.recEnd, recEnd: each.recEnd, approved: approved, merged: merged})
 	}
 	for _, each := range forward {
 		draw(each)
@@ -233,8 +236,8 @@ func (r *run) drawGroupRun(repo string) (time.Duration, bool) {
 // reEnter puts a pull request the queue removed before the queue again, after the time the
 // models say it takes to come back: under the models a removed pull request comes back,
 // because its work has still to merge, and the run holds no other end for it. A time of none
-// is no re-entry, which keeps the run's clock moving. From that moment the issue whose work
-// it is counts it, as it counts a stay it has offered.
+// is no re-entry, which keeps the run's clock moving. From that moment the issue whose stage
+// held the removed stay counts it, as it counts a stay it has offered.
 func (r *run) reEnter(entry *queueEntry) {
 	if r.lengths == nil {
 		return
@@ -245,11 +248,11 @@ func (r *run) reEnter(entry *queueEntry) {
 		return
 	}
 	again := &queueEntry{
-		repo: entry.repo, pullRequest: entry.pullRequest, issue: entry.issue,
+		repo: entry.repo, pullRequest: entry.pullRequest, issue: entry.issue, owner: entry.owner,
 		otherProject: entry.otherProject, recEntered: entry.recEntered, counted: true,
 	}
-	if iss := r.issues[again.issue]; iss != nil {
-		iss.inQueue++
+	if again.owner != nil {
+		again.owner.inQueue++
 	}
 	r.schedule(event{at: r.now.Add(waits), kind: PassMerge, repo: again.repo, enter: again})
 }

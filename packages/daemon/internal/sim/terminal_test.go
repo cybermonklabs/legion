@@ -114,14 +114,20 @@ func TestAParkedStageDoesNotBlockItsReopenedWork(t *testing.T) {
 	})
 }
 
-// The before-window fallback of assumption 6 applies only when all observed work already
-// ended before initialization. An unfinished piece entered while still running gets none.
+// Unfinished work enters the window in the state the record shows it in (assumption 6), however
+// much of it the record shows run: neither an unfinished piece entered while still running nor one
+// whose observed work all ended before the window's start is done, since the record gives no exit.
 func TestWindowInitializationKeepsUnfinishedWorkApartFromItsFallback(t *testing.T) {
 	t.Parallel()
 	for _, each := range []struct {
 		end, done string
 		left      int
-	}{{"09:00", "", 1}, {"07:00", "08:00", 0}} {
+	}{
+		{"09:00", "", 1},
+		// The record still holds this issue in flight at 08:00 with no exit. Ending its
+		// observed work at 07:00 does not prove completion, so its work remains left.
+		{"07:00", "", 1},
+	} {
 		t.Run(each.end, func(t *testing.T) {
 			t.Parallel()
 			segment := work(t, phase.Implementing, "06:00", each.end)

@@ -931,12 +931,13 @@ func TestAStaleRankFromAnOvertakenReadGivesNoNewSuccess(t *testing.T) {
 	}
 }
 
-// A queued pull request keeps its verdict while a link's read of it is owed: queued work lands
-// whatever its rank. A conflicting pull request it would hold is Not judged until the read,
-// since the rank that would hold it is not read.
+// A queued pull request keeps its verdict while a link's read of it is owed, and holds a
+// conflicting pull request whatever its rank: queued work lands. Once it leaves the queue, the
+// conflicting pull request is Not judged until the read, since the rank that would decide the hold
+// is not read.
 //
 // Negative control: a window that takes the stored issue as read while the link's read is owed
-// keeps P held by Q, at the rank Q's links no longer give it.
+// keeps #30 held by #20 after #20 leaves the queue, at the rank #20's links no longer give it.
 func TestAQueuedPullRequestKeepsItsVerdictWhileItsLinkReadIsOwed(t *testing.T) {
 	t.Parallel()
 	r, _ := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -956,7 +957,13 @@ func TestAQueuedPullRequestKeepsItsVerdictWhileItsLinkReadIsOwed(t *testing.T) {
 	requireVerdicts(t, "with #20 queued", windowVerdicts(t, ctx, r.pool), map[string]string{"head-20": queued, "head-30": "failure Held by #20"})
 	linkPull(t, ctx, r.pool, "LINK-3", "https://github.com/acme/widgets/pull/20")
 	requireVerdicts(t, "with #20 queued and its link's read owed", windowVerdicts(t, ctx, r.pool),
-		map[string]string{"head-20": queued, "head-30": "failure Not judged: the Dispatch issue of #20"})
+		map[string]string{"head-20": queued, "head-30": "failure Held by #20"})
+	if _, err := r.pool.Exec(ctx, `
+		update pull_request_window_facts set queued = false, queue_head = '' where repo = 'acme/widgets' and number = 20`); err != nil {
+		t.Fatal(err)
+	}
+	requireVerdicts(t, "with #20 dequeued and its link's read still owed", windowVerdicts(t, ctx, r.pool),
+		map[string]string{"head-20": "failure Not judged: the Dispatch issue of #20", "head-30": "failure Not judged: the Dispatch issue of #20"})
 }
 
 // The window's evaluator judges a head's rank from whether a link's read is owed, so it is woken

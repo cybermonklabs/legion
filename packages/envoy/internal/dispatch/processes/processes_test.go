@@ -231,9 +231,10 @@ func liveProcess(t *testing.T, database *store.Store, id string) Process {
 	return Process{}
 }
 
-// The four fleet columns - the schema version and creatable version the process's documents
-// read and write, its embedder's identity and whether it stores files in a bucket - read back as
-// the process registered them, and again after a heartbeat writes a pruned row back.
+// The fleet columns - the schema version and creatable version the process's documents read and
+// write, its embedder's identity, whether it stores files in a bucket and whether it reads the
+// excerpts a document owes from the document's owed row - read back as the process registered
+// them, and again after a heartbeat writes a pruned row back.
 func TestTheFleetColumnsRoundTripThroughRegisterAndLive(t *testing.T) {
 	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
 	// registration's heartbeat reads.
@@ -250,8 +251,8 @@ func TestTheFleetColumnsRoundTripThroughRegisterAndLive(t *testing.T) {
 	want := func(what string, got Process) {
 		t.Helper()
 		if got.SchemaVersion != 3 || got.SchemaCreatable != 2 || got.EmbedderIdentity != "azure:example.openai.azure.com/embed" ||
-			!got.FileStore || got.PredatesFleetColumns() {
-			t.Errorf("%s = %+v, want schema version 3, creatable 2, the Azure identity and a file store", what, got)
+			!got.FileStore || !got.ExcerptsOwedByDocument || got.PredatesFleetColumns() {
+			t.Errorf("%s = %+v, want schema version 3, creatable 2, the Azure identity, a file store and excerpts owed by document", what, got)
 		}
 	}
 	want("the registered row", liveProcess(t, database, registration.ID))
@@ -308,8 +309,8 @@ func TestARefreshWritesTheSchemaNumbersTheProcessServesNow(t *testing.T) {
 }
 
 // A row written by a build that predates the fleet columns carries none of them, so each holds its
-// default: it reads as a process that predates them, with no schema numbers, no embedder identity
-// and no file store.
+// default: it reads as a process that predates them, with no schema numbers, no embedder identity,
+// no file store and no owed row of a document's excerpts.
 func TestARowAtTheDefaultsPredatesTheFleetColumns(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -321,9 +322,58 @@ func TestARowAtTheDefaultsPredatesTheFleetColumns(t *testing.T) {
 		t.Fatalf("insert a row as a build that predates the fleet columns writes it: %v", err)
 	}
 	got := liveProcess(t, database, id)
-	if !got.PredatesFleetColumns() || got.SchemaVersion != 0 || got.SchemaCreatable != 0 || got.EmbedderIdentity != "" || got.FileStore {
-		t.Errorf("a row at the defaults = %+v, want one that predates the fleet columns: 0, 0, no identity, no file store", got)
+	if !got.PredatesFleetColumns() || got.SchemaVersion != 0 || got.SchemaCreatable != 0 || got.EmbedderIdentity != "" || got.FileStore ||
+		got.ExcerptsOwedByDocument {
+		t.Errorf("a row at the defaults = %+v, want one that predates the fleet columns: 0, 0, no identity, no file store, no excerpts owed by document", got)
 	}
+}
+
+// ExcerptsOwedByRow answers whether a live process's build reads a document's owed excerpts from
+// its refs rows alone: one whose row a build before migration 20261205112557 wrote, which names no
+// excerpts_owed_by_document and so holds null. A process of this build, which registers
+// ExcerptsOwedByDocument, leaves it false, and so does a row of the release before whose heartbeat
+// has lapsed; a live row of the release before makes it true.
+//
+// Negative control: with selectExcerptsOwedByRow reading excerpts_owed_by_document = false rather
+// than is not true, the release before's live row, which holds null, is not counted and the answer
+// stays false; with it reading no heartbeat, the lapsed row makes it true.
+func TestExcerptsOwedByRowIsTrueOnlyWhileAProcessOfABuildBeforeTheOwedRowIsLive(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	registration, err := Register(ctx, database.Pool, Instance{
+		Commit: "this-build", SigningKeys: fingerprints(t, "K0"), SchemaVersion: 3, SchemaCreatable: 3,
+	})
+	if err != nil {
+		t.Fatalf("register a process of this build: %v", err)
+	}
+	t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
+	requireByRow := func(fleet string, want bool) {
+		t.Helper()
+		byRow, err := ExcerptsOwedByRow(ctx, database.Pool)
+		if err != nil {
+			t.Fatalf("read whether %s owes excerpts by row: %v", fleet, err)
+		}
+		if byRow != want {
+			t.Errorf("ExcerptsOwedByRow with %s = %t, want %t", fleet, byRow, want)
+		}
+	}
+	// insertReleaseBefore writes a row as the release before's registration writes it, with no
+	// excerpts_owed_by_document, its heartbeat age before the database's now().
+	insertReleaseBefore := func(age time.Duration) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, `
+			insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, owner_lock_protocol, heartbeat_at)
+			values (gen_random_uuid(), 'the-release-before', $1, 3, 3, $2, now() - make_interval(secs => $3))`,
+			fingerprints(t, "K0"), store.OwnerLockProtocol, age.Seconds()); err != nil {
+			t.Fatalf("insert a row as the release before writes it: %v", err)
+		}
+	}
+	requireByRow("a process of this build alone", false)
+	insertReleaseBefore(time.Hour)
+	requireByRow("a process of this build and a lapsed row of the release before", false)
+	insertReleaseBefore(0)
+	requireByRow("a live row of the release before as well", true)
 }
 
 // Live is measured on the database's clock: a heartbeat 14 seconds before the database's now() is

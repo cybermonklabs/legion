@@ -56,7 +56,7 @@ func TestConstructMergeWindow(t *testing.T) {
 			require.Equal(t, dispatchMergeWindowImage, worker["image"])
 			require.NotContains(t, worker, "env", "the worker holds no Dispatch setting or secret")
 			require.NotContains(t, worker, "envFrom", "the worker holds no Dispatch setting or secret")
-			require.Equal(t, sizedResources("2", "4Gi", "1Gi"), worker["resources"])
+			require.Equal(t, sizedResources("16", "32Gi", "1Gi"), worker["resources"])
 			for _, probe := range []string{"livenessProbe", "readinessProbe"} {
 				require.Equal(t, map[string]any{"path": "/livez", "port": 8780.0}, worker[probe].(map[string]any)["httpGet"], probe)
 			}

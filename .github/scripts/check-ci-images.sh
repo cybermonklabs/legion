@@ -134,6 +134,8 @@
 # A REFERENCE in those files is one of:
 #   * a job's `services:` or `container:` image, read from the parsed YAML, never grepped;
 #   * a buildx `driver-opts` `image=` value;
+#   * each line of `with.images` on a step that calls `./.github/actions/pull-test-images`,
+#     unless the entire input is an expression whose source IMAGE_FROM records;
 #   * a `FROM` argument, continuations joined, with each `ARG`'s default substituted into it.
 #     Docker builds `FROM` the default when no `--build-arg` overrides it, so the default is the
 #     image the build fetches. A `FROM` naming an earlier stage of the same Dockerfile is not a
@@ -352,17 +354,15 @@ REACH = (
     "tools/quality/internal/tools/sqruff.go",
 )
 
-# A docker command whose image is a variable, and where that variable's value comes from. The
-# key is (file, variable name); the value is why the image it carries is checked elsewhere.
+# Each key is (file, variable name or expression). Its value gives the image's
+# source and why this check does not need to read the image here.
 IMAGE_FROM = {
     (".github/actions/pull-test-images/action.yml", "image"): (
         "each image is read from a Go string constant the caller's `consts:` input names "
         "(packages/daemon/internal/testnats/nats.go, packages/daemon/internal/ompsessions/searchpath_test.go, "
         "packages/envoy/internal/testnats/nats.go, packages/envoy/internal/testpg/testpg.go, "
         "packages/envoy/internal/tests3/seaweedfs.go), "
-        "or comes from the `images:` input, which ci.yaml's envoy-smoke job fills with the FROM "
-        "arguments of packages/envoy/docker/Dockerfile; every one of those files is in the reach "
-        "above, and this check reads the references in them"
+        "or comes from the `images:` input, which this check reads in the calling step."
     ),
     ("packages/pi-legion/scripts/skill-scenarios/rig.sh", "nats_image"): (
         "scripts/e2e/lib/nats-image.sh sets it to testnats.HubImage, the Go string constant "
@@ -373,6 +373,10 @@ IMAGE_FROM = {
         "scripts/e2e/lib/kind-sandbox.sh, which the script sources, assigns it the busybox copy of "
         ".github/ci-images.yaml by digest; that file is in the reach above, and this check reads "
         "the reference in it"
+    ),
+    (".github/workflows/ci-job-envoy-smoke.yaml", "steps.base-images.outputs.images"): (
+        "the base-images step reads the FROM arguments of packages/envoy/docker/Dockerfile, "
+        "which this check reads in that file"
     ),
     (".github/workflows/ci-job-envoy-smoke.yaml", "ENVOY_SMOKE_IMAGE"): (
         "the local tag the envoy-smoke job's own build loaded (the job sets it to "
@@ -428,6 +432,7 @@ EXCEPTIONS = {
 # The grammar of a reference, and the two readers of one, are ci_images.py's, imported above:
 # mirror-ci-images.sh reads a row's upstream with the same two.
 VARIABLE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
+STEP_EXPRESSION = re.compile(r"\s*\$\{\{\s*([^{}]+?)\s*\}\}\s*")
 ASSIGNMENT = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(\S*)")
 STRING = re.compile(r"\"([^\"\n\\]*)\"|'([^'\n\\]*)'|`([^`\n\\]*)`")
 GO_VERSION_ARG = re.compile(r"^ARG\s+GO_VERSION=(\S+)\s*$")
@@ -1182,8 +1187,8 @@ def scan_source(path: Path, lines: list[str]) -> None:
 
 
 def scan_workflow(path: Path, lines: list[str]) -> None:
-    """Rules 4, 5 and 6 over a workflow or a composite action: each job's runner and service
-    images, each buildx driver-opts image=, and every run: script."""
+    """Rules 4–7 over a workflow or a composite action: runner and service images, buildx
+    driver-opts image=, pull-test-images inputs, and run: scripts."""
     try:
         parsed = yaml.load("\n".join(lines), Loader=LineLoader)
     except yaml.YAMLError as error:
@@ -1239,6 +1244,20 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
                             value,
                             "this buildx driver's image",
                         )
+                if step.get("uses") == "./.github/actions/pull-test-images" and "images" in with_:
+                    image_input = str(with_["images"])
+                    expression = STEP_EXPRESSION.fullmatch(image_input)
+                    if expression and (key := (str(path), expression[1])) in IMAGE_FROM:
+                        used_image_from.add(key)
+                    else:
+                        for image in image_input.splitlines():
+                            if image := image.strip():
+                                note(
+                                    path,
+                                    locate(lines, key_line(with_, "images"), image),
+                                    image,
+                                    "this pull-test-images action's images input",
+                                )
             script = step.get("run")
             if isinstance(script, str):
                 scan_shell(path, script, key_line(step, "run"), lines)
@@ -1270,8 +1289,8 @@ for path, line, text, how in references:
 for key, why in sorted(IMAGE_FROM.items()):
     if key not in used_image_from:
         problems.append(
-            f"{key[0]}:1: IMAGE_FROM names ${key[1]} here, and no docker command in that file "
-            f"fetches it any more ({one_line(why)}). Delete the entry."
+            f"{key[0]}:1: IMAGE_FROM names {key[1]} here, but no docker command or pull-test-images "
+            f"step input uses it ({one_line(why)}). Delete the entry."
         )
 
 # ---------------------------------------------------------------- the mirror.gcr.io sweep

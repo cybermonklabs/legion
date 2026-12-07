@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -195,6 +196,37 @@ func TestAClaimRoundTripsTheRetroRunItServesAndTheRetroRunOfItsTask(t *testing.T
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
+// The plan task a pending task's start named (pending_task_deliveries.plan_task) round-trips with
+// the delivery, as a restart reads it: the send of a held task reads the text of its own task by it
+// (workflow.SentTask), so a delivery rebuilt without it would be sent its plan's one task's text,
+// or none, and one rebuilt with another task's id that task's text. The write of the claim's next
+// task, which names none, leaves none of it on the row.
+func TestADeliveryRoundTripsThePlanTaskItsStartNamed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	want := tmuxClaim("legion-LEGION-209-implementer")
+	want.Pending = &supervise.Delivery{ID: "delivery-1", Task: "Continue the issue. Issue: LEGION-209. Phase: implementing.",
+		Phase: phase.Implementing, Generation: 4, Entry: 2, PlanTask: "b", QueuedAt: at(1)}
+	if err := store.PutClaim(ctx, want); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	if err := store.PutDelivery(ctx, want.Token, *want.Pending); err != nil {
+		t.Fatalf("put delivery: %v", err)
+	}
+
+	sameClaim(t, onlyClaim(t, store), want)
+
+	next := *want.Pending
+	next.ID, next.PlanTask = "delivery-2", ""
+	if err := store.PutDelivery(ctx, want.Token, next); err != nil {
+		t.Fatalf("put the next delivery: %v", err)
+	}
+	if got := onlyClaim(t, store).Pending; got == nil || got.ID != "delivery-2" || got.PlanTask != "" {
+		t.Fatalf("the next delivery read back = %+v, want delivery-2 naming no plan task", got)
+	}
+}
+
 // The record of this task's sends that never reached a turn round-trips with the delivery: how
 // many failed, when the last of them failed and the error it failed with. A restart rebuilds
 // every claim from this table, so a record lost here is a claim that has waited days on a send
@@ -342,6 +374,39 @@ func TestADeliveryCarriesTheFactThatItNamesItsReviewRound(t *testing.T) {
 	}
 	if got := onlyClaim(t, store).Pending; got == nil || got.ID != "outbox:9" || got.RoundNamed {
 		t.Fatalf("the delivery read back = %+v, want outbox:9 with no fact: the release before named no round", got)
+	}
+}
+
+// Where a task of a next change written before the generation's start at the branch ran starts the
+// working copy (supervise.Delivery.StartAt) reaches the store with the delivery and comes back from
+// it: before the start, with what the start answered, and with the mark that the architect was told
+// of a refusal. A restart between the queue and the send reads the start back and makes it first. A
+// task that starts nothing reads back with none, also over a delivery that had one.
+func TestADeliveryKeepsItsStartAtBranchThroughARestart(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-213-implementer")
+	if err := store.PutClaim(ctx, c); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	branch := runtime.StartAt{Bookmark: "legion/LEGION-213", Base: "main"}
+	started := runtime.StartedAt{Moved: true, From: strings.Repeat("a", 40), At: strings.Repeat("b", 40), BehindBase: true}
+	queued := at(1)
+	for _, put := range []supervise.Delivery{
+		{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch}},
+		{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch, Told: true}},
+		{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch, Started: &started, Told: true}},
+		{ID: "outbox:8", Task: "Continue. Phase: implementing.", Phase: phase.Implementing, QueuedAt: queued},
+	} {
+		if err := store.PutDelivery(ctx, c.Token, put); err != nil {
+			t.Fatalf("put the delivery %s: %v", put.ID, err)
+		}
+		got := onlyClaim(t, store).Pending
+		if got == nil || got.ID != put.ID || got.StartAt.StartAt != put.StartAt.StartAt || got.StartAt.Told != put.StartAt.Told ||
+			(got.StartAt.Started == nil) != (put.StartAt.Started == nil) || got.StartAt.Started != nil && *got.StartAt.Started != *put.StartAt.Started {
+			t.Fatalf("the delivery read back = %+v, want %s with the start %+v", got, put.ID, put.StartAt)
+		}
 	}
 }
 
@@ -543,6 +608,29 @@ func TestAClaimsAgentResumeGenerationRoundTrips(t *testing.T) {
 		t.Fatalf("put claim again: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), want)
+}
+
+// The agent whose session a claim holds (SessionAgent) is a column of its own: a daemon restarted
+// between a step's start and the next reads it back, and with it whether the next step's agent
+// takes that session or starts in one of its own. A claim records none until a start for a step's
+// agent reaches it, and a later start for another agent replaces it.
+func TestAClaimsSessionAgentRoundTrips(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	want := tmuxClaim("legion-LEGION-209-implementer")
+	if err := store.PutClaim(ctx, want); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	sameClaim(t, onlyClaim(t, store), want)
+
+	for _, agent := range []plan.AgentID{"step:1:a", "key:b"} {
+		want.SessionAgent = agent
+		if err := store.PutClaim(ctx, want); err != nil {
+			t.Fatalf("put claim of agent %s: %v", agent, err)
+		}
+		sameClaim(t, onlyClaim(t, store), want)
+	}
 }
 
 // The head a reviewer's launch gave it (ReviewLaunchHead) and that launch's generation

@@ -123,7 +123,8 @@ type Result struct {
 	// each queue's settings it ran under.
 	Rules    []sim.RuleUsed          `json:"rules"`
 	Settings []sim.QueueSettingsUsed `json:"queueSettings,omitempty"`
-	// Rows is every measure of R4, Largest the five with the largest relative errors,
+	// Rows is every measure of R4 the window's record gives, and so none it cannot give
+	// (sim.Scorecard.WaitingPodHours); Largest the five with the largest relative errors,
 	// Signals each signal's rates, Conflicts the conflicts by phase and Agreement the
 	// classifier's agreement with GitHub's reasons. ReadsLogged and ReadsBuilt are how many
 	// conflict decisions of the forecast's first seed answered a read of a merge state the
@@ -232,8 +233,10 @@ func lineOf(registry *sim.Registry, rule string) (string, error) {
 	return forecastLine, nil
 }
 
-// rowsOf is one row for each measure of R4: the record's own value, the forecast's mean with
-// its interval and its error, and the value of the run with the window's recorded lengths.
+// rowsOf is one row for each measure of R4 the record gives (sim.MeasuresOf): the record's own
+// value, the forecast's mean with its interval and its error, and the value of the run with the
+// window's recorded lengths. A measure the record cannot give has no row, since it has no value
+// to compare the forecast with.
 func rowsOf(card sim.Scorecard, forecast, recorded sim.Report) []Row {
 	means := summaries(forecast)
 	keeping := summaries(recorded)

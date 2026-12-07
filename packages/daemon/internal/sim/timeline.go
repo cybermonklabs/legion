@@ -33,6 +33,12 @@ type Timeline struct {
 	// Order is the line's order the share of priority taken by holders is read in, the run's
 	// own priority rule; nil is the recorded releases' line, which a record runs under.
 	Order PriorityRule
+	// PodsFrom is the moment from which the timeline knows whether each issue has a pod
+	// (Stand.Pod): a run's start, since a run models every pod (assumption 11), and the start of
+	// the first pod a record observed, the zero time for a record that observed none. A span in
+	// which an issue waits for a slot and before whose end it does not fall cannot give the
+	// pod-hours of the issues that wait (Scorecard.WaitingPodHours).
+	PodsFrom time.Time
 }
 
 // Course is one issue over a timeline.
@@ -80,7 +86,9 @@ type Stand struct {
 	Blocked bool
 	// PastReview says the issue stands past its review, in accepting, retro or merging.
 	PastReview bool
-	// Pod says the issue has a pod of its own.
+	// Pod says the issue has a pod of its own: in a record, while a pod lifetime of it stands;
+	// in a run, while a worker of it is in a turn and for the idle period after its last turn
+	// (run.recordStand, assumption 11).
 	Pod bool
 	// Place is what the line's order reads of the issue, filled for a holder and for an issue
 	// that waits for a slot, which the share of priority taken by holders places (places).
@@ -162,7 +170,8 @@ func Score(w window.Window) Scorecard {
 }
 
 // recordTimeline is w's own record as the measures read it: every fact of it is the record's,
-// at the moments the record gives them.
+// at the moments the record gives them. The record knows its issues' pods from the start of the
+// first pod lifetime it holds of any of them (Timeline.PodsFrom).
 func recordTimeline(w window.Window) Timeline {
 	tl := Timeline{
 		Source: "record",
@@ -177,6 +186,11 @@ func recordTimeline(w window.Window) Timeline {
 			tl.NeverStarted++
 		}
 		tl.Issues[key] = course
+		for _, pod := range in.Timeline.Pods {
+			if tl.PodsFrom.IsZero() || pod.Start.Before(tl.PodsFrom) {
+				tl.PodsFrom = pod.Start
+			}
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(w.Repositories)) {
 		tl.Queues[name] = recordQueue(w.Repositories[name])
@@ -213,6 +227,14 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time) *Course {
 	for _, turn := range in.Timeline.Turns {
 		moments = append(moments, turn.Start, orEnd(turn.End, end))
 	}
+	// A segment's end, an entry and a move of an entry into another tree move where the line
+	// places the issue (recordPlace), with no stand of its own changing there.
+	for _, segment := range in.Timeline.Segments {
+		if !segment.End.IsZero() {
+			moments = append(moments, segment.End)
+		}
+	}
+	moments = append(moments, entryFacts(in)...)
 	for _, wait := range in.Timeline.Waits {
 		moments = append(moments, wait.Start, orEnd(wait.End, end))
 	}
@@ -272,10 +294,11 @@ func (c *Course) add(at time.Time, stand Stand) {
 }
 
 // recordPlace is what the line's order reads of in at at in the record: its priority, its board
-// rank, the tree root standing above it with that root's rank, and the moment its work came
-// back to the line: its last segment's end, or its current slot's release for a wait.
+// rank, the root of the tree the daemon's record names it in with that root's rank (treeAt), and
+// where its work came back to the line (placed.cameBack): its last segment's end by then, or its
+// last slot's release for a wait where it holds none.
 func recordPlace(w window.Window, in *window.Issue, at time.Time, stand Stand) placed {
-	root := rootAt(w, in.Key, at)
+	root := treeAt(w, in.Key, at)
 	place := placed{
 		key: in.Key, root: root, rank: rankOf(in, at), priority: priorityOf(in, at),
 		arrived: arrivalOf(in).UTC(),
@@ -283,29 +306,44 @@ func recordPlace(w window.Window, in *window.Issue, at time.Time, stand Stand) p
 	if above := w.Issues[root]; above != nil {
 		place.rootRank = rankOf(above, at)
 	}
-	var last time.Time
+	var ended, givenForWait time.Time
 	for _, segment := range in.Timeline.Segments {
-		if end := segment.End; !end.IsZero() && !end.After(at) && end.After(last) {
-			last = end
+		if end := segment.End; !end.IsZero() && !end.After(at) && end.After(ended) {
+			ended = end
 		}
 	}
-	if !stand.Holds {
-		// A wait release marks work still running as returned (record.LineWaitingOnIssue,
-		// Issue.ReleasedForWaitAt). A later take clears it, and a non-wait release sets none.
-		var given *window.SlotSpan
-		for i := range in.Timeline.Slots {
-			slot := &in.Timeline.Slots[i]
-			if !slot.End.IsZero() && !slot.End.After(at) && (given == nil || slot.End.After(given.End)) {
-				given = slot
-			}
-		}
-		if given != nil && given.ForWait {
-			last = given.End
+	var given *window.SlotSpan
+	for i := range in.Timeline.Slots {
+		slot := &in.Timeline.Slots[i]
+		if !slot.End.IsZero() && !slot.End.After(at) && (given == nil || slot.End.After(given.End)) {
+			given = slot
 		}
 	}
-	place.returned = stand.Waiting && !last.IsZero()
-	place.due = last.UTC()
+	if given != nil && given.ForWait {
+		givenForWait = given.End
+	}
+	place.cameBack(stand, ended, givenForWait)
 	return place
+}
+
+// cameBack places an issue standing as stand in the part of the line its next start stands in,
+// by the one rule a run's timeline and a record's both read (recordPlace, run.placeOf), as the
+// daemon's line stands an issue it has started (record.PartReturned): an issue that waits for its
+// next start, an earlier piece of whose work has ended, has come back to the line at ended, the
+// end of that piece; and one that holds no slot, whose last slot was taken back for a wait, came
+// back at givenForWait, that release, while its work goes on (record.Issue.ReleasedForWaitAt,
+// record.LineWaitingOnIssue). A zero ended is work none of which has ended, and a zero givenForWait
+// a last release for no wait or none at all. Any other issue stands in the part of the work that
+// never started, at no moment.
+func (p *placed) cameBack(stand Stand, ended, givenForWait time.Time) {
+	last := ended
+	if !stand.Holds && !givenForWait.IsZero() {
+		last = givenForWait
+	}
+	p.returned, p.due = stand.Waiting && !last.IsZero(), time.Time{}
+	if p.returned {
+		p.due = last.UTC()
+	}
 }
 
 // recordLoops is each round of a send-back loop the record shows of in: a backward phase move
@@ -694,20 +732,26 @@ func parentAt(w window.Window, key string, at time.Time) string {
 	return parent
 }
 
-// rootAt is the tree root standing above key in w at at: the issue at the top of the parent
-// links standing then, and key itself where none stands above it. A chain that leaves the
-// window ends at the key of the parent the window holds no record of, and one longer than the
-// chain Dispatch walks (raw.AncestorLevels) ends there.
-func rootAt(w window.Window, key string, at time.Time) string {
-	for range raw.AncestorLevels {
+// treeAt is the root of the tree the daemon's record names key in at at in w (record.Issue.Tree),
+// whose board rank the line orders the work that never started by: the tree the daemon's entry of
+// it in force then stands in (window.Entry.TreeAt), and, for an issue no such entry names a tree
+// of, the tree of the parent standing above it, or the issue itself where none stands, up the
+// chain Dispatch walks (raw.AncestorLevels), which ends at a parent the window holds no record of.
+// It is the record's own reading of the tree a run reads by run.treeOf.
+func treeAt(w window.Window, key string, at time.Time) string {
+	for levels := 1; ; levels++ {
+		if entry := entryAt(w.Issues[key], at); entry != nil {
+			if tree := entry.TreeAt(at); tree != "" {
+				return tree
+			}
+		}
 		parent := parentAt(w, key, at)
 		if parent == "" {
-			break
+			return key
+		}
+		if w.Issues[parent] == nil || levels >= raw.AncestorLevels {
+			return parent
 		}
 		key = parent
-		if w.Issues[key] == nil {
-			break
-		}
 	}
-	return key
 }

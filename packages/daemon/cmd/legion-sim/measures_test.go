@@ -45,12 +45,16 @@ func TestLegionSimScoreReadsTheMeasuresFromTheRecord(t *testing.T) {
 }
 
 // `legion-sim run --seeds 1-5` runs the window once a seed and prints each measure's mean, its
-// 95% interval and its standard error over those seeds, beside what the run rested on.
+// 95% interval and its standard error over those seeds, beside what the run rested on. Its
+// window's record closes each issue as its planning ends, since a run gives an issue's slot back
+// and counts it done only at an exit its record shows (the change of e9c740e4); window.json,
+// whose record shows no exit and which the record's scorecard above reads, would leave the
+// first issue holding its slot to the window's end.
 func TestLegionSimRunOverSeedsPrintsEachMeasuresMeanIntervalAndStandardError(t *testing.T) {
 	t.Parallel()
 	binary := buildLegionSim(t)
 	args := []string{
-		"run", "--window", filepath.Join("testdata", "window.json"),
+		"run", "--window", filepath.Join("testdata", "closed-window.json"),
 		"--admission", "main+cap=1", "--merge", "recorded", "--priority", "rank", "--seeds", "1-5",
 	}
 

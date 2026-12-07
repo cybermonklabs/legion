@@ -19,6 +19,9 @@ type PassKind string
 const (
 	// PassBoot is the daemon coming up, at the end of a down span or at a boot of the record.
 	PassBoot PassKind = "boot"
+	// PassResume is the end of a pause of the project: the one admission pass the resume applies
+	// of its own (daemon's applyResumePass), whether or not a boot or a tick falls then.
+	PassResume PassKind = "resume"
 	// PassArrival is an issue reaching the line: its arrival, or its reopen.
 	PassArrival PassKind = "arrival"
 	// PassLink is a blocked_by link of an issue taken up or taken off.
@@ -40,6 +43,10 @@ const (
 	PassWaitEnd PassKind = "wait-end"
 	// PassWaitStart is the start of a wait on a person: the opening of an ask.
 	PassWaitStart PassKind = "wait-start"
+	// PassPull is a pull request of an issue opened, at the moment the work that holds it puts
+	// it: a pull request of another number than the one an approval bound the issue's slot to
+	// ends that binding (workflow's putPullRequest).
+	PassPull PassKind = "pull"
 	// PassDue is the moment an issue's next recorded work falls due, at its offset from the
 	// start of the work the issue came back to.
 	PassDue PassKind = "due"
@@ -67,8 +74,8 @@ const (
 // rule asked for, then the tick. The order decides nothing but which fact of an instant the
 // loop takes first, and it never changes, so one window and one seed give one run.
 var PassKinds = []PassKind{
-	PassBoot, PassArrival, PassLink, PassGate, PassHold, PassTree, PassPriority,
-	PassWaitEnd, PassWaitStart, PassDue, PassSegment, PassReady, PassMerge, PassMergeState,
+	PassBoot, PassResume, PassArrival, PassLink, PassGate, PassHold, PassTree, PassPriority,
+	PassWaitEnd, PassWaitStart, PassPull, PassDue, PassSegment, PassReady, PassMerge, PassMergeState,
 	PassDeadline, PassTick,
 }
 
@@ -85,8 +92,8 @@ type IssueState struct {
 	Priority string
 	// Rank is the issue's board rank key.
 	Rank string
-	// Root is the issue at the top of the parent links standing above it, the issue itself
-	// where none stands above it, and RootRank that issue's board rank key.
+	// Root is the root of the tree the daemon's record names the issue in, which the line orders
+	// the work that never started by, and RootRank that root's board rank key.
 	Root     string
 	RootRank string
 	// Blocking is each issue whose start waits on this one at the pass and whose work the run
@@ -113,6 +120,15 @@ type IssueState struct {
 	// is over and the issue waits in merging for the merge itself. A rule that gives the slot
 	// back at that mark reads it.
 	Ready bool
+	// Bound says the issue holds a live binding of the approving review of its head: the run
+	// wrote one at the end of a review the record shows ending in that approval, and no merge,
+	// leave, new generation or pull request of another number has ended it since (run.bindAt).
+	// HeldForChildren says the issue stands before its merge and its retro while a child of it
+	// stands open, as the daemon holds such a parent (record.HeldForChildren). A rule that keeps
+	// a slot in accepting, retro and merging only on a live binding reads both
+	// (record.SlotRule.KeepsSlotAt).
+	Bound           bool
+	HeldForChildren bool
 	// Slot says the issue holds one of the cap's slots, and Since when it took it.
 	Slot  bool
 	Since time.Time

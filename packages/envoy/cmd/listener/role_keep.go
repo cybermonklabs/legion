@@ -703,21 +703,54 @@ func keepsNothing(cfg listenerDeliveryHandlerConfig, role string) error {
 
 // keptLaneRefusal is the refusal that keepForNextHolder's publish of a copy for role would meet
 // before anything is sent: bus.Client.UndeployedRefusal of the role's kept lane
-// (bus.KeptRoleSubject), the verdict bus.Client.PublishStoredAck refuses by. It is an error
-// wrapping bus.ErrSubjectNotDeployed while the deployed stream, as the listener's client last read
-// its subjects, does not capture that lane, as during a hub move's quiesce, and nil otherwise, also
-// for a keep that publishes nothing (keepsNothing). The two give-up paths that answer a sender, the
-// publish route's (roleSend.noHolder) and a role-marked send's (handOffOrKeepRoleSend), ask it
-// before they report the role's wake, and answer a refusal with the not-sent 503 recorded
-// subject_not_deployed (requestRecord.refuseBusUnavailable), with no wake reported and no charge
-// to the sender. A narrowing the client reads after this question and before the keep's publish is
-// refused by the publish itself, which each give-up answers with the same 503 and no charge, though
-// its wake has gone out.
-func keptLaneRefusal(cfg listenerDeliveryHandlerConfig, role string) error {
+// (bus.KeptRoleSubject), the judgement bus.Client.PublishStoredAck refuses by. It is an error
+// wrapping bus.ErrSubjectNotDeployed while the deployed stream does not capture that lane, as
+// during a hub move's quiesce, once a read of the stream's subjects that started after this call
+// agrees with the subjects the listener's client holds, which it waits within ctx for; it is nil
+// otherwise, also where that read cannot be made and for a keep that publishes nothing
+// (keepsNothing). The two give-up paths that answer a sender, the publish route's
+// (roleSend.noHolder) and a role-marked send's (handOffOrKeepRoleSend), ask it with their
+// request's ctx before they report the role's wake, and answer a refusal with the not-sent 503
+// recorded subject_not_deployed (requestRecord.refuseBusUnavailable), with no wake reported and no
+// charge to the sender. A narrowing the stream takes after this question and before the keep's
+// publish is refused by the publish itself, on a read of its own, which each give-up answers with
+// the same 503 and no charge, though its wake has gone out. A narrowing no read made for the
+// request confirms - the subjects the client holds still capture the lane, or the read cannot be
+// made - refuses nothing. While the listener holds its NATS connection, or gets it back within
+// the keep's window (roleKeepPublishWindow), the keep's publish then goes through JetStream, where
+// no stream answers it (keepUnanswered): each give-up answers that with the 503 with
+// Retry-After: 1 that says the message bus did not answer, since only such a read may say that no
+// subject captures the lane, and with no charge either, its wake included. With no connection for
+// the whole of that window, the keep's publish waits for a reconnect and fails having sent
+// nothing, as every keep made while NATS is down does: the publish route answers it with the 404
+// unclaimed or holder_lapsed and raises its refusal exception (roleSend.noHolder,
+// publishRefusalException), a role-marked send answers it with the bus-unavailable 503 with
+// Retry-After: 1 (keepRoleSend), and on both the wake costs the sender one. On the publish route
+// a send whose earlier forward failed with no refusal costs one whatever its keep meets, since
+// that forward may have stored the message (sendToRole).
+func keptLaneRefusal(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) error {
 	if keepsNothing(cfg, role) != nil {
 		return nil
 	}
-	return cfg.client.UndeployedRefusal(bus.KeptRoleSubject(role))
+	return cfg.client.UndeployedRefusal(ctx, bus.KeptRoleSubject(role))
+}
+
+// keepUnanswered reports whether a keep that failed with err (keepForNextHolder) stored nothing
+// because no JetStream answered its publish (nats.ErrNoStreamResponse, nats.go's answer to a
+// JetStream publish no stream takes, after its retries of the no-responders status): the deployed
+// stream does not capture the role's kept lane, no read of its subjects made for the keep
+// confirmed that (keptLaneRefusal), and the listener held its NATS connection, or got it back,
+// within the keep's window (roleKeepPublishWindow), so the publish went through JetStream. No send
+// of it went out unanswered (mayHaveStored) and no earlier publish under its message id was in
+// process (earlierAttemptInProcess), so the lane holds nothing of it. A keep with no connection
+// for the whole of that window fails with its wait for a reconnect instead, which this does not
+// report. The two give-up paths that answer a sender, the publish route's (roleSend.noHolder) and
+// a role-marked send's (keepRoleSend), answer it with the bus-unavailable 503 with Retry-After: 1
+// (requestRecord.refuseBusUnavailable) and forgive the wake reported before it
+// (senderCharge.keepFailed), which leaves standing the mark of an earlier forward of the same
+// send that may have stored the message (sendToRole).
+func keepUnanswered(err error) bool {
+	return errors.Is(err, nats.ErrNoStreamResponse) && !mayHaveStored(err) && !earlierAttemptInProcess(err)
 }
 
 // errRoleNotKeepable is keepForNextHolder's answer for a role no claim can be keyed by
@@ -762,13 +795,15 @@ func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item co
 // runKeptRoleDrain hands role's kept lane over to whoever holds the role, under a context of its
 // own (roleKeepHandoverWindow), and logs a handover that failed. It is what the starts of a
 // handover run in a goroutine of their own (startHandover) - the claim route's for each role of a
-// claimant its refresh makes live again (roleSetHandler; the claimed role's own, when the claim
-// lands, runs runTakenRoleDrain, which runs the role's takeover passes first), the
-// registration's that makes a holder live again (subscribeHandler), the keep's
-// (keepForNextHolder) and the session relay's once it copied a frame of a role another session
-// holds (sessionRelays.takeOverFrame) - since no route's answer, keep's caller or relay waits for
-// a stream read or a forward. The sweep starts its handovers itself, under the guard it already
-// took (sweepKeptRoleLanes). A copy's age is measured by the listener's clock (cfg.now).
+// claimant its refresh makes live again, those of its token's projects alone at the edge
+// (roleSetHandler; the claimed role's own, when the claim lands, runs runTakenRoleDrain, which runs
+// the role's takeover passes first), the registration's that makes a holder live again
+// (subscribeHandler), the keep's (keepForNextHolder), the session relay's once it copied a frame of
+// a role whose claim names another session, or none (sessionRelays.takeOverFrame), and a takeover
+// pass's for each other role it copied a message of (runTakeoverPass) - since no route's answer,
+// keep's caller, relay or pass waits for a stream read or a forward. The sweep starts its handovers
+// itself, under the guard it already took (sweepKeptRoleLanes). A copy's age is measured by the
+// listener's clock (cfg.now).
 func runKeptRoleDrain(cfg listenerDeliveryHandlerConfig, role string) {
 	ctx, cancel := context.WithTimeout(context.Background(), roleKeepHandoverWindow)
 	defer cancel()
@@ -789,8 +824,11 @@ func startHandover(cfg listenerDeliveryHandlerConfig, role string, run func(list
 }
 
 // reportKeptRoleDrain logs a handover that failed: the one line every start of a handover writes,
-// the claim route's, the registration's and the keep's (runKeptRoleDrain) and the sweep's
-// (sweepKeptRoleLanes).
+// the claim route's (runTakenRoleDrain for the role any claim that lands took, and runKeptRoleDrain
+// for each role the role claim copy names for a claimant its refresh makes live again, those of its
+// token's projects alone at the edge (edgeScope.roles), but that role when its claim lands), the
+// registration's, the keep's, the session relay's (sessionRelays.takeOverFrame) and a takeover
+// pass's (runTakeoverPass), each runKeptRoleDrain, and the sweep's (sweepKeptRoleLanes).
 func reportKeptRoleDrain(cfg listenerDeliveryHandlerConfig, role string, err error) {
 	if err == nil {
 		return
@@ -857,10 +895,14 @@ func roleKeepDrainBackoff(last time.Duration) time.Duration {
 }
 
 // drainKeptRole hands role's kept lane to the session that holds the role. It is the whole of a
-// handover under role's own guard: runKeptRoleDrain and runTakenRoleDrain are the goroutines its
-// starts run it in (the claim route, the registration route, the keep and the session relay), and
-// tests call it directly for one role's lane. How the handover ended is the sweep's to read
-// (keptRoleHandover), and no caller of this one reads it.
+// handover under role's own guard, and runKeptRoleDrain is the goroutine its starts run it in (the
+// claim route's, for each role the role claim copy names for a claimant its refresh makes live
+// again, those of its token's projects alone at the edge, but the role its claim took when that
+// claim lands; the registration route's; the keep's; the session relay's; and a takeover pass's);
+// tests call it directly for one role's lane. runTakenRoleDrain, the claim route's start for the
+// role a claim that lands took, does not call it: it takes the role's guard itself and runs the
+// role's takeover passes and then handOverKeptRole under it (handOverTakenRole). How the handover
+// ended is the sweep's to read (keptRoleHandover), and no caller of this one reads it.
 //
 // The guard is held for the handover rather than for each of its walks, so two handovers of one
 // role inside this listener run one after the other and the sweep can tell that a role's lane is
@@ -2263,7 +2305,7 @@ type keptCopyPublish struct {
 // after the claim and before the publish leaves nothing published, and one that stopped after the
 // publish and before the confirm leaves a copy the stream drops. A publish that failed for a reason
 // that can pass - a stream that is full, a time-out, no responders, a connection lost, a subject
-// the deployed stream, as the listener's client last read its subjects, does not capture
+// the deployed stream does not capture, as a read of its subjects made for the publish confirms
 // (bus.ErrSubjectNotDeployed, which the bus answers before it sends anything) - is that stop: it is
 // returned with the claim left where it is, so the copy is not confirmed, and the walk ends as a
 // failed one. A refusal for good (forwardRefused) ends the copy all the same, with one Error line

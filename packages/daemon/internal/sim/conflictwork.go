@@ -67,11 +67,13 @@ func (r *run) recordedAt(at time.Time) (slotRule, bool) {
 
 // shapeWork puts the choices of the run's rule that shape recorded work into the work the run
 // will run, where the record was written under a rule that made another choice: a close that
-// opens the retro after it moves each retro of a stage past the work that follows it, and a
-// close that does not moves it back before the merge. The pieces from the first one moved run
-// back to back from its own moment, since the record's own gaps between them are of the order
-// the record ran. A stage whose work began before the window's start keeps the order the
-// record ran it in: the run enters it at the place the record shows it at there (run.enter).
+// opens the retro after it, and a last step that starts the merge with the retro beside it
+// (#6689), each move each retro of a stage off the path to the merge, past the work that follows
+// it, and a rule that does not make a choice the record was written under moves the retro back
+// before the merge. The pieces from the first one moved run back to back from its own moment,
+// since the record's own gaps between them are of the order the record ran. A stage whose work
+// began before the window's start keeps the order the record ran it in: the run enters it at
+// the place the record shows it at there (run.enter).
 func (r *run) shapeWork() {
 	if !r.shaped {
 		return
@@ -83,10 +85,15 @@ func (r *run) shapeWork() {
 				continue
 			}
 			recorded, known := r.recordedAt(stage.recBase)
-			if !known || recorded.retroAfterClose == r.rule.retroAfterClose {
+			if !known {
 				continue
 			}
-			moveRetro(stage, r.rule.retroAfterClose)
+			if recorded.retroAfterClose != r.rule.retroAfterClose {
+				moveRetro(stage, r.rule.retroAfterClose)
+			}
+			if recorded.retroBesideMerge != r.rule.retroBesideMerge {
+				moveRetro(stage, r.rule.retroBesideMerge)
+			}
 		}
 	}
 }
@@ -152,22 +159,32 @@ func moveRetro(stage *stage, after bool) {
 // of its own length there, and each fact of the work the piece's old span held moves with it.
 func relayStage(stage *stage, was []piece, first int) {
 	moment, due := was[first].recStart, was[first].due
-	moved := make(map[time.Time]time.Duration, len(stage.marks))
+	shifts := make([]time.Duration, len(stage.marks))
+	moved := make([]bool, len(stage.marks))
 	for at := first; at < len(stage.pieces); at++ {
 		each := &stage.pieces[at]
-		for _, mark := range stage.marks {
-			if !mark.rec.Before(each.recStart) && mark.rec.Before(each.recEnd) {
-				moved[mark.rec] = moment.Sub(each.recStart)
+		for place, mark := range stage.marks {
+			if each.holds(mark) {
+				shifts[place], moved[place] = moment.Sub(each.recStart), true
 			}
 		}
 		each.recStart, each.recEnd, each.due = moment, moment.Add(each.length), due
 		moment, due = each.recEnd, due+each.length
 	}
-	for at := range stage.marks {
-		if shift, holds := moved[stage.marks[at].rec]; holds {
-			stage.marks[at].rec = stage.marks[at].rec.Add(shift)
+	for place := range stage.marks {
+		if moved[place] {
+			stage.marks[place].rec = stage.marks[place].rec.Add(shifts[place])
 		}
 	}
+}
+
+// holds says whether the recorded span of the piece holds the fact: a moment of the span, and
+// its end for a read that ended the piece (mark.ends), which no other fact at that moment is of.
+func (p piece) holds(fact mark) bool {
+	if fact.ends {
+		return p.spans() && fact.rec.Equal(p.recEnd)
+	}
+	return !fact.rec.Before(p.recStart) && fact.rec.Before(p.recEnd)
 }
 
 // holdsAcceptance says whether the run's rule holds the end of the piece: an acceptance whose
@@ -212,16 +229,25 @@ func (r *run) endHeldPieces() {
 }
 
 // addConflictLoop adds to the issue's work the conflict loop a decision of R2 found where the
-// work the issue stands to run holds none. The work the decision stands on is the piece under
-// way, and the piece that ended before it for a decision the issue runs nothing at (the read
-// of a merge state at the end of a stretch is the read that ended it): a conflict loop that
-// piece's send-back already holds is the loop the record shows, which the run runs as it
-// stands. Under a rule that lets a conflict in testing or reviewing wait for the round, a loop
-// of a round under way waits for its end (endPiece); every other loop is added at once, which
-// ends the work under way where the rule moves the issue back.
-func (r *run) addConflictLoop(iss *issueRun) bool {
+// work the read is of holds no answer to it. That work is the piece under way, for a read at its
+// end as for one inside it (run.decideEndReads), and the piece that ended before it for a read
+// the issue runs nothing at, which follows that piece's end.
+//
+// The record's own answer stands where that piece's send-back is a conflict's: it is the loop the
+// record shows, which the run runs as it stands. Where the read is at the piece's end or after
+// it, and the send-back there took the work back to implementing or before it, the work the
+// conflicting head needs is the rework that move began, under every conflict path: a release
+// that moves the head back has no move from implementing, and one that merges the base forward
+// asks it of the implementer there (merge_forward.go at legion-v22.14.1). Under a path that moves
+// the head back, a read where the issue stands in implementing or before moves nothing either
+// (conflictStays). Each such read is decided and counted all the same (decideRead).
+//
+// Under a rule that lets a conflict in testing or reviewing wait for the round, a loop of a round
+// under way waits for its end (endPiece); every other loop is added at once, which ends the work
+// under way where the rule moves the issue back.
+func (r *run) addConflictLoop(iss *issueRun, ending bool) bool {
 	stage := iss.current()
-	if stage == nil {
+	if stage == nil || iss.deferred {
 		return false
 	}
 	place := iss.piece
@@ -231,14 +257,35 @@ func (r *run) addConflictLoop(iss *issueRun) bool {
 	if place < 0 || place >= len(stage.pieces) {
 		return false
 	}
-	if raw.IsConflict(stage.pieces[place].back) || iss.deferred {
-		return false
+	stood := stage.pieces[place]
+	in := stood.phase
+	if !iss.running {
+		in = iss.standsAt()
 	}
-	if iss.running && r.defersRound(stage.pieces[place].phase) {
+	switch {
+	case raw.IsConflict(stood.back):
+		return false
+	case (ending || !iss.running) && stood.sentToWork():
+		return false
+	case r.conflictStays(in):
+		return false
+	case iss.running && r.defersRound(stood.phase):
 		iss.deferred = true
 		return false
 	}
 	return r.placeConflictLoop(iss, r.now)
+}
+
+// conflictStays says whether the run's rule moves nothing of an issue standing in the phase in
+// at a conflicting head: a path that moves such a head back to implementing holds no move from
+// implementing or any phase before it (the conflict rows of workflow's table at legion-v20.42.5,
+// the red-checks rows at legion-v19.57.3), where the work the conflict needs is already under
+// way. A path that merges the base forward asks that merge in any phase.
+func (r *run) conflictStays(in phase.Phase) bool {
+	if !r.shaped || (r.rule.conflict != conflictMovesBack && r.rule.conflict != conflictChecksRed) {
+		return false
+	}
+	return !raw.StretchPhase(raw.Phase(in))
 }
 
 // defersRound says whether the run's rule leaves a round in the phase in to go on at a
@@ -252,6 +299,12 @@ func (r *run) defersRound(in phase.Phase) bool {
 // returned in, of the phase it stood in. A path that moves the issue back opens a round of the
 // send-back loop with its own cause, which the measures of R4 count; a path that keeps the
 // phase and merges the base forward opens none, as the record of such a release holds none.
+//
+// A loop added to the piece under way ends that piece now: the rest of it is work the loop
+// replaces, so the facts it placed ahead go stale, and what the record shows at its end — the
+// approval, the merge or a send-back — comes at the end of the loop's return, which places the
+// facts of the stretch after the piece from there. A loop added after a piece that has ended
+// follows it: that piece's end placed those facts already, so the loop places none (quiet).
 func (r *run) placeConflictLoop(iss *issueRun, at time.Time) bool {
 	stage := iss.current()
 	if stage == nil || (len(r.loops) == 0 && (r.ownLoops || r.lengths == nil)) {
@@ -280,17 +333,30 @@ func (r *run) placeConflictLoop(iss *issueRun, at time.Time) bool {
 		due += time.Duration(length)
 	}
 	added = append(added, loopPiece(in, stage.pieces[place].recEnd, time.Duration(loop.Return), due))
+	if iss.running {
+		ended, returned := &stage.pieces[place], &added[len(added)-1]
+		returned.approved, returned.merged = ended.approved, ended.merged
+		returned.back, returned.backFrom, returned.backTo = ended.back, ended.backFrom, ended.backTo
+		ended.approved, ended.merged = false, false
+		ended.back, ended.backFrom, ended.backTo = "", "", ""
+	} else {
+		for each := range added {
+			added[each].quiet = true
+		}
+	}
 	stage.pieces = slices.Insert(stage.pieces, place+1, added...)
 
 	switch {
 	case cause == "":
 	case iss.running:
-		stage.pieces[place].back, stage.pieces[place].backFrom = cause, in
+		sent := &stage.pieces[place]
+		sent.back, sent.backFrom, sent.backTo = cause, in, rework
 	default:
 		r.openRound(iss, piece{back: cause, backFrom: in})
 	}
 	if iss.running {
-		r.endPiece(iss)
+		iss.gen++
+		r.finishPiece(iss)
 		return true
 	}
 	r.nextPiece(iss)
@@ -338,29 +404,27 @@ func (r *run) conflictPath(in phase.Phase) (phase.Phase, string) {
 	return in, ""
 }
 
-// dropConflictLoop takes out of the issue's work the conflict loop the record shows at the read
-// a decision of R2 answered clean: the send-back the record holds, the rework it caused, the
-// segment the issue returned in, and the round the send-back opened in this instant, which the
-// run runs none of (dropRound).
+// dropConflictLoop takes out of the issue's work the conflict loop the record shows answering a
+// read that a decision of R2 answered clean: the send-back at the end of the piece under way,
+// which the read is of, whether it falls inside the piece or at its end, with the rework that
+// send-back caused and the segment the issue returned in. The piece is the forward visit again
+// and ends in what that return ended in: its approval, its merge, or a send-back of its own,
+// whose round so stands. A read the issue runs nothing at follows the end of the piece before it,
+// and takes back no send-back that end already made.
+//
+// The facts the record shows in the work taken out are facts of no work the issue runs, and go
+// with it (dropLoopFacts).
 func (r *run) dropConflictLoop(iss *issueRun) bool {
 	stage := iss.current()
-	if stage == nil {
+	if stage == nil || !iss.running {
 		return false
 	}
-	place := iss.piece
-	if !iss.running {
-		place--
-	}
-	if place < 0 || place >= len(stage.pieces) {
-		return false
-	}
-	sent := &stage.pieces[place]
+	sent := &stage.pieces[iss.piece]
 	if !raw.IsConflict(sent.back) {
 		return false
 	}
-	in := sent.backFrom
-	sent.back, sent.backFrom = "", ""
-	r.dropRound(iss, in)
+	place, in := iss.piece, sent.backFrom
+	sent.back, sent.backFrom, sent.backTo = "", "", ""
 	last := place + 1
 	for last < len(stage.pieces) && stage.pieces[last].phase != in {
 		last++
@@ -371,14 +435,67 @@ func (r *run) dropConflictLoop(iss *issueRun) bool {
 	if last <= place+1 {
 		return true
 	}
+	returned := stage.pieces[last-1]
+	if returned.phase == in {
+		sent.approved, sent.merged = returned.approved, returned.merged
+		sent.back, sent.backFrom, sent.backTo = returned.back, returned.backFrom, returned.backTo
+	}
+	dropLoopFacts(iss, stage, sent.recEnd, returned.recEnd)
 	stage.pieces = slices.Delete(stage.pieces, place+1, last)
 	r.touch(iss)
-	switch {
-	case iss.running:
-	case iss.piece < len(stage.pieces):
-		r.nextPiece(iss)
-	default:
-		r.leaveIfOver(iss)
-	}
 	return true
+}
+
+// dropLoopFacts takes out of the stage the facts the record shows in the stretch of a conflict
+// loop a decision took out, after the send-back at from up to the end of the return at until: its
+// reads, the read at the return's end among them, its filings, its merger's ready marks, the
+// openings of its pull requests, which would end a binding of the issue's slot, and its queue
+// stays, each an obligation of the stage no more.
+//
+// A stay of the loop that is a later stay of a pull request whose earlier stay the run still
+// plays stands: it is that pull request entering the queue again, and the merge or the removal
+// the record shows for it is what the piece the decision leaves standing ends in. It is placed
+// after that piece at its recorded offset from the piece's end, as every fact of the stretch
+// after a piece is (run.finishPiece).
+func dropLoopFacts(iss *issueRun, stage *stage, from, until time.Time) {
+	inside := func(fact mark) bool { return fact.rec.After(from) && fact.rec.Before(until) }
+	var looped []*queueEntry
+	for _, fact := range stage.marks {
+		if fact.entry != nil && inside(fact) {
+			looped = append(looped, fact.entry)
+		}
+	}
+	var gone []*queueEntry
+	for _, stay := range looped {
+		if !playedBefore(iss, stay, looped) {
+			gone = append(gone, stay)
+		}
+	}
+	stage.marks = slices.DeleteFunc(stage.marks, func(fact mark) bool {
+		switch {
+		case fact.read != nil:
+			return fact.rec.After(from) && !fact.rec.After(until)
+		case fact.entry != nil:
+			return slices.Contains(gone, fact.entry)
+		}
+		return inside(fact)
+	})
+	if len(gone) > 0 {
+		taken := func(stay *queueEntry) bool { return slices.Contains(gone, stay) }
+		stage.stays = slices.DeleteFunc(stage.stays, taken)
+		iss.queueStays = slices.DeleteFunc(iss.queueStays, taken)
+	}
+}
+
+// playedBefore says whether a stay of the issue's pull requests the run reads (issueRun.queueStays)
+// that stands outside looped, the stays of a conflict loop taken out, is an earlier stay of the
+// same pull request as stay: one of a stage of its work or of none, the record's past included.
+func playedBefore(iss *issueRun, stay *queueEntry, looped []*queueEntry) bool {
+	for _, earlier := range iss.queueStays {
+		if earlier.repo == stay.repo && earlier.pullRequest == stay.pullRequest &&
+			earlier.recEntered.Before(stay.recEntered) && !slices.Contains(looped, earlier) {
+			return true
+		}
+	}
+	return false
 }

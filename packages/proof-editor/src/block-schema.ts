@@ -6,17 +6,23 @@ import type {
   BlockSchema,
   BlockSchemaElement,
   BlockTypeSchema,
-} from '@legion/contracts';
-import { PARENT_ATTRIBUTE } from '@legion/contracts';
-import { $nodeSchema } from '@milkdown/kit/utils';
-import { DOMParser, type DOMOutputSpec, type Fragment, type Node as ProseMirrorNode, type Schema } from '@milkdown/kit/prose/model';
-import type { MarkdownNode as ParsedMarkdownNode, NodeSchema } from '@milkdown/kit/transformer';
+} from "@legion/contracts";
+import { PARENT_ATTRIBUTE } from "@legion/contracts";
+import {
+  type DOMOutputSpec,
+  DOMParser,
+  type Fragment,
+  type Node as ProseMirrorNode,
+  type Schema,
+} from "@milkdown/kit/prose/model";
+import type { NodeSchema, MarkdownNode as ParsedMarkdownNode } from "@milkdown/kit/transformer";
+import { $nodeSchema } from "@milkdown/kit/utils";
 
-import { askReferenceProblem, otherIssueRefusal, parseBlockPointers } from './block-pointers.js';
-import { withBlockIdSpec } from './editor/schema/block-ids.js';
-import { withDomAttributes } from './editor/schema/dom-attributes.js';
-import { maxDirectiveNesting } from './directive-container.js';
-import { markdownSource } from './typed-block-drawing.js';
+import { askReferenceProblem, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
+import { maxDirectiveNesting } from "./directive-container.js";
+import { withBlockIdSpec } from "./editor/schema/block-ids.js";
+import { withDomAttributes } from "./editor/schema/dom-attributes.js";
+import { markdownSource } from "./typed-block-drawing.js";
 
 // The shape the server declares (packages/contracts/schemas/block-schema.schema.json) is the one
 // this editor draws: its types are re-exported here, so an importer of this module and the server
@@ -38,34 +44,53 @@ export function creatable(version: number, element: BlockElementVersions | undef
 }
 
 /** Whether an editor of schema version `version` may write `value` into `attribute`. */
-export function creatableValue(version: number, attribute: BlockAttributeSchema, value: unknown): boolean {
+export function creatableValue(
+  version: number,
+  attribute: BlockAttributeSchema,
+  value: unknown
+): boolean {
   if (!creatable(version, attribute)) return false;
-  return attribute.kind !== 'enum' || typeof value !== 'string' || creatable(version, attribute.choice_versions?.[value]);
+  return (
+    attribute.kind !== "enum" ||
+    typeof value !== "string" ||
+    creatable(version, attribute.choice_versions?.[value])
+  );
 }
 
 /**
  * The manifest's numbers of the node or mark `name` of the Proof schema (a typed block is a
  * node), or undefined when the manifest names none.
  */
-function elementVersions(schema: BlockSchema, kind: 'node' | 'mark', name: string): BlockElementVersions | undefined {
-  if (kind === 'mark') return schema.marks?.find((mark) => mark.name === name);
-  return schema.nodes?.find((node) => node.name === name) ?? schema.types.find((type) => type.name === name);
+function elementVersions(
+  schema: BlockSchema,
+  kind: "node" | "mark",
+  name: string
+): BlockElementVersions | undefined {
+  if (kind === "mark") return schema.marks?.find((mark) => mark.name === name);
+  return (
+    schema.nodes?.find((node) => node.name === name) ??
+    schema.types.find((type) => type.name === name)
+  );
 }
 
 function uncreatableNode(schema: BlockSchema, node: ProseMirrorNode): string | undefined {
   const name = node.type.name;
   const type = schema.types.find((candidate) => candidate.name === name);
-  if (!creatable(schema.version, elementVersions(schema, 'node', name))) {
-    return `this editor cannot create ${type ? 'typed block' : 'node'} ${JSON.stringify(name)} yet`;
+  if (!creatable(schema.version, elementVersions(schema, "node", name))) {
+    return `this editor cannot create ${type ? "typed block" : "node"} ${JSON.stringify(name)} yet`;
   }
   for (const mark of node.marks) {
-    if (!creatable(schema.version, elementVersions(schema, 'mark', mark.type.name))) {
+    if (!creatable(schema.version, elementVersions(schema, "mark", mark.type.name))) {
       return `this editor cannot create mark ${JSON.stringify(mark.type.name)} yet`;
     }
   }
   for (const [attributeName, attribute] of Object.entries(type?.attributes ?? {})) {
     const value: unknown = node.attrs[attributeName];
-    if (value !== undefined && value !== null && !creatableValue(schema.version, attribute, value)) {
+    if (
+      value !== undefined &&
+      value !== null &&
+      !creatableValue(schema.version, attribute, value)
+    ) {
       return `this editor cannot write ${JSON.stringify(value)} into typed block ${JSON.stringify(name)} attribute ${JSON.stringify(attributeName)} yet`;
     }
   }
@@ -89,8 +114,12 @@ export function assertCreatable(schema: BlockSchema, content: Fragment): void {
  */
 export function creatableDomParser(schema: Schema, blockSchema: BlockSchema): DOMParser {
   const rules = DOMParser.fromSchema(schema).rules.filter((rule) => {
-    if ('node' in rule && rule.node !== undefined) return creatable(blockSchema.version, elementVersions(blockSchema, 'node', rule.node));
-    return rule.mark === undefined || creatable(blockSchema.version, elementVersions(blockSchema, 'mark', rule.mark));
+    if ("node" in rule && rule.node !== undefined)
+      return creatable(blockSchema.version, elementVersions(blockSchema, "node", rule.node));
+    return (
+      rule.mark === undefined ||
+      creatable(blockSchema.version, elementVersions(blockSchema, "mark", rule.mark))
+    );
   });
   return new DOMParser(schema, rules);
 }
@@ -113,42 +142,68 @@ function directiveName(name: string): boolean {
 }
 
 function knownNames(schema: BlockSchema): string {
-  return [...schema.types].map(({ name }) => name).sort().join(', ');
+  return [...schema.types]
+    .map(({ name }) => name)
+    .sort()
+    .join(", ");
 }
 
 export function validateBlockSchema(schema: BlockSchema): void {
   if (!Number.isInteger(schema.version) || schema.version <= 0) {
-    throw new Error('block schema version must be a positive integer');
+    throw new Error("block schema version must be a positive integer");
   }
-  if (schema.types.length === 0) throw new Error('block schema must declare at least one type');
+  if (schema.types.length === 0) throw new Error("block schema must declare at least one type");
   const names = new Set<string>();
   for (const type of schema.types) {
-    if (!directiveName(type.name)) throw new Error(`typed block name ${JSON.stringify(type.name)} is invalid`);
-    if (names.has(type.name)) throw new Error(`typed block ${JSON.stringify(type.name)} is declared twice`);
+    if (!directiveName(type.name))
+      throw new Error(`typed block name ${JSON.stringify(type.name)} is invalid`);
+    if (names.has(type.name))
+      throw new Error(`typed block ${JSON.stringify(type.name)} is declared twice`);
     names.add(type.name);
-    if (typeof type.content !== 'string' || type.content.trim() === '') {
-      throw new Error(`typed block ${JSON.stringify(type.name)} must declare a non-empty content rule`);
+    if (typeof type.content !== "string" || type.content.trim() === "") {
+      throw new Error(
+        `typed block ${JSON.stringify(type.name)} must declare a non-empty content rule`
+      );
     }
-    if (type.render !== 'host') throw new Error(`typed block ${JSON.stringify(type.name)} has unsupported render ${JSON.stringify(type.render)}`);
+    if (type.render !== "host")
+      throw new Error(
+        `typed block ${JSON.stringify(type.name)} has unsupported render ${JSON.stringify(type.render)}`
+      );
     for (const [name, attribute] of Object.entries(type.attributes)) {
-      if (!directiveName(name)) throw new Error(`typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} is invalid`);
-      if (attribute.kind === 'enum' && (attribute.choices?.length ?? 0) === 0) {
-        throw new Error(`typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} enum has no choices`);
+      if (!directiveName(name))
+        throw new Error(
+          `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} is invalid`
+        );
+      if (attribute.kind === "enum" && (attribute.choices?.length ?? 0) === 0) {
+        throw new Error(
+          `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} enum has no choices`
+        );
       }
-      if (attribute.targets !== undefined && attribute.kind !== 'block[]') {
-        throw new Error(`typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} has targets, which only a block[] attribute may carry`);
+      if (attribute.targets !== undefined && attribute.kind !== "block[]") {
+        throw new Error(
+          `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} has targets, which only a block[] attribute may carry`
+        );
       }
-      if (name === PARENT_ATTRIBUTE && attribute.kind !== 'block[]') {
-        throw new Error(`typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} places a block in its tree, so it must be a block[] attribute`);
+      if (name === PARENT_ATTRIBUTE && attribute.kind !== "block[]") {
+        throw new Error(
+          `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} places a block in its tree, so it must be a block[] attribute`
+        );
       }
     }
   }
   for (const type of schema.types) {
     const parents = type.parents ?? [];
     for (const [index, parent] of parents.entries()) {
-      if (!names.has(parent)) throw new Error(`typed block ${JSON.stringify(type.name)} names the parent ${JSON.stringify(parent)}, which is no type the schema declares`);
-      if (parent === type.name) throw new Error(`typed block ${JSON.stringify(type.name)} names itself as its parent`);
-      if (parents.indexOf(parent) !== index) throw new Error(`typed block ${JSON.stringify(type.name)} names the parent ${JSON.stringify(parent)} twice`);
+      if (!names.has(parent))
+        throw new Error(
+          `typed block ${JSON.stringify(type.name)} names the parent ${JSON.stringify(parent)}, which is no type the schema declares`
+        );
+      if (parent === type.name)
+        throw new Error(`typed block ${JSON.stringify(type.name)} names itself as its parent`);
+      if (parents.indexOf(parent) !== index)
+        throw new Error(
+          `typed block ${JSON.stringify(type.name)} names the parent ${JSON.stringify(parent)} twice`
+        );
     }
   }
 }
@@ -159,7 +214,9 @@ export function validateBlockSchema(schema: BlockSchema): void {
  * parents is in no node group, so it stands only there.
  */
 export function admittedAfterContent(schema: BlockSchema, parent: string): string[] {
-  return schema.types.filter((type) => type.parents?.includes(parent) === true).map((type) => type.name);
+  return schema.types
+    .filter((type) => type.parents?.includes(parent) === true)
+    .map((type) => type.name);
 }
 
 /**
@@ -168,41 +225,58 @@ export function admittedAfterContent(schema: BlockSchema, parent: string): strin
  * reads `paragraph+ bullet_list? reading*`.
  */
 export function typedBlockContent(type: BlockTypeSchema, admitted: readonly string[]): string {
-  return [type.content, ...admitted.map((name) => `${name}*`)].join(' ');
+  return [type.content, ...admitted.map((name) => `${name}*`)].join(" ");
 }
 
-function parseAttribute(typeName: string, name: string, attribute: BlockAttributeSchema, value: string): string | boolean | string[] {
+function parseAttribute(
+  typeName: string,
+  name: string,
+  attribute: BlockAttributeSchema,
+  value: string
+): string | boolean | string[] {
   switch (attribute.kind) {
-    case 'string':
-    case 'actor':
-    case 'timestamp':
+    case "string":
+    case "actor":
+    case "timestamp":
       return value;
-    case 'ask': {
+    case "ask": {
       const problem = askReferenceProblem(value);
-      if (problem !== undefined) throw new Error(`typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)}: ${problem}`);
+      if (problem !== undefined)
+        throw new Error(
+          `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)}: ${problem}`
+        );
       return value;
     }
-    case 'bool':
-      if (value !== 'true' && value !== 'false') throw new Error(`typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be true or false`);
-      return value === 'true';
-    case 'enum':
+    case "bool":
+      if (value !== "true" && value !== "false")
+        throw new Error(
+          `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be true or false`
+        );
+      return value === "true";
+    case "enum":
       if (!attribute.choices?.includes(value)) {
-        throw new Error(`typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be one of ${attribute.choices?.join(', ')}, got ${JSON.stringify(value)}`);
+        throw new Error(
+          `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be one of ${attribute.choices?.join(", ")}, got ${JSON.stringify(value)}`
+        );
       }
       return value;
-    case 'string[]': {
+    case "string[]": {
       let values: unknown;
       try {
         values = JSON.parse(value);
       } catch {
-        throw new Error(`typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be a JSON string array`);
+        throw new Error(
+          `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be a JSON string array`
+        );
       }
-      if (!Array.isArray(values) || values.some((item) => typeof item !== 'string')) {
-        throw new Error(`typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be a JSON string array`);
+      if (!Array.isArray(values) || values.some((item) => typeof item !== "string")) {
+        throw new Error(
+          `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be a JSON string array`
+        );
       }
       return values;
     }
-    case 'block[]':
+    case "block[]":
       return parseBlockPointers(typeName, name, value);
   }
 }
@@ -225,29 +299,49 @@ type TypedAttributeValue = string | boolean | readonly string[] | null | undefin
  */
 function writtenDefault(attribute: BlockAttributeSchema, version: number): TypedAttributeValue {
   if (!creatable(version, attribute)) return null;
-  if (attribute.default === undefined && (attribute.creatable_since ?? 1) > (attribute.since ?? 1)) return null;
+  if (attribute.default === undefined && (attribute.creatable_since ?? 1) > (attribute.since ?? 1))
+    return null;
   return attribute.server ? undefined : attribute.default;
 }
 
 /** A block that names no value for an attribute holds its written default (`writtenDefault`). */
-function schemaAttrs(type: BlockTypeSchema, version: number): Record<string, { default: TypedAttributeValue }> {
-  return Object.fromEntries(Object.entries(type.attributes).map(([name, attribute]) => [name, { default: writtenDefault(attribute, version) }]));
+function schemaAttrs(
+  type: BlockTypeSchema,
+  version: number
+): Record<string, { default: TypedAttributeValue }> {
+  return Object.fromEntries(
+    Object.entries(type.attributes).map(([name, attribute]) => [
+      name,
+      { default: writtenDefault(attribute, version) },
+    ])
+  );
 }
 
 // An attribute whose `markdown` field is false (pmdoc `InMarkdown`) is never written into markdown,
 // and markdown that names it is read as if it did not, since its value lives on the block's node.
-function directiveAttrs(type: BlockTypeSchema, attrs: Record<string, string> | undefined, version: number): Record<string, TypedAttributeValue> {
+function directiveAttrs(
+  type: BlockTypeSchema,
+  attrs: Record<string, string> | undefined,
+  version: number
+): Record<string, TypedAttributeValue> {
   const parsed: Record<string, TypedAttributeValue> = {};
   for (const [name, attribute] of Object.entries(type.attributes)) {
     const value = attribute.markdown === false ? undefined : attrs?.[name];
-    parsed[name] = value === undefined ? writtenDefault(attribute, version) : parseAttribute(type.name, name, attribute, value);
+    parsed[name] =
+      value === undefined
+        ? writtenDefault(attribute, version)
+        : parseAttribute(type.name, name, attribute, value);
   }
   for (const name of Object.keys(attrs ?? {})) {
-    if (name !== 'id' && name !== 'className' && !(name in type.attributes)) {
-      throw new Error(`typed block ${JSON.stringify(type.name)} does not declare attribute ${JSON.stringify(name)}`);
+    if (name !== "id" && name !== "className" && !(name in type.attributes)) {
+      throw new Error(
+        `typed block ${JSON.stringify(type.name)} does not declare attribute ${JSON.stringify(name)}`
+      );
     }
-    if (name === 'className') {
-      throw new Error(`typed block ${JSON.stringify(type.name)} does not declare attribute "class"`);
+    if (name === "className") {
+      throw new Error(
+        `typed block ${JSON.stringify(type.name)} does not declare attribute "class"`
+      );
     }
   }
   if (attrs?.id) parsed.blockId = attrs.id;
@@ -255,15 +349,16 @@ function directiveAttrs(type: BlockTypeSchema, attrs: Record<string, string> | u
 }
 
 function attributeText(attribute: BlockAttributeSchema, value: unknown): string {
-  if (attribute.kind === 'string[]') return JSON.stringify(value);
-  if (attribute.kind === 'block[]') return (value as readonly string[]).join(' ');
+  if (attribute.kind === "string[]") return JSON.stringify(value);
+  if (attribute.kind === "block[]") return (value as readonly string[]).join(" ");
   return String(value);
 }
 
 function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<string, string> {
   const attributes: Record<string, string> = {};
   const blockId = node.attrs.blockId;
-  if (typeof blockId !== 'string' || blockId === '') throw new Error(`typed block ${JSON.stringify(type.name)} is missing blockId`);
+  if (typeof blockId !== "string" || blockId === "")
+    throw new Error(`typed block ${JSON.stringify(type.name)} is missing blockId`);
   attributes.id = blockId;
   for (const [name, definition] of Object.entries(type.attributes)) {
     const value = node.attrs[name];
@@ -306,7 +401,12 @@ function domAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<string, 
  * which the editor reads through this rule too - builds no block that ties the document to
  * another issue.
  */
-function parsedDomAttrs(type: BlockTypeSchema, dom: HTMLElement, version: number, documentRef: string | undefined): Record<string, unknown> | false {
+function parsedDomAttrs(
+  type: BlockTypeSchema,
+  dom: HTMLElement,
+  version: number,
+  documentRef: string | undefined
+): Record<string, unknown> | false {
   const attributes: Record<string, unknown> = {};
   for (const [name, definition] of Object.entries(type.attributes)) {
     if (definition.server) continue;
@@ -338,29 +438,42 @@ export interface TypedBlockSpecContext {
  * type that names parents (`type.parents`) is in no node group, so it stands only there; the spec
  * carries those parents for the editor's other readers of content (`relaxAskContentCheck`).
  */
-export function typedBlockSpec(type: BlockTypeSchema, renderBlock?: HostBlockRenderer, version = Number.POSITIVE_INFINITY, context: TypedBlockSpecContext = {}): NodeSchema {
+export function typedBlockSpec(
+  type: BlockTypeSchema,
+  renderBlock?: HostBlockRenderer,
+  version = Number.POSITIVE_INFINITY,
+  context: TypedBlockSpecContext = {}
+): NodeSchema {
   const placed = (type.parents?.length ?? 0) > 0;
   return withBlockIdSpec({
     attrs: schemaAttrs(type, version),
     content: typedBlockContent(type, context.admitted ?? []),
-    ...(placed ? { parents: type.parents } : { group: 'block' }),
+    ...(placed ? { parents: type.parents } : { group: "block" }),
     defining: true,
     isolating: true,
-    parseDOM: [{
-      tag: `section[data-proof-block-type="${type.name}"]`,
-      getAttrs: (dom) => parsedDomAttrs(type, dom, version, context.documentRef),
-      contentElement: (dom) => dom.querySelector('[data-proof-block-content]') ?? dom,
-    }],
-    toDOM: (node) => withDomAttributes(renderBlock?.(node, type) ?? [
-      'section',
+    parseDOM: [
       {
-        class: `proof-typed-block proof-typed-block-${type.name}`,
-        'data-proof-block-type': type.name,
+        tag: `section[data-proof-block-type="${type.name}"]`,
+        getAttrs: (dom) => parsedDomAttrs(type, dom, version, context.documentRef),
+        contentElement: (dom) => dom.querySelector("[data-proof-block-content]") ?? dom,
       },
-      0,
-    ], domAttrs(type, node)),
+    ],
+    toDOM: (node) =>
+      withDomAttributes(
+        renderBlock?.(node, type) ?? [
+          "section",
+          {
+            class: `proof-typed-block proof-typed-block-${type.name}`,
+            "data-proof-block-type": type.name,
+          },
+          0,
+        ],
+        domAttrs(type, node)
+      ),
     parseMarkdown: {
-      match: (node) => (node as MarkdownNode).type === 'containerDirective' && (node as MarkdownNode).name === type.name,
+      match: (node) =>
+        (node as MarkdownNode).type === "containerDirective" &&
+        (node as MarkdownNode).name === type.name,
       runner: (state, node, nodeType) => {
         const directive = node as MarkdownNode;
         state.openNode(nodeType, directiveAttrs(type, directive.attributes, version));
@@ -371,7 +484,7 @@ export function typedBlockSpec(type: BlockTypeSchema, renderBlock?: HostBlockRen
     toMarkdown: {
       match: (node) => node.type.name === type.name,
       runner: (state, node) => {
-        state.openNode('containerDirective', undefined, {
+        state.openNode("containerDirective", undefined, {
           name: type.name,
           attributes: markdownAttrs(type, node),
         });
@@ -383,19 +496,31 @@ export function typedBlockSpec(type: BlockTypeSchema, renderBlock?: HostBlockRen
 }
 
 /** The typed blocks of `schema` as editor plugins, a paste held to the document `documentRef`. */
-export function blockSchemaPlugins(schema: BlockSchema, renderBlock?: HostBlockRenderer, documentRef?: string) {
+export function blockSchemaPlugins(
+  schema: BlockSchema,
+  renderBlock?: HostBlockRenderer,
+  documentRef?: string
+) {
   validateBlockSchema(schema);
-  return schema.types.map((type) => $nodeSchema(type.name, () => typedBlockSpec(type, renderBlock, schema.version, {
-    admitted: admittedAfterContent(schema, type.name),
-    documentRef,
-  })));
+  return schema.types.map((type) =>
+    $nodeSchema(type.name, () =>
+      typedBlockSpec(type, renderBlock, schema.version, {
+        admitted: admittedAfterContent(schema, type.name),
+        documentRef,
+      })
+    )
+  );
 }
 
 /** Why the schema refuses the container directive `node`, as `visit` throws it, or undefined when it is accepted. */
-export function typedBlockRefusal(schema: BlockSchema, node: { name?: string; attributes?: Record<string, string> }): string | undefined {
-  const name = node.name ?? '';
+export function typedBlockRefusal(
+  schema: BlockSchema,
+  node: { name?: string; attributes?: Record<string, string> }
+): string | undefined {
+  const name = node.name ?? "";
   const type = schema.types.find((candidate) => candidate.name === name);
-  if (!type) return `unknown typed block ${JSON.stringify(name)} (known types: ${knownNames(schema)})`;
+  if (!type)
+    return `unknown typed block ${JSON.stringify(name)} (known types: ${knownNames(schema)})`;
   try {
     directiveAttrs(type, node.attributes, schema.version);
   } catch (error) {
@@ -405,7 +530,7 @@ export function typedBlockRefusal(schema: BlockSchema, node: { name?: string; at
 }
 
 function visit(node: MarkdownNode, schema: BlockSchema): void {
-  if (node.type === 'containerDirective') {
+  if (node.type === "containerDirective") {
     const refusal = typedBlockRefusal(schema, node);
     if (refusal !== undefined) throw new Error(refusal);
   }
@@ -419,32 +544,36 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
  *  directives stand around the line: a `:::name{...}` opener inside `maxDirectiveNesting` of them
  *  does not open (./directive-container) and is read as text, which the server refuses. */
 function unsupportedDirectiveReason(line: string, directives: number): string | undefined {
-  if (line.startsWith(':::')) {
-    if (line === ':::') return undefined;
+  if (line.startsWith(":::")) {
+    if (line === ":::") return undefined;
     if (/^:::[A-Za-z0-9_-]+\{.*\}$/.test(line)) {
       if (directives < maxDirectiveNesting) return undefined;
       return `a typed block opens inside ${maxDirectiveNesting} typed blocks; a document nests at most ${maxDirectiveNesting} typed blocks`;
     }
-    return 'typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported';
+    return "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported";
   }
-  if (/^::[A-Za-z0-9_-]/.test(line)) return 'leaf directives (::name) are not supported';
-  if (/^:[A-Za-z0-9_-]/.test(line) && line.includes('{')) return 'text directives (:name{...}) are not supported';
+  if (/^::[A-Za-z0-9_-]/.test(line)) return "leaf directives (::name) are not supported";
+  if (/^:[A-Za-z0-9_-]/.test(line) && line.includes("{"))
+    return "text directives (:name{...}) are not supported";
   return undefined;
 }
 
 export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {
   const reject = (node: MarkdownNode, directives: number): void => {
-    if (node.type === 'paragraph') {
+    if (node.type === "paragraph") {
       const start = node.position?.start;
       const end = node.position?.end;
       if (start?.offset !== undefined && end?.offset !== undefined) {
-        for (const [index, line] of markdown.slice(start.offset, end.offset).split('\n').entries()) {
+        for (const [index, line] of markdown
+          .slice(start.offset, end.offset)
+          .split("\n")
+          .entries()) {
           const reason = unsupportedDirectiveReason(line.trimStart(), directives);
           if (reason !== undefined) throw new Error(`line ${(start.line ?? 1) + index}: ${reason}`);
         }
       }
     }
-    const inner = node.type === 'containerDirective' ? directives + 1 : directives;
+    const inner = node.type === "containerDirective" ? directives + 1 : directives;
     for (const child of node.children ?? []) reject(child, inner);
   };
   reject(tree, 0);

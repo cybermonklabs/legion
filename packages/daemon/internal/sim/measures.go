@@ -79,7 +79,10 @@ func (m measuring) span(from, to time.Time) Scorecard {
 	card.PastReviewNotHolding = occupy(counted.pastReviewNotHolding)
 	card.SlotHoursInTurn = counted.inTurn.hours
 	card.SlotHoursNoTurn = counted.noTurn.hours
-	card.WaitingPodHours = counted.waitingPods.hours
+	if !counted.waited || (!m.tl.PodsFrom.IsZero() && m.tl.PodsFrom.Before(to)) {
+		pods := counted.waitingPods.hours
+		card.WaitingPodHours = &pods
+	}
 	if hours > 0 {
 		card.PriorityTaken = PriorityTaken{
 			Rule:          counted.pairs[orderRule].priority / hours,
@@ -392,7 +395,7 @@ type occupancy struct {
 
 // sweep reads a timeline's stands in time order over [from, to): the counts of the occupancies
 // and the pairs of a holder and an issue that waits for a slot in each order of the line, and
-// their integrals.
+// their integrals. waited says an issue waited for a slot over some stretch of the span.
 type sweep struct {
 	from, to time.Time
 
@@ -401,6 +404,7 @@ type sweep struct {
 	waitingPods                                             occupancy
 	nHolders, nWaiting                                      int
 	pairs                                                   [boardOrders]pairCount
+	waited                                                  bool
 }
 
 // pairCount counts the pairs of a holder and an issue that waits for a slot in one order of the
@@ -479,6 +483,7 @@ func (s *sweep) add(a, b time.Time) {
 		return
 	}
 	hours := b.Sub(a).Hours()
+	s.waited = s.waited || s.nWaiting > 0
 	for _, o := range []*occupancy{&s.inFlight, &s.startedWithoutSlot, &s.waitOnlyForSlot,
 		&s.pastReviewHolding, &s.pastReviewNotHolding, &s.inTurn, &s.noTurn, &s.waitingPods} {
 		o.hours += float64(o.count) * hours

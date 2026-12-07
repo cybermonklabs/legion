@@ -139,7 +139,7 @@ func RunSeeds(w window.Window, opts Options) (Report, error) {
 		Seeds:              seeds,
 		Scenario:           scenario,
 		Slowdown:           slowdown,
-		Assumptions:        AssumptionsOf(w, opts.Lengths != nil),
+		Assumptions:        AssumptionsOf(w, opts.Lengths != nil, false),
 		QueueSettings:      queueSettingsUsed(w),
 		ClassifiedRemovals: ClassifiedRemovals(w),
 	}
@@ -159,6 +159,7 @@ func RunSeeds(w window.Window, opts Options) (Report, error) {
 	}
 	if rule, own := admission.(slotRule); own {
 		report.RecordedChoices = rule.recordedChoices()
+		report.Assumptions = AssumptionsOf(w, opts.Lengths != nil, rule.bindsPastReview)
 	}
 
 	// The window's own conflict model and loops are fitted, and its flights read, once for

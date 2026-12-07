@@ -200,18 +200,20 @@ func TestAStatusWriteReadsTheIssuesRowWhenItsDetailCannotBeRead(t *testing.T) {
 			written := &outboxDispatch{}
 			var fake statusWriteCalls = written
 			refusing := &refusedOnceDispatch{}
-			runner := &outbox{log: quietLogger()}
+			// The write reads its row's lease under its issue's lock before it reads Dispatch, so
+			// the row is enqueued and leased as the lane leases it; after a refusal the write asks
+			// whether it is still wanted, which reads the issue's record: an issue the daemon keeps
+			// none of is judged by the read alone.
+			runner := &outbox{log: quietLogger(), pool: isolatedOutboxPool(t), records: record.NewStore()}
 			if tc.refusedOnce {
 				written, fake = &refusing.outboxDispatch, refusing
-				// After the refusal the write asks whether it is still wanted, which reads the
-				// issue's record: an issue the daemon keeps none of is judged by the read alone.
-				runner.pool, runner.records = isolatedOutboxPool(t), record.NewStore()
 			}
 			runner.dispatch = &statusOverHTTP{Client: reads.client, fake: fake}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 
-			if err := runner.execute(ctx, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("in_progress", "todo", tc.reason), time.Now())); err != nil {
+			statusRow := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("in_progress", "todo", tc.reason), time.Now()))
+			if err := runner.execute(ctx, statusRow); err != nil {
 				t.Fatalf("execute the status write on an issue whose detail cannot be read = %v, want it written", err)
 			}
 			if !slices.Equal(written.statuses, []string{"in_progress"}) {

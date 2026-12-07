@@ -5,12 +5,10 @@ import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { closestMatching } from "../shell/roving";
 import { ROW_SELECTOR } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
+import { ROW_SNOOZE_SELECTOR } from "./SnoozeControl";
 
 /** The reading column's own scroller: `l` hands it focus and Escape takes it back to the list. */
 export const PANE_SCROLLER_SELECTOR = '[data-testid="inbox-pane-scroller"]';
-
-/** The Snooze the reading view's head draws for the question it shows (`ReadingPaneHead`). */
-export const SNOOZE_SELECTOR = "[data-inbox-snooze]";
 
 /** Where the reading view below 1280 px takes the reader once it has drawn the row they opened:
  *  its scroller, where the next Enter reaches the answer box; its head's Snooze (`h`); its head's
@@ -39,7 +37,7 @@ function landingIn(view: HTMLElement, askId: string, target: ReadingViewTarget):
     case "scroller":
       return scroller();
     case "snooze": {
-      const element = view.querySelector<HTMLElement>(SNOOZE_SELECTOR);
+      const element = view.querySelector<HTMLElement>(ROW_SNOOZE_SELECTOR);
       return element === null ? null : { focus: element };
     }
     case "copy-ref": {

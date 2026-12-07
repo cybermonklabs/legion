@@ -44,7 +44,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# The run attempt every case drives with: the route carries it, and so does every refusal line.
 run_attempt=4
 # The id of the job that calls dispatch-browser.yaml, which every `jobs` drive passes: only the
 # jobs named `<caller> / <job>`, or `<outer> / <caller> / <job>` under one outer job's name, are

@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type rawRepoData struct {
@@ -52,6 +53,7 @@ type rawDirData struct {
 	manifest          RawManifest
 	manifestDigest    string
 	logLines          []LogLine
+	carriedGates      []LogLine
 	launcher          []LauncherLine
 	events            map[string][]readEvent
 	settings          []SettingsEvent
@@ -488,6 +490,19 @@ func (d *rawDirData) loadFile(name string, source *rawSource) error {
 			}
 			return nil
 		})
+	case RawCarriedGatesFile:
+		return scanJSONLines(source, func(lineNo int, line []byte) error {
+			_, parsed, err := ParseCarriedGateLine(line)
+			if err != nil {
+				return fmt.Errorf("line %d: %w", lineNo, err)
+			}
+			reach := d.manifest.From.Add(-time.Duration(d.manifest.Before))
+			if !d.manifest.From.IsZero() && !parsed.Head().Time.Before(reach) {
+				return fmt.Errorf("line %d: carried gate is not before log reach %s", lineNo, reach)
+			}
+			d.carriedGates = append(d.carriedGates, parsed)
+			return nil
+		})
 	case RawLauncherFile:
 		return scanJSONLines(source, func(lineNo int, line []byte) error {
 			parsed, err := ParseLauncherEntry(line)
@@ -747,6 +762,7 @@ func listRawInputFiles(dir string) ([]string, error) {
 		"launcher":      true,
 		"settings":      true,
 		"signals":       true,
+		"carried":       true,
 	}
 	if _, err := os.Stat(filepath.Join(dir, RawLogFile)); err == nil {
 		files = append(files, RawLogFile)

@@ -3,6 +3,8 @@ package sim
 import (
 	"slices"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
@@ -26,7 +28,7 @@ type Direction struct {
 // Assumption is one assumption the simulator makes about a window under another rule.
 type Assumption struct {
 	// Number is the assumption's number: 1 to 18 are the list of the spec's Design, in its
-	// order, and 19 to 31 the ones the simulator adds of its own.
+	// order, and 19 to 33 the ones the simulator adds of its own.
 	Number int `json:"number"`
 	// Text is what the simulator assumes.
 	Text string `json:"text"`
@@ -38,13 +40,15 @@ type Assumption struct {
 	Reading string `json:"reading"`
 	// applies answers whether a run of w rests on the assumption; nil is an assumption every
 	// run of every window rests on. drawn says only a run that draws its outcomes from the
-	// models rests on it (Options.Lengths).
+	// models rests on it (Options.Lengths), and binds only a run under a rule that binds a slot
+	// past the review to the approval of the issue's head (slotRule.bindsPastReview).
 	applies func(w window.Window) bool
 	drawn   bool
+	binds   bool
 }
 
 // Assumptions is every assumption the simulator makes, by number, in order: the eighteen of
-// the spec's Design in its order, then the thirteen the simulator adds of its own. A run names
+// the spec's Design in its order, then the fifteen the simulator adds of its own. A run names
 // the ones its own window and rules rest on (AssumptionsOf).
 var Assumptions = []Assumption{
 	{
@@ -101,7 +105,7 @@ var Assumptions = []Assumption{
 	{
 		Number:   6,
 		Text:     "The issues in flight at the window's start enter in their recorded state.",
-		Evidence: "A window's first facts are the slots, phases and turns the record shows at its start, which the collection reads from before the window's own span (window.Window.Before). The run starts there and runs nothing before it: each issue in flight enters at the piece of its work the start falls in, with the part the record ran before the start and the slot the record shows it holding, and each issue in the line keeps its recorded arrival (run.enter). Where the record gives no place in the work, an issue whose recorded work had all ended before the start and that stands in no merge queue is done at the start, and a piece whose length a model gives runs that length less the part the record ran. This before-window fallback does not turn parking or work exhausted inside the window into a successful close.",
+		Evidence: "A window's first facts are the slots, phases and turns the record shows at its start, which the collection reads from before the window's own span (window.Window.Before). The run starts there and runs nothing before it: each issue in flight enters at the piece of its work the start falls in, with the part the record ran before the start and the slot the record shows it holding, and each issue in the line keeps its recorded arrival (run.enter). A piece whose length a model gives runs that length less the part the record ran.",
 		Directions: []Direction{
 			{Measure: EveryMeasure, Moves: "Sound for one window and not for a steady state: the start state carries the recorded rule's choices into every rule's first day, which favours the recorded rule."},
 			{Measure: "firstDay", Moves: "The first day is read apart for this reason, so that a reader can weigh the rest of the window without it."},
@@ -154,7 +158,7 @@ var Assumptions = []Assumption{
 		Evidence: "On one recorded day 43 of 110 waiting issues with a pod had had no role turn for more than 10 minutes.",
 		Directions: []Direction{
 			{Measure: EveryMeasure, Moves: "Doubtful: a rule that leaves more work waiting costs more pods than the run charges it."},
-			{Measure: "waitingPods", Moves: "The pod-hours of waiting issues are given apart for this reason, beside the slots."},
+			{Measure: "waitingPods", Moves: "Understated: a run takes a waiting issue's pod away ten minutes after its last role turn, the idle period every recorded release sets by default, and models none of the daemon's other holds of an idle pod, a delivery waiting, a pause hold whether or not a role owned it, a bundle that failed to save or restore, a session's background work, the image, the plugin contract, an update round and a turn in progress among them, so it charges fewer pod-hours than the daemon spent where such a hold kept a pod; the pod-hours of waiting issues are given apart from the slots for this reason."},
 		},
 		Reading: "Read the pod of each waiting issue against its last role turn, over a day of the record.",
 	},
@@ -239,6 +243,7 @@ var Assumptions = []Assumption{
 		Directions: []Direction{
 			{Measure: EveryMeasure, Moves: "Sound for the record: work that arrives while the daemon is down waits for the next boot under every rule, so a run that passed then would start issues earlier than any daemon could."},
 			{Measure: "lineWait", Moves: "The waits in the admission line hold the down spans of the record under every rule."},
+			{Measure: "slotHours", Moves: "The slot of an issue that is done or leaves the workflow inside a down span counts until the first pass after the boot, as the daemon held it."},
 		},
 		Reading: "Read the daemon's boots and stops against the first start after each of them.",
 		applies: func(w window.Window) bool { return len(w.DownSpans) > 0 },
@@ -374,6 +379,45 @@ var Assumptions = []Assumption{
 		Reading: "Read GitHub's own group runs for each stay of another project's pull request that the window holds no group of, against the time that stay stood in the queue.",
 		applies: hasOtherProjectStay,
 	},
+	{
+		Number:   32,
+		Text:     "A pause of the project holds every pass at its recorded time under every rule, with each start and each slot release the pass would make, the resume runs one pass of its own, and a piece of work under way keeps its recorded length through the pause.",
+		Evidence: "The log of a recorded window gives each pause of the project and its resume (window.Window.Pauses); while one stands, the daemon's pass promotes nothing and gives back no slot, and each worker is stopped once its turn under way ends. A recorded work segment runs by the wall clock from one phase move to the next, so the part of a pause that falls inside it is already in its length.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "The run models neither the stop of each worker at a pause nor the pacing of the launches at its resume, so work a rule moves into a pause is too short, by the part of the pause it would have waited, and work a rule moves out of one is too long, by the part of the pause its recorded length holds."},
+			{Measure: "lineWait", Moves: "The waits in the admission line hold the pauses of the record under every rule."},
+			{Measure: "slotHours", Moves: "The slot of an issue that is done or leaves the workflow inside a pause counts until the first pass after the resume, as the daemon held it."},
+			{Measure: "done", Moves: "An issue whose work a rule moves into a pause is done too early, and one whose work it moves out of a pause too late."},
+		},
+		Reading: "Read the work segments that hold a pause against the same phase's segments that hold none, and the first start after each resume, over a window with pauses.",
+		applies: func(w window.Window) bool { return len(w.Pauses) > 0 },
+	},
+	{
+		Number:   33,
+		Text:     "Under a rule that binds a slot past the review, the binding of an issue's slot to the approval of its head ends only at a fact the window records: the merge, a leave, a pull request of another number and a new generation; and a parent is held before its merge and its retro only for a child of it that stood open when its last step passed.",
+		Evidence: "The daemon also ends the binding at a plan version that changes or removes the bound task and at a stop of that task (workflow's plan_given.go and plan_stop.go), and holds a parent for a root of another tree resting on its approval (workflow's acceptanceHeld). A window records none of the three.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "An issue whose binding the daemon would have ended, or whose hold the run does not see, keeps its slot past its review in the run, which holds back the work behind it and disfavours a rule that keeps a slot past the review."},
+			{Measure: "pastReview", Moves: "The issues past their review that hold a slot are overstated, and those that hold none understated, by each such issue."},
+			{Measure: "slotHours", Moves: "Slot-hours are overstated by the time each such issue keeps its slot past its review."},
+		},
+		Reading: "Read the daemon's own lines of each binding it ended and each parent it held before its retro, over a window collected while the daemon binds a slot past the review, against the facts the window records at those moments.",
+		applies: hasApproval,
+		binds:   true,
+	},
+}
+
+// hasApproval says whether a work segment of w is a review that ends in the approval of its
+// head, which binds a slot under a rule that binds one past the review (assumption 33).
+func hasApproval(w window.Window) bool {
+	for _, in := range w.Issues {
+		if slices.ContainsFunc(in.Timeline.Segments, func(s window.WorkSegment) bool {
+			return s.Phase == string(phase.Reviewing) && s.Outcome == string(raw.TriggerReviewApproved)
+		}) {
+			return true
+		}
+	}
+	return false
 }
 
 // hasRebuiltPriority says whether any issue of w takes a resolved priority the reader rebuilt
@@ -424,12 +468,14 @@ func ClassifiedRemovals(w window.Window) int {
 }
 
 // AssumptionsOf is the number of each assumption a run of w rests on, in order: every
-// assumption but those whose window holds nothing for them to bear on, and, for a run that
-// keeps the record's own outcomes, drawn being false, those of a run that draws them.
-func AssumptionsOf(w window.Window, drawn bool) []int {
+// assumption but those whose window holds nothing for them to bear on, those of a run that draws
+// its outcomes for a run that keeps the record's own, drawn being false, and those of a rule
+// that binds a slot past the review for a run under one that does not, binds being false.
+func AssumptionsOf(w window.Window, drawn, binds bool) []int {
 	numbers := make([]int, 0, len(Assumptions))
 	for _, assumption := range Assumptions {
-		if (assumption.applies != nil && !assumption.applies(w)) || (assumption.drawn && !drawn) {
+		if (assumption.applies != nil && !assumption.applies(w)) || (assumption.drawn && !drawn) ||
+			(assumption.binds && !binds) {
 			continue
 		}
 		numbers = append(numbers, assumption.Number)

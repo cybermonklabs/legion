@@ -1,4 +1,4 @@
-/** the Spec view reads the server's stored decisions, ties and results */
+/** @stack real the Spec view reads the server's stored decisions, ties and results */
 import type { Locator, Page } from "@playwright/test";
 
 import { firstLineOf } from "../web/src/features/issue-page/first-line";
@@ -2595,8 +2595,13 @@ test("a press on Decisions before the counts arrive opens Decisions, and no cont
     await expect(openMenu(page), "the one control opened no menu at 390 px").toHaveCount(1);
     const phone = [
       ["The one control", presetChooser(page)] as const,
+      // Each choice's row: the label that holds its radio, its words and its signal.
       ...PRESET_ORDER.map(
-        (preset) => [`The menu's ${PRESET_NAMES[preset]}`, presetMenuItem(page, preset)] as const
+        (preset) =>
+          [
+            `The menu's ${PRESET_NAMES[preset]}`,
+            presetMenuItem(page, preset).locator("xpath=.."),
+          ] as const
       ),
     ];
     const phoneBefore = await boxesOf(phone);

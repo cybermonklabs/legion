@@ -447,8 +447,9 @@ func TestARuleRegisteredInATestFileRunsByName(t *testing.T) {
 		{
 			// The line runs by rank, last first: ACME-1 (rank c), ACME-3 (b), ACME-2 (a). The
 			// P0 rule passes over ACME-3, which is P1, and the cap of one holds ACME-2 back
-			// until ACME-1 reaches merging, which keeps no slot. ACME-2's work moves with its
-			// start, so its pull request enters the queue an hour after the record's 11:10.
+			// until ACME-1 reaches merging, which keeps it no slot with no approval of its head
+			// bound to one. ACME-2's work moves with its start, so its pull request enters the
+			// queue an hour after the record's 11:10.
 			// The queue merges the newest entry first, each after its recorded stay: #20 at
 			// 12:10 + 2h50m, then #10 at 15:00 + 1h50m.
 			name:      "the rules the test registers",

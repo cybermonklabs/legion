@@ -142,7 +142,8 @@ func TestLegionSimCollectUsesProxyWithoutReadingATokenFile(t *testing.T) {
 	t.Cleanup(func() { _ = server.Close() })
 	go func() { _ = server.Serve(listener) }()
 	t.Setenv("DISPATCH_PROXY_SOCKET", socket)
-	t.Setenv("DISPATCH_TOKEN_FILE", filepath.Join(t.TempDir(), "no-token-file"))
+	// The collection refuses a token file named beside the proxy's socket, so none is named.
+	t.Setenv("DISPATCH_TOKEN_FILE", "")
 	t.Setenv("LEGION_SIM_TEST_GITHUB_TOKEN", "github-token-of-the-test")
 	t.Setenv("HTTP_PROXY", direct.URL)
 	t.Setenv("HTTPS_PROXY", direct.URL)

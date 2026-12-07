@@ -260,15 +260,15 @@ func capturedCapacityRows(t *testing.T) map[string]capturedRow {
 				return err
 			}
 			for _, e := range events {
-				if e.Kind == EventReviewDismissed {
-					shape.Samples = append(shape.Samples, fmt.Sprintf("%d:%d:%s:%s:%s", e.ID, e.ReviewID, e.State, e.ActorType, e.At.Format("2006-01-02T15:04:05Z")))
+				if !e.Dismissed.IsZero() {
+					shape.Samples = append(shape.Samples, fmt.Sprintf("%s:%d:%s:%s:%s:%s", e.Kind, e.ID, e.State, e.DismissedState, e.ActorType, e.Dismissed.Format("2006-01-02T15:04:05Z")))
 				}
 			}
 			return nil
 		})
 		return shape, err
-	}, want: capacityShape{Pages: 1, Count: 8, Kinds: map[string]int{EventCommitted: 2, EventForcePushed: 1, EventLabeled: 1, EventReviewDismissed: 1, EventReviewed: 3},
-		Samples: []string{"2203006110:214425837:approved:User:2019-03-14T10:59:40Z"}}}
+	}, want: capacityShape{Pages: 1, Count: 7, Kinds: map[string]int{EventCommitted: 2, EventForcePushed: 1, EventLabeled: 1, EventReviewed: 3},
+		Samples: []string{"reviewed:214425837:dismissed:approved:User:2019-03-14T10:59:40Z"}}}
 	rows["commits-6097.json"] = capturedRow{route: pullCommitsRoute, read: func(data []byte) (any, error) {
 		shape := capacityShape{}
 		pages, err := capturedPages(data, func(page []byte) error {

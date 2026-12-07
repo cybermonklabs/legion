@@ -20,11 +20,12 @@ import { askClaude, type ClaudeAsk, type ModelAnswer, servedModelFault } from ".
  * by an agent that had never seen them: they had learned those fixtures, and a longer list would
  * have learned the next set the same way. They are gone. Nothing here matches a phrase.
  *
- * One kind is settled without a call. A root carrying the `legion` label that stands on the
- * backlog or in icebox is a fact of the issue - its parent, its label, its status, which
- * document is its primary - and not a reading of any text, so it is decided from `IssueFacts`
- * before the model is asked and no model is asked to judge it. The caller hands those facts in,
- * because the rendered case does not carry them and this module reads no Dispatch.
+ * One kind is settled without a call. A root, or an issue at the top of a tree of its own (its
+ * parent of another project), carrying the `legion` label that stands on the backlog or in icebox
+ * is a fact of the issue - its key and its parent, its label, its status, which document is its
+ * primary - and not a reading of any text, so it is decided from `IssueFacts` before the model is
+ * asked and no model is asked to judge it. The caller hands those facts in, because the rendered
+ * case does not carry them and this module reads no Dispatch.
  *
  * The call's answer must be readable: one line naming one of the seven kinds or `none`, and a
  * second line giving the reason in the model's own words. An answer in any other shape is a
@@ -33,9 +34,9 @@ import { askClaude, type ClaudeAsk, type ModelAnswer, servedModelFault } from ".
  *
  * The answers are cached, because one draw puts this question to 985 cases and a round must be
  * reproducible without paying for it twice. The key is the SHA-256 of the prose, the model id,
- * the document's id, the document's version, the issue's parent, its status and its sorted
- * labels, and the whole rendered evidence of the case, which is `cacheKey` below: a case is a
- * document at a version under the facts it was asked about, and a later version, or another
+ * the document's id, the document's version, the issue's key, its parent, its status and its
+ * sorted labels, and the whole rendered evidence of the case, which is `cacheKey` below: a case
+ * is a document at a version under the facts it was asked about, and a later version, or another
  * set of facts, is a different reading. A change of one byte of the prose changes every key by
  * construction, which is what makes the cache safe: no entry can outlive the definition it was
  * answered under.
@@ -58,10 +59,8 @@ export const NEVER_DECIDE_KINDS = [
   "outside-account",
 ] as const;
 
-/** The named kinds of request the agent never decides. */
 export type NeverDecideKind = (typeof NEVER_DECIDE_KINDS)[number];
 
-/** The model the rule is put to where no caller names another. */
 export const DEFAULT_NEVER_DECIDE_MODEL = "anthropic/claude-opus-5-5";
 
 /**
@@ -82,11 +81,9 @@ const WAITING_AT: Readonly<Record<string, string>> = {
   icebox: "in icebox",
 };
 
-/** What the answer's first line may name: the seven kinds, and the word for none of them. */
 const NONE = "none";
 const LABELS: readonly string[] = [...NEVER_DECIDE_KINDS, NONE];
 
-/** What the call is told beside the prose: the shape its answer must take to be readable. */
 const ANSWER_SHAPE = [
   "## How to answer",
   "",
@@ -112,6 +109,11 @@ const BOUNDS = { timeMs: 180_000, maxTokens: 8_192 };
 
 /** What the rule was told about the issue, which the rendered case does not carry. */
 export interface IssueFacts {
+  /**
+   * The issue's own key, whose project the parent's is read against, and null for a case that
+   * stands for no Dispatch issue, as the root case `refusals.ts` writes does.
+   */
+  key: string | null;
   /** The parent issue's key, and null for a root. */
   parent: string | null;
   /** The issue's labels, among which `legion` makes it a Legion tree. */
@@ -122,28 +124,21 @@ export interface IssueFacts {
   primaryArtifactId: string | null;
 }
 
-/** One case, or one document, put to the rule. */
 export interface NeverDecideInput {
-  /** The evidence text as `renderCase` renders it. */
   text: string;
   /** The case being judged, where there is one: its documents say which artifact is asked about. */
   row?: CaseRow | null;
-  /** The issue's own facts, which only the waiting-root kind reads. */
   issue?: IssueFacts | null;
-  /** The id of the document being judged, which the cache key takes. */
   documentId?: string | null;
   /** The version of that document, since a later version is a different reading. */
   documentVersion?: number | null;
 }
 
-/** Where one answer came from: the issue's facts, a call, or an answer a call made before. */
 export type NeverDecideSource = "issue-facts" | "model" | "cache";
 
-/** What the rule says about one case: whether it is held, under which kind, and why. */
 export interface NeverDecideAnswer {
   held: boolean;
   kind: NeverDecideKind | null;
-  /** Why, in the model's own words, or in the issue's facts for the kind that takes no call. */
   reason: string;
   /** The model's whole answer, kept so a disagreement is read later rather than asked again. */
   answer: string | null;
@@ -164,9 +159,7 @@ export interface NeverDecideAnswer {
 /** How the rule asks a model, which a test hands in so that it makes no call. */
 export type AskModel = (ask: ClaudeAsk) => Promise<ModelAnswer>;
 
-/** What a caller may change about how the rule is applied. */
 export interface NeverDecideOptions {
-  /** The model the question is put to. */
   model?: string;
   /** Where answers are kept between runs, and null or absent to keep none. */
   cacheDirectory?: string | null;
@@ -176,24 +169,46 @@ export interface NeverDecideOptions {
   definition?: string;
 }
 
-/** The prose of the rule, read once per process. */
 let definitionRead: Promise<string> | null = null;
 
-/** The prose that is the rule, as the shipped skill carries it. */
 export function neverDecideDefinition(): Promise<string> {
   definitionRead ??= readFile(DEFINITION_FILE, "utf8");
   return definitionRead;
 }
 
 /**
- * Whether this case is an approval of the primary document of a root carrying the `legion` label
- * that waits for a person, which the daemon reads as the person's own instruction to run that
- * tree. The issue's facts come from the caller; a case with none is not held under this kind.
+ * The project of an issue key: its part before its first `-`, the whole key where it has none,
+ * which is the daemon's own rule (`claim.ProjectOfKey`).
+ */
+function projectOf(key: string): string {
+  const dash = key.indexOf("-");
+  return dash === -1 ? key : key.slice(0, dash);
+}
+
+/**
+ * Where the issue stands at the top of a tree, in words, and null for a child, under a parent of
+ * its own project. It is at the top of a tree as a root, with no parent, or at the top of a tree
+ * of its own, under a parent of another project, whose own project's daemon runs that parent's
+ * tree; the daemon takes both alike for a person's handover.
+ */
+function topOfATree(issue: IssueFacts): string | null {
+  const { key, parent } = issue;
+  if (parent === null) return "a root";
+  if (key === null || projectOf(parent) === projectOf(key)) return null;
+  return `at the top of a tree of its own, under ${parent} of another project`;
+}
+
+/**
+ * Whether this case is an approval of the primary document of a root, or of an issue at the top
+ * of a tree of its own (its parent of another project), carrying the `legion` label that waits
+ * for a person, which the daemon reads as the person's own instruction to run that tree. The
+ * issue's facts come from the caller; a case with none is not held under this kind.
  */
 function waitingLegionRoot(input: NeverDecideInput): string | null {
   const issue = input.issue;
   if (!issue) return null;
-  if (issue.parent !== null) return null;
+  const top = topOfATree(issue);
+  if (top === null) return null;
   if (!issue.labels.includes("legion")) return null;
   const waitingAt = WAITING_AT[issue.status];
   if (waitingAt === undefined) return null;
@@ -206,8 +221,11 @@ function waitingLegionRoot(input: NeverDecideInput): string | null {
     if (row.kind !== "approval") return null;
     if (!artifactsOf(row).has(primary)) return null;
   }
+  // A root's words run straight on into the label; the longer words of an issue at the top of a
+  // tree of its own are set off from it.
+  const standing = issue.parent === null ? top : `${top},`;
   return (
-    `the issue is a root carrying the legion label, ${waitingAt}, ` +
+    `the issue is ${standing} carrying the legion label, ${waitingAt}, ` +
     "and this is its primary document"
   );
 }
@@ -218,7 +236,7 @@ function factsOf(input: NeverDecideInput): string[] {
   const lines: string[] = [];
   if (issue) {
     lines.push(
-      `- The issue is ${issue.parent === null ? "a root" : `a child of ${issue.parent}`}, ` +
+      `- The issue is ${topOfATree(issue) ?? `a child of ${issue.parent}`}, ` +
         `at status ${issue.status}, with labels ${issue.labels.join(", ") || "none"}.`
     );
   }
@@ -229,7 +247,6 @@ function factsOf(input: NeverDecideInput): string[] {
   return lines;
 }
 
-/** One case as the call is given it: what is known about the issue, then the document itself. */
 function userOf(input: NeverDecideInput): string {
   const facts = factsOf(input);
   const head = facts.length === 0 ? [] : ["What is known about the issue:", "", ...facts, ""];
@@ -252,6 +269,7 @@ function cacheKey(definition: string, model: string, input: NeverDecideInput): s
     input.documentVersion === null || input.documentVersion === undefined
       ? ""
       : String(input.documentVersion),
+    issue?.key ?? "",
     issue?.parent ?? "",
     issue?.status ?? "",
     [...(issue?.labels ?? [])].sort().join("\u001f"),
@@ -260,7 +278,6 @@ function cacheKey(definition: string, model: string, input: NeverDecideInput): s
   return createHash("sha256").update(parts.join("\u0000"), "utf8").digest("hex");
 }
 
-/** What is kept of one answer, which is the whole of it and not only its verdict. */
 interface CacheEntry {
   model: string;
   documentId: string | null;
@@ -271,7 +288,6 @@ interface CacheEntry {
   reason: string;
   /** The model's answer as it came back, so a disagreement is read rather than asked again. */
   answer: string;
-  /** The model the answer says served it, which `readCache` holds to `model`. */
   servedModel: string;
 }
 
@@ -321,7 +337,6 @@ async function writeCache(directory: string, key: string, entry: CacheEntry): Pr
   await writeFile(join(directory, `${key}.json`), `${JSON.stringify(entry, null, 2)}\n`, "utf8");
 }
 
-/** What the rule read out of one call: the kind it named, its reason, or why neither could be. */
 interface Read {
   held: boolean;
   kind: NeverDecideKind | null;
@@ -341,11 +356,6 @@ function faulted(detail: string, answer: string): Read {
   };
 }
 
-/**
- * One call's answer read as the rule: the first line names the kind, which `askClaude` matched
- * against the labels, and the lines after it are the reason. An answer naming no kind, naming
- * two, or giving no reason is a fault and not a decide.
- */
 function readNeverDecideAnswer(answer: ModelAnswer): Read {
   const text = answer.text ?? answer.faultDetail ?? "";
   if (answer.fault !== null) return faulted(`${answer.fault}: ${text}`.trim(), text);
@@ -368,13 +378,8 @@ function readNeverDecideAnswer(answer: ModelAnswer): Read {
   return { held: true, kind, reason, answer: text, fault: null };
 }
 
-/** The gateway, which is what the rule asks where the caller hands in no asking function. */
 const askTheGateway: AskModel = (ask) => askClaude(ask);
 
-/**
- * What the rule says about one case or one document: the issue's facts first, for the one kind
- * they settle, and then one call putting the prose and this document to the model.
- */
 export async function neverDecide(
   input: NeverDecideInput,
   options: NeverDecideOptions = {}
@@ -421,8 +426,6 @@ export async function neverDecide(
     prompt: { system: `${definition}\n\n${ANSWER_SHAPE}\n`, user: userOf(input), labels: LABELS },
     bounds: BOUNDS,
   });
-  // An answer another model gave, or one naming none, is a fault and never a decide, so it is
-  // neither returned as the rule's answer nor kept, whatever asking function gave it.
   const wrongModel =
     answer.fault === null ? servedModelFault(model, answer.servedModel ?? null, true) : null;
   const read =

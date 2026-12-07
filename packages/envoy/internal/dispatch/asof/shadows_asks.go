@@ -14,8 +14,38 @@ var askStateTypes = []string{
 // the partial index events_ask_state (migration 20261120004316) names exactly these types, in
 // this order, so that the planner can prove that the index serves that read: a change here needs
 // a new index. That predicate also holds created_at is not null, so each read of the index
-// compares created_at with the cut, as asksShadow and AsksWordingUnknownStatement do.
+// compares created_at, as askEvents and AskUnchangedAfter do.
 func AskStateTypes() []string { return slices.Clone(askStateTypes) }
+
+// askEvents is the read of the state events of the ask whose id the expression id gives, by the
+// id in their payload, through events_ask_state: ownEvents, dated, since that index's predicate
+// holds created_at is not null. It names every state type, and a read of one of them tests its
+// type outside, as rewriteAfterCut does, so that each read of an ask's state takes that index: a
+// list of ask.opened alone implies the predicate of events_ask_payload_id too.
+func askEvents(id string) string { return ownEvents("id", id, askStateList, true) }
+
+// AskEventsAtCut is a from item for a read at a cut of the events of each ask whose id the text[]
+// expression ids holds, at the cut cut (a timestamptz literal or parameter): the ask's state
+// events (askStateTypes) at or before the cut, aliased e, with their id, type, created_at, payload
+// and actor. A read of some of the types, such as an ask's edits, its answers or its opening
+// event, tests the types outside it, with its other tests, its order, its grouping and any
+// distinct on. Each id is read once, as a test of payload->>'id' = any(ids) reads each event once
+// however many times ids holds its ask.
+//
+// It reads the events of each ask in a lateral read of its own, askEvents, which names the ask's
+// id and its state types alone, so the read goes through events_ask_state keyed by the ask's id at
+// every cut. It tests the cut outside that read: beside the ask's id, a test of the time can be
+// planned near the start of the log through events_created_at, every event before the cut, or
+// through another index by created_at (ownEvents says why). It names public.events for the same
+// reason, so that the binding at a cut (Bind) reads no events shadow in its place, whose test of
+// the cut would sit beside the ask's id. It serves a read at a cut alone (api's askEventsSource
+// says why).
+func AskEventsAtCut(ids, cut string) string {
+	return `(select ev.id, ev.type, ev.created_at, ev.payload, ev.actor
+		from (select distinct u.id from unnest(` + ids + `) as u(id)) u
+		cross join lateral (` + askEvents("u.id") + `) ev
+		where ev.created_at <= ` + cut + `) e`
+}
 
 // AsksWordingUnknownStatement reads which asks hold a wording at a cut that no record gives. Of
 // the asks whose ids $1 holds (text[]), it answers the id of each ask whose wording at the cut $2
@@ -42,20 +72,19 @@ func AskStateTypes() []string { return slices.Clone(askStateTypes) }
 //
 // It names public.events and public.asks by their schema, so that the store's binding at a cut
 // does not read a shadow in their place (Bind). The partial index events_ask_state serves each
-// read of an ask's events, and asks_pkey the read of its row. An id that is no uuid names no row.
+// read of an ask's events (askEvents), and asks_pkey the read of its row. An id that is no uuid
+// names no row.
 var AsksWordingUnknownStatement = `select a.id
 	from unnest($1::text[]) as a(id)
 	left join lateral (
-		select e.payload from public.events e
-		where e.payload->>'id' = a.id and e.type in ` + askStateList + `
-			and e.created_at <= $2::timestamptz
-		order by e.id desc limit 1
+		select ev.payload from (` + askEvents("a.id") + `) ev
+		where ev.created_at <= $2::timestamptz
+		order by ev.id desc limit 1
 	) s on true
 	left join lateral (
-		select e.type, e.payload from public.events e
-		where e.payload->>'id' = a.id and e.type in ` + askStateList + `
-			and e.created_at > $2::timestamptz
-		order by e.id limit 1
+		select ev.type, ev.payload from (` + askEvents("a.id") + `) ev
+		where ev.created_at > $2::timestamptz
+		order by ev.id limit 1
 	) n on true
 	left join public.asks r on n.type is null and s.payload is not null
 		and r.id = (case when pg_input_is_valid(a.id, 'uuid') then a.id::uuid end)
@@ -128,7 +157,7 @@ var (
 // writes a comment's. It reads each ask's events through events_ask_state, and its row through
 // asks_pkey. The backfill writes no wording of an ask, so the statement is apart from
 // AsksWordingUnknownStatement: a block id that the backfill wrote leaves the ask's wording known.
-var AskAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("asks", askStateList)
+var AskAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("asks", askEvents)
 
 // asksShadow is decision 2's asks: the newest ask.* payload of each ask at the cut, by event id,
 // the follower events excepted. An ask none of whose events is at the cut did not exist then.
@@ -187,14 +216,13 @@ func asksShadow(cut string) string {
 		case when a.kind = 'approval' then (
 			select (r.payload->>'id')::uuid
 			from (
-				select hb.id from public.events hb
-				where hb.payload->>'id' = a.id::text and hb.type = 'ask.handed_back'
-					and hb.created_at <= ` + cut + `
-				order by hb.id desc limit 1
+				select ev.id from (` + askEvents("a.id") + `) ev
+				where ev.type = 'ask.handed_back' and ev.created_at <= ` + cut + `
+				order by ev.id desc limit 1
 			) h
 			cross join lateral (
 				select ce.payload from public.comments c
-				cross join lateral (` + commentCreatedEvent("c", "ce", "") + `) ce
+				cross join lateral (` + commentCreatedEvent("c", "") + `) ce
 				where c.ask_id = a.id and ce.id < h.id
 				order by ce.id desc limit 1
 			) r
@@ -207,11 +235,41 @@ func asksShadow(cut string) string {
 		null::text as node_address
 	from public.asks a
 	cross join lateral (
-		select e.payload from public.events e
-		where e.payload->>'id' = a.id::text and e.type in ` + askStateList + `
-			and e.created_at <= ` + cut + `
-		order by e.id desc limit 1
+		select ev.payload from (` + askEvents("a.id") + `) ev
+		where ev.created_at <= ` + cut + `
+		order by ev.id desc limit 1
 	) s`
+}
+
+// AskUnchangedAfter is the SQL test that the newest state event (askStateTypes) of the ask whose
+// present row the alias ask names is the same at the cut cut (a timestamptz literal) as now: the
+// ask has a state event at or before the cut, which the asks shadow requires of an ask at the
+// cut, and none after it. It is false for an ask with no state event, which the shadow holds at no
+// cut. Where it holds, the newest state event at the cut (s) is the ask's newest of all, so each
+// column the shadow takes from a payload is that event's, and each other column the row's own,
+// but handed_back_reply_id, which the shadow reads from the ask's thread as its newest hand-back
+// recorded it.
+//
+// It does not make the whole present row the ask at the cut: the row keeps an answer that the
+// shadow lays aside with the node's state (answer and resolution), the restore of a decided
+// wording writes the question and the options with no event (AsksWordingUnknownStatement), and a
+// migration filled in approvals with no event. A reader that takes columns of the present row in
+// place of the shadow's where this holds says why each column it takes is the newest payload's
+// (api's searchAsOfRowThen).
+//
+// It reads the ask's state events through events_ask_state alone, one probe of the ask's id, and
+// tests their times with bool_and (CommentUnchangedAfter says why). `e.created_at > '-infinity'`
+// holds of every event: a comparison of created_at in the where clause is what proves the index's
+// predicate `created_at is not null` to the planner (migration 20261120004316). With
+// `created_at is not null` written in its place, PostgreSQL 18.7 dropped that test of a column
+// that is not null and read all of events for each ask, 611 blocks for each ask of
+// TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent's corpus; and a probe that compared
+// created_at with the cut itself, for an event after it, was read through events_created_at, every
+// event after the cut for each ask.
+func AskUnchangedAfter(ask, cut string) string {
+	return `coalesce((select bool_and(e.created_at <= ` + cut + `)
+		from public.events e
+		where e.payload->>'id' = ` + ask + `.id::text and e.type in ` + askStateList + ` and e.created_at > '-infinity'), false)`
 }
 
 // askFollowersShadow is decision 2's ask_followers: of each ask, the sessions that followed it at
@@ -234,21 +292,19 @@ func askFollowersShadow(cut string) string {
 			select w.session_id, w.follows, w.id, w.created_at,
 				coalesce(max(w.id) filter (where not w.follows) over (partition by w.session_id), 0) as left_at
 			from (
-				select e.payload->'author'->>'id' as session_id, true as follows, e.id, e.created_at
-				from public.events e
-				where e.payload->>'id' = a.id::text and e.type = 'ask.opened'
-					and e.created_at <= ` + cut + `
-					and e.payload->'author'->>'kind' = 'session'
+				select ev.payload->'author'->>'id' as session_id, true as follows, ev.id, ev.created_at
+				from (` + askEvents("a.id") + `) ev
+				where ev.type = 'ask.opened' and ev.created_at <= ` + cut + `
+					and ev.payload->'author'->>'kind' = 'session'
 				union all
 				select e.payload->'author'->>'id', true, e.id, e.created_at
 				from public.comments c
-				cross join lateral (` + commentCreatedEvent("c", "e", cut) + `) e
+				cross join lateral (` + commentCreatedEvent("c", cut) + `) e
 				where c.ask_id = a.id and e.payload->'author'->>'kind' = 'session'
 				union all
-				select e.payload->>'session_id', e.type = 'ask.follower_added', e.id, e.created_at
-				from public.events e
-				where e.type in ` + askFollowerList + `
-					and e.payload->>'ask_id' = a.id::text and e.created_at <= ` + cut + `
+				select ev.payload->>'session_id', ev.type = 'ask.follower_added', ev.id, ev.created_at
+				from (` + ownEvents("ask_id", "a.id", askFollowerList, false) + `) ev
+				where ev.created_at <= ` + cut + `
 			) w
 			where coalesce(w.session_id, '') <> ''
 		) v
@@ -267,17 +323,17 @@ var askFollowerTypes = []string{"ask.follower_added", "ask.follower_removed"}
 // from, in the order of the predicate of events_ask_follower.
 func AskFollowerTypes() []string { return slices.Clone(askFollowerTypes) }
 
-// commentCreatedEvent is the event that created the comment aliased comment, under the alias
-// event: its id, its created_at and its payload, read by the comment's id in their payload
-// (events_comment_state), at or before cut when cut is not empty. It is one row, for a lateral
-// join: PostgreSQL keeps no statistics of payload->>'id', and a plain join of the comments to
-// their events it plans as a hash of every comment.created.
-func commentCreatedEvent(comment, event, cut string) string {
+// commentCreatedEvent is the event that created the comment aliased comment: its id, its
+// created_at and its payload, read by the comment's id in their payload (postEvents), at or
+// before cut when cut is not empty, the time tested, the order and the limit outside that read. It
+// is one row, for a lateral join: PostgreSQL keeps no statistics of payload->>'id', and a plain
+// join of the comments to their events it plans as a hash of every comment.created.
+func commentCreatedEvent(comment, cut string) string {
 	bound := ""
 	if cut != "" {
-		bound = " and " + event + ".created_at <= " + cut
+		bound = `
+					where ce.created_at <= ` + cut
 	}
-	return `select ` + event + `.id, ` + event + `.created_at, ` + event + `.payload from public.events ` + event + `
-					where ` + event + `.payload->>'id' = ` + comment + `.id::text and ` + event + `.type in ` + commentCreatedList + bound + `
-					order by ` + event + `.id limit 1`
+	return `select ce.id, ce.created_at, ce.payload from (` + postEvents(comment+".id", commentCreatedList) + `) ce` + bound + `
+					order by ce.id limit 1`
 }
