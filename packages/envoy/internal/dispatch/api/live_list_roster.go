@@ -10,14 +10,13 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// The roster refresher (INFRA-7334): while a process holds a list view whose rows the listener's
-// session list moves, one refresher on that process reads the stored listener answer
-// (readRouteRoster) each time that answer reaches routeRosterTTL by its own sent_at - exactly when
-// a read finds it stale and fetches the listener's list again - so it reads an answer at most
-// that old, and an answer another process fetched serves it as it serves every read
-// (fetchRouteRoster). Where the process reads no stored answer (rosterStored off) it reads every
-// routeRosterTTL on its own clock. A process with no listener configured has no roster to read
-// and starts no refresher.
+// The roster refresher: while a process holds a list view whose rows the listener's session list
+// moves, one refresher on that process reads the stored listener answer (readRouteRoster) each
+// time that answer reaches routeRosterTTL by its own sent_at - exactly when a read finds it stale
+// and fetches the listener's list again - so it reads an answer at most that old, and an answer
+// another process fetched serves it as it serves every read (fetchRouteRoster). Where the process
+// reads no stored answer (rosterStored off) it reads every routeRosterTTL on its own clock. A
+// process with no listener configured has no roster to read and starts no refresher.
 //
 // An agents view starts it and takes its rows from it (live_list_agents.go): the refresher builds
 // the state rows of each answer it reads once (rosterAnswer), and marks each agents view a change

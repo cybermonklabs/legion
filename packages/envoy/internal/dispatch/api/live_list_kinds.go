@@ -7,12 +7,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The list views beside the delivery views (INFRA-7334): the sessions a page draws, or every
-// session, as GET /api/v1/agents/states and GET /api/v1/agents answer them (live_list_agents.go);
-// the reader's own credential requests, as GET /api/v1/credential-requests answers them; and the
-// Inbox, as GET /api/v1/inbox answers it. A credential_requests or inbox view names its kind and
-// nothing else, and an agents view its scope and whether it names seen. Each is answered in the
-// delivery views' frames (a DeliveryLiveSnapshot, then DeliveryLiveDeltas), and is resumed with a
+// The list views beside the delivery views: the sessions a page draws, or every session, as GET
+// /api/v1/agents/states and GET /api/v1/agents answer them (live_list_agents.go); the reader's own
+// credential requests, as GET /api/v1/credential-requests answers them; and the Inbox, as GET
+// /api/v1/inbox answers it. A credential_requests or inbox view names its kind and nothing else,
+// and an agents view its scope and whether it names seen. Each is answered in the delivery views'
+// frames (a DeliveryLiveSnapshot, then DeliveryLiveDeltas), and is resumed with a
 // DeliveryLiveResume.
 const (
 	agentsLiveView             = "agents"

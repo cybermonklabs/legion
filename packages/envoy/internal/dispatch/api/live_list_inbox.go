@@ -12,14 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The inbox list view (INFRA-7334): the reader's Inbox, as GET /api/v1/inbox answers it to that
-// reader with the display trees on (Dispatch-Trees: 1, as the browser asks), held to what the
-// reader may see (access.ItemOwnerClause over each ask's issue and document, which the route does
-// not bind yet), its first rows whole up to the bound (listInboxBound, s.listInboxBound) and the
-// count of every row. Its read is the route's (readInbox): one statement numbers every listed
-// row in the Inbox's order, the rows within the bound come whole, and each row past it brings its
-// id, issue, document and project alone; the details, threads and trees are read for the rows
-// within the bound only.
+// The inbox list view: the reader's Inbox, as GET /api/v1/inbox answers it to that reader with the
+// display trees on (Dispatch-Trees: 1, as the browser asks), held to what the reader may see
+// (access.ItemOwnerClause over each ask's issue and document, which the route does not bind), its
+// first rows whole up to the bound (listInboxBound, s.listInboxBound) and the count of every row.
+// Its read is the route's (readInbox): one statement numbers every listed row in the Inbox's
+// order, the rows within the bound come whole, and each row past it brings its id, issue, document
+// and project alone; the details, threads and trees are read for the rows within the bound only.
 //
 // The view keeps five sets from every row it listed, within the bound and past it, and from its
 // reader (inboxViewState): the asks, the issues, the documents and the projects of its rows; the
@@ -32,7 +31,7 @@ import (
 // a view of the reader's new viewer (listKind.reresolve, moveViewers). A marked view reads no
 // sooner than listInboxFloor after its last read.
 
-// listInboxFloor is the least time from one read of an inbox view to its next (R4).
+// listInboxFloor is the least time from one read of an inbox view to its next.
 const listInboxFloor = 2 * time.Second
 
 // The rules by which an event marks an inbox view (inboxMarkRules, inboxTakesMark), each tested
@@ -45,16 +44,19 @@ const listInboxFloor = 2 * time.Second
 //     an event of an issue's document names in its place (events.Broker: one owner an event);
 //   - project-default: a move of the default assignee of a project a listed ask is in;
 //   - own-snooze: the reader's own snooze or un-snooze (askSnoozeEvent);
-//   - access: a change of what readers may see, which marks no view: the hub resolves each
-//     view's viewer again and moves each subscription whose viewer moved (listKind.reresolve);
 //   - none: no event of the type can move an Inbox row, for the reason its rule gives.
+//
+// Whatever its rule, an event whose reference change names an ask the view lists marks it, since
+// each row shows its ask's backlink count (referenced_by_count), and so does one whose reference
+// change cut asks past its limit, which may have moved any listed ask's count (listMark.Cited,
+// CitedCut). An access change (accessChanged) has no rule and marks no view: the hub resolves each
+// view's viewer again and moves each subscription whose viewer moved (listKind.reresolve).
 const (
 	inboxRuleAsk            = "ask"
 	inboxRuleIssue          = "issue"
 	inboxRuleDocument       = "document"
 	inboxRuleProjectDefault = "project-default"
 	inboxRuleOwnSnooze      = "own-snooze"
-	inboxRuleAccess         = "access"
 	inboxRuleNone           = "none"
 )
 
@@ -65,8 +67,8 @@ type inboxMarkRule struct {
 }
 
 // inboxMarkRules is the rule of every event type Dispatch writes (contracts.DispatchEventTypes,
-// TestEveryEventTypeHasAnInboxMarkRule), and of access_group.changed, which the access package
-// writes beside them. A type it does not name, one a newer build writes, marks every view.
+// TestEveryEventTypeHasAnInboxMarkRule) but the access changes (listAccessEvents). A type it does
+// not name, one a newer build writes, marks every view.
 var inboxMarkRules = map[string]inboxMarkRule{
 	"architecture.sync_failed":                  {inboxRuleNone, "a failed architecture sync writes no ask, issue or document"},
 	"architecture.synced":                       {inboxRuleNone, "an architecture sync records its project's components, which no Inbox row shows"},
@@ -120,10 +122,7 @@ var inboxMarkRules = map[string]inboxMarkRule{
 	"message.edited":                            {inboxRuleNone, "a message is no part of an Inbox row"},
 	"message.withdrawn":                         {inboxRuleNone, "a message is no part of an Inbox row"},
 	"priority.updated":                          {inboxRuleNone, "a priority of the priorities page is no issue's priority"},
-	"project.access_changed":                    {inboxRuleAccess, ""},
-	"access_group.changed":                      {inboxRuleAccess, ""},
 	"project.controller_changed":                {inboxRuleNone, "a project's controller is no part of an Inbox row"},
-	"project.created":                           {inboxRuleAccess, ""},
 	"project.updated":                           {inboxRuleNone, "a project's name and settings are no part of an Inbox row; its default assignee has an event of its own"},
 	"result.recorded":                           {inboxRuleNone, "a check result is no part of an Inbox row"},
 	"result.retracted":                          {inboxRuleNone, "a check result is no part of an Inbox row"},
@@ -153,7 +152,7 @@ func (s *server) inboxKind() listKind {
 		read:      s.readInboxView,
 		start:     s.rosterRefresher.start,
 		marks:     inboxTakesMark,
-		reresolve: inboxReresolves,
+		reresolve: accessChanged,
 	}
 }
 
@@ -179,7 +178,7 @@ func (s *server) readInboxView(ctx context.Context, view *listView) (listViewAns
 		return listViewAnswer{}, err
 	}
 	viewer := view.viewer
-	listing, err := s.readInbox(ctx, caller, inboxRead{trees: true, bound: s.listInboxBound(), viewer: &viewer})
+	listing, err := s.readInbox(ctx, caller, inboxRead{trees: true, view: &inboxViewRead{bound: s.listInboxBound(), viewer: viewer}})
 	if err != nil {
 		return listViewAnswer{}, err
 	}
@@ -201,15 +200,15 @@ type inboxViewState struct {
 	allSeen                           bool
 }
 
-// newInboxViewState is the state of an Inbox read for viewer that answered listing. A viewer sees
-// every project where it is the server's own, or where it is open and no project is private, so a
-// project made after it was resolved is one it sees too.
+// newInboxViewState is the state of an Inbox read for viewer that answered listing. A viewer that
+// sees every project (model.Viewer.SeesEveryProject) sees a project made after it was resolved
+// too.
 func newInboxViewState(viewer model.Viewer, listing inboxListing) *inboxViewState {
 	state := &inboxViewState{
 		asks: map[string]struct{}{}, issues: map[string]struct{}{}, documents: map[string]struct{}{}, projects: map[string]struct{}{},
 		routes:  map[string]model.IssueRouteReach{},
 		sees:    map[string]struct{}{},
-		allSeen: viewer.All || (viewer.Open && !viewer.AnyPrivate),
+		allSeen: viewer.SeesEveryProject(),
 	}
 	add := func(set map[string]struct{}, key string) {
 		if key != "" {
@@ -244,24 +243,28 @@ func (state *inboxViewState) seen(project string) bool {
 }
 
 // inboxTakesMark is the inbox kind's marks: whether mark can move a row of view for its reader,
-// by the rule of mark's type (inboxMarkRules). The reader and viewer are fixed before its first
-// read, so another reader's snooze and a known event in an unseen project never need a read.
-// A dependency the last read did not list may be new to the running read: keep that mark for the
-// hub to test again against the completed read's sets, without waiting on the relay's intake.
+// by the rule of mark's type (inboxMarkRules), or by the asks its reference change names. The
+// reader and viewer are fixed before its first read, so another reader's snooze and a known event
+// in an unseen project never need a read. A dependency the last read did not list may be new to
+// the running read: keep that mark for the hub to test again against the completed read's sets,
+// without waiting on the relay's intake. A cited ask's project is not in the mark, so a citation
+// is kept whatever project its ask is in.
 func inboxTakesMark(view *listView, mark listMark) bool {
+	if accessChanged(mark) {
+		return false
+	}
 	rule, known := inboxMarkRules[mark.Type]
-	if !known {
+	if !known || mark.CitedCut {
 		return true
 	}
-	switch rule.rule {
-	case inboxRuleNone, inboxRuleAccess:
-		return false
-	case inboxRuleOwnSnooze:
-		return mark.Login == strings.TrimPrefix(view.reader, "person:") && changedHolds(mark.Changed, "snoozed")
-	}
 	state, _ := view.state.(*inboxViewState)
+	if state != nil && slices.ContainsFunc(mark.Cited, func(ask string) bool { return inboxSetHolds(state.asks, ask) }) {
+		return true
+	}
 	project, key, takes := mark.Project, "", false
 	switch rule.rule {
+	case inboxRuleOwnSnooze:
+		return mark.Login == strings.TrimPrefix(view.reader, "person:") && changedHolds(mark.Changed, "snoozed")
 	case inboxRuleAsk:
 		if mark.Type == "ask.opened" {
 			return inboxSeesProject(view, project)
@@ -293,7 +296,7 @@ func inboxTakesMark(view *listView, mark listMark) bool {
 	if takes {
 		return true
 	}
-	if key != "" && view.reading && !view.marked && inboxSeesProject(view, project) {
+	if view.reading && !view.marked && (len(mark.Cited) > 0 || (key != "" && inboxSeesProject(view, project))) {
 		view.pendingMarks = append(view.pendingMarks, mark)
 	}
 	return false
@@ -305,13 +308,7 @@ func inboxSeesProject(view *listView, project string) bool {
 	if state, _ := view.state.(*inboxViewState); state != nil {
 		return state.seen(project)
 	}
-	viewer := view.viewer
-	return project == "" || viewer.All || (viewer.Open && !viewer.AnyPrivate) || slices.Contains(viewer.Sees, project)
-}
-
-// inboxReresolves is the inbox kind's reresolve: a mark of an access change (the rule access).
-func inboxReresolves(mark listMark) bool {
-	return inboxMarkRules[mark.Type].rule == inboxRuleAccess
+	return project == "" || view.viewer.SeesEveryProject() || slices.Contains(view.viewer.Sees, project)
 }
 
 // inboxSetHolds reports whether set holds key, which an empty key, an event that names none, never

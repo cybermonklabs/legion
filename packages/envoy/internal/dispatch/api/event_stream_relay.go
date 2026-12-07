@@ -166,8 +166,12 @@ type relayedEvent struct {
 // Ask is the ask the event names: an ask event's own id (payload `id`), else the payload's
 // `ask_id`, which a follower's ask event, whose payload holds no `id`, names it by too. Changed is
 // the payload's `changed` as JSON, nil where it has none; Login and PayloadProject are the
-// payload's `login` and `project` as text. Each payload field reads as Postgres' ->> reads it, so
-// a mark the read ahead read and one the ordered feed built from the event are the same mark.
+// payload's `login` and `project` as text. Cited is the asks the event's reference change names
+// (each entry of the payload's references_changed of kind ask, by its id, nil for none), whose
+// backlink count the write moved; CitedCut is whether that change cut asks past its limit
+// (references_changed_truncated_kinds names ask), so that it names fewer than it moved. Each
+// payload field reads as Postgres' ->> reads it, so a mark the read ahead read and one the
+// ordered feed built from the event are the same mark.
 type listMark struct {
 	ID                 int64
 	Type               string
@@ -180,6 +184,21 @@ type listMark struct {
 	Ask                      string
 	Changed                  json.RawMessage
 	Login, PayloadProject    string
+	Cited                    []string
+	CitedCut                 bool
+}
+
+// listAccessEvents are the event types that can move what a reader may see: a change of a
+// project's visibility or access list, a change of an access group's members, which the access
+// package writes, and a new project, which joins what every reader it reaches sees. A list kind
+// whose views hold their reader's viewer resolves each subscription's viewer again on one
+// (listKind.reresolve).
+var listAccessEvents = []string{"project.access_changed", "access_group.changed", "project.created"}
+
+// accessChanged reports whether mark is of an event that can move what a reader may see
+// (listAccessEvents).
+func accessChanged(mark listMark) bool {
+	return slices.Contains(listAccessEvents, mark.Type)
 }
 
 // relayReadAhead is one generation's read ahead of the safe horizon, for its mark subscriptions
@@ -192,54 +211,67 @@ type listMark struct {
 //
 // on is set while a mark subscription stands; mark is M, the highest id it read ahead, which
 // starts at the generation's cursor; gaps is H, the open gaps: ids above the cursor and below M
-// that no read ahead found, oldest first, at most the open gap limit (server.listOpenGapLimit),
-// past which the oldest is dropped and its event is marked by the ordered feed when the horizon
-// passes it; marked is the ids above the cursor that it marked, each dropped as the ordered feed
-// publishes it. The generation's read goroutine alone touches it (run, and publish under it), and
-// it ends with the generation, so a reset of the log (resetCursor) starts it again from the next
-// generation's cursor.
+// that no read ahead found, oldest first, at most the open gap limit (server.listOpenGapLimit,
+// 1,000), past which the oldest is dropped and its event is marked by the ordered feed when the
+// horizon passes it; marked is the ids above the cursor that it marked, in id order, each kept
+// until the ordered feed passes it, at most the marked limit (eventStreamRelay.markedLimit,
+// listMarkedLimit), past which the lowest is dropped and its event is marked a second time by
+// the ordered feed, which a view reads as one more read. The generation's read goroutine alone
+// touches it (run, and publish under it), and it ends with the generation, so a reset of the log
+// (resetCursor) starts it again from the next generation's cursor.
 type relayReadAhead struct {
 	on     bool
 	mark   int64
 	gaps   []int64
-	marked map[int64]struct{}
+	marked []int64
 }
 
-// passed drops every gap at or below through, an id the ordered feed has passed: each was either
-// published, and marked then, or never committed.
+// listMarkedLimit is how many marked ids the read ahead keeps (relayReadAhead.marked): ten
+// read-ahead pages, 80 KB of ids. Each id it keeps is an event the read ahead marked above the
+// horizon, so they mount only while an event write holds the horizon back, one for each event
+// committed meanwhile; a burst that a moment's hold catches fits whole.
+const listMarkedLimit = 10 * maxEventReplay
+
+// passed drops every gap and every marked id at or below through, an id the ordered feed has
+// passed: each gap was either published, and marked then, or never committed, and each marked id
+// was published and skipped (skip).
 func (ahead *relayReadAhead) passed(through int64) {
 	if cut, _ := slices.BinarySearch(ahead.gaps, through+1); cut > 0 {
 		ahead.gaps = slices.Delete(ahead.gaps, 0, cut)
 	}
+	if cut, _ := slices.BinarySearch(ahead.marked, through+1); cut > 0 {
+		ahead.marked = slices.Delete(ahead.marked, 0, cut)
+	}
 }
 
-// skip reports whether the read ahead marked id, which the ordered feed then marks no more, and
-// forgets it, since the ordered feed publishes each id once.
+// skip reports whether the read ahead marked id, which the ordered feed then marks no more. The
+// ordered feed publishes each id once, and passed forgets it once the feed has passed it.
 func (ahead *relayReadAhead) skip(id int64) bool {
-	if _, marked := ahead.marked[id]; marked {
-		delete(ahead.marked, id)
-		return true
-	}
-	return false
+	_, marked := slices.BinarySearch(ahead.marked, id)
+	return marked
 }
 
 // take records found, the rows one read ahead read in id order, as marked: each gap it found
 // leaves gaps, every id above mark below the highest it found that it did not find joins them,
-// and mark moves to that highest id. Past limit the oldest gaps are dropped, and take answers how
-// many; a run of missing ids longer than limit adds only its newest limit.
-func (ahead *relayReadAhead) take(found []listMark, limit int64) (dropped int64) {
+// and mark moves to that highest id. Past gapLimit the oldest gaps are dropped, and past
+// markedLimit the lowest marked ids; take answers how many of each. A run of missing ids longer
+// than gapLimit adds only its newest gapLimit.
+func (ahead *relayReadAhead) take(found []listMark, gapLimit, markedLimit int64) (gapsDropped, markedDropped int64) {
 	filled := map[int64]bool{}
 	next := ahead.mark + 1
 	for _, row := range found {
-		ahead.marked[row.ID] = struct{}{}
 		if row.ID <= ahead.mark {
+			// A gap it found: every id marked so far is at or below mark, and none is this one.
+			at, _ := slices.BinarySearch(ahead.marked, row.ID)
+			ahead.marked = slices.Insert(ahead.marked, at, row.ID)
 			filled[row.ID] = true
 			continue
 		}
+		ahead.marked = append(ahead.marked, row.ID)
 		from := next
-		if missing := row.ID - next; missing > limit {
-			dropped += missing - limit
-			from = row.ID - limit
+		if missing := row.ID - next; missing > gapLimit {
+			gapsDropped += missing - gapLimit
+			from = row.ID - gapLimit
 		}
 		for id := from; id < row.ID; id++ {
 			ahead.gaps = append(ahead.gaps, id)
@@ -250,11 +282,15 @@ func (ahead *relayReadAhead) take(found []listMark, limit int64) (dropped int64)
 		ahead.gaps = slices.DeleteFunc(ahead.gaps, func(id int64) bool { return filled[id] })
 	}
 	ahead.mark = max(ahead.mark, next-1)
-	if over := int64(len(ahead.gaps)) - limit; over > 0 {
-		dropped += over
+	if over := int64(len(ahead.gaps)) - gapLimit; over > 0 {
+		gapsDropped += over
 		ahead.gaps = slices.Delete(ahead.gaps, 0, int(over))
 	}
-	return dropped
+	if over := int64(len(ahead.marked)) - markedLimit; over > 0 {
+		markedDropped = over
+		ahead.marked = slices.Delete(ahead.marked, 0, int(over))
+	}
+	return gapsDropped, markedDropped
 }
 
 // eventStreamRelay is the live source of every events subscription on this process (the event
@@ -287,6 +323,9 @@ type eventStreamRelay struct {
 	// gapFallback is the first delay of a held gap's fallback re-read (eventGapReread.first);
 	// zero is eventRelayGapMin.
 	coalesce, gapFallback time.Duration
+	// markedLimit is how many marked ids the read ahead keeps (relayReadAhead.marked); zero is
+	// listMarkedLimit. A test lowers it before the relay's first subscription.
+	markedLimit int64
 	// clock is what the coalescing window, the retry's wait, the gap's fallback re-read and every
 	// wait of the relay's listener (pglisten.Listener.Clock: its LISTEN, its idle period, its ping,
 	// its close and its redial backoff) run on; nil is the real clock. A test sets a fake it moves,
@@ -746,7 +785,8 @@ func (r *eventStreamRelay) page(ctx context.Context, after int64, afterAt time.T
 
 // publish fans one page out to g's subscribers and moves g's cursor to its last event, under mu.
 // It hands the mark subscribers each event's mark but those the read ahead marked already, so
-// each event marks each of them once, and drops the gaps the page passed (relayReadAhead).
+// each event marks each of them once, and drops the gaps and the marked ids the page passed
+// (relayReadAhead).
 func (r *eventStreamRelay) publish(g *relayGeneration, page []relayedEvent) {
 	if len(page) == 0 {
 		return
@@ -793,7 +833,7 @@ func (r *eventStreamRelay) readAhead(ctx context.Context, g *relayGeneration, sa
 	r.server.listMarks.readAheadTurns.Add(1)
 	floor := max(cursor, safe)
 	if !ahead.on {
-		*ahead = relayReadAhead{on: true, mark: floor, marked: map[int64]struct{}{}}
+		*ahead = relayReadAhead{on: true, mark: floor}
 	}
 	ahead.mark = max(ahead.mark, floor)
 	ahead.passed(floor)
@@ -807,7 +847,9 @@ func (r *eventStreamRelay) readAhead(ctx context.Context, g *relayGeneration, sa
 	}
 	counters := r.server.listMarks
 	counters.rowsReadAhead.Add(int64(len(found)))
-	counters.gapsDropped.Add(ahead.take(found, r.server.listOpenGapLimit()))
+	gapsDropped, markedDropped := ahead.take(found, r.server.listOpenGapLimit(), cmp.Or(r.markedLimit, listMarkedLimit))
+	counters.gapsDropped.Add(gapsDropped)
+	counters.markedDropped.Add(markedDropped)
 	if len(found) == 0 {
 		return
 	}
@@ -840,7 +882,15 @@ func (s *server) readMarksAhead(ctx context.Context, mark int64, gaps []int64, c
 		select e.id, e.type, coalesce(e.actor->>'kind', ''), coalesce(e.actor->>'id', ''), e.seq,
 			coalesce(e.issue_key, ''), coalesce(e.artifact_id::text, ''), coalesce(e.project_key, i.project_key, ar.project_key, ''),
 			coalesce(case when e.type like 'ask.%' then nullif(e.payload->>'id', '') end, e.payload->>'ask_id', ''),
-			e.payload->'changed', coalesce(e.payload->>'login', ''), coalesce(e.payload->>'project', '')
+			e.payload->'changed', coalesce(e.payload->>'login', ''), coalesce(e.payload->>'project', ''),
+			(select array_agg(cited.entry->>'id' order by cited.place)
+				from jsonb_array_elements(case when jsonb_typeof(e.payload->'references_changed') = 'array'
+					then e.payload->'references_changed' end) with ordinality as cited (entry, place)
+				where cited.entry->>'kind' = 'ask' and cited.entry->>'id' <> ''),
+			exists (select 1
+				from jsonb_array_elements(case when jsonb_typeof(e.payload->'references_changed_truncated_kinds') = 'array'
+					then e.payload->'references_changed_truncated_kinds' end) as cut (kind)
+				where cut.kind #>> '{}' = 'ask')
 		from (
 			(select id from events where id > $1 order by id limit $2)
 			union all
@@ -861,7 +911,8 @@ func (s *server) readMarksAhead(ctx context.Context, mark int64, gaps []int64, c
 		var row listMark
 		var changed []byte
 		if err := rows.Scan(&row.ID, &row.Type, &row.ActorKind, &row.ActorID, &row.OwnerSeq,
-			&row.Issue, &row.Document, &row.Project, &row.Ask, &changed, &row.Login, &row.PayloadProject); err != nil {
+			&row.Issue, &row.Document, &row.Project, &row.Ask, &changed, &row.Login, &row.PayloadProject,
+			&row.Cited, &row.CitedCut); err != nil {
 			return nil, err
 		}
 		if changed != nil {
@@ -890,11 +941,13 @@ func markOf(event model.Event) listMark {
 		return mark
 	}
 	var payload struct {
-		ID      json.RawMessage `json:"id"`
-		AskID   json.RawMessage `json:"ask_id"`
-		Changed json.RawMessage `json:"changed"`
-		Login   json.RawMessage `json:"login"`
-		Project json.RawMessage `json:"project"`
+		ID         json.RawMessage `json:"id"`
+		AskID      json.RawMessage `json:"ask_id"`
+		Changed    json.RawMessage `json:"changed"`
+		Login      json.RawMessage `json:"login"`
+		Project    json.RawMessage `json:"project"`
+		References json.RawMessage `json:"references_changed"`
+		CutKinds   json.RawMessage `json:"references_changed_truncated_kinds"`
 	}
 	if json.Unmarshal(raw, &payload) != nil {
 		return mark
@@ -907,7 +960,32 @@ func markOf(event model.Event) listMark {
 	}
 	mark.Changed = payload.Changed
 	mark.Login, mark.PayloadProject = jsonText(payload.Login), jsonText(payload.Project)
+	for _, element := range jsonElements(payload.References) {
+		var entry struct {
+			Kind json.RawMessage `json:"kind"`
+			ID   json.RawMessage `json:"id"`
+		}
+		if json.Unmarshal(element, &entry) != nil {
+			continue
+		}
+		if id := jsonText(entry.ID); jsonText(entry.Kind) == "ask" && id != "" {
+			mark.Cited = append(mark.Cited, id)
+		}
+	}
+	for _, kind := range jsonElements(payload.CutKinds) {
+		mark.CitedCut = mark.CitedCut || jsonText(kind) == "ask"
+	}
 	return mark
+}
+
+// jsonElements is the elements of raw where it is a JSON array, as jsonb_array_elements reads
+// them, and none for any other value.
+func jsonElements(raw json.RawMessage) []json.RawMessage {
+	var elements []json.RawMessage
+	if json.Unmarshal(raw, &elements) != nil {
+		return nil
+	}
+	return elements
 }
 
 // jsonText is a JSON value as Postgres' ->> reads it, where a missing value or null is empty: a
@@ -924,8 +1002,9 @@ func jsonText(raw json.RawMessage) string {
 }
 
 // The list marks' counters on /metrics: read-ahead turns and their bounded statements, the marks
-// handed on ahead or by the ordered feed, the rows read ahead, and the gaps dropped past the
-// limit, whose events the ordered feed marks once the horizon passes them.
+// handed on ahead or by the ordered feed, the rows read ahead, the gaps dropped past the limit,
+// whose events the ordered feed marks once the horizon passes them, and the marked ids dropped
+// past theirs, whose events the ordered feed marks a second time.
 const (
 	listReadAheadTurnsMetric      = "envoy_dispatch_list_read_ahead_turns_total"
 	listReadAheadStatementsMetric = "envoy_dispatch_list_read_ahead_statements_total"
@@ -933,12 +1012,14 @@ const (
 	listMarksAheadMetric          = "envoy_dispatch_list_marks_ahead_total"
 	listRowsReadAheadMetric       = "envoy_dispatch_list_rows_read_ahead_total"
 	listGapsDroppedMetric         = "envoy_dispatch_list_gaps_dropped_total"
+	listMarkedDroppedMetric       = "envoy_dispatch_list_marked_dropped_total"
 )
 
 // listMarkCounters are the relay's list mark counters; nil counters count nothing (metrics.Counter.Add).
 type listMarkCounters struct {
 	readAheadTurns, readAheadStatements, marksOrdered *metrics.Counter
 	marksAhead, rowsReadAhead, gapsDropped            *metrics.Counter
+	markedDropped                                     *metrics.Counter
 }
 
 // registerListMarkCounters adds the read ahead's counters to registry and answers them. A nil
@@ -960,6 +1041,8 @@ func registerListMarkCounters(registry *metrics.Registry) listMarkCounters {
 			"Rows of the event log the event stream relay read ahead of the safe horizon for the list views' marks."),
 		gapsDropped: registry.NewCounter(listGapsDroppedMetric,
 			"Open gaps the event stream relay's read ahead dropped past its limit; each such event is marked once the horizon passes it."),
+		markedDropped: registry.NewCounter(listMarkedDroppedMetric,
+			"Ids the event stream relay's read ahead marked and dropped past its limit; the ordered feed marks each such event a second time once the horizon passes it."),
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,12 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests of marks at commit (INFRA-7334): the event stream relay's read ahead of the safe
-// horizon for its mark subscriptions (relayReadAhead, subscribeMarks), the list hub's intake of
-// those marks (live_list_hub_marks.go), and the event-hold test hook (event_hold_hook.go). A mark
-// the read ahead hands out comes as its event commits, whatever older event write is open, so a
-// wait for one has no horizon to wait on (testwait); a wait for what the ordered feed publishes
-// waits on the horizon (horizontest), and only once every hold the test made is released.
+// The tests of marks at commit: the event stream relay's read ahead of the safe horizon for its
+// mark subscriptions (relayReadAhead, subscribeMarks), the list hub's intake of those marks
+// (live_list_hub_marks.go), and the event-hold test hook (event_hold_hook.go). A mark the read
+// ahead hands out comes as its event commits, whatever older event write is open, so a wait for
+// one has no horizon to wait on (testwait); a wait for what the ordered feed publishes waits on
+// the horizon (horizontest), and only once every hold the test made is released.
 
 // subscribeMarksOn subscribes to relay's mark feed, cancelled when the test ends if not before.
 func subscribeMarksOn(t *testing.T, relay *eventStreamRelay) relaySubscription {
@@ -462,6 +463,203 @@ func TestAGapPastTheLimitIsMarkedWhenTheHorizonPassesIt(t *testing.T) {
 	log.requireOnce(t, "the mark subscriber", low, high, above, fence)
 	if got := counterValue(t, registry, listGapsDroppedMetric); got != dropped+1 {
 		t.Errorf("the gaps dropped = %d at the end, want %d", got, dropped+1)
+	}
+}
+
+// Past the limit of the ids it marked, the read ahead drops the lowest and counts each on
+// /metrics, and the ordered feed marks each dropped id a second time once the horizon passes it:
+// with a limit of 3, five events committed while the horizon is held are each marked once as they
+// commit, the lowest two ids are dropped, and once the hold ends the ordered feed marks those two
+// again and the other three no more.
+func TestTheReadAheadDropsTheLowestMarkedIdsPastItsLimitAndCountsThem(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{metrics: registry})
+	const limit, count = 3, 5
+	served.eventRelay.markedLimit = limit
+	issue := createPlainIssue(t, handler, "TEST")
+	reads := reportRelayReads(served.eventRelay)
+	log := newMarkLog(subscribeMarksOn(t, served.eventRelay))
+	testwait.Receive(t, "the relay's initial LISTEN catch-up read, before the held commit", reads)
+	dropped := counterValue(t, registry, listMarkedDroppedMetric)
+
+	// An event writer that holds no id holds the horizon back from here until it ends, and opens
+	// no gap: the read ahead marks the five events, and the ordered feed publishes none of them.
+	release := holdEventLockWithoutAnID(t, database)
+	last := seedEvents(t, database, issue, count, 0)
+	first := last - count + 1
+	log.awaitAhead(t, last, "the last of five events committed while the horizon is held")
+	log.drain(t)
+	for id := first; id <= last; id++ {
+		log.requireOnce(t, "the mark subscriber while the horizon is held", id)
+	}
+	if got := counterValue(t, registry, listMarkedDroppedMetric) - dropped; got != count-limit {
+		t.Fatalf("the marked ids dropped = %d after %d marks past a limit of %d, want %d", got, count, limit, count-limit)
+	}
+	if published := relayPublished(served.eventRelay); published >= first {
+		t.Fatalf("the ordered feed published through %d while the hold stood, at or above the first event %d: the hold held nothing", published, first)
+	}
+
+	release()
+	horizontest.PollInProcess(t, "the ordered feed to pass the five events", database, func() bool {
+		return relayPublished(served.eventRelay) >= last
+	})
+	log.drain(t)
+	for id := first; id <= last; id++ {
+		want := 1
+		if id < first+count-limit {
+			want = 2
+		}
+		if got := log.counts[id]; got != want {
+			t.Errorf("event %d was marked %d times, want %d: the lowest %d of the ids marked ahead were dropped past the limit", id, got, want, count-limit)
+		}
+	}
+}
+
+// marksBothWays is the marks of every committed event above after, read both ways: as the ordered
+// feed builds them (markOf of each event the relay's page reads), in id order, and as the read
+// ahead reads them (readMarksAhead), by id. The page is read first, so the read ahead, a later
+// statement, reads every event the page holds, and maybe events that committed since.
+func marksBothWays(t *testing.T, served *server, database *store.Store, after int64) ([]listMark, map[int64]listMark) {
+	t.Helper()
+	var afterAt time.Time
+	if after > 0 {
+		if err := database.Pool.QueryRow(t.Context(), `select created_at from events where id = $1`, after).Scan(&afterAt); err != nil {
+			t.Fatalf("read the created_at of event %d: %v", after, err)
+		}
+	}
+	page, err := served.eventRelay.page(t.Context(), after, afterAt, newestCommittedEvent(t, database))
+	if err != nil {
+		t.Fatalf("read the ordered feed's page above event %d: %v", after, err)
+	}
+	ordered := make([]listMark, len(page))
+	for index, event := range page {
+		ordered[index] = markOf(event)
+	}
+	read, err := served.readMarksAhead(t.Context(), after, nil, 0, time.Time{})
+	if err != nil {
+		t.Fatalf("read the marks ahead above event %d: %v", after, err)
+	}
+	ahead := make(map[int64]listMark, len(read))
+	for _, mark := range read {
+		ahead[mark.ID] = mark
+	}
+	return ordered, ahead
+}
+
+// describeMark is mark with its changed as text.
+func describeMark(mark listMark) string {
+	return fmt.Sprintf("%+v (changed %s)", mark, mark.Changed)
+}
+
+// A mark the read ahead reads (readMarksAhead) is the mark the ordered feed builds of the same
+// event (markOf of the event the relay's page reads), field for field, for every event of a write
+// of each kind a list kind's rule reads: an ask event (its ask, its session actor, its issue and
+// project), a comment that names its ask (ask_id), an issue.updated (changed), a document's event
+// (its document, and its project through the document), the reader's snooze (login, changed), a
+// move of a project's default assignee (the payload's project), a reference change that names an
+// ask (cited), and one that cut asks past its limit, whose entries include shapes no write makes
+// (cut, and the asks ->> reads of them). Each row also holds the field it is about, so a field
+// both sides leave empty fails it.
+func TestAMarkReadAheadIsTheMarkTheOrderedFeedBuildsOfTheSameEvent(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	seedPeople(t, database, inboxReader, inboxOther)
+	createInboxProject(t, handler, "TEST", inboxReader)
+	issue := createInboxIssue(t, handler, inboxReader, map[string]any{"project": "TEST", "title": "Marked work"})
+	other := createInboxIssue(t, handler, inboxReader, map[string]any{"project": "TEST", "title": "Other work"})
+	document := createProjectDocument(t, handler, "TEST", "Design notes", "# Design notes\n")
+	const session = "session-0123456789abcdef"
+	future := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
+	// ask is the ask the first row opens, which the rows after it name when they run.
+	var ask string
+	as := func(t *testing.T, what, method, target string, body any, want int) {
+		t.Helper()
+		requireStatus(t, what, dispatchRequest(t, handler, method, target, body, inboxReader), want)
+	}
+	for _, row := range []struct {
+		name  string
+		write func(t *testing.T)
+		holds func(mark listMark) bool
+	}{
+		{"an ask event", func(t *testing.T) { ask = openAskAs(t, handler, issue, session, "Ship it?") },
+			func(mark listMark) bool {
+				return mark.Type == "ask.opened" && mark.Ask == ask && mark.ActorKind == "session" && mark.ActorID == session &&
+					mark.Issue == issue && mark.Project == "TEST"
+			}},
+		{"a comment that names its ask", func(t *testing.T) { replyToAskAs(t, handler, issue, ask, "session-replier", "A reply.") },
+			func(mark listMark) bool { return mark.Type == "comment.created" && mark.Ask == ask }},
+		{"an issue.updated", func(t *testing.T) {
+			as(t, "retitle the issue", http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"title": "Marked work, renamed"}, http.StatusOK)
+		}, func(mark listMark) bool { return mark.Type == "issue.updated" && changedHolds(mark.Changed, "title") }},
+		{"a document's event", func(t *testing.T) {
+			as(t, "rename the document", http.MethodPatch, "/api/v1/artifacts/"+document.ID, map[string]any{"name": "Design notes, renamed"}, http.StatusOK)
+		}, func(mark listMark) bool { return mark.Document == document.ID && mark.Project == "TEST" }},
+		{"the reader's snooze", func(t *testing.T) {
+			as(t, "snooze the ask", http.MethodPut, "/api/v1/me/asks/"+ask+"/snooze", map[string]any{"snoozed_until": future}, http.StatusOK)
+		}, func(mark listMark) bool {
+			return mark.Type == "user_state.updated" && mark.Login == inboxReader && changedHolds(mark.Changed, "snoozed")
+		}},
+		{"a move of a project's default assignee", func(t *testing.T) {
+			as(t, "move the default assignee", http.MethodPut, "/api/v1/projects/TEST/default-assignee", map[string]any{"assignee": inboxOther}, http.StatusOK)
+		}, func(mark listMark) bool {
+			return mark.Type == "settings.project_default_assignee.updated" && mark.PayloadProject == "TEST"
+		}},
+		{"a reference change that names an ask", func(t *testing.T) {
+			requireStatus(t, "cite the ask in a comment", sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+other+"/comments", map[string]any{
+				"body": "Waiting on dispatch://" + issue + "/ask/" + ask + ".", "actor": sessionActor(),
+			}), http.StatusCreated)
+		}, func(mark listMark) bool {
+			return mark.Type == "comment.created" && slices.Equal(mark.Cited, []string{ask}) && !mark.CitedCut
+		}},
+		{"a reference change that cut asks", func(t *testing.T) {
+			tx, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin the write of a cut reference change: %v", err)
+			}
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			if _, err := events.NewBroker().Append(t.Context(), tx, model.Event{
+				IssueKey: &other,
+				Type:     "test.references_cut",
+				Actor:    model.Actor{Kind: "session", ID: session},
+				Payload: map[string]any{
+					model.ReferencesChangedKey: []any{
+						map[string]any{"kind": "issue", "id": other}, map[string]any{"kind": "ask", "id": "cited-ask"},
+						map[string]any{"kind": "ask"}, "stray", nil, map[string]any{"kind": "ask", "id": 7},
+					},
+					model.ReferencesChangedTruncatedKey:      true,
+					model.ReferencesChangedTruncatedKindsKey: []string{"issue", "ask"},
+				},
+			}); err != nil {
+				t.Fatalf("append a cut reference change: %v", err)
+			}
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatalf("commit a cut reference change: %v", err)
+			}
+		}, func(mark listMark) bool { return mark.CitedCut && slices.Equal(mark.Cited, []string{"cited-ask", "7"}) }},
+	} {
+		before := newestCommittedEvent(t, database)
+		row.write(t)
+		ordered, ahead := marksBothWays(t, served, database, before)
+		held := false
+		for _, mark := range ordered {
+			read, found := ahead[mark.ID]
+			if !found {
+				t.Errorf("%s: the read ahead read no mark of event %d, whose mark the ordered feed built as %s", row.name, mark.ID, describeMark(mark))
+				continue
+			}
+			if !reflect.DeepEqual(read, mark) {
+				t.Errorf("%s: the read ahead's mark is %s, the ordered feed's %s", row.name, describeMark(read), describeMark(mark))
+			}
+			held = held || (row.holds(read) && row.holds(mark))
+		}
+		if !held {
+			described := make([]string, len(ordered))
+			for index, mark := range ordered {
+				described[index] = describeMark(mark)
+			}
+			t.Errorf("%s: no mark of the write's events holds what the row is about: %s", row.name, strings.Join(described, "; "))
+		}
 	}
 }
 

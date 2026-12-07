@@ -105,6 +105,30 @@ var inboxListedAsks = askOpenOf("a") + `
 		  and (i.key is null or i.closed_at is null)
 		  and ($1 = '' or coalesce(i.project_key, ar.project_key) = $1)`
 
+// inboxSubjects is the head of both of readInbox's statements: `subjects`, the issues of the asks
+// the read can list (inboxListedAsks), and the priority walk that climbs from them
+// (refs.IssuePriorityTerms).
+var inboxSubjects = `
+		with recursive subjects as (
+			select distinct i.key
+			from asks a
+			join issues i on i.key = a.issue_key
+			left join artifacts ar on ar.id = a.artifact_id
+			where ` + inboxListedAsks + `
+		), ` + refs.IssuePriorityTerms
+
+// inboxOrder is the Inbox's order, which both of readInbox's statements read: the priority each
+// ask's issue resolves to, the turn rule descending, so 'human' (a person's turn) before 'agent',
+// the newest reply or, for none, the ask's own creation first, then the ask's id. waitingOn is how
+// the statement names the turn rule: the route's statement names askReadColumns' output column
+// waiting_on, since ORDER BY can name an output column only bare, never inside an expression such
+// as `waiting_on = 'agent'`, so the rule runs once a row; a window cannot name an output column at
+// all, so an inbox view's statement names the expression itself (waitingOnExpression).
+func inboxOrder(waitingOn string) string {
+	return refs.IssuePriorityResolved + ` asc nulls last, ` + waitingOn + ` desc,
+		         coalesce(lr.created_at, a.created_at) desc, a.id desc`
+}
+
 // listInbox is GET /api/v1/inbox: the caller's Inbox (readInbox), every row whole, with no access
 // clause and the display trees the request asked for.
 func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
@@ -131,17 +155,22 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 // inboxRead is what one read of the Inbox reads (readInbox): the route's filters - project, the
 // asks of one project, empty for every project's, and assigneeMode and assigneeLogin, as
 // inboxAssigneeFilter answers ?assignee= - whether the rows carry their display trees, and, for
-// an inbox view (live_list_inbox.go), its bound and its viewer.
+// an inbox view (live_list_inbox.go), view. Nil view is the route's read, which answers every row
+// whole and binds no access clause.
 type inboxRead struct {
 	project, assigneeMode, assigneeLogin string
 	trees                                bool
-	// bound, above 0, is how many rows the read answers whole: each row past it brings its id,
-	// issue, document and project alone (inboxListing.listed). 0, the route's read, answers every
-	// row whole.
-	bound int64
-	// viewer, when set, holds the rows to what it may see: access.ItemOwnerClause over each ask's
-	// issue and document. Nil, the route's read, binds no clause.
-	viewer *model.Viewer
+	view                                 *inboxViewRead
+}
+
+// inboxViewRead is what an inbox view's read adds to the route's (inboxBoundedStatement): bound,
+// how many rows it answers whole, each row past it bringing its id, issue, document and project
+// alone (inboxListing.listed), and viewer, which holds the rows to what it may see
+// (access.ItemOwnerClause over each ask's issue and document). The two come together, so no read
+// binds a viewer without a bound or a bound without a viewer's clause.
+type inboxViewRead struct {
+	bound  int64
+	viewer model.Viewer
 }
 
 // inboxListing is what readInbox answers: asks, the rows it answered whole, in the Inbox's order,
@@ -158,13 +187,9 @@ type inboxListedAsk struct {
 	id, issue, document, project string
 }
 
-// readInbox reads caller's Inbox as read asks: the route's answer when read names no bound and no
-// viewer, and an inbox view's rows when it names both.
+// readInbox reads caller's Inbox as read asks: the route's answer when read names no view, and an
+// inbox view's rows when it names one.
 func (s *server) readInbox(ctx context.Context, caller model.Actor, read inboxRead) (inboxListing, error) {
-	// waiting_on is askReadColumns' alias for the turn rule, 'human' or 'agent' on an open ask, so
-	// sorting it descending puts the human's turn first. ORDER BY can name an output column only
-	// bare, never inside an expression such as `waiting_on = 'agent'`, so the rule runs once a row.
-	//
 	// ?assignee= filters on the person the ask waits on (askedOfPersonExpression), not on the
 	// issue's assignee: an ask handed to somebody is in that person's list and out of the
 	// assignee's, and an ask on an issue nobody holds is in the list of the person its project
@@ -183,8 +208,8 @@ func (s *server) readInbox(ctx context.Context, caller model.Actor, read inboxRe
 	//
 	// The rows are ordered by the priority each ask's issue resolves to (refs.IssuePriorityTerms:
 	// its own, else the nearest issue's above it), so an ask on a child that takes P0 from a parent
-	// stands with the P0 asks. `subjects` is the issues of the asks this read can list
-	// (inboxListedAsks), so the walk climbs once for the page rather than once per row, and from no
+	// stands with the P0 asks (inboxOrder). `subjects` is the issues of the asks this read can list
+	// (inboxSubjects), so the walk climbs once for the page rather than once per row, and from no
 	// issue the read cannot answer.
 	//
 	// At a cut the inbox applies the same rule to the records at the cut (decision 10 of
@@ -203,30 +228,27 @@ func (s *server) readInbox(ctx context.Context, caller model.Actor, read inboxRe
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $`+strconv.Itoa(len(args))
 	}
-	var statement string
-	if read.bound > 0 {
-		statement = inboxBoundedStatement(&args, read, snoozeColumn, snoozeJoin)
-	} else {
-		statement = `
-		with recursive subjects as (
-			select distinct i.key
-			from asks a
-			join issues i on i.key = a.issue_key
-			left join artifacts ar on ar.id = a.artifact_id
-			where ` + inboxListedAsks + `
-		), ` + refs.IssuePriorityTerms + `
-		select ` + askReadColumns + `,
+	// The route's statement and an inbox view's (inboxBoundedStatement) share every part that
+	// decides which rows the Inbox lists, in which order and with which columns: the head
+	// (inboxSubjects), where, the filter of the listed asks and ?assignee=, row, each row's columns
+	// and joins, and the order (inboxOrder).
+	where := inboxListedAsks + `
+		  and ($2 = ''
+		       or ($2 = 'unassigned' and ` + askedOfPersonExpression + ` is null)
+		       or ($2 = 'login' and ` + askedOfPersonExpression + ` = $3))`
+	row := `select ` + askReadColumns + `,
 		       i.key, i.title, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
 		       ar.project_key, ar.slug, ar.name, ` + snoozeColumn + `
 		` + askReadFrom + `
-		` + refs.IssuePriorityJoin + snoozeJoin + `
-		where ` + inboxListedAsks + `
-		  and ($2 = ''
-		       or ($2 = 'unassigned' and ` + askedOfPersonExpression + ` is null)
-		       or ($2 = 'login' and ` + askedOfPersonExpression + ` = $3))
-		order by ` + refs.IssuePriorityResolved + ` asc nulls last, waiting_on desc,
-		         coalesce(lr.created_at, a.created_at) desc, a.id desc
-		`
+		` + refs.IssuePriorityJoin + snoozeJoin
+	var statement string
+	if read.view != nil {
+		statement = inboxBoundedStatement(&args, *read.view, where, row)
+	} else {
+		statement = inboxSubjects + `
+		` + row + `
+		where ` + where + `
+		order by ` + inboxOrder(`waiting_on`)
 	}
 	rows, err := s.deps.Store.Pool.Query(ctx, statement, args...)
 	if err != nil {
@@ -240,11 +262,11 @@ func (s *server) readInbox(ctx context.Context, caller model.Actor, read inboxRe
 	// at the first row past the bound and serves every row after it.
 	var listed inboxListedAsk
 	var keys, past []any
-	if read.bound > 0 {
+	if read.view != nil {
 		keys = []any{&listed.id, &listed.issue, &listed.document, &listed.project}
 	}
 	for place := int64(0); rows.Next(); place++ {
-		if read.bound > 0 && place >= read.bound {
+		if read.view != nil && place >= read.view.bound {
 			if past == nil {
 				past = make([]any, len(rows.FieldDescriptions()))
 				copy(past[len(past)-len(keys):], keys)
@@ -262,7 +284,7 @@ func (s *server) readInbox(ctx context.Context, caller model.Actor, read inboxRe
 		if err != nil {
 			return inboxListing{}, err
 		}
-		if read.bound > 0 {
+		if read.view != nil {
 			listing.listed = append(listing.listed, listed)
 		}
 		if atCut && read.assigneeMode != "" && scanned.WaitingOnPerson == "" {
@@ -316,49 +338,29 @@ func (s *server) readInbox(ctx context.Context, caller model.Actor, read inboxRe
 	return listing, nil
 }
 
-// inboxBoundedStatement is readInbox's one statement for a bounded read, binding what it adds to
-// args: `listed` numbers every row the route's statement lists, in its order, with its id, issue,
-// document and project, held to read's viewer (access.ItemOwnerClause over the ask's issue and its
-// own document) where read names one; each row within read's bound then reads every column the
-// route's statement reads, through a lateral join of the same reads, and each row past it reads
-// them all null, followed by its key columns alone. The order is the route's: `listed` cannot
-// order by the waiting_on output column, so it orders by the expression that column names.
-func inboxBoundedStatement(args *[]any, read inboxRead, snoozeColumn, snoozeJoin string) string {
-	clause := `true`
-	if read.viewer != nil {
-		*args = append(*args, access.VisibilityArgument(*read.viewer))
-		clause = access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$"+strconv.Itoa(len(*args)))
-	}
-	*args = append(*args, read.bound)
-	bound := "$" + strconv.Itoa(len(*args))
-	return `
-		with recursive subjects as (
-			select distinct i.key
-			from asks a
-			join issues i on i.key = a.issue_key
-			left join artifacts ar on ar.id = a.artifact_id
-			where ` + inboxListedAsks + `
-		), ` + refs.IssuePriorityTerms + `, listed as (
+// inboxBoundedStatement is readInbox's one statement for an inbox view, binding what it adds to
+// args, over where and row, the route's filter and each row's columns and joins (readInbox):
+// `listed` numbers every row the route's statement lists, in its order, with its id, issue,
+// document and project, held to view's viewer (access.ItemOwnerClause over the ask's issue and its
+// own document); each row within view's bound then reads every column the route's statement
+// reads, through a lateral join of row, and each row past it reads them all null, followed by its
+// key columns alone.
+func inboxBoundedStatement(args *[]any, view inboxViewRead, where, row string) string {
+	*args = append(*args, access.VisibilityArgument(view.viewer), view.bound)
+	viewer, bound := "$"+strconv.Itoa(len(*args)-1), "$"+strconv.Itoa(len(*args))
+	return inboxSubjects + `, listed as (
 			select a.id, coalesce(i.key, '') as issue_key, coalesce(a.artifact_id::text, '') as document_id,
 			       coalesce(i.project_key, ar.project_key, '') as project_key,
-			       row_number() over (order by ` + refs.IssuePriorityResolved + ` asc nulls last, (` + waitingOnExpression + `) desc,
-			                          coalesce(lr.created_at, a.created_at) desc, a.id desc) as place
+			       row_number() over (order by ` + inboxOrder(`(`+waitingOnExpression+`)`) + `) as place
 			` + askReadFrom + `
 			` + refs.IssuePriorityJoin + `
-			where ` + inboxListedAsks + `
-			  and ($2 = ''
-			       or ($2 = 'unassigned' and ` + askedOfPersonExpression + ` is null)
-			       or ($2 = 'login' and ` + askedOfPersonExpression + ` = $3))
-			  and ` + clause + `
+			where ` + where + `
+			  and ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", viewer) + `
 		)
 		select whole.*, listed.id::text, listed.issue_key, listed.document_id, listed.project_key
 		from listed
 		left join lateral (
-			select ` + askReadColumns + `,
-			       i.key, i.title, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
-			       ar.project_key, ar.slug, ar.name, ` + snoozeColumn + `
-			` + askReadFrom + `
-			` + refs.IssuePriorityJoin + snoozeJoin + `
+			` + row + `
 			where a.id = listed.id and listed.place <= ` + bound + `
 		) whole on true
 		order by listed.place

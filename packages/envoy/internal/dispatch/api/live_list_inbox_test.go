@@ -376,16 +376,21 @@ func TestAnInboxViewEqualsTheRouteForTheSameReader(t *testing.T) {
 	}
 }
 
-// Every event type Dispatch writes has exactly one rule of the inbox view's, and a rule none says
-// why no event of its type can move an Inbox row: a type added without a rule fails here, before
-// a view can miss its marks. No rule names a type Dispatch does not write.
+// Every event type Dispatch writes has exactly one rule of the inbox view's or is an access change
+// (listAccessEvents), and a rule none says why no event of its type can move an Inbox row: a type
+// added without a rule fails here, before a view can miss its marks. No rule names a type
+// Dispatch does not write, and no access change does but access_group.changed, which the access
+// package writes beside them.
 func TestEveryEventTypeHasAnInboxMarkRule(t *testing.T) {
 	t.Parallel()
-	rules := []string{inboxRuleAsk, inboxRuleIssue, inboxRuleDocument, inboxRuleProjectDefault, inboxRuleOwnSnooze, inboxRuleAccess, inboxRuleNone}
+	rules := []string{inboxRuleAsk, inboxRuleIssue, inboxRuleDocument, inboxRuleProjectDefault, inboxRuleOwnSnooze, inboxRuleNone}
 	for _, eventType := range contracts.DispatchEventTypes {
 		rule, ruled := inboxMarkRules[eventType]
+		if access := slices.Contains(listAccessEvents, eventType); ruled == access {
+			t.Errorf("%s has an inbox mark rule %t and is an access change %t, want exactly one", eventType, ruled, access)
+			continue
+		}
 		if !ruled {
-			t.Errorf("%s has no inbox mark rule", eventType)
 			continue
 		}
 		if !slices.Contains(rules, rule.rule) {
@@ -396,15 +401,21 @@ func TestEveryEventTypeHasAnInboxMarkRule(t *testing.T) {
 		}
 	}
 	for eventType := range inboxMarkRules {
-		if !slices.Contains(contracts.DispatchEventTypes, eventType) && eventType != "access_group.changed" {
+		if !slices.Contains(contracts.DispatchEventTypes, eventType) {
 			t.Errorf("an inbox mark rule names %s, which Dispatch does not write", eventType)
+		}
+	}
+	for _, eventType := range listAccessEvents {
+		if !slices.Contains(contracts.DispatchEventTypes, eventType) && eventType != "access_group.changed" {
+			t.Errorf("the access changes name %s, which Dispatch does not write", eventType)
 		}
 	}
 }
 
-// One reader's view reads again for an event that can move a row of it, in each of R4's cases and
-// by each rule, and for no other event: each row's write is a real write of the API, and the
-// reader's count of reads moves by 1 for a row that moves the view and by 0 for one that does not.
+// One reader's view reads again for an event that can move a row of it, by each rule and by a
+// citation of a listed ask, and for no other event: each row's write is a real write of the API,
+// and the reader's count of reads moves by 1 for a row that moves the view and by 0 for one that
+// does not.
 func TestAnInboxViewTakesAMarkOnlyForAnEventThatCanMoveItsRows(t *testing.T) {
 	t.Parallel()
 	rig := newInboxViewRig(t, testServerOptions{})
@@ -457,6 +468,21 @@ func TestAnInboxViewTakesAMarkOnlyForAnEventThatCanMoveItsRows(t *testing.T) {
 		{"a comment on an issue with no open ask", 0, func(t *testing.T) {
 			requireStatus(t, "comment on the issue", sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+quiet+"/comments", map[string]any{
 				"body": "A comment of its own.", "actor": sessionActor(),
+			}), http.StatusCreated)
+		}},
+		// A citation moves the cited ask's backlink count, which its row shows, whatever the
+		// citing event's own rule: neither write names the ask as its own ask_id.
+		{"a comment on another issue that cites a listed ask", 1, func(t *testing.T) {
+			requireStatus(t, "cite the ask in a comment", sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+quiet+"/comments", map[string]any{
+				"body": "Waiting on dispatch://" + child + "/ask/" + listed + ".", "actor": sessionActor(),
+			}), http.StatusCreated)
+		}},
+		{"a message on another issue that cites a listed ask", 1,
+			as(inboxReader, "cite the ask in a message", http.MethodPost, "/api/v1/issues/"+quiet+"/messages",
+				map[string]any{"body": "See dispatch://" + child + "/ask/" + listed + "."}, http.StatusCreated)},
+		{"a comment that cites a listed ask's issue and no ask", 0, func(t *testing.T) {
+			requireStatus(t, "cite the issue in a comment", sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+quiet+"/comments", map[string]any{
+				"body": "Related to dispatch://" + child + ".", "actor": sessionActor(),
 			}), http.StatusCreated)
 		}},
 		{"a title move of a listed ask's issue", 1,

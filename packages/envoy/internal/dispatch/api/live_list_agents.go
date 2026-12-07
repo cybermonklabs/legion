@@ -22,14 +22,14 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The agents list view (INFRA-7334): the state rows of INFRA-8052's states read (agentStateRow),
-// in two scopes. A scoped view names the query GET /api/v1/agents/states reads, the sessions and
-// the roles a page draws (`{"kind": "agents", "query": "id=…&role=…"}`), and holds the rows that
-// read answers for it: each session it names by id and each holder of a role it names, once. A
-// view of every session names `"all": true` and holds every row, at most listAgentsBound of them.
-// Either may name `"seen": true`, which adds the maps a full row of GET /api/v1/agents adds to a
-// state row, for the sessions of its rows alone (agentsLiveBody). The kind needs no person scope:
-// the agents reads serve any authenticated caller.
+// The agents list view: the rows of the states read (agentStateRow), in two scopes. A scoped view
+// names the query GET /api/v1/agents/states reads, the sessions and the roles a page draws
+// (`{"kind": "agents", "query": "id=…&role=…"}`), and holds the rows that read answers for it:
+// each session it names by id and each holder of a role it names, once. A view of every session
+// names `"all": true` and holds every row, at most listAgentsBound of them. Either may name
+// `"seen": true`, which adds the maps a full row of GET /api/v1/agents adds to a state row, for
+// the sessions of its rows alone (agentsLiveBody). The kind needs no person scope: the agents
+// reads serve any authenticated caller.
 //
 // Its rows come from the process's roster refresher (live_list_roster.go), which reads the stored
 // listener answer each time that answer is routeRosterTTL old and builds the state rows from each
@@ -60,7 +60,7 @@ import (
 // end, so the marks a view takes before its first read has ended are kept too.
 
 // listAgentsBound is how many rows an agents view of every session holds: about three times the
-// 1,580 sessions of 2026-12-05, and past it the first rows by session id and the total.
+// 1,580 sessions a deployment runs, and past it the first rows by session id and the total.
 const listAgentsBound = 5000
 
 // What an agents view's listener field says the listener's last answer was (agentsListenerOf).
@@ -88,7 +88,7 @@ func (s *server) agentsKind() listKind {
 		read:      s.readAgentsView,
 		start:     s.rosterRefresher.startAgents,
 		marks:     views.takesMark,
-		reresolve: inboxReresolves,
+		reresolve: accessChanged,
 		missed:    views.missed,
 	}
 }
@@ -449,8 +449,7 @@ func (views *agentsViews) of(view *listView) *agentsViewState {
 	if state := views.states[view]; state != nil {
 		return state
 	}
-	viewer := view.viewer
-	state := &agentsViewState{scope: agentsScopeOf(view.scope), everyone: viewer.All || (viewer.Open && !viewer.AnyPrivate)}
+	state := &agentsViewState{scope: agentsScopeOf(view.scope), everyone: view.viewer.SeesEveryProject()}
 	if view.ctx.Err() == nil {
 		views.states[view] = state
 	}
@@ -478,17 +477,17 @@ func (state *agentsViewState) holds(id string) bool {
 }
 
 // takesMark is the agents kind's marks, under the hub's lock: whether mark can move view for its
-// reader, keeping what the mark asks of its next read. An access change (by the Inbox's rules,
-// inboxReresolves) judges every session again. An event whose actor is a session of the view's
-// scope judges that session again and, for a seen view, reads its last_activity again; a view of
-// a viewer every session passes takes it only where it names seen. A seen view takes every ask
-// event, whose author's open_asks it reads again, and every close or reopen of an issue, whose
-// open asks' authors it reads again, since neither author is in the mark.
+// reader, keeping what the mark asks of its next read. An access change (accessChanged) judges
+// every session again. An event whose actor is a session of the view's scope judges that session
+// again and, for a seen view, reads its last_activity again; a view of a viewer every session
+// passes takes it only where it names seen. A seen view takes every ask event, whose author's
+// open_asks it reads again, and every close or reopen of an issue, whose open asks' authors it
+// reads again, since neither author is in the mark.
 func (views *agentsViews) takesMark(view *listView, mark listMark) bool {
 	state := views.of(view)
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	if inboxReresolves(mark) {
+	if accessChanged(mark) {
 		state.pending.rejudge = true
 		return true
 	}

@@ -312,6 +312,12 @@ type Viewer struct {
 	Lists           []string
 }
 
+// SeesEveryProject reports whether v sees every project, whatever Sees lists: the server's own
+// viewer, and an open viewer while no project is private.
+func (v Viewer) SeesEveryProject() bool {
+	return v.All || (v.Open && !v.AnyPrivate)
+}
+
 // ServerViewer is the server's own read of content that belongs to one owner, which each of its
 // uses gates per viewer where it leaves the server: it sees every project and every party.
 var ServerViewer = &Viewer{Open: true, All: true}
