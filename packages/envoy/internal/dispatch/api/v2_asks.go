@@ -681,10 +681,6 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where("a.id = any(" + read.argument(ids) + "::uuid[])")
 		state = cmp.Or(state, "all")
 	}
-	// The reader the rows' scopes name is resolved once the source is read, so a request the source
-	// answers (a malformed source, a refusal of the question map) resolves its caller once, above.
-	who := s.requestReader(r)
-	read.scopeFor = &who
 	if condition := askStateCondition(cmp.Or(state, "open"), true); condition != "" {
 		read.where(condition)
 	}
@@ -722,6 +718,11 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where("a.created_at < " + read.argument(*query.To))
 	}
 
+	// The reader the rows' scopes name is resolved here, once every refusal above has passed (the
+	// include, the source and its question map, the person waiting_on names): a request one of
+	// them refuses never reaches this lookup.
+	who := s.requestReader(r)
+	read.scopeFor = &who
 	answer := askListV2{}
 	var rows []askV2
 	var asOf time.Time

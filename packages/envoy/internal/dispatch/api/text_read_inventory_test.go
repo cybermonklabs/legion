@@ -177,8 +177,13 @@ type scopedRead struct {
 	kinds []string
 	// target is the request's path and query.
 	target func(f *scopedReadFixture) string
-	// status is the answer the read gives: 0 for 200, and 409 for a short id two items carry.
+	// status is the answer the read gives: 0 for 200, 409 for a short id two items carry, and for
+	// a refusal the status it refuses at.
 	status int
+	// refusal marks a read the route refuses with an answer that holds no stored text, an error's
+	// body: it is read for its status and its statements and round trips alone, and names no kind,
+	// no place of its texts and no text it must hold, since its answer holds none.
+	refusal bool
 	// texts are where the answer holds texts.
 	texts []scopedTextAt
 	// expect names the texts the answer must hold: the proof that the read reached the object
@@ -277,7 +282,8 @@ func scopedNames(names ...string) []string { return names }
 // scopedReadInventory is the inventory: every read that gives a page a comment's, an ask's or a
 // message's text, each form of it that selects its texts in a way of its own (a filter, a thread
 // page, a single record of each shape, a cut, a short id), and the /api/v2 sibling of each,
-// expanded into mounted routes. Each is read with and without `Dispatch-Trees: 1`.
+// expanded into mounted routes. Each is read with and without `Dispatch-Trees: 1`. A refusal whose
+// answer holds no text is a form too where the budget holds what it costs (scopedRead.refusal).
 // scopedReadForms lists the same pairs on its own, so a read left out of this table fails the
 // coverage step rather than shortening it.
 func scopedReadInventory() []scopedRead {
@@ -560,8 +566,10 @@ func scopedReadInventory() []scopedRead {
 			target: fixed("/api/v2/messages/" + scopedReadMessagePrefix), texts: scopedCandidates, expect: scopedNames("pm1", "pm2")},
 
 		// The Inbox: every open ask, the reader's own, one project's and the Inbox at a cut; its
-		// /api/v2 sibling lists the open asks with their threads, and refuses a source written as a
-		// short id two comments carry with their candidates.
+		// /api/v2 sibling lists the open asks with their threads, refuses a source written as a
+		// short id two comments carry with their candidates, and refuses a waiting_on naming a
+		// login nobody has signed in as (allowedLogin, 400 ASSIGNEE_NOT_ALLOWED) with an error's
+		// body, which holds no text.
 		{route: "/api/v1/inbox", kinds: askAndComment, target: fixed("/api/v1/inbox"), texts: scopedAskRows,
 			expect: scopedNames("aS", "aSr", "aD2", "aD2r", "aD3", "bq1", "bn1", "bn1a", "aP", "aPr", "bp1")},
 		{route: "/api/v1/inbox", form: "assigned to me", kinds: askAndComment, target: fixed("/api/v1/inbox?assignee=me"),
@@ -582,6 +590,8 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v2/asks", form: "a short source", kinds: comment, status: http.StatusConflict,
 			target: fixed("/api/v2/asks?source=comment:" + scopedReadCommentPrefix), texts: scopedCandidates,
 			expect: scopedNames("pc1", "pc2")},
+		{route: "/api/v2/asks", form: "waiting on a login nobody signed in as", status: http.StatusBadRequest, refusal: true,
+			target: fixed("/api/v2/asks?waiting_on=mallory")},
 
 		// The reader's own threads and answers.
 		{route: "/api/v1/me/replies", kinds: every(), target: fixed("/api/v1/me/replies"),
@@ -755,7 +765,8 @@ func scopedReadInventory() []scopedRead {
 }
 
 // scopedReadForms is the inventory's key on its own: each mounted route of the reads and the forms
-// of its request (scopedRead.form, "" for the plain one) that select texts in a way of their own.
+// of its request (scopedRead.form, "" for the plain one) that select texts in a way of their own,
+// or that the route refuses (scopedRead.refusal).
 // The coverage step fails on a pair here that no read of scopedReadInventory measures, and on a
 // read there that names a pair not here, so neither list can drop a read alone.
 var scopedReadForms = map[string][]string{
@@ -786,7 +797,7 @@ var scopedReadForms = map[string][]string{
 	"GET /api/v2/issues/{key}/messages":        {"", "an issue whose spec is reserved"},
 	"GET /api/v2/messages/{id}":                {"a thread on the spec", "a thread on a reserved spec", "with its blocks", "a short id"},
 	"GET /api/v1/inbox":                        {"", "assigned to me", "one project", "at a cut"},
-	"GET /api/v2/asks":                         {"", "open with threads", "waiting on me", "a short source"},
+	"GET /api/v2/asks":                         {"", "open with threads", "waiting on me", "a short source", "waiting on a login nobody signed in as"},
 	"GET /api/v1/me/replies":                   {"", "replies and agents", "every row of the Inbox"},
 	"GET /api/v2/me/threads":                   {"", "replies and agents"},
 	"GET /api/v1/me/answers":                   {""},
@@ -897,7 +908,13 @@ func requireScopedReadCoverage(t *testing.T, reads []scopedRead) {
 			t.Errorf("inventory read %s is listed twice", read.name())
 		}
 		measured[read.key()][read.form] = true
-		if len(read.kinds) == 0 || len(read.texts) == 0 || len(read.expect) == 0 {
+		switch {
+		case read.refusal:
+			if read.wantStatus() < http.StatusBadRequest || len(read.kinds) != 0 || len(read.texts) != 0 || len(read.expect) != 0 {
+				t.Errorf("inventory read %s is a refusal, whose answer holds no text: it answers a status of 400 or more "+
+					"and names no kind, no place of its texts and no text it must hold", read.name())
+			}
+		case len(read.kinds) == 0 || len(read.texts) == 0 || len(read.expect) == 0:
 			t.Errorf("inventory read %s names no kind, no place of its texts or no text it must hold", read.name())
 		}
 		for _, kind := range read.kinds {
