@@ -34,8 +34,6 @@ export function consumerDelivery(
 const PROJECT_REFUSAL_ERRORS = {
   topic_not_in_project: "no project",
   github_not_served: "no session at the edge follows a GitHub topic",
-  repository_not_in_project:
-    "the edge serves the GitHub events of its projects' repositories alone",
 } as const;
 
 /**
@@ -45,7 +43,7 @@ const PROJECT_REFUSAL_ERRORS = {
  */
 export function projectRefusal(
   refused: readonly string[],
-  reason: keyof typeof PROJECT_REFUSAL_ERRORS = "repository_not_in_project"
+  reason: keyof typeof PROJECT_REFUSAL_ERRORS = "topic_not_in_project"
 ): { readonly error: string; readonly reason: string; readonly refused: readonly string[] } {
   return { error: PROJECT_REFUSAL_ERRORS[reason], reason, refused };
 }

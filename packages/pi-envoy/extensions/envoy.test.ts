@@ -14699,10 +14699,11 @@ console.log(JSON.stringify(args));
   });
 
   // An edge listener refuses a whole registration that names a topic of no project of the
-  // session's token, naming each refused topic. The session drops exactly those, says which in
-  // the tool's answer, and its next heartbeat registers the rest rather than being refused again.
+  // session's token (a Slack, team or WhatsApp lane), 403 `topic_not_in_project`, naming each
+  // refused topic. The session drops exactly those, says which in the tool's answer, and its next
+  // heartbeat registers the rest rather than being refused again.
   test("a topic the edge refuses for the session's projects is dropped, named, and never registered again", async () => {
-    const refusedRoot = "notifications.github.acme.priv";
+    const refusedRoot = "notifications.slack.alerts";
     const registrations: string[][] = [];
     globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
@@ -14832,12 +14833,12 @@ console.log(JSON.stringify(args));
     }
   });
 
-  // The edge can start refusing a topic it accepted before, as when the broker's answer for the
-  // token's projects stops naming a repository: the heartbeat's registration is refused, the topic
-  // is dropped, and the session is told once, in its transcript, naming the topic and the edge's
-  // reason, rather than going on believing it follows it.
+  // The edge can start refusing a topic it accepted before, as when Dispatch's answer for the
+  // token stops naming a project: the heartbeat's registration is refused, the topic is dropped,
+  // and the session is told once, in its transcript, naming the topic and the edge's reason,
+  // rather than going on believing it follows it.
   test("a topic the edge refuses at a heartbeat is told to the session once, naming it and the reason", async () => {
-    const refusedRoot = "notifications.github.acme.priv";
+    const refusedRoot = "notifications.slack.alerts";
     let refusing = false;
     const registrations: string[][] = [];
     globalThis.fetch = standInFetch(async (input, init) => {
@@ -14898,7 +14899,7 @@ console.log(JSON.stringify(args));
 
       expect(told()).toHaveLength(1);
       expect(told()[0]).toContain(`${refusedRoot}, ${refusedRoot}.>`);
-      expect(told()[0]).toContain("repository_not_in_project");
+      expect(told()[0]).toContain("topic_not_in_project");
       expect(await followedTopics(fixture.tools, context)).not.toContain(`${refusedRoot}.>`);
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
@@ -14909,7 +14910,7 @@ console.log(JSON.stringify(args));
   // refuses, and both be refused. The topic stops being followed once, so the session is told of
   // it once, and the tool still names it, from its own registration's answer.
   test("two registrations refused the same topic at once tell the session once, and the tool still names it", async () => {
-    const refusedRoot = "notifications.github.acme.priv";
+    const refusedRoot = "notifications.slack.alerts";
     const held: (() => void)[] = [];
     globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());

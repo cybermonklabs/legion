@@ -149,42 +149,33 @@ test("a relay socket session dials the socket, and neither live view takes a sub
   expect(server.subs).toEqual([{ session: SESSION, subject: standInDeliverSubject(SESSION) }])
 })
 
-test("trades refused before the session starts are said on stderr once, and the socket opens once one succeeds", async () => {
+test("an open before the process names its session is said on stderr once, and the socket opens once the session is named", async () => {
   const server = startRelaySocketStandIn({ bearers: [RELAY_BEARER] })
   started.push(() => server.stop())
   const settings = await relaySettings(server)
   const { inbound } = settings
   if ("off" in inbound) throw new Error(`inbound is off: ${inbound.off}`)
-  if (!("relaySetting" in inbound)) throw new Error("inbound is not the relay socket")
-  let refusals = 2
-  const credential = inbound.relayCredential
-  const refusing = {
-    ...inbound,
-    relayCredential: {
-      ...credential,
-      headers: (...args: Parameters<typeof credential.headers>) => {
-        if (refusals > 0) {
-          refusals -= 1
-          return Promise.reject(new Error("the secrets broker refused the trade (fixture)"))
-        }
-        return credential.headers(...args)
-      },
-    },
-  }
   const warnings: string[] = []
-  const dialled = await dialChannelInbound(
-    refusing,
+  const told = () => warnings.filter((line) => line.startsWith("this session's relay socket"))
+  let session = ""
+  const dialling = dialChannelInbound(
+    inbound,
     settings.url,
-    () => SESSION,
+    () => session,
     "claude-envoy-channel-test",
     (text) => void warnings.push(text),
     undefined,
     AbortSignal.timeout(15_000),
   )
+  await waitFor(async () => told().length > 0, "the stderr line of the open for no session")
+  session = SESSION
+  const dialled = await dialling
   started.push(() => dialled.connection.close())
-  expect(refusals).toBe(0)
-  expect(warnings.filter((line) => line.includes("has no token"))).toEqual([
-    "this session's relay socket has no token: the secrets broker refused the trade (fixture); the session starts once a trade succeeds",
+  expect(server.upgrades.map((upgrade) => [upgrade.session, upgrade.status])).toEqual([
+    [SESSION, 101],
+  ])
+  expect(told()).toEqual([
+    "this session's relay socket could not be opened: this process names no session for its relay socket; the session starts once a socket opens",
   ])
 }, 30_000)
 

@@ -162,9 +162,24 @@ export function credentialDeadline(deadline: AbortSignal, deadlineMs: number): A
   return AbortSignal.any([deadline, AbortSignal.timeout(Math.ceil(deadlineMs - reserveMs))]);
 }
 
+/**
+ * A plain bearer's credential (`bearerCredential`): `Authorization: Bearer <token>` on every
+ * request, answered at once whatever the request, with no proof, and no token it could drop or
+ * trade for.
+ */
+export interface BearerCredential extends RequestCredential {
+  readonly scheme: "Bearer";
+  headers(
+    method?: string,
+    url?: string,
+    session?: string,
+    signal?: AbortSignal
+  ): Readonly<Record<string, string>>;
+}
+
 /** A plain bearer: the same `Authorization` header on every request, and no proof. The token is
  *  held, so every line this process prints is scrubbed of it. */
-export function bearerCredential(token: string): RequestCredential {
+export function bearerCredential(token: string): BearerCredential {
   holdSecret(token);
   return {
     scheme: "Bearer",

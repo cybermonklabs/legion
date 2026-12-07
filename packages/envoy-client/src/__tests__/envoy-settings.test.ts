@@ -841,17 +841,14 @@ describe("which inbound a session takes", () => {
       ),
       await settings({ ...pod(), ENVOY_INBOUND: "listener", ENVOY_TOKEN: token }),
     ];
-    const socket = "https://envoy.example/v1/sessions/ses_a/relay";
-    const relays = await Promise.all(
-      resolved.map(async ({ inbound }) =>
-        "relaySetting" in inbound
-          ? {
-              relaySetting: inbound.relaySetting,
-              scheme: inbound.relayCredential.scheme,
-              headers: await inbound.relayCredential.headers("GET", socket, "ses_a"),
-            }
-          : inbound
-      )
+    const relays = resolved.map(({ inbound }) =>
+      "relaySetting" in inbound
+        ? {
+            relaySetting: inbound.relaySetting,
+            scheme: inbound.relayCredential.scheme,
+            headers: inbound.relayCredential.headers(),
+          }
+        : inbound
     );
     const onBearer = (relaySetting: string) => ({
       relaySetting,

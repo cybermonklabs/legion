@@ -454,23 +454,23 @@ The listener reads a socket's frames one at a time and answers no `sub` it grant
 a WebSocket ping and resolves at its pong, after every `sub` before it is held; a flush whose
 socket closes or is replaced first rejects. The socket carries
 neither the connection probe nor the agent stream, so a host opens no live view over it, and the
-start notice says so. The listener closes an open socket by why: 4401 (the token lapsed) and 1012
-(it is stopping) open again at once however often they come, the first with a fresh trade; 4403
-(the token was revoked or no longer names what the socket was opened with) after 1 s doubling to a
-minute, with a fresh trade; 1013 (the broker or NATS cannot be asked) after 5 s doubling to a
-minute; 1001 and 1006 at once, then after 1 s doubling while they repeat; any other close, 1008
-included, after 1 s doubling (`relayReopenDelay`). An upgrade the listener refuses names its status
-in Bun's `error` event: 401 and 403 wait as 4403 does and trade a fresh token, 503 after a 1013
-goes on with the 1013's waits, and any other status, an upgrade not answered within 20 s, a
-listener that cannot be reached and a failed trade are tried again after 1 s doubling to a minute.
-Each cause doubles its own waits, and a socket open a minute starts them all afresh. Every other
-open presents the token in hand, with a fresh proof; a bearer is traded for nothing, and every open
-presents it as it is. A trade that failed is told to the session
-once per outage (`inboundUnavailable`), and so is a refusal of the session's own relay subject,
-at once: the host's hold of a registration that found no relay subject is for an open still
-being tried. The socket never ends an outage: the report is the
-host's, shared with its registrations, so only a registration the listener accepted ends it, and
-one follows every open. A repeated
+start notice says so. The edge closes an open socket by why: 1012 (it is stopping) opens again at
+once however often it comes; 4403 (`credential_refused`: Dispatch no longer accepts the token; or
+`session_not_bound`: another token or an in-house credential registered the session) after 1 s
+doubling to a minute; 1013 (`dispatch_unavailable`, `upstream_unavailable` or `nats_unavailable`:
+Dispatch, the listener the edge forwards to or NATS gave no answer; or `slow_consumer`: the
+session read slower than its frames came) after 5 s doubling to a minute; 1001 and 1006 at once,
+then after 1 s doubling while they repeat; any other close, 1008 included, after 1 s doubling
+(`relayReopenDelay`). An upgrade the edge refuses names its status in Bun's `error` event: 401 and
+403 wait as 4403 does, 503 after a 1013 goes on with the 1013's waits, and any other status, an
+upgrade not answered within 20 s, a listener that cannot be reached and an open for a process that
+names no session yet are tried again after 1 s doubling to a minute. Each cause doubles its own
+waits, and a socket open a minute starts them all afresh. Every open presents the same bearer, as
+it is. An open for a process that names no session is told to the session once per outage
+(`inboundUnavailable`), and so is a refusal of the session's own relay subject, at once: the
+host's hold of a registration that found no relay subject is for an open still being tried. The
+socket never ends an outage: the report is the host's, shared with its registrations, so only a
+registration the listener accepted ends it, and one follows every open. A repeated
 failure is logged once until its words change. Each reopen takes every live subscription again and
 reports `reconnect`, so the host registers a new epoch and the listener redelivers what it never
 acknowledged. A session on the socket is relayed no task frame (`TaskHeader`,
@@ -648,9 +648,8 @@ sent faster than the listener lets one session send: the message was not stored.
 holds a session to the projects of its token refuses a whole registration that names a topic it
 serves the session no message of: 403 `topic_not_in_project` for a topic of no project the token
 sees, and 403 `github_not_served` for a GitHub topic of a session at the edge, which follows none.
-Each names every refused topic as the registration carried it (`EnvoyApiError.refused`), and an
-edge listener of an earlier release answers the same for a GitHub topic of no repository of those
-projects, 403 `repository_not_in_project`: `registerWithRelay`
+Each names every refused topic as the registration carried it (`EnvoyApiError.refused`):
+`registerWithRelay`
 (`@legion/envoy-client/relay-registration`) has the host drop exactly those and tell the session
 which, once, with the reason (`drop`, worded by `refusedTopicsNoticeText`, which says for
 `github_not_served` that the listener serves the session no GitHub topic), logs one line naming
@@ -659,17 +658,7 @@ names only the topics the session still follows (`followed` is read again before
 unsubscribed while the registration waited is not put back, and the relay forgets only the
 refused topics (`ConsumerDelivery.unfollow`), so one another registration added meanwhile stays
 followed. Once the host's `stopping` answers true, a topic refusal drops nothing, tells nothing
-and sends nothing again, and a registration not yet sent is not sent. The 503
-`repositories_unknown` and 403 `token_not_admitted` of an edge listener of an earlier release
-drop nothing. The 503 `repositories_unknown` says that the edge could not
-read the repositories of the session's projects: it withholds the messages of the session's
-GitHub topics. Where the edge already held the session's registration, it keeps that registration
-and the session's consumer, so the session's other messages still reach it; where it held none,
-it creates none, and the session receives nothing until a registration is accepted. The client
-cannot tell which. So `inboundUnavailable` sorts it once into the kind `github_withheld`
-(`InboundOutageKind`) and hands the host that kind beside the message (`InboundOutage`), and
-`inboundUnavailableNoticeText` words it as "Envoy GitHub topics withheld", which says both cases,
-not as a session that receives nothing. Each host looks up the words of its own lines by the kind.
+and sends nothing again, and a registration not yet sent is not sent.
 
 ## envoy.json
 

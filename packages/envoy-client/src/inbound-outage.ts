@@ -1,6 +1,6 @@
 import { envoyNoticeText } from "./delivery-ledger";
 import { messageFor } from "./errors";
-import { EnvoyApiError, isBusUnanswered } from "./transport";
+import { isBusUnanswered } from "./transport";
 
 /**
  * The kind of failure an outage report (`inboundUnavailable`) tells a session of, sorted once,
@@ -19,16 +19,6 @@ import { EnvoyApiError, isBusUnanswered } from "./transport";
  *   receives again. An accepted registration is answered only once the listener wrote its
  *   record, so that is true, except on a listener whose known-session store is not open, which
  *   records nothing and answers 200 all the same (the listener's `knownRecordWriteTimeout`).
- * - `github_withheld`: a listener refused the registration 503 `repositories_unknown`
- *   (`EnvoyApiError.reason`), which an edge listener of an earlier release answered when it could
- *   not read the repositories of the session's projects; no listener of this release answers it.
- *   Such an edge followed none of the session's GitHub topics and withheld their messages. Where it
- *   already held a registration of the session, it renewed that entry and kept the session's
- *   consumer, which went on delivering the session's other messages. Where it held none, it
- *   created none, and the session received nothing. The client cannot tell which case it is in, so the session is told
- *   what it receives in each case. The accepted registration after it is told as the GitHub
- *   topics followed again, and not as a session that receives again: the edge acknowledged each
- *   GitHub message it withheld without delivering it, so such a message may be missing.
  * - `refused`: the listener refused the registration by any other reason `ErrorWireSchema.reason`
  *   lists (`transport.ts`), or the registration failed. The listener gave the session no consumer,
  *   which is the only path an Envoy message reaches it by, so it receives nothing until a
@@ -38,11 +28,10 @@ import { EnvoyApiError, isBusUnanswered } from "./transport";
  *   receives nothing until a registration is accepted, as after `refused`.
  *
  * The kinds say how little reaches the session (`OUTAGE_DEPTH`): everything may still reach it
- * after `unrecorded`, its other messages may after `github_withheld`, and nothing does after
- * `refused` or `no_relay`. An outage is told once, and a later failure is told once more only
- * where it lets less reach the session than the told one.
+ * after `unrecorded`, and nothing does after `refused` or `no_relay`. An outage is told once, and a
+ * later failure is told once more only where it lets less reach the session than the told one.
  */
-export type InboundOutageKind = "unrecorded" | "github_withheld" | "refused" | "no_relay";
+export type InboundOutageKind = "unrecorded" | "refused" | "no_relay";
 
 /**
  * One failure an outage report told a session of (`inboundUnavailable`): its kind, and `why`, the
@@ -54,28 +43,11 @@ export interface InboundOutage {
   readonly why: string;
 }
 
-/**
- * The reason an edge listener of an earlier release refused a registration 503 with when it could
- * not read the repositories of the session's projects (`ErrorWireSchema.reason`); no listener of
- * this release answers it.
- */
-const REPOSITORIES_UNKNOWN = "repositories_unknown";
-
-/** The kind of a registration the listener refused or that failed (`InboundOutageKind`). */
-function refusalKind(error: unknown): InboundOutageKind {
-  if (isBusUnanswered(error)) return "unrecorded";
-  if (error instanceof EnvoyApiError && error.reason === REPOSITORIES_UNKNOWN) {
-    return "github_withheld";
-  }
-  return "refused";
-}
-
-/** How much each kind of outage keeps from the session (`InboundOutageKind`): more at 2 than 0. */
+/** How much each kind of outage keeps from the session (`InboundOutageKind`): more at 1 than 0. */
 const OUTAGE_DEPTH: Record<InboundOutageKind, number> = {
   unrecorded: 0,
-  github_withheld: 1,
-  refused: 2,
-  no_relay: 2,
+  refused: 1,
+  no_relay: 1,
 };
 
 /** The words of a session that has no consumer: a refusal's, and a missing relay subject's. */
@@ -94,11 +66,6 @@ const UNAVAILABLE_NOTICES: Record<
     notice: "Envoy inbound unavailable",
     detail:
       "This session's registration is not recorded for certain: the listener's message bus did not answer in time, so the listener may or may not have recorded it. Envoy messages may still reach the session, but nothing confirms it until a registration is accepted. Everything else works, and the session registers again at every heartbeat.",
-  },
-  github_withheld: {
-    notice: "Envoy GitHub topics withheld",
-    detail:
-      "The listener could not read the repositories of this session's projects. So it follows none of this session's GitHub topics now, and it withholds their messages. It refused this registration. If the listener already held a registration of this session, it kept that registration and the session's consumer, so the session receives the messages of every other topic the listener follows for it; a topic the session began to follow after its last accepted registration is followed only once a registration is accepted. If the listener held no registration of this session, the session receives nothing until a registration is accepted. The session registers again at every heartbeat.",
   },
   refused: NO_CONSUMER_NOTICE,
   no_relay: NO_CONSUMER_NOTICE,
@@ -120,11 +87,6 @@ const RESTORED_NOTICES: Record<
     notice: "Envoy inbound restored",
     detail:
       "The listener recorded a registration of this session. A message the stream stored that has not reached the session arrives now.",
-  },
-  github_withheld: {
-    notice: "Envoy GitHub topics followed again",
-    detail:
-      "The listener accepted a registration of this session, so it follows this session's GitHub topics again, and their messages reach the session again. A GitHub message the listener withheld meanwhile may be missing.",
   },
   refused: RECEIVES_AGAIN_NOTICE,
   no_relay: RECEIVES_AGAIN_NOTICE,
@@ -293,13 +255,14 @@ export function inboundUnavailable(
       say("no_relay", error);
     },
     refused(error) {
-      const kind = refusalKind(error);
-      if (kind === "unrecorded") {
+      if (isBusUnanswered(error)) {
         const at = now();
         unansweredSince ??= at;
         if (at < unansweredSince + firstOpenBoundMs) return;
+        say("unrecorded", error);
+        return;
       }
-      say(kind, error);
+      say("refused", error);
     },
     accepted() {
       everAccepted = true;

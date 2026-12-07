@@ -8002,13 +8002,13 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   // (`watchedWorkflows`) under both launch forms. The controller follows one default-branch topic
   // for each event of each entry, for as long as it holds its role, subscribed once the rest of
   // its claim is done and never registered as a plain interest, so the role's end hands them back
-  // with its lane. Envoy's answer to one of them stops nothing of the claim: a topic the edge
-  // refuses for the session's projects is dropped and named to the session, as pi-envoy drops any
-  // such topic, and one the edge withholds while it cannot read the project's repositories (503
-  // `repositories_unknown`) is named to the session and registered again after a growing wait. A
-  // resumed controller drops every such topic its stored row holds before it claims, since the
-  // edge judges that row's GitHub topics at each registration: a restored one would refuse the
-  // role claim and the notice lane through such an outage. A process keeps the list its first
+  // with its lane. Envoy's answer to one of them stops nothing of the claim: a topic the listener
+  // refuses the session (403 `github_not_served` at the edge) is dropped and named to the session,
+  // as pi-envoy drops any such topic, and one Envoy answers 503 (`consumer_error`: the session's
+  // consumer could not be updated) is named to the session and registered again after a growing
+  // wait. A resumed controller drops every such topic its stored row holds before it claims, since
+  // the listener judges that row's GitHub topics at each registration: a restored one would refuse
+  // the role claim and the notice lane through such an outage. A process keeps the list its first
   // registration names for its whole life, as it keeps its Slack channels.
   describe("watched workflows", () => {
     const lane = "notifications.legion.omp.controller";
@@ -8069,11 +8069,10 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         typeof data === "object" && data !== null && "content" in data ? [String(data.content)] : []
       ),
     ];
-    /** The edge listener's 503 to a registration while it cannot read the project's
-     * repositories. */
-    const repositoriesUnknown = () =>
+    /** A listener's 503 to a registration whose consumer call failed (`consumer_error`). */
+    const consumerError = () =>
       Response.json(
-        { error: "the project's repositories could not be read", reason: "repositories_unknown" },
+        { error: "the session's consumer could not be updated", reason: "consumer_error" },
         { status: 503 }
       );
 
@@ -8190,7 +8189,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
             const topics = topicsOf(body);
             if (!topics.includes(scheduled) && !topics.includes(dispatched)) return undefined;
             withheldAfterResume += 1;
-            return repositoriesUnknown();
+            return consumerError();
           },
         }
       );
@@ -8313,7 +8312,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       expect(toldWatched(controller)).toEqual([]);
     });
 
-    test("watched workflows: a topic the edge refuses 403 repository_not_in_project is dropped and named to the session, and the notice and Slack topics stay", async () => {
+    test("watched workflows: a topic the edge refuses 403 github_not_served is dropped and named to the session, and the notice and Slack topics stay", async () => {
       let refusals = 0;
       const controller = await daemonController("ses_controller_watched_refused", "C00000000", {
         watchedWorkflows: [{ ...nightly, events: ["schedule"] }],
@@ -8322,7 +8321,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
             return undefined;
           }
           refusals += 1;
-          return Response.json(projectRefusal([scheduled]), { status: 403 });
+          return Response.json(projectRefusal([scheduled], "github_not_served"), { status: 403 });
         },
       });
       const ticks: (() => void)[] = [];
@@ -8348,7 +8347,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
 
       expect(refusedNotices()).toHaveLength(1);
       expect(refusedNotices()[0]).toContain(scheduled);
-      expect(refusedNotices()[0]).toContain("repository_not_in_project");
+      expect(refusedNotices()[0]).toContain("github_not_served");
       expect(refusals).toBe(1);
       expect(controller.exits).toEqual([]);
       const followed = await followedTopics(controller, context);
@@ -8363,7 +8362,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       expect(toldWatched(controller)).toEqual([]);
     });
 
-    test("watched workflows: a registration the edge answers 503 repositories_unknown leaves the claim and the other topics, tells the session the entry, and registers the watched topic again until the edge takes it", async () => {
+    test("watched workflows: a registration Envoy answers 503 consumer_error leaves the claim and the other topics, tells the session the entry, and registers the watched topic again until Envoy takes it", async () => {
       let withholding = true;
       let withheld = 0;
       let taken = 0;
@@ -8378,7 +8377,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
             return undefined;
           }
           withheld += 1;
-          return repositoriesUnknown();
+          return consumerError();
         },
       });
       const context = controller.context("ses_controller_watched_withheld");
@@ -8386,7 +8385,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       await until("the session told the withheld entry", () => toldWatched(controller).length > 0);
 
       const [waiting] = toldWatched(controller);
-      for (const named of ["acme/widgets/nightly.yaml", scheduled, "repositories_unknown"]) {
+      for (const named of ["acme/widgets/nightly.yaml", scheduled, "consumer_error"]) {
         expect(waiting?.content).toContain(named);
       }
       expect(waiting?.options).toEqual({ deliverAs: "steer", triggerTurn: false });
@@ -8409,7 +8408,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       const told = toldWatched(controller);
       expect(told).toHaveLength(2);
       expect(told[1]?.content).toContain(scheduled);
-      expect(told[1]?.content).not.toContain("repositories_unknown");
+      expect(told[1]?.content).not.toContain("consumer_error");
       expect(told[1]?.options).toEqual({ deliverAs: "steer", triggerTurn: false });
       expect(await followedTopics(controller, context)).toEqual(
         expect.arrayContaining([lane, mention, scheduled])

@@ -2562,11 +2562,11 @@ test.skipIf(skip)(
 // consumer, and a copy of a run of that same workflow stored on `….completed.push`, an event the
 // entry does not name, is one the session follows no topic for: it drops that frame itself, as it
 // drops a frame of any topic it does not follow, and the frame relayed behind it is read. The
-// edge's answers about the second entry's topics leave the claim as it is: the topic of one event
-// it refuses for the session's projects (403 `repository_not_in_project`), which the session drops
-// and is told of, and the topic of the other it withholds once (503 `repositories_unknown`), which
-// the controller registers again after a wait and the edge then takes. The role, the notice lane
-// and the first entry's topic stay through both.
+// listener's answers about the second entry's topics leave the claim as it is: the topic of one
+// event it refuses (403 `github_not_served`), which the session drops and is told of, and the topic
+// of the other it answers 503 once (`consumer_error`: the session's consumer could not be updated),
+// which the controller registers again after a wait and the listener then takes. The role, the
+// notice lane and the first entry's topic stay through both.
 test.skipIf(skip)(
   "the controller's watched topics reach the session through its consumer, a run of an event its entry does not name does not, and a refused or withheld topic leaves its claim",
   async () => {
@@ -2637,7 +2637,9 @@ test.skipIf(skip)(
       onRegistration: (_claimed, topics) => {
         if (topics.includes(refusedTopic)) {
           refused += 1;
-          return Response.json(projectRefusal([refusedTopic]), { status: 403 });
+          return Response.json(projectRefusal([refusedTopic], "github_not_served"), {
+            status: 403,
+          });
         }
         // Every attempt of the first registration that carries the topic: the client sends a
         // registration the listener answers 503 once more before it fails.
@@ -2645,8 +2647,8 @@ test.skipIf(skip)(
           withheld += 1;
           return Response.json(
             {
-              error: "the project's repositories could not be read",
-              reason: "repositories_unknown",
+              error: "the session's consumer could not be updated",
+              reason: "consumer_error",
             },
             { status: 503 }
           );

@@ -12,11 +12,13 @@
  *  `AGENT_SECRETS_PROJECTS` and the rest. It acts as the session `OUTSIDE_PROBE_SESSION` names, at
  *  the listener `OUTSIDE_LISTENER_URL` and the Dispatch `OUTSIDE_DISPATCH_URL` names. Each call to
  *  that listener presents the agent token the file `OUTSIDE_AGENT_TOKEN_FILE` holds, as
- *  `Authorization: Bearer <token>`, where that variable is set, as the outside person's plugin does
- *  with the docs page's `envoy.json`: an edge listener admits that token and no broker token. With
- *  it unset, a call to the listener presents the broker credential, as our own sessions do at a
- *  listener on the private network (the tailnet leg's peer). Every call to Dispatch presents the
- *  broker credential.
+ *  `Authorization: Bearer <token>`, as the outside person's plugin does with the docs page's
+ *  `envoy.json`: an edge listener admits that token and no broker token. The tailnet leg's peer
+ *  (`outside-agent-peer.sh`) runs it with that variable naming `OUTSIDE_PEER_AGENT_TOKEN_FILE`, an
+ *  agent token of the box's person. The relay socket is opened only with that token; with the
+ *  variable unset, any other call to that listener presents the broker credential, which an edge
+ *  refuses. Every call to Dispatch, and to `OUTSIDE_FOREIGN_LISTENER_URL`, presents the broker
+ *  credential.
  *
  *  Each command but `peer` prints one line of JSON on stdout and exits 0 when it read an answer,
  *  whatever the answer says, so the leg that runs it judges it. An HTTP answer is printed as
@@ -279,12 +281,20 @@ interface Relay {
   readonly closed: Promise<{ readonly code: number; readonly at: number }>;
 }
 
-/** Opens the session's relay socket, after a plain GET that reads the status a listener with no
- *  socket answers (404) where an upgrade would say nothing. */
-async function openRelay(traded?: TradedToken): Promise<Relay | { readonly status: number }> {
+/** Opens the session's relay socket at the edge with the agent token of OUTSIDE_AGENT_TOKEN_FILE,
+ *  the one credential an edge admits on it, after a plain GET that reads the status a listener with
+ *  no socket answers (404) where an upgrade would say nothing. */
+async function openRelay(): Promise<Relay | { readonly status: number }> {
   const url = listener(`/v1/sessions/${encodeURIComponent(session())}/relay`);
+  const bearer = await agentTokenOf();
+  if (bearer === undefined) {
+    throw new Unreadable(
+      "OUTSIDE_AGENT_TOKEN_FILE is unset, and the edge's relay socket admits a Dispatch agent token alone"
+    );
+  }
+  const headers = { Authorization: `Bearer ${bearer}` };
   const plain = await fetch(url, {
-    headers: await headersFor("GET", url, traded),
+    headers,
     signal: AbortSignal.timeout(callMs),
   }).catch((error: unknown) => {
     throw new Unreadable(
@@ -295,7 +305,7 @@ async function openRelay(traded?: TradedToken): Promise<Relay | { readonly statu
   // listener serves no socket to this caller, which the row reads.
   if (plain.status !== 400 && plain.status !== 426) return { status: plain.status };
   const socket = new BunWebSocket(url.replace(/^http/, "ws"), {
-    headers: await headersFor("GET", url, traded),
+    headers,
     protocols: relaySubprotocol,
   });
   const queue: RelayFrame[] = [];

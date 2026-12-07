@@ -1727,8 +1727,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       stopping: () => shuttingDown,
     },
   )
-  // A relay socket's refused trade is this session's outage too, told once with its
-  // registrations', which only a registration the listener accepted ends.
+  // A relay socket's failed open and a refusal of the session's relay subject are this session's
+  // outage too, told once with its registrations', which only a registration the listener
+  // accepted ends.
   options.reportOutagesTo?.(inboundOutage)
 
   let stampedTitle: { readonly sessionID: string; readonly title: string } | undefined

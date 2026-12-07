@@ -1,6 +1,12 @@
 import { SESSION_HEARTBEAT_MS } from "@legion/contracts";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
-import { bearerCredential, bearerSource, fileBearer, type RequestCredential } from "./bearer";
+import {
+  type BearerCredential,
+  bearerCredential,
+  bearerSource,
+  fileBearer,
+  type RequestCredential,
+} from "./bearer";
 import {
   type BrokerSessionName,
   brokerCredential,
@@ -200,7 +206,7 @@ export type EnvoyInbound =
       readonly natsServersSetting: string;
       readonly natsCredential: NatsCredential;
     }
-  | { readonly relaySetting: string; readonly relayCredential: RequestCredential }
+  | { readonly relaySetting: string; readonly relayCredential: BearerCredential }
   | { readonly off: string; readonly noSessionNamed?: true };
 
 /** An Envoy a session uses: every value resolved, credentials included. */
@@ -372,7 +378,10 @@ function natsConflictText(source: string, natsSetting: string): string {
 function listenerInbound(
   source: string,
   natsSetting: string | undefined,
-  credential: RequestCredential | { readonly noBrokerRoute: string },
+  credential:
+    | { readonly bearer: BearerCredential }
+    | { readonly broker: RequestCredential }
+    | { readonly noBrokerRoute: string },
   session: BrokerSessionName | undefined
 ): EnvoyInbound {
   if (natsSetting !== undefined) return { off: natsConflictText(source, natsSetting) };
@@ -385,12 +394,12 @@ function listenerInbound(
       noSessionNamed: true,
     };
   }
-  if (credential.scheme === "DPoP") {
+  if ("broker" in credential) {
     return {
       off: `${source} is listener, but the listener's credential is the session's broker token, and the relay socket admits only the listener's bearer (ENVOY_TOKEN, ENVOY_TOKEN_FILE or envoy.token), a Dispatch agent token that an edge listener admits`,
     };
   }
-  return { relaySetting: source, relayCredential: credential };
+  return { relaySetting: source, relayCredential: credential.bearer };
 }
 
 /**
@@ -527,6 +536,8 @@ export async function envoySettings(
     }
   }
   let credential: RequestCredential | undefined;
+  // The listener's bearer, where one is set: the one credential the relay socket presents.
+  let bearer: BearerCredential | undefined;
   // Why this machine has no broker credential, where it has none and no bearer either.
   let noBrokerRoute = "";
   try {
@@ -550,9 +561,10 @@ export async function envoySettings(
       credential = route.traded ? brokerCredential(env, options.session) : undefined;
       if (!route.traded) noBrokerRoute = route.gap;
     } else {
-      credential = bearerCredential(
+      bearer = bearerCredential(
         source.kind === "variable" ? source.token : await fileBearer(source, url, "ENVOY", env)
       );
+      credential = bearer;
     }
   } catch (error) {
     return offWithError(messageFor(error));
@@ -567,7 +579,11 @@ export async function envoySettings(
     inbound = listenerInbound(
       choice.source,
       natsSetting,
-      credential ?? { noBrokerRoute },
+      bearer !== undefined
+        ? { bearer }
+        : credential !== undefined
+          ? { broker: credential }
+          : { noBrokerRoute },
       options.session
     );
   } else if (natsSetting === undefined) inbound = { off: NO_NATS_SERVER };

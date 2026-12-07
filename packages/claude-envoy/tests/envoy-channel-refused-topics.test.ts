@@ -25,10 +25,11 @@ isolatePaneEnvironment()
 const scratchState = useScratchState()
 
 // An edge listener refuses a whole registration that names a topic of no project of the session's
-// token, naming each refused topic. The session drops exactly those, so its next heartbeat is not
-// refused for them again, and keeps every other topic it follows.
+// token (a Slack, team or WhatsApp lane), 403 `topic_not_in_project`, naming each refused topic.
+// The session drops exactly those, so its next heartbeat is not refused for them again, and keeps
+// every other topic it follows.
 test("a topic the edge refuses for the session's projects is dropped, and the heartbeats register the rest", async () => {
-  const refusedRoot = "notifications.github.acme.priv"
+  const refusedRoot = "notifications.slack.alerts"
   const subscribes: Array<readonly string[]> = []
   const client = recordingClient([], {
     subscribe: async (input) => {
@@ -86,12 +87,12 @@ test("a topic the edge refuses for the session's projects is dropped, and the he
   }
 })
 
-// The edge can start refusing a topic it accepted before, as when the broker's answer for the
-// token's projects stops naming a repository: the heartbeat's registration is refused, the topic
-// is dropped, and the session is told once, naming the topic and the edge's reason, rather than
-// going on believing it follows it.
+// The edge can start refusing a topic it accepted before, as when Dispatch's answer for the token
+// stops naming a project: the heartbeat's registration is refused, the topic is dropped, and the
+// session is told once, naming the topic and the edge's reason, rather than going on believing it
+// follows it.
 test("a topic the edge refuses at a heartbeat is told to the session once, naming it and the reason", async () => {
-  const refusedRoot = "notifications.github.acme.priv"
+  const refusedRoot = "notifications.slack.alerts"
   let refusing = false
   const subscribes: Array<readonly string[]> = []
   const client = recordingClient([], {
@@ -136,7 +137,7 @@ test("a topic the edge refuses at a heartbeat is told to the session once, namin
 
     expect(told()).toHaveLength(1)
     expect(told()[0]).toContain(`${refusedRoot}, ${refusedRoot}.>`)
-    expect(told()[0]).toContain("repository_not_in_project")
+    expect(told()[0]).toContain("topic_not_in_project")
     expect(session.topics()).not.toContain(`${refusedRoot}.>`)
   } finally {
     await session.shutdown()
@@ -144,7 +145,7 @@ test("a topic the edge refuses at a heartbeat is told to the session once, namin
 })
 
 test("a project refusal answered after the shutdown began registers nothing again and tells nothing", async () => {
-  const refusedRoot = "notifications.github.acme.priv"
+  const refusedRoot = "notifications.slack.alerts"
   let holding = false
   const held: Array<() => void> = []
   const subscribes: Array<readonly string[]> = []

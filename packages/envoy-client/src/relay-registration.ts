@@ -101,15 +101,9 @@ export function refusedTopicsWhy(reason: string): string {
 
 /**
  * The reasons a listener refuses a whole registration for topics it serves the session no message
- * of, naming each such topic in `refused` (`ErrorWireSchema.reason`): `topic_not_in_project`
- * and `github_not_served`, and `repository_not_in_project`, which only an edge listener of an
- * earlier release answers.
+ * of, naming each such topic in `refused` (`ErrorWireSchema.reason`).
  */
-const TOPIC_REFUSALS = [
-  "topic_not_in_project",
-  GITHUB_NOT_SERVED,
-  "repository_not_in_project",
-] as const;
+const TOPIC_REFUSALS = ["topic_not_in_project", GITHUB_NOT_SERVED] as const;
 
 /**
  * The topics of `topics` a topic refusal of the listener's names, with its reason: each topic
