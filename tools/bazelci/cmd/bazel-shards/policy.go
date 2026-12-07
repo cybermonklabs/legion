@@ -12,14 +12,20 @@ import (
 type runPolicy struct {
 	pullRequest bool
 	lanes       map[string]bool
+	// formalModelsDeep is a workflow_dispatch whose input formal-models-deep is true: the run
+	// runs the formal models alone at the depth deep (ci.yaml's formal-models-deep job), so it
+	// requests no target.
+	formalModelsDeep bool
 }
 
 // readRunPolicy reads only the explicitly named event. Base and previous-build values still
 // come from their own flags, never from the payload or the GitHub environment.
 func readRunPolicy(name, path string) (runPolicy, error) {
 	switch name {
-	case "", "merge_group", "schedule", "workflow_dispatch":
+	case "", "merge_group", "schedule":
 		return runPolicy{}, nil
+	case "workflow_dispatch":
+		return readDispatchPolicy(path)
 	case "pull_request", "pull_request_review":
 	default:
 		return runPolicy{}, fmt.Errorf("unsupported run policy event %q", name)
@@ -71,4 +77,34 @@ func readRunPolicy(name, path string) (runPolicy, error) {
 		return runPolicy{}, fmt.Errorf("pull_request_review is not a trusted approval of a non-draft large-pr")
 	}
 	return runPolicy{}, nil
+}
+
+// readDispatchPolicy reads a workflow_dispatch payload's input formal-models-deep, a boolean that
+// GitHub writes as a JSON boolean or as the string "true" or "false". A dispatch whose payload is
+// not named requests every target, as a local plan does.
+func readDispatchPolicy(path string) (runPolicy, error) {
+	if path == "" {
+		return runPolicy{}, nil
+	}
+	var event struct {
+		Inputs map[string]json.RawMessage `json:"inputs"`
+	}
+	raw, err := os.ReadFile(fromWorkingDirectory(path))
+	if err != nil {
+		return runPolicy{}, fmt.Errorf("workflow_dispatch event: %w", err)
+	}
+	if err := json.Unmarshal(raw, &event); err != nil {
+		return runPolicy{}, fmt.Errorf("workflow_dispatch event: %w", err)
+	}
+	deep, ok := event.Inputs["formal-models-deep"]
+	if !ok {
+		return runPolicy{}, nil
+	}
+	switch string(deep) {
+	case `true`, `"true"`:
+		return runPolicy{formalModelsDeep: true}, nil
+	case `false`, `"false"`, `null`:
+		return runPolicy{}, nil
+	}
+	return runPolicy{}, fmt.Errorf("workflow_dispatch event: input formal-models-deep is %s, not a boolean", deep)
 }

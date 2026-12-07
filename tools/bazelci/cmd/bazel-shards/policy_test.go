@@ -78,7 +78,8 @@ func TestPlanRunPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		name, event, state, association, userType string
 		labels                                    []string
-		full                                      bool
+		inputs                                    map[string]any
+		full, none                                bool
 		lane                                      string
 	}{
 		{name: "plain PR", event: "pull_request"},
@@ -88,6 +89,12 @@ func TestPlanRunPolicy(t *testing.T) {
 		{name: "trusted large approval", event: "pull_request_review", state: "approved", association: "MEMBER", labels: []string{"large-pr"}, full: true},
 		{name: "installed App approval", event: "pull_request_review", state: "approved", association: "CONTRIBUTOR", userType: "Bot", labels: []string{"large-pr"}, full: true},
 		{name: "full scratch dispatch", event: "workflow_dispatch", full: true},
+		{name: "dispatch with formal-models-deep false", event: "workflow_dispatch", inputs: map[string]any{"formal-models-deep": false, "formal-models-models": ""}, full: true},
+		{name: "dispatch with formal-models-deep \"false\"", event: "workflow_dispatch", inputs: map[string]any{"formal-models-deep": "false"}, full: true},
+		// A formal-models-deep dispatch runs the formal models alone: it plans no target, whatever
+		// the other fields of its payload say.
+		{name: "formal-models-deep dispatch", event: "workflow_dispatch", inputs: map[string]any{"formal-models-deep": true, "formal-models-models": "airlock"}, labels: []string{"lane:envoy_go"}, none: true},
+		{name: "formal-models-deep dispatch as a string", event: "workflow_dispatch", inputs: map[string]any{"formal-models-deep": "true", "formal-models-models": ""}, none: true},
 		{name: "main schedule", event: "schedule", full: true},
 		{name: "merge group", event: "merge_group", full: true},
 	} {
@@ -97,10 +104,14 @@ func TestPlanRunPolicy(t *testing.T) {
 				labels = append(labels, map[string]string{"name": name})
 			}
 			event := filepath.Join(t.TempDir(), "event.json")
-			writeJSON(t, event, map[string]any{
+			payload := map[string]any{
 				"pull_request": map[string]any{"labels": labels},
 				"review":       map[string]any{"state": tc.state, "author_association": tc.association, "user": map[string]string{"type": tc.userType}},
-			})
+			}
+			if tc.inputs != nil {
+				payload["inputs"] = tc.inputs
+			}
+			writeJSON(t, event, payload)
 			out := filepath.Join(t.TempDir(), "plan.json")
 			var stdout, stderr bytes.Buffer
 			status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--shards-x64", "6", "--shards-arm64", "4", "--base", "HEAD^", "--registry-mode", "head", "--event-name", tc.event, "--event-path", event, "--out", out}, &stdout, &stderr, d())
@@ -113,9 +124,15 @@ func TestPlanRunPolicy(t *testing.T) {
 			}
 			want := map[[2]string]bool{}
 			for pair := range wantFull {
-				if tc.full || wantPR[pair] || (tc.lane == "envoy_go" && (pair[0] == "suite-envoy-go" || pair == [2]string{"mixed", "//envoy-go:other"})) {
+				if !tc.none && (tc.full || wantPR[pair] || (tc.lane == "envoy_go" && (pair[0] == "suite-envoy-go" || pair == [2]string{"mixed", "//envoy-go:other"}))) {
 					want[pair] = true
 				}
+			}
+			if tc.none && (len(p.Shard) != 0 || len(p.Browser) != 0 || len(p.Lint) != 0) {
+				t.Errorf("a formal-models-deep dispatch planned entries: shard %v, browser %v, lint %v", p.Shard, p.Browser, p.Lint)
+			}
+			if tc.none && !strings.Contains(stderr.String(), "mixed not planned: a formal-models-deep dispatch runs the formal models alone") {
+				t.Errorf("the plan does not say why it left the configurations out:\n%s", &stderr)
 			}
 			seen := map[[2]string]bool{}
 			for _, placed := range everyPlaced(p) {
@@ -179,6 +196,31 @@ func TestPlanRefusesUntrustedApproval(t *testing.T) {
 	}
 	if _, err := readRunPolicy("push", ""); err == nil {
 		t.Error("accepted unsupported event")
+	}
+}
+
+// TestDispatchPolicyReadsFormalModelsDeep: a dispatch's formal-models-deep is read off its payload
+// as a boolean GitHub writes either way; any other value refuses the plan rather than requesting
+// every target or none by a guess, and an unreadable payload is refused too. A dispatch with no
+// payload named, as a local plan, requests every target.
+func TestDispatchPolicyReadsFormalModelsDeep(t *testing.T) {
+	for _, value := range []any{"yes", 1, "True", []string{"true"}, map[string]bool{"x": true}, ""} {
+		path := filepath.Join(t.TempDir(), "event.json")
+		writeJSON(t, path, map[string]any{"inputs": map[string]any{"formal-models-deep": value}})
+		if policy, err := readRunPolicy("workflow_dispatch", path); err == nil {
+			t.Errorf("formal-models-deep %#v gave %+v; want a refusal", value, policy)
+		}
+	}
+	if _, err := readRunPolicy("workflow_dispatch", filepath.Join(t.TempDir(), "missing.json")); err == nil {
+		t.Error("accepted an unreadable dispatch event")
+	}
+	if policy, err := readRunPolicy("workflow_dispatch", ""); err != nil || policy.formalModelsDeep {
+		t.Errorf("a dispatch with no payload gave %+v, %v; want every target", policy, err)
+	}
+	path := filepath.Join(t.TempDir(), "event.json")
+	writeJSON(t, path, map[string]any{"inputs": map[string]any{"formal-models-deep": true}})
+	if policy, err := readRunPolicy("workflow_dispatch", path); err != nil || !policy.formalModelsDeep || policy.pullRequest {
+		t.Errorf("formal-models-deep true gave %+v, %v; want a formal-models-deep policy", policy, err)
 	}
 }
 

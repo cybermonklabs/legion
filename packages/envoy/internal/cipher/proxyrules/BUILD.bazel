@@ -1,5 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "proxyrules",
@@ -20,77 +19,6 @@ go_test(
     deps = ["//packages/envoy/internal/fold"],
 )
 
-# The airlock model's comparison rows over the Lean model's binary, which their unit names in
-# AIRLOCK_MODEL; without it they skip, as proxyrules_test's run of them does. They hold the model's
-# build in their data, so a change to the Lean sources reaches them. The models command (`models run
-# airlock`) runs the same rows with go test, as tests/models/manifest.json's airlock entry names them.
-# keep
-go_test_part(
-    name = "proxyrules_airlock_test",
-    of = "proxyrules_test",
-    args = [
-        "-test.run",
-        anchored([
-            "FuzzAirlock",
-            "TestModelAgreesOnHostShapes",
-            "TestTheModelRefusesAHostlessEntry",
-        ]),
-        "-test.v",
-    ],
-    data = glob(["testdata/**"]) + [":airlock_model"],
-)
-
-# The airlock model's 120 s fuzz of the model, in the unit of the rows above. go test names the fuzz
-# cache itself; a test binary needs -test.fuzzcachedir, here under the sandbox's own /tmp.
-# keep
-go_test_part(
-    name = "proxyrules_fuzz_test",
-    of = "proxyrules_test",
-    args = [
-        "-test.run",
-        "^FuzzAirlock$$",
-        "-test.fuzz",
-        "^FuzzAirlock$$",
-        "-test.fuzztime",
-        "120s",
-        "-test.fuzzcachedir",
-        "/tmp/proxyrules-fuzzcache",
-    ],
-    data = glob(["testdata/**"]) + [":airlock_model"],
-    tags = ["exclusive"],
-)
-
-# The airlock model's Lean build (`lake build`, then `test -x .lake/build/bin/airlock-model`, in
-# lean/) and its theorems' axioms (packages/envoy/scripts/airlock-lean-axioms.sh over lean/), as one
-# target, which the two Go targets above hold: it runs from the checkout, outside the sandbox, with
-# the lake and lean of the Lean toolchain lean-toolchain names, which the target holds from the
-# lean-toolchain rows of .github/ci-tools.yaml, first on its PATH (bazel/tools/defs.bzl), so nothing
-# downloads a toolchain. Its unit runs it before them, and AIRLOCK_MODEL names the binary it leaves in
-# lean/.lake, which REPO.bazel keeps out of this package. Its data are the Lean project: the
-# sources, lakefile.toml, lean-toolchain, and Axioms.lean, which the axioms script runs over what
-# this builds. The models command (`models run airlock`) builds the same project and runs the same
-# script, the airlock model's axioms script in tests/models/manifest.json.
-# keep
-step_test(
-    name = "airlock_model",
-    timeout = "long",
-    command = [
-        "bash",
-        "-c",
-        "lake build && test -x .lake/build/bin/airlock-model && bash ../../../../scripts/airlock-lean-axioms.sh .",
-    ],
-    data = glob(
-        ["lean/**"],
-        exclude = ["lean/lake-manifest.json"],
-    ) + ["//packages/envoy/scripts:airlock-lean-axioms.sh"],
-    directory = "packages/envoy/internal/cipher/proxyrules/lean",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
-    tools = ["lean"],
-)
-
 # The all_files of every package under this directory, for the tests that read the whole tree:
 # bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
 # .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
@@ -104,8 +32,8 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The Lean toolchain pin, which airlock-lean's elan cache key hashes, for its step target
-# (//.github/ci/jobs).
+# The Lean toolchain pin, which the elan cache key of the formal models' deep legs hashes, for its
+# step target (//.github/ci/jobs:formal-models_steps).
 # keep
 exports_files(
     [

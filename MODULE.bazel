@@ -90,6 +90,20 @@ tool_row_fixture(
 # each `rows` line as a reader of its rows.
 ci_tool = use_repo_rule("//bazel/tools:repositories.bzl", "ci_tool")
 
+# The Temurin Java runtime and Apalache that the formal models' exhaustive stage runs TLC with
+# (MODELS_JAVA=1), which //tests/models:fixture_ci_test lays out with Quint and its evaluator as
+# .github/actions/install-model-tools installs them (tests/models/models.sh). Apalache's asset is
+# QUINT_HOME's apalache-dist-<version>, where Quint looks for it.
+ci_tool(
+    name = "apalache",
+    executables = {"apalache_mc": "apalache/bin/apalache-mc"},
+    into = "apalache-dist-{version}",
+    rows = {
+        "amd64": "apalache",
+        "arm64": "apalache",
+    },
+)
+
 ci_tool(
     name = "bazel_remote",
     archive_type = "file",
@@ -225,10 +239,34 @@ ci_tool(
     strip_prefix = "shellcheck-v{version}",
 )
 
+# The Java home: the release tarball's top directory, jdk-<version>+<build>-jre, whose build is the
+# `+2` of the rows' addresses (jdk-21.0.13.1+2-jre/, with bin/java, in both rows' tarballs).
+ci_tool(
+    name = "temurin_jre",
+    executables = {"java": "bin/java"},
+    rows = {
+        "amd64": "temurin-jre",
+        "arm64": "temurin-jre-aarch64",
+    },
+    strip_prefix = "jdk-{version}+2-jre",
+)
+
 ci_tool(
     name = "uv",
     executables = {"uv": "uv"},
     rows = {"amd64": "uv"},
+)
+
+# The Go fuzz corpus of the airlock model's FuzzAirlock (bazel/go/fuzz_corpus.bzl), which ci.yaml's
+# shard job restores on each arm64 entry before Bazel runs, and //tests/models:airlock_ci_test
+# fuzzes from, so a cached result is keyed on the corpus it ran with: an empty one where no corpus
+# was restored, and the restored one's inputs otherwise.
+go_fuzz_corpus = use_repo_rule("//bazel/go:fuzz_corpus.bzl", "go_fuzz_corpus")
+
+go_fuzz_corpus(
+    name = "airlock_fuzz_corpus",
+    fuzz = "FuzzAirlock",
+    importpath = "github.com/sjawhar/envoy/internal/cipher/proxyrules",
 )
 
 # The Ubuntu 24.04 and PostgreSQL programs the tests run (bazel/deb/repositories.bzl), from

@@ -481,13 +481,12 @@ filegroup(
     ],
 )
 
-# The paths the model manifest names (tools/models/internal/manifest), formal-models' step target
-# (//.github/ci/jobs:formal-models_steps), and the airlock model's targets, which run it.
+# The paths the model manifest names (tools/models/internal/manifest), and the formal models' legs
+# at the depth ci (//tests/models), whose models command runs it as the airlock's axioms script.
 exports_files(
     ["airlock-lean-axioms.sh"],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
-        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
+        "//tests/models:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
 )

@@ -85,8 +85,8 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 	base := flags.String("base", "", "the base of the base-reading checks: the commit .github/scripts/edited-migrations-base.sh printed in the changes job")
 	registryMode := flags.String("registry-mode", "", "head, or merged-range for a merge group and a dispatch of main: the normalized mode of tools/moves/registry's TestRegistryMoves")
 	previous := flags.String("two-builds-previous", "", "a dispatch's two-builds-previous: the commit or tag the two-build tests take as the previous build")
-	eventName := flags.String("event-name", "", "the GitHub event: pull_request holds back slow suites, trusted large-PR approvals and full runs include them")
-	eventPath := flags.String("event-path", "", "the GitHub event payload, required for pull_request and pull_request_review")
+	eventName := flags.String("event-name", "", "the GitHub event: pull_request holds back slow suites, trusted large-PR approvals and full runs include them, and a formal-models-deep workflow_dispatch requests none")
+	eventPath := flags.String("event-path", "", "the GitHub event payload, required for pull_request and pull_request_review, and read for a workflow_dispatch's formal-models-deep")
 	root := flags.String("root", defaultRoot(), "the root of the checkout")
 	bazel := flags.String("bazel", "bazel", "the Bazel command the queries run")
 	if err := flags.Parse(args); err != nil {
@@ -197,6 +197,13 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 	flagsOf := map[string][]string{}
 	var total time.Duration
 	for i, c := range file.Configurations {
+		if opts.policy.formalModelsDeep {
+			// A formal-models-deep dispatch runs the formal models alone at the depth deep, in
+			// ci.yaml's formal-models-deep job, which reads no Bazel cache: no shard, browser or
+			// lint job of the run has a target to run, and each skips on such a dispatch.
+			fmt.Fprintf(log, "bazel-shards: %s not planned: a formal-models-deep dispatch runs the formal models alone\n", c.Name)
+			continue
+		}
 		selected := c
 		filtered := false
 		for n, set := range c.PatternSets {

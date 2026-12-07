@@ -923,7 +923,7 @@ pins:
   # The Lean toolchain the airlock's model is built with, which its lean-toolchain file names
   # (the line of packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain that holds `leanprover/lean4:v` and this
   # version): the `lean_toolchain` ci_tool of MODULE.bazel fetches it for
-  # //packages/envoy/internal/cipher/proxyrules:airlock_model, whose lake and lean come from it,
+  # //tests/models:airlock_ci_test, whose lake and lean come from it,
   # and refuses a row whose version is not the file's. elan, which fetched it from the same
   # release before, is the elan rows' tool. The digest is the one GitHub records for the release
   # asset.
@@ -933,7 +933,7 @@ pins:
     digest: 7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d
     digest_of: the release tarball lean-4.35.0-linux.tar.zst, whole
 
-  # The Lean toolchain for an arm64 runner, which the airlock-lean job runs on: the release of the
+  # The Lean toolchain for an arm64 runner, which the formal models' legs run on: the release of the
   # row above, built for aarch64. The digest is the one GitHub records for the release asset.
   - name: lean-toolchain-aarch64
     version: 4.35.0

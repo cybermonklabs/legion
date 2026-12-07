@@ -1232,7 +1232,8 @@ exports_files(
 # list the harnesses of .github/scripts read, the steps of //.github/ci/jobs, whose install
 # actions read it, fixturegit's pin of jj, which every test that runs the pinned jj reads, the
 # pins the worker image's build passes (//packages/daemon:worker_image, through bazel-pins, and
-# the tests of tools/bazelci), and the leak-check row ghroute's test holds its proven tag to.
+# the tests of tools/bazelci), the leak-check row ghroute's test holds its proven tag to, and the
+# formal models' legs (//tests/models), whose installer reads the rows of their tools.
 # keep
 exports_files(
     [".github/ci-tools.yaml"],
@@ -1243,6 +1244,7 @@ exports_files(
         "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
+        "//tests/models:__pkg__",
         "//tools/bazelci/cmd/bazel-pins:__pkg__",
         "//tools/bazelci/pins:__pkg__",
         "//tools/models/internal/manifest:__pkg__",

@@ -1729,7 +1729,9 @@ exports_files(
 # targets of //packages/dispatch and the docs site's build (//docs/site:build) run,
 # go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets),
 # ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with,
-# and bun_test_run.py with bun_test_record.py, which //bazel/bun:bun_test_run gives every bun_test.
+# bun_test_run.py with bun_test_record.py, which //bazel/bun:bun_test_run gives every bun_test, and
+# ci-tools.sh, which the models command's installer sources in the formal models' legs
+# (//tests/models).
 exports_files(
     [
         "browser-image.sh",
@@ -1775,6 +1777,7 @@ exports_files(
         "go-cpu-runner.py",
         "go-release-notices.sh",
         "go_build_tags.py",
+        "identity-out.sh",
         "mirror-ci-images.sh",
         "mirror-ci-tools.sh",
         "pg-connection-ceiling.sh",
@@ -1809,6 +1812,7 @@ exports_files(
         "//packages/envoy/internal/tests3:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//scripts/e2e/lib:__pkg__",
+        "//tests/models:__pkg__",
         "//tools/moves/registry:__pkg__",
     ],
 )

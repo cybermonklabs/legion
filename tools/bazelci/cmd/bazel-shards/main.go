@@ -34,8 +34,12 @@
 // the other held-back pattern sets are omitted before querying. A pull_request_review must be a
 // trusted approval of a non-draft large-pr (the existing large-pr-lanes.yaml gate); it requests
 // all targets. Merge groups, schedules, dispatches and local plans with no event name request all
-// targets. The event and payload are explicit flags: no changed path selects a target. Run policy
-// changes membership alone, never the flags or tagged filter of a target that remains requested.
+// targets, but a workflow_dispatch whose payload's input formal-models-deep is true (a JSON true
+// or "true"; another value but false, "false" or null is refused), which requests none: such a
+// run runs the formal models alone at the depth deep, in ci.yaml's formal-models-deep job, and its
+// shard, browser and lint jobs skip. The event and payload are explicit flags: no changed path
+// selects a target. Run policy changes membership alone, never the flags or tagged filter of a
+// target that remains requested.
 //
 // The shard configurations' labels of one architecture, as (label, configuration) pairs sorted by
 // label, are split over that architecture's shard entries (--shards-x64 x86-64 ones, --shards-arm64

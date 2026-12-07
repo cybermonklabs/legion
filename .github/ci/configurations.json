@@ -239,25 +239,6 @@
       ]
     },
     {
-      "name": "arm64-airlock-model",
-      "architecture": "arm64",
-      "job": "shard",
-      "command": "test",
-      "flags": [
-        "--test_timeout=600",
-        "--test_env=AIRLOCK_MODEL"
-      ],
-      "pattern_sets": [
-        {
-          "from": "airlock-lean/airlock-lean",
-          "patterns": [
-            "//packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test",
-            "//packages/envoy/internal/cipher/proxyrules:proxyrules_fuzz_test"
-          ]
-        }
-      ]
-    },
-    {
       "name": "arm64-envoy",
       "architecture": "arm64",
       "job": "shard",
@@ -327,9 +308,6 @@
             "-//packages/envoy/internal/dispatch/refs:refs_benchdb_build",
             "-//packages/envoy/internal/dispatch/sessionanswers:sessionanswers_benchdb_build",
             "-//packages/envoy/internal/dispatch/store:store_benchdb_build",
-            "-//packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test",
-            "-//packages/envoy/internal/cipher/proxyrules:proxyrules_fuzz_test",
-            "-//packages/envoy/internal/cipher/proxyrules:airlock_model",
             "-//packages/envoy/internal/smoke:all",
             "-//packages/envoy/scripts/...",
             "-//packages/envoy/deploy/scripts:all",
@@ -399,6 +377,37 @@
             "//packages/envoy/scripts:forced_order_linked_test",
             "//packages/envoy/scripts:forced_order_v2_15_3_test",
             "//packages/envoy/scripts:forced_order_v2_10_29_test"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "arm64-formal-models",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": [
+        "--test_timeout=1500"
+      ],
+      "pattern_sets": [
+        {
+          "from": "formal-models/formal-models",
+          "patterns": [
+            "//tests/models:validate_test",
+            "//tests/models:fixture_sim_test",
+            "//.github/ci/jobs:formal-models_steps"
+          ]
+        },
+        {
+          "from": "formal-models/fixture",
+          "patterns": [
+            "//tests/models:fixture_ci_test"
+          ]
+        },
+        {
+          "from": "formal-models/airlock",
+          "patterns": [
+            "//tests/models:airlock_ci_test"
           ]
         }
       ]
@@ -708,13 +717,6 @@
         "--test_timeout=600"
       ],
       "pattern_sets": [
-        {
-          "from": "airlock-lean/model",
-          "patterns": [
-            "//packages/envoy/internal/cipher/proxyrules:airlock_model",
-            "//.github/ci/jobs:airlock-lean_steps"
-          ]
-        },
         {
           "from": "envoy-go/alone",
           "patterns": [

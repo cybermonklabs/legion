@@ -437,22 +437,27 @@ A dispatch on any ref may name it; its concurrency group adds the input (#what-a
 
 ## A dispatch can run the formal models at deep depth
 
-Dispatch `ci.yaml` with `formal-models-deep=true` on a branch. Set `formal-models-models`
-to space-separated model IDs, or leave it empty for every model; the input is read only with
-`formal-models-deep`. The scope step refuses tags and combinations with `every-job` or
-`two-builds-previous`, and `bazel/bazel-select.sh event-fields` refuses one with
-`as-pull-request-labels`.
-The scope step writes `formal_models_deep=true`, and the run selects the formal-models job alone,
-whole, as `two-builds-previous` selects the two-build job: the base step, the Bazel setup and
-bazel-diff and the slow-suite statement are skipped, `bazel/bazel-select.sh plan` answers in its
-`formal-models` mode with no Bazel step, and the answer lists the job's one unit whole and writes
-every other output false.
-The `formal_models` output reads `formal_models_deep` right after its every-job term, so the job
-starts even where the answer would leave it out, and the call passes `depth: deep` and the named
-models, so the job's select step gives one leg to each named model alone.
-The router's always-run jobs and final checks still run.
-On main, this limited run reports `ci-ok (dispatch)` and does not change other `ci-ok` checks.
-`bazel/bazel-select.test.sh` holds the plan and the answer of such a dispatch.
+Dispatch `ci.yaml` with `formal-models-deep=true`, on main or on any other branch. Set
+`formal-models-models` to space-separated model IDs, or leave it empty for every model; the input
+is read only with `formal-models-deep`.
+Such a run runs the formal models alone, at the depth deep.
+`bazel-shards plan` reads the input off the event's payload (`--event-path`) and plans no target
+(`tools/bazelci/cmd/bazel-shards/policy.go#readDispatchPolicy`), so the plan's jobs, shard,
+browser, lint and browser-report, whose `if:` holds `!inputs.formal-models-deep`, skip.
+The jobs that run on every run still run: changes, priority-conflicts, pr-title and ci-ok.
+The job `formal-models-deep`, whose `if:` holds `inputs.formal-models-deep`, runs on such a
+dispatch alone, and every other run skips it: it calls .github/workflows/ci-job-formal-models.yaml
+with the named models (#what-formal-models-runs).
+It runs no Bazel, so it reads and writes no Bazel cache entry. Its legs restore the fuzz corpus,
+and on main save it (.github/ci-notes/ci-caches.md#the-two-fuzz-corpus-families).
+ci-ok judges it: ci-ok-classes.jq reads the input off each job's `if:`
+(#ci-oks-classes-are-read-off-each-jobs-if), and on such a dispatch ci-ok holds changes,
+priority-conflicts and formal-models-deep to success and the plan's jobs to a skip; on every other
+run it holds the plan's jobs to success and formal-models-deep to a skip.
+Such a run reports `ci-ok (dispatch)` on every branch, main included, and sets no other `ci-ok`
+check (#why-a-dispatched-run-off-main-reports-under-names-of-its-own).
+`tools/bazelci/cmd/bazel-shards/policy_test.go#TestPlanRunPolicy` holds the plan of such a dispatch,
+and `.github/scripts/ci-ok.test.sh` its verdict.
 
 ci-results.yaml's scheduled run, at 03:23 UTC on main, runs at deep the models a program check
 names ([its job formal-models](#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input));
@@ -585,10 +590,20 @@ them: ci-ok-classes.jq reads each job's own `if:`, and a job whose `if:` tests n
 run's requested targets into the shard, browser and lint jobs, and the remote cache, not a selection,
 decides which targets run again. So a job whose `if:` tests an output of `changes`, for 'true' or
 for not, is in no class, and ci-ok.sh fails its result.
-The ci-ok job's "Read ci-ok's classes off each job's condition" step reads the list out of this
-file (.github/scripts/ci-ok-classes.sh) and hands it to its verdict; ci-ok-report.sh, which runs
-from a composite action this file hands its job's own inputs alone, reads it the same way out of
-this file at the commit the run checked out.
+One input of the dispatch is read off the `if:`s too: a formal-models-deep dispatch runs the
+formal models alone (#a-dispatch-can-run-the-formal-models-at-deep-depth). A job whose `if:` holds
+`!inputs.formal-models-deep` (the jobs of the shard plan, which holds no target there) is in the
+always-run list and in `not_deep`, held to a skip on such a dispatch; a job whose `if:` holds
+`inputs.formal-models-deep` alone (formal-models-deep) is in `deep_run` and `deep_only`, held to
+success on such a dispatch and to a skip on every other run. `deep_run` is the list such a
+dispatch holds to success: every job of the always-run list but the not_deep ones, and the
+deep_only ones.
+The ci-ok job's "Read ci-ok's classes off each job's condition" step reads the lists out of this
+file (.github/scripts/ci-ok-classes.sh) and hands its verdict, by the input, the list it holds to
+success (ALWAYS_RUN: always_run, or deep_run) and the list it holds to a skip (SKIPPED: deep_only,
+or not_deep); ci-ok-report.sh, which runs from a composite action this file hands its job's own
+inputs alone, reads the always-run list the same way out of this file at the commit the run
+checked out, as a merge group is no dispatch.
 No reader works a job's class out a second way: rule 16 of check-workflow-files.sh
 (`.github/scripts/ci_workflow_rules.py#check_ci_ok`) refuses each job the program leaves in no
 class and refuses an env that still binds `CI_OK_SELECTED_BY`, `CI_OK_PULL_REQUEST_ONLY`,
@@ -597,11 +612,13 @@ each shape of `if:`.
 
 ## The jobs that run on every change
 
-The jobs that run on every change are every job of this file but those CI_OK_EXEMPT names:
-`changes`, `shard`, `browser`, `lint`, `browser-report` and `priority-conflicts`. ci-ok passes
-only when each of them succeeded — a skipped, cancelled or absent one fails the verdict, since
-nothing else says the job ran, and a matrix job's result is the worst of its entries'. ci-ok.sh
-reads this list rather than knowing those names.
+The jobs that run on every change are every job of this file but those CI_OK_EXEMPT names and
+formal-models-deep: `changes`, `shard`, `browser`, `lint`, `browser-report` and
+`priority-conflicts`. ci-ok passes only when each of them succeeded — a skipped, cancelled or
+absent one fails the verdict, since nothing else says the job ran, and a matrix job's result is
+the worst of its entries' — and formal-models-deep skipped. On a formal-models-deep dispatch it
+holds changes, priority-conflicts and formal-models-deep to success and shard, browser, lint and
+browser-report to a skip. ci-ok.sh reads these lists rather than knowing those names.
 
 ## The jobs outside ci-ok's accounting
 
@@ -1566,56 +1583,73 @@ adds no test, so no run takes an empty filter, which would run every test.
 
 ## The formal models and the code they cover
 
-The formal-models job runs where Bazel reaches a target of its one unit,
-`formal-models/formal-models` (.github/workflows/ci-job-formal-models.yaml), and the job then
-runs every model of the manifest, one leg each.
-No step runs the unit with bazel test: its targets say what the models read, as
-tests/models/manifest.json names it.
-`//.github/ci/jobs:formal-models_steps` holds what the models command reads beside the files the
-job's steps read; the comment above it in .github/ci/jobs/BUILD.bazel lists them file by file.
-The unit's Go comparison targets, `//packages/envoy/modelreplay/fixturelock:fixturelock_test`,
-`//packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test` and `proxyrules_fuzz_test`,
-hold each package a comparison compiles and every package it imports, and
-`//packages/envoy/internal/cipher/proxyrules:airlock_model` the Lean project.
-A change to any of those starts the job; a change to none of them does not.
-The select step passes the models command no `--changed-since`, so no run narrows the models to
-those a change reaches:
-Bazel decides whether the job runs, and one leg for each model keeps one model's cost from failing
-another.
-A pull request whose changes select it needs no label.
+Every run but a formal-models-deep dispatch (#a-dispatch-can-run-the-formal-models-at-deep-depth)
+requests the formal models' targets, as it requests every other required target, and the remote
+cache decides which run again. They are the pattern sets `formal-models/<unit>` of the
+configuration `arm64-formal-models` (.github/ci/configurations.json), each a step of the
+formal-models job that ran on main:
+- `formal-models/formal-models`: `//tests/models:validate_test`, `models validate`, and
+  `//tests/models:fixture_sim_test`, the fixture's simulation as a pod runs it
+  (`models run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12`), with
+  `//.github/ci/jobs:formal-models_steps`, the step files of the deep job;
+- `formal-models/fixture`: `//tests/models:fixture_ci_test`, the fixture's leg at the depth ci;
+- `formal-models/airlock`: `//tests/models:airlock_ci_test`, the airlock's leg at the depth ci.
+Each runs the models command from the checkout through tests/models/models.sh, and its data is
+what the command reads, which the comment above the targets in tests/models/BUILD.bazel lists:
+the manifest and each model's files, every model's manifest-validation inputs, the Go packages a
+leg's comparison compiles and every package of this repository they import, the workspace's module
+files, the installer and its pins, and the tools.
+So a change to a model, its code, its Go comparison, the models command or a tool pin gives the
+targets a new key, and a run of a change to none of them reads their results from the cache.
+No run narrows the models to those a change reaches: no CI step passes the models command
+`--changed-since`, and every run requests every model's leg.
+A model the manifest adds needs a leg target and a pattern set of its own beside these;
+validate_test checks the manifest whole on every run.
 
 ## What formal-models runs
 
-The select job builds the Go command, validates the manifest, runs the fixed-seed fixture
-simulation once with the pod's arguments, and prints the selected matrix. The tools module's
-unit tests run in text-checks, not here. The select step gives every model of the manifest a leg
-of its own at the run's depth, or the models a `formal-models-deep` dispatch names
-(#a-dispatch-can-run-the-formal-models-at-deep-depth), as `models select --depth` writes them.
-An empty matrix skips the legs. Like every job ci.yaml calls, the select job ends with its ci-ok
-report.
+At the depth ci, in the shard jobs, each leg target runs `models run <model> --depth ci
+--enforce-limit`, as each leg of the formal-models job ran it on a runner of its own, with its
+report, the go test -json events, and its Markdown summary among the test's undeclared outputs.
+The legs are exclusive, so Bazel runs each alone on its arm64 entry, the runner each model's limit
+was measured on, and the configuration's `--test_timeout=1500` is the leg's 25 minutes.
+The tools come from Bazel, so the run downloads none: Quint, its evaluator, the Temurin Java runtime
+and Apalache from ci_tool repositories, which models.sh lays out as install-model-tools installs
+them, markers and all, so the installer finds each installed; Lean's lake from the lean_toolchain
+repository; Go from the Go SDK.
+The airlock's leg fuzzes from the corpus the shard job restores
+(.github/ci-notes/ci-caches.md#the-two-fuzz-corpus-families): @airlock_fuzz_corpus
+(bazel/go/fuzz_corpus.bzl) copies it in, so a cached result is keyed on the corpus it ran with.
+Where no corpus was restored, the repository holds an empty corpus, zero inputs, which is as much
+part of the key: the leg fuzzes from the seeds, as the formal-models leg did from an empty fuzz
+directory on a restore miss, and its log says `Go fuzz corpus: … (0 entries, 0 bytes)`. A later
+run that restores a corpus has another key, and runs the leg again.
 
-Each entry of the selected matrix runs in a leg of its own.
-A model has one entry, or, where its depth has `legs`, one entry for each leg, which runs with `--leg <name>`.
-The `ci` legs use the bounds and seeds in the manifest and time out after 25 minutes with setup included.
-Deep legs time out after 350 minutes;
-the simulator draws and reports a fresh seed and deep input families use `GITHUB_RUN_NUMBER`
-to choose a shard. One leg's failure does not stop the others.
+At the depth deep, on a formal-models-deep dispatch alone, .github/workflows/ci-job-formal-models.yaml
+runs with no Bazel. Its select job builds the Go command, validates the manifest, runs the
+fixed-seed fixture simulation with the pod's arguments, and gives every model of the manifest, or
+each model the dispatch names, a leg of its own, as `models select --depth deep` writes them. A
+model has one entry, or, where its depth has `legs`, one entry for each leg, which runs with
+`--leg <name>`. An empty matrix skips the legs.
+Each leg runs `models run <id> --depth deep --enforce-limit` and times out after 350 minutes; the
+simulator draws and reports a fresh seed and deep input families use `GITHUB_RUN_NUMBER` to choose
+a shard. One leg's failure does not stop the others.
+Quint legs run simulation and exhaustive TLC where the manifest calls for them. Only a leg that
+needs Java installs the pinned JRE and Apalache. Lean legs restore elan and check their proofs and
+axioms. The matrix starts PostgreSQL only for Go tests that need it and installs Bun only for a
+generator that needs it. The command prints its summary to the log and to the Actions step
+summary, and the leg uploads the Go test events on failure as well as on success, after the scan
+that no file holds a value of the cache's identity (#no-upload-holds-a-value-of-the-caches-identity).
+Each job of the file ends with its ci-ok report, under the caller's id, formal-models-deep.
 
-The leg passes `--enforce-limit` at both depths. If a model reaches its limit for that
-depth, the command stops its runs, reports the limit, and fails the leg. A run in a pod
-or on a person's machine omits the flag, runs each check to its end, and reports each
-model's time against its limit.
+A leg passes `--enforce-limit` at both depths. If a model reaches its limit for that depth, the
+command stops its runs, reports the limit, and fails the leg. A run in a pod or on a person's
+machine omits the flag, runs each check to its end, and reports each model's time against its
+limit.
 
-Quint legs run simulation and exhaustive TLC where the manifest calls for them. Only a
-leg that needs Java installs the pinned JRE and Apalache. Lean legs restore elan and
-check their proofs and axioms. The matrix starts PostgreSQL only for Go tests that need it
-and installs Bun only for a generator that needs it. The command prints its summary to the
-log and to the Actions step summary, and uploads the Go test events on failure as well as
-on success.
-
-All jobs run on the standard `ubuntu-24.04-arm` runner. The limit is 25 minutes for the
-select job and 25 minutes per selected model's leg at `ci` or 350 minutes at `deep`.
-Standard runners in this public repository cost $0 in runner charges.
+Every leg runs on the standard `ubuntu-24.04-arm` runner: an arm64 shard at `ci`, and a job of its
+own at `deep`. The limit is 25 minutes per leg at `ci`, 25 minutes for the deep select job and 350
+minutes per deep leg. Standard runners in this public repository cost $0 in runner charges.
 
 ## The Lean model of the airlock, and why its fuzz run is two minutes
 
@@ -1624,9 +1658,10 @@ theorems Axioms.lean names rest on are printed and held to the three Lean's own 
 FuzzAirlock drives Validate, Decide and Rewrite against the model's program, so a change made
 on one side and not on the other fails here rather than in production.
 
-The fuzz run is two minutes, because this is a required check and a required check stays
-short. The ten-minute run the issue's verification asks for is the implementer's recorded
-result on the head that merges, not this target.
+The fuzz run is two minutes (the manifest's `depths.ci.fuzz`, which `//tests/models:airlock_ci_test`
+runs), because this is a required check and a required check stays short. The ten-minute run the
+issue's verification asks for is the implementer's recorded result on the head that merges, not
+this target.
 
 ## Why the container smoke test is a job of its own
 
@@ -2110,11 +2145,11 @@ and `github.ref_name != 'main'` is false for those and for a tag named main too:
 any of them would report ci-ok and run the reconcile step. The changes job's step "Read whether
 this run's ref is exactly refs/heads/main" runs `[ "$GITHUB_REF" = refs/heads/main ]`, whose `=`
 is case-sensitive, and writes is_main=true for exactly that ref and is_main=false for every
-other. The job hands it on as `ref_is_main`. The name and the reconcile step share one condition:
-`github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true'`, which
-`.github/scripts/ci_workflow_rules.py#limited_dispatch` writes; where the dispatch takes the input
-`formal-models-deep`, which this file's does not, it writes `inputs.formal-models-deep ||` before
-the ref test.
+other. The job hands it on as `ref_is_main`. The name and the reconcile step share one condition,
+`github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep ||
+needs.changes.outputs.ref_is_main != 'true')`, which `.github/scripts/ci_workflow_rules.py#limited_dispatch`
+writes: this file's dispatch takes the input `formal-models-deep`, and such a dispatch runs the
+formal models alone, a verdict that is no pull request's on main too.
 The name uses the dispatch label when that condition is true. The reconcile step skips when
 the condition is true or the hold step runs. The string comparisons are on fixed event names
 and on the output of the shell step. A dispatch
@@ -2231,7 +2266,7 @@ check that names it gives as the first word of its selector, run with the models
 (tools/models/cmd/models) and --enforce-limit at the run's depth, ci on a push and deep on the
 daily schedule, so the schedule runs it at deep. It runs on ubuntu-24.04-arm, the runner
 ci-caches.yaml fills the elan home for and the runner
-[ci-job-formal-models.yaml's legs](#what-formal-models-runs) run the same
+[the formal models' legs](#what-formal-models-runs) run the same
 checks on, where each model's limit was measured. Its select step asks the models command for
 the legs of those models before step checks, since rule 19 (j) puts no step between checks,
 tests and upload, and the job installs what a leg needs from that answer: the elan home for a
@@ -2290,9 +2325,10 @@ The steps that ran a tool a job installed became targets, and stay targets:
 `//packages/envoy/internal/dispatch/pmdoc/gen:differential` (the pmdoc differential, which reads
 CI_BASE_SHA), `//packages/envoy/scripts:e2e_local` (the local acceptance run),
 `//packages/envoy/infra:provider_schema_test` (the provider schema check),
-`//packages/envoy/internal/cipher/proxyrules:airlock_model` (the Lean model's build and its
-axioms), and `//.github/scripts:ci_citations_check`, `:bun_lock_check`,
-`:biome_tree_check` and `:image_build_inputs_check`. A manual one runs in the configuration whose
+`//tests/models:airlock_ci_test` and `:fixture_ci_test` (each model's leg at the depth ci, with
+Lean, or Quint, Java and Apalache, from ci_tool repositories), and
+`//.github/scripts:ci_citations_check`, `:bun_lock_check`, `:biome_tree_check` and
+`:image_build_inputs_check`. A manual one runs in the configuration whose
 patterns name it, since `bazel-shards plan` keeps a manual target a pattern names: `differential`
 in `x86-64-base`, which passes `--test_env=CI_BASE_SHA`. The builds the browser targets read
 became build targets they hold, `//packages/dispatch:e2e_binaries` and `:e2e_dashboard`

@@ -42,6 +42,15 @@ on:
           scheduled run does: every action runs again and no result is read from a cache.
         type: boolean
         default: false
+      # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
+      formal-models-deep:
+        description: Run formal-models at deep depth on the selected branch.
+        type: boolean
+        default: false
+      formal-models-models:
+        description: Space-separated model IDs for the deep run. Leave empty for every model.
+        type: string
+        required: false
   # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   schedule:
     - cron: "37 16 * * *"
@@ -49,8 +58,8 @@ on:
 # why: .github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled
 # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
+  group: ci-${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && format('formal-models-deep-{0}', github.run_id) || github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.formal-models-deep }}
 
 # why: .github/ci-notes/ci.md#why-the-routers-permissions-block-is-empty
 permissions: {}
@@ -228,7 +237,7 @@ jobs:
   shard:
     name: shard (${{ matrix.entry.entry }})
     needs: changes
-    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && !inputs.formal-models-deep }}
     runs-on: ${{ matrix.entry.runs_on }}
     # The reader role's session lasts one hour, so the job ends within that hour.
     timeout-minutes: 60
@@ -278,7 +287,6 @@ jobs:
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       LEGION_E2E_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      AIRLOCK_MODEL: ${{ github.workspace }}/packages/envoy/internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -321,6 +329,24 @@ jobs:
         env:
           JOB_TOKEN: ${{ github.token }}
         run: umask 077 && mkdir -p /var/tmp/legion-ci && printf '%s' "$JOB_TOKEN" > /var/tmp/legion-ci/github-token
+      # The airlock's Go fuzz corpus, which //tests/models:airlock_ci_test holds through
+      # @airlock_fuzz_corpus (bazel/go/fuzz_corpus.bzl): restored on each arm64 entry, the formal
+      # models' architecture, before Bazel fetches it. The path is the text the deep legs save it
+      # from, `go env GOCACHE` with GOCACHE unset (Go's $XDG_CACHE_HOME, else $HOME/.cache, then
+      # go-build) and /fuzz, which setup-bazel's GOCACHE leaves as it is.
+      # why: .github/ci-notes/ci-caches.md#the-two-fuzz-corpus-families
+      - name: Name the path the Go fuzz corpus is saved from
+        id: fuzz-cache
+        if: matrix.entry.architecture == 'arm64'
+        run: printf 'path=%s/go-build/fuzz\n' "${XDG_CACHE_HOME:-$HOME/.cache}" >> "$GITHUB_OUTPUT"
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - name: Restore the Go fuzz corpus
+        if: matrix.entry.architecture == 'arm64'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.fuzz-cache.outputs.path }}
+          key: formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-airlock:${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: 'formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-airlock:'
       # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
       - name: Run this entry's configuration groups
         env:
@@ -408,7 +434,7 @@ jobs:
   browser:
     name: browser (${{ matrix.entry.entry }})
     needs: changes
-    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && !inputs.formal-models-deep }}
     runs-on: ${{ matrix.entry.runs_on }}
     # The reader role's session lasts one hour, so the job ends within that hour.
     timeout-minutes: 60
@@ -493,7 +519,7 @@ jobs:
   lint:
     name: lint
     needs: changes
-    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && !inputs.formal-models-deep }}
     runs-on: ${{ matrix.entry.runs_on }}
     # The lint configuration's targets, which the lint job's Bazel steps ran in 10.3 minutes at
     # most on green pull-request runs, the Runner.Worker case, the uploads, and the quality report,
@@ -642,7 +668,7 @@ jobs:
   browser-report:
     name: browser-report
     needs: [changes, shard, browser]
-    if: ${{ !cancelled() && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !cancelled() && (github.event_name != 'merge_group' || github.run_attempt == '1') && !inputs.formal-models-deep }}
     # why: .github/ci-notes/dispatch-browser.md#why-the-merge-job-runs-on-arm64
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci.md#the-browser-report-job
@@ -778,6 +804,22 @@ jobs:
         with:
           changes: ${{ toJSON(needs.changes) }}
           job-status: ${{ job.status }}
+
+  # A formal-models-deep dispatch's one job of its own: the formal models at the depth deep, one leg
+  # for each selected model, with no Bazel and no Bazel cache. Every other run skips it, and its
+  # plan has no target, so shard, browser, lint and browser-report skip on such a dispatch.
+  # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
+  formal-models-deep:
+    needs: changes
+    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && inputs.formal-models-deep }}
+    permissions:
+      contents: read
+      actions: read # the ci-ok-report step reads this run's jobs
+      checks: write # the ci-ok-report step posts ci-ok
+    uses: ./.github/workflows/ci-job-formal-models.yaml
+    with:
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+      models: ${{ inputs.formal-models-models }}
 
   # Runs on every run, also when `changes` failed.
   # why: .github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails
@@ -924,13 +966,14 @@ jobs:
   # why: .github/ci-notes/ci.md#the-verdict-one-of-the-checks-mains-ruleset-requires-of-this-router
   ci-ok:
     # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
-    name: ${{ github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}
+    name: ${{ github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true') && 'ci-ok (dispatch)' || 'ci-ok' }}
     needs:
       - changes
       - shard
       - browser
       - lint
       - browser-report
+      - formal-models-deep
       - priority-conflicts
     if: ${{ always() }}
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
@@ -965,7 +1008,10 @@ jobs:
         timeout-minutes: 1
         run: .github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml --outputs >> "$GITHUB_OUTPUT"
 
+      # A formal-models-deep dispatch holds the jobs its own if: runs to success, and the jobs
+      # their if: leaves out of it to a skip; every other run, the other way round.
       # why: .github/ci-notes/ci.md#needs-is-tojsonneeds-changes-result-and-outputs-with-every-other-jobs-result
+      # why: .github/ci-notes/ci.md#ci-oks-classes-are-read-off-each-jobs-if
       - name: Judge every job of this run
         id: verdict
         timeout-minutes: 10
@@ -973,7 +1019,8 @@ jobs:
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
-          ALWAYS_RUN: ${{ steps.classes.outputs.always_run }}
+          ALWAYS_RUN: ${{ inputs.formal-models-deep && steps.classes.outputs.deep_run || steps.classes.outputs.always_run }}
+          SKIPPED: ${{ inputs.formal-models-deep && steps.classes.outputs.not_deep || steps.classes.outputs.deep_only }}
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: .github/scripts/ci-ok.sh
@@ -995,7 +1042,7 @@ jobs:
 
       # why: .github/ci-notes/ci.md#why-every-other-ci-ok-on-this-head-is-set-to-this-jobs-conclusion
       - name: Set every other ci-ok on this head to this job's conclusion
-        if: ${{ always() && !(github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
+        if: ${{ always() && !(github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true')) && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
         timeout-minutes: 10
         env:
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait

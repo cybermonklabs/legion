@@ -112,7 +112,6 @@
     {"label": "//packages/envoy/internal/cipher/identity/boot:boot_test"},
     {"label": "//packages/envoy/internal/cipher/natscallout:natscallout_alone_test"},
     {"label": "//packages/envoy/internal/cipher/natscallout:natscallout_test"},
-    {"label": "//packages/envoy/internal/cipher/proxyrules:airlock_model"},
     {"label": "//packages/envoy/internal/cipher/secretstore/backends:backends_listing_test"},
     {"label": "//packages/envoy/internal/cipher/secretstore/backends:backends_test"},
     {"label": "//packages/envoy/internal/cipher/store/storetest:storetest_test"},
@@ -177,6 +176,8 @@
     {"label": "//scripts/e2e/lib:bun_test"},
     {"label": "//scripts/e2e/lib:bun_test_nats_image"},
     {"label": "//scripts:stage1_skeleton_test"},
+    {"label": "//tests/models:airlock_ci_test"},
+    {"label": "//tests/models:fixture_ci_test"},
     {"label": "//tools/models/internal/runner:runner_nested_command_test"},
     {"label": "//tools/moves/registry:registry_test"}
   ]

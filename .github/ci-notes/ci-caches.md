@@ -347,27 +347,45 @@ that builds code; cache-superseded.sh says how it reads the keys.
 
 ## The elan home
 
-Two restores read the elan home: the Lean legs of ci-job-formal-models.yaml, and ci-results.yaml's
-job formal-models, where a program check names a Lean model. Both restore the same elan home
-today. The airlock's `lean-toolchain` names the only Lean toolchain, so both restores and
-ci-caches.yaml's elan job hash that file. If a second model needs another Lean toolchain, add its
-key to both restores and to the elan job.
+Two restores read the elan home: the Lean legs of ci-job-formal-models.yaml (the formal models'
+deep legs), and ci-results.yaml's job formal-models, where a program check names a Lean model. Both
+restore the same elan home today. The airlock's `lean-toolchain` names the only Lean toolchain, so
+both restores and ci-caches.yaml's elan job hash that file. If a second model needs another Lean
+toolchain, add its key to both restores and to the elan job.
 The key includes the runner's architecture because elan and the toolchain are its binaries.
 The elan job runs no setup-go and fills no Go family. install-elan puts elan under $RUNNER_TEMP/elan and
 `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
 The elan job runs on ubuntu-24.04-arm, the runner both readers use at both depths.
+The legs at the depth ci, `//tests/models:airlock_ci_test` among them, read no elan home: their
+lake is the lean_toolchain ci_tool repository's.
 
 ## The two fuzz corpus families
 
 Two workflow files keep the Go fuzz corpus of the models, each in a family of its own.
 
-ci-job-formal-models.yaml's legs restore `formal-models-fuzz-<os>-<arch>-<model>:`. The select
-job publishes each fuzz model's prefix: the runner's OS and architecture and the model ID, with a
-colon ending the ID, so `airlock:` cannot match `airlock-v2:`. Each leg appends its own run ID and
-attempt to the prefix, so a failed-only rerun that reuses the select job's output still saves under
-the new attempt's key. Legs at both depths restore the newest corpus under that prefix. Only a
-`deep` leg on `refs/heads/main` saves, using the restore step's `cache-primary-key`; a deep leg of
-any other ref restores but leaves no entry.
+The family `formal-models-fuzz-<os>-<arch>-<model>:`, the runner's OS and architecture and the
+model ID with a colon ending the ID, so `airlock:` cannot match `airlock-v2:`, is the formal
+models' corpus. ci-job-formal-models.yaml's deep legs restore the newest entry of their model's
+prefix, under a key that appends the run ID and attempt, so a failed-only rerun saves under the new
+attempt's key, and only a leg of a dispatch on `refs/heads/main` saves, using the restore step's
+`cache-primary-key`; a deep leg of any other ref restores but leaves no entry. Both restore and save
+name the path `$(go env GOCACHE)/fuzz`, read with GOCACHE unset (Go's `$XDG_CACHE_HOME/go-build`,
+else `$HOME/.cache/go-build`): on the arm64 runner, `/home/runner/.cache/go-build/fuzz`.
+
+ci.yaml's shard job restores the airlock's prefix on each arm64 entry, the formal models'
+architecture, before Bazel runs, and saves nothing. actions/cache hashes the `path` input's text
+into an entry's version, so the step names the same text, `${XDG_CACHE_HOME:-$HOME/.cache}/go-build/fuzz`,
+which setup-bazel's GOCACHE (`/tmp/legion-bazel/gocache`) leaves as it is.
+`//tests/models:airlock_ci_test` holds the restored corpus through @airlock_fuzz_corpus
+(bazel/go/fuzz_corpus.bzl), which copies each input of
+`.../fuzz/github.com/sjawhar/envoy/internal/cipher/proxyrules/FuzzAirlock` in, so the corpus is an
+input of the target and a cached result is keyed on the corpus it ran with. A restore that finds no
+entry leaves no directory, and the repository then holds an empty corpus, zero inputs, whose count
+is in the key as a restored corpus's inputs are: the leg fuzzes from the seeds alone, as the job's
+leg did on a restore miss, and says `Go fuzz corpus: … (0 entries, 0 bytes)`. The rule watches the
+directory, so the first run that restores a corpus fetches the repository again, gets another key,
+and runs the leg again. The rule returns no repository metadata that marks it reproducible, so the
+repository contents cache keeps no copy of it, and each job fetches it from its own restore.
 
 ci-results.yaml's job formal-models restores its family `models-fuzz-corpus-<os>-<arch>-` at both
 depths, where a model fuzzes, and saves it at the depth deep alone: the schedule's save is main's,
