@@ -9,6 +9,7 @@
  */
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { InboxRow, IssuePriority } from "../web/src/api/types";
+import { newestTimeFirst } from "../web/src/lib/timestamps";
 
 import { setLiveSessions } from "./agents";
 import {
@@ -325,7 +326,8 @@ export function countsOf(rows: readonly ViewRow[], field: keyof ViewRow): Map<st
 }
 
 /** The row ids in the order `sort` puts them under **Group by None**: the field's own order,
- *  `none` last, ties newest first and the row id breaking a tie that reaches it. */
+ *  `none` last, ties newest first by the instant each time names (`newestTimeFirst`, never as
+ *  text), a row with no time last, and the row id breaking a tie that reaches it. */
 export function sortedIds(
   rows: readonly ViewRow[],
   field: keyof ViewRow | "newest",
@@ -338,9 +340,8 @@ export function sortedIds(
         const byField = order.indexOf(String(left[field])) - order.indexOf(String(right[field]));
         if (byField !== 0) return byField;
       }
-      const leftAt = at.get(left.id) ?? "";
-      const rightAt = at.get(right.id) ?? "";
-      if (leftAt !== rightAt) return leftAt < rightAt ? 1 : -1;
+      const byTime = newestTimeFirst(at.get(left.id) ?? "", at.get(right.id) ?? "");
+      if (byTime !== 0) return byTime;
       return left.id.localeCompare(right.id);
     })
     .map((row) => row.id);

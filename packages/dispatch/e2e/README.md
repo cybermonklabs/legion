@@ -381,6 +381,11 @@ At the merge base, set `BASE_DIR` to the directory you run it from, and set `FOR
 The script then copies the head's two test files into the base before it runs them, so that each test reaches the old bounded-subprocess implementation.
 It exits 0 when both tests pass with their forced timeout fired, 1 when both fail with it fired, and 2 otherwise.
 
+The Inbox tests compute their expected order with `sortedIds` (`e2e/inbox-view.ts`).
+It compares server timestamps with `newestTimeFirst` (`web/src/lib/timestamps.ts`), not as text.
+The server writes them through Go's `time.RFC3339Nano`, which drops a fraction's trailing zeros, so as text `…00.12Z` sorts after the later `…00.123456Z`.
+`e2e/__tests__/inbox-view-order.test.ts` holds that case.
+
 ## Projects
 
 The suite has sixteen projects. `chromium` runs every spec except the two plain-HTTP specs,
