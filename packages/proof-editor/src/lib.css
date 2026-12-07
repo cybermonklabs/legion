@@ -115,7 +115,10 @@
 
 .proof-link-box {
   position: fixed;
-  z-index: 1001;
+  /* Above the editor's own floating bars and cards (the link action card stands at 280), and
+     below an open Dispatch panel (300), which must stand over every layer the editor draws
+     (packages/dispatch/web/src/components/AnchoredPanel.test.tsx). */
+  z-index: 290;
   top: 30%;
   left: 50%;
   display: flex;
