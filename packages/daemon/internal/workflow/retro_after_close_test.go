@@ -546,6 +546,25 @@ func assertRetroOwed(t *testing.T, pool *pgxpool.Pool, key string, run uint64, m
 	return start
 }
 
+// The start of the retro after a close carries the agent of the run's last implementation step
+// (retro.go, stepAgent): the identity a workflow start names its step's worker by. A run with an
+// implementation step of its own, a root run to implementing then a person's done, names it; a
+// parent that never ran a phase of its own names none, which is why the agent is not asserted in
+// the shared assertOneRetroStart. The fault, the control: the enqueue naming no agent.
+func TestTheRetrosStartRowNamesItsStepsAgent(t *testing.T) {
+	t.Parallel()
+	r := newRetroRig(t)
+	r.root(t, phase.Admitted)
+	r.runTo(t, "LEGION-208", phase.Implementing)
+	mark := r.mark(t)
+	r.person(t, "LEGION-208", "done")
+	lingering(t, r.pool, "LEGION-208")
+	start := assertOneRetroStart(t, r.pool, "LEGION-208", 1, mark)
+	if start.Agent == "" {
+		t.Fatalf("the retro's start row names no agent, want the run's last implementation step's agent: %+v", start)
+	}
+}
+
 // assertNoRetroQueued fails unless nothing since mark starts a retro of key: no start of a retro
 // after a close, no start of the retro phase, no start of a retro step row and no bound row.
 func assertNoRetroQueued(t *testing.T, pool *pgxpool.Pool, key string, mark int64) {
@@ -1163,10 +1182,12 @@ func TestTheStartOfARetroAfterACloseNamesNoPhaseAndItsRun(t *testing.T) {
 }
 
 // The retro after a close is run by the claim of the worker on the implementer's step
-// (record.WorkerClaim), the claim the close spares and the run's record names (retroAtClose), as
+// (record.StepWorkerAt), the claim the close spares and the run's record names (retroAtClose), as
 // retroHoldsRole reads it: here the implementer's phases row names the planner's claim on its
-// step, an agent that started as the planner, so that claim's is the retro's step start and the
-// run's record. The control is the implementer's row on no step, whose own claim runs the retro.
+// step, an agent that started as the planner, so that claim's is the retro's step start, the run's
+// record, and the claim the retro's start names (record.SuperviseRequest.Claim), since a start
+// naming none reads back as the implementer's own token. The control is the implementer's row on
+// no step, whose own claim runs the retro, and whose start names no claim.
 func TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1184,7 +1205,7 @@ func TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 			agent := treeRoleToken(t, "LEGION-209", claim.RoleImplementer)
 			if tc.one {
 				agent = treeRoleToken(t, "LEGION-209", claim.RolePlanner)
-				if _, err := r.pool.Exec(t.Context(), `update phases set claim = $1, step_task = 'a' where issue = 'LEGION-209' and role = 'implementer'`, agent); err != nil {
+				if _, err := r.pool.Exec(t.Context(), `update phases set claim = $1 where issue = 'LEGION-209' and role = 'implementer'`, agent); err != nil {
 					t.Fatalf("name the planner's claim on the implementer's step: %v", err)
 				}
 			}
@@ -1195,6 +1216,19 @@ func TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 			}
 			if steps, _, _ := retroStepsSince(t, r.pool, "LEGION-209", mark); len(steps) != 1 || steps[0].Agent != agent {
 				t.Fatalf("the retro step starts = %+v, want one, by %s", steps, agent)
+			}
+			want := agent
+			if !tc.one {
+				want = ""
+			}
+			var retroStarts []record.SuperviseRequest
+			for _, start := range superviseRowsOf(t, r.pool, "LEGION-209", "start") {
+				if start.RetroRun == 3 {
+					retroStarts = append(retroStarts, start)
+				}
+			}
+			if len(retroStarts) != 1 || string(retroStarts[0].Claim) != want {
+				t.Fatalf("the retro's starts = %+v, want one naming %q", retroStarts, want)
 			}
 		})
 	}

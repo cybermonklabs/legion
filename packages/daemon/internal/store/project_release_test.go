@@ -166,7 +166,7 @@ func TestStartProjectReleaseTakesOverTheIdleReleasesAndAnswersItsStopSet(t *test
 	notice := queueReleaseRow(t, st, "LEGION-209", "notice", `{}`)
 	stopTester := queueReleaseRow(t, st, "LEGION-209", "supervise", `{"op":"release","tree":"LEGION-208","role":"tester","generation":3}`)
 	teardown := queueReleaseRow(t, st, "LEGION-209", "issue_release", `{"tree":"LEGION-208","generation":3,"treeGeneration":1}`)
-	markIdleRelease(t, st, "legion", "LEGION-209", releaseKindIdle, check, teardown, "reviewer")
+	markIdleRelease(t, st, "legion", "LEGION-209", releaseKindIdle, check, teardown, string(released))
 	start := queueReleaseRow(t, st, "LEGION-209", "supervise", `{"op":"start","tree":"LEGION-208","role":"tester","generation":3}`)
 	// The release of LEGION-210's pod, which no role can use: its teardown alone.
 	unowned := queueReleaseRow(t, st, "LEGION-210", "issue_release", `{"tree":"LEGION-208","generation":3,"treeGeneration":1}`)

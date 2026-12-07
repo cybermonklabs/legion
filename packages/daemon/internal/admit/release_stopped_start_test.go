@@ -156,7 +156,7 @@ func TestAHeldStartOfAKeyedAgentWhosePhaseLeftNamesThatClaim(t *testing.T) {
 	const root, key = "LEGION-960", "LEGION-961"
 	capFiller(t, pool, "LEGION-900", "LEGION-901")
 	seedTreeAndMember(t, pool, root, key, phase.Held, 1, false)
-	worker := keyedToken(t, key, "worker-a")
+	worker := agentToken(t, key, "worker-a")
 	seedStoredClaim(t, pool, root, key, worker, claim.RoleImplementer, string(supervise.StateSuspended), string(supervise.SuspendedByProjectRelease))
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPhase(context.Background(), tx,
@@ -192,7 +192,7 @@ func TestAHeldStartThatNamesNoClaimStartsItsRolesOwnClaimBesideAKeyedWorker(t *t
 	capFiller(t, pool, "LEGION-900", "LEGION-901")
 	seedTreeAndMember(t, pool, root, key, phase.Held, 1, false)
 	putWorkerClaim(t, pool, root, key, claim.RoleTester, 1, supervise.StateSuspended, supervise.SuspendedByProjectRelease)
-	worker := keyedToken(t, key, "worker-a")
+	worker := agentToken(t, key, "worker-a")
 	seedStoredClaim(t, pool, root, key, worker, claim.RoleImplementer, string(supervise.StateSuspended), string(supervise.SuspendedByProjectRelease))
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPhase(context.Background(), tx,

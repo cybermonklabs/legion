@@ -60,6 +60,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -1345,16 +1346,16 @@ func (r *Runtime) ReadUnpushed(ctx context.Context, read runtime.UnpushedRead, t
 	if _, agent, ok := token.Cut(); ok && agent == claim.Agent(claim.RoleReviewer) {
 		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work: the reviewer's shim reads its own clone of the issue, not the issue workspace", read.Issue)
 	}
-	conn, loc, role, err := r.runningClaimConn(ctx, read.Issue, token)
+	conn, held, err := r.runningClaimConn(ctx, read.Issue, token)
 	if err != nil {
 		return runtime.UnpushedWork{}, err
 	}
-	if role == claim.RoleReviewer {
+	if held.Role == claim.RoleReviewer {
 		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work: the reviewer's shim reads its own clone of the issue, not the issue workspace", read.Issue)
 	}
 	work, err := conn.ReadUnpushed(ctx, read, runtime.UnpushedReadTimeout)
 	if err != nil {
-		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work over %s: %w", read.Issue, loc.Claim, err)
+		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work over %s: %w", read.Issue, token, err)
 	}
 	return work, nil
 }
@@ -1378,71 +1379,63 @@ func (r *Runtime) StartAtBranch(ctx context.Context, loc runtime.Locator, at run
 
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 
-// WorkspaceWork has role's shim read whether the issue workspace every role of the issue shares
-// holds work that no branch or tag on origin holds, over that claim's connection, within
-// Options.SlowCommandTimeout, leaving out mergedHeads, the final heads of the issue's merged pull
-// requests, and their ancestors (runtime.WorkspaceWorkReader), which the frame carries
-// (runtime.Conn.WorkspaceWork). The role named must be one whose process runs in the issue's own
-// running pod (runningRoleConn), since its shim reads the workspace it already works in, so a claim
-// with no locator, one whose pod is not the recorded one, and one with no connection are each a
-// refusal rather than an answer of no work.
+// WorkspaceWork has the shim of the claim token names read whether the issue workspace every claim
+// of the issue shares holds work that no branch or tag on origin holds, over that claim's
+// connection, within Options.SlowCommandTimeout, leaving out mergedHeads, the final heads of the
+// issue's merged pull requests, and their ancestors (runtime.WorkspaceWorkReader), which the frame
+// carries (runtime.Conn.WorkspaceWork). The claim must be one whose process runs in the issue's own
+// running pod (runningClaimConn), since its shim reads the workspace it already works in, so a
+// claim with no locator, one whose pod is not the recorded one, and one with no connection are
+// each a refusal rather than an answer of no work. A role does not name a numbered
+// agent's claim on its step (record.WorkerClaim), so the caller names the claim (the outbox reads it from
+// record.IssueWorkspaceCheck.Claim).
 //
 // The reviewer is the one role whose shim does not work in the issue workspace: its
 // LEGION_WORKSPACE is its own clone of the issue (workspace.ReviewLocation), which holds none of
-// the other roles' working copy or local commits. A read through the reviewer — the idle
-// release's and a left pod's close in reviewing, whose phase worker it is, and a pod round's
-// through its process — is made by the launcher of the pod its process runs in, which reads the
-// issue workspace (launcherWorkspaceWork) with the same heads, and the answer names that pod.
-func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, role claim.Role, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	conn, loc, err := r.runningRoleConn(ctx, issue, role)
+// the other roles' working copy or local commits. A read through a claim that holds the reviewer's
+// role — the idle release's and a left pod's close in reviewing, whose phase worker it is, and a
+// pod round's through its process — is made by the launcher of the pod its process runs in, which
+// reads the issue workspace (launcherWorkspaceWork) with the same heads, and the answer names that
+// pod.
+func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	conn, held, err := r.runningClaimConn(ctx, issue, token)
 	if err != nil {
 		return runtime.WorkspaceWork{}, err
 	}
-	if role == claim.RoleReviewer {
-		return r.launcherWorkspaceWork(ctx, issue, loc.Sandbox.PodUID, false, mergedHeads)
+	if held.Role == claim.RoleReviewer {
+		return r.launcherWorkspaceWork(ctx, issue, held.Locator.Sandbox.PodUID, false, mergedHeads)
 	}
 	work, err := conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout, mergedHeads)
 	if err != nil {
-		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, loc.Claim, err)
+		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, token, err)
 	}
 	return work, nil
 }
 
-// runningRoleConn is runningClaimConn of role's own token, for a read its shim answers in the
-// issue's workspace (WorkspaceWork).
-func (r *Runtime) runningRoleConn(ctx context.Context, issue string, role claim.Role) (runtime.Conn, runtime.Locator, error) {
-	token, err := claim.NewToken(r.project, issue, role)
-	if err != nil {
-		return nil, runtime.Locator{}, fmt.Errorf("read %s's workspace: %w", issue, err)
-	}
-	conn, loc, _, err := r.runningClaimConn(ctx, issue, token)
-	return conn, loc, err
-}
-
-// runningClaimConn finds token's process for a read its shim answers in the issue's workspace
-// (ReadUnpushed, and WorkspaceWork through runningRoleConn), and makes the one rule for such a
-// request (runningProcessConn) of it. It answers the connection to that claim's shim, the process
-// the claim records and the role it is stored on, read from the store with that one claim read
-// alone (Store.ReadClaim). A claim with no locator is a refusal, and so is each refusal of the
-// rule. Every refusal opens with "read <issue>'s workspace: ", and a claim with no locator holds
-// "no role process to read it".
-func (r *Runtime) runningClaimConn(ctx context.Context, issue string, token claim.Token) (runtime.Conn, runtime.Locator, claim.Role, error) {
+// runningClaimConn finds the process of the claim token names for a read its shim answers in the
+// issue's workspace (WorkspaceWork, ReadUnpushed), and makes the one rule for such a request
+// (runningProcessConn) of it. It answers the connection to that claim's shim and the claim as the
+// store records it, its process's locator set, read from the store with that one claim read alone
+// (Store.ReadClaim). A claim with no locator is a refusal, and so is each refusal of the rule.
+// Every refusal opens with "read <issue>'s workspace: ", and a claim with no locator holds "no
+// role process to read it".
+func (r *Runtime) runningClaimConn(ctx context.Context, issue string, token claim.Token) (runtime.Conn, supervise.Claim, error) {
 	c, found, err := r.store.ReadClaim(ctx, token)
 	if err != nil {
-		return nil, runtime.Locator{}, "", fmt.Errorf("read %s's workspace: %w", issue, err)
+		return nil, supervise.Claim{}, fmt.Errorf("read %s's workspace: %w", issue, err)
 	}
 	if !found || c.Locator == nil {
-		return nil, runtime.Locator{}, "", fmt.Errorf("read %s's workspace: %s holds no role process to read it", issue, token)
+		return nil, supervise.Claim{}, fmt.Errorf("read %s's workspace: %s holds no role process to read it", issue, token)
 	}
-	loc := *c.Locator
-	conn, err := r.runningProcessConn(loc)
+	conn, err := r.runningProcessConn(*c.Locator)
 	if err != nil {
-		return nil, runtime.Locator{}, "", fmt.Errorf("read %s's workspace: %w", issue, err)
+		return nil, supervise.Claim{}, fmt.Errorf("read %s's workspace: %w", issue, err)
 	}
-	return conn, loc, c.Role, nil
+	return conn, c, nil
 }
 
-// runningProcessConn is the one rule for a request a role's shim answers in the issue's workspace:
+// runningProcessConn is the one rule for a request a role's shim answers in the issue's workspace
+// (AdoptWorkingCopy, StartAtBranch, and WorkspaceWork and ReadUnpushed through runningClaimConn):
 // the process loc records must run in the issue's own running pod, since the shim of loc's claim works in that
 // workspace. It answers the connection to that claim's shim. A locator this runtime did not mint,
 // a pod that is not the recorded one or not running, and a claim with no connection are each a

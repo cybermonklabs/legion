@@ -200,7 +200,7 @@ type Store interface {
 	// remain on a Sandbox-owned volume until its cleanup reaps it.
 	Claims(ctx context.Context) ([]supervise.Claim, error)
 	// ReadClaim is token's stored claim, and whether the store holds one: the one claim a request
-	// its shim answers goes over (runningRoleConn), read alone rather than with every other.
+	// its shim answers goes over (runningClaimConn), read alone rather than with every other.
 	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
 	// PlanAgents is each agent of issue's plan in force by its name (the name its claim token ends
 	// in), with the role of its first step: every step of the issue's generation but the owner's,

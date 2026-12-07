@@ -94,7 +94,7 @@ func issueFixture(key string) Issue {
 // (TestAnIssueReadsEachOfItsRunningSteps holds that read), so a round trip of such an issue wants
 // them beside the fields PutIssue writes.
 var fixtureRunning = []RunningStep{{Task: plan.DefaultTask, Place: TaskPlace{Kind: PlaceStep, Position: 2},
-	Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: claim.Agent(claim.RoleImplementer)}}
+	Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: claim.Agent(claim.RoleImplementer), RunsAsAgent: claim.Agent(claim.RoleImplementer)}}
 
 // readIssue reads the record of key through records, failing where none stands: the read that both
 // branch_started_test.go and claim_left_test.go run to watch one column of the issue across writes.
@@ -3171,6 +3171,7 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 		"issue_plans":       {"issue", "generation", "version", "source", "artifact_id", "given_by", "given_at", "earlier_givers"},
 		"plan_tasks":        {"issue", "generation", "task", "plan_version", "block_text", "needs", "part_of", "parent_ref", "owner_role", "merges", "steps_by_default", "state", "stopped_reason", "running_kind", "position", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "branch", "join_conflicts", "hold_reason", "children_wait_start", "children_wait_task", "children_wait_reason", "step_wait", "step_wait_since", "start_reason", "step_wait_from", "start_report", "start_task", "start_moved_back", "children_wait_readmission", "start_readmission"},
 		"plan_steps":        {"issue", "generation", "task", "position", "role", "type", "agent_key", "agent"},
+		"plan_key_names":    {"issue", "name", "agent_key", "generation"},
 		"production_checks": {"issue", "project", "tree", "repo", "pr_number", "merge_sha", "opened_at", "bound_at", "role", "looks", "look_open", "look_wake_at", "last_wake_kind", "last_wake_detail", "last_wake_at", "wake_at", "last", "closed_at", "outcome", "failed_looks", "look_id", "look_id_look", "look_id_opened_at", "opened_generation", "relook_seq", "generation", "task"},
 		"defects": {"id", "issue", "generation", "kind", "text", "role", "head", "check_block", "result_id", "reported_at", "carried_by", "merged_at",
 			"withdrawn_at", "withdraw_reason"},
@@ -3431,43 +3432,35 @@ func TestRoleRunsSkipsAnotherRolesUndecodableRow(t *testing.T) {
 	})
 }
 
-// Two keys can share one issue, role and generation: the tester's own token and a keyed agent on
-// the tester's role (`…-tester-2`). Each gets its run's rows: a row that names no claim, which
-// stands for the role's own token, is given to both, and a row that names the keyed agent to that
-// agent alone, since the outbox acts on the claim a row names (SuperviseRequest.ClaimOf). Read by
-// one token per identity, the last key would take every row and the first none.
-func TestRoleRunsGivesEachKeyOfOneRoleTheRowsOfItsClaim(t *testing.T) {
+// Two claims hold one role of an issue: the role's own and a keyed agent's on its step. A queued
+// supervise row that names no claim is the role's own claim's, and one that names the keyed claim
+// is that claim's alone.
+func TestRoleRunsReadsEachRowForTheClaimItStandsFor(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
-	own := claim.Token("legion-legion-legion-208-tester")
-	keyed, err := claim.AgentToken("legion", "LEGION-208", "tester-2")
-	must(t, err)
-	byRole := SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Phase: phase.Testing}
-	named := SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Claim: keyed, Generation: 1, Phase: phase.Testing}
+	issue := Issue{Key: "LEGION-208", Tree: "LEGION-208", Generation: 1}
+	own := RunKey("legion-legion-legion-208-tester", issue, claim.RoleTester)
+	keyed := RunKey("legion-legion-legion-208-implementer", issue, claim.RoleTester)
+	start := SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Phase: phase.Testing}
+	named := start
+	named.Claim = keyed.Token()
+	named.Task = "the keyed agent's start"
 	inTx(t, st, func(tx pgx.Tx) {
-		for _, request := range []SuperviseRequest{byRole, named} {
+		for _, request := range []SuperviseRequest{start, named} {
 			row, err := NewOutboxRow("LEGION-208", request, time.Now())
 			must(t, err)
 			must(t, records.Enqueue(ctx, tx, row))
 		}
 	})
-	issue := Issue{Key: "LEGION-208", Tree: "LEGION-208", Generation: 1}
 	inTx(t, st, func(tx pgx.Tx) {
-		runs, err := records.RoleRuns(ctx, tx, []RoleRunKey{RunKey(own, issue, claim.RoleTester), RunKey(keyed, issue, claim.RoleTester)})
+		runs, err := records.RoleRuns(ctx, tx, []RoleRunKey{own, keyed})
 		must(t, err)
-		requests := func(token claim.Token) []SuperviseRequest {
-			var got []SuperviseRequest
-			for _, queued := range runs[token].Queued {
-				got = append(got, queued.Request)
-			}
-			return got
+		if queued := runs[own.Token()].Queued; len(queued) != 1 || queued[0].Request != start {
+			t.Fatalf("the role's own claim %s queues %+v, want only the start that names no claim", own.Token(), queued)
 		}
-		if got := requests(own); !reflect.DeepEqual(got, []SuperviseRequest{byRole}) {
-			t.Errorf("the tester's own run holds %+v, want the row by role alone", got)
-		}
-		if got := requests(keyed); !reflect.DeepEqual(got, []SuperviseRequest{byRole, named}) {
-			t.Errorf("the run of %s holds %+v, want the row by role and the row naming it", keyed, got)
+		if queued := runs[keyed.Token()].Queued; len(queued) != 1 || queued[0].Request != named {
+			t.Fatalf("the keyed claim %s queues %+v, want only the start that names it", keyed.Token(), queued)
 		}
 	})
 }

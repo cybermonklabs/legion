@@ -79,11 +79,12 @@ type ProjectRelease struct {
 func (r ProjectRelease) Runs() bool { return r.FinishedAt.IsZero() && r.EndedAt.IsZero() }
 
 // TakenOverIdleRelease is one idle release the project release took over as it started
-// (StartProjectRelease): the issue whose pod it was releasing, and the roles whose claims its own
-// stops had already suspended as `released` (issue_releases.suspended), in the order they were
-// recorded. Those claims stay `released`, and the caller arms the backstop the release's teardown
-// would have armed for them, once the take-over has committed. The release of a pod no role can
-// use (issue_releases.kind `unowned`) suspends no role, so it names none and arms nothing.
+// (StartProjectRelease): the issue whose pod it was releasing, and the role of each claim its own
+// stops had already suspended as `released` (issue_releases.suspended, which names each claim by
+// its token, read against claims for its role, "" for a token no claim has), in the order they
+// were recorded. Those claims stay `released`, and the caller arms the backstop the release's
+// teardown would have armed for them, once the take-over has committed. The release of a pod no
+// role can use (issue_releases.kind `unowned`) suspends no role, so it names none and arms nothing.
 type TakenOverIdleRelease struct {
 	Issue     string
 	Suspended []claim.Role
@@ -337,18 +338,22 @@ func runningProjectReleaseTx(ctx context.Context, tx pgx.Tx, project string) (Pr
 func takeOverIdleReleases(ctx context.Context, tx pgx.Tx, project string) ([]TakenOverIdleRelease, error) {
 	rows, err := tx.Query(ctx, `with taken as (delete from issue_releases where project = $1
 		returning issue, first_row, last_row, suspended, kind)
-		select issue, first_row, last_row, suspended, kind from taken order by issue`, project)
+		select t.issue, t.first_row, t.last_row,
+			array(select coalesce(c.role, '') from unnest(t.suspended) with ordinality s(token, n)
+				left join claims c on c.token = s.token order by s.n),
+			t.kind from taken t order by t.issue`, project)
 	if err != nil {
 		return nil, fmt.Errorf("take over the idle releases of %s: %w", project, err)
 	}
 	type takenMark struct {
 		issue string
 		mark  releaseMark
+		roles []string
 	}
 	var marks []takenMark
 	for rows.Next() {
 		var taken takenMark
-		if err := rows.Scan(&taken.issue, &taken.mark.first, &taken.mark.last, &taken.mark.suspended, &taken.mark.kind); err != nil {
+		if err := rows.Scan(&taken.issue, &taken.mark.first, &taken.mark.last, &taken.roles, &taken.mark.kind); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("take over the idle releases of %s: %w", project, err)
 		}
@@ -370,7 +375,11 @@ func takeOverIdleReleases(ctx context.Context, tx pgx.Tx, project string) ([]Tak
 			taken.issue, taken.mark.first, taken.mark.last); err != nil {
 			return nil, fmt.Errorf("finish the rows of the idle release of %s: %w", taken.issue, err)
 		}
-		takenOver = append(takenOver, TakenOverIdleRelease{Issue: taken.issue, Suspended: taken.mark.roles()})
+		var suspended []claim.Role
+		for _, role := range taken.roles {
+			suspended = append(suspended, claim.Role(role))
+		}
+		takenOver = append(takenOver, TakenOverIdleRelease{Issue: taken.issue, Suspended: suspended})
 	}
 	if _, err := tx.Exec(ctx, `delete from outbox where kind = 'issue_bundle'
 		and lower(split_part(issue, '-', 1)) = $1`, project); err != nil {
