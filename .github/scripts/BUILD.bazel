@@ -785,14 +785,53 @@ harness_test(
 
 # Job test: what every Dispatch browser target runs before its leg: the placement of its binaries,
 # dashboard and contracts' dist, the refusal of a connection limit the store does not count, the
-# JSON report it names, and the json reporter the shard leg runs (stand-in bun, bunx and weed).
+# JSON report it names; the reporters the shard and alone legs run and the row check each makes of
+# its blob report, over real Playwright blob reports; and the row check the embedder, multiprocess
+# and visual legs make of each run against the `--list` of its selection, over real Playwright
+# output, the visual leg through the real e2e/visual-run.sh (stand-in bun, bunx, docker and weed).
 harness_test(
     name = "dispatch_browser_target_test",
     src = "dispatch-browser-target.test.sh",
     data = [
+        "dispatch-browser-alone-suite.sh",
+        "dispatch-browser-embedder-suite.sh",
+        "dispatch-browser-list-rows.sh",
+        "dispatch-browser-multiprocess-suite.sh",
         "dispatch-browser-shard-suite.sh",
         "dispatch-browser-target.sh",
+        "dispatch-browser-visual-suite.sh",
         "test-lib.sh",
+        "testdata/browser-list-rows/failed.txt",
+        "testdata/browser-list-rows/filtered.txt",
+        "testdata/browser-list-rows/list.txt",
+        "testdata/browser-list-rows/list-filtered.txt",
+        "testdata/browser-list-rows/none.txt",
+        "testdata/browser-list-rows/skip.txt",
+        "testdata/browser-rows/failed.txt",
+        "testdata/browser-rows/failed.zip",
+        "testdata/browser-rows/retried.txt",
+        "testdata/browser-rows/retried.zip",
+        "//packages/dispatch:e2e/visual-run.sh",
+    ],
+)
+
+# Job test: the row check of each Playwright run of the embedder, multiprocess and visual legs
+# (dispatch-browser-list-rows.sh), over the list reporter's output and the `--list` answers that
+# real Playwright printed (testdata/browser-list-rows/README.md).
+harness_test(
+    name = "dispatch_browser_list_rows_test",
+    src = "dispatch-browser-list-rows.test.sh",
+    data = [
+        "dispatch-browser-list-rows.sh",
+        "test-lib.sh",
+        "testdata/browser-list-rows/failed.txt",
+        "testdata/browser-list-rows/filtered.txt",
+        "testdata/browser-list-rows/flaky.txt",
+        "testdata/browser-list-rows/list.txt",
+        "testdata/browser-list-rows/list-filtered.txt",
+        "testdata/browser-list-rows/none.txt",
+        "testdata/browser-list-rows/skip.txt",
+        "testdata/browser-list-rows/skip-colour.txt",
     ],
 )
 
@@ -1754,6 +1793,8 @@ exports_files(
         "disk_watch.py",
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",
+        "dispatch-browser-embedder-suite.sh",
+        "dispatch-browser-list-rows.sh",
         "dispatch-browser-multiprocess-suite.sh",
         "dispatch-browser-reading-flake-rate.sh",
         "dispatch-browser-reading-row-durations.sh",

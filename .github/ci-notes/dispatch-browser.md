@@ -67,13 +67,44 @@ The shard and browser jobs bundle those outputs before the next invocation runs,
 The nightly's leg jobs upload their kept test logs as `<job>-kept-<leg>-<attempt>`.
 Both preserve:
 
-- `playwright-report.json`, Playwright's JSON report of the leg, which the cache's upload reads: a browser target's configuration retries a failed row once on CI, so a leg whose row failed and passed exits 0 and Bazel records a pass, and the report is where the retry shows, as a failure of the target's digest (dispatch://INFRA-7803, R5).
+- `playwright-report.json`, Playwright's JSON report of the leg, which the cache's upload reads: a browser target's configuration retries a failed row once on CI, so a leg whose row failed and passed exits 0 where its row check passes (#why-a-shard-or-alone-leg-counts-the-rows-of-its-blob-report, #why-the-embedder-multiprocess-and-visual-legs-count-their-rows-against-their-listing) and Bazel records a pass, and the report is where the retry shows, as a failure of the target's digest (dispatch://INFRA-7803, R5).
   The shard, alone, embedder, visual and cross-build legs name the `json` reporter beside the ones they run; the multiprocess leg's three runs write blob reports, and `playwright merge-reports --reporter=json` joins them into the one file, since a JSON reporter of each run would write that file over the run before.
 - `blob-report/`, the shard and alone legs' blob report, which the report of the run merges (#the-report-of-a-runs-browser-targets).
-- `rows/`, the row count the list reporter printed and the shard legs' two row lists (`e2e/shard-reporter.ts`), for a reader of one leg.
+- `rows/`, the row count the list reporter printed, which a shard or alone leg holds its blob report to (#why-a-shard-or-alone-leg-counts-the-rows-of-its-blob-report), and the shard legs' two row lists (`e2e/shard-reporter.ts`), for a reader of one leg.
 - `record/`, the memory and CPU samples and what the run left behind: the stacks' server logs, each stack's Postgres log with every reset's own lines, and a shard leg's file store log (.github/scripts/dispatch-browser-shard-record.sh and .github/scripts/dispatch-browser-alone-record.sh).
   The legs keep their run's logs whether they passed or not (`DISPATCH_E2E_KEEP_LOGS=1`), since a flaky row passes on its retry and the leg ends green.
 - `test-results/`, the traces of failed rows (Playwright's `--output`), which the targets write here rather than in `e2e/test-results`, so two targets of one checkout never share or empty one directory.
+
+## Why a shard or alone leg counts the rows of its blob report
+
+A Playwright run that exits 0 says that no row failed, not that the blob report the run's report merges holds every row the run scheduled.
+So after its run each shard and alone leg holds its blob report to the count that the list reporter printed in its `Running N tests using M workers` line, which the leg keeps in `rows/`, and fails where they differ (dispatch://INFRA-7844, R1).
+A row is a test that has an `onTestEnd` event in the zip's `report.jsonl`, the event stream of Playwright 1.64.1's blob reporter (blob format version 2), counted once by its `testId` whatever its outcome: passed, flaky, skipped or failed, so a retried row is one row.
+The leg also fails where its blob report is missing or cannot be read, and where its run printed no count.
+It prints one line with both numbers and both files, so the target's `test.log` keeps the proof, and a result that the cache serves carries the line of the run that made it.
+A run that failed ends the leg on its own status, whatever the row check found, so the check never turns a failed run green; a run that passed ends it on the check's.
+The leg reads the zip with the browser image's `unzip` and `jq`.
+`.github/scripts/dispatch-browser-target.test.sh` runs both suites over real Playwright blob reports and the list output of the same runs (`.github/scripts/testdata/browser-rows/`).
+
+## Why the embedder, multiprocess and visual legs count their rows against their listing
+
+These legs keep no blob report (the embedder and visual legs write none, and the multiprocess leg's three runs write theirs under its `$TEST_TMPDIR` and merge them into its JSON report), so each holds every Playwright run it makes to the count that `playwright test --list --reporter=list` prints for that run's selection, and fails where they differ (dispatch://INFRA-7844, R1).
+`.github/scripts/dispatch-browser-list-rows.sh` is the check, which each leg's suite runs after each run: `dispatch-browser-embedder-suite.sh` after its one run, `dispatch-browser-multiprocess-suite.sh` after each of its three, the two-builds, dashboard and sign-in runs, and `dispatch-browser-visual-suite.sh` after its one.
+
+- **The rows of a run** are those the list reporter's summary gives a final result: passed, flaky, skipped or failed.
+  A row that skips itself while it runs was run, since Playwright started it and its own condition skipped it: `two-builds.multiprocess.e2e.ts` skips a retention row on the data of the run, so a count of the passed and flaky rows alone would fail a correct multiprocess leg.
+  A retried row is one row, and an interrupted row or one that did not run is none.
+- **The count** is the `--list` of the selection the leg declares, never of the run's own command line, so a filter added to the run's command alone leaves rows that the listing counts and the run does not report, and the check fails it.
+  Each suite declares each run's selection once, and the run and its listing both take it: package.json's `e2e:embedder:run` for the embedder leg; for each multiprocess run, the environment that picks its projects and files (`DISPATCH_E2E_WEB_DIST_B`, `DISPATCH_E2E_PG_STALL_DIR`, `DISPATCH_E2E_PROCESSES`, `DISPATCH_E2E_SIGNIN`), its command and its file filter; and the configuration with its `visual` and `visual-phone` projects for the visual leg.
+  `e2e/visual-run.sh` names the same two projects before the arguments it is given, as a person's command, and Playwright reads a project or a configuration named twice as once.
+  The visual leg lists on the host, where no row runs, since the container's environment changes no project and no row of that selection.
+- **The floor:** a run in which no row passed or was flaky fails too, and a run whose rows are all flaky passes.
+  Every visual row skips itself where `DISPATCH_E2E_VISUAL_SEED` is unset (`visual.e2e.ts`'s `shoot`), and only `e2e/visual-run.sh` sets it, in the container, so without the floor a lost seed would skip every visual row and pass.
+
+The check prints one line per run with both numbers and both files, so the target's `test.log` keeps the proof, and a result that the cache serves carries the lines of the run that made it.
+The suites send each run's output to the log as before and to a file the check reads (`tee`).
+A run that failed ends the leg on its own status, so the check never turns a failed run green, and the multiprocess leg stops at the first run that fails, its check included.
+`.github/scripts/dispatch-browser-list-rows.test.sh` holds the check to real Playwright output of runs with a row that skipped itself, every row flaky, every row skipped, a failed row and a filter on the command alone (`.github/scripts/testdata/browser-list-rows/`), and `.github/scripts/dispatch-browser-target.test.sh` runs the three suites over the same output, the visual one through the real `e2e/visual-run.sh` and a copy of it that passes no seed.
 
 ## Where the leg count is written, and how it was chosen
 

@@ -26,6 +26,11 @@
 # run would write that one file over the run before). The traces of a failed row go under
 # $TEST_UNDECLARED_OUTPUTS_DIR/test-results/<run>, which Bazel keeps.
 #
+# After each run it holds the rows the list reporter gave a final result to the count that
+# `--list` prints for that run's selection (dispatch-browser-list-rows.sh): a run whose rows
+# differ from that count, or in which no row passed or was flaky, fails as a run that failed
+# does, and a failed run keeps its own status.
+#
 # Run from packages/dispatch under bazel test, through dispatch-browser-target.sh:
 #   bazel test --config=ci <the flags of .github/ci/configurations.json's browser-multiprocess> \
 #     //packages/dispatch:e2e_multiprocess
@@ -45,20 +50,44 @@ out=$TEST_UNDECLARED_OUTPUTS_DIR
 blobs=$TEST_TMPDIR/blob-report
 reporters=--reporter=list,blob,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts
 export PLAYWRIGHT_BLOB_OUTPUT_DIR=$blobs
+
+# Each run's selection, declared here and nowhere else: the environment that picks its projects
+# and files (e2e/playwright.config.ts reads DISPATCH_E2E_WEB_DIST_B, DISPATCH_E2E_PROCESSES and
+# DISPATCH_E2E_SIGNIN, and read-marker-disk-stall.multiprocess.e2e.ts refuses a CI run without
+# DISPATCH_E2E_PG_STALL_DIR), the command, which package.json's e2e:multiprocess:run holds for the
+# first two, and the file filter. The run and its `--list` both take it, so a filter added to a
+# run's command alone leaves rows that the listing counts and the run does not report.
+two_builds=(env DISPATCH_E2E_WEB_DIST_B="$previous/web" bun run e2e:multiprocess:run -- two-builds.multiprocess)
+dashboard=(env DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall" bun run e2e:multiprocess:run --)
+sign_in=(env DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall" DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc
+  bunx playwright test --config e2e/playwright.config.ts)
+
+# run <name> <selection>...: one run of the leg over <selection>, with its blob report, its traces
+# and its log named <name>, then its row check. Its output goes to the log as before and to a file
+# the row check reads, and its status is carried in a file, for the reason
+# dispatch-browser-shard-suite.sh gives. It returns the run's own status where the run failed, and
+# the row check's where it passed.
+run() {
+  local name=$1 code=0
+  shift
+  rm -f "$TEST_TMPDIR/$name.status"
+  { PLAYWRIGHT_BLOB_OUTPUT_NAME=$name.zip "$@" "$reporters" --output "$out/test-results/$name" 2>&1 ||
+      echo "$?" > "$TEST_TMPDIR/$name.status"; } | tee "$TEST_TMPDIR/$name.log"
+  [ ! -f "$TEST_TMPDIR/$name.status" ] || code=$(cat "$TEST_TMPDIR/$name.status")
+  # A listing that fails prints no count, and the row check fails on that by name.
+  "$@" --list --reporter=list > "$TEST_TMPDIR/$name.list" || :
+  "$root/.github/scripts/dispatch-browser-list-rows.sh" "$name" "$TEST_TMPDIR/$name.log" "$TEST_TMPDIR/$name.list" ||
+    [ "$code" -ne 0 ] || code=1
+  return "$code"
+}
+
 status=0
-PLAYWRIGHT_BLOB_OUTPUT_NAME=two-builds.zip DISPATCH_E2E_WEB_DIST_B="$previous/web" \
-  bun run e2e:multiprocess:run -- "$reporters" --output "$out/test-results/two-builds" two-builds.multiprocess ||
-  status=$?
+run two-builds "${two_builds[@]}" || status=$?
 if [ "$status" -eq 0 ]; then
-  PLAYWRIGHT_BLOB_OUTPUT_NAME=dashboard.zip DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall" \
-    bun run e2e:multiprocess:run -- "$reporters" --output "$out/test-results/dashboard" ||
-    status=$?
+  run dashboard "${dashboard[@]}" || status=$?
 fi
 if [ "$status" -eq 0 ]; then
-  PLAYWRIGHT_BLOB_OUTPUT_NAME=sign-in.zip DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall" \
-    DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc \
-    bunx playwright test --config e2e/playwright.config.ts "$reporters" --output "$out/test-results/sign-in" ||
-    status=$?
+  run sign-in "${sign_in[@]}" || status=$?
 fi
 # merge-reports exits 1 on a report that holds a failed row as on one it could not write, so the
 # file is what says the merge ran; the runs' own status above is the leg's.
