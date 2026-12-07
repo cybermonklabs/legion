@@ -17,20 +17,20 @@ body: |-
   read, one whose App changed its conclusion, or one the read holds completed while the listener's
   CI record still holds it running), the window takes the check as unread rather than the stored
   read. A settlement asks no read of a changed conclusion of the stored run once the read holds it
-  completed, nor of a run id asked for before, so the next complete pass reads the change. The
-  refresh that took an ask ends it, and where its read of the pull request fails it leaves the
-  check unread: no wake repeats the read of that run, but a settlement of a newer run id still asks,
-  and a refresh's direct read of the pull request for another reason reads the check too. The
-  listener's CI record keeps only the newest run id of each check name, so where another App's run
-  of the check's name is newer than the trusted App's run at the same head, no settlement asks a
-  read of a later change of the trusted App's run, and the window keeps the stored read until a read
-  of the pull request, at the latest the next pass that reads the repository whole. The bound is
-  that pass: a pass starts every `WindowReconcileInterval` (5 minutes) and ends within
-  `windowPassTimeout` (4 minutes), but a pass that stops at an earlier read of the repository (such
-  as a rate limit on its installation, the deadline, or a listed pull request whose read fails)
-  never reaches this read, and where no pass reads the repository whole the window gives way on the
-  repository once its last complete read began more than `GitHubReadBound` (15 minutes) ago. With
-  neither setting set, the window asks GitHub nothing more than before.
+  completed, nor of a run id asked for before, so the next pass that reads the repository whole
+  reads the change. The refresh that took an ask ends it, and where its read of the pull request
+  fails it leaves the check unread: no wake repeats the read of that run, but a settlement of a
+  newer run id still asks, and a refresh's direct read of the pull request for another reason reads
+  the check too. The listener's CI record keeps only the newest run id of each check name, so where
+  another App's run of the check's name is newer than the trusted App's run at the same head, no
+  settlement asks a read of a later change of the trusted App's run, and the window keeps the stored
+  read until a read of the pull request, at the latest the next pass that reads the repository
+  whole. That pass reads again each pull request whose head's checks name a run of the check that
+  the stored read does not hold. A complete pass starts every `WindowReconcileInterval` (5 minutes)
+  and ends within `windowPassTimeout` (4 minutes), and a pass that a rate limit, its deadline or a
+  failed read stops does not read the repository whole. Where no pass reads it whole, the window
+  gives way `GitHubReadBound` (15 minutes) after the last complete read began, and then holds no
+  head. With neither setting set, the window asks GitHub nothing more than before.
 time: 2026-12-07T01:59:13Z
 custom:
     Issue: INFRA-8208
