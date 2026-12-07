@@ -1,10 +1,10 @@
 // Package docstest holds the test side of a document peer and of a document service, for Dispatch
 // tests in more than one package: Dial, which connects a docspeer.Peer through the shared wait and
 // closes it when the test ends; the waits on a peer that fail the test by name (AwaitAwareness,
-// AwaitText, AwaitAuthentication); and Shutdown, which shuts a document service down through the
-// shared wait. The peer itself, which a program may link, is docspeer's. It is an ordinary package
-// rather than a _test.go file because api, docs and cmd/dispatch cannot import one another's test
-// helpers, and it imports none of them.
+// AwaitText, AwaitAuthentication, Leave); and Shutdown, which shuts a document service down through
+// the shared wait. The peer itself, which a program may link, is docspeer's. It is an ordinary
+// package rather than a _test.go file because api, docs and cmd/dispatch cannot import one
+// another's test helpers, and it imports none of them.
 package docstest
 
 import (
@@ -175,6 +175,23 @@ func (p *Peer) AwaitAuthentication(t testing.TB, token string) (string, error) {
 		return "", fmt.Errorf("%s before the room answered the auth token", p.Ending())
 	}
 	return reply.Scope()
+}
+
+// Leave ends the peer's connection as a browser's page does when it closes: a close frame behind
+// every frame the peer sent (SendClose), the room's close in answer, awaited through the shared
+// wait, and then the connection's close. The room has read every frame the peer sent once it
+// answers, so a test that reads what a departing peer typed last leaves with Leave; Close drops
+// the connection as a lost network does, and the room can then drop the frames it had not read
+// (docspeer's Close). A room that never answers fails t naming the wait. A peer whose connection
+// has already ended leaves at once.
+func (p *Peer) Leave(t testing.TB) {
+	t.Helper()
+	deadline, _ := testwait.GiveUpAt(t)
+	// A close that cannot be written finds the connection closing or ended, and the reader's end,
+	// which the wait below reads, follows either way (SendClose).
+	_ = p.SendClose(deadline)
+	testwait.Receive(t, "the room to answer the peer's close frame with its own", p.Ended)
+	p.Close()
 }
 
 // Shutdown shuts service, a docs.Service, down on ctx, as a test's cleanup does once the test is

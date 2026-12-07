@@ -412,10 +412,26 @@ func (p *Peer) Scope() string {
 	return p.scope
 }
 
-// Close closes the connection and waits for the reader to stop.
+// Close closes the connection and waits for the reader to stop. It ends the connection at once,
+// with no close frame, as a dropped network does: a room that writes to the connection then has
+// the write fail, and ygo then drops what the peer sent that it had not read yet (closeConn, the
+// pinned fork's provider/websocket/peer.go). A peer that leaves as a page does sends its close
+// first (SendClose).
 func (p *Peer) Close() {
 	_ = p.connection.Close()
 	<-p.Ended
+}
+
+// SendClose begins to end the connection as a browser's page does when it closes: it sends the
+// room a close frame (normal closure), behind every frame the peer has sent, and the reader reads
+// on until the room's close in answer ends it (Ended), after which the caller closes the connection
+// (Close). The room reads a peer's frames in order, so it has read every frame the peer sent before
+// it answers the close, however long it took over them, and the peer keeps reading what the room
+// writes meanwhile. deadline bounds the write of the frame, as gorilla's WriteControl's does; the
+// zero time sets none. A close that cannot be written finds the connection already closing or
+// ended (gorilla's ErrCloseSent, or the transport's error), and the reader's end follows either way.
+func (p *Peer) SendClose(deadline time.Time) error {
+	return p.connection.WriteControl(gws.CloseMessage, gws.FormatCloseMessage(gws.CloseNormalClosure, ""), deadline)
 }
 
 // EndedAt is when the connection ended. It is read once Ended is closed.
@@ -503,7 +519,12 @@ func (p *Peer) read(answers chan<- [][]byte, awareness chan<- []AwarenessEntry, 
 		switch kind {
 		case messageSync:
 			if err := p.applySync(decoder.RemainingBytes(), answers); err != nil {
-				if transport := (*net.OpError)(nil); errors.As(err, &transport) || errors.Is(err, gws.ErrCloseSent) {
+				if errors.Is(err, gws.ErrCloseSent) {
+					// Its answer to the room's sync step 1 could not be written because this side
+					// sent its close (SendClose): the reader reads on to the room's close.
+					continue
+				}
+				if transport := (*net.OpError)(nil); errors.As(err, &transport) {
 					// Its answer to the room's sync step 1 could not be written: the connection
 					// under it has ended, which is no frame the reader gave up on.
 					p.readErr = fmt.Errorf("the reader's answer to the room failed: %w", err)
