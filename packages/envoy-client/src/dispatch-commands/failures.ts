@@ -72,13 +72,16 @@ export function refusalWithCode(error: unknown, ...clauses: string[]): unknown {
  *   the reparent to run again, naming `--issue` and `--status` only where the call did. A child
  *   that holds the rule against the status the reparent also wrote prints the flags that move the
  *   children, which go with `--status` alone: the status change goes first, in a call of its own,
- *   and the reparent after it, without `--status`, and with the sequence read again where the call
- *   was fenced, since the status change moves it.
+ *   and the reparent after it, without `--status`. Where the call was fenced, the status change
+ *   keeps the call's `--expected-sequence`; the reparent is decided again from a read of the issue
+ *   after it and sends that read's `last_seq`, never the call's other flags.
  * - A status change prints the flags of `dispatch issue-update --status` that move the issues.
  *   Those flags go with the status alone (and the reason of a close, or expected_sequence on
  *   another status), so beside any other field it also says to send the other changes in a call
- *   of their own. A fenced call split in two is told to read the sequence again for the second
- *   call, since the first moves it.
+ *   of their own. A fenced call split in two keeps its sequence on the first call; the second is
+ *   decided again from a read of the issue after the first, and sends that read's `last_seq`.
+ *   A read-again sequence alone would let the second call write its stale decision, such as a
+ *   whole `--blocked-by` list, over a link another session added between the two calls.
  *
  * `issue` is absent from `args` when the owner came from `LEGION_ISSUE`, which a command run again
  * without `--issue` resolves the same way, so a line names `--issue` only where the call did.
@@ -142,16 +145,19 @@ function nextSteps(
   const status = optionalString(written, "status");
   const parent = optionalString(written, "parent");
   // A fenced call's status change takes its sequence along; a close takes its reason instead, as
-  // the schema refuses expected_sequence beside reason.
+  // the schema refuses expected_sequence beside reason and beside status done.
   const fenced = optionalNumber(written, "expected_sequence") !== undefined;
   const alone = `--status${status === "done" ? " and --reason" : fenced ? " and --expected-sequence" : ""} alone`;
   if (parent !== undefined && parent !== "") {
     // A child holds the rule only against the status the reparent also wrote. The flags that
     // move it go with the status alone, so the status change (with the reason of a close, or the
     // call's sequence) goes first, in a call of its own, and the reparent runs again without
-    // them. That status change moves the issue's sequence, so a fenced reparent after it takes
-    // the sequence read again, never the call's. Moving a parent the reparent names moves no
-    // sequence of this issue, so a reparent refused only for its parent keeps the call's.
+    // them. That status change moves the issue's sequence, and another session may write the
+    // issue before the reparent, so a fenced reparent after it is decided again from a read of
+    // the issue after the status change and takes that read's sequence: the call's other flags
+    // were decided on the old read. Moving a parent the reparent names moves no sequence of this
+    // issue, so a reparent refused only for its parent keeps the call's flags, its sequence among
+    // them.
     const issueFlag = issue === undefined ? "" : ` --issue ${issue}`;
     const statusFlag = status === undefined || childHolds ? "" : ` --status ${status}`;
     const kept = fields.filter(
@@ -160,18 +166,17 @@ function nextSteps(
         field !== "status" &&
         !(childHolds && (field === "reason" || field === "expected_sequence"))
     );
-    const reread = childHolds && fenced;
-    const sequenceFlag = reread ? " --expected-sequence <n>" : "";
-    const otherFlags = kept.length > 0 ? ", with the call's other flags" : "";
-    const sequenceRead = reread
-      ? ", where <n> is the issue's last_seq read again after the status change, which moves it"
-      : "";
-    const reparent = `dispatch issue-update${issueFlag} --parent ${parent}${statusFlag}${sequenceFlag}${otherFlags}${sequenceRead}`;
+    const command = `dispatch issue-update${issueFlag} --parent ${parent}${statusFlag}`;
+    const reparent =
+      childHolds && fenced
+        ? `read the issue again, decide the reparent${kept.length > 0 ? " and its other changes" : ""} again from that read, and send ${command} --expected-sequence <n>, where <n> is that read's last_seq`
+        : `${command}${kept.length > 0 ? ", with the call's other flags" : ""}`;
+    const ownCall = `in a call of its own${fenced ? " that keeps the call's --expected-sequence" : ""}`;
     const afterStatus = childHolds ? ", after the status change," : "";
     return [
       ...(childHolds
         ? [
-            `${CHILD_FLAGS} Each goes with ${alone}, so run the status change first, in a call of its own, and the reparent after it: ${reparent}.`,
+            `${CHILD_FLAGS} Each goes with ${alone}, so run the status change first, ${ownCall}, and the reparent after it: ${reparent}.`,
           ]
         : []),
       ...parents.map(
@@ -181,12 +186,14 @@ function nextSteps(
     ];
   }
   const others = ISSUE_UPDATE_PATCH_FIELDS.some((field) => written[field] !== undefined);
+  // A sequence read again before the second call would let it write the decision the call made
+  // on the old read, so the second call is decided again from that read.
   const secondCall = fenced
-    ? "; whichever of the two calls runs second takes --expected-sequence with the issue's last_seq read again after the first, which moves it"
+    ? " The first of the two calls keeps the call's --expected-sequence; before the second, read the issue again, decide the second call's changes again from that read (for example a --blocked-by list from that read's blocked_by), and send that read's last_seq in --expected-sequence."
     : "";
   const apart = (subject: string): string =>
     others
-      ? ` ${subject} with ${alone}, so send the call's other changes in a call of their own${secondCall}.`
+      ? ` ${subject} with ${alone}, so send the call's other changes in a call of their own.${secondCall}`
       : "";
   return [
     ...(childHolds ? [`${CHILD_FLAGS}${apart("Each goes")}`] : []),

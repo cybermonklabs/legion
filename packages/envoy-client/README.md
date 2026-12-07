@@ -1991,8 +1991,14 @@ another status, so a call that also changed another field is told to send that c
 of its own.
 A reparent refused for a child, against the status it also wrote, is told to run the status change
 first, in a call of its own, and the reparent after it, without `--status`.
-Either way, a call that carried `--expected-sequence` is told that the second of its two calls
-takes the issue's `last_seq` read again after the first, which moves it.
+Either way, a call that carried `--expected-sequence` is told that the first of its two calls
+keeps that sequence, and that before the second it reads the issue again, decides the second
+call's changes again from that read (a `--blocked-by` list from that read's `blocked_by`, for
+example), and sends that read's `last_seq` in `--expected-sequence`.
+A fenced reparent after a status change is decided again the same way, so it is not told to keep
+the call's other flags.
+The sequence read again alone would let the second call write what the call decided on the old
+read, a whole `--blocked-by` list among it, over a link another session added between the calls.
 When Dispatch took the call but the session's state (a picture, the ledger, the memory) could not
 be written, the result still prints, with one line saying so. `dispatch proxy` is the exception to
 this paragraph's output and exit statuses. It leaves standard output to its command, and it writes

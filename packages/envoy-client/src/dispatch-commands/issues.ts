@@ -280,7 +280,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const advancesRevision = optionalNumber(args, "advances_revision");
   // The sequence is the caller's own read of the issue, never this command's: the read below comes
   // after the caller decided, so a write fenced on it would still replace a blocked_by list another
-  // session changed in between. statusChangeCommand sends it on the status change route too.
+  // session changed in between.
   const expectedSequence = optionalNumber(args, "expected_sequence");
   const requestedLinks = Array.isArray(args.external_links)
     ? [...new Set(args.external_links as string[])]

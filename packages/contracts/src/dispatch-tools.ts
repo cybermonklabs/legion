@@ -478,8 +478,8 @@ const ISSUE_UPDATE_FIELDS_RULE =
 const ISSUE_UPDATE_DONE_RULE =
   "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note";
 const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
-const ISSUE_UPDATE_FENCE_RULE = "expected_sequence goes without reason";
-const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}: the reason is posted on the issue as a message before the close is sent, and that message moves the issue's last event sequence, so the close would always be refused 409 ISSUE_CHANGED and leave its reason on the issue. Drop expected_sequence to close the issue.`;
+const ISSUE_UPDATE_FENCE_RULE = "expected_sequence goes without reason and without status done";
+const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}: a close posts its reason on the issue as a message before the close is sent, and that message moves the issue's last event sequence, so a fenced close would always be refused 409 ISSUE_CHANGED and leave its reason on the issue. Drop expected_sequence to close the issue.`;
 const ISSUE_UPDATE_LABELS_RULE = "labels_add goes without labels";
 const ISSUE_UPDATE_LABELS_REFUSAL = `${ISSUE_UPDATE_LABELS_RULE}: labels replaces every label the issue holds and labels_add adds to them, so name the labels to add in labels_add alone, or the whole set in labels alone.`;
 
@@ -579,15 +579,16 @@ function issueReasonProblem(input: {
 
 /** The refusal of the parts of dispatch_issue_update's rule `value` breaks, or undefined when it
  *  keeps the rule: reason is the close's note, so it goes with status done and with nothing else;
- *  expected_sequence goes without reason, since the reason's message moves the sequence before the
- *  close is sent; labels replaces every label and labels_add adds to them, so a call names one of
- *  the two, as the route refuses both; an option of the status change goes with status, with
- *  reason when the status is done and with expected_sequence, and with no other field; and the
- *  update names at least one field to change. It names every part of the reason's, the fence's,
- *  the labels' and the options' rules the call broke, joined in one refusal, so its caller fixes
- *  them all and calls once. The field part is read only when the call keeps those four: a call
- *  refused for its reason is never told it names no field. `check` and `refusal` both read this
- *  one function, so the refusal never names a part the call kept. */
+ *  expected_sequence goes without reason and without status done, since a close posts its reason
+ *  as a message, which moves the sequence, before the close is sent; labels replaces every label
+ *  and labels_add adds to them, so a call names one of the two, as the route refuses both; an
+ *  option of the status change goes with status, with reason when the status is done and with
+ *  expected_sequence when it is not, and with no other field; and the update names at least one
+ *  field to change. It names every part of the reason's, the fence's, the labels' and the options'
+ *  rules the call broke, joined in one refusal, so its caller fixes them all and calls once. The
+ *  field part is read only when the call keeps those four: a call refused for its reason is never
+ *  told it names no field. `check` and `refusal` both read this one function, so the refusal never
+ *  names a part the call kept. */
 function issueUpdateProblem(value: unknown): string | undefined {
   const input = value as {
     readonly status?: unknown;
@@ -614,7 +615,8 @@ function issueUpdateProblem(value: unknown): string | undefined {
   const broken = brokenParts([
     [reasonProblem === undefined, reasonProblem ?? ""],
     [
-      input.expected_sequence === undefined || input.reason === undefined,
+      input.expected_sequence === undefined ||
+        (input.reason === undefined && input.status !== "done"),
       ISSUE_UPDATE_FENCE_REFUSAL,
     ],
     [input.labels === undefined || input.labels_add === undefined, ISSUE_UPDATE_LABELS_REFUSAL],
@@ -1371,9 +1373,13 @@ export const dispatchToolSpecs = [
       "blocked by, replace the priorities it advances, attach it to " +
       "architecture components, set the repository it targets, set or clear its due date, or move " +
       "it on its project's board. expected_sequence, the issue's last_seq as your own read of it " +
-      "gave it, makes Dispatch refuse the write with 409 ISSUE_CHANGED and change nothing when " +
-      "the issue has had an event since that read; it suits blocked_by, which replaces the " +
-      "whole list, and it never goes with reason. Status is one of " +
+      "gave it, makes Dispatch refuse the write with 409 ISSUE_CHANGED when the issue has had an " +
+      "event since that read. A sequence already stale when the call arrives changes nothing; with " +
+      "include_children, unlink_children or include_parent, the status change route checks it " +
+      "again at each step, so another writer's event on the issue between steps stops the call " +
+      "at the next step with 409 ISSUE_CHANGED, and the steps that committed before it stay, " +
+      "which the refusal names. expected_sequence suits blocked_by, which replaces the whole " +
+      "list, and it never goes with reason or status done. Status is one of " +
       `${ISSUE_STATUSES.join(", ")}; outside Legion, move it yourself as the work advances; inside ` +
       "Legion the daemon moves it. labels_add adds labels and keeps every label the issue holds; " +
       "labels replaces the whole set, so a label it does not name is removed, and the two never " +
@@ -1533,7 +1539,7 @@ export const dispatchToolSpecs = [
       expected_sequence: z
         .number({ int: true, min: 1 })
         .describe(
-          "The issue's last event sequence (last_seq) as your own read of the issue gave it; dispatch api --path /api/v1/issues/<KEY> answers it. Dispatch makes the write only when the issue has had no event since that read. Otherwise it refuses the write with 409 ISSUE_CHANGED and changes nothing: read the issue again and decide again. It suits blocked_by, which replaces the whole list, so the write never drops a link another session added after your read. It goes with every field of the update, and with include_children, unlink_children and include_parent. It does not go with reason: the reason is posted as a message before the close, and that message moves the sequence. Alone it changes nothing."
+          "The issue's last event sequence (last_seq) as your own read of the issue gave it; dispatch api --path /api/v1/issues/<KEY> answers it. Dispatch makes the write only when the issue has had no event since that read, and otherwise refuses it with 409 ISSUE_CHANGED: read the issue again and decide again. A sequence that is stale when the call arrives changes nothing. With include_children, unlink_children or include_parent, the status change route checks the sequence again at each step, so another writer's event on the issue between steps stops the call at the next step with 409 ISSUE_CHANGED; the steps that committed before it stay, and the refusal names them. It suits blocked_by, which replaces the whole list, so the write never drops a link another session added after your read. It goes with every field of the update, and with include_children, unlink_children and include_parent. It does not go with reason or status done: a close posts its reason as a message before the close is sent, and that message moves the sequence. Alone it changes nothing."
         )
         .optional(),
       components: componentsArgument(z).optional(),
