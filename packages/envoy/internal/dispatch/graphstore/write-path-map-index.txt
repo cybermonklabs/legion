@@ -21,7 +21,7 @@ sql	graphstore/append.go	queueChangedByRun	insert into graph_tuples#1	W132	`queu
 sql	graphstore/arms.go	claimArms	insert into graph_tuples#1	W133	`claimArms` (`graphstore/arms.go:221-345`)
 sql	graphstore/arms.go	nodeArm	insert into graph_nodes#1	W133	`nodeArm` (`graphstore/arms.go:174-219`)
 sql	graphstore/arms.go	nodeArm	insert into graph_tuples#1	W133	`nodeArm` (`graphstore/arms.go:174-219`)
-sql	graphstore/arms.go	tupleInsert	insert into graph_tuples#1	W133	`tupleInsert` (`graphstore/arms.go:383-394`)
+sql	graphstore/arms.go	tupleInsert	insert into graph_tuples#1	W133	`tupleInsert` (`graphstore/arms.go:385-394`)
 sql	graphstore/graphseedtest/graphseedtest.go	SeedAuthorOnly	insert into graph_nodes#1	W125	`graphseedtest.SeedAuthorOnly` / `SeedSupertags` (`graphstore/graphseedtest/graphseedtest.go:36-80,142-151`)
 sql	graphstore/graphseedtest/graphseedtest.go	SeedAuthorOnly	insert into graph_tuples#1	W125	`graphseedtest.SeedAuthorOnly` / `SeedSupertags` (`graphstore/graphseedtest/graphseedtest.go:36-80,142-151`)
 sql	graphstore/graphseedtest/graphseedtest.go	SeedAuthorOnly	update graph_nodes#1	W125	`graphseedtest.SeedAuthorOnly` / `SeedSupertags` (`graphstore/graphseedtest/graphseedtest.go:36-80,142-151`)
