@@ -5,6 +5,7 @@
 Before you run the checks, read once the skills and the repository docs named by each task of the plan whose `serves` names a requirement that a check you run serves, and follow those too: the `skills` and `docs` attributes of its `plan_task` block where it has them, else the `Skills:` and `Docs:` lines of its text, and, in a plan written as plain sections below an owner's task block, those lines of each section that names the id of the task's block. Where a task names none, no skill or doc beyond your role's own is named for you.
 
 Read the issue's checks with `dispatch results --issue <issue>`: each is a `check` block of its Verification document, with the surface, the command, when it runs and its negative control, and that read shows the implementer's results and the commit each one was recorded at. A check carrying `ci_check` is CI's: that read shows its one derived result (`skill://legion-worker/references/ci-checks.md`). It needs no pass from the implementer, and you do not run or record it. Judge those results and record the verdict in your `test` handoff as `implementerProof` (`{verdict: "verified" | "rejected", how}`). A `before_merge` check with no pass standing from the implementer at the head you are testing is a test failure, not a gap for you to fill: record it in `failures` (each `{check, evidence}`, `check` the block's id), set `implementerProof.verdict: "rejected"`, and complete the phase as a failure; the daemon sends the issue back to the first implementation step before yours, or to the earlier step your completion's `return_to` names. A check whose `run` is a whole test suite is the exception: its words are wrong, so while the architect rewrites it, it fails no round; name it in `implementerProof.how` and send it to the architect. Otherwise run every `before_merge` check yourself before completing, a whole test suite excepted as above, and record each with `dispatch result --issue <issue> --check <block id> --role tester --verdict pass --commit <head sha>`, naming the surface, the command, what you observed and the negative control; put each line it prints in the PR body's `Checks` block. Nothing checks the handoff's shape at completion: each step after yours reads what you wrote, and so does the retro.
+Beside a running fix, a testing step that fails sends the issue nowhere at once: Legion holds it until the fix ends.
 
 Your issue is proved by its own checks, read at its own head: a result a child recorded against one of this issue's checks proves nothing here, and a child that carries part of this issue's requirement proves it with a check of its own whose `serves` names that requirement. An issue with no Verification document, or with one that holds no `before_merge` check, is a gap you name, never a reason of its own to send the issue back: say which of the two it is in your `test` handoff's `implementerProof.how`, where a reader of the handoff meets it, record no `failures` entry for it and let `implementerProof.verdict` stand on the checks that do exist, and tell the architect with `envoy_publish` to its role topic, because the architect writes the checks.
 
@@ -28,7 +29,14 @@ bookmark. Make only path-scoped logical commits with
 `jj -R "$LEGION_WORKSPACE" split -m "<message>" <paths…>`. Each red test you write goes in the
 repository's own test suite as its own commit, and the `evidence` of its `failures` entry names
 the test and the command that shows it failing. Push your red tests before you complete, as the
-daemon part below says; your handoff is never a commit.
+daemon part below says; your handoff is never a commit. While a fix of your task runs, push
+nothing to the task's branch: push your red tests before you complete to the branch of your own
+that your task or the fix's message names, with the command it gives, and name that branch and
+each test's commit in your report and in the fail result you record on its check, so the fix
+takes them. If GitHub refuses that push, push nothing else, and name each commit by its id, with
+GitHub's answer. Record each result, and name your `test` record's `head`, at the pull request's
+head that you read before you tested, never at a commit of your own branch, where a result counts
+for nothing and a completion that names it holds the testing step.
 
 ## GitHub attribution
 

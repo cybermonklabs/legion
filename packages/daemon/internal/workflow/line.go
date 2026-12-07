@@ -86,6 +86,11 @@ func readWalk(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 	if err != nil || stored == nil {
 		return todaysWalk(), err
 	}
+	return storedWalk(issue, stored)
+}
+
+// storedWalk is the walk of issue's run on stored, its plan rows at the run's generation (walk).
+func storedWalk(issue record.Issue, stored *record.StoredPlan) (Walk, error) {
 	task, err := stored.Task()
 	if err != nil {
 		return Walk{}, fmt.Errorf("walk %s: %w", issue.Key, err)
@@ -297,6 +302,26 @@ func (w Walk) returnOf(issue record.Issue, trigger TriggerKind, target phase.Pha
 		return Row{}, false, fmt.Errorf("return the work of %s from %s to %s: its line %v holds no such return", issue.Key, issue.Phase, to, w.Line)
 	}
 	return returned, false, nil
+}
+
+// mergerReturnStops says whether a move of w's task on trigger from where issue stands to target
+// is the merger's return of a task that takes a fix (record.Store.RunFixesCI, the fix rule's one
+// read of the run's mark) and has no implementation step (noStepTakesTheWork): a move back from
+// merging to implementing, the phase the merger's prompt names, or to a step of the task's line.
+// No step can take the work back, since only an implementation step changes it, so the task stops
+// as R7 stops a task with no step to return to (R7a: the merger decides a failure during the
+// merge, and its return of such a task ends in that stop). Neither the merge nor the task need
+// hold a row of implementing for it: the stop moves the task nowhere. A move back to the retro,
+// which a parent makes, returns the work to no step, and a task whose run takes no fix, as the
+// release before ran it, moves as it did (R20).
+func (e *Engine) mergerReturnStops(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, trigger TriggerKind, target phase.Phase) (bool, error) {
+	if trigger != TriggerBackward || issue.Phase != phase.Merging || !noStepTakesTheWork(w) {
+		return false, nil
+	}
+	if to, ok := w.PlaceOf(target); target != phase.Implementing && (!ok || to.Kind != record.PlaceStep) {
+		return false, nil
+	}
+	return e.store.RunFixesCI(ctx, tx, issue.Key, issue.Generation)
 }
 
 // returnStep is the phase of step n of w's task, the step that the tester's completion of the

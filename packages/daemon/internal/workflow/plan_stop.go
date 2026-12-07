@@ -13,9 +13,11 @@ import (
 )
 
 // stopTask stops w's task of issue where it stands, in the caller's transaction, or answers why
-// the task cannot stop there (stopRefusal) and writes nothing. Every stop of a task comes here, the
-// owner's (taskStopped) and a failed step's with no step to take its work back (stopUnreturned), so
-// no stop writes a hold the record cannot hold. A run with no plan rows stands before its first step,
+// the task cannot stop there (stopRefusal) and writes nothing. Every stop of a task comes here, so
+// no stop writes a hold the record cannot hold: the owner's (taskStopped), and the stop of a task
+// no step can take the work back to (stopUnreturned) for a failed step with no step to return to,
+// a check that a CI job runs failing at the end of a task with no implementation step, and the
+// merger's return of such a task. A run with no plan rows stands before its first step,
 // the one place taskStopped stops such a run: once the stop is judged, the plan that step would walk
 // is settled (planFirstStep), the newest plan its owner gave or the project's default steps, and the
 // task stops there, standing stopped before its first step (waitForFirstStep brings it back).
@@ -43,6 +45,11 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, issue record.Issue, w 
 		if w, err = e.walk(ctx, tx, issue); err != nil {
 			return nil, err
 		}
+	}
+	// A fix of the task ends with the stop and takes no way (dropFixWay), before the hold is
+	// written, so nothing moves the task inside the stop.
+	if err := e.dropFixWay(ctx, tx, issue, w, said); err != nil {
+		return nil, err
 	}
 	from := record.StandsAt(issue)
 	if step, ok := standingStep(w, issue); ok {
@@ -105,24 +112,39 @@ func stopRefusal(issue record.Issue, task string) *intake.Refusal {
 	return nil
 }
 
-// stopUnreturned stops w's task of issue, whose step standing in issue.Phase failed with no step
-// before it of the type implementation to take its work back (returnTarget), as stop_task
-// stops it (stopTask), its step ending as end says; and tells the task's owner once, in a notice
-// of kind task-stopped whose reason names the task and the step. No return happened, so no pass,
-// pair, round or hook is counted. A failed step stands in the phase of its role, where a hold
-// always stands, so the stop's refusal is an error.
-func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, end StepEnd) error {
-	place, _ := w.PlaceOf(issue.Phase)
-	why := fmt.Sprintf("step %d (%s) failed and no earlier step of the type implementation can take the work", place.Position, w.Steps[place.Position-1].Role)
+// stopUnreturned stops w's task of issue, which no step of the type implementation before where
+// it stands can take the work back to, as stop_task stops it (stopTask), what stands there ending
+// as end says; and tells the task's owner once, in a notice of kind task-stopped from the role of
+// the act the stop ends (placeOnWalk where the issue stands: the step's role, the merger at the
+// merge, the implementer at the retro), whose reason names the task and why, what failed. It is
+// the stop of R7 for each of three acts: a failed step that names no step to return to
+// (returnTarget), the merger's return of a task with no implementation step from its merge
+// (mergerReturnStops), and a check that a CI job runs failing at the end of such a task, which no
+// fix can take (stopAtFailedChecks). No return happened, so no pass, pair, round or hook is
+// counted. Each of the three stands where a hold stands, so the stop's refusal is an error.
+func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, why string, end StepEnd) error {
+	at := record.StandsAt(issue)
+	_, role, _, _ := placeOnWalk(w, at)
 	said := fmt.Sprintf("task %s of %s was stopped: %s", w.Task, issue.Key, why)
 	refusal, err := e.stopTask(ctx, tx, issue, w, why, said, end)
 	if err != nil {
 		return err
 	}
 	if refusal != nil {
-		return fmt.Errorf("stop task %s of %s after its failed step: %s", w.Task, issue.Key, refusal.Message)
+		return fmt.Errorf("stop task %s of %s, which no step can take the work back to: %s", w.Task, issue.Key, refusal.Message)
 	}
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "task-stopped", Role: claim.Role(w.Steps[place.Position-1].Role), Phase: issue.Phase, Reason: said})
+	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "task-stopped", Role: claim.Role(role), Phase: at, Reason: said})
+}
+
+// unreturnedWhy is why w's task of issue stops on a move back from where issue stands that no step
+// can take (returnOf, mergerReturnStops): a failed step names its place and role, and the merger's
+// return from the merge names the merger, where it sent the task and its reason.
+func unreturnedWhy(issue record.Issue, w Walk, target phase.Phase, reason string) string {
+	place, _ := w.PlaceOf(issue.Phase)
+	if role, _, ok := stepOfWalk(w, place); ok && place.Kind == record.PlaceStep {
+		return fmt.Sprintf("step %d (%s) failed and no earlier step of the type implementation can take the work", place.Position, role)
+	}
+	return fmt.Sprintf("the merger sent it back from its merge to %s, and no step of the type implementation can take the work (%s)", target, reason)
 }
 
 // taskStopped is the owner's stop_task of one task of a recorded issue: the task
@@ -166,11 +188,11 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if issue == nil {
 		return intake.Result{Refusal: intake.TaskNotFound(fact.Issue, fact.Task, nil)}, nil
 	}
-	group, err := e.groupOf(ctx, tx, issue.Key)
+	group, none, err := e.takesNoStop(ctx, tx, issue.Key)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if takesNoPlan(group) {
+	if none {
 		return intake.Result{Refusal: intake.TaskNotStopped(issue.Key, group)}, nil
 	}
 	w, err := e.walk(ctx, tx, *issue)

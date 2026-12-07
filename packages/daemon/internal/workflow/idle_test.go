@@ -385,6 +385,33 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldNone, roles: []claim.Role{claim.RoleImplementer},
 		},
 		{
+			// The row above is its control: the same claim and reminder, with no fix beside the
+			// review, is released.
+			name: "a reminder of the implementer of a fix beside the review",
+			view: func() pods.IdleView {
+				v := idleChild()
+				v.Phase, v.FixRunning = phase.Reviewing, true
+				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
+				return v
+			}(),
+			image: runtime.PodImageConfigured, want: IdleHoldReminder,
+		},
+		{
+			// The implementer owes the fix whatever its phases row records, as the owed answer
+			// says, so the completion its row keeps from its implementing step holds nothing back:
+			// the reminder holds the pod. Its control is "a reminder of a worker whose row records
+			// its completion", which runs no fix and is released.
+			name: "a reminder of the implementer of a fix beside the review whose row records its completion",
+			view: func() pods.IdleView {
+				v := idleChild()
+				v.Phase, v.FixRunning = phase.Reviewing, true
+				v.Claims[0].RowCompleted = true
+				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
+				return v
+			}(),
+			image: runtime.PodImageConfigured, want: IdleHoldReminder,
+		},
+		{
 			name: "a reminder of a worker serving an earlier generation",
 			view: func() pods.IdleView {
 				v := idleChild()

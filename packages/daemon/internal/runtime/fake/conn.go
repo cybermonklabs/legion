@@ -23,10 +23,14 @@ type Prompt struct {
 	Message    string
 }
 
-// Adoption is one working-copy adoption the daemon asked the agent's side to perform.
+// Adoption is one working-copy adoption the daemon asked the agent's side to perform, with the
+// fix's commit, the fix's own branch and the task's move it named.
 type Adoption struct {
-	Identity runtime.GitIdentity
-	Timeout  time.Duration
+	Identity  runtime.GitIdentity
+	Timeout   time.Duration
+	FixFrom   string
+	MoveTo    string
+	FixBranch string
 }
 
 // WorkspaceWorkRead is one workspace read the daemon asked the agent's side to make.
@@ -61,6 +65,9 @@ type Conn struct {
 	state        runtime.ConnState
 	unresulted   string
 	failures     map[string]error
+	// olderShim is whether the connection is a shim built before an adoption named a fix's commit
+	// and the task's move, whose hello says nothing of a fix's working copy (HelloAsAnOlderShim).
+	olderShim bool
 }
 
 // NewConn is a connection that accepts everything and reports no turn in flight.
@@ -122,11 +129,16 @@ func (c *Conn) Shutdown(_ context.Context) error {
 	return c.failures["Shutdown"]
 }
 
-func (c *Conn) AdoptWorkingCopy(_ context.Context, id runtime.GitIdentity, timeout time.Duration) error {
+// AdoptWorkingCopy records the adoption with its members and answers a scripted failure, else the
+// echo a shim of this release gives (Echo).
+func (c *Conn) AdoptWorkingCopy(_ context.Context, id runtime.GitIdentity, adoption runtime.Adoption, timeout time.Duration) (runtime.Adopted, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.adoptions = append(c.adoptions, Adoption{Identity: id, Timeout: timeout})
-	return c.failures["AdoptWorkingCopy"]
+	c.adoptions = append(c.adoptions, Adoption{Identity: id, Timeout: timeout, FixFrom: adoption.FixFrom, MoveTo: adoption.MoveTo, FixBranch: adoption.FixBranch})
+	if err := c.failures["AdoptWorkingCopy"]; err != nil {
+		return runtime.Adopted{}, err
+	}
+	return Echo(adoption), nil
 }
 
 // Compact answers the daemon asking Oh My Pi to shorten the session, recording what it asked
@@ -284,6 +296,25 @@ func (c *Conn) TokenReads() int {
 // so every read fails, and a test sees the read go unanswered rather than a launch with no calls.
 func (c *Conn) ModelTotals(_ context.Context) (runtime.LaunchTotals, error) {
 	return runtime.LaunchTotals{}, errors.New("fake: the shim was asked for its model totals, and the double counts none")
+}
+
+// MakesFixCopy answers what the shim's hello said of a fix's working copy: a shim of this release
+// says that it makes one, and an older shim says nothing (HelloAsAnOlderShim).
+func (c *Conn) MakesFixCopy() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.olderShim
+}
+
+// HelloAsAnOlderShim makes the connection a shim built before an adoption named a fix's commit and
+// the task's move, whose hello says nothing of a fix's working copy: MakesFixCopy answers false
+// from now on. false puts back the shim of this release, whose hello says that it makes one. The
+// answer to an adoption stays as it was: an older shim's answer, with no echo, is the runtime's
+// (Runtime.AnswerAdoptionsAsAnOlderShim), through which the daemon adopts.
+func (c *Conn) HelloAsAnOlderShim(older bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.olderShim = older
 }
 
 // Prompts is every prompt frame sent over this connection, in order.

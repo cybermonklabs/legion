@@ -257,7 +257,7 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 		if err == nil {
 			if computing {
 				w.log.Info("github: the start read found GitHub's merge state unknown; a ladder reads the pull request again", "issue", issue)
-				w.queueMergeState(issue)
+				w.queueMergeState(issue, w.issueHasTaskFix(ctx, issue))
 			}
 			continue
 		}
@@ -294,6 +294,33 @@ func (w *workflowRuntime) startReadFailed(ctx context.Context, issue string) {
 	}
 	w.followOnBase(issue, *pr)
 	w.readFailed(ctx, *pr)
+}
+
+// issueHasTaskFix says whether key's task has a fix at its current generation
+// (record.Store.LatestFix): true while a fix of the task reads its job, runs, or has ended, and
+// false for an issue with no plan rows, no fix of its task, or whose record cannot be read.
+func (w *workflowRuntime) issueHasTaskFix(ctx context.Context, key string) bool {
+	var hasFix bool
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := w.records.Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return err
+		}
+		stored, err := w.records.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil || stored == nil {
+			return err
+		}
+		task, err := stored.Task()
+		if err != nil {
+			return err
+		}
+		fix, err := w.records.LatestFix(ctx, tx, issue.Key, issue.Generation, task.Task)
+		hasFix = fix != nil
+		return err
+	}); err != nil {
+		return false
+	}
+	return hasFix
 }
 
 // issuesInWorkflow is every issue of the project the per-issue read has something to read for, by

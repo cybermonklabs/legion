@@ -51,15 +51,23 @@ var storedTaskReaders = map[string]string{
 		"workflow.Engine.SendArchitectStart, which sends none of it",
 	senderModule + "workflow.entryWork": "StopForChildren reads only a phase worker's entry for the held start; " +
 		"acceptance uses a separate builder and no architect entry with a person's answered wait comes through here",
-	"(*" + senderModule + "workflow.Engine).enter": "the raise of an entry, which writes the task its caller composed and reads it " +
-		"back only to add a reviewer's round sentences (workflow.namingTheReviewRound) and hand that text to its caller; for a root " +
-		"architect's entry the caller (workflow.Engine.EnterArchitect) keeps the entry's number alone, and a resume's entry is " +
-		"rendered again from its wait at each send (workflow.Engine.SendArchitectStart)",
+	"(*" + senderModule + "workflow.Engine).enterAt": "the raise of an entry (enter, and a fix's start at its step, startFix), which " +
+		"writes the task its caller composed and reads it back only to add a reviewer's round sentences " +
+		"(workflow.namingTheReviewRound) and hand that text to its caller; for a root architect's entry the caller " +
+		"(workflow.Engine.EnterArchitect, through enter) keeps the entry's number alone, and a resume's entry is rendered again " +
+		"from its wait at each send (workflow.Engine.SendArchitectStart)",
+	"(*" + senderModule + "workflow.Engine).resumeFix": "it sends the implementer's stored task only where that task is the fix " +
+		"that runs beside the issue's step (FixWork), which the fix's start composed from the failed check (workflow's startFix, " +
+		"fixTask) as an implementation step's task, so it names no person's review of a design document; a root architect's " +
+		"entry is never a fix's",
 	senderModule + "workflow.reviewedCommitStays": "it reads only whether the reviewer's row holds an entry's task, to decide " +
 		"whether a review moves the commit the reviewer read, and sends no text",
 	"(*" + senderModule + "workflow.Engine).ranUnreported": "it reads only whether the role's row holds an entry's task, the " +
 		"durable mark that the role started its step in this run (main's #5463), to decide whether a late completion reports " +
 		"that run, and sends no text",
+	"(*" + senderModule + "workflow.Engine).tellStepsOfFix": "it reads only whether each other step's row holds an entry's task, " +
+		"the mark that the step was handed work in this run, to decide whether that step is told of a fix that started, and " +
+		"sends no stored text",
 	senderModule + "workflow.namingTheReviewRound": "it reads only whether the reviewer's row holds an entry's task, to name that " +
 		"entry's number in a reviewer's round sentences; it sends no stored text, and a reviewer's task names no person's review " +
 		"of a design document",

@@ -340,6 +340,7 @@ func intColumnWrites(ctx context.Context, token claim.Token) map[string]intColum
 		"claims.provider_error_run":             claimWrite(func(c *supervise.Claim, v int) { c.ProviderErrorRun = v }),
 		"claims.serving_check_look":             claimWrite(func(c *supervise.Claim, v int) { c.ServingCheckLook.Look = v }),
 		"pending_task_deliveries.check_look":    deliveryWrite(func(d *supervise.Delivery, v int) { d.CheckLook.Look = v }),
+		"pending_task_deliveries.fix":           deliveryWrite(func(d *supervise.Delivery, v int) { d.Fix = v }),
 		"pending_task_deliveries.send_failures": deliveryWrite(func(d *supervise.Delivery, v int) { d.SendFailures = v }),
 		"pending_task_deliveries.provider_error_retries": deliveryWrite(func(d *supervise.Delivery, v int) {
 			d.ProviderErrorRetries = v

@@ -38,16 +38,12 @@ func returnEngine() *Engine {
 }
 
 // seedStepsPlan writes the plan key's owner gave for its run generation: version 2, one task a
-// whose steps are words (stepsPlanRows), waiting at no act.
+// whose steps are words (stepsPlanRows), waiting at no act. A task that stands at a place of its
+// line instead is seeded through seedPlanTask itself (check_states_test.go).
 func seedStepsPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, words ...string) {
 	t.Helper()
-	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
-		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
-	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
-	steps := stepsPlanRows(key, generation, words...)
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
-	})
+	seedPlanTask(t, pool, record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 2,
+		BlockText: "Build the widget.", State: record.TaskWaiting}, stepsPlanRows(key, generation, words...))
 }
 
 // stepsPlanRows is the plan rows of the steps of task a of key's run generation that seedStepsPlan

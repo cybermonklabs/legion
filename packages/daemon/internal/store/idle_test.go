@@ -720,7 +720,7 @@ func TestACancelRacingAParkLeavesNoResumeAboveTheClose(t *testing.T) {
 }
 
 // A paused cancel whose ReleaseCancelPause carries a backstop and lacks a rule of who gets it, the
-// workflow's open phase's worker (OpenPhaseRole) or whether that worker gets one (GetsBackstop), is
+// workflow's open phase's workers (OpenRoles) or whether such a worker gets one (GetsBackstop), is
 // refused with an error that names each rule it lacks, before it reads or writes anything
 // (checkBackstopRules): the release stays marked, and no stop, pod hold, backstop, decline or start
 // is recorded. Where the cancel skipped the backstop in silence instead, it armed none for a worker
@@ -730,7 +730,7 @@ func TestACancelRacingAParkLeavesNoResumeAboveTheClose(t *testing.T) {
 // and arms the implementer's backstop.
 func TestACancelWhileThePauseHoldsABackstopAndNoBackstopRuleIsRefused(t *testing.T) {
 	t.Parallel()
-	const openPhaseRole, getsBackstopRule = "ReleaseCancelPause.OpenPhaseRole", "ReleaseCancelPause.GetsBackstop"
+	const openRoles, getsBackstopRule = "ReleaseCancelPause.OpenRoles", "ReleaseCancelPause.GetsBackstop"
 	at := pausedAt.Add(time.Minute)
 	for _, act := range []struct {
 		name     string
@@ -759,19 +759,19 @@ func TestACancelWhileThePauseHoldsABackstopAndNoBackstopRuleIsRefused(t *testing
 				paused  ReleaseCancelPause
 				missing []string
 			}{
-				{name: "no GetsBackstop", paused: ReleaseCancelPause{At: at, Backstop: time.Hour, OpenPhaseRole: implementingWorker},
+				{name: "no GetsBackstop", paused: ReleaseCancelPause{At: at, Backstop: time.Hour, OpenRoles: implementingWorker},
 					missing: []string{getsBackstopRule}},
-				{name: "no OpenPhaseRole", paused: ReleaseCancelPause{At: at, Backstop: time.Hour, GetsBackstop: getsBackstop},
-					missing: []string{openPhaseRole}},
+				{name: "no OpenRoles", paused: ReleaseCancelPause{At: at, Backstop: time.Hour, GetsBackstop: getsBackstop},
+					missing: []string{openRoles}},
 				{name: "neither rule", paused: ReleaseCancelPause{At: at, Backstop: time.Hour},
-					missing: []string{openPhaseRole, getsBackstopRule}},
+					missing: []string{openRoles, getsBackstopRule}},
 			} {
 				_, err := act.run(st, refused.paused)
 				if err == nil {
 					t.Fatalf("%s with a backstop and %s while paused went through, want it refused naming the rule it lacks",
 						act.name, refused.name)
 				}
-				for _, rule := range []string{openPhaseRole, getsBackstopRule} {
+				for _, rule := range []string{openRoles, getsBackstopRule} {
 					if named, want := strings.Contains(err.Error(), rule), slices.Contains(refused.missing, rule); named != want {
 						t.Fatalf("%s with a backstop and %s = %v; names %s %t, want %t", act.name, refused.name, err, rule, named, want)
 					}
@@ -799,7 +799,7 @@ func TestACancelWhileThePauseHoldsABackstopAndNoBackstopRuleIsRefused(t *testing
 
 			// The control: the same act with both rules records the implementer stopped by the
 			// pause, holds the pod and arms the implementer's backstop an hour after the cancel.
-			cancelled, err := act.run(st, ReleaseCancelPause{At: at, Backstop: time.Hour, OpenPhaseRole: implementingWorker,
+			cancelled, err := act.run(st, ReleaseCancelPause{At: at, Backstop: time.Hour, OpenRoles: implementingWorker,
 				GetsBackstop: getsBackstop})
 			if err != nil || cancelled.Pause != pause.ID || cancelled.Declined != act.declines ||
 				!slices.Equal(cancelled.Stopped, []claim.Role{claim.RoleImplementer}) {
@@ -824,17 +824,19 @@ func TestACancelWhileThePauseHoldsABackstopAndNoBackstopRuleIsRefused(t *testing
 	}
 }
 
-// The idle rule holds an issue's pod for every row of the role-message lane: each of those rows
-// speaks to a role of that pod, and a release stops the role that the row was written for. The
-// lane's own list is record.LaneKinds(record.LaneRoleMessage) and idleWaitingKinds writes its
-// kinds out as the strings the SQL compares, so nothing but this test holds the two together: a
-// kind added to the lane and left out of the idle list lets the daemon release the pod out from
-// under a row nobody has read yet.
+// The idle rule holds an issue's pod for every row of the role-message lane that speaks to a role:
+// each of those rows speaks to a role of that pod, and a release stops the role that the row was
+// written for. The lane's own list is record.LaneKinds(record.LaneRoleMessage) and idleWaitingKinds
+// writes its kinds out as the strings the SQL compares, so nothing but this test holds the two
+// together: a kind added to the lane and left out of the idle list lets the daemon release the pod
+// out from under a row nobody has read yet. A kind that speaks to no role is named in
+// idleFreeRoleMessageKinds, and is in no idleWaitingKinds.
 func TestEveryRoleMessageKindWaitsForARoleOfThePod(t *testing.T) {
 	t.Parallel()
 	for _, kind := range record.LaneKinds(record.LaneRoleMessage) {
-		if !slices.Contains(idleWaitingKinds, string(kind)) {
-			t.Errorf("the role-message kind %q stands in no idleWaitingKinds %v: a release would stop the role before it reads the row", kind, idleWaitingKinds)
+		waits, free := slices.Contains(idleWaitingKinds, string(kind)), slices.Contains(idleFreeRoleMessageKinds, string(kind))
+		if waits == free {
+			t.Errorf("the role-message kind %q stands in idleWaitingKinds %t and in idleFreeRoleMessageKinds %t: exactly one holds each kind", kind, waits, free)
 		}
 	}
 }

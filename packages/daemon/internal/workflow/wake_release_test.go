@@ -467,7 +467,7 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 			{name: "a CI settlement", kind: pods.WakeChecks, take: func(t *testing.T, rig wakeRig) string {
 				fact := settlement("head1", "build")
 				rig.apply("settled", fact)
-				return settlementDetail(fact)
+				return settlementDetail(fact, ciNextOf{})
 			}},
 			{name: "the backstop", kind: pods.WakeBackstop, take: func(t *testing.T, rig wakeRig) string {
 				id := armBackstop(t, rig.pool, claim.RoleImplementer, wakeAt.Add(-time.Minute))

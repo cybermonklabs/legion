@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+    A newer `check.state_changed` state of a check whose `ci_check` names a CI job, saying that its
+    job ended at the pull request's head without a pass, is told to the implementer alone at once,
+    in the state event's own transaction: one role message naming the pull request, the check, the
+    head, the job's case and the state, with the check's id and the state's reason quoted. It
+    starts no implementer and moves nothing. A second state that says the same failure, a state at
+    a head the pull request has left, a closed pull request, an issue in `merging` or
+    `awaiting_children`, and a lingering tree tell nobody. The boot's catch-up of check states tells
+    only once it has applied the events it read, and only of a check whose state after them is such
+    a failure and was not one before them, so a failure that a later event of the same catch-up
+    replaced tells nobody. The CI settlement's message to the architect, the phase's worker and the
+    implementer stays as it was.
+time: 2026-11-23T10:40:13Z
+custom:
+    Issue: ci-failure-to-implementer

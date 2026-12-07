@@ -252,7 +252,8 @@ func stepRecordsPullRequest(issue string, number int) record.PullRequest {
 // person approved at version 1, its lifecycle under the workflow and its architect's claim a
 // launch a previous daemon began and never recorded, which the boot relaunches.
 // Its pull request is recorded open at stepRecordsHead, which GitHub reports clean, so a review
-// that approves that head ends its round and the implementer's completions find it.
+// that approves that head ends its round and the implementer's completions find it. Dispatch holds
+// no check of it at that head (noChecksAt), so its task's end waits for no CI.
 func (r *stepRecordsRig) seed(rank string, seq int64, spec string) {
 	t := r.t
 	t.Helper()
@@ -275,6 +276,7 @@ func (r *stepRecordsRig) seed(rank string, seq int64, spec string) {
 	}); err != nil {
 		t.Fatalf("seed %s: %v", r.key, err)
 	}
+	noChecksAt(t, r.st.Pool(), r.key, liveRepo, stepRecordsHead)
 	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, r.key, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the lifecycle of %s: %v", r.key, err)
 	}
@@ -1770,17 +1772,19 @@ func (c *stepClaimant) holdSocket(sh *shim) {
 	<-sh.stopping
 }
 
-// dialCountingShim dials the worker stream at address as a shim that counts its launch's calls
-// (Hello2.ModelTotals). It dials again after a refused hello until one is acked
-// (dialHelloUntilAcked).
+// dialCountingShim dials the worker stream at address as a shim of this release, which counts its
+// launch's calls (Hello2.ModelTotals) and makes a fix's working copy (Hello2.FixCopy). It dials
+// again after a refused hello until one is acked (dialHelloUntilAcked).
 func dialCountingShim(t *testing.T, address, bootToken string) *shim {
 	t.Helper()
 	return dialHelloUntilAcked(t, address, countingHello(bootToken))
 }
 
-// countingHello is the hello of a pane's shim that counts its agent's calls, with bootToken.
+// countingHello is the hello of a pane's shim of this release, with bootToken: as shim.go's hello,
+// it says that the shim counts its agent's calls and that it makes a fix's working copy, so a fix's
+// task to it waits for no turn in the shared working copy.
 func countingHello(bootToken string) shimwire.Hello2 {
-	return shimwire.Hello2{BootToken: bootToken, ModelTotals: true}
+	return shimwire.Hello2{BootToken: bootToken, ModelTotals: true, FixCopy: true}
 }
 
 // stepRecordsGitHub is GitHub's REST API as the walk's daemon reads it: every repository with

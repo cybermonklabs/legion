@@ -158,3 +158,54 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 	}
 	t.Logf("an admission judgement reads %v", scanned)
 }
+
+// Each write of a task's fixes (task_fixes) counts among the writes to what an admission judgement
+// reads (record.Store.JudgedWrites): every issue record a judgement reads names the fix that runs at
+// its generation (record.Issue.RunningFix, which the issue read takes from task_fixes), and the held
+// list names the check and head of a fix that holds a task's end (record.EndHoldsOf), so a write of
+// a fix after a judgement leaves that judgement in no further use (admit's finalJudgement). Each of
+// the three writers is counted: the fix's start (PutFix), its update (UpdateFix) and the record of
+// a push beside it (RecordBesidePush). Its red is task_fixes left off judgedTables: the count then
+// stands across each write.
+func TestEachWriteOfATaskFixCountsAmongTheJudgedWrites(t *testing.T) {
+	ctx := context.Background()
+	st := testpg.CloneStore(t, "legion_record_test")
+	records := record.NewStore()
+	tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	count := func() int64 {
+		t.Helper()
+		writes, counted, err := records.JudgedWrites(ctx, tx)
+		if err != nil || !counted {
+			t.Fatalf("count the judged writes = %d, counted %t, %v; want a count: Postgres keeps none", writes, counted, err)
+		}
+		return writes
+	}
+	fix := record.TaskFix{Issue: "LEGION-1", Generation: 1, Task: "a", Fix: 1, State: record.FixReading, Check: "ci / test",
+		Head: strings.Repeat("1", 40), Place: 1}
+	for _, write := range []struct {
+		name string
+		run  func() error
+	}{
+		{"the fix's start", func() error { return records.PutFix(ctx, tx, fix) }},
+		{"the fix's update", func() error {
+			running := fix
+			running.State, running.Entry = record.FixRunning, 2
+			return records.UpdateFix(ctx, tx, running)
+		}},
+		{"a push beside the fix", func() error {
+			return records.RecordBesidePush(ctx, tx, fix.Issue, fix.Generation, fix.Task, fix.Fix, "tester", strings.Repeat("2", 40))
+		}},
+	} {
+		before := count()
+		if err := write.run(); err != nil {
+			t.Fatalf("%s: %v", write.name, err)
+		}
+		if after := count(); after <= before {
+			t.Fatalf("the judged writes stand at %d across %s, from %d: a write of task_fixes leaves the pass's last judgement in use", after, write.name, before)
+		}
+	}
+}
