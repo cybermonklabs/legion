@@ -1,4 +1,5 @@
 load("//bazel/bun:defs.bzl", "bun_manifest_fields", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
 
 # The Go files the package's tests and gen-go.ts --check hold the generators to: the committed
 # outputs and the Go side's tables, each read by relative path.
@@ -237,6 +238,16 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# This package's files an image build's context keeps (bazel/go/defs.bzl, context_files).
+filegroup(
+    name = "context_files",
+    srcs = glob(
+        ["**"],
+        exclude = CONTEXT_EXCLUDED,
+    ),
+    visibility = ["//visibility:public"],
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
@@ -348,10 +359,12 @@ exports_files(
 )
 
 # Files the tests of other packages read, each named in the data of that test: the stop
-# shapes agentstreamtest.StopCases reads.
+# shapes agentstreamtest.StopCases reads, and the Stop no-answer causes the api package's
+# stopNoAnswerCause reads.
 # keep
 exports_files(
     [
+        "fixtures/agent-interrupt-no-answer.json",
         "fixtures/agent-stream-stop.json",
     ],
     visibility = [

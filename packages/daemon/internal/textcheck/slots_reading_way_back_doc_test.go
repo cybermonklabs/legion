@@ -1,10 +1,5 @@
 package textcheck
 
-// This test reads the slots reading's migration through migrations.WayBack, as the plan
-// ratings' does, and the guide and the rollback files under ../../../.., which textcheck_test's
-// data holds (//:docs/kubernetes.md and //:reads_daemon_textcheck in BUILD.bazel), so a change to
-// one of them reaches this test.
-
 import "testing"
 
 // The way back of the release that reads the slots stands in two files: the header of store

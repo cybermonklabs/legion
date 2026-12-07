@@ -1,10 +1,5 @@
 package textcheck
 
-// TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut parses the broker's route table
-// (../cipher/api/routes_table.go), walks packages/ from ../../../.. and reads every Go and
-// TypeScript file of it, and reads the test files of each package the tables name a test in: its
-// Bazel target (textcheck_packages_walk_test) declares all of it via //:tree in its data.
-
 import (
 	"go/ast"
 	"go/parser"
@@ -212,7 +207,7 @@ type constructionRow struct {
 // the class through a client package.
 var clientConstructions = []constructionRow{
 	{
-		file: "packages/envoy/cmd/dispatch/main.go", constructor: "ciphertoken.New",
+		file: "packages/envoy/cmd/dispatch/startup_auth.go", constructor: "ciphertoken.New",
 		tests: []namedTest{goTest("packages/envoy/internal/dispatch/api", "TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter")},
 		why:   "Dispatch's introspection of a broker token",
 	},

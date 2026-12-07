@@ -7,6 +7,7 @@ go_library(
         "check_run.go",
         "client.go",
         "commits.go",
+        "conclusion.go",
         "contents_token.go",
         "deliveries.go",
         "file.go",
@@ -43,6 +44,7 @@ go_test(
         "client_test.go",
         "close_token_test.go",
         "commits_test.go",
+        "conclusion_test.go",
         "contents_token_test.go",
         "deliveries_link_test.go",
         "deliveries_test.go",
@@ -80,5 +82,21 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/compare-ahead.json",
+        "testdata/compare-behind.json",
+        "testdata/compare-diverged.json",
+        "testdata/compare-identical.json",
+        "testdata/compare-not-available.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/delivery:__pkg__",
     ],
 )

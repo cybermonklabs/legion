@@ -57,12 +57,13 @@ fi
 if [ "$status" -eq 0 ]; then
   PLAYWRIGHT_BLOB_OUTPUT_NAME=sign-in.zip DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall" \
     DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc \
-    bunx playwright test --config e2e/playwright.config.ts "$reporters" --output "$out/test-results/sign-in" ||
+    bun x playwright test --config e2e/playwright.config.ts "$reporters" --output "$out/test-results/sign-in" ||
     status=$?
 fi
 # merge-reports exits 1 on a report that holds a failed row as on one it could not write, so the
-# file is what says the merge ran; the runs' own status above is the leg's.
-bunx playwright merge-reports --reporter=json "$blobs" > /dev/null || true
+# file is what says the merge ran; the runs' own status above is the leg's. Both run Playwright
+# through the target's own Bun (`bun x`), since the target holds no bunx.
+bun x playwright merge-reports --reporter=json "$blobs" > /dev/null || true
 if [ ! -f "$PLAYWRIGHT_JSON_OUTPUT_FILE" ]; then
   echo "::error::playwright merge-reports wrote no $PLAYWRIGHT_JSON_OUTPUT_FILE from $blobs" >&2
   [ "$status" -ne 0 ] || status=1

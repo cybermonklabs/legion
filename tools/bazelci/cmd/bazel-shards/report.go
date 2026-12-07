@@ -55,7 +55,7 @@ type skipSuite struct {
 // packages, and envoy-go-race-api's over the Dispatch API its race legs ran.
 var skipSuites = []skipSuite{
 	{name: "envoy-go", configuration: "arm64-envoy", counts: brokerPackage},
-	{name: "envoy-go-race-api", configuration: "arm64-race-4200", counts: dispatchAPIPackage, patterns: []string{"./internal/dispatch/api/"}},
+	{name: "envoy-go-race-api", configuration: "arm64-race-3000", counts: dispatchAPIPackage, patterns: []string{"./internal/dispatch/api/"}},
 }
 
 // brokerPackage is a package envoy-go's report counted before the shard plan: internal/cipher and
@@ -502,8 +502,8 @@ func toolEnvironment() ([]string, string, error) {
 	return append(env, "PATH="+strings.Join(first, string(os.PathListSeparator))), goCommand, nil
 }
 
-// modulePath is the module path the module line of go.mod declares, read as
-// .github/actions/bazel-test reads it.
+// modulePath is the module path the module line of go.mod declares: the second word of its first
+// line whose first word is module.
 func modulePath(goMod string) (string, error) {
 	raw, err := os.ReadFile(goMod)
 	if err != nil {

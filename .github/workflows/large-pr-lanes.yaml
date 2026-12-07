@@ -1,7 +1,7 @@
 name: Large PR lanes
 
-# A trusted approval of a large pull request requests every configured target, slow suites
-# included, once at that head before the merge queue.
+# A trusted approval of a large pull request requests every configured target but the worker
+# image's, slow suites included, once at that head before the merge queue.
 # why: .github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head
 #
 # The approval is the trigger: a review is made with the reviewer's own token (an App's or a
@@ -45,7 +45,8 @@ name: Large PR lanes
 # this head (large-pr-lanes.sh lead), so two approvals never test one head at once, unless GitHub
 # refuses `lead`'s read of the runs at the head (that script's header says what follows). `approval`
 # calls ci.yaml when it runs them. A called workflow runs under its caller's event;
-# bazel-shards validates the trusted pull_request_review approval and plans all targets.
+# bazel-shards validates the trusted pull_request_review approval and plans every target but the
+# worker image's, which no pull request's plan requests.
 # ci.yaml's own ci-ok judges the run as `approval / ci-ok`, which no ruleset reads,
 # and GitHub creates it only once every job it needs has ended. The job named ci-ok
 # here is the one the ruleset reads: it has no needs, so GitHub creates its check run, queued,

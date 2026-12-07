@@ -53,7 +53,7 @@ go_deps.gazelle_override(
     directives = ["gazelle:exclude pg_query.go"],
     path = "github.com/pganalyze/pg_query_go/v6",
 )
-use_repo(go_deps, "com_authelia_provider_oauth2", "com_github_anthropics_anthropic_sdk_go", "com_github_aws_aws_sdk_go_v2", "com_github_aws_aws_sdk_go_v2_config", "com_github_aws_aws_sdk_go_v2_credentials", "com_github_aws_aws_sdk_go_v2_feature_rds_auth", "com_github_aws_aws_sdk_go_v2_service_bedrockruntime", "com_github_aws_aws_sdk_go_v2_service_cognitoidentityprovider", "com_github_aws_aws_sdk_go_v2_service_kms", "com_github_aws_aws_sdk_go_v2_service_s3", "com_github_aws_aws_sdk_go_v2_service_secretsmanager", "com_github_aws_aws_sdk_go_v2_service_sso", "com_github_aws_aws_sdk_go_v2_service_ssooidc", "com_github_aws_aws_sdk_go_v2_service_sts", "com_github_aws_smithy_go", "com_github_bazelbuild_remote_apis", "com_github_blang_semver", "com_github_coreos_go_oidc_v3", "com_github_docker_docker", "com_github_docker_go_connections", "com_github_go_jose_go_jose_v4", "com_github_go_logr_logr", "com_github_go_logr_stdr", "com_github_google_go_licenses_v2", "com_github_google_pprof", "com_github_google_uuid", "com_github_googleapis_enterprise_certificate_proxy", "com_github_googleapis_gax_go_v2", "com_github_gorilla_websocket", "com_github_grafana_ai_sdk", "com_github_grafana_ai_sdk_providers_anthropic", "com_github_grafana_ai_sdk_providers_azure", "com_github_grafana_ai_sdk_providers_openai", "com_github_grafana_ai_sdk_providers_openai_compatible", "com_github_jackc_pgx_v5", "com_github_jackc_puddle_v2", "com_github_klauspost_compress", "com_github_nats_io_jwt_v2", "com_github_nats_io_nats_go", "com_github_nats_io_nats_server_v2", "com_github_nats_io_nkeys", "com_github_nats_io_nuid", "com_github_openai_openai_go_v3", "com_github_pganalyze_pg_query_go_v6", "com_github_pires_go_proxyproto", "com_github_pmezard_go_difflib", "com_github_pulumi_pulumi_aws_sdk_v7", "com_github_pulumi_pulumi_command_sdk", "com_github_pulumi_pulumi_docker_sdk_v5", "com_github_pulumi_pulumi_gcp_sdk_v10", "com_github_pulumi_pulumi_go_provider", "com_github_pulumi_pulumi_kubernetes_sdk_v4", "com_github_pulumi_pulumi_random_sdk_v4", "com_github_pulumi_pulumi_sdk_v3", "com_github_pulumi_pulumi_tailscale_sdk", "com_github_reearth_ygo", "com_github_santhosh_tekuri_jsonschema_v6", "com_github_spf13_cobra", "com_github_spf13_pflag", "com_github_spf13_viper", "com_github_stretchr_testify", "com_github_swaggest_jsonschema_go", "com_github_swaggest_openapi_go", "com_github_testcontainers_testcontainers_go", "com_github_testcontainers_testcontainers_go_modules_nats", "com_github_wasilibs_go_pgquery", "com_github_yuin_goldmark", "com_github_zricethezav_gitleaks_v8", "com_google_cloud_go_auth", "com_google_cloud_go_auth_oauth2adapt", "com_google_cloud_go_cloudsqlconn", "com_google_cloud_go_compute_metadata", "com_google_cloud_go_iam", "com_google_cloud_go_secretmanager", "com_google_cloud_go_storage", "in_gopkg_yaml_v3", "io_k8s_api", "io_k8s_apimachinery", "io_k8s_client_go", "io_opentelemetry_go_otel", "org_golang_google_api", "org_golang_google_genproto_googleapis_bytestream", "org_golang_google_grpc", "org_golang_google_protobuf", "org_golang_x_exp", "org_golang_x_net", "org_golang_x_oauth2", "org_golang_x_sync", "org_golang_x_sys", "org_golang_x_term", "org_golang_x_text", "org_golang_x_time", "org_golang_x_tools")
+use_repo(go_deps, "com_authelia_provider_oauth2", "com_github_anthropics_anthropic_sdk_go", "com_github_aws_aws_sdk_go_v2", "com_github_aws_aws_sdk_go_v2_config", "com_github_aws_aws_sdk_go_v2_credentials", "com_github_aws_aws_sdk_go_v2_feature_rds_auth", "com_github_aws_aws_sdk_go_v2_service_bedrockruntime", "com_github_aws_aws_sdk_go_v2_service_cognitoidentityprovider", "com_github_aws_aws_sdk_go_v2_service_kms", "com_github_aws_aws_sdk_go_v2_service_s3", "com_github_aws_aws_sdk_go_v2_service_secretsmanager", "com_github_aws_aws_sdk_go_v2_service_sso", "com_github_aws_aws_sdk_go_v2_service_ssooidc", "com_github_aws_aws_sdk_go_v2_service_sts", "com_github_aws_smithy_go", "com_github_bazelbuild_remote_apis", "com_github_blang_semver", "com_github_coreos_go_oidc_v3", "com_github_docker_docker", "com_github_docker_go_connections", "com_github_go_jose_go_jose_v4", "com_github_go_logr_logr", "com_github_go_logr_stdr", "com_github_google_go_licenses_v2", "com_github_google_pprof", "com_github_google_uuid", "com_github_googleapis_enterprise_certificate_proxy", "com_github_googleapis_gax_go_v2", "com_github_gorilla_websocket", "com_github_grafana_ai_sdk", "com_github_grafana_ai_sdk_providers_anthropic", "com_github_grafana_ai_sdk_providers_azure", "com_github_grafana_ai_sdk_providers_openai", "com_github_grafana_ai_sdk_providers_openai_compatible", "com_github_jackc_pgx_v5", "com_github_jackc_puddle_v2", "com_github_klauspost_compress", "com_github_nats_io_jwt_v2", "com_github_nats_io_nats_go", "com_github_nats_io_nats_server_v2", "com_github_nats_io_nkeys", "com_github_nats_io_nuid", "com_github_openai_openai_go_v3", "com_github_pganalyze_pg_query_go_v6", "com_github_pires_go_proxyproto", "com_github_pmezard_go_difflib", "com_github_pulumi_pulumi_aws_sdk_v7", "com_github_pulumi_pulumi_command_sdk", "com_github_pulumi_pulumi_docker_sdk_v5", "com_github_pulumi_pulumi_gcp_sdk_v10", "com_github_pulumi_pulumi_go_provider", "com_github_pulumi_pulumi_kubernetes_sdk_v4", "com_github_pulumi_pulumi_random_sdk_v4", "com_github_pulumi_pulumi_sdk_v3", "com_github_pulumi_pulumi_tailscale_sdk", "com_github_reearth_ygo", "com_github_santhosh_tekuri_jsonschema_v6", "com_github_spf13_cobra", "com_github_spf13_pflag", "com_github_spf13_viper", "com_github_stretchr_testify", "com_github_swaggest_jsonschema_go", "com_github_swaggest_openapi_go", "com_github_testcontainers_testcontainers_go", "com_github_testcontainers_testcontainers_go_modules_nats", "com_github_wasilibs_go_pgquery", "com_github_yuin_goldmark", "com_github_zricethezav_gitleaks_v8", "com_google_cloud_go_auth", "com_google_cloud_go_auth_oauth2adapt", "com_google_cloud_go_cloudsqlconn", "com_google_cloud_go_compute_metadata", "com_google_cloud_go_iam", "com_google_cloud_go_secretmanager", "com_google_cloud_go_storage", "in_gopkg_evanphx_json_patch_v4", "in_gopkg_yaml_v3", "io_k8s_api", "io_k8s_apimachinery", "io_k8s_client_go", "io_opentelemetry_go_otel", "org_golang_google_api", "org_golang_google_genproto_googleapis_bytestream", "org_golang_google_grpc", "org_golang_google_protobuf", "org_golang_x_crypto", "org_golang_x_exp", "org_golang_x_net", "org_golang_x_oauth2", "org_golang_x_sync", "org_golang_x_sys", "org_golang_x_term", "org_golang_x_text", "org_golang_x_time", "org_golang_x_tools")
 
 # Bun (bazel/bun/repositories.bzl): the binary .bun-version pins, and the workspace's install.
 bun_toolchain = use_repo_rule("//bazel/bun:repositories.bzl", "bun_toolchain")
@@ -87,8 +87,24 @@ tool_row_fixture(
 # .github/ci-tools.yaml for the host's machine (`rows`), held to the row's digest, and named by
 # bazel/tools/defs.bzl, whose macros put it in a target's data and its directory first on the
 # target's PATH (//bazel/tools:with_tools). .github/scripts/tool-fallback-row-call-sites.sh reads
-# each `rows` line as a reader of its rows.
+# each `rows` line as a reader of its rows. A machine a tool names no row for (omp on arm64, whose
+# publisher builds no Linux arm64 asset) gets a repository whose programs refuse when run, so its
+# targets run in configurations of the other machine (.github/ci/configurations.json).
 ci_tool = use_repo_rule("//bazel/tools:repositories.bzl", "ci_tool")
+
+# The Temurin Java runtime and Apalache that the formal models' exhaustive stage runs TLC with
+# (MODELS_JAVA=1), which //tests/models:fixture_ci_test lays out with Quint and its evaluator as
+# .github/actions/install-model-tools installs them (tests/models/models.sh). Apalache's asset is
+# QUINT_HOME's apalache-dist-<version>, where Quint looks for it.
+ci_tool(
+    name = "apalache",
+    executables = {"apalache_mc": "apalache/bin/apalache-mc"},
+    into = "apalache-dist-{version}",
+    rows = {
+        "amd64": "apalache",
+        "arm64": "apalache",
+    },
+)
 
 ci_tool(
     name = "bazel_remote",
@@ -130,15 +146,15 @@ ci_tool(
 ci_tool(
     name = "gh",
     executables = {"gh": "bin/gh"},
-    rows = {"amd64": "gh"},
+    rows = {"amd64": "gh", "arm64": "gh-aarch64"},
     strip_prefix = "{asset}",
 )
 
 ci_tool(
     name = "helm",
     executables = {"helm": "helm"},
-    rows = {"amd64": "helm"},
-    strip_prefix = "linux-amd64",
+    rows = {"amd64": "helm", "arm64": "helm-aarch64"},
+    strip_prefix = "linux-{machine}",
 )
 
 ci_tool(
@@ -168,7 +184,7 @@ ci_tool(
 ci_tool(
     name = "node",
     executables = {"node": "bin/node"},
-    rows = {"amd64": "node"},
+    rows = {"amd64": "node", "arm64": "node-aarch64"},
     strip_prefix = "{asset}",
 )
 
@@ -182,7 +198,7 @@ ci_tool(
 ci_tool(
     name = "pulumi",
     executables = {"pulumi": "pulumi/pulumi"},
-    rows = {"amd64": "pulumi-cli"},
+    rows = {"amd64": "pulumi-cli", "arm64": "pulumi-cli-aarch64"},
 )
 
 # The docker provider plugin's tarball itself, which the envoy-infra live tests install into a
@@ -191,7 +207,7 @@ ci_tool(
     name = "pulumi_docker",
     archive_type = "file",
     executables = {"tarball": "{asset}.tar.gz"},
-    rows = {"amd64": "pulumi-docker"},
+    rows = {"amd64": "pulumi-docker", "arm64": "pulumi-docker-aarch64"},
 )
 
 ci_tool(
@@ -225,10 +241,34 @@ ci_tool(
     strip_prefix = "shellcheck-v{version}",
 )
 
+# The Java home: the release tarball's top directory, jdk-<version>+<build>-jre, whose build is the
+# `+2` of the rows' addresses (jdk-21.0.13.1+2-jre/, with bin/java, in both rows' tarballs).
+ci_tool(
+    name = "temurin_jre",
+    executables = {"java": "bin/java"},
+    rows = {
+        "amd64": "temurin-jre",
+        "arm64": "temurin-jre-aarch64",
+    },
+    strip_prefix = "jdk-{version}+2-jre",
+)
+
 ci_tool(
     name = "uv",
     executables = {"uv": "uv"},
-    rows = {"amd64": "uv"},
+    rows = {"amd64": "uv", "arm64": "uv-aarch64"},
+)
+
+# The Go fuzz corpus of the airlock model's FuzzAirlock (bazel/go/fuzz_corpus.bzl), which ci.yaml's
+# shard job restores on each arm64 entry before Bazel runs, and //tests/models:airlock_ci_test
+# fuzzes from, so a cached result is keyed on the corpus it ran with: an empty one where no corpus
+# was restored, and the restored one's inputs otherwise.
+go_fuzz_corpus = use_repo_rule("//bazel/go:fuzz_corpus.bzl", "go_fuzz_corpus")
+
+go_fuzz_corpus(
+    name = "airlock_fuzz_corpus",
+    fuzz = "FuzzAirlock",
+    importpath = "github.com/sjawhar/envoy/internal/cipher/proxyrules",
 )
 
 # The Ubuntu 24.04 and PostgreSQL programs the tests run (bazel/deb/repositories.bzl), from
@@ -252,6 +292,7 @@ deb_package(
         "pg_ctl": "usr/lib/postgresql/18/bin/pg_ctl",
         "pg_dump": "usr/lib/postgresql/18/bin/pg_dump",
         "pg_isready": "usr/lib/postgresql/18/bin/pg_isready",
+        "pg_restore": "usr/lib/postgresql/18/bin/pg_restore",
         "postgres": "usr/lib/postgresql/18/bin/postgres",
         "psql": "usr/lib/postgresql/18/bin/psql",
     },

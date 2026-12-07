@@ -7,8 +7,9 @@
 # behind it. A large pull request is where that costs most, so its slow suites run once more
 # before the queue: at the head a reviewer approves. That run is
 # .github/workflows/large-pr-lanes.yaml, which calls ci.yaml on the approval's pull_request_review
-# event; the trusted approval requests every configured target, including the slow suites,
-# as a merge group does. It never selects by changed paths.
+# event; the trusted approval requests every configured target, including the slow suites, as a
+# merge group does, but the worker image's, which no pull request's plan requests. It never
+# selects by changed paths.
 #
 #   label  large-pr-label.yaml's job on a pull request: reads the pull request's size and puts the
 #          label large-pr on a large pull request, or takes it off one that is no longer large.

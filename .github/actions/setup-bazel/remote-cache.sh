@@ -1,12 +1,26 @@
 #!/usr/bin/env bash
 # setup-bazel's reader decision and owned processes.
 # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
-# decide writes read=true/false to GITHUB_OUTPUT. start takes the verified bazel-remote binary,
-# its version and the built bazel-s3proxy binary. stop ends the reader, then drains its recorder.
+# decide writes read=true/false to GITHUB_OUTPUT. start takes the verified bazel-remote binary and
+# its version, and starts it reading the bucket over HTTPS, straight from S3. stop ends it.
 set -euo pipefail
 
+# The OIDC subjects the cache reader role's trust admits, after this repository's own prefix: the
+# live role's `token.actions.githubusercontent.com:sub` list, read 2026-12-07T06:05Z
+# (dispatch://INFRA-7803/comment/207a9a22-8232-4966-9b91-c78777f2c537), which
+# deploy/aws/ci-cache/Pulumi.yaml declares (automation/merge-bot/* from cybermonklabs/legion#7705).
+# A pull_request event's subject is `pull_request`; every other event's is `ref:` and the run's
+# GITHUB_REF. A change to the role's list is a change to this one.
+ADMITTED_SUBJECTS=(
+  pull_request
+  'ref:refs/heads/gh-readonly-queue/main/*'
+  ref:refs/heads/main
+  'ref:refs/heads/scratch/*'
+  'ref:refs/heads/automation/merge-bot/*'
+)
+
 usage() {
-  echo "::error::usage: remote-cache.sh decide | start <bazel-remote> <version> <bazel-s3proxy> | stop | finish <results>" >&2
+  echo "::error::usage: remote-cache.sh decide | start <bazel-remote> <version> | stop" >&2
   exit 2
 }
 
@@ -49,7 +63,20 @@ decide() {
       return
     fi
   done
-  echo "read=true" >> "$GITHUB_OUTPUT"
+  # A run whose subject the trust does not admit, such as a dispatch on a pull request's own
+  # legion/<KEY> branch, makes no sign-in, which the role would refuse, and reads no cache.
+  require GITHUB_EVENT_NAME GITHUB_REF
+  local subject=ref:$GITHUB_REF pattern
+  [ "$GITHUB_EVENT_NAME" != pull_request ] || subject=pull_request
+  for pattern in "${ADMITTED_SUBJECTS[@]}"; do
+    # shellcheck disable=SC2053 # each pattern is a glob, as the trust's StringLike reads it
+    if [[ $subject == $pattern ]]; then
+      echo "read=true" >> "$GITHUB_OUTPUT"
+      return
+    fi
+  done
+  echo "::warning::setup-bazel: no remote cache: the cache reader role's trust admits no $GITHUB_EVENT_NAME run on $GITHUB_REF, so every target this job asks for runs"
+  echo "read=false" >> "$GITHUB_OUTPUT"
 }
 
 answers() {
@@ -57,7 +84,7 @@ answers() {
 }
 
 # A PID can be reused between Actions steps. Keep Linux's process start time with it, and never
-# signal a different process. A zombie has already closed its sockets and flushed its record.
+# signal a different process. A zombie has already closed its sockets.
 process_stamp() {
   local stat rest
   local -a fields
@@ -103,71 +130,38 @@ stop_one() {
 
 stop() {
   require RUNNER_TEMP
-  # Stop new S3 work before the proxy's own 30-second drain. Keep all records after cleanup.
-  local status=0
-  stop_one bazel-remote 5 || status=1
-  stop_one bazel-s3proxy 35 || status=1
-  return "$status"
-}
-
-finish() {
-  local results=$1 status=0
-  stop || status=$?
-  local -a records
-  shopt -s nullglob
-  records=("$RUNNER_TEMP/bazel-s3-requests/"*.jsonl)
-  if [ "${#records[@]}" -gt 0 ]; then
-    mkdir -p "$results"
-    cat -- "${records[@]}" > "$results/s3-requests.jsonl"
-  fi
-  return "$status"
+  stop_one bazel-remote 5
 }
 
 start() {
-  local binary=$1 version=$2 recorder=$3 grpc http deadline pid status=0 line proxy_url prefix=
+  local binary=$1 version=$2 grpc http deadline pid status=0 prefix=
   require LEGION_CACHE_BUCKET LEGION_CACHE_REGION AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY \
     AWS_SESSION_TOKEN BAZEL_REMOTE_GRPC_ADDRESS BAZEL_REMOTE_HTTP_ADDRESS \
     BAZEL_REMOTE_WAIT_SECONDS RUNNER_TEMP HOME
   grpc=$BAZEL_REMOTE_GRPC_ADDRESS
   http=$BAZEL_REMOTE_HTTP_ADDRESS
-  local log="$RUNNER_TEMP/bazel-remote.log" proxy_log="$RUNNER_TEMP/bazel-s3proxy.log"
+  local log="$RUNNER_TEMP/bazel-remote.log"
   if answers "$grpc" || answers "$http"; then
     fail "a bazel-remote listen address already answers"
   fi
-  [ ! -e "$RUNNER_TEMP/bazel-remote.pid" ] && [ ! -e "$RUNNER_TEMP/bazel-s3proxy.pid" ] ||
+  [ ! -e "$RUNNER_TEMP/bazel-remote.pid" ] ||
     fail "reader process state already exists; stop the owned reader before another start"
-  mkdir -p "$RUNNER_TEMP/bazel-s3-requests"
   trap stop EXIT
-  # The proxy creates its record before it announces its kernel-selected loopback port. It is
-  # ready before bazel-remote can send even its startup bucket check. Never print provider logs:
-  # bazel-remote's startup log includes the bucket, unlike s3record's private-value-free record.
-  nohup "$recorder" --endpoint s3.us-east-1.amazonaws.com --bucket "$LEGION_CACHE_BUCKET" \
-    --records "$RUNNER_TEMP/bazel-s3-requests" --name s3-requests \
-    </dev/null >"$proxy_log" 2>&1 &
-  pid=$!
-  remember bazel-s3proxy "$pid" || fail "bazel-s3proxy exited before startup"
-  deadline=$((SECONDS + BAZEL_REMOTE_WAIT_SECONDS))
-  while :; do
-    if IFS= read -r line < "$proxy_log" && [[ "$line" == 'bazel-s3proxy listening on http://127.0.0.1:'* ]]; then
-      proxy_url=${line#*listening on }
-      if answers "${proxy_url#http://}"; then break; fi
-    fi
-    kill -0 "$pid" 2>/dev/null || fail "bazel-s3proxy exited before its listen address answered"
-    [ "$SECONDS" -lt "$deadline" ] || fail "bazel-s3proxy did not become ready within $BAZEL_REMOTE_WAIT_SECONDS s"
-    sleep 0.2
-  done
   # Match bazel-cache's namespaceOf(event, branch), using GitHub's ref name as daily does.
   if [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] && [[ "${GITHUB_REF_NAME:-}" == scratch/* ]]; then
     prefix=scratch
   fi
-  HTTP_PROXY="$proxy_url" http_proxy="$proxy_url" NO_PROXY='' no_proxy='' \
-    BAZEL_REMOTE_S3_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID" \
+  # bazel-remote's S3 client sends each request over HTTPS to the host it builds from the endpoint
+  # (minio-go's dual-stack host for an Amazon endpoint), with no proxy between.
+  # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
+  # Never print its log: its startup lines name the bucket.
+  BAZEL_REMOTE_S3_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID" \
     BAZEL_REMOTE_S3_SECRET_ACCESS_KEY="$AWS_SECRET_ACCESS_KEY" \
     BAZEL_REMOTE_S3_SESSION_TOKEN="$AWS_SESSION_TOKEN" \
     nohup "$binary" \
       --dir="$RUNNER_TEMP/bazel-remote" --max_size=20 --storage_mode=uncompressed \
       --grpc_address="$grpc" --http_address="$http" --num_uploaders=0 \
-      --s3.disable_ssl --s3.auth_method=access_key --s3.region="$LEGION_CACHE_REGION" \
+      --s3.auth_method=access_key --s3.region="$LEGION_CACHE_REGION" \
       --s3.bucket="$LEGION_CACHE_BUCKET" --s3.endpoint=s3.us-east-1.amazonaws.com --s3.prefix="$prefix" \
       </dev/null >"$log" 2>&1 &
   pid=$!
@@ -194,15 +188,13 @@ start() {
     echo "common --experimental_remote_failure_window_interval=60s"
   } >> "$HOME/.bazelrc"
   trap - EXIT
-  echo "setup-bazel: remote cache bazel-remote $version at grpc://$grpc, read only"
-  echo "setup-bazel: S3 request records: $RUNNER_TEMP/bazel-s3-requests/s3-requests.jsonl"
+  echo "setup-bazel: remote cache bazel-remote $version at grpc://$grpc, read only, reading S3 over HTTPS"
 }
 
 verb=${1:-}
 case "$verb" in
   decide) [ "$#" -eq 1 ] || usage; decide ;;
-  start) [ "$#" -eq 4 ] || usage; start "$2" "$3" "$4" ;;
+  start) [ "$#" -eq 3 ] || usage; start "$2" "$3" ;;
   stop) [ "$#" -eq 1 ] || usage; stop ;;
-  finish) [ "$#" -eq 2 ] || usage; finish "$2" ;;
   *) usage ;;
 esac

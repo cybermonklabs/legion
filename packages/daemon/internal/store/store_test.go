@@ -1116,7 +1116,8 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // plan_tasks.step_wait_from, start_report, start_task and start_moved_back; each stands above
 // 20261203030347, so each is this release's with no line of its own (inThisRelease, below). So do
 // the launch totals' 20261125171320 and the owner's told columns' 20261128211638, which alter
-// step_starts (20261117004117).
+// step_starts (20261117004117), and the mark of the line each run walks, 20261201090000, which
+// alters run_retros (20261126164240).
 // 20261202072600 is the last migration that writes outbox_kind_check: it stands above the
 // close wait's 20261201223438 and 20261201223437, which stand above 20261201022639, which
 // stands above 20261129041016, which stands above 20261126164240, which stands above
@@ -1163,6 +1164,7 @@ var thisRelease = map[int]bool{
 	20261201022639:        true,
 	20261201022640:        true,
 	20261201070351:        true,
+	20261201090000:        true,
 	20261201223437:        true,
 	20261201223438:        true,
 	migrations.TaskCopies: true,
@@ -1176,6 +1178,26 @@ var thisRelease = map[int]bool{
 // outbox kinds' migrations.OutboxKinds, for which the list holds no line.
 func inThisRelease(version int) bool {
 	return thisRelease[version] || version > migrations.OutboxKinds
+}
+
+// kindsAboveOutboxKinds is each outbox kind a migration above migrations.OutboxKinds adds by
+// inserting its row into outbox_kinds (20261204085751_cap_prompt). No kind check that a migration
+// at or below migrations.OutboxKinds writes names one of them.
+var kindsAboveOutboxKinds = []record.OutboxKind{record.OutboxKindCapPrompt}
+
+// laneKindsThroughOutboxKinds is every kind the outbox's lanes run but those of
+// kindsAboveOutboxKinds: the kinds a test of a kind check at or below migrations.OutboxKinds asks
+// of the lanes.
+func laneKindsThroughOutboxKinds() []record.OutboxKind {
+	var kinds []record.OutboxKind
+	for _, lane := range record.OutboxLanes() {
+		for _, kind := range record.LaneKinds(lane) {
+			if !slices.Contains(kindsAboveOutboxKinds, kind) {
+				kinds = append(kinds, kind)
+			}
+		}
+	}
+	return kinds
 }
 
 const idleRelease = 20261101222956
@@ -1209,8 +1231,9 @@ var retiredOutboxKinds = []record.OutboxKind{"ready_merge", "auto_merge_disable"
 // (state_change, state_admission, state_boot), retro_bound of 20261126164240 and
 // project_controller_publish of 20261201022639 are refused too, unless the task copies' list
 // (20261202072600), which runs after each list that names them, preserves them beside its own
-// task_branch, as it preserves the three kinds of the close wait's two migrations, which no lane
-// runs (verifying_schema_test.go): 20261202072600 is the last migration that writes
+// task_branch, as it preserves the three kinds of the close wait's two migrations: close_read and
+// merge_read on record.LaneDocuments and close_wait_publish on record.LaneBoard, which this test
+// reads from the lanes with every other kind. 20261202072600 is the last migration that writes
 // outbox_kind_check, standing above the close wait's 20261201223438 and 20261201223437 and above
 // 20261201022639, 20261129041016, 20261126164240, 20261126163320 and 20261126110259.
 // The outbox kinds' 20261203030347, above it, puts its list in the table outbox_kinds and replaces

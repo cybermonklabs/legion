@@ -30,10 +30,7 @@ import (
 //
 // This half of that guarantee does not read the guide. It reads claims_doc_extract.txt, this
 // package's own copy of that list, which internal/textcheck's TestTheClaimExtractIsTheGuidesClaimList
-// holds equal to the guide's bullets; the two together hold the guide's list to the code. The
-// split keeps docs/kubernetes.md out of this package's test data: a test that reads the guide
-// needs the guide in its Bazel target's data, so a documentation-only edit would rerun every test
-// of that target, and only a test that does not read the guide at all stays out of it.
+// holds equal to the guide's bullets; the two together hold the guide's list to the code.
 //
 // What is compared: the names the extract lists, against the keys decide writes into an exchange
 // session's extra claims, which is where this provider's opaque tokens carry them. The code's side
@@ -61,8 +58,7 @@ import (
 // would be missed. A reader still owns all of that. What it does own is the two sets drifting
 // apart while each side looks right on its own.
 //
-// claimsExtractFile is read from this package's own directory, where the file sits beside the code
-// it is about and is in the test's data through the package's all_files.
+// claimsExtractFile is read from this package's own directory.
 const claimsExtractFile = "claims_doc_extract.txt"
 
 // The listed identities and the subject tokens decide is asked to decide on here. The account
@@ -110,6 +106,7 @@ const (
 // sides are read: the extract's names, and the keys decide writes for the four project scopes a
 // token can be issued under, with the scope it grants.
 func TestTheDocumentedClaimsAreTheClaimsAnExchangedTokenCarries(t *testing.T) {
+	t.Parallel()
 	documented := extractedClaims(t)
 	issued := issuedClaims(t)
 	slices.Sort(documented)

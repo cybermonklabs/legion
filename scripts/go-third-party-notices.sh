@@ -62,13 +62,16 @@ EOF
 # than the foreign one run (an x86_64 lint that ran an arm64 one failed with "Exec format error",
 # run 44437023306). The build names those two values as its GOOS and GOARCH, where an empty value
 # would fall back to a `go env -w` file's, and it builds with CGO_ENABLED=0, so whether the tool
-# links a C library no longer depends on which caller's environment builds it first.
+# links a C library no longer depends on which caller's environment builds it first. It takes the
+# caller's GOFLAGS, with -mod=readonly after them: go takes the last -mod a GOFLAGS names, so no
+# caller's -mod replaces it. .github/scripts/go-release-notices.sh exports -trimpath there, so this
+# build's compiles match those of a build cache filled at other paths (that script says why).
 tool_dir="${XDG_CACHE_HOME:-$HOME/.cache}/legion/go-licenses-$go_licenses_version-$go_version-$go_hostos-$go_hostarch"
 tool="$tool_dir/go-licenses"
 if [ ! -x "$tool" ]; then
   mkdir -p "$tool_dir"
   (cd "$module_dir" && GOWORK=off GOOS="$go_hostos" GOARCH="$go_hostarch" CGO_ENABLED=0 \
-    GOFLAGS=-mod=readonly "$go_cmd" build -o "$tool" github.com/google/go-licenses/v2)
+    GOFLAGS="${GOFLAGS:+$GOFLAGS }-mod=readonly" "$go_cmd" build -o "$tool" github.com/google/go-licenses/v2)
 fi
 if [ "$1" = --install ]; then
   exit 0

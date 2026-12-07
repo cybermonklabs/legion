@@ -33,6 +33,7 @@ name: CI
 on: pull_request
 jobs:
   a:
+    cache-mode: none
     uses: ./.github/workflows/ci-job-a.yaml
 YAML
   echo "$root"

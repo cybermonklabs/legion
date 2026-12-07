@@ -15,7 +15,7 @@ So the seed runs on the base the drill's pull requests target: a push to a `dril
 `workflow_dispatch` runs it on any ref; on main it is the production check, after the change merges.
 
 It runs on no pull request event, so no fork's run reaches it.
-Rule 5 of `.github/scripts/check-workflow-secrets.py` reads the pull request events alone, so its jobs carry no `cache-mode: none`, and rule 7, which holds a restore to the same-repository pair, reads only the workflows those events reach.
+Rule 20 of `.github/scripts/check-workflow-files.sh`, implemented in `.github/scripts/fork_cache_rules.py` for plan refusal 5, reads the pull request events alone, so its jobs carry no `cache-mode: none`, and rule 22 (plan refusal 7), which holds a restore to the same-repository pair, reads only the workflows those events reach.
 
 Each run saves one entry of a few dozen bytes under `fork-drill-synthetic-<run id>-<attempt>`.
 Once a drill's results are recorded, each entry is deleted by its exact key, as the drill's branches are (`gh cache delete <key> --repo cybermonklabs/legion`); GitHub evicts an entry no run read for 7 days in any case.

@@ -44,7 +44,6 @@ Where its first line says `no-runner-visibility`, it proves no denial: make the 
 That head runs the probe from the root manifest's `postinstall`, which Bazel's `bun_install` runs in the Bazel server, outside any sandbox, once the head drops `--ignore-scripts` from `bazel/bun/repositories.bzl` and copies the probe into the install.
 
 A D2 result counts only beside a passing control on its base and D3's read of the value through the same probe: an absent token, a network error or a miss under another version is no denial.
-`codeql.yaml` runs on pull requests to `main` alone, so its `analyze-fork` job runs in a fork's pull request against `main`, or against a drill base whose copy of `codeql.yaml` names that base in its `branches`; the drill records whether GitHub took its uploads from the fork's read-only token.
 Delete each drill branch, each `fork-drill-synthetic-*` and `fork-drill-probe-*` entry and each probe ref by its exact name once the results are recorded.
 
 ## The probe's output

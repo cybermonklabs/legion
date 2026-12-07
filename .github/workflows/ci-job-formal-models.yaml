@@ -1,0 +1,199 @@
+name: CI job formal-models
+
+# The formal models at the depth deep, which ci.yaml's formal-models-deep job calls on a dispatch
+# with formal-models-deep=true alone. Each model's leg at the depth ci is a Bazel target of
+# //tests/models, which every other run requests.
+# why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
+on:
+  workflow_call:
+    inputs:
+      ci-ok-changes:
+        description: >-
+          `.github/workflows/ci.yaml#toJSON(needs.changes)`: end each job with ci-ok's report
+          (.github/actions/ci-ok-report), as every job of ci.yaml ends.
+        type: string
+        required: true
+      models:
+        description: Space-separated model IDs. Leave empty for every model.
+        type: string
+        default: ''
+
+env:
+  GOPROXY: https://proxy.golang.org|direct
+
+jobs:
+  formal-models:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    env:
+      JOB_TIMEOUT_MINUTES: 25
+    outputs:
+      models: ${{ steps.select.outputs.models }}
+      save-fuzz-corpus: ${{ steps.select.outputs.save-fuzz-corpus }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: tools/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Build the models command for selection
+        run: go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models
+      - name: Validate the model manifest
+        run: '"$RUNNER_TEMP/models" validate'
+      - name: Run the fixture simulation as in a pod
+        env:
+          MODELS_TOOLS_DIR: ${{ runner.temp }}/model-tools
+        run: '"$RUNNER_TEMP/models" run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12'
+      # Every model of the manifest, one leg each, at the depth deep, or the models the dispatch
+      # names.
+      - name: Select models
+        id: select
+        env:
+          MODEL_IDS: ${{ inputs.models }}
+        run: |
+          args=()
+          if [[ -n "$MODEL_IDS" ]]; then
+            read -r -a ids <<< "$MODEL_IDS"
+            for id in "${ids[@]}"; do args+=("--model=$id"); done
+          fi
+          models=$("$RUNNER_TEMP/models" select --depth deep "${args[@]}")
+          # GitHub's expressions compare strings case-insensitively.
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            printf 'save-fuzz-corpus=true\n' >> "$GITHUB_OUTPUT"
+          fi
+          printf '%s\n' "$models"
+          printf 'models=%s\n' "$models" >> "$GITHUB_OUTPUT"
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: formal-models-deep
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  formal-models-legs:
+    needs: formal-models
+    if: needs.formal-models.outputs.models != '[]'
+    name: formal-models (${{ matrix.model.id }})
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ${{ fromJSON(needs.formal-models.outputs.models) }}
+    # why: .github/ci-notes/ci.md#what-formal-models-runs
+    timeout-minutes: 350
+    env:
+      JOB_TIMEOUT_MINUTES: 350
+    # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
+    concurrency:
+      group: ${{ format('formal-models-deep-{0}:{1}', github.ref, matrix.model.id) }}
+      cancel-in-progress: false
+    services:
+      postgres:
+        # An empty image disables the service. This is the pinned pgvector copy in ci-images.yaml.
+        image: ${{ matrix.model.postgres && 'ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11' || '' }}
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the service's settings back
+        if: matrix.model.postgres
+        timeout-minutes: 2
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: tools/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # No workflow fills an elan home, so a Lean leg installs elan cold.
+      # why: .github/ci-notes/ci-caches.md#the-elan-home
+      - if: matrix.model.lean
+        timeout-minutes: 2 # 1.5 times its longest cold install, 1 s, rounded up, and at least 2
+        uses: ./.github/actions/install-elan
+      - if: matrix.model.bun
+        uses: ./.github/actions/setup-bun
+      - name: Build the models command
+        run: go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models
+      - name: Locate the Go fuzz cache
+        if: matrix.model.fuzz
+        id: fuzz-cache
+        run: printf 'path=%s/fuzz\n' "$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+      # The family's prefix: the runner's OS and architecture and the model ID, with a colon ending
+      # the ID, so one model cannot restore another model's corpus (airlock: is no prefix of
+      # airlock-v2:). The key's run and attempt, which no entry holds yet, let a failed-only rerun
+      # save under a key of its own.
+      # why: .github/ci-notes/ci-caches.md#the-two-fuzz-corpus-families
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - name: Restore the Go fuzz corpus
+        id: fuzz-restore
+        if: matrix.model.fuzz && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.fuzz-cache.outputs.path }}
+          key: formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-${{ matrix.model.model }}:${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: 'formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-${{ matrix.model.model }}:'
+      - name: Run the formal models
+        env:
+          MODEL: ${{ matrix.model.model }}
+          MODEL_LEG: ${{ matrix.model.leg }}
+          MODELS_TOOLS_DIR: ${{ runner.temp }}/model-tools
+          MODELS_JAVA: ${{ matrix.model.java && '1' || '0' }}
+          LEGION_TEST_PG_DSN: ${{ matrix.model.postgres && 'postgres://postgres:ci@localhost:5432/postgres?sslmode=disable' || '' }}
+          DISPATCH_TEST_DATABASE_URL: ${{ matrix.model.postgres && 'postgres://postgres:ci@localhost:5432/postgres?sslmode=disable' || '' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/go-test-events"
+          "$RUNNER_TEMP/models" run "$MODEL" ${MODEL_LEG:+--leg "$MODEL_LEG"} --depth deep --enforce-limit --report "$RUNNER_TEMP/go-test-events/formal-models.jsonl" --summary "$GITHUB_STEP_SUMMARY"
+      - name: Save the Go fuzz corpus
+        if: always() && needs.formal-models.outputs.save-fuzz-corpus == 'true' && steps.fuzz-restore.outputs.cache-primary-key != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.fuzz-cache.outputs.path }}
+          key: ${{ steps.fuzz-restore.outputs.cache-primary-key }}
+      # The job holds no value of the cache's identity (no setup-bazel, no secret), so the scan
+      # finds none to search for; it stands before the upload as in every uploading job of the run.
+      # why: .github/ci-notes/ci.md#no-upload-holds-a-value-of-the-caches-identity
+      - name: Check that no file this job uploads holds a value of the cache's identity
+        id: identity-out
+        if: always()
+        env:
+          UPLOADS: |
+            events ${{ runner.temp }}/go-test-events
+        run: .github/scripts/identity-out.sh
+      # The go test events of the run, as artifact go-test-events-<check run id>, also when the
+      # run failed; an upload that finds no file fails the job, so a run whose record was lost
+      # never reads as green.
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
+        if: ${{ always() && steps.identity-out.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: go-test-events-${{ job.check_run_id }}
+          path: ${{ steps.identity-out.outputs.events }}
+          if-no-files-found: error
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: formal-models-deep
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}

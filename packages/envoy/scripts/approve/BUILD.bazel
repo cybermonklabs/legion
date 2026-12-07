@@ -1,4 +1,5 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "GO_FILES", "GO_FILES_EXCLUDED")  # keep
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): `bun test scripts/approve/` from
 # packages/envoy. The scan tests spawn `bun scripts/approve/scan.ts`, which imports the broker
@@ -41,5 +42,26 @@ bun_script_test(
 filegroup(
     name = "all_files",
     srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# This package's files an image build's context keeps (bazel/go/defs.bzl, context_files).
+filegroup(
+    name = "context_files",
+    srcs = glob(
+        ["**"],
+        exclude = CONTEXT_EXCLUDED,
+    ),
+    visibility = ["//visibility:public"],
+)
+
+# This package's non-test Go files, whatever their build constraint (bazel/go/defs.bzl, go_files).
+filegroup(
+    name = "go_files",
+    srcs = glob(
+        GO_FILES,
+        allow_empty = True,
+        exclude = GO_FILES_EXCLUDED,
+    ),
     visibility = ["//visibility:public"],
 )

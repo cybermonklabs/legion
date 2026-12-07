@@ -47,15 +47,15 @@ runner_worker_case() {
   elif [ -n "${TEST_SRCDIR:-}" ]; then
     echo "  SKIP: under Bazel no Runner.Worker is among this test's parents; the lint job's step runs this case with --runner-worker"
   else
-    # This harness's step runs inside ci.yaml's lint job, whose limit is 30 minutes, so a job still
-    # running started less than 30 minutes ago and no later than now.
+    # This harness's step runs inside ci.yaml's lint job, whose limit is 45 minutes, so a job still
+    # running started less than 45 minutes ago and no later than now.
     local now deadline
     now=$(date +%s)
-    if deadline=$(JOB_TIMEOUT_MINUTES=30 bash -c 'source "$1"; _gh_read_deadline' _ "$script_dir/gh-read.sh"); then
+    if deadline=$(JOB_TIMEOUT_MINUTES=45 bash -c 'source "$1"; _gh_read_deadline' _ "$script_dir/gh-read.sh"); then
       deadline=${deadline%% *}
       check "finds this job's Runner.Worker" true
-      check "whose start is no later than now" "$(at_least "$((now + 1))" "$((deadline - 1800))")"
-      check "and less than the job's 30 minutes ago" "$(at_least "$((deadline - 1800))" "$((now - 1800))")"
+      check "whose start is no later than now" "$(at_least "$((now + 1))" "$((deadline - 2700))")"
+      check "and less than the job's 45 minutes ago" "$(at_least "$((deadline - 2700))" "$((now - 2700))")"
     else
       check "finds this job's Runner.Worker ($deadline)" false
     fi

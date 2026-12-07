@@ -3,12 +3,12 @@
 # before its leg, and for the reporters .github/scripts/dispatch-browser-shard-suite.sh runs.
 #
 # Each case copies the script under test into a miniature checkout under a temporary directory,
-# with stand-in binaries, a stand-in dashboard and a stand-in bun, bunx and weed first on PATH, and
+# with stand-in binaries, a stand-in dashboard and a stand-in bun and weed first on PATH, and
 # runs it as a target runs it under bazel test, with TEST_TMPDIR and TEST_UNDECLARED_OUTPUTS_DIR
 # set. The shard suite's case holds the json reporter to its place in the reporter list and the
-# JSON report to the file Bazel keeps as test.outputs/playwright-report.json: the stand-in bunx
-# writes the report where PLAYWRIGHT_JSON_OUTPUT_FILE names it only when `json` is a reporter it
-# was given, as Playwright does.
+# JSON report to the file Bazel keeps as test.outputs/playwright-report.json: the stand-in bun,
+# given `x playwright`, writes the report where PLAYWRIGHT_JSON_OUTPUT_FILE names it only when
+# `json` is a reporter it was given, as Playwright does.
 #
 # Run from anywhere: .github/scripts/dispatch-browser-target.test.sh
 set -euo pipefail
@@ -93,8 +93,12 @@ check "exports the server, the issuer and the broker's directory from there" \
   "$(contains "$(cat "$outputs/leg-env.txt")" "^server=$broker_dir/dispatch$")"
 check "places the dashboard in web/dist" "$(is "$(cat "$root/packages/dispatch/web/dist/index.html")" '<!doctype html>')"
 check "builds the contracts' dist once" "$(is "$(grep -c 'run build:dispatch' "$root/calls.txt")" 1)"
-check "gives the leg a HOME and a TMPDIR of the test's own" \
+check "gives the leg a HOME of the test's own" \
   "$(contains "$(cat "$outputs/leg-env.txt")" "^home=$root/test/tmp/home$")"
+leg_tmp=$(sed -n 's/^tmpdir=//p' "$outputs/leg-env.txt")
+check "and a TMPDIR of its own under /tmp, short enough for a unix socket under it" \
+  "$(contains "$leg_tmp" '^/tmp/dispatch-e2e\.[A-Za-z0-9]\{6\}$')"
+check "which it removes when the leg ends" "$(is "$([ -e "$leg_tmp" ] && echo left || echo removed)" removed)"
 check "runs the leg from packages/dispatch" "$(contains "$(cat "$outputs/leg-env.txt")" "^pwd=$root/packages/dispatch$")"
 
 echo "case: a second leg on the same sources builds the contracts' dist no second time"
@@ -135,8 +139,10 @@ printf '#!/bin/sh\n[ "$1" != sample ] || exec sleep 300\n' > "$root/.github/scri
 printf '#!/bin/sh\nmkdir -p "$RUNNER_TEMP/dispatch-e2e-record"\n' > "$root/.github/scripts/dispatch-browser-shard-record.sh"
 printf '#!/bin/sh\nexit 0\n' > "$root/packages/envoy/internal/tests3/one-collection.sh"
 printf '#!/bin/sh\nexec sleep 300\n' > "$root/bin/weed"
-cat > "$root/bin/bunx" <<'SH'
+cat > "$root/bin/bun" <<'SH'
 #!/usr/bin/env bash
+[ "$1 $2" = "x playwright" ] || { echo "stand-in bun: not bun x playwright: $*" >&2; exit 2; }
+shift 2
 printf '%s\n' "$@" > "$STAND_IN_ARGS"
 echo "blob=$PLAYWRIGHT_BLOB_OUTPUT_DIR/$PLAYWRIGHT_BLOB_OUTPUT_NAME" >> "$STAND_IN_ARGS"
 for argument in "$@"; do
@@ -146,7 +152,7 @@ for argument in "$@"; do
 done
 echo "Running 3 tests using 4 workers, shard 1 of 6"
 SH
-chmod +x "$root"/.github/scripts/*.sh "$root/packages/envoy/internal/tests3/one-collection.sh" "$root/bin/weed" "$root/bin/bunx"
+chmod +x "$root"/.github/scripts/*.sh "$root/packages/envoy/internal/tests3/one-collection.sh" "$root/bin/weed" "$root/bin/bun"
 set +e
 out=$(cd "$root/packages/dispatch" &&
   PATH="$root/bin:$PATH" STAND_IN_ARGS="$root/args.txt" \

@@ -1,3 +1,4 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load(":defs.bzl", "runfiles_link", "tree", "unresolved_link")
 load(":variant.bzl", "ARGS", "EMPTY_DIRECTORY", "EMPTY_FILE", "EXEC_PROPERTIES", "LINK_TARGET", "SYMLINK_TARGET", "TREE_FILES")
@@ -55,6 +56,16 @@ genrule(
     name = "gen",
     outs = ["gen.txt"],
     cmd = "echo generated > $@",
+)
+
+# A linked program of one C file: its link action (CppLink) is a build action whose output is a
+# program, a build output beside the tests' entries. It links without the toolchain's default
+# libraries (-lstdc++ -lm), which a C program that calls puts needs neither of, since the pod has
+# libstdc++'s runtime (libstdc++.so.6) and no libstdc++.so for -lstdc++ to find.
+cc_binary(
+    name = "hello",
+    srcs = ["hello.c"],
+    features = ["-default_link_libs"],
 )
 
 # //:inputs_test holds each kind of typed input of a spawn: a source file, a data directory

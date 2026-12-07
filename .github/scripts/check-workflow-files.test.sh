@@ -1284,7 +1284,7 @@ echo "case: a settings script that prints no command line is refused by name, an
 broken="$work/broken-scripts"
 mkdir -p "$broken"
 cp "$check_script" "$script_dir/workflow_paths.py" "$script_dir/postgres_service_steps.py" "$script_dir/bun_test_steps.py" \
-  "$script_dir/bun_test_record.py" "$script_dir/ci_workflow_rules.py" "$broken/"
+  "$script_dir/bun_test_record.py" "$script_dir/ci_workflow_rules.py" "$script_dir/fork_cache_rules.py" "$broken/"
 printf '#!/usr/bin/env bash\necho "no settings here" >&2\nexit 3\n' > "$broken/postgres-service-settings.sh"
 root="$work/broken-settings"
 mkdir -p "$root/.github/scripts" "$root/.github/workflows"
@@ -1316,6 +1316,7 @@ trust="github.event.review.state == 'approved' && contains(github.event.pull_req
 cat > "$root/.github/workflows/ci.yaml" <<YAML
 name: Lanes
 on: pull_request_review
+cache-mode: none
 jobs:
   held:
     name: \${{ $trust && 'ci-ok' || 'lanes (not run)' }}
@@ -1342,7 +1343,7 @@ has_text() { grep -Fq -- "$2" <<<"$1" && echo true || echo false; }
 
 held_file() {
   {
-    printf 'name: Lanes\non: pull_request_review\njobs:\n  held:\n    name: %s\n' "$2"
+    printf 'name: Lanes\non: pull_request_review\ncache-mode: none\njobs:\n  held:\n    name: %s\n' "$2"
     [ -z "$3" ] || printf '    if: %s\n' "$3"
     printf '    runs-on: ubuntu-latest\n    steps:\n      - run: echo hold\n'
     printf '  after:\n    needs: held\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo after\n'
@@ -1402,6 +1403,7 @@ root=$(fixture one-condition-both-drift)
 cat > "$root/.github/workflows/ci.yaml" <<YAML
 name: Lanes
 on: pull_request_review
+cache-mode: none
 jobs:
   held:
     name: \${{ github.event.review.state == 'commented' && 'ci-ok' || 'lanes (not run)' }}
@@ -1485,6 +1487,7 @@ root=$(fixture one-condition-job-drift)
 cat > "$root/.github/workflows/ci.yaml" <<YAML
 name: Lanes
 on: pull_request_review
+cache-mode: none
 jobs:
   held:
     name: $named_trust
@@ -1526,6 +1529,7 @@ permissions: {}
 jobs:
   ci:
     if: \${{ $fork && github.event.action != 'edited' }}
+    cache-mode: none
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yaml
@@ -1535,12 +1539,14 @@ jobs:
     name: \${{ $fork && github.event.action != 'edited' && 'ci-ok' || 'ci-ok (fork entry not run)' }}
     needs: ci
     if: \${{ always() && $fork && github.event.action != 'edited' }}
+    cache-mode: none
     runs-on: ubuntu-latest
     steps:
       - run: echo verdict
   pr-title:
     name: \${{ $fork && !github.event.pull_request.draft && 'pr-title' || 'pr-title (fork entry not run)' }}
     if: \${{ $fork && !github.event.pull_request.draft }}
+    cache-mode: none
     runs-on: ubuntu-latest
     steps:
       - run: echo title
@@ -1597,7 +1603,6 @@ on: [push, workflow_dispatch]
 jobs:
   pr-title:
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || 'pr-title' }}
-    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     steps:
       - run: echo title
@@ -1621,6 +1626,7 @@ merge_group_file() {
   cat > "$1/.github/workflows/ci.yaml" <<YAML
 name: CI
 on: [pull_request, merge_group]
+cache-mode: none
 jobs:
   lint:
     if: \${{ !github.event.pull_request.draft }}

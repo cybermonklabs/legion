@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# cache-superseded.sh <mode> [<family>]: deletes the Actions cache entries a fill of
-# .github/workflows/ci-caches.yaml superseded, keeping the one it names.
-# The fills' *-superseded jobs run it, each in a job of its own so the token that may delete caches
-# is in no job that builds code
+# cache-superseded.sh <mode> [<family>]: deletes the Actions cache entries a newer save superseded,
+# keeping the one it names: a fill of .github/workflows/ci-caches.yaml, or codeql.yaml's save of
+# the Go module cache. The fills' *-superseded jobs and codeql.yaml's gomod-superseded run it, each
+# in a job of its own so the token that may delete caches is in no job that builds or analyses code
 # (.github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own).
 #
 #   commit <family>        refill-superseded: KEEP is
@@ -17,10 +17,10 @@
 #                          starting another's), lists every entry of REF under `<prefix>` in one
 #                          paginated call, and applies the commit-mode rule to each `<base>`
 #                          (keeping `<base>-$SHA`).
-#   hash <family>          envoy-infra-superseded: KEEP is a key holding a 64-hex hash of module
-#                          files. Deletes every other entry of REF of the family whose key is KEEP
-#                          but for that hash, whatever its age: the same runner and Go, other
-#                          module files, the hashless key included.
+#   hash <family>          input-fills-superseded and codeql.yaml's gomod-superseded: KEEP is a
+#                          key holding a 64-hex hash of module files. Deletes every other entry of
+#                          REF of the family whose key is KEEP but for that hash, whatever its age:
+#                          the same runner and Go, other module files, the hashless key included.
 #
 # Its environment: KEEP (commit, hash); REF, the ref whose new entry is kept (github.ref), whose
 # entries alone it reads; SHA (commit and commit-batch modes, github.sha); and GH_TOKEN and GH_REPO

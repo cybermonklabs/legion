@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -16,6 +17,33 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
+
+// TestMain gives every go these tests start a build cache it can write. The ci configuration
+// passes the job's GOCACHE to each test (.bazelrc), the sandbox mounts it read-only, and a go that
+// cannot write its cache fails: under Bazel such a test's go builds into a cache of its own under
+// TEST_TMPDIR, empty at the start.
+func TestMain(m *testing.M) {
+	if tmp := os.Getenv("TEST_TMPDIR"); tmp != "" && !writableDir(os.Getenv("GOCACHE")) {
+		if err := os.Setenv("GOCACHE", filepath.Join(tmp, "gocache")); err != nil {
+			fmt.Fprintln(os.Stderr, "TestMain:", err)
+			os.Exit(1)
+		}
+	}
+	os.Exit(m.Run())
+}
+
+// writableDir answers whether dir names a directory a file can be made in.
+func writableDir(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	probe, err := os.CreateTemp(dir, ".writable-")
+	if err != nil {
+		return false
+	}
+	probe.Close()
+	return os.Remove(probe.Name()) == nil
+}
 
 func catalog() []manifest.Model {
 	return []manifest.Model{
@@ -264,7 +292,7 @@ esac
 
 func TestRouterOnlyInputsDoNotSelectModelLegs(t *testing.T) {
 	models := []Model{{Model: catalog()[0]}, {Model: catalog()[1]}}
-	for _, path := range []string{".github/workflows/formal-models-deep.yaml", ".github/scripts/edited-migrations-base.sh"} {
+	for _, path := range []string{".github/scripts/edited-migrations-base.sh"} {
 		if got := Changed(t.Context(), moduleRoot(t), models, []string{path}, nil, io.Discard); len(got) != 0 {
 			t.Errorf("%s selected %v", path, got)
 		}

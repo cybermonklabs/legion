@@ -7,7 +7,7 @@
 # written.
 #
 # IT READS THE TREE ALONE AND MAKES NO NETWORK READ, so ci.yaml's lint job runs it beside
-# `.github/scripts/check-ci-images.sh tree`, and lint runs on every non-draft run.
+# `.github/scripts/check-ci-images.sh tree`, and lint runs on every run.
 # It has no mode that reads the package.
 # .github/scripts/mirror-ci-tools.sh already reads the package in ci.yaml's changes job,
 # and it is the only judge of a copy's state.

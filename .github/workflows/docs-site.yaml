@@ -2,9 +2,11 @@ name: Docs site
 
 # The documentation site's build, called by docs-pages.yaml's build job for a push to main or a
 # manual dispatch. That workflow publishes what this one built to GitHub Pages.
-# upload-pages-artifact adds the Pages upload. The optional ci-ok-changes input selects units
-# and enables their ci-ok reports; docs-pages.yaml passes none, so it builds both targets whole
-# and reports no ci-ok.
+# upload-pages-artifact adds the two uploads of the site: the docs-site-dist artifact that
+# docs-pages.yaml's site_names job scans, and the Pages upload. The optional ci-ok-changes input
+# enables the job's ci-ok report; docs-pages.yaml passes none, so it reports no ci-ok. A pull
+# request's and a merge group's run build and scan the site as //docs/site:build, a target of
+# ci.yaml's x86-64-docs-site configuration.
 #
 # A reusable workflow, not a composite action, for two reasons. A composite action's step keys do
 # not include timeout-minutes, which the screenshots step sets. `services:` is a job-level key,
@@ -27,14 +29,15 @@ on:
   workflow_call:
     inputs:
       upload-pages-artifact:
-        description: Upload docs/site/dist as the run's github-pages artifact, for a deploy job to publish.
+        description: >-
+          Upload docs/site/dist twice: as the docs-site-dist artifact, which docs-pages.yaml's
+          site_names job scans, and as the run's github-pages artifact, for a deploy job to publish.
         type: boolean
         default: false
       ci-ok-changes:
         description: >-
-          Optional changes payload for selecting build units and reporting ci-ok
-          (.github/actions/ci-ok-report). Empty for docs-pages.yaml, which builds both targets
-          whole and reports nothing.
+          Optional changes payload for the job's ci-ok report (.github/actions/ci-ok-report).
+          Empty for docs-pages.yaml, which reports nothing.
         type: string
         default: ""
 
@@ -53,16 +56,6 @@ jobs:
       # The database the screenshots' Dispatch boots on (the postgres service below), which the
       # site's target reads through --test_env.
       DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      # The optional ci-ok-changes input selects the typecheck and skills generator's test with
-      # the step files, and the site's build and screenshots as a separate unit.
-      # docs-pages.yaml passes none and builds the typecheck and site whole in the last Bazel step.
-      BAZEL_UNIT: docs/docs
-      BAZEL_TARGETS: >-
-        //docs/site:typecheck
-        //docs/site:bun_test
-        //.github/ci/jobs:docs_steps
-      BAZEL_UNIT_2: docs/site
-      BAZEL_TARGETS_2: //docs/site:build
     # The screenshots step boots Dispatch on the e2e harness, which needs a database it may
     # truncate. The service starts with crash safety off, and the step before it reads that back.
     services:
@@ -99,7 +92,6 @@ jobs:
       # waits at most 5 s for it: dispatch-browser.yaml's multiprocess job failed so, a read mark
       # holding user_document_reads while the disk was slow. This reads the settings back.
       - name: Read the service's settings back
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
         timeout-minutes: 2
         env:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
@@ -109,13 +101,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: docs
-      - name: Typecheck the docs site with Bazel
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['docs'] != null
-        uses: ./.github/actions/bazel-test
-        with:
-          job: docs
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: docs
       # The pages' screenshots are made, not committed (docs/site/media/README.md): the site's
       # target builds the Dispatch dashboard the screenshots show, takes them (Dispatch on the e2e
       # harness, seeded with example data, captured in Chromium; a step of the run that hangs fails
@@ -124,17 +109,7 @@ jobs:
       # internal link and which writes dist/THIRD_PARTY_NOTICES.txt (docs/site/astro.config.mjs),
       # failing on a package whose license cannot be determined. All of it in the checkout, where
       # the uploads below read it.
-      - name: Build the docs site and its screenshots with Bazel
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null
-        uses: ./.github/actions/bazel-test
-        with:
-          job: docs
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: site
-          flags: --test_env=DATABASE_URL
-      # docs-pages.yaml passes no ci-ok-changes: it lists no unit and runs both targets whole.
       - name: Typecheck and build the docs site with Bazel for the caller's deploy
-        if: inputs.ci-ok-changes == ''
         run: bazel test --config=ci --test_env=DATABASE_URL //docs/site:typecheck //docs/site:build
       # Every shot this run took, on every run and not on a failure alone, with the time
       # elements of each beside it. The pages' images are made rather than committed, so nothing
@@ -148,8 +123,7 @@ jobs:
       # instant and its own capture instant too, which is the elapsed time every relative label
       # is a function of. Download this artifact from two runs and compare
       # (dispatch://INFRA-1443, which took Playwright's `tools` fonts off this runner).
-      - if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: docs-screenshots-${{ github.run_attempt }}
           path: |
@@ -158,7 +132,7 @@ jobs:
           if-no-files-found: error
       # What each failed shot's page showed, and the harness's process logs: a hang leaves the
       # Dispatch server's goroutines at the end of dispatch.log.
-      - if: failure() && (fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == '')
+      - if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: docs-failed-shots-${{ github.run_attempt }}
@@ -166,11 +140,24 @@ jobs:
             docs/site/media/.work/failed-shots
             docs/site/media/.work/harness
           if-no-files-found: ignore
-      # The built site goes to the private-names job below, which checks it for private names:
-      # that check reads the deployment's term list, and this job, which runs dependency code
-      # (Bun, Astro, the Go builds), holds none. Hidden files too, so the check reads every file
-      # the site ships; `overwrite` lets a re-run of this job replace its first attempt's copy.
-      - if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
+      # The built site, generated reference pages and copied media captions include no private
+      # deployment repository, company, internal host or Tailscale MagicDNS host. The lint
+      # configuration's public private-name scan checks the sources, on a pull request and on a
+      # merge group alike, and //docs/site:build runs this same check over the site it builds there.
+      # This job runs dependency code (Bun, Astro, the Go builds), so it holds no secret and the
+      # check runs public-only; docs-pages.yaml's site_names job checks the site it deploys for the
+      # deployment's own term list too, in a job of its own. It runs before both uploads below, so
+      # docs-pages.yaml's deploy publishes nothing it refused.
+      - name: Check the built site has no private name, internal host or tailnet host
+        env:
+          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" docs/site/dist
+      # Only for a caller that publishes the site (docs-pages.yaml), so that its site_names job can
+      # scan what this job built with the deployment's term list: this job runs dependency code
+      # (Bun, Astro, the Go builds) and holds no list. Hidden files too, so that check reads every
+      # file the site ships; `overwrite` lets a re-run of this job replace its first attempt's copy.
+      - if: inputs.upload-pages-artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: docs-site-dist
@@ -187,50 +174,6 @@ jobs:
       # A caller that passes ci-ok-changes enables the report. On a merge-group run whose group
       # this job's own result decides, it posts the failing ci-ok at once
       # (.github/actions/ci-ok-report says how). docs-pages.yaml passes no ci-ok-changes, so it skips.
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always() && inputs.ci-ok-changes != ''
-        uses: ./.github/actions/ci-ok-report
-        with:
-          job: docs
-          changes: ${{ inputs.ci-ok-changes }}
-          job-status: ${{ job.status }}
-
-  # The built site, generated reference pages and copied media captions include no private
-  # deployment repository, company, internal host or Tailscale MagicDNS host. The lint
-  # configuration's public private-name scan checks the sources, on a pull request and on a merge
-  # group alike. A job of its own, which checks out the .github cone for the script, downloads
-  # the site the build job uploaded, and runs that shell script alone, holding no secret and
-  # running public-only. docs-pages.yaml's site_names job checks the site it deploys for the
-  # deployment's own term list too. Its later jobs need the calling job, which is this one's too,
-  # so docs-pages.yaml's deploy publishes nothing this job
-  # refused.
-  private-names:
-    needs: build
-    # The job runs wherever its caller does (check-workflow-files.sh holds the jobs a required
-    # check is named for to one condition), and its check reads the site the build job uploaded,
-    # which it built where its site unit ran (or for a caller that lists no unit): a run that did
-    # not build it changed none of the bytes it checks.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-      - if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: docs-site-dist
-          path: docs/site/dist
-      - name: Check the built site has no private name, internal host or tailnet host
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
-        env:
-          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
-        run: |
-          "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" docs/site/dist
-      # The optional ci-ok-changes report, as in the build job above.
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report

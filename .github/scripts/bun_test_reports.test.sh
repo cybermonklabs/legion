@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # Tests for the record of a bun test run: bun_test_record.py's rule, bun_test_run.py, the wrapper
-# that writes the record, and bun_test_reports.py, the reader of a run's artifacts.
+# that writes the record, bun_test_reports.py, the reader of a run's artifacts, and
+# bazel/bun/runner.sh, which runs each bun_test target's command under the wrapper.
 #
 # The cases follow the rule's five clauses: for each, the run that keeps it reads whole, and each
 # way a run can break it (the instances bun 1.4.4 was seen or probed to give) reads as an unknown
 # line naming that clause, and, where bun exited 0, fails the step. Every record is written by the
-# real wrapper running the real bun (the one setup-bun installed) on scratch test files, but for
-# the shapes of the rule's clauses bun does not give on demand, which a stand-in bun writes; the
-# job list and the artifacts are a store directory read with --offline, or a stand-in gh for the
-# reader's own REST reads.
+# real wrapper running the real bun (the pinned one, the target's tool, first on PATH) on scratch
+# test files, but for the shapes of the rule's clauses bun does not give on demand, which a
+# stand-in bun writes; the job list and the artifacts are a store directory read with --offline,
+# or a stand-in gh for the reader's own REST reads. The runner's cases run the real runner on
+# runfiles of their own, and read its exit status and the test.xml it leaves for Bazel, or, where
+# it cannot copy Bun's report there, that report.
 set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=test-lib.sh
@@ -376,7 +379,7 @@ while IFS='|' read -r shape errors_on_failure; do
     fi
     input="$work/shape-stderr"
     printf '%s' "$block" > "$input"
-    handoff= trailer= late= capture_timeout=
+    handoff='' trailer='' late='' capture_timeout=''
     case $shape in
       snapshots) printf '%ssnapshots: +1 added\nRan %s' "${block%Ran *}" "${block##*Ran }" > "$input" ;;
       flood-after-reap) late=yes ;;
@@ -994,6 +997,103 @@ check "and runs a bun run of a script that is one bun test" "$(is "$wrapped:$(ex
 wrap "$work/t-script" ok picked bun run picked
 check "and keeps the -t pattern a script gives, as the command's" "$(is "$wrapped:$(cat "$work/t-script/bun-test-reports/packages/ok/picked.xml.t")" '0:passes')"
 
+# bazel/bun/runner.sh as Bazel runs a Bun target, on a package of one test file: the runfiles of a
+# target with no install (deps -) that holds the package, with a test script that is one bun test,
+# and the wrapper with its rule's module (//bazel/bun:bun_test_run), as real files; a link to the
+# pinned Bun; and a TEST_TMPDIR and an XML_OUTPUT_FILE of the case's own.
+# `native <case> <test file> <runner option...> -- <command...>` sets native_status, native_log and
+# native_xml, the XML_OUTPUT_FILE, which is NATIVE_XML where that is set.
+runner="$script_dir/../../bazel/bun/runner.sh"
+pinned_bun=$(command -v bun)
+native() {
+  local dir="$work/native-$1" test_file=$2
+  local main="$dir/runfiles/_main"
+  shift 2
+  mkdir -p "$main/.github/scripts" "$main/packages/native/src" "$dir/tmp"
+  cp "$script_dir/bun_test_record.py" "$script_dir/bun_test_run.py" "$main/.github/scripts/"
+  printf '%s\n' '{"name": "native", "scripts": {"test": "bun test"}}' > "$main/packages/native/package.json"
+  printf '%s\n' "$test_file" > "$main/packages/native/src/native.test.ts"
+  ln -s "$pinned_bun" "$dir/runfiles/bun"
+  native_xml=${NATIVE_XML:-$dir/test.xml}
+  set +e
+  native_log=$(TEST_SRCDIR="$dir/runfiles" TEST_TMPDIR="$dir/tmp" XML_OUTPUT_FILE="$native_xml" \
+    bash "$runner" bun - packages/native "$@" 2>&1)
+  native_status=$?
+  set -e
+}
+# junit_rows <report>: the report's test count, then each <testcase>'s name and status in the
+# report's order, as `tests=2 first:pass second:skip`.
+junit_rows() {
+  "$python" - "$1" <<'EOF'
+import sys, xml.etree.ElementTree as ET
+root = ET.parse(sys.argv[1]).getroot()
+rows = [f"tests={root.get('tests')}"]
+for case in root.iter("testcase"):
+    status = "fail" if case.find("failure") is not None else "skip" if case.find("skipped") is not None else "pass"
+    rows.append(f"{case.get('name')}:{status}")
+print(" ".join(rows))
+EOF
+}
+# paired <statement>: two tests whose assertions both hold, the first ending with the statement, so
+# the run with an early exit there and the run without it differ in that statement alone.
+paired() {
+  printf '%s\n' "$imports
+test(\"first\", () => {
+  expect(1 + 1).toBe(2);
+  $1
+});
+test(\"second\", () => {
+  expect(2 + 2).toBe(4);
+});"
+}
+
+echo "case: the runner fails a bun_test whose first test calls process.exit(0) before the second runs"
+native early-exit "$(paired 'process.exit(0);')" --junit -- bun test
+check "the target fails, the wrapper naming clause 2: Bun exited 0 and wrote no report" \
+  "$(is "$native_status:$(contains "$native_log" 'breaks clause 2: it has no report: bun exited 0 and wrote none')" 1:true)"
+check "and the runner writes no test.xml in Bun's place" "$([ -e "$native_xml" ] && echo false || echo true)"
+
+echo "case: the same two tests with no early exit pass, and the target's test.xml reports both"
+native whole "$(paired '')" --junit -- bun test
+check "the target passes, its test.xml Bun's report of both tests, each a pass" \
+  "$(is "$native_status:$(junit_rows "$native_xml")" '0:tests=2 first:pass second:pass')"
+
+echo "case: the runner keeps Bun's status for a failing test, and gives Bazel Bun's report of it"
+native failing "$imports
+test(\"holds\", () => { expect(1).toBe(1); });
+test(\"fails\", () => { expect(1).toBe(2); });" --junit -- bun test
+check "the target fails with Bun's status, its test.xml holding the pass and the failure" \
+  "$(is "$native_status:$(junit_rows "$native_xml")" '1:tests=2 holds:pass fails:fail')"
+
+echo "case: a bun_test that runs the package's test script with a literal -t"
+native selected "$(paired '')" --junit -- bun run test -t first
+check "the target passes, its test.xml holding the test -t left out as skipped" \
+  "$(is "$native_status:$(junit_rows "$native_xml")" '0:tests=2 first:pass second:skip')"
+
+echo "case: with --tmpdir-left-empty, the wrapper's record is no file of the run's TMPDIR"
+native tmpdir "$(paired '')" --junit --tmpdir-left-empty -- bun test
+check "a run that leaves its TMPDIR empty passes, with both tests in its test.xml" \
+  "$(is "$native_status:$(junit_rows "$native_xml")" '0:tests=2 first:pass second:pass')"
+native tmpdir-left "$imports
+test(\"leaves a file\", async () => { await Bun.write(process.env.TMPDIR + \"/left\", \"x\"); });" \
+  --junit --tmpdir-left-empty -- bun test
+check "a test that leaves a file there fails the target, though Bun and the wrapper exited 0" \
+  "$(is "$native_status:$(contains "$native_log" '^runner.sh: the command left these in its TMPDIR'):$(junit_rows "$native_xml")" \
+    '1:true:tests=1 leaves a file:pass')"
+
+echo "case: a report the runner cannot copy to XML_OUTPUT_FILE fails a run Bun and the wrapper passed"
+NATIVE_XML="$work/no-such-directory/test.xml" native undelivered "$(paired '')" --junit -- bun test
+# The report Bun wrote, where the runner's copy reads it: the wrapper's RUNNER_TEMP, a directory the
+# runner makes in the case's TEST_TMPDIR and leaves there.
+bun_report=("$work"/native-undelivered/tmp/runner-temp.*/bun-test-reports/packages/native/test.xml)
+check "the target fails, though Bun's report, which the runner could not copy, holds both tests, each a pass" \
+  "$(is "$native_status:$(junit_rows "${bun_report[0]}")" '1:tests=2 first:pass second:pass')"
+
+echo "case: a command with no --junit, a bun_script_test's, runs the pinned Bun itself, under no wrapper"
+native script '' -- bun --version
+check "it prints the version .bun-version pins, exits 0 and writes no test.xml" \
+  "$(is "$native_status:$native_log:$([ -e "$native_xml" ] && echo xml || echo none)" "0:$(cat "$script_dir/../../.bun-version"):none")"
+
 echo "case: a job's record: nothing uploaded, no run, a cancel, a store of another reader, an artifact of no job"
 store "$work/s2"
 rm -rf "$work/s2/bun-test-reports-101"
@@ -1188,4 +1288,4 @@ set -e
 check "no gh on PATH: exits 1 with the run line, and no traceback" \
   "$(is "$status:$(contains "$out" '"run": "7", "unknown": "the run.s jobs or artifacts could not be read: gh could not start: '):$(contains "$out" Traceback)" 1:true:false)"
 
-summary "bun_test_record.py, bun_test_run.py and bun_test_reports.py"
+summary "bun_test_record.py, bun_test_run.py, bun_test_reports.py and bazel/bun/runner.sh"

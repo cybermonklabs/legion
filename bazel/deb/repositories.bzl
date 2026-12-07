@@ -16,8 +16,12 @@ deb_package: the packages of one entry of packages.lock.json for the host's mach
   program's directory first on PATH. With library_path, the program is bin/<name>, a script that
   runs root/<path> with root's library directory first on LD_LIBRARY_PATH; a program that runs
   another of the tree by its own path (PostgreSQL's pg_ctl runs postgres beside it) passes that
-  path on in its environment. Without it, the program is root/<path> itself, the compiled program
-  a caller that refuses a script wrapper (scripts/e2e/stage1-skeleton.sh's tmux) runs.
+  path on in its environment. Each program then also holds every other bin/<name> in its
+  runfiles, so the directory of one holds them all: PGBIN, the directory of psql, holds the
+  postgres, initdb, pg_ctl and pg_config that legion-testpg runs from it, and the PATH of a
+  target that holds psql gives it pg_dump and pg_restore too. Without it, the program is
+  root/<path> itself, the compiled program a caller that refuses a script wrapper
+  (scripts/e2e/stage1-skeleton.sh's tmux) runs.
 """
 
 load("//bazel/tools:repositories.bzl", "host_machine")
@@ -57,13 +61,18 @@ def _deb_package_impl(rctx):
     rctx.delete("deb")
 
     triplet = _TRIPLET[machine]
+
+    # bin/ holds the runners, which only a library_path repository writes, and Bazel 8 fails a
+    # glob pattern that matches nothing.
+    patterns = ["bin/**", "root/**"] if rctx.attr.library_path else ["root/**"]
     build = [
         "package(default_visibility = [\"//visibility:public\"])",
         "",
-        "# Every file the packages unpacked, which each program below holds in its runfiles.",
+        "# Every file the packages unpacked, and each program's runner of bin/, which each program",
+        "# below holds in its runfiles.",
         "filegroup(",
         "    name = \"files\",",
-        "    srcs = glob([\"root/**\"], exclude_directories = 1),",
+        "    srcs = glob(%s, exclude_directories = 1)," % json.encode(patterns),
         ")",
     ]
     for name, path in rctx.attr.executables.items():

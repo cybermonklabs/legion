@@ -18,6 +18,7 @@ go_library(
 go_test(
     name = "exchange_test",
     srcs = [
+        "daemon_session_test.go",
         "entry_project_key_test.go",
         "exchange_test.go",
         "jobs_test.go",

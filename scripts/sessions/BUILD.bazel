@@ -55,6 +55,16 @@ bun_script_test(
     directory = "",
 )
 
+# The archive reader and the bucket stand-in imported by pi-legion's rebuild and its tests.
+filegroup(
+    name = "archive_reader",
+    srcs = [
+        "__tests__/archive-stand-in.ts",
+        "archive.ts",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

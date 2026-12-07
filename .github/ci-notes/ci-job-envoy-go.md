@@ -2,8 +2,8 @@
 
 Derivations of the targets the envoy-go job ran, which run in the shard jobs now: the pattern sets
 of `.github/ci/configurations.json` from envoy-go/legs (configuration arm64-envoy), envoy-go/alone
-(arm64-timeout-600), envoy-go/skips (arm64-timeout-900) and envoy-go/natslive
-(arm64-natslive-envoy).
+(arm64-timeout-600), envoy-go/skips (arm64-timeout-900), envoy-go/race-impossible (arm64-pg-stat)
+and envoy-go/natslive (arm64-natslive-envoy).
 A value's own arithmetic stays beside the value.
 
 ## What the unit targets skip
@@ -40,6 +40,13 @@ table's packages among those it runs, to counting no skip of the others and fail
 their failures, and to database_skips=NONE for a run that holds no package of the table.
 Each control stands beside a run the counter passes, and each run is narrowed with -run to
 the tests it is about.
+
+## Why the race-impossible targets have an eight-minute test timeout
+
+`docs_norace_test`'s allowance adds 103 s of measured other work, 88.6 s for settlement past ygo's queue and 35.9 s for upload past the decode cap.
+The sum is about 228 s, not a measured whole-binary duration.
+`api_pg_stat_test` measured up to 223 s.
+Eight minutes is twice the roughly 228 s allowance, rounded up, and the configuration arm64-pg-stat's `--test_timeout=480` enforces that test allowance.
 
 ## What the natslive step runs
 

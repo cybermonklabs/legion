@@ -66,9 +66,9 @@ func TestPlantedSkip(t *testing.T) {
 const skipsConfigurations = `{
   "held_back_suites": {"envoy-go": "envoy_go", "envoy-go-race-api": "envoy_go_race_api"},
   "configurations": [
-    {"name": "arm64-envoy", "architecture": "arm64", "job": "shard", "command": "test", "flags": [],
+    {"name": "arm64-envoy", "architecture": "arm64", "job": "shard", "command": "test", "flags": ["--test_timeout=1200"],
      "pattern_sets": [{"from": "envoy-go/legs", "patterns": ["//packages/envoy/..."]}]},
-    {"name": "arm64-race-4200", "architecture": "arm64", "job": "shard", "command": "test", "flags": ["--config=race"],
+    {"name": "arm64-race-3000", "architecture": "arm64", "job": "shard", "command": "test", "flags": ["--config=race", "--test_timeout=3000"],
      "pattern_sets": [{"from": "envoy-go-race-api/legs", "patterns": ["//packages/envoy/internal/dispatch/api:api_test"]}]}
   ]
 }
@@ -95,10 +95,15 @@ type skipsTarget struct {
 
 func newSkipsFixture(t *testing.T) *skipsFixture {
 	t.Helper()
-	// A test environment with no home, as a Bazel test outside the ci configuration has, gives go
-	// no default build cache or module cache.
-	if _, err := os.UserCacheDir(); err != nil && os.Getenv("GOCACHE") == "" {
-		t.Setenv("GOCACHE", filepath.Join(os.TempDir(), "report-skips-gocache"))
+	// The fixture's go test -c and the report's go tool test2json build into the go command's
+	// build cache: the Go SDK of go.work's go line holds no built test2json in its pkg/tool, so go
+	// tool builds it from the SDK's sources, which the go tool's runfiles hold, and a go that
+	// cannot write its cache finds no such tool. The ci configuration passes the job's GOCACHE
+	// (.bazelrc), which the sandbox mounts read-only, and a Bazel test outside it has none: under
+	// Bazel such a test's go builds into a cache of its own under TEST_TMPDIR, empty at the
+	// start. A test environment with no home gives go no default module cache either.
+	if tmp := os.Getenv("TEST_TMPDIR"); tmp != "" && !writableDir(os.Getenv("GOCACHE")) {
+		t.Setenv("GOCACHE", filepath.Join(tmp, "report-skips-gocache"))
 	}
 	if _, err := os.UserHomeDir(); err != nil && os.Getenv("GOPATH") == "" && os.Getenv("GOMODCACHE") == "" {
 		t.Setenv("GOMODCACHE", filepath.Join(os.TempDir(), "report-skips-gomodcache"))
@@ -136,6 +141,19 @@ func newSkipsFixture(t *testing.T) *skipsFixture {
 	f.uuid = stream.Started.UUID
 	f.execLog = filepath.Join(cold, "execution-log.binpb.zst")
 	return f
+}
+
+// writableDir answers whether dir names a directory a file can be made in.
+func writableDir(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	probe, err := os.CreateTemp(dir, ".writable-")
+	if err != nil {
+		return false
+	}
+	probe.Close()
+	return os.Remove(probe.Name()) == nil
 }
 
 func writeSkipsFile(t *testing.T, path string, data []byte, mode os.FileMode) {
@@ -299,7 +317,7 @@ func TestReportSkipsTakesEachJobsNewestAttempt(t *testing.T) {
 	}
 }
 
-// A pull request that holds envoy-go-race-api back plans no arm64-race-4200 group: that report has
+// A pull request that holds envoy-go-race-api back plans no arm64-race-3000 group: that report has
 // nothing to count, and passes. Where the plan does give the suite a group, a results artifact that
 // did not arrive is missing evidence, and fails that report, while envoy-go's report still counts.
 func TestReportSkipsHeldBackSuiteIsNoFailureButMissingEvidenceIs(t *testing.T) {
@@ -313,7 +331,7 @@ func TestReportSkipsHeldBackSuiteIsNoFailureButMissingEvidenceIs(t *testing.T) {
 	if status, stdout, stderr := f.report(f.plan(t, envoy)); status != 0 || !strings.Contains(stdout, "\ndatabase_skips=0\n") {
 		t.Fatalf("held back: exit %d\nstdout:\n%s\nstderr:\n%s", status, stdout, stderr)
 	}
-	planned := f.plan(t, envoy, arm64Entry(2, testGroup("arm64-race-4200", dispatchAPITest)))
+	planned := f.plan(t, envoy, arm64Entry(2, testGroup("arm64-race-3000", dispatchAPITest)))
 	if status, stdout, stderr := f.report(planned); status != 1 || !strings.Contains(stdout, "\ndatabase_skips=0\n") {
 		t.Fatalf("planned with no results: exit %d\nstdout:\n%s\nstderr:\n%s", status, stdout, stderr)
 	}
@@ -394,7 +412,7 @@ func TestReportSkipsFlattenedArtifactLeavesAnotherPlannedJobMissing(t *testing.T
 	f.flat = true
 	f.collect(t, "arm64-1", 1, "arm64-envoy",
 		skipsTarget{holdrecordTest, f.log(t, holdrecordTest, "internal/holdrecord", "")})
-	plan := f.plan(t, arm64Entry(1, testGroup("arm64-envoy", holdrecordTest)), arm64Entry(2, testGroup("arm64-race-4200", dispatchAPITest)))
+	plan := f.plan(t, arm64Entry(1, testGroup("arm64-envoy", holdrecordTest)), arm64Entry(2, testGroup("arm64-race-3000", dispatchAPITest)))
 	status, stdout, stderr := f.report(plan)
 	if status != 1 || !strings.Contains(stdout, "\ndatabase_skips=0\n") ||
 		!strings.Contains(stderr, "no results artifact of that job (bazel-results-shard-arm64-2-<attempt>) was downloaded") {

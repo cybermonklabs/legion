@@ -23,16 +23,15 @@ import (
 // PoolImage is ghcr.io/cybermonklabs/legion/ci, the copy of PgBouncer 1.25.2 (.github/ci-images.yaml),
 // the pool TestEveryPoolPinsItsSearchPath starts in transaction mode in front of its test server.
 // 1.25.2 refuses search_path as a startup parameter, and 1.26.0 and later accept it, so it stays
-// at 1.25.2 while a pool the session database is reached through does. CI's daemon-go job pulls it
-// before its tests run (.github/actions/pull-test-images reads this constant).
+// at 1.25.2 while a pool the session database is reached through does. The test pulls it itself:
+// its docker run fetches the image where the machine does not hold it yet (runContainer).
 const PoolImage = "ghcr.io/cybermonklabs/legion/ci@sha256:7d7a27d9e90985cab5cf42256f5c13a3120baa4b055b69df37beb272b89b2340"
 
 // Postgres16Image is ghcr.io/cybermonklabs/legion/ci, the copy of PostgreSQL 16.16
 // (.github/ci-images.yaml, its postgres-3950ad7c row), the server TestTheClientHoldsUnderEveryLeftSetting
 // starts with docker, directly and behind PoolImage. 16.4 is the first 16 release with
 // restrict_nonsystem_relation_kind, which every transaction of the session client sets, so it stays
-// at 16.4 or later. CI's daemon-go job pulls it before its tests run (.github/actions/pull-test-images
-// reads this constant).
+// at 16.4 or later. The test pulls it itself, as it pulls PoolImage (runContainer).
 const Postgres16Image = "ghcr.io/cybermonklabs/legion/ci@sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f"
 
 // containerReadiness bounds the wait for a server the test started with docker, the pool or

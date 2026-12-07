@@ -56,7 +56,7 @@ func TestTagsManualTargetsNeedANamedPattern(t *testing.T) {
 					sets = append(sets, configurations.PatternSet{From: "compile-only", Patterns: []string{runnerlogTarget}})
 				}
 				writeConfigurations(t, root, configurations.File{Configurations: []configurations.Configuration{{
-					Name: "required", Architecture: "x86-64", Job: "shard", Command: command, PatternSets: sets,
+					Name: "required", Architecture: "x86-64", Job: "shard", Command: command, Flags: []string{"--test_timeout=900"}, PatternSets: sets,
 				}}})
 				src := manualSources(t, runnerlogTarget)
 				out, code := runTags(t, src, "-root", root)
@@ -132,7 +132,7 @@ func manualSources(t *testing.T, manualTarget string) sources {
 func TestTagsFollowsTransitionsFromANamedManualBuild(t *testing.T) {
 	root := fixtureRepo(t, map[string]string{runnerlogSource: "//go:build e2e && race\n\npackage runnerlog\n"})
 	writeConfigurations(t, root, configurations.File{Configurations: []configurations.Configuration{{
-		Name: "compile-only", Architecture: "arm64", Job: "shard", Command: "build",
+		Name: "compile-only", Architecture: "arm64", Job: "shard", Command: "build", Flags: []string{"--test_timeout=900"},
 		PatternSets: []configurations.PatternSet{{From: "compile-only", Patterns: []string{runnerlogTarget}}},
 	}}})
 	src := manualSources(t, runnerlogTarget)
