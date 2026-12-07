@@ -94,6 +94,32 @@ afterEach(() => {
   testWindow.happyDOM.setURL(pageBefore);
 });
 
+test.each([
+  ["shot.png", "shot.png"],
+  ["  ", "picture"],
+])("a pending picture with alt %p shows its caption without fetching an image", (alt, caption) => {
+  const latest = fakeWatch();
+  const view = pictureView(
+    picture("pending-upload:01234567-89ab-4cde-8fab-0123456789ab", alt),
+    document,
+    noCaret,
+    latest.watch
+  );
+  const dom = view.dom as HTMLElement;
+
+  expect(dom.tagName).toBe("SPAN");
+  expect(dom).toHaveAttribute("data-dispatch-pending-picture", "");
+  expect(dom).toHaveAttribute("role", "img");
+  expect(dom).toHaveAttribute("aria-label", `Uploading ${caption}`);
+  expect(dom.textContent).toBe(caption);
+  expect(dom.querySelector("img")).toBeNull();
+  expect(latest.asked).toEqual([]);
+  expect(view.contentDOM).toBeUndefined();
+  expect(view.update).toBeUndefined();
+  dom.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+  expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
+});
+
 test("an issue's picture at a version draws from the version's bytes route, captioned by its alt", () => {
   const dom = wrapper("dispatch://CORE-1/artifact/shot-png@v1", "shot.png");
 

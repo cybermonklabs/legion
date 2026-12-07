@@ -27,6 +27,7 @@ import { artifactBlocksQuery, issueAsksQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type {
   Artifact,
+  Ask,
   AskWithTrees,
   AuthenticatedUser,
   RequirementCoverage,
@@ -73,6 +74,7 @@ import { AskBlockCard } from "./AskBlockCard";
 import type { RequirementBlockHost } from "./ask-block";
 import { ChangeView } from "./ChangeView";
 import { type ConnectionState, colorForLogin } from "./connection";
+import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
@@ -129,12 +131,16 @@ export const liveTextQueryOptions = (artifactId: string) =>
     queryFn: () => api.getArtifactText(artifactId),
   });
 
+/** An ask of the owner's read, with the server's reading of its question beside it, which the
+ *  open-decision link draws (`document-open-decision`). */
+type OwnerAsk = Ask & Pick<AskWithTrees, "question_tree">;
+
 /** The asks of the document `artifactId`'s owner, in every state: the issue's, under the key and
  * with the read the issue page takes them from (`issueAsksQuery`), or, where `issueKey` is null,
  * the document's own, as a project document's are. A rendered ask block reads who asked from
  * these, and the server's read of its ask (`servedAskOfBlock`). The issue's read answers rows that
- * carry more than an ask, so the options take either read's key and fetch and read both as asks
- * with their display trees (`AskWithTrees`), which the open decision's question draws from. */
+ * carry more than an ask, so the options take either read's key and fetch and read both as asks,
+ * each with its question's reading. */
 export const ownerAsksQueryOptions = (artifactId: string, issueKey: string | null) => {
   const { queryKey, queryFn } =
     issueKey === null
@@ -143,7 +149,7 @@ export const ownerAsksQueryOptions = (artifactId: string, issueKey: string | nul
           queryFn: () => api.listArtifactAsks(artifactId),
         }
       : issueAsksQuery(issueKey);
-  return queryOptions<AskWithTrees[], Error, AskWithTrees[], string[]>({ queryKey, queryFn });
+  return queryOptions<OwnerAsk[], Error, OwnerAsk[], string[]>({ queryKey, queryFn });
 };
 
 /** Why an admission left the live editor closed, from its own `/text` read: a tree outside the
@@ -228,6 +234,8 @@ export interface ProofDocumentProps {
   artifact: Artifact;
   highlight: Highlight | undefined;
   highlightTerm?: string;
+  /** Enables the insert and table menus, and uploads files into this document. */
+  insertMenus?: boolean;
   isClosed: boolean;
   owner: MarginOwner;
   showDiff: boolean;
@@ -260,6 +268,8 @@ export interface ProofDocumentProps {
   requirementCoverage?: {
     readonly requirements: readonly RequirementCoverage[] | undefined;
   };
+  /** Uses Yjs history for Undo and Redo in this live editor. */
+  sharedUndo?: boolean;
   /** Where this document is drawn. `page` (default) is the document's own page, which claims the
    *  page-level singletons: the margin's document registration, the `document` keymap scope, the
    *  `dispatch-search` highlight registry, the Open-decisions navigator, the version toolbar and
@@ -309,6 +319,7 @@ export function ProofDocument({
   artifact,
   highlight,
   highlightTerm = "",
+  insertMenus = false,
   isClosed,
   owner,
   onAskAnswered,
@@ -318,6 +329,7 @@ export function ProofDocument({
   onUnavailable,
   onVersionChange,
   requirementCoverage,
+  sharedUndo = false,
   showDiff,
   surface = "page",
   user,
@@ -409,10 +421,11 @@ export function ProofDocument({
   const liveTextQuery = useQuery(liveTextQueryOptions(artifact.id));
   // The repair replaces this document, so it uploads under the document's own name whatever the
   // picked file is called; a closed issue takes none.
-  const repairUpload = useArtifactUpload(
-    owner.kind === "issue" ? { issue: owner.key } : { project: owner.project },
-    { name: artifact.name, refusal: isClosed ? CLOSED_ISSUE_UPLOAD_REFUSAL : null }
-  );
+  const uploadOwner = owner.kind === "issue" ? { issue: owner.key } : { project: owner.project };
+  const repairUpload = useArtifactUpload(uploadOwner, {
+    name: artifact.name,
+    refusal: isClosed ? CLOSED_ISSUE_UPLOAD_REFUSAL : null,
+  });
   const [admission, setAdmission] = useState<AdmissionBlock | undefined>(undefined);
   // Set while an admission is blocked: admits again, once the next read of the text succeeds.
   const readmitRef = useRef<(() => void) | undefined>(undefined);
@@ -488,13 +501,7 @@ export function ProofDocument({
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
   // The server's read of the ask the block `blockId` shows (`servedAskOfBlock`).
   const servedAsk = (blockId: string): ServedAsk | undefined =>
-    servedAskOfBlock(
-      asksQuery.data ?? [],
-      liveTextQuery.data,
-      artifact.id,
-      blockId,
-      owner.kind === "issue" ? undefined : owner.project
-    );
+    servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, artifact.id, blockId);
   // The server's read of the ask each mounted block shows, by block id, read once per render for
   // the cards below and for the editor's refusal of a reading in an open ask, which reads the
   // answer states at each edit: a ref, so the editor made once reads the latest asks read.
@@ -1157,6 +1164,7 @@ export function ProofDocument({
                     editorAccess(page, isClosedRef.current, schemaReadOnlyRef.current)
                   );
                 },
+                undo: sharedUndo ? "shared" : "local",
                 ydoc: connection.doc,
               })
                 .then((handle) => {
@@ -1204,6 +1212,7 @@ export function ProofDocument({
     page,
     pendingWaiter,
     queryClient,
+    sharedUndo,
     whenSent,
   ]);
 
@@ -1406,6 +1415,13 @@ export function ProofDocument({
           This document could not load: {shownLoadError}
         </p>
       )}
+      {insertMenus && page ? (
+        <DocumentInsertions
+          editor={editorHandle}
+          enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit" && version === undefined}
+          owner={uploadOwner}
+        />
+      ) : null}
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: dispatch:// link clicks bubble here; the
       editor already handles keyboard activation of its own links. */}
       <article

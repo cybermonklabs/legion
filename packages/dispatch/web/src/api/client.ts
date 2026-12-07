@@ -1971,13 +1971,13 @@ export class DispatchApiClient {
     return this.read("/api/v1/artifacts/{id}/blocks", { id });
   }
 
-  /** An issue's decision records: its decisions.md, the open questions its spec holds, and each
-   *  decision with the spec blocks it shaped. */
+  /** An issue's decision records: its decision nodes and asks (`entries`), the open questions
+   *  its spec holds, and each decision with the spec nodes it shaped. */
   getIssueDecisions(key: string) {
     return this.read("/api/v1/issues/{key}/decisions", { key });
   }
 
-  /** Record that the caller agrees with the decision that heading block opens, as the text they
+  /** Record that the caller agrees with the decision at that block, as the text they
    *  read: `textSha256` is the decision's own `text_sha256`, and a decision that changed since
    *  is `409 DECISION_CHANGED`. */
   keepDecision(id: string, blockId: string, textSha256: string, bounds: WriteBounds) {
@@ -2083,7 +2083,9 @@ export class DispatchApiClient {
   }
 
   /** Everyone who worked the issue, running or not: people, and agent sessions merged with the
-   *  listener's Legion agent registry - `legion_registry: "unavailable"` when it did not answer. */
+   *  sessions that hold or held a role of the issue, as the issue's role holders record it. The
+   *  server asks no listener, so `legion_registry` is `"ok"`; a server of an earlier release
+   *  answers `"unavailable"` when its listener did not answer. */
   getIssueCollaborators(key: string) {
     return this.read("/api/v1/issues/{key}/collaborators", { key });
   }

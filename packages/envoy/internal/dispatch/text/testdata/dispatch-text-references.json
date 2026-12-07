@@ -177,7 +177,14 @@
     ]
   },
   {
-    "body": "No tab: https://dispatch.test/issues/CORE-49/log, dispatch://CORE-49/plan/, dispatch://CORE-49/Plan, https://dispatch.test/issues/CORE-49/plan/ and dispatch://CORE-49/decisions.",
+    "body": "The decisions: dispatch://CORE-55/decisions and https://dispatch.test/issues/CORE-56/decisions.",
+    "refs": [
+      "dispatch://CORE-55",
+      "dispatch://CORE-56"
+    ]
+  },
+  {
+    "body": "No tab: https://dispatch.test/issues/CORE-49/log, dispatch://CORE-49/plan/, dispatch://CORE-49/Plan and https://dispatch.test/issues/CORE-49/plan/.",
     "refs": []
   },
   {
@@ -400,6 +407,12 @@
   },
   {
     "body": "![shot.png](dispatch://LEGION-1/artifact/shot-png@v1)",
+    "refs": [
+      "dispatch://LEGION-1/artifact/shot-png@v1"
+    ]
+  },
+  {
+    "body": "![a.png](pending-upload:01234567-89ab-4cde-8fab-0123456789ab) ![shot.png](dispatch://LEGION-1/artifact/shot-png@v1)",
     "refs": [
       "dispatch://LEGION-1/artifact/shot-png@v1"
     ]

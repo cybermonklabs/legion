@@ -302,16 +302,18 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 	})
 	// GitHub's merge ends the merge step while the merger's launch is still starting. A try of the
 	// launch was written and its process may run, but no read of it can be made. So the merge's
-	// record names no set model and does not know its counts.
+	// record names no set model and does not know its counts. The sign-off starts the merger, with
+	// the retro beside it, so the walk holds each Spawn from before it. The start of the retro's task
+	// runs on the issue's lane behind the merger's held start, and the merge waits for no retro, so
+	// the walk does no retro.
 	t.Run("a merge whose merger is still starting", func(t *testing.T) {
 		r := newStepRecordsRig(t, 1)
 		r.plan()
 		r.implement()
 		r.test()
 		r.review("APPROVED", phase.Accepting)
-		r.accept()
 		release := r.holdSpawns()
-		r.retro()
+		r.accept()
 		merger := r.token(claim.RoleMerger)
 		r.awaitLaunch(merger)
 		r.github.merged(r.number)
