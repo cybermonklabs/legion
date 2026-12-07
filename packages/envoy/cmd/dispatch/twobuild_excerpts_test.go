@@ -52,24 +52,27 @@ const (
 	// under (duty.leaseNamespace, the four bytes of "LOOP"); the second key is hashtext(name).
 	excerptLeaseNamespace int32 = 0x4C4F4F50
 	// referenceExcerptsLease is the lease name of docs.RunReferenceExcerptReconciliation
-	// (docs/reference_excerpts.go:574, unexported).
+	// (docs.referenceExcerptLease, unexported).
 	referenceExcerptsLease = "reference-excerpts"
 	// previousRefsFormsLease is the lease the release before the Decisions page's reading drains
-	// refs_forms_owed under, and previousRefsFormsDecisionsLease the one the release that added
-	// that reading drains its forms queues under. This build runs its reference drains, the forms
-	// queues' and the one-source queue's, under docs.RefsDrainsLease, a name no earlier release
-	// takes (cmd/dispatch's README, "That lease is named apart from the releases before this
-	// one"), so a row that holds the forms drain of a database a process of the release before
-	// serves holds every name (formsLeases), whichever of those two releases the previous build is.
+	// refs_forms_owed under, previousRefsFormsDecisionsLease the one the release that added that
+	// reading drains its forms queues under, and previousRefsFormsStoreLease the one a build of
+	// main before this one drains those queues and the store forms queue under. This build runs
+	// its reference drains, the forms queues' and the one-source queue's, under
+	// docs.RefsDrainsLease, a name no earlier build takes (cmd/dispatch's README, "That lease is
+	// named apart from the releases before this one"), so a row that holds the forms drain of a
+	// database a process of an earlier build serves holds every name (formsLeases), whichever of
+	// those builds the previous build is.
 	previousRefsFormsLease          = "refs-forms"
 	previousRefsFormsDecisionsLease = "refs-forms-decisions"
+	previousRefsFormsStoreLease     = "refs-forms-store"
 
 	// excerptLeaseRan matches the log line duty.Exclusive writes once a leased pass runs.
 	// multiprocess_test.go declares the same line behind the multiprocess build tag.
 	excerptLeaseRan = `msg="dispatch duty: leased pass ran"`
 
-	// excerptLeaseHoldTimeout bounds acquiring the four background leases when a pass is in
-	// flight.
+	// excerptLeaseHoldTimeout bounds taking the held worker leases (holdWorkerLeases) while a pass
+	// is in flight.
 	excerptLeaseHoldTimeout = 60 * time.Second
 	// excerptSettlementTimeout bounds waiting for background excerpt, block-index and reference
 	// drains after releasing held leases: above one BlockIndexReconcileInterval (30 s) tick so
@@ -215,9 +218,9 @@ func processOutputs(processes ...*dispatchProcess) string {
 const unlockExcerptWorkerLeases = `select bool_and(pg_advisory_unlock($1, hashtext(n))) from unnest($2::text[]) n`
 
 // formsLeases is the reference drains' lease under each name a build of the pair takes it by:
-// this build's docs.RefsDrainsLease and the previous build's, previousRefsFormsDecisionsLease or
-// previousRefsFormsLease.
-var formsLeases = []string{docs.RefsDrainsLease, previousRefsFormsDecisionsLease, previousRefsFormsLease}
+// this build's docs.RefsDrainsLease and the previous build's, previousRefsFormsStoreLease,
+// previousRefsFormsDecisionsLease or previousRefsFormsLease.
+var formsLeases = []string{docs.RefsDrainsLease, previousRefsFormsStoreLease, previousRefsFormsDecisionsLease, previousRefsFormsLease}
 
 // holdExcerptWorkerLeases takes, on one dedicated session of database, the session-level two-key
 // advisory locks of the three background drains (reference-excerpts, block-index and the
@@ -1377,8 +1380,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 
 	// State 10: a document behind its latest version, built on each database through its own edit
 	// route and then rewound in one SQL transaction: block_refs deleted, the refs_forms_owed row
-	// that delete queues deleted with it, the refs_decisions_forms_owed row that second delete
-	// relays deleted after it, the mention row set back to v1's cut and stamp, and
+	// that delete queues deleted with it, the Decisions and store forms queue rows that second
+	// delete relays deleted after it, the mention row set back to v1's cut and stamp, and
 	// reference_excerpt_freshness set to 1 wherever that table exists.
 	tBehind := newTarget("behind")
 	behindRef := "dispatch://" + tBehind
@@ -1402,28 +1405,32 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 
 	rewindBehind := func(side *excerptSide, docID string, v1Row storedExcerptRow) {
 		t.Helper()
-		hasForms := hasTable(t, side.database, "refs_forms_owed")
-		// kept for one release: decisions-ref-repair
-		hasDecisionsForms := hasTable(t, side.database, "refs_decisions_forms_owed")
+		// The owed queues this side's schema holds, in the order the rewind empties them. The
+		// delete from refs_forms_owed relays its row into the Decisions and store forms queues
+		// (migrations 20261126040100 and 20261206140100) at the end of its statement. Either
+		// queue's drain (docs.drainFormsDocument) re-indexes the document at its latest version,
+		// which writes back the block_refs this rewind deleted: the side whose drain ran first
+		// would answer the mention from its block. So the relayed rows go too, each in a
+		// statement of its own after the one that relayed them.
+		var owedQueues []string
+		for _, queue := range []string{
+			"refs_forms_owed",
+			// kept for one release: decisions-ref-repair
+			"refs_decisions_forms_owed",
+			// kept for one release: store-forms-ref-repair
+			"refs_store_forms_owed",
+		} {
+			if hasTable(t, side.database, queue) {
+				owedQueues = append(owedQueues, queue)
+			}
+		}
 		hasFreshness := hasTable(t, side.database, "reference_excerpt_freshness")
 		if err := pgx.BeginFunc(ctx, side.database.Pool, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `delete from block_refs where artifact_id = $1::uuid`, docID); err != nil {
 				return err
 			}
-			if hasForms {
-				if _, err := tx.Exec(ctx, `delete from refs_forms_owed where kind = 'artifact' and id = $1::uuid`, docID); err != nil {
-					return err
-				}
-			}
-			// The delete from refs_forms_owed relays its row into refs_decisions_forms_owed
-			// (migration 20261126040100) at the end of its statement, and that queue's drain
-			// (docs.drainFormsDocument) re-indexes the document at its latest version, which writes
-			// back the block_refs this rewind deleted: the side whose drain ran first would answer
-			// the mention from its block. So the relayed row goes too, in a statement of its own
-			// after the one that relayed it.
-			// kept for one release: decisions-ref-repair
-			if hasDecisionsForms {
-				if _, err := tx.Exec(ctx, `delete from refs_decisions_forms_owed where kind = 'artifact' and id = $1::uuid`, docID); err != nil {
+			for _, queue := range owedQueues {
+				if _, err := tx.Exec(ctx, `delete from `+queue+` where kind = 'artifact' and id = $1::uuid`, docID); err != nil {
 					return err
 				}
 			}
@@ -1458,17 +1465,10 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		if err := side.database.Pool.QueryRow(ctx, `select count(*) from block_refs where artifact_id = $1::uuid`, docID).Scan(&blockRefCount); err != nil || blockRefCount != 0 {
 			t.Fatalf("%s: behind.md block_refs count = %d (%v), want 0", side.name, blockRefCount, err)
 		}
-		if hasForms {
-			var formsCount int
-			if err := side.database.Pool.QueryRow(ctx, `select count(*) from refs_forms_owed where kind = 'artifact' and id = $1::uuid`, docID).Scan(&formsCount); err != nil || formsCount != 0 {
-				t.Fatalf("%s: behind.md refs_forms_owed count = %d (%v), want 0", side.name, formsCount, err)
-			}
-		}
-		// kept for one release: decisions-ref-repair
-		if hasDecisionsForms {
-			var relayedCount int
-			if err := side.database.Pool.QueryRow(ctx, `select count(*) from refs_decisions_forms_owed where kind = 'artifact' and id = $1::uuid`, docID).Scan(&relayedCount); err != nil || relayedCount != 0 {
-				t.Fatalf("%s: behind.md refs_decisions_forms_owed count = %d (%v), want 0", side.name, relayedCount, err)
+		for _, queue := range owedQueues {
+			var owedCount int
+			if err := side.database.Pool.QueryRow(ctx, `select count(*) from `+queue+` where kind = 'artifact' and id = $1::uuid`, docID).Scan(&owedCount); err != nil || owedCount != 0 {
+				t.Fatalf("%s: behind.md %s count = %d (%v), want 0", side.name, queue, owedCount, err)
 			}
 		}
 	}
@@ -1979,7 +1979,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 //     stamps, the third is null, as every build inserts a mention, and the owed row is above the
 //     freshness (excerptRowOwed), while this build's routes answer the document's name for each
 //     mention, as the previous build answers on the twin before its drains;
-//   - with the block-index and refs-forms drains still held, and a reference_excerpt_backoff row
+//   - with the block-index and forms drains still held, and a reference_excerpt_backoff row
 //     an hour away holding the reconciliation, this build's process stops and leaves the
 //     registry, and the previous build starts on the shared database and runs its first excerpt
 //     pass. A previous build that reads no owed row (its schema, probed on the twin, holds no
@@ -2176,7 +2176,7 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 	}
 	compareWithTwin("owed whole while this build serves alone, drains held", alone, "artifact", named)
 
-	// The rollback. The block-index and refs-forms drains stay held, and a backoff row of the
+	// The rollback. The block-index and forms drains stay held, and a backoff row of the
 	// latest version an hour away holds the reconciliation of the document without holding the
 	// first excerpt pass's MarkStaleExcerpts. This build's process stops and leaves the registry;
 	// the reference-excerpts lease is given back, and the previous build starts on the shared

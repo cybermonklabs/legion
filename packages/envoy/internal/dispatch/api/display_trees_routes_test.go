@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1479,8 +1480,9 @@ func (w *driveWorld) cut(t *testing.T) string {
 // declined with a note, an ask resolved with a reason, the reason an issue's components give for
 // touching none, a priority description edited once, a handoff body holding strings and a proof
 // list, a check result with an observed text, the replies that answer a block, the mentions the
-// reference reads answer, the two questions the related reads find, and the publication that
-// carries a person's answer to a session. Each write names its answer, so a seed that no longer
+// reference reads answer, the spec's requirement at proposed, which the proposed read answers, the
+// two questions the related reads find, and the publication that carries a person's answer to a
+// session. Each write names its answer, so a seed that no longer
 // writes what it wrote fails here rather than leaving a path with no text.
 func (w *driveWorld) seedStoredTexts(t *testing.T) {
 	t.Helper()
@@ -1720,6 +1722,12 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 			"body": "Answering the broadcast's **block**.", "delivery": "btw",
 			"in_reply_to": sent.Recipients[0].Message.ID, "in_reply_to_block": "b1",
 		}, http.StatusCreated)
+
+	// The spec's requirement at proposed, so the issue's proposed read answers a node and the
+	// excerpt an edge at it shows, the requirement's own text.
+	write("the spec's requirement at proposed, which the proposed read answers", http.MethodPost,
+		statePath(issue, refs.BlockRef("dispatch://"+issue+"/spec", w.values["block"]), "state"),
+		map[string]any{"state": "proposed"}, http.StatusOK)
 
 	w.seedFooterBodies(t, write)
 

@@ -869,6 +869,8 @@ type referenceLinkRead struct {
 // link's.
 type referenceMemberRead struct {
 	Artifact artifactRead       `json:"artifact"`
+	Kind     string             `json:"kind,omitempty" enum:"artifact,lens"`
+	Address  string             `json:"address,omitempty"`
 	Depth    int                `json:"depth"`
 	Via      model.ReferenceVia `json:"via"`
 }
@@ -894,6 +896,8 @@ func referenceMemberReads(members []model.ReferenceMember, reader *displayTreeRe
 	for index := range members {
 		reads[index] = referenceMemberRead{
 			Artifact: artifactRead{Artifact: members[index].Artifact},
+			Kind:     members[index].Kind,
+			Address:  members[index].Address,
 			Depth:    members[index].Depth,
 			Via:      members[index].Via,
 		}
