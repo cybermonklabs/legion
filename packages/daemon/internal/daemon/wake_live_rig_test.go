@@ -3,7 +3,7 @@ package daemon
 // Shared harness for the booted class and kept-place proofs. Both use newLiveProofOn,
 // startDaemonLogging, the real private PostgreSQL/JetStream services, and waveRuntime.
 // The independent ledger below checks GET /legion/v1/state and the daemon's JSON log;
-// it never calls a production pacer directly. With wakeJitter disabled, every estimate
+// it never calls a production pacer directly. With noWakeJitter set, every estimate
 // must identify the exact release turn until a join, leave, mark or priority move.
 
 import (
@@ -159,7 +159,7 @@ func newPacingLive(t *testing.T, start time.Time) *pacingLive {
 	r.o.clock = clock
 	r.o.orphanSweep = time.Hour
 	r.o.outboxSweep = time.Second
-	r.o.wakeJitter = func(time.Duration) time.Duration { return 0 }
+	r.o.noWakeJitter = true
 	r.o.workflowTokens = &workflowTokenRecorder{}
 	r.o.holdOutbox = r.holdsRow
 	r.o.supervising = func(sup *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {

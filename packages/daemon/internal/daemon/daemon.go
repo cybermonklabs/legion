@@ -187,9 +187,11 @@ type overrides struct {
 	runtime runtimeFactory
 	// clock is the machines' time; nil is the wall clock.
 	clock supervise.Clock
-	// wakeJitter replaces only the limiter's jitter draw; nil keeps production's
-	// random draw. A fixed-rate proof supplies a callback returning zero.
-	wakeJitter func(time.Duration) time.Duration
+	// noWakeJitter, when true, builds the wake limiter with no jitter (wakepace.New with nil), so
+	// every paced release falls an exact interval after the one before it and
+	// wakepace.Limiter.Pace counts each turn as one interval; false, in production, keeps the
+	// limiter's random draw. It is a test seam for the fixed-rate booted proofs.
+	noWakeJitter bool
 	// getenv is the environment the OMP invocation is resolved against; nil is the process's.
 	getenv func(string) string
 	// environ is the environment provider keys are resolved under (`secrets get`) and the NATS
@@ -622,9 +624,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		wakeInterval time.Duration
 	)
 	if cfg.WorkerWakesPerMinute > 0 {
-		jitter := o.wakeJitter
-		if jitter == nil {
-			jitter = rand.N[time.Duration]
+		jitter := rand.N[time.Duration]
+		if o.noWakeJitter {
+			jitter = nil
 		}
 		limiter := wakepace.New(cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst, jitter)
 		wakeInterval = limiter.Interval()
