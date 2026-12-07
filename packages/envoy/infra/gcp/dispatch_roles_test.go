@@ -51,6 +51,7 @@ func dispatchRoleEnv(t *testing.T, m *pulumitest.Mocks, name string) map[string]
 }
 
 func TestDispatchRendersADeploymentForEachRoleEntry(t *testing.T) {
+	t.Parallel()
 	args := dispatchRoleArgs()
 	args.AppCpu, args.AppMemory = pulumi.StringRef("1500m"), pulumi.StringRef("5Gi")
 	m := renderDispatchRoles(t, args)
@@ -119,6 +120,7 @@ func TestDispatchRendersADeploymentForEachRoleEntry(t *testing.T) {
 // that annotation and Recreate, and the order stays. Each failure names its assertion: order, no
 // order on the worker, wait, hold annotation or hold strategy.
 func TestDispatchRollsTheAPIEntryAfterEachOtherEntry(t *testing.T) {
+	t.Parallel()
 	const skipAwait = "pulumi.com/skipAwait"
 	deploymentURN := func(name string) string {
 		return "urn:pulumi:s::p::" + dispatchType + "$" + deploymentType + "::" + name
@@ -151,6 +153,7 @@ func TestDispatchRollsTheAPIEntryAfterEachOtherEntry(t *testing.T) {
 }
 
 func TestDispatchAdmitsEveryEntrysPodsToTheListenerProxyAndMergeWindow(t *testing.T) {
+	t.Parallel()
 	args := dispatchRoleArgs()
 	args.MergeWindowImage = dispatchMergeWindowImage
 	m := renderDispatchRoles(t, args)
@@ -160,6 +163,7 @@ func TestDispatchAdmitsEveryEntrysPodsToTheListenerProxyAndMergeWindow(t *testin
 }
 
 func TestDispatchFencesTheIngressOfAnEntryThatServesNoAPI(t *testing.T) {
+	t.Parallel()
 	args := dispatchRoleArgs()
 	args.AllowedNamespaces = []string{"envoy", "legion"}
 	m := renderDispatchRoles(t, args)
@@ -174,6 +178,7 @@ func TestDispatchFencesTheIngressOfAnEntryThatServesNoAPI(t *testing.T) {
 }
 
 func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
+	t.Parallel()
 	seed, _ := testnats.User(t)
 	for _, row := range []struct {
 		name, want string
@@ -286,6 +291,7 @@ func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
 }
 
 func TestDispatchCountsEachEntrysPodsAtOneTime(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		change func(*gcp.DispatchArgs)
@@ -345,6 +351,7 @@ func TestDispatchCountsEachEntrysPodsAtOneTime(t *testing.T) {
 }
 
 func TestDispatchRendersAnEntrysPoolSizes(t *testing.T) {
+	t.Parallel()
 	mask := roles.Of(roles.Worker)
 	settings := gcp.DispatchPoolSettings()
 	require.Len(t, settings, 8)

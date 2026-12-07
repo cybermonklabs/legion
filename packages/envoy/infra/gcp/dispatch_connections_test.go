@@ -11,6 +11,7 @@ import (
 
 // The component's copy of the connection inventory must change when the server's table changes.
 func TestDispatchConnectionsPerPodIsTheServers(t *testing.T) {
+	t.Parallel()
 	require.Equal(t, store.ConnectionsPerProcess, dispatchConnectionsPerPod,
 		"dispatchConnectionsPerPod must be envoy-dispatch's store.ConnectionsPerProcess")
 	server := store.PoolTable()
