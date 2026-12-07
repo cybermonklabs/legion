@@ -356,14 +356,15 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			guardEnv = environ
 		}
 		guard := leakguard.New(leakguard.Options{
-			OnVisibility: call.guardAnswered,
-			BeforeCurl:   call.curlRead(ghKindGuardRead),
-			OnStep:       steps.write,
-			OnTLSTimeout: guardTLS.told,
-			Curl:         leakguardCurl,
-			RoleState:    ghRoleStateBase,
-			GhRead:       ghGuardRead(env, relays, nil),
-			Env:          guardEnv,
+			OnVisibility:   call.guardAnswered,
+			BeforeCurl:     call.curlRead(ghKindGuardRead),
+			OnStep:         steps.write,
+			OnTLSTimeout:   guardTLS.told,
+			Curl:           leakguardCurl,
+			LsRemoteOrigin: leakguardLsRemoteOrigin,
+			RoleState:      ghRoleStateBase,
+			GhRead:         ghGuardRead(env, relays, nil),
+			Env:            guardEnv,
 		})
 		// The guard bounds its wait for a near rate-limit reset by its context's deadline
 		// (leakguard's Guard.waitFits), and beforeGh has none: a caller's own bound ends this
