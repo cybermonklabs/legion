@@ -3186,13 +3186,13 @@ Each helper waits so for every caller, a request writer, a background pass and a
 
 - A group's name, the Slack channels and an owner's groups, in `access`; a person's machine-login approvals (`store.LockMachineLoginApprovals`) and the per-person session-owner locks of `store.RecordReachedProjects`.
 
-- A repository's deploys, the session groups and the change log's lock, in `delivery`; the priority order's rank allocation, in `prioritystore`.
+- A program's deploys, the session groups and the change log's lock, in `delivery`; the priority order's rank allocation, in `prioritystore`.
 
 - The repository rename pass's lock and its rows' locks, under the pass's own 5 s `lock_timeout` (`lockRepoRenamePass`, `lockRepoRenameRows`), the search items lock of the worker and the fill (`lockSearchItems`), and the lock the `priority_members` and `issue_resolved` boot fills' batches take (`lockPriorityMembers`), in `store`.
 
 - An item's block state row (`ItemIndexing.queueStateLock`) and a document's mention rows that an owe of its excerpts takes (`ClearExcerpts`), in `refs`; the nodes a scope fill fills (`lockScopeNodes`), in `graphstore`; and the backfill's document block index rows and owed asks (`lockBlockIndexRow`, `lockOwedAsks`), in `graphcensus`.
 
-- The boot's dashboard publish and prune (`lockAssetsShared`, `lockAssets`), in `dashboard`; a process's registration and renewal (`lockRegistry`), in `processes`; the coverage counts' lock, under the counts transaction's own bound (`lockCounts`), in `embedqueue`; the observations' lock (`QueueLockObservations`), in `legion`; the cursors' table lock (`lockCursors`), in `legionfacts`; and the release before's term statistics row lock (`lockSearchTermTotalsBeforeSnapshots`), in `cmd/dispatch-seed`.
+- The boot's dashboard publish and prune (`lockAssetsShared`, `lockAssets`), in `dashboard`; a process's registration and renewal (`lockRegistry`), in `processes`; the coverage counts' lock, under the counts transaction's own bound (`lockCounts`), in `embedqueue`; the observations' lock (`QueueLockObservations`), in `legion`; the cursors' table lock (`lockCursors`), in `legionfacts`; the keyword restore's cursor row lock, under the restore transaction's own 10 s `statement_timeout` and 1 s `lock_timeout` (`lockCursorRow`), in `textversions`; and the release before's term statistics row lock (`lockSearchTermTotalsBeforeSnapshots`), in `cmd/dispatch-seed`.
 
 A statement that takes a row lock and also does other work stays under the default: a `for update` read whose answer its caller reads, and a lock inside a larger statement, such as a `with … for no key update` ahead of the update or the delete it guards.
 A try (`pg_try_advisory_lock`, `for update skip locked`) waits for nothing, the shutdown settlement's room lock keeps its own 100 ms `lock_timeout`, and a migration's lock waits run under `pgmigrate.LockTimeout`.

@@ -24,9 +24,10 @@
 // parameter its live socket names it in, since a browser sets no header on a websocket. The text in
 // it a caller wrote - the method, the path, the Host, the session id a bearer names, the address a
 // proxy forwarded, the user agent and the page's build - is each clipped to fieldBytes (Clip). A
-// search's record names the caller the line names (Caller), and keeps the same cut of the text it
-// shares with it where a database column can store that text; where it cannot, the record
-// replaces first and then cuts (searchorigin).
+// search's record names the caller noted on the request (Caller), which is the line's caller but
+// for a broker token whose proved session the line names, where the record keeps the token's
+// writer. It keeps the same cut of the text it shares with the line where a database column can
+// store that text; where it cannot, the record replaces first and then cuts (searchorigin).
 package accesslog
 
 import (
