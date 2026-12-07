@@ -21,8 +21,16 @@ func checkWithRun(t *testing.T, run string) *Node {
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc.Children[0].Attrs["run"] = run
+	CheckOf(doc.Children[0]).SetRun(run)
 	return doc
+}
+
+// checkRun is the run attribute a check block holds, or nil where it holds none.
+func checkRun(check *Node) any {
+	if run, held := CheckOf(check).Run(); held {
+		return run
+	}
+	return nil
 }
 
 // blockAttrs is the type and the attributes of doc's first block, for a failure message.
@@ -86,7 +94,7 @@ func TestATypedBlockAttributeReadsBackAsStored(t *testing.T) {
 		} else if again, err := Render(back); err != nil || again != markdown {
 			t.Errorf("%q, read and written again, is %q (%v)", markdown, again, err)
 		}
-		if display := ReadForDisplay(markdown, DisplayVersion); len(display.Children) != 1 || display.Children[0].Attrs["run"] != row.run {
+		if display := ReadForDisplay(markdown, DisplayVersion); len(display.Children) != 1 || checkRun(display.Children[0]) != row.run {
 			t.Errorf("%q reads for display as %s, want run %q", markdown, blockAttrs(display), row.run)
 		}
 		if readings[index] == nil || !readings[index].Equal(doc) {
@@ -205,10 +213,10 @@ func TestEveryCharacterReferenceInAnAttributeReadsBackAsStored(t *testing.T) {
 	readings := engineReadings(t, rendered)
 	for index, value := range values {
 		markdown := rendered[index]
-		if back, err := Parse(markdown); err != nil || len(back.Children) != 1 || back.Children[0].Attrs["run"] != value {
+		if back, err := Parse(markdown); err != nil || len(back.Children) != 1 || checkRun(back.Children[0]) != value {
 			t.Errorf("%q reads back in Go as %s (%v), want run %q", markdown, blockAttrs(back), err, value)
 		}
-		if engine := readings[index]; engine == nil || len(engine.Children) != 1 || engine.Children[0].Attrs["run"] != value {
+		if engine := readings[index]; engine == nil || len(engine.Children) != 1 || checkRun(engine.Children[0]) != value {
 			t.Errorf("%q reads in the engine as %s, want run %q", markdown, blockAttrs(engine), value)
 		}
 	}

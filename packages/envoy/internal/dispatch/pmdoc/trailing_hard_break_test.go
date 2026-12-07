@@ -18,7 +18,7 @@ import (
 
 // trailingHardBreak is the hard break one Shift-Enter makes.
 func trailingHardBreak() *Node {
-	return &Node{Type: "hardbreak", Attrs: Attrs{"isInline": false}}
+	return &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
 }
 
 func TestAHardBreakAtATextblocksEndIsWrittenAsNothing(t *testing.T) {
@@ -136,7 +136,7 @@ func TestAHardBreakThatSomethingFollowsIsWrittenAsBefore(t *testing.T) {
 		{"an inner break", func(*testing.T) *Node { return paragraph(text("Hello"), trailingHardBreak(), text("world")) }, "Hello\\\nworld\n", ""},
 		{"a break, then spaces", func(*testing.T) *Node { return paragraph(text("Hello"), trailingHardBreak(), text(" ")) }, "Hello\\\n&#32;\n", ""},
 		{"a soft break at the end", func(*testing.T) *Node {
-			return paragraph(text("Hello"), &Node{Type: "hardbreak", Attrs: Attrs{"isInline": true}})
+			return paragraph(text("Hello"), &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(true)}}})
 		}, "Hello&#32;\n", ""},
 		{"a task item with a nested list", func(t *testing.T) *Node { return taskWith(t, "- [ ] a\n  - nested\n") }, "- [ ] \\\n  \n  - nested\n", ""},
 		{"a task item with a paragraph after", func(t *testing.T) *Node { return taskWith(t, "- [x] a\n\n  para\n") }, "- [x] \\\n  \n\n  para\n",
@@ -167,7 +167,7 @@ func TestAHardBreakThatSomethingFollowsIsWrittenAsBefore(t *testing.T) {
 // as a misread the document already held, is no misread either.
 func TestAWriteThatEndsAParagraphInAHardBreakIsNoMisread(t *testing.T) {
 	paragraph := func(children ...*Node) *Node {
-		return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "p1"}, Children: children}}}
+		return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Attrs: Attrs{BlockID: Some("p1")}, Children: children}}}
 	}
 	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
 	for _, row := range []struct {

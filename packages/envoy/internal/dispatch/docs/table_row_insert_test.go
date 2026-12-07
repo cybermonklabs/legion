@@ -71,6 +71,15 @@ func readsBackAsWritten(tree *pmdoc.Node) (string, error) {
 	return "", nil
 }
 
+// cellAlignment is the alignment a table cell holds, or nil where it holds none or null.
+func cellAlignment(cell *pmdoc.Node) any {
+	core, _ := cell.Attrs.Core.(pmdoc.TableCellAttrs)
+	if alignment, held := core.Alignment.Get(); held {
+		return alignment
+	}
+	return nil
+}
+
 // A row a `doc-edit` insert adds to a table whose columns are aligned takes each column's
 // alignment in every cell it writes, as the stored markdown reads it back: a centred column at
 // the top level, a right-aligned one in a quote, and aligned tables in a list item and a callout.
@@ -110,10 +119,10 @@ func TestARowInsertTakesItsColumnsAlignment(t *testing.T) {
 				t.Fatalf("the row after x's opens with %q, want the new row", got)
 			}
 			for column, cell := range row.Children {
-				if got := header.Children[column].Attrs["alignment"]; got != test.want[column] {
+				if got := cellAlignment(header.Children[column]); got != test.want[column] {
 					t.Fatalf("column %d's header cell is aligned %v, want %v", column, got, test.want[column])
 				}
-				if got := cell.Attrs["alignment"]; got != test.want[column] {
+				if got := cellAlignment(cell); got != test.want[column] {
 					t.Errorf("the new cell of column %d is aligned %v, want its column's %v", column, got, test.want[column])
 				}
 			}

@@ -145,8 +145,8 @@ func TestAFootnoteReferenceAnEditWritesIsAFootnote(t *testing.T) {
 				if node.Type == "paragraph" && pmdoc.TextContent(node) == test.referring {
 					for _, child := range node.Children {
 						if child.Type == "footnote_reference" {
-							label, _ := child.Attrs["label"].(string)
-							labels = append(labels, label)
+							footnote, _ := child.Attrs.Core.(pmdoc.FootnoteAttrs)
+							labels = append(labels, footnote.Label.Value())
 						}
 					}
 				}

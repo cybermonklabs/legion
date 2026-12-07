@@ -278,7 +278,7 @@ var runsAndLabelsReadings = map[string]linearReading{
 	"a run of ~/Parse":                                   {512, countedReading{past: 222, most: 229.216796875, scanMost: 1.999755859375, pastMost: 270.1005791015625, bytesPastMost: 8.505700000000001, targetC: 0.011598326365152995, bytesTargetC: 0.0009509819878472223}},
 	"a run of ~/Render":                                  {512, countedReading{past: 631, most: 649.517578125, scanMost: 6.001953125, pastMost: 767.677413671875, bytesPastMost: 29.586339285714285, targetC: 0.03295655229356554, bytesTargetC: 0.0020143296983506946}},
 	"a\\~~ repeated/ParseRendering":                      {128, countedReading{past: 756.015625, most: 783.3515625, scanMost: 5, pastMost: 919.2302664062499, bytesPastMost: 812.4658285714286, targetC: 0.15742152913411459, bytesTargetC: 0.15077788628472222}},
-	"line feeds/Render":                                  {256, countedReading{past: 286, most: 287.15234375, pastMost: 347.799206640625, bytesPastMost: 704.2229107142857, targetC: 0.029802858140733506, bytesTargetC: 0.060497300889756946}},
+	"line feeds/Render":                                  {256, countedReading{past: 286, most: 287.15234375, pastMost: 371.799206640625, bytesPastMost: 466.2229107142857, targetC: 0.029802858140733506, bytesTargetC: 0.060497300889756946}},
 }
 
 // TestParseIsLinearInATableOfEscapedPipes guards against comparing every code span with every
@@ -460,8 +460,8 @@ func bareURLShapes() []countedShape {
 
 // Bare URL readings (Go 1.27.3).
 var bareURLReadings = map[string]linearReading{
-	" \"'https://-a.b/ParseRendering+Render":                          {16, countedReading{past: 5194, most: 5568.375, scanMost: 30.25, pastMost: 5721.184315032959, bytesPastMost: 5523.70810546875, targetC: 4.067780208587647, bytesTargetC: 4.016563415527344}},
-	" \".www.a/ParseRendering+Render":                                 {32, countedReading{past: 3789, most: 3969.84375, scanMost: 16.125, pastMost: 4198.7124703125, bytesPastMost: 5263.463535714285, targetC: 1.5806808268229167, bytesTargetC: 1.997609592013889}},
+	" \"'https://-a.b/ParseRendering+Render":                          {16, countedReading{past: 5194, most: 5568.375, scanMost: 30.25, pastMost: 5827.18431503296, bytesPastMost: 5371.70810546875, targetC: 4.067780208587647, bytesTargetC: 4.016563415527344}},
+	" \".www.a/ParseRendering+Render":                                 {32, countedReading{past: 3789, most: 3969.84375, scanMost: 16.125, pastMost: 4328.7124703125, bytesPastMost: 5111.24925, targetC: 1.5806808268229167, bytesTargetC: 1.997609592013889}},
 	"&amp;https://-a./ParseRendering+Render":                          {16, countedReading{past: 2896, most: 3475.625, scanMost: 28.3125, pastMost: 3211.7588265625, bytesPastMost: 726.1645857142857, targetC: 2.436410698784722, bytesTargetC: 1.0151935763888889}},
 	"&lt;!-- a@b.cc …-->/ParseRendering+Render":                       {32, countedReading{past: 6353, most: 6633.5, searchedMost: 65.8125, scanMost: 45.34375, pastMost: 8297, bytesPastMost: 6089.464285714285, targetC: 7.5, bytesTargetC: 7.5}},
 	"&lt;!X a@b.cc …>/ParseRendering+Render":                          {16, countedReading{past: 5754, most: 6270.8125, searchedMost: 33.8046875, scanMost: 43.4375, pastMost: 6661.2, bytesPastMost: 5075.828571428571, targetC: 7, bytesTargetC: 7}},
@@ -480,7 +480,7 @@ var bareURLReadings = map[string]linearReading{
 	"HTTP://a /ParseRendering+Render":                                 {56, countedReading{past: 2204, most: 2332.4464285714284, scanMost: 18.089285714285715, pastMost: 2674.0919169006347, bytesPastMost: 4036.397856377551, targetC: 1.036357841491699, bytesTargetC: 1.7377558593749998}},
 	"\\*/ParseRendering+Render":                                       {128, countedReading{past: 216, most: 284.0078125, scanMost: 4.0625, pastMost: 239.67852539062503, bytesPastMost: 20.585121428571433, targetC: 0.022838083902994792, bytesTargetC: 0.005188313802083334}},
 	"\\*https://-a/ParseRendering+Render":                             {20, countedReading{past: 2706, most: 3091.8, scanMost: 24.25, pastMost: 2981.731564086914, bytesPastMost: 365.00260267857146, targetC: 1.7020466918945312, bytesTargetC: 0.341486328125}},
-	"_www.a/ParseRendering+Render":                                    {42, countedReading{past: 5082, most: 5622.238095238095, scanMost: 40.26190476190476, pastMost: 5624.981412460327, bytesPastMost: 2967.008275273703, targetC: 1.5960652923583984, bytesTargetC: 0.903929931640625}},
+	"_www.a/ParseRendering+Render":                                    {42, countedReading{past: 5082, most: 5622.238095238095, scanMost: 40.26190476190476, pastMost: 5608.981412460328, bytesPastMost: 3255.171540579826, targetC: 1.5960652923583984, bytesTargetC: 0.903929931640625}},
 	"http\\://-a./ParseRendering+Render":                              {40, countedReading{past: 2074, most: 2295.375, scanMost: 21.125, pastMost: 2462.226240112305, bytesPastMost: 508.00103250558044, targetC: 1.1982291361490889, bytesTargetC: 0.36786072794596364}},
 	"unreadableRun before repeated lorem ipsum/ParseRendering+Render": {160, countedReading{past: 165728, most: 197302.975, scanMost: 886.58125, pastMost: 184368.56322265626, bytesPastMost: 13575.803339285714, targetC: 14.383150634765625, bytesTargetC: 7.2700673828125}},
 	"www./ParseRendering+Render":                                      {64, countedReading{past: 420, most: 562.015625, scanMost: 8.078125, pastMost: 466.09274765624997, bytesPastMost: 193.59205357142858, targetC: 0.08891347927517361, bytesTargetC: 0.046702745225694446}},

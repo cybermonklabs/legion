@@ -46,7 +46,7 @@ func FootnoteLabelsOf(tree *Node) []string {
 	var labels []string
 	Walk(tree, func(node *Node) bool {
 		if node.Type == "footnote_definition" {
-			if label, ok := node.Attrs["label"].(string); ok && !slices.Contains(labels, label) {
+			if label, ok := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get(); ok && !slices.Contains(labels, label) {
 				labels = append(labels, label)
 			}
 		}
@@ -117,7 +117,7 @@ func parseReferring(markdown string, labels []string, parse func(markdown string
 		return parse(markdown)
 	}
 	kept := slices.DeleteFunc(slices.Clone(doc.Children), func(node *Node) bool {
-		label, _ := node.Attrs["label"].(string)
+		label := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Value()
 		return node.Type == "footnote_definition" && slices.Contains(referred, label) && TextContent(node) == referringDefinition
 	})
 	if len(doc.Children)-len(kept) != len(referred) || len(kept) == 0 {

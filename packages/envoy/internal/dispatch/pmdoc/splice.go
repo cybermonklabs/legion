@@ -331,7 +331,9 @@ func (d ValidDocument) InsertTableRows(target Range, markdown string, after bool
 func alignTableRows(rows []*Node, header *Node) {
 	for _, row := range rows {
 		for column, cell := range row.Children {
-			cell.Attrs["alignment"] = header.Children[column].Attrs["alignment"]
+			core := attrsOf[TableCellAttrs](cell.Attrs.Core)
+			core.Alignment = attrsOf[TableCellAttrs](header.Children[column].Attrs.Core).Alignment
+			cell.Attrs.Core = core
 		}
 	}
 }
@@ -859,7 +861,7 @@ func RewritesBlock(source []*Node, block *Node) bool {
 	rewrites := 0
 	for _, node := range source {
 		Walk(node, func(child *Node) bool {
-			if child.Type == block.Type && child.Attrs[BlockIDAttr] == block.Attrs[BlockIDAttr] {
+			if child.Type == block.Type && equalAttr(child.Attrs.BlockID, block.Attrs.BlockID) {
 				rewrites++
 			}
 			return rewrites < 2
@@ -872,7 +874,9 @@ func listItemAttrs(item *Node) Attrs {
 	if item != nil {
 		return cloneAttrs(item.Attrs)
 	}
-	return Attrs{"label": "•", "listType": "bullet", "spread": false}
+	core := tightListItemCore
+	core.Checked = Attr[bool]{}
+	return Attrs{Core: core}
 }
 
 func normalizeFragment(node *Node) *Node {
@@ -1039,24 +1043,13 @@ func cloneNode(node *Node) *Node {
 	return out
 }
 
-func cloneAttrs(attrs Attrs) Attrs {
-	if len(attrs) == 0 {
-		return nil
-	}
-	out := make(Attrs, len(attrs))
-	for key, value := range attrs {
-		out[key] = value
-	}
-	return out
-}
-
 func cloneMarks(marks []Mark) []Mark {
 	if len(marks) == 0 {
 		return nil
 	}
 	out := make([]Mark, len(marks))
 	for index, mark := range marks {
-		out[index] = Mark{Type: mark.Type, Attrs: cloneAttrs(mark.Attrs)}
+		out[index] = Mark{Type: mark.Type, Attrs: cloneMarkAttrs(mark.Attrs)}
 	}
 	return out
 }

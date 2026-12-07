@@ -12,9 +12,9 @@ import "testing"
 // in Go and in the browser editor's engine.
 func TestABoldRunAcrossALinksEdgeIsWrittenWithNoCharacterReference(t *testing.T) {
 	t.Parallel()
-	strong := Mark{Type: "strong", Attrs: Attrs{"marker": "*"}}
-	emphasis := Mark{Type: "emphasis", Attrs: Attrs{"marker": "*"}}
-	link := Mark{Type: "link", Attrs: Attrs{"href": "https://u.example/1", "title": nil}}
+	strong := Mark{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}}
+	emphasis := Mark{Type: "emphasis", Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some("*")}}}
+	link := Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://u.example/1"), Title: Null[string]()}}}
 	text := func(value string, marks ...Mark) *Node {
 		sortMarks(marks)
 		return &Node{Type: "text", Text: value, Marks: marks}
