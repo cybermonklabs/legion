@@ -55,8 +55,8 @@ type heldRig struct {
 	logger *logging.Logger
 }
 
-// newHeldRig is a held rig whose store opens with options (openStore), on the real clock unless
-// they name another (WithClock).
+// newHeldRig is a held rig whose store opens with options (openStore), on openStore's test clock
+// (testStoreClock) unless they name another (WithClock).
 func newHeldRig(t *testing.T, options ...Option) *heldRig {
 	t.Helper()
 	conn, cleanup := connectNATS(t)

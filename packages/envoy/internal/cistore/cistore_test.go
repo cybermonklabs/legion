@@ -32,8 +32,9 @@ func connectNATS(t testing.TB) (*natsgo.Conn, func()) {
 	return conn, conn.Close
 }
 
-// openStore opens the store on conn with the package's own options, then the caller's (WithClock
-// among them), and waits for its cache to be ready.
+// openStore opens the store on conn with the package's own options, a test clock among them
+// (testStoreClock), then the caller's, whose WithClock replaces that clock, and waits for its cache
+// to be ready.
 func openStore(t testing.TB, conn *natsgo.Conn, options ...Option) *Store {
 	t.Helper()
 	return openStoreWithTTL(t, conn, time.Hour, options...)
@@ -42,7 +43,8 @@ func openStore(t testing.TB, conn *natsgo.Conn, options ...Option) *Store {
 // openStoreWithTTL is openStore with the bucket's expiry ttl.
 func openStoreWithTTL(t testing.TB, conn *natsgo.Conn, ttl time.Duration, options ...Option) *Store {
 	t.Helper()
-	st, err := Open(t.Context(), conn, logging.New("test"), append([]Option{WithReplicas(1), WithTTL(ttl)}, options...)...)
+	defaults := []Option{WithReplicas(1), WithTTL(ttl), WithClock(testStoreClock{Clock: clock.Real(), t: t})}
+	st, err := Open(t.Context(), conn, logging.New("test"), append(defaults, options...)...)
 	if err != nil {
 		t.Fatalf("open cistore: %v", err)
 	}
@@ -51,6 +53,37 @@ func openStoreWithTTL(t testing.TB, conn *natsgo.Conn, ttl time.Duration, option
 		t.Fatalf("cache not ready: %v", err)
 	}
 	return st
+}
+
+// testStoreClock is the clock openStore gives a store whose row hands it none, on the real clock,
+// and the one UntilGiveUp gives a listener's store or a writer of the package's external tests: its
+// Clock, but for the one wait a store arms with WithTimeout, a Record's or RecordSuite's record
+// wait (update's RecordWait), which ends only where t's waits give up (testwait.GiveUpAt), and
+// never under -timeout 0. RecordWait bounds the records of a webhook delivery in production,
+// against a bus that never answers; a row that records to set up what it tests does not measure
+// it, and the time a KV call takes there is the loaded machine's, which a 4 s wait would fail the
+// row for. A record a broken hand-over leaves waiting still fails its row, at that give-up
+// (recordFor). The store's other waits stay on its Clock: a write's budget and the backoff
+// between its attempts (write, casState), and the summary loop's grid. A row about the store's own
+// waits hands the store its own WithClock, which replaces this one.
+type testStoreClock struct {
+	clock.Clock
+	t testing.TB
+}
+
+// WithTimeout is ctx ended where t's waits give up, whatever d is.
+func (c testStoreClock) WithTimeout(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+	if giveUp, bounded := testwait.GiveUpAt(c.t); bounded {
+		return context.WithDeadline(ctx, giveUp)
+	}
+	return context.WithCancel(ctx)
+}
+
+// UntilGiveUp is the clock of a store or a writer (WithClock, WithWriterClock) that an external
+// test of the package opens without measuring its waits: c, but for its record wait, which ends
+// where t's waits give up (testStoreClock).
+func UntilGiveUp(t testing.TB, c clock.Clock) clock.Clock {
+	return testStoreClock{Clock: c, t: t}
 }
 
 // standingFake is a fake clock for a row's stores (WithClock) that stands until the row moves it:

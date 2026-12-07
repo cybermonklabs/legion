@@ -249,11 +249,14 @@ func newHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOptio
 // by, or h.reconciler.now where a test advances the reconciler's clock past ciClock), while its
 // pause after a lost compare-and-swap runs on the real clock, a few milliseconds of the pass that
 // makes it: on ciClock it would end only when driveLoop moved it, and a pass a test runs with
-// nothing driving the loop would wait for ever on a race it lost.
+// nothing driving the loop would wait for ever on a race it lost. Its record wait (cistore's
+// RecordWait) ends where the test's waits give up (recordsUntilGiveUp), as ciClock would hold it
+// for ever and the real clock would end it at 4 s of a loaded machine; the pass's own bound still
+// ends it first wherever a test bounds the pass.
 func (h *harness) openWriter(now func() time.Time, watchOptions ...kvwatch.Option) func() (Writer, error) {
 	requests := cistore.NewVerifyWatch(logging.New("writer"), watchOptions...)
 	h.t.Cleanup(func() { requests.End(h.natsGiveUp) })
-	stamps := cistore.WithWriterClock(clocktest.WithNow(clock.Real(), now))
+	stamps := cistore.WithWriterClock(recordsUntilGiveUp{Clock: clocktest.WithNow(clock.Real(), now), t: h.t})
 	return func() (Writer, error) {
 		writer, err := cistore.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests, stamps)
 		if err != nil {
@@ -261,6 +264,24 @@ func (h *harness) openWriter(now func() time.Time, watchOptions ...kvwatch.Optio
 		}
 		return writer, nil
 	}
+}
+
+// recordsUntilGiveUp is the clock of the harness's writer (openWriter): its Clock, but for the one
+// wait a writer arms with WithTimeout, a record's RecordWait (cistore's update), which ends where
+// t's waits give up (testwait.GiveUpAt), and never under -timeout 0. RecordWait bounds a record
+// in production against a bus that never answers; the passes' records here set up what a test
+// asserts, and a KV call takes the machine's time.
+type recordsUntilGiveUp struct {
+	clock.Clock
+	t testing.TB
+}
+
+// WithTimeout is ctx ended where t's waits give up, whatever d is.
+func (c recordsUntilGiveUp) WithTimeout(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+	if giveUp, bounded := testwait.GiveUpAt(c.t); bounded {
+		return context.WithDeadline(ctx, giveUp)
+	}
+	return context.WithCancel(ctx)
 }
 
 // boundByTheTest gives the pass a fake clock. The test ends its deadline at a held read or write,
