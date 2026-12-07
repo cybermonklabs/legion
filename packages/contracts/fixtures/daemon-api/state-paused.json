@@ -1141,7 +1141,10 @@
       "treeMovedAt": "2126-09-22T08:36:09Z",
       "quietHours": 0.7002777777777778,
       "startWaitsForPod": [
-        "checker"
+        {
+          "role": "checker",
+          "token": "legion-legion-legion-240-checker"
+        }
       ]
     },
     "LEGION-241": {

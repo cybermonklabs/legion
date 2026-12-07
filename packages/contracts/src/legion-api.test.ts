@@ -1393,13 +1393,14 @@ test("the phase lists are the daemon's, with awaiting_person after admitted and 
 
 // A step of a role of the deployment runs as the phase `step`, and the issue names the role that
 // works it, `stepRole`, at `step` and while a hold keeps it out of that step. An issue whose pod
-// was built before that role names it in `startWaitsForPod` (the deployment-role-steps entry) and
+// was built before that role names it, with the claim the start acts on, in `startWaitsForPod`
+// (the deployment-role-steps entry, and the start-wait-token entry for its token) and
 // holds no claim of it; a held issue keeps the failed claim of that role as its worker.
 test("the state golden carries an issue at step and the role of the deployment that works it", () => {
   const state = LegionStateResponse.parse(fixture("state.json"));
   const atStep = state.issues["LEGION-240"];
   expect([atStep?.phase, atStep?.stepRole]).toEqual(["step", "checker"]);
-  expect(atStep?.startWaitsForPod).toEqual(["checker"]);
+  expect(atStep?.startWaitsForPod).toEqual([{ role: "checker", token: "legion-legion-legion-240-checker" }]);
   expect(Object.keys(atStep?.workers ?? {})).toEqual([]);
   const held = state.issues["LEGION-241"];
   expect([held?.phase, held?.heldFrom, held?.stepRole]).toEqual(["held", "step", "checker"]);
