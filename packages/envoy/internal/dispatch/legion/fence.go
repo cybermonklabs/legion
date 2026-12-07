@@ -44,13 +44,11 @@ const (
 	// an older epoch. A transaction lock: it ends with the transaction, and it writes nothing to the
 	// heap. A writer takes it after each lock it holds before its commit, and after it only the locks
 	// its own commit takes: its key's row of request_keys for the commit mark, and the locks its
-	// deferred constraint triggers take at its COMMIT, which no request statement takes before its
-	// commit: row locks of rows only those triggers and the background fills write, and the advisory
-	// lock priority_members_lock(), shared or exclusive, which the fills' batches take too
-	// (.dispatch/architecture/dispatch-store.md gives each). A raise holds none of them and waits for
-	// none of them; it can wait behind a writer that holds the gate while that writer waits for one
-	// of them, up to RaiseLockTimeout. Two projects whose keys hash to one value share a gate, and
-	// wait only on each other's raise.
+	// deferred constraint triggers take at its COMMIT. Those conflict with no lock that a writer
+	// waiting at the gate or a raise holds (.dispatch/architecture/dispatch-store.md gives each), so
+	// a raise waits for none of them; it can wait behind a writer that holds the gate while that
+	// writer waits for one of them, up to RaiseLockTimeout. Two projects whose keys hash to one value
+	// share a gate, and wait only on each other's raise.
 	FenceGateNamespace int32 = 0x46454E43
 	// FenceActivationNamespace and FenceActivationKey are the two keys of the fence's activation
 	// lock ("FENA", 0): a raise takes it shared before it reads the registry for a process of a

@@ -152,8 +152,7 @@ type issueRoleHolders struct {
 // of an issue, while an explicit [] is the publication of an issue where no session holds a role.
 // ExpectedRevision is the revision of the fold the write replaces, as a read answered it. It is a
 // pointer, so a body that names no revision differs from one that names 0: a write that names none
-// replaces the set whatever its revision, as every write did before the revision
-// (putIssueRoleHoldersFrom).
+// replaces the set whatever its revision (putIssueRoleHoldersFrom).
 type issueRoleHoldersInput struct {
 	Holders          *[]issueRoleHolder `json:"holders" required:"true"`
 	ExpectedRevision *int64             `json:"expected_revision" minimum:"0"`
@@ -579,7 +578,7 @@ func foldRoleHolders(records []issueRoleHolderSetRecord) []issueRoleHolderRecord
 // before its first write, as writeIssue compares expected_sequence: at another revision it answers
 // 409 ROLE_HOLDERS_CHANGED and writes nothing, also where its pairs are the stored ones. So of two
 // writes that read one revision, the one that takes the lock second is refused, where a write that
-// names no revision stores the set of the one that finishes last, as before the revision. The
+// names no revision stores the set of the one that finishes last. The
 // answer's revision is the one the write leaves: the revision it read, one more where its fold's
 // pairs differ from the fold it replaced, since the triggers raise it then and only then.
 //

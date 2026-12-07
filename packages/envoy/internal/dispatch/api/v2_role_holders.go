@@ -32,11 +32,13 @@ import (
 const issueRoleHoldersText = "holders, Legion's six roles in workflow order and then each role the " +
 	"deployment defines by name, [] when no session holds a role"
 
-// issueRoleHolderRevisionText is what the role-holder-set routes' descriptions say of the revision
-// they answer beside the set (issueRoleHolders.Revision).
-const issueRoleHolderRevisionText = "revision, the set's revision: 0 for a set that no write changed, and one " +
-	"more for each write that changed its pairs since, a write of an earlier build of Dispatch included, " +
-	"while no other write moves it"
+// issueRoleHolderRevisionText is what the descriptions of the per-role set's routes (/api/v1's
+// role-holders and /api/v2's role-holder-set) say of the revision they answer beside the fold
+// (issueRoleHolders.Revision).
+const issueRoleHolderRevisionText = "revision, the fold's revision: 0 for a fold that no write changed, and " +
+	"one more for each write that changed its pairs since, through any route and from any build; while a " +
+	"build of Dispatch that rewrites every pair on each write serves beside this one, its write of the " +
+	"stored pairs raises the revision by one too"
 
 // putIssueRoleHoldersV2 answers PUT /api/v2/issues/{key}/role-holder-set: the /api/v2 successor of
 // the /api/v1 publication, one session per role and no claim, which the release before serves too,
