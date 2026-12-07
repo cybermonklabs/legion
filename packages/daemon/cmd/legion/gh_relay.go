@@ -243,7 +243,14 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		reservation.finish(0)
 		panic(http.ErrAbortHandler)
 	}
+	// The controller's journal records the attempt before it is sent and its answer's headers as
+	// they arrive, the upstream status itself: a 304 the cache answers gh with its stored 200
+	// for is recorded as the 304 GitHub sent. With no unit, journaled is nil and records nothing.
+	journaled := r.owner.call.journal.start("gh", upstream.Method, upstream.URL)
 	response, err := r.transport.RoundTrip(upstream)
+	if err == nil {
+		journaled.answered(time.Now(), response.StatusCode, response.Header)
+	}
 	status := 0
 	if response != nil {
 		status = response.StatusCode

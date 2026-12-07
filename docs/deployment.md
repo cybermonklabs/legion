@@ -409,6 +409,42 @@ A call that runs longer writes a line every 50 seconds while gh runs, with `fina
 Each line counts only what no earlier successful line carried, so their sum counts each request once.
 `unwritten` counts earlier lines the log did not take within two seconds.
 
+The controller's request journal (`legion gh-journal`, `packages/daemon/cmd/legion/gh_journal.go`) records every GitHub request of one reconciliation unit, so a reading can count the controller's use and see a missing observation.
+Only the controller's procedure runs it, and every one of its commands is hidden from help.
+`legion gh-journal open --unit <id> --session <controller-session> --trigger <startup|tick|event> --producer <revision> [--subject <owner>/<repo>#<n>] [--reconcile <list unit id>]` registers the unit before its first request and prints its ID.
+A unit ID is letters, digits, `.`, `_` and `-`, starts with a letter or a digit and is at most 128 bytes; an ID already registered is refused with exit 1, and a malformed flag with exit 2.
+`--subject` names the one pull request a unit works, and `--trigger event` needs it; a reconcile's list unit has none.
+`--reconcile` names the list unit of a reconcile that opened this unit of one pull request, and needs `--subject`.
+Each unit is a directory, `$XDG_STATE_HOME/legion-gh-journal/<unit>`, or under `$HOME/.local/state` when XDG_STATE_HOME is unset, of mode 0700.
+It holds `journal.jsonl`, the records; `seq`, the unit's last request sequence number; `unacknowledged`, the ID of each record the recorder could not write; and `.lock`, the file every writer of the unit takes a `flock` on, which makes the sequence atomic across processes.
+`legion gh-journal path --unit <id>` prints the journal's path, which the controller publishes.
+
+With `LEGION_GH_JOURNAL_UNIT` naming a registered unit, `legion gh`'s relay appends a `request_start` record before each upstream attempt and a `response` record when that attempt's headers arrive.
+Each page of a paginated call, each retry and each redirect gh follows is an attempt of its own, with a sequence number of its own.
+A 304 revalidation records the 304 GitHub sent, though the relay answers gh with its stored 200; an answer from gh's own `--cache` sends no request and records nothing.
+An attempt with no answer, such as a refused connection, has a start and no response.
+With the variable unset, or naming no registered unit, the call records nothing and runs as it does without it.
+`legion gh-journal curl --unit <id> -- <curl arguments>` runs one `curl` as `curl -q --suppress-connect-headers -D <file> <curl arguments>`, its header file in a private directory under `/tmp`, removed when curl ends.
+It records the start before curl runs and, from the last status line of that file and the headers after it, the response once curl ends, and exits with curl's status.
+It reads the method and the one URL from curl's arguments, and refuses, with exit 2 and before curl runs, arguments that name no URL or more than one, a URL curl would glob without `-g`, and the options that could make more than one request or none, send the headers elsewhere or change the route: `-L`/`--location`, `--location-trusted`, `--retry`, `--retry-all-errors`, `--retry-connrefused`, `--retry-delay`, `--retry-max-time`, `-K`/`--config`, `-:`/`--next`, `-Z`/`--parallel`, `--parallel-immediate`, `-D`/`--dump-header`, `-G`/`--get`, `--request-target`, `--url-query`, `-h`/`--help`, `-M`/`--manual`, `-V`/`--version` and every `--expand-*`.
+It reads no other argument's value, so a token curl takes from its arguments, its standard input or its environment, as under `agent-secrets GITHUB_WRITE`, reaches curl alone.
+`legion gh-journal close --unit <id>` appends the unit's close once.
+
+Every record is one JSON line of fewer than 4,096 bytes, written whole in one write, in RFC 8785 canonical form, and holds every key below, `null` where its kind has no value.
+Each integer is a canonical decimal string, and each time is UTC with exactly six fractional digits, as contract v9 of the API record contract normalizes them.
+`schema_version` is `"1"`; `observation_id` is `<unit>/open`, `<unit>/<seq>/start`, `<unit>/<seq>/response`, `<unit>/close` or `<unit>/error/<nanoseconds>.<pid>`; `kind` is `unit_open`, `request_start`, `response`, `unit_close` or `collection_error`; and `unit_id` is the unit's ID.
+`unit_open` sets `session`, `trigger`, `producer_revision`, `unit_started_at` and, where given, `subject` and `reconcile_unit`.
+`request_start` sets `client` (`gh` or `curl`), `request_seq`, `method`, `api_host`, `route` and `request_started_at`; `route` is the request's path and its query's keys, never a query value.
+`response` sets the same and `response_at`, `status`, `github_request_id` (`x-github-request-id`), `rate_limit`, `rate_remaining`, `rate_used`, `rate_reset` and `rate_resource` (the `x-ratelimit-*` headers); a header GitHub did not send, or one that is no integer where an integer is read, is `null`.
+`unit_close` sets `summary` to `expected_request_count` (the last sequence number), `response_count`, `last_request_seq`, `observation_digest` and `unacknowledged_ids`.
+The digest is the lowercase hexadecimal SHA-256 of the RFC 8785 array of every record before the close, deduplicated by `observation_id` and ordered by it in UTF-8 byte order.
+`unacknowledged_ids` lists, in UTF-8 byte order, each ID the `unacknowledged` file names and the start of each numbered request the journal lacks.
+A journal holding two different records under one ID is refused by `close`, with exit 1 and no close.
+A record the recorder cannot write, one too long for one write included, never changes or fails the request: its ID goes to `unacknowledged`, and a `collection_error` whose `summary` names it (`failed_observation_id`) and the reason (`reason`) takes its place.
+A request that got no sequence number lists its `collection_error`'s own ID instead.
+A unit is complete only with its close and an empty `unacknowledged_ids`; a unit registered and never closed stays registered and incomplete.
+No record holds a token, a cookie, a request body or an answer body.
+
 Under a set `GH_TOKEN` or `GITHUB_TOKEN`, `legion gh` runs these calls and refuses every other one:
 the leak guard's own two visibility reads, each exactly for the repository `PUBLIC_LEAK_CHECK_VISIBILITY_READ` names, with that token;
 the shared check's own visibility read, which `legion gh` answers itself with the guard's read;
