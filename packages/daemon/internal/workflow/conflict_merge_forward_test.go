@@ -2254,8 +2254,9 @@ func TestAMergeForwardAsksTheAgentOfTheTasksImplementationStep(t *testing.T) {
 // plan defines of the type implementation, key a's agent ran the coder's step and runs the
 // tester's, so the ask made in testing (asksWhereItStands) is the coder's and reaches that agent's
 // claim alone. The ready of its launch 2 names the role of its step now, the tester, which is
-// neither the implementer, nor the merger, nor a role of the deployment: that launch is asked the
-// merge again, and held by nothing.
+// neither the implementer, nor the merger, nor a role of the deployment, and that agent's claim,
+// which is not the tester's own token (intake.ClaimReady.Claim, as the daemon's sources write it
+// through intake.NamedClaim): that launch is asked the merge again, and held by nothing.
 func TestAKeyedAgentOfAPlansRoleIsAskedAgainAtTheReadyOfALegionRolesStep(t *testing.T) {
 	t.Parallel()
 	coder := claim.Token(treeRoleToken(t, "LEGION-208", "coder"))
@@ -2275,7 +2276,7 @@ func TestAKeyedAgentOfAPlansRoleIsAskedAgainAtTheReadyOfALegionRolesStep(t *test
 	}
 	asksDelivered(t, pool, 1)
 	before := len(mergeForwardMessages(t, pool))
-	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleTester, Launch: 2})
+	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleTester, Claim: coder, Launch: 2})
 	if got, want := mergeForwardMessages(t, pool)[before:], []record.MergeForwardMessage{sentAgain(asked, 2)}; !reflect.DeepEqual(got, want) {
 		t.Errorf("the ready of launch 2 of the tester's step's claim queued %+v, want %+v", got, want)
 	}

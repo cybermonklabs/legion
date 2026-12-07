@@ -219,9 +219,10 @@ func TestTheFenceOfATasksCompletionReadsTheAgentsOfItsOwnSteps(t *testing.T) {
 }
 
 // A merge forward asked of the merger in merging while task c's pull request still holds an
-// unlanded implementer ask withdraws that ask and tells task c's own implementer agent impl-c
-// (mergeForward's withdrawn-implementer recipient), while the implementer's phases row now names
-// task a's impl-a.
+// unlanded implementer ask, made at c's implementer step (ownTaskAsk of implementing, marked
+// record.MergeForward.Own) and so owed no more in merging, withdraws that ask and tells task c's own
+// implementer agent impl-c (mergeForward's withdrawn-implementer recipient), while the
+// implementer's phases row now names task a's impl-a.
 //
 // The fault it catches is mergeForward's withdrawn-implementer recipient carrying no claim (its
 // control: merge_forward.go's withdrawnBy recipient passing claim: "", which addressRoles then
