@@ -225,9 +225,8 @@ const fallbackSyntax = "`*_~[](){}<>#|\\!:=&\"$^@"
 var blockMarker = regexp.MustCompile(`^(?:[-*+]|\d+[.)]|>)\s+`)
 
 // fallbackCandidates are the sentences of text an anchor can fall back to, in text order: plain
-// text of 20 to 200 bytes outside code blocks (text.CodeBlockLines, read over the whole text
-// before the front matter is read), front matter and directive blocks,
-// starting with a letter, holding no markdown syntax character, tab or double blank, and
+// text of 20 to 200 bytes outside code blocks (text.CodeBlockLines), front matter and directive
+// blocks, starting with a letter, holding no markdown syntax character, tab or double blank, and
 // occurring exactly once in the text.
 func fallbackCandidates(text string) []string {
 	var out []string

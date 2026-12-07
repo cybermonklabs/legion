@@ -278,8 +278,8 @@ func padOverhead(baseLen int) int {
 var atxHeading = regexp.MustCompile(`^#{1,6} `)
 
 // sectionStarts are the offsets in text where a removable run may start or end: 0 and each ATX
-// heading line that follows a blank line outside code blocks (text.CodeBlockLines, read over the
-// whole text, a front matter's lines included) and directive blocks.
+// heading line that follows a blank line outside code blocks (text.CodeBlockLines) and directive
+// blocks.
 func sectionStarts(text string) []int {
 	starts := []int{0}
 	code := dispatchtext.CodeBlockLines(text)

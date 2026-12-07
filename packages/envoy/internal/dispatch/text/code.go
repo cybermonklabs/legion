@@ -218,19 +218,20 @@ func CodeRanges(body string) []CodeRange {
 }
 
 // CodeBlockLines reports, for each line of body as strings.Split cuts it at its line feeds,
-// whether a fenced or an indented code block of codeRanges holds the line's start: the one reading
+// whether a fenced or an indented code block of codeBlocks holds the line's start: the one reading
 // of which lines are code for a reader that scans a body line by line, the pre-mortem's headings
-// (api's parsePremortem) and the load test's replay scanners among them. A fence's own lines are
-// its block's. The ranges are in order and never overlap, so one walk over them answers every line.
+// (api's parsePremortem) and the load test's replay scanners among them. It reads the body whole,
+// a front matter's lines like any other lines, and a fence's own lines are its block's. The blocks
+// are in order and never overlap, so one walk over them answers every line.
 func CodeBlockLines(body string) []bool {
-	ranges := codeRanges(body)
+	blocks, _, _ := codeBlocks(body)
 	code := make([]bool, 0, strings.Count(body, "\n")+1)
 	block := 0
 	for start := 0; ; {
-		for block < len(ranges) && (!ranges[block].block || ranges[block].end <= start) {
+		for block < len(blocks) && blocks[block].end <= start {
 			block++
 		}
-		code = append(code, block < len(ranges) && ranges[block].start <= start)
+		code = append(code, block < len(blocks) && blocks[block].start <= start)
 		end := strings.IndexByte(body[start:], '\n')
 		if end < 0 {
 			return code
