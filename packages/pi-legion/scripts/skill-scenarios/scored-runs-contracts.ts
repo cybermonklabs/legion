@@ -371,6 +371,8 @@ const ReplayRecords = z.strictObject({
   brokenPointers: z.array(BrokenPointer),
   uncheckedFilings: count,
   uncheckedCheckBlockWrites: count,
+  /** Answered writes whose body the parser read without its route's input type (untypedBody). */
+  untypedBodyWrites: count,
   capturedBlockReads: count,
 });
 
