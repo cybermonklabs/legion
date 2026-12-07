@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// roleHoldersPublishVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
-const roleHoldersPublishVersion = 20261116165926
-
 // 20261116165926's partial index holds one role-holders publish row per issue
 // (record.RoleHoldersPublish), which is what lets the enqueue make the pending row due again rather
 // than queue beside it (EnqueueRoleHolders). It holds this kind's rows alone, so another issue's
@@ -17,15 +13,11 @@ const roleHoldersPublishVersion = 20261116165926
 func TestTheOutboxHoldsOneRoleHoldersPublishOfAnIssueWith20261116165926(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := emptyStore(t)
-	migrateThrough(t, store, roleHoldersPublishVersion-1)
+	store := migratedStore(t)
 	queue := func(kind, issue string) error {
 		_, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ($1, $2, '{}', 0, now(), '')`, kind, issue)
 		return err
-	}
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the role-holders publish kind: %v", err)
 	}
 	for _, kind := range []string{"role_holders_publish", "notice"} {
 		if err := queue(kind, "LEGION-208"); err != nil {

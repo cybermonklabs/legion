@@ -16,7 +16,7 @@ import (
 var (
 	// errNotOneSection is why headingOf refuses a reading: no heading of the section's text stands
 	// outside a fenced block, or more than one does, so the section is no one section.
-	errNotOneSection = errors.New("no one heading of it stands outside a fenced block, so its anchor names no one section")
+	errNotOneSection = errors.New("no one heading of it stands outside a fenced block, so it names no one section")
 	// errSectionPages is why sectionPage refuses a heading: more than one page holds it.
 	errSectionPages = errors.New("more than one page holds it, so its words name no one section")
 )

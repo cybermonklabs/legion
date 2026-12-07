@@ -2,9 +2,9 @@ package textcheck
 
 // internal/store's step_variant_way_back_test.go reads only the copy in its own directory, so it
 // has no line; this file holds that copy to the guide, in the text-check job.
-//ci:reads docs/kubernetes.md wayBackBlockOfTheGuide reads it under ../../../.. (shippedText) for TestTheStepVariantWayBackExtractIsTheGuidesBlock
-//ci:reads docs/rollbacks/*.md wayBackBlockOfTheGuide reads them under ../../../.. (shippedPages) for TestTheStepVariantWayBackExtractIsTheGuidesBlock
-//ci:reads packages/daemon/internal/store/step_variant_way_back_extract.txt quotedBody reads it as ../store/step_variant_way_back_extract.txt (readExtract) for TestTheStepVariantWayBackExtractIsTheGuidesBlock, the committed copy it holds the guide's block to
+//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestTheStepVariantWayBackExtractIsTheGuidesBlock (`packages/daemon/internal/textcheck/way_back_doc_test.go#assertTheExtractIsTheGuidesBlock`, through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
+//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for TestTheStepVariantWayBackExtractIsTheGuidesBlock (`packages/daemon/internal/textcheck/way_back_doc_test.go#assertTheExtractIsTheGuidesBlock`, through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
+//ci:reads packages/daemon/internal/store/step_variant_way_back_extract.txt `packages/daemon/internal/textcheck/waiting_line_texts_test.go#readExtract` reads it as ../store/step_variant_way_back_extract.txt for `packages/daemon/internal/textcheck/way_back_doc_test.go#assertTheExtractIsTheGuidesBlock`, the committed copy it holds the guide's block to (`packages/daemon/internal/textcheck/waiting_line_texts_test.go#quotedBody`)
 
 import "testing"
 
@@ -14,7 +14,7 @@ import "testing"
 // TestTheStepVariantWayBackLeavesWhatTheReleaseBeforeReads runs the copy beside it,
 // step_variant_way_back_extract.txt, over queued rows and kept starts; this test holds that copy
 // to the guide's block, so the block an operator runs is the block that test proves. The split
-// keeps the guide out of the daemon Go lane's filter, as way_back_doc_test.go does.
+// keeps the guide out of the daemon Go lane's filter.
 const (
 	// stepVariantWayBackExtract is the copy, read from the package whose test runs it.
 	stepVariantWayBackExtract = "../store/step_variant_way_back_extract.txt"
@@ -29,16 +29,5 @@ const (
 // fails here: a line changed in the guide and not in the copy would otherwise never reach the test
 // that runs the copy.
 func TestTheStepVariantWayBackExtractIsTheGuidesBlock(t *testing.T) {
-	copied := quotedBody(t, stepVariantWayBackExtract)
-	if copied == "" {
-		t.Fatalf("%s carries nothing under its `#` header: internal/store's test of the way back has no "+
-			"copy of the guide's block to run", stepVariantWayBackExtract)
-	}
-	guide, page := wayBackBlockOfTheGuide(t, stepVariantWayBackSection, stepVariantWayBackMark, stepVariantWayBackExtract)
-	if copied == guide {
-		return
-	}
-	t.Errorf("%s and %s's way back disagree:\n%s"+
-		"internal/store's test runs the copy and an operator the guide's block; change them in one commit",
-		stepVariantWayBackExtract, page, wayBackBlockDifference("the extract", copied, guide))
+	assertTheExtractIsTheGuidesBlock(t, stepVariantWayBackExtract, stepVariantWayBackSection, stepVariantWayBackMark)
 }

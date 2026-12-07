@@ -38,6 +38,10 @@ func queueOnIssues(t *testing.T, store *Store, from int, kinds []string) {
 	}
 }
 
+// pendingRows reads every row of the outbox whole, each field as text, in the order of its ids: a
+// row that comes through a migration or a way back whole reads the same before and after it.
+const pendingRows = `select row(id, kind, issue, payload, attempts, next_at, last_error)::text from outbox order by id`
+
 // 20261207062440 drops the foreign key outbox_kind_fkey and then the table outbox_kinds, so the
 // constants of record.OutboxKind are the one list of the outbox's kinds and a new kind needs no
 // migration. The store is migrated through every version below it, where the key refuses a row of
@@ -59,7 +63,6 @@ func TestTheOutboxTakesTheKindsOfTheConstantsOnceTheTableOfKindsGoes(t *testing.
 		t.Fatal("outbox_kinds below the migration holds no kind, so no pending row tests the migration")
 	}
 	queueOnIssues(t, store, 300, held)
-	const pendingRows = `select row(id, kind, issue, payload, attempts, next_at, last_error)::text from outbox order by id`
 	before := rowsAsText(t, store, pendingRows)
 
 	migrateThrough(t, store, dropOutboxKindsVersion)
@@ -69,8 +72,7 @@ func TestTheOutboxTakesTheKindsOfTheConstantsOnceTheTableOfKindsGoes(t *testing.
 	if tableExists(t, store, "outbox_kinds") {
 		t.Fatal("the table outbox_kinds stands after the migration, want it dropped")
 	}
-	const key = `select count(*)::text from pg_constraint where conrelid = 'outbox'::regclass and conname = $1`
-	if got := rowsAsText(t, store, key, outboxKindKey); !slices.Equal(got, []string{"0"}) {
+	if got := rowsAsText(t, store, outboxConstraintCount, outboxKindKey); !slices.Equal(got, []string{"0"}) {
 		t.Fatalf("the foreign key %s after the migration = %v constraints, want none", outboxKindKey, got)
 	}
 	var constants []string
@@ -111,8 +113,7 @@ func TestTheWayBackOfTheDropOfOutboxKindsPutsTheTableAndTheKeyBack(t *testing.T)
 	migrateThrough(t, store, dropOutboxKindsVersion)
 	fresh := schemaShape(t, store)
 	queueOnIssues(t, store, 300, releasedKinds)
-	const queued = `select row(id, kind, issue, payload, attempts, next_at, last_error)::text from outbox order by id`
-	rows := rowsAsText(t, store, queued)
+	rows := rowsAsText(t, store, pendingRows)
 
 	block := wayBackOf(t, dropOutboxKindsVersion, dropOutboxKindsRelease)
 	lines := strings.Split(strings.TrimSpace(block), "\n")
@@ -144,7 +145,7 @@ func TestTheWayBackOfTheDropOfOutboxKindsPutsTheTableAndTheKeyBack(t *testing.T)
 			t.Fatalf("the store after run %d of the way back is not the store the release before migrated:\nit holds besides: %q\nit lacks: %q",
 				run, extra, missing)
 		}
-		if got := rowsAsText(t, store, queued); !slices.Equal(got, rows) {
+		if got := rowsAsText(t, store, pendingRows); !slices.Equal(got, rows) {
 			t.Fatalf("the queued rows after run %d of the way back = %v, want every row kept: %v", run, got, rows)
 		}
 		if err := queueRowOfKind(store, laterReleasesKind); !refusedForItsKind(err) {
@@ -161,7 +162,7 @@ func TestTheWayBackOfTheDropOfOutboxKindsPutsTheTableAndTheKeyBack(t *testing.T)
 		extra, missing := shapeDiff(got, fresh)
 		t.Fatalf("the store after the roll forward is not the store the migration left:\nit holds besides: %q\nit lacks: %q", extra, missing)
 	}
-	if got := rowsAsText(t, store, queued); !slices.Equal(got, rows) {
+	if got := rowsAsText(t, store, pendingRows); !slices.Equal(got, rows) {
 		t.Fatalf("the queued rows after the roll forward = %v, want every row kept: %v", got, rows)
 	}
 }

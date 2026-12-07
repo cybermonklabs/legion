@@ -21,7 +21,7 @@ const planRecordKindVersion = 20261117023932
 
 // planRatingsRelease names the release whose way back the header of planRecordKindVersion
 // (20261117023932_outbox_kinds_with_the_plan_record) carries, as a failure to read that block
-// names it. This file reads the header alone.
+// names it.
 const planRatingsRelease = "the release that rates each plan"
 
 // rollingBackProject is what the way back's two deletes name the project that rolls back by, and

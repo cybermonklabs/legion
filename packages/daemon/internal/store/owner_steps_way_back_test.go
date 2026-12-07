@@ -17,8 +17,7 @@ import (
 
 // ownerStepsMigration is the migration whose header carries the way back of the release whose
 // owner's plan picks the steps, ownerStepsVersion its version and ownerStepsRelease the release a
-// failure to read its block names. This file reads the header alone (wayBackOf), as the plan
-// ratings' test does.
+// failure to read its block names.
 const (
 	ownerStepsMigration = "20261117034837_issue_plans.up.sql"
 	ownerStepsVersion   = 20261117034837

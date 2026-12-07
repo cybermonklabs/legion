@@ -99,7 +99,7 @@ func assertTheExtractIsTheGuidesBlock(t *testing.T, extract, heading, mark strin
 		return
 	}
 	t.Errorf("%s and %s's way back disagree:\n%sthe store's test runs the copy and an operator the guide's block; change them in one commit",
-		extract, page, wayBackBlockDifference("the extract", copied, guide))
+		extract, page, wayBackBlockDifference(copied, guide))
 }
 
 // wayBackBlockOfTheGuide is a way back as the pages the repository ships carry it (shippedPages,
@@ -301,7 +301,7 @@ func TestAWayBackIsReadFromThePageThatHoldsItsSection(t *testing.T) {
 		block   = "select 1;\n" + mark
 		section = "#### " + heading + "\n\nRun this:\n\n```sql\n" + block + "\n```\n"
 		other   = "#### Rolling back a release\n\nNothing to run.\n"
-		entry   = "20990101000001_recorded touches none of the six, so the block holds over it.\n\n"
+		entry   = "A rollback past 20990101000001_recorded takes the steps below.\n\n"
 	)
 	file := rollbackFile("20990101000001_recorded")
 	for _, tc := range []struct {
@@ -375,26 +375,24 @@ func shipPages(t *testing.T, pages map[string]string) {
 	t.Chdir(here)
 }
 
-// wayBackBlockDifference renders the lines other, the text label names, and the guide's block
+// wayBackBlockDifference renders the lines extract, a committed copy, and the guide's block
 // disagree on, each with its number inside the block, so a failing run names the edit to make
 // rather than two blocks to compare by eye.
-func wayBackBlockDifference(label, other, guide string) string {
-	otherLines, guideLines := strings.Split(other, "\n"), strings.Split(guide, "\n")
-	width := max(len(label), len("the guide")) + len(":")
+func wayBackBlockDifference(extract, guide string) string {
+	extractLines, guideLines := strings.Split(extract, "\n"), strings.Split(guide, "\n")
 	var difference strings.Builder
-	for i := range max(len(otherLines), len(guideLines)) {
-		otherLine, guideLine := "", ""
-		if i < len(otherLines) {
-			otherLine = otherLines[i]
+	for i := range max(len(extractLines), len(guideLines)) {
+		extractLine, guideLine := "", ""
+		if i < len(extractLines) {
+			extractLine = extractLines[i]
 		}
 		if i < len(guideLines) {
 			guideLine = guideLines[i]
 		}
-		if otherLine == guideLine {
+		if extractLine == guideLine {
 			continue
 		}
-		fmt.Fprintf(&difference, "line %d:\n\t%-*s %q\n\t%-*s %q\n", i+1, width, label+":", otherLine, width,
-			"the guide:", guideLine)
+		fmt.Fprintf(&difference, "line %d:\n\tthe extract: %q\n\tthe guide:   %q\n", i+1, extractLine, guideLine)
 	}
 	return difference.String()
 }

@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"fmt"
 	"reflect"
 	"testing"
 )
@@ -22,15 +21,7 @@ func TestTheRowsTheReleaseBeforeLeftComeWholeThroughTheStepRecordsKindList(t *te
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, stepRecordKindVersion-1)
-	// The pending rows, whole: each field the release before wrote, as text.
-	const pendingRows = `select row(id, kind, issue, payload, attempts, next_at, last_error)::text from outbox order by id`
-	for i, kind := range []string{"role_holders_publish", "merge_queue_removal", "merge_queue_read", "update_ask", "supervise", "dispatch_status"} {
-		if _, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ($1, $2, jsonb_build_object('pending', $1::text), $3, now() + make_interval(mins => $3), $4)`,
-			kind, fmt.Sprintf("LEGION-%d", 300+i), i, fmt.Sprintf("attempt %d failed", i)); err != nil {
-			t.Fatalf("queue a pending %s row under the release before: %v", kind, err)
-		}
-	}
+	queueOnIssues(t, store, 300, []string{"role_holders_publish", "merge_queue_removal", "merge_queue_read", "update_ask", "supervise", "dispatch_status"})
 	before := rowsAsText(t, store, pendingRows)
 	if len(before) != 6 {
 		t.Fatalf("the outbox holds %d rows before the migration, want the six pending rows of the release before", len(before))

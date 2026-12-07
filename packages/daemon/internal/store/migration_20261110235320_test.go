@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// designGatesPublishVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
-const designGatesPublishVersion = 20261110235320
-
 // 20261110235320's partial index holds one design-gates publish row per issue
 // (record.DesignGatesPublish, which writes the documents an issue's design-gate steps record onto
 // its Dispatch row), which is what lets the enqueue replace the pending row's payload rather than
@@ -18,15 +14,11 @@ const designGatesPublishVersion = 20261110235320
 func TestTheOutboxHoldsOneDesignGatesPublishOfAnIssueWith20261110235320(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := emptyStore(t)
-	migrateThrough(t, store, designGatesPublishVersion-1)
+	store := migratedStore(t)
 	queue := func(kind, issue string) error {
 		_, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ($1, $2, '{}', 0, now(), '')`, kind, issue)
 		return err
-	}
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the design-gates publish kind: %v", err)
 	}
 	for _, kind := range []string{"design_gates_publish", "notice"} {
 		if err := queue(kind, "LEGION-208"); err != nil {

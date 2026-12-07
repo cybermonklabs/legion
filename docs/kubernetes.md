@@ -2259,14 +2259,19 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
 
 2. Stop every project's daemon on that database, and keep each stopped until the last step.
 
-3. Run each way back the command printed, one at a time, in that order, each under `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`, with the password in a pgpass file as [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand) says (`PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1`).
+3. Delete the queued rows of each outbox kind that the target release does not know and that no way back takes care of, as "Queued rows of an outbox kind the target release does not know" below says.
+
+4. Where the command printed the way back of `20261204000400_tree_run` and not that of `20261201223437_done_by_checks`, add block A of the way back of `20261201223437_done_by_checks` to what it printed, once for each project, at the place of `20261201223437` in that order, which `select version from schema_version order by applied_at desc, version desc` shows.
+   The release the rollback goes to then holds that migration but none of the code that writes the rows its block A takes out, as [Rolling back the release that closes an issue when its checks pass](#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass) says.
+
+5. Run each way back the command printed, and the block A of step 4 where it applies, one at a time, in that order, each under `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1`, as [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand) says.
    A way back that holds `<PROJECT>` runs once for each project that rolls back, with `<PROJECT>` that project's key: `project` in its `legion.yaml`, the part of each of its issue keys before the hyphen, such as `LEGION`.
    A part that an inner comment marks runs only where that comment says.
    Where a statement fails, `ON_ERROR_STOP` stops `psql` there: fix what the error names, as the paragraphs above that way back say, and run that way back again before the next one.
 
-4. Take the steps of each such release that no migration holds and that come after its ways back, which its section gives, such as a key to take out of `legion.yaml`.
+6. Take the steps of each such release that no migration holds and that come after its ways back, which its section gives, such as a key to take out of `legion.yaml`.
 
-5. Pin the earlier image only then, and start the daemons.
+7. Pin the earlier image only then, and start the daemons.
 
 **What stays recorded.**
 A migration that carries no way back, and one whose way back keeps its version row, stays in `schema_version` after the rollback.
@@ -2274,11 +2279,14 @@ The earlier release's `Migrate` applies only the migrations it holds that the st
 The highest version the store records, which `legion state` reports, can then be one the earlier release does not hold.
 
 **Queued rows of an outbox kind the target release does not know.**
-An outbox kind is a constant of `record.OutboxKind` (`packages/daemon/internal/record/outbox.go`, with the state kinds of `internal/stateevent`) and takes no migration, so no way back deletes the queued rows of a kind that a release after the target added.
+An outbox kind is a constant of `record.OutboxKind` in `packages/daemon/internal/record/outbox.go`, and the three state kinds, `state_change`, `state_admission` and `state_boot`, are constants of `packages/daemon/internal/stateevent/stateevent.go`.
+Up to `20261207062440_drop_outbox_kinds`, a new kind came with a migration that added it to the store's list of kinds, and that migration's header says what a rollback past it does with the kind's queued rows: its way back deletes them where they must go, after it reads them where its section says, such as the pending merge reads that the way back of `20261201223438_merged_new_work` lists before it deletes its `merge_read` rows.
+A kind that a release after `20261207062440_drop_outbox_kinds` added takes no migration, so no way back deletes its queued rows.
 The target release puts such a kind in no outbox lane (`record.LaneKinds`), so it never runs such a row: the row waits through the rollback and runs at the roll forward, when what it tells can be long over.
 The way back of `20261207062440_drop_outbox_kinds` puts back the table `outbox_kinds` with the forty-two kinds it held, and the foreign key from `outbox.kind` to it, which refuses a queued row of any other kind with SQLSTATE 23503, naming the kind, and changes nothing.
-So with every daemon stopped, before the first way back, list the kinds the outbox holds, `select kind, count(*) from outbox group by kind`, and delete the queued rows of each kind that no `OutboxKind` constant of the target release names (`git show <tag>:packages/daemon/internal/record/outbox.go`), `delete from outbox where kind = '<kind>';`.
-In a rollback past `20261207062440_drop_outbox_kinds` those are the kinds its way back's list lacks, and where that way back refuses a row, delete that kind's rows and run it again.
+So with every daemon stopped, before the first way back, list the kinds the outbox holds, `select kind, count(*) from outbox group by kind`, and delete the queued rows of each kind that no `OutboxKind` constant of the target release names (`git show <tag>:packages/daemon/internal/record/outbox.go` and `git show <tag>:packages/daemon/internal/stateevent/stateevent.go`) and that the forty-two kinds of that way back do not hold (the `insert` of the way back in `packages/daemon/internal/store/migrations/20261207062440_drop_outbox_kinds.up.sql`), `delete from outbox where kind = '<kind>';`.
+Leave the rows of each of the forty-two kinds to the ways back: a delete before them would take rows that a way back reads first, such as those merge reads.
+Where the way back of `20261207062440_drop_outbox_kinds` refuses a row all the same, the error names a kind its list lacks: delete that kind's rows and run it again.
 
 ### One daemon of a project on a database
 
@@ -3900,8 +3908,9 @@ A release before `20261201223437` knows no phase `verifying`.
 Every earlier release decodes an outbox row strictly, so it fails a row of a kind, a notice kind or a field it does not know at every attempt (`DisallowUnknownFields` in `record/outbox.go`).
 
 Which ways back a rollback runs, and in what order, follow the release it goes to ([The ways back a rollback runs](#the-ways-back-a-rollback-runs)): a version number does not say which release added a migration, so one below `20261201223437_done_by_checks`, such as `20261201090000_run_retro_beside_merge`, can be one of them.
-This release's way back runs at its place in that order, block A for each project, and block B only where the release the rollback goes to does not hold `20261201223437` either.
-A release that holds `20261201223437` reads every column and value that block B drops, so a rollback to it runs block A alone, at that place, where it undoes a migration below `20261201223437` that the store recorded after it, as the header says; the command prints this way back only where that release does not hold `20261201223437`.
+This release's way back runs at its place in that order, block A for each project and then block B, where the command prints it: in a rollback to a release that does not hold `20261201223437`.
+A release that holds `20261201223437` and not `20261204000400_tree_run`, such as `legion-v26.105.0`, holds this migration's schema but none of the code that writes the rows block A takes out: `20261204000400_tree_run` came with the first release that moves an issue into `verifying` and queues `close_read` and `close_wait_publish` rows, the notices of the twelve kinds and the `issue_branch` and `supervise` rows of a next change, and a release before it fails such a row at every attempt and moves no issue out of `verifying`.
+So a rollback to such a release, where the command prints the way back of `20261204000400_tree_run` and not this one, runs block A alone, once for each project, at the place of `20261201223437` in that order (step 4 of "How to run them" in [The ways back a rollback runs](#the-ways-back-a-rollback-runs)), and never block B, since such a release reads every column and value that block B drops.
 Its way back is the last paragraph of the header of `20261201223437_done_by_checks.up.sql`, which says what each statement does: run it with every project's daemon on that database stopped, before the earlier image is pinned.
 It is two transactions.
 Block A, from its `-- Block A` line to its `commit;`, runs once for each project, with `<PROJECT>` the project's key, in any order.
@@ -3909,7 +3918,7 @@ Block B, from its `-- Block B` line to the end, runs once, after block A ran for
 Block B refuses, and changes nothing, while an issue of any project stands in `verifying`.
 
 Block A first prints the list that a person keeps, as two `NOTICE`s: the issues of the project that stand in `verifying`, each with since when its close waits and its merge, and the open defects of the project, each with its issue, id, kind and text.
-psql writes a notice to its standard error, not to its output, so keep that stream: save block A as `block-a-<PROJECT>.sql` and run `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 -f block-a-<PROJECT>.sql 2>&1 | tee list-<PROJECT>.txt` in a shell with `set -o pipefail`, so that a failure still exits non-zero.
+psql writes a notice to its standard error, not to its output, so keep that stream: save block A as `block-a-<PROJECT>.sql` and run `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 -f block-a-<PROJECT>.sql 2>&1 | tee list-<PROJECT>.txt` in a shell with `set -o pipefail`, so that a failure still exits non-zero.
 Block A then moves each issue of the project that stands in `verifying` to `merging`, with the status `retro`.
 The earlier release's boot sweep closes each of them that holds a merged `pull_requests` row on its branch (`sweepMerged` in `workflow/resume.go`), which is the close at the merge that this release ends.
 That sweep skips an issue with no merged row on its branch (such as an issue whose next change ended with no pull request, since starting a next change deletes non-open `pull_requests` rows), one whose pull request merged into another issue's branch (`MergedIntoIssueBase`), and one with an unfinished issue beneath it (`closeMerged`).
@@ -3924,6 +3933,29 @@ A deleted notice is a telling that its architect, or the controller, never gets.
 A deleted `issue_branch` row that holds `from` is a next change's move of its branch to the head of its base that does not happen, and a deleted `supervise` row that holds `startAt` is a start of a next change at the branch's new head that does not happen.
 An issue on a next change is an ordinary generation to the earlier release, which runs it to its merge and closes it there.
 An issue's `close-wait.md` stays in Dispatch as its last version left it.
+
+**A check that reads production.**
+A check whose `subject` is `production` or `graph` is decided by the current deploy of the program it reads, which Dispatch holds only where the deployment records that program's deploys there (`deploy.recorded`).
+So mark a check `production` or `graph` only for a program whose deploys the deployment records in Dispatch.
+A deployment whose delivery settings read `null` (`GET /api/v1/settings/delivery`) has set no deploy repository in Dispatch.
+A check marked for a program whose deploys nobody records reads `unknown` with the reason `no_deploy`, so the close waits for it, and the owning architect is told once a day.
+A check with no `subject` reads as `code`: a pass recorded at a commit of the merge's branch that holds the merge decides it, and no deploy does.
+
+**A next change's branch.**
+Before a next change's first task, the daemon moves the issue's branch to the head of the base its last pull request merged into, as the implement App.
+It reads the repository's node id over REST and moves the branch with GitHub's GraphQL mutation `updateRefs`, at `https://api.github.com/graphql`.
+Where GitHub refuses that call in a way a retry meets again, the `issue_branch` row ends rather than running again: the App's GraphQL access, a repository read that names no node id, and a coded 4xx are such refusals (`ghbranch.PermanentRefusal`).
+The row logs the ERROR line `outbox issue branch refused for good and dropped, and its architect is told once a generation`, with the write, the refusal's kind and GitHub's answer.
+It records the refusal in `branch_refusals`, and the owning architect is told by a `branch-refused` notice, once for each issue and generation.
+`legion state` shows the refusal on the issue as `branchRefused`, until a later write of that branch succeeds.
+The change's roles then start on the branch as it stands, which is behind the base, so the change's first task must merge the base forward.
+A rate limit, a 5xx, a 401 or a GitHub that answers nothing is no such refusal: the row runs again on its backoff, and the roles wait for it.
+To fix a refusal, let the daemon reach GitHub's GraphQL endpoint, and give the implement App `Contents: Read and write` on the repository, which its write set already asks for.
+
+Each role's start of a next change starts the working copy at the issue's branch with the final head the last pull request merged, which the start reads from the record, or from GitHub where the record names none.
+Where neither gives that head, the start waits: Legion starts no role and queues no task, and the owning architect is told once, by a `next-change-workspace` notice, which head is missing.
+The start runs again on its backoff, logging `outbox row waits` at INFO on its first attempt and at DEBUG after, and starts the role at the branch once the issue's merge is recorded with its head or GitHub answers one.
+`legion state --json` shows the wait in the issue's `why`, as `waiting`, until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or the start at the branch has run.
 
 #### Rolling back the release whose deployment defines roles
 
@@ -4950,7 +4982,7 @@ Contract 123, cybermonklabs/legion#3793, has no section of its own here either: 
 A rollback past the release whose owner's plan picks the steps, the release that rates each plan, the release that records each step or the release whose deployment defines roles takes too the steps of that release's own section above that no migration holds.
 
 To roll a release at contract 94 back to contract 87, stop every daemon of the database and run the ways back of the rollback in their order ([The ways back a rollback runs](#the-ways-back-a-rollback-runs)).
-The phase entry's own way back is the last paragraph of the header of `20261111225552_phase_entry.up.sql`, which says what each of its statements does, what it prints and what it costs; it runs after the contract 146 way back above, since `20261111225552` stands below those four migrations.
+The phase entry's own way back is the last paragraph of the header of `20261111225552_phase_entry.up.sql`, which says what each of its statements does, what it prints and what it costs; it runs after the contract 146 way back above, since the store applied `20261111225552` before those four migrations.
 After the ways back, the store stands at the earlier release's schema, but for what the later migrations that carry no way back, or whose way back keeps its version row, added, and the store reports its highest recorded row (`schemaVersion` in `internal/store/store.go`).
 A rollback past `20261114232555_awaiting_children` to a release below `20261111225552_phase_entry` takes that release's clear of the three given columns, which its way back holds ([Rolling back the release that holds a parent's start while a child of it is open](#rolling-back-the-release-that-holds-a-parents-start-while-a-child-of-it-is-open)).
 A rollback past `20261112215432_delivery_resume` runs the four reads of the contract entry 20261125181104 section below until none returns a row, before the ways back.

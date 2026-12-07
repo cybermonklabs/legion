@@ -108,7 +108,7 @@ func wayBack(all []Migration, version int) (string, error) {
 // wayBackOf is the way back the header of migration carries (WayBack).
 func wayBackOf(migration Migration) (string, error) {
 	var paragraph []string
-	for _, line := range strings.Split(migration.SQL, "\n") {
+	for line := range strings.SplitSeq(migration.SQL, "\n") {
 		comment, isComment := strings.CutPrefix(line, "--")
 		if !isComment {
 			break
@@ -135,12 +135,12 @@ type MigrationWayBack struct {
 	Block string
 }
 
-// WaysBackAbove is the way back of each embedded migration above version, newest first, which is
-// the order a rollback runs them in to a release whose newest migration is version, on a store
-// that recorded each of them. A migration whose header says it carries no way back (ErrNoWayBack)
-// has none to run and is left out. Any other migration above version whose header holds no way
-// back fails the whole chain with an error that names its version and its file, so no caller runs
-// a chain with a way back missing from it.
+// WaysBackAbove is the way back of each embedded migration above version, highest version first,
+// the order a rollback runs them in on a store that applied them in version order, as a store the
+// tests migrate does. A migration whose header says it carries no way back (ErrNoWayBack) has none
+// to run and is left out. Any other migration above version whose header holds no way back fails
+// the whole chain with an error that names its version and its file, so no caller runs a chain
+// with a way back missing from it.
 func WaysBackAbove(version int) ([]MigrationWayBack, error) {
 	all, err := All()
 	if err != nil {

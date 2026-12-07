@@ -508,7 +508,7 @@ func (r *stepRecordsRig) rollBackAboveTheStepKey() {
 // write of a phases row would fail for a conflict target no unique index answers.
 func (r *stepRecordsRig) rollBackStepKey() {
 	r.t.Helper()
-	r.exec(r.wayBackEnding(phaseStepKeyMigration))
+	r.exec(wayBackOf(r.t, phaseStepKeyMigration))
 }
 
 // rollBackOwnersPlans runs the way back of the migration that adds the plan rows
@@ -539,20 +539,8 @@ func (r *stepRecordsRig) rollBackStepKey() {
 func (r *stepRecordsRig) rollBackOwnersPlans() {
 	r.t.Helper()
 	for _, suffix := range []string{"_outbox_kinds.up.sql", "_task_copies.up.sql", "_plan_step_agent.up.sql", "_plan_earlier_givers.up.sql", inFlightPlanMigration} {
-		r.exec(strings.ReplaceAll(r.wayBackEnding(suffix), "<PROJECT>", r.cfg.Project))
+		r.exec(strings.ReplaceAll(wayBackOf(r.t, suffix), "<PROJECT>", r.cfg.Project))
 	}
-}
-
-// wayBackEnding is the way back the header of the embedded migration whose name ends with suffix
-// carries (migrations.WayBack). It fails the test where no embedded migration ends so.
-func (r *stepRecordsRig) wayBackEnding(suffix string) string {
-	r.t.Helper()
-	migration := r.migrationEnding(suffix)
-	block, err := migrations.WayBack(migration.Version)
-	if err != nil {
-		r.t.Fatalf("read the way back of %s: %v", migration.Name, err)
-	}
-	return block
 }
 
 // migrationEnding is the embedded migration whose name ends with suffix. It fails the test where

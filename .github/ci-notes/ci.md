@@ -868,10 +868,10 @@ TestNoTextGivesACredentialAsACommandArgument reads each of them.
 
 The ten copies of shipped texts that readExtract (waiting_line_texts_test.go)
 reads to hold them to the texts themselves: the waiting line's four; the three way backs of the store,
-the followed-topic way back's (`packages/daemon/internal/textcheck/followed_topic_way_back_doc_test.go#TestTheFollowedTopicWayBackExtractIsTheGuidesWayBackBlock`)
-and the plan-needs way back's (`packages/daemon/internal/textcheck/plan_needs_way_back_doc_test.go#TestThePlanNeedsWayBackExtractIsTheGuidesWayBackBlock`),
-both through `packages/daemon/internal/textcheck/way_back_doc_test.go#assertTheExtractIsTheGuidesBlock`, and the step-variant way back's
-(`packages/daemon/internal/textcheck/step_variant_way_back_doc_test.go#TestTheStepVariantWayBackExtractIsTheGuidesBlock`), all three through
+the followed-topic way back's (`packages/daemon/internal/textcheck/followed_topic_way_back_doc_test.go#TestTheFollowedTopicWayBackExtractIsTheGuidesWayBackBlock`),
+the plan-needs way back's (`packages/daemon/internal/textcheck/plan_needs_way_back_doc_test.go#TestThePlanNeedsWayBackExtractIsTheGuidesWayBackBlock`)
+and the step-variant way back's (`packages/daemon/internal/textcheck/step_variant_way_back_doc_test.go#TestTheStepVariantWayBackExtractIsTheGuidesBlock`),
+all three through `packages/daemon/internal/textcheck/way_back_doc_test.go#assertTheExtractIsTheGuidesBlock` and
 `packages/daemon/internal/textcheck/waiting_line_texts_test.go#quotedBody`; the troubleshooting page's refusal table's
 (`packages/daemon/internal/textcheck/troubleshooting_refusals_doc_test.go#TestTheTroubleshootingRefusalsExtractIsTheGuidesRefusalTable`); and the two of docs/kubernetes.md's regions
 (`packages/daemon/internal/textcheck/kubernetes_doc_extracts_test.go#TestTheKubernetesDocExtractsAreTheGuidesOwnLines`), each committed beside
