@@ -1,90 +1,103 @@
 package store
 
 import (
-	"context"
 	"slices"
-	"strings"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// podWakeBackstopClaimVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
-const podWakeBackstopClaimVersion = 20261128145835
-
-// 20261128145835 keys an open backstop by the claim it wakes (pod_wake_backstops.claim). A
-// backstop the release before armed was armed for its role's worker, the claim whose token that
-// release builds from the role, so the migration names that token on it, and the column then
-// refuses a backstop that names no claim. Two claims of one role each hold an open backstop of
-// their own, and one claim holds one. The way back the header gives keeps the newest open backstop
-// of each role, puts the one index per role back over every row and drops the column, so the
-// release before's second arm of a role is refused again, and the roll-forward then runs the
-// migration again, which names each backstop's role's own claim on it.
-func TestThePodWakeBackstopClaimMigrationKeysAnOpenBackstopByItsClaim(t *testing.T) {
+// An old writer can arm a backstop on either side of the upgrade. A new writer should see
+// the first backstop as already armed, and its cancel should leave the other role's row alone.
+func TestOldAndNewBackstopWritersShareTheMigratedTable(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	store := emptyStore(t)
-	migrateThrough(t, store, podWakeBackstopClaimVersion-1)
-	inserted := func(sql string) int64 {
-		t.Helper()
-		tag, err := store.Pool().Exec(ctx, sql)
-		if err != nil {
-			t.Fatalf("%s: %v", sql, err)
-		}
-		return tag.RowsAffected()
+	const version = 20261128145835
+	ctx := t.Context()
+	st := emptyStore(t)
+	migrateThrough(t, st, version-1)
+	legacyArm(t, st, claim.RoleTester)
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
 	}
-	const releaseBefore = `insert into pod_wake_backstops (project, issue, role, due_at)
-		values ('legion', 'LEGION-208', 'tester', now()) on conflict do nothing`
-	if n := inserted(releaseBefore); n != 1 {
-		t.Fatalf("the release before's arm of the tester = %d rows, want 1", n)
+	legacyArm(t, st, claim.RoleImplementer)
+	tester, err := claim.NewToken("legion", rootIssue, claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := store.Pool().Exec(ctx, `update pod_wake_backstops set claim = 'x'`); err == nil || !strings.Contains(err.Error(), "claim") {
-		t.Fatalf("writing claim before the migration = %v, want the column to be unknown: the fixture is not the old shape", err)
+	now := time.Now().UTC()
+	if err := st.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: rootIssue,
+		Claim: tester, Role: claim.RoleTester, ArmedAt: now, DueAt: now}); err != nil {
+		t.Fatalf("arm the tester's backstop again: %v", err)
 	}
+	const open = `select role || ':' || claim from pod_wake_backstops where not fired order by role, id`
+	if got := rowsAsText(t, st, open); !slices.Equal(got, []string{"implementer:", "tester:"}) {
+		t.Fatalf("open backstops after both writers = %q, want one unnamed backstop per role", got)
+	}
+	if err := st.CancelPodBackstopsOf(ctx, "legion", rootIssue, tester); err != nil {
+		t.Fatalf("cancel the old writer's tester backstop: %v", err)
+	}
+	if got := rowsAsText(t, st, open); !slices.Equal(got, []string{"implementer:"}) {
+		t.Fatalf("open backstops after cancelling the tester's = %q, want the implementer's alone", got)
+	}
+}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the claim of each backstop: %v", err)
+// legacyArm is the previous release's insert, with no claim column.
+func legacyArm(t *testing.T, st *Store, role claim.Role) {
+	t.Helper()
+	tag, err := st.Pool().Exec(t.Context(), `insert into pod_wake_backstops (project, issue, role, release_id, armed_at, due_at)
+		values ('legion', $1, $2, 0, now(), now()) on conflict do nothing`, rootIssue, role)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("the old writer's %s insert affected %d rows (%v), want one", role, tag.RowsAffected(), err)
 	}
-	var filled string
-	if err := store.Pool().QueryRow(ctx, `select claim from pod_wake_backstops where role = 'tester'`).Scan(&filled); err != nil || filled != "legion-legion-legion-208-tester" {
-		t.Fatalf("the backstop the release before armed names %q, %v; want legion-legion-legion-208-tester, its role's own claim", filled, err)
-	}
-	if _, err := store.Pool().Exec(ctx, releaseBefore); err == nil || !strings.Contains(err.Error(), "claim") {
-		t.Fatalf("an arm that names no claim after the migration = %v, want it refused", err)
-	}
-	for _, token := range []string{"legion-legion-legion-208-implementer", "legion-legion-legion-208-reviewer"} {
-		arm := `insert into pod_wake_backstops (project, issue, role, claim, due_at)
-			values ('legion', 'LEGION-208', 'reviewer', '` + token + `', now()) on conflict do nothing`
-		if n := inserted(arm); n != 1 {
-			t.Fatalf("the arm of %s on the reviewer's role = %d rows, want 1: each claim holds its own", token, n)
-		}
-		if n := inserted(arm); n != 0 {
-			t.Fatalf("the second arm of %s = %d rows, want none: one open backstop per claim", token, n)
-		}
-	}
+}
 
-	if _, err := store.Pool().Exec(ctx, wayBackOf(t, podWakeBackstopClaimVersion, "the claim of each backstop")); err != nil {
-		t.Fatalf("run the way back: %v", err)
-	}
-	if got := rowsAsText(t, store, `select role || ' ' || id from pod_wake_backstops where not fired order by role, id`); len(got) != 2 ||
-		!strings.HasPrefix(got[0], "reviewer ") || !strings.HasPrefix(got[1], "tester ") {
-		t.Fatalf("the open backstops after the way back = %v, want one of the reviewer and one of the tester", got)
-	}
-	if _, err := store.Pool().Exec(ctx, `select claim from pod_wake_backstops`); err == nil {
-		t.Fatal("pod_wake_backstops.claim still reads after the way back, want the column gone")
-	}
-	if n := inserted(`insert into pod_wake_backstops (project, issue, role, due_at)
-		values ('legion', 'LEGION-208', 'reviewer', now()) on conflict do nothing`); n != 0 {
-		t.Fatalf("the release before's second arm of the reviewer after the way back = %d rows, want none", n)
-	}
-	var version int
-	if err := store.Pool().QueryRow(ctx, `select count(*) from schema_version where version = $1`, podWakeBackstopClaimVersion).Scan(&version); err != nil || version != 0 {
-		t.Fatalf("schema_version rows of %d after the way back = %d, %v; want none", podWakeBackstopClaimVersion, version, err)
-	}
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("roll forward after the way back: %v", err)
-	}
-	if got, want := rowsAsText(t, store, `select claim from pod_wake_backstops where not fired order by role`),
-		[]string{"legion-legion-legion-208-reviewer", "legion-legion-legion-208-tester"}; !slices.Equal(got, want) {
-		t.Fatalf("the open backstops' claims after the roll-forward = %q, want %q: each its role's own claim", got, want)
+func TestTheBackstopWayBackKeepsTheNewestOpenRowPerRole(t *testing.T) {
+	t.Parallel()
+	const version = 20261128145835
+	const keyed = claim.Token("legion-legion-legion-208-tester-2")
+	for _, withKeyed := range []bool{false, true} {
+		name := "only role tokens"
+		if withKeyed {
+			name = "a keyed claim beside a role token"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			st := migratedStore(t)
+			legacyArm(t, st, claim.RoleTester)
+			legacyArm(t, st, claim.RoleImplementer)
+			if withKeyed {
+				now := time.Now().UTC()
+				if err := st.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: rootIssue,
+					Claim: keyed, Role: claim.RoleTester, ArmedAt: now, DueAt: now}); err != nil {
+					t.Fatal(err)
+				}
+				if got := rowsAsText(t, st, `select claim from pod_wake_backstops where role = 'tester' order by id`); !slices.Equal(got, []string{"", string(keyed)}) {
+					t.Fatalf("tester backstops = %q, want the role's own and the keyed claim", got)
+				}
+			}
+			newest := rowsAsText(t, st, `select max(id)::text from pod_wake_backstops where not fired group by role order by role`)
+
+			if _, err := st.Pool().Exec(ctx, wayBackOf(t, version, "the claim of each backstop")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.Pool().Exec(ctx, `select claim from pod_wake_backstops`); err == nil {
+				t.Fatal("the claim column still exists after rollback")
+			}
+			if got := rowsAsText(t, st, `select id::text from pod_wake_backstops where not fired order by role`); !slices.Equal(got, newest) {
+				t.Fatalf("open backstops after rollback = %v, want the newest of each role, %v", got, newest)
+			}
+			tag, err := st.Pool().Exec(ctx, `insert into pod_wake_backstops (project, issue, role, due_at)
+				values ('legion', $1, 'tester', now()) on conflict do nothing`, rootIssue)
+			if err != nil || tag.RowsAffected() != 0 {
+				t.Fatalf("legacy arm after rollback inserted %d rows (%v), want no duplicate", tag.RowsAffected(), err)
+			}
+			if _, err := st.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := rowsAsText(t, st, `select claim from pod_wake_backstops where not fired`); !slices.Equal(got, []string{"", ""}) {
+				t.Fatalf("backstop claims after roll-forward = %q, want one unnamed claim per role", got)
+			}
+		})
 	}
 }

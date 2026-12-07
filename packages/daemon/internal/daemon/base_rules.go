@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -72,7 +71,7 @@ type githubBranch struct {
 //     carries no `strict`, so a classic rule is read as not strict (departure 5 of the plan of
 //     dispatch://INFRA-4374).
 //
-// base is path-escaped with its slashes kept (ghbranch.RefPath), so a branch whose name holds a
+// base is path-escaped with its slashes kept (githubrest.RefPath), so a branch whose name holds a
 // `#`, a `?` or a `%` reads that branch and no other. Required holds each context once, sorted.
 //
 // GitHub's 403 whose message carries planRefusal, on either read, is the answer of a plan that
@@ -101,7 +100,7 @@ func (w *workflowRuntime) readBaseRules(ctx context.Context, github githubrest.C
 
 // baseRules is readBaseRules' two reads and what they come to, without its log line.
 func baseRules(ctx context.Context, github githubrest.Client, base string) record.BaseRules {
-	path := ghbranch.RefPath(base)
+	path := githubrest.RefPath(base)
 	read, cancel := context.WithTimeout(ctx, issueRead)
 	rulesets, err := githubrest.GetPages[githubBranchRule](read, github, "/rules/branches/"+path)
 	cancel()

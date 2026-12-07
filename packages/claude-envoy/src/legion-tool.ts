@@ -1,13 +1,11 @@
-import type { LegionStepRole } from "@legion/contracts"
-import type { LegionPhase } from "@legion/contracts/legion-api"
 import type { LegionDaemonClient } from "@legion/pi-shared/daemon-client"
-import type { HandoffReport } from "@legion/pi-shared/handoff-record"
 import {
   type ClaimCapability,
   executePhaseOp,
   legionToolDescription,
   PHASE_OP_SENTENCES,
   PHASE_OPS,
+  type PhaseOpRuntime,
   phaseOpParameters,
   pluginBuildOf,
 } from "@legion/pi-shared/legion-phase-ops"
@@ -18,23 +16,26 @@ import pkg from "../package.json" with { type: "json" }
  * process loaded, never a path read anywhere else. In a pod a Claude Code role installs no plugin
  * (the daemon's `NoPluginInstall`) and loads its image's own claude-envoy, so a relaunch keeps
  * this build and only the update round over the pod brings another. It is an Oh My Pi role's
- * relaunch that installs its plugin pair fresh under the state home of its claim's agent, the
- * same whatever role the agent's step is on. Its contract is `daemonContract`'s, read as the
- * module loads. */
+ * relaunch that installs its plugin pair fresh under the role's state home. Its contract is
+ * `daemonContract`'s, read as the module loads. */
 const BUILD = pluginBuildOf(pkg, import.meta.dir)
 
 /** The tool's name: Claude Code shows it as `mcp__legion__legion`, under the pane's one server. */
 export const LEGION_TOOL_NAME = "legion"
 
 /** The tool as `tools/list` declares it: one object schema, `op` choosing one of the phase ops
- * (`@legion/pi-shared/legion-phase-ops`), the operations a phase worker gets. */
+ * (`@legion/pi-shared/legion-phase-ops`), the operations a phase worker gets, `report_defect`
+ * among them. */
 export function legionToolDefinition() {
   return {
     name: LEGION_TOOL_NAME,
     description: legionToolDescription({
       envoyPublish: "mcp__legion__envoy_publish",
       before: PHASE_OP_SENTENCES.readRecord + PHASE_OP_SENTENCES.readReleaseRecords,
-      after: PHASE_OP_SENTENCES.requestBackwardMove + PHASE_OP_SENTENCES.readBuild,
+      after:
+        PHASE_OP_SENTENCES.requestBackwardMove +
+        PHASE_OP_SENTENCES.reportDefect +
+        PHASE_OP_SENTENCES.readBuild,
     }),
     inputSchema: z.toJSONSchema(z.object({ op: z.enum(PHASE_OPS), ...phaseOpParameters(z) })),
   }
@@ -44,19 +45,13 @@ export interface LegionToolRuntime {
   readonly daemon: LegionDaemonClient
   /** The pane's registered claim, or undefined while its boot is still registering. */
   readonly claim: () => ClaimCapability | undefined
-  /** What a completion by `role` (one of Legion's six or a role of the deployment) reports beside
-   * its summary while the issue stands at `phase`
-   * (`findHandoffReport` with the pane's environment and Dispatch): the newest record of the
-   * phase the role works or, once the issue has moved on, of the phase it left, or `@-` alone where
-   * that left phase has none or the implementer's left record names no head, or at `step`, the
-   * phase of a role of the deployment, which writes no record. Throws naming the remedy when the
-   * phase the role works writes records and has none, Dispatch does not answer, or, while the issue stands in implementing, the
-   * implementer's record names no head, the commit its workspace stands on is not pushed, or its
-   * record's head is not that pushed commit. */
-  readonly handoffReport: (phase: LegionPhase, role: LegionStepRole) => Promise<HandoffReport>
-  /** The head of `legion/<issue>@origin` a `ready_for_update` signal reports
-   * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. */
-  readonly branchHead: () => Promise<string>
+  readonly env?: PhaseOpRuntime["env"]
+  /** What a completion by `role` reports beside its summary for the claim's step, at the step's
+   * phase and on its branch, with its pull request (`findHandoffReport` with the pane's
+   * environment and Dispatch), as `PhaseOpRuntime.handoffReport` says. */
+  readonly handoffReport: PhaseOpRuntime["handoffReport"]
+  /** The head of the step's branch at origin, or `""` if the branch is not on the remote. */
+  readonly branchHead: PhaseOpRuntime["branchHead"]
 }
 
 /** Runs one call of the `legion` tool and answers its JSON result; a refusal throws its reason.
@@ -80,6 +75,7 @@ export async function executeLegionTool(
       build: BUILD,
       handoffReport: runtime.handoffReport,
       branchHead: runtime.branchHead,
+      ...(runtime.env === undefined ? {} : { env: runtime.env }),
       ...(signal === undefined ? {} : { restart: { signal } }),
     },
     input,

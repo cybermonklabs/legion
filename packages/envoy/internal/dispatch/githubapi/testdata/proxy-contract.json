@@ -1,6 +1,17 @@
 {
   "prefix": "/api/github/rest/",
-  "readable": "^repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:pulls/[0-9]+|issues/[0-9]+|commits/[0-9A-Fa-f]{7,64}/check-runs|(?<runs>actions/runs))$",
+  "readable": "^repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:(?<reference>pulls|issues)/[0-9]+|commits/(?<checks>[0-9A-Fa-f]{7,64})/check-runs|(?<runs>actions/runs))$",
+  "referenceGroup": "reference",
+  "checkRunsGroup": "checks",
+  "checkRunsQuery": "^(per_page|page)=[0-9]+$",
+  "checkRunsQueries": {
+    "": true,
+    "head_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": false,
+    "page=1": true,
+    "per_page=100&filter=all": false,
+    "per_page=100&page=1&page=2": false,
+    "per_page=100&page=2": true
+  },
   "workflowRunsGroup": "runs",
   "workflowRunsQuery": "^(head_sha)=[0-9A-Fa-f]{40}$|^(per_page|page)=[0-9]+$",
   "workflowRunsCommit": "head_sha",
@@ -20,6 +31,28 @@
     "GITHUB_UPSTREAM",
     "GITHUB_RATE_LIMITED"
   ],
+  "checkRuns": {
+    "check_runs": [
+      {
+        "app": {
+          "$nullable": {
+            "id": "integer"
+          }
+        },
+        "check_suite": {
+          "$nullable": {
+            "id": "integer"
+          }
+        },
+        "conclusion": {
+          "$nullable": "string"
+        },
+        "id": "integer",
+        "name": "string",
+        "status": "string"
+      }
+    ]
+  },
   "workflowRuns": {
     "total_count": "integer",
     "workflow_runs": [

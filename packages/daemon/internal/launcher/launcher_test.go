@@ -703,7 +703,9 @@ func newFleetDialed(t *testing.T, grace time.Duration, roles ...string) *fleet {
 // newFleetDialedOf starts a launcher that carries cfg's own fields (its stop grace, its
 // leak-check directory) besides the fields every fleet's launcher is given, over a roles
 // directory shaped as an issue pod's one container gives it — every role's launcher token, gh
-// bundle, private, state and agent-secrets directory — and takes every role's connection up to
+// bundle, private, state and agent-secrets directory, and the role homes volume's directory
+// (RoleHomesDir), which the pod mounts whatever roles it runs and under which the launcher's
+// install runs the shared check — and takes every role's connection up to
 // its hello, acknowledging none: a case that drives the pod's cache trimmer or its memory guard
 // answers each hello itself, since the answer to the first role's is what hands the trimmer its
 // settings (launcher.go's serveVolumeTrim) and each answer hands the guard its own (serve). A
@@ -717,28 +719,23 @@ func newFleetDialedOf(t *testing.T, cfg Config, roles ...string) *fleet {
 		fixed: filepath.Join(scratch, "fixed"), result: make(chan error, 1), stderr: &lockedBuffer{},
 		conns: map[string]*roleConn{}, tokens: map[string]string{},
 	}
-	for _, name := range []string{RoleGHDir, RolePrivateDir, RoleStateDir, RoleAgentSecretsDir} {
-		if err := os.MkdirAll(filepath.Join(f.fixed, name), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
 	for _, dir := range []string{f.home, filepath.Join(scratch, "home-mounts")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	tokens := make([]string, 0, len(roles))
+	written := make(map[string]string, len(roles))
 	for _, role := range roles {
-		for _, name := range []string{RoleLauncherDir, RoleGHDir, RolePrivateDir, RoleStateDir, RoleAgentSecretsDir} {
-			if err := os.MkdirAll(filepath.Join(f.rolesDir, role, name), 0o755); err != nil {
-				t.Fatal(err)
-			}
-		}
 		f.tokens[role] = ownToken("launcher-token-" + role)
 		tokens = append(tokens, f.tokens[role])
-		if err := os.WriteFile(filepath.Join(f.rolesDir, role, RoleLauncherDir, LauncherTokenFile), []byte(f.tokens[role]+"\n"), 0o400); err != nil {
-			t.Fatal(err)
-		}
+		written[role] = f.tokens[role] + "\n"
+	}
+	if err := layOutRoles(f.rolesDir, f.fixed, written); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(f.rolesDir, RoleHomesDir), 0o755); err != nil {
+		t.Fatal(err)
 	}
 	useRoleLayout(t, f.home, filepath.Join(scratch, "home-mounts"), f.fixed)
 	listener := listenForLauncher(t, tokens...)
@@ -880,6 +877,23 @@ func TestTheLauncherHelloSaysItResumesBySession(t *testing.T) {
 	for _, role := range []string{"tester", "reviewer"} {
 		if hello := f.role(role).hello; !hello.ResumesBySession {
 			t.Errorf("role %s's hello = %#v, want it to say it resumes a session by its id", role, hello)
+		}
+	}
+}
+
+// Every hello a launcher of this release writes says its guard acts again after it gave a rise up
+// (shimwire.LauncherHello.ActsAfterGiveUp): the daemon sends an issue pod's launcher the issue pods'
+// act share where the file sets none only where its hello said so. The controller pod's single
+// role says it, and so does each role of an issue pod's one container, on its own connection.
+func TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp(t *testing.T) {
+	// Not parallel: it writes the package variable roleHome (newFleet), which parallel tests read.
+	if hello := newRig(t).hello; !hello.ActsAfterGiveUp {
+		t.Errorf("the single role's hello = %#v, want it to say its guard acts again after a give-up", hello)
+	}
+	f := newFleet(t, 2*time.Second, "tester", "reviewer")
+	for _, role := range []string{"tester", "reviewer"} {
+		if hello := f.role(role).hello; !hello.ActsAfterGiveUp {
+			t.Errorf("role %s's hello = %#v, want it to say its guard acts again after a give-up", role, hello)
 		}
 	}
 }
@@ -1043,8 +1057,8 @@ while :; do /bin/sleep 600 & wait; done
 	}
 }
 
-// The container's log holds every line whole and behind its own slot's prefix: the launcher's own
-// line for a slot never glues onto a line that slot's child has not finished, and a generation
+// The container's log holds every line whole and behind its own role's prefix: the launcher's own
+// line for a role never glues onto a line that role's child has not finished, and a generation
 // that exits mid-line has that line written out on its own once it is gone, so the next
 // generation's first line starts a line of its own rather than finishing it (`fatalready`).
 func TestTheContainersLogKeepsEveryLineWholeAcrossGenerations(t *testing.T) {
@@ -1254,7 +1268,7 @@ func TestAStartAfterTheContainersStopIsRefused(t *testing.T) {
 	m := &manager{role: "controller", private: t.TempDir(), requests: map[string]request{}}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	got := m.start(ctx, shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"/bin/sh", "-c", "exit 0"}})
+	got := m.start(ctx, shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"/bin/sh", "-c", "exit 0"}}, startMark{})
 	if got.OK || !strings.Contains(got.Error, "stopping") {
 		t.Fatalf("start after the container's stop = %#v, want a refusal", got)
 	}

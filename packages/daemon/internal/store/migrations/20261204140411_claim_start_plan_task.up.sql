@@ -1,0 +1,20 @@
+-- 20261204140411_claim_start_plan_task.up.sql — keep the task of a claim's unfinished start.
+--
+-- claims.start_plan_task records the task of the launch, beside start_phase and start_generation.
+-- The supervisor can park a launch before it queues a delivery, then finish the outbox row. On
+-- restart the claim may be the only record of that launch. A blank value keeps the issue-wide
+-- phase check for old rows and starts that name no task.
+--
+-- The earlier daemon names its claim columns explicitly. It can read and write claims with the
+-- column in place, but does not check the task of a parked launch. The way back below keeps the
+-- claim, its phase and generation, and every queued delivery; only the launch's task id is lost.
+-- Run it with all daemons that share the database stopped, before any older daemon starts. When
+-- rolling back past other migrations, run the way back of 20261204223521_plan_added first where the
+-- store recorded it, then this block, before the way back of each older migration. Rolling forward
+-- adds the blank column again; it cannot recover the task ids removed by the rollback.
+--
+-- begin;
+-- alter table claims drop column if exists start_plan_task;
+-- delete from schema_version where version = 20261204140411;
+-- commit;
+alter table claims add column start_plan_task text not null default '';

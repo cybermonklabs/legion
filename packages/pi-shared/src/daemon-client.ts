@@ -8,6 +8,10 @@ import {
   LegionControllerGrantRequest,
   LegionControllerRegisterResponse,
   type LegionControllerRegistration,
+  LegionDefectReportRequest,
+  LegionDefectReportResponse,
+  LegionDefectWithdrawRequest,
+  LegionDefectWithdrawResponse,
   LegionEmptyResponse,
   LegionErrorResponse,
   LegionFreshSessionResponse,
@@ -273,9 +277,8 @@ export interface LegionDaemonClient {
    * that waits more than the daemon's bound (30 s) for a sweep's walk over the project's issues
    * opens nothing (`POD_UPDATE_BUSY`, 503), and its sentence names when to ask again; this client
    * reads no response header. While the project is paused it is refused (`PROJECT_PAUSED`, with
-   * the pause that stands), and so is a pod a pause holds (`POD_HELD_BY_PAUSE`): the hold of a
-   * pause that began after the daemon read the project as running, or a hold the resume left on a
-   * pod none of whose roles is live yet. */
+   * the pause that stands); `LegionPodUpdateRequest` says which pod a pause's hold refuses
+   * (`POD_HELD_BY_PAUSE` or `NO_POD`), and which it does not. */
   readonly issuePodUpdate: (
     input: z.input<typeof LegionPodUpdateRequest>
   ) => Promise<z.output<typeof LegionPodUpdateResponse>>;
@@ -331,6 +334,20 @@ export interface LegionDaemonClient {
   readonly signOff: (
     input: z.input<typeof LegionSignOffRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
+  /** `report_defect` (the defect-calls entry): a defect of the change of an issue, found once its
+   * task's last step passed, at the head it was seen at. The implementer reports in retro, the
+   * merger in merging and in verifying until its completion lands, and the owning architect from
+   * retro on. It moves no phase. The answer is the defect's id, whether the daemon recorded it,
+   * found it the same as one it holds or joined it to one, and the generation of the change that
+   * will carry it. */
+  readonly reportDefect: (
+    input: z.input<typeof LegionDefectReportRequest>
+  ) => Promise<z.output<typeof LegionDefectReportResponse>>;
+  /** The owning architect's `withdraw_defect` (the defect-calls entry): it takes back a defect by
+   * its id, saying why. The answer is the defect's id and its state, `withdrawn`. */
+  readonly withdrawDefect: (
+    input: z.input<typeof LegionDefectWithdrawRequest>
+  ) => Promise<z.output<typeof LegionDefectWithdrawResponse>>;
   readonly rootClose: (
     input: z.input<typeof LegionRootCloseRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
@@ -338,8 +355,10 @@ export interface LegionDaemonClient {
     input: z.input<typeof LegionChildRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   /** The owner's `register_plan` (contract 219): the plan in one version of a document of the
-   * issue, which the daemon reads from Dispatch at that version. The answer is the plan it took;
-   * a plan whose content it does not take is refused `PLAN_REFUSED`, every reason it names in the
+   * issue, which the daemon reads from Dispatch at that version. The answer is the plan it took,
+   * each task with the tasks it needs and the plan with the tasks its version added (the contract
+   * entry 20261204223640, several-tasks); a plan whose content it does not take is refused
+   * `PLAN_REFUSED`, every reason it names in the
    * sentence (the first reasons of each kind of cause and a count of the rest of that kind), and
    * every other plan of an issue whose experiment's group runs the project's default steps
    * `PLAN_NOT_TAKEN`: such an issue takes only a version that changes nothing but the text of its
@@ -1006,6 +1025,20 @@ export function createLegionDaemonClient(
       post("/legion/v1/phase/retry", LegionPhaseRetryRequest, LegionEmptyResponse, input),
     signOff: (input) =>
       post("/legion/v1/signoff", LegionSignOffRequest, LegionEmptyResponse, input),
+    reportDefect: (input) =>
+      post(
+        "/legion/v1/defects/report",
+        LegionDefectReportRequest,
+        LegionDefectReportResponse,
+        input
+      ),
+    withdrawDefect: (input) =>
+      post(
+        "/legion/v1/defects/withdraw",
+        LegionDefectWithdrawRequest,
+        LegionDefectWithdrawResponse,
+        input
+      ),
     rootClose: (input) =>
       post("/legion/v1/roots/close", LegionRootCloseRequest, LegionEmptyResponse, input),
     childRerun: (input) =>

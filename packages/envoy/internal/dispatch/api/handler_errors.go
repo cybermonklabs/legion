@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -67,22 +66,30 @@ type editPreconditionCurrent struct {
 }
 
 // editPreconditionError is the 409 PRECONDITION_FAILED body every document write answers a
-// precondition the document no longer meets.
+// precondition the document no longer meets. UnguardedBlocks is, for an edit under a block guard
+// that would remove blocks the guard does not cover, each of them with the token it carries now
+// (docs.ErrPreconditionFailed.Unguarded): a token to compare with the token the caller's own read
+// listed, never one to send, and Error says how to answer it (docs.unguardedReason). It is absent
+// from every other refusal.
 type editPreconditionError struct {
-	Code       string                           `json:"code"`
-	Current    editPreconditionCurrent          `json:"current"`
-	Error      string                           `json:"error"`
-	Mismatches []model.EditPreconditionMismatch `json:"mismatches"`
+	Code            string                           `json:"code"`
+	Current         editPreconditionCurrent          `json:"current"`
+	Error           string                           `json:"error"`
+	Mismatches      []model.EditPreconditionMismatch `json:"mismatches"`
+	UnguardedBlocks []model.EditBlockPrecondition    `json:"unguarded_blocks,omitempty"`
 }
 
 // editPreconditionBody reads that body off the refusal, with the name and status r's version
 // answers PRECONDITION_FAILED with: the live document token, the block tokens the write found,
-// and the mismatches that named them. The version is the caller's to fill in, since the write
-// reads no version rows: an edit's refusal names none, and an upload's names the number it read
-// beside its write and adds the sentence saying where a current token is printed
-// (writeUploadDocumentError).
+// the mismatches that named them, and, as UnguardedBlocks, the blocks the edit would remove that
+// its guard does not cover (docs.ErrPreconditionFailed.Unguarded). The version is the caller's to
+// fill in, since the write reads no version rows: an edit's refusal names none, and an upload's
+// names the number it read beside its write and adds the sentence saying where a current token is
+// printed (writeUploadDocumentError).
 func editPreconditionBody(r *http.Request, failed *docs.ErrPreconditionFailed) (editPreconditionError, int) {
-	return preconditionBody(r, failed.CurrentDocument, failed.Mismatches, failed.Error())
+	body, status := preconditionBody(r, failed.CurrentDocument, failed.Mismatches, failed.Error())
+	body.UnguardedBlocks = failed.Unguarded
+	return body, status
 }
 
 // preconditionBody is the versioned answer shared by document edits and file uploads.
@@ -117,27 +124,6 @@ type editLostError struct {
 	Suggestion   *string       `json:"suggestion,omitempty"`
 }
 
-// closedByClient reports whether err failed the request w answers because the request's own
-// client closed it before the answer (a page that navigated away, a search the bar replaced), and
-// when it did, gives the request's line status 499 (accesslog.MarkClosedByClient) and logs the
-// one debug line that stands in for the ERROR line a server fault writes. The caller still
-// answers the request as it answers any other failure, so a client that only half-closed its side
-// and still reads gets the error rather than an empty 200 that would read as success (net/http
-// ends the request's context on that half-close too). The debug line carries no part of the
-// error: its chain carries whatever the request wrapped it in, the caller's own identity among
-// it, and the request line already names the route and the caller (CodeQL
-// go/clear-text-logging). A cancel the client did not cause - a handler's own context, the
-// server's lifetime - leaves the request's context live and reports false, as does a keyed
-// write, whose handler runs on in a context of its own and answers a writer that hides the
-// request's.
-func closedByClient(w http.ResponseWriter, err error) bool {
-	if !errors.Is(err, context.Canceled) || !accesslog.MarkClosedByClient(w) {
-		return false
-	}
-	slog.Debug("dispatch: API request closed by its client")
-	return true
-}
-
 // deletedPostError is the 409 every write that would put text on a post its author withdrew
 // answers, and the one place that names that refusal's code and its words: a reply under the
 // post, an edit or a delete of it, an accept or a reject of its suggestion, a send or a reply
@@ -150,8 +136,8 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
 	// Only what the operator reads changes for a request its own client closed: its line says
-	// 499 and no ERROR line calls it a server fault (closedByClient).
-	closed := closedByClient(w, err)
+	// 499 and no ERROR line calls it a server fault (accesslog.ClosedByClient).
+	closed := accesslog.ClosedByClient(w, err)
 	// A refusal of the form of The Spec carries every finding beside its words, so it is written
 	// whole, at 409 SPEC_FORM (spec_form.go), under the name and the status r's version answers it
 	// with.
@@ -268,6 +254,11 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apicode.EditQueueFull, docs.ErrPreconditionBusy.Error())
 		return
 	}
+	var answeredAskKept *docs.ErrAnsweredAskKept
+	if errors.As(err, &answeredAskKept) {
+		writeError(w, r, apicode.AnsweredAskKept, answeredAskKept.Error())
+		return
+	}
 	var invalidAskBlock *docs.ErrInvalidAskBlock
 	if errors.As(err, &invalidAskBlock) {
 		writeError(w, r, apicode.InvalidAskBlock, invalidAskBlock.Error())
@@ -290,6 +281,16 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	if errors.Is(err, pmdoc.ErrTargetSpansBlocks) {
 		writeError(w, r, apicode.TargetSpansBlocks, err.Error())
+		return
+	}
+	var crossed *docs.ErrFindCrossesSpan
+	if errors.As(err, &crossed) {
+		writeError(w, r, apicode.FindCrossesSpan, crossed.Error())
+		return
+	}
+	var doesNotFit *docs.ErrInsertDoesNotFit
+	if errors.As(err, &doesNotFit) {
+		writeError(w, r, apicode.InsertDoesNotFit, doesNotFit.Error())
 		return
 	}
 	if errors.Is(err, pmdoc.ErrTableWidth) {
@@ -337,6 +338,18 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apicode.IssueClosed, err.Error())
 		return
 	}
+	// A write the document service refused under the document owner's lock because the document
+	// is retired (docs.RetiredDocumentError): a write api did not test the row for itself - a
+	// comment's mark, an ask block, a named version, a rebuild - is refused as an edit or an upload
+	// of the retired document is (retiredDocumentRefusal): 409 DOCUMENT_RETIRED, naming the latest
+	// version the document service read, or 409 DECISIONS_ARE_NODES for an issue's decisions
+	// document, not 500.
+	var retired *docs.RetiredDocumentError
+	if errors.As(err, &retired) {
+		artifact := model.Artifact{ID: retired.ID, IssueKey: retired.IssueKey, Name: retired.Name, Slug: retired.Slug}
+		s.writeHandlerError(w, r, retiredDocumentRefusal(artifact, retired.Name, func() (int, error) { return retired.LatestVersion, nil }))
+		return
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.NotFound, "not found")
 		return
@@ -351,8 +364,9 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 // its status, its headers and its body, for a caller that answers it in a form of its own. A test
 // hook sends it as a process's acknowledgement (runTestHook), and the status-change route answers
 // it with the entries of the steps that committed (writeStatusChangeRefusal). outer is the writer
-// of the request it answers for, where there is one: Unwrap hands it to closedByClient's walk, so
-// a request its client closed is logged 499 with no ERROR line through this writer too.
+// of the request it answers for, where there is one: Unwrap hands it to the walk of
+// accesslog.MarkClosedByClient, so a request its client closed is logged 499 with no ERROR line
+// through this writer too.
 type errorAnswer struct {
 	outer  http.ResponseWriter
 	header http.Header

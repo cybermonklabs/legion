@@ -82,7 +82,7 @@ func appliedFactKinds(t *testing.T) []string {
 }
 
 // stepPlaces is where each phase stands in the task default, as the records Dispatch receives
-// name it: the kind and the place in the task. A phase not here runs no step of the task default.
+// name it: the kind and the place in the task. A phase not here runs no step.
 var stepPlaces = map[phase.Phase]record.StepPlace{
 	phase.Planning:     {Task: "default", Kind: "step", Place: 1},
 	phase.Implementing: {Task: "default", Kind: "step", Place: 2},
@@ -127,7 +127,6 @@ func runsTheDefaultTask(key string) func(*testing.T, *pgxpool.Pool, *Admission, 
 				steps = append(steps, record.PlanStep{Issue: key, Generation: stored.Generation, Task: "default", Position: i + 1, Role: step.Role,
 					AgentKey: step.Key, Type: roles[step.Role].Type})
 			}
-			steps = record.NameAgents(nil, steps, nil)
 			v := record.PlanVersion{Issue: key, Generation: stored.Generation, Source: record.PlanSourceDefault, GivenAt: fixedNow}
 			task := record.PlanTask{Issue: key, Generation: stored.Generation, Task: "default", BlockText: "The project's default steps.",
 				StepsByDefault: true, State: record.TaskWaiting}
@@ -200,7 +199,7 @@ func assertNoRunOpenWhereItsIssueNoLongerStands(t *testing.T, pool *pgxpool.Pool
 			}
 			mergeCanLand := false
 			if stands.Key != root.Key && (stands.Phase == phase.Merging || stands.Phase == phase.Held && stands.Hold != nil && stands.Hold.From == phase.Merging) {
-				pr, err := records.PullRequest(ctx, tx, stands.Key)
+				pr, err := records.MergePullRequest(ctx, tx, stands.Key)
 				if err != nil {
 					t.Fatalf("read the pull request of %s: %v", run.issue, err)
 				}
@@ -361,10 +360,10 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		"LingerExpired": {{name: "the linger's close stops a merge that can no longer land", arrange: parked, source: "timer",
 			fact: intake.LingerExpired{Issue: finishedRoot, Generation: lingerOfRoot}, lingerClosed: true}},
 		// A head that conflicts with its base moves no issue (dispatch://INFRA-4374): the second
-		// read that confirms the conflict asks the implementer to merge the base forward while the
-		// merger keeps merging's step (workflow's mergeForward, which writes no transition), and
-		// the one that answers no state releases the first read (workflow's conflictConfirmDone).
-		// Neither ends the step's run.
+		// read that confirms the conflict asks the merger to merge the base forward in merging's
+		// step (workflow's mergeForward, which writes no transition), and the one that answers no
+		// state releases the first read (workflow's conflictConfirmDone). Neither ends the step's
+		// run.
 		"PullRequestMergeability": {{name: "a confirmed conflict asks the merge forward and keeps the step", arrange: conflictReadOfAwaiting,
 			source: "github", fact: intake.PullRequestMergeability{Repo: "acme/widgets", Number: 5, Base: "main", HeadSHA: "head-5",
 				Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: fixedNow,
@@ -380,17 +379,6 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 					t.Fatalf("%s's pull request holds first read %+v and merge forward %+v, want the first read released and nothing asked", awaiting, pr.ConflictRead, pr.MergeForward)
 				}
 			}}},
-		// A launch the issue's pod refused is told on the issue and to the controller, and, with no
-		// start of the claim in the outbox, the claim's start is queued, to wait for the pod
-		// (workflow's podRefusedLaunch): it moves no issue, so the step's run stays open.
-		"PodRefusedLaunch": {{name: "a launch its pod refused is told and its start queued, and keeps the step", arrange: none, source: "supervise",
-			fact: intake.PodRefusedLaunch{Issue: inRetro, Role: claim.RoleImplementer, Pod: "pod-1",
-				Detail: "the pod pod-1 was built without checker, the role of its step"}, keeps: inRetro}},
-		// The end of a start row of a claim whose launch its pod refused reads the claim's starts
-		// again and queues one where none stands (workflow's refusedStartEnded): it moves no issue,
-		// so the step's run stays open.
-		"RefusedStartEnded": {{name: "a refused claim's ended start row queues its start, and keeps the step", arrange: none, source: "outbox",
-			fact: intake.RefusedStartEnded{Issue: inRetro, Role: claim.RoleImplementer}, keeps: inRetro}},
 		"ControllerTick": {
 			{name: "applied to the running tree", arrange: none, fact: intake.ControllerTick{}},
 			// A Dispatch child opened under a member in the middle of its phase holds it: the pass
@@ -427,7 +415,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 				if source == "" {
 					source = "api"
 				}
-				if _, err := intake.ApplyFact(context.Background(), pool, source, "the-way-out", tc.fact, engine, admission); err != nil {
+				if _, err := applyRankedFact(t, context.Background(), pool, source, "the-way-out", tc.fact, engine, admission); err != nil {
 					t.Fatalf("apply %s: %v", kind, err)
 				}
 				if tc.leaves != "" {
@@ -451,7 +439,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 					t.Logf("%s kept %s in %s with its run open", kind, tc.keeps, record.StandsAt(after))
 					if tc.then != nil {
 						inTx(t, pool, func(tx pgx.Tx) {
-							pr, err := record.NewStore().PullRequest(context.Background(), tx, tc.keeps)
+							pr, err := record.NewStore().MergePullRequest(context.Background(), tx, tc.keeps)
 							if err != nil || pr == nil {
 								t.Fatalf("read the pull request of %s = %v, %v", tc.keeps, pr, err)
 							}
@@ -465,7 +453,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 	}
 	t.Run("a way out neither the workflow nor admission knows", func(t *testing.T) {
 		pool, admission, engine := runningFinishingTree(t)
-		if _, err := intake.ApplyFact(context.Background(), pool, "controller", "the-unknown-way-out", intake.ControllerTick{}, engine, admission, wayOut{}); err != nil {
+		if _, err := applyRankedFact(t, context.Background(), pool, "controller", "the-unknown-way-out", intake.ControllerTick{}, engine, admission, wayOut{}); err != nil {
 			t.Fatalf("apply the unknown way out: %v", err)
 		}
 		if got := issue(t, pool, planning); got.Phase != phase.Done {
@@ -488,12 +476,18 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.PullRequestReviewRequests{}, intake.PullRequestMergeStateUnread{},
 		intake.MergeQueueReadDone{}, intake.PullRequestMissing{}, intake.ClaimReady{}, intake.ClaimFailed{},
 		intake.SessionLost{}, intake.SessionStoreFault{}, intake.ClaimWriteRefused{}, intake.MemoryGuardKill{}, intake.VolumeNearFull{}, intake.RetryOrEscalate{},
-		intake.RestartPhase{}, intake.SignOff{}, intake.DaemonBooted{}, intake.CutoverMergerRepair{},
+		intake.RestartPhase{}, intake.SignOff{}, intake.DaemonBooted{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{},
 		intake.CheckReport{}, intake.CheckLookEnded{}, intake.CheckWakeDue{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{},
 		intake.ListenerWake{}, intake.PodBackstopDue{}, intake.WorkerSilent{}, intake.WorkerBackgroundStalled{},
-		intake.ControllerTick{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{}, intake.LingerDeadline{},
-		intake.Handover{}, intake.CloseRoot{}, intake.MergeHoldsChanged{Project: "LEGION", Event: "dispatch-71"}, intake.ControllerMemoryGuardKill{}, intake.PendingBasisRead{},
-		intake.BasisChangesRead{}, intake.ReparentRead{},
+		intake.ControllerTick{}, intake.SignalDeadline{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{},
+		intake.LingerDeadline{},
+		intake.Handover{}, intake.CloseRoot{}, intake.ControllerMemoryGuardKill{}, intake.PendingBasisRead{},
+		intake.BasisChangesRead{}, intake.ReparentRead{}, intake.TaskJoined{}, intake.CloseChecksRead{}, intake.DispatchResultChanged{},
+		// An older issue's merge read, which names no issue here, so it moves nothing.
+		intake.MergeRead{},
+		// A role's report of a defect and the architect's withdrawal of one, which name no issue
+		// here, so each is refused ISSUE_NOT_FOUND and moves nothing: neither call moves a phase.
+		intake.DefectReport{}, intake.DefectWithdrawal{},
 		// A change of the P0 bound, which records it and makes the pass every fact that is not a
 		// Dispatch issue makes.
 		intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}},

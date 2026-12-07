@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -451,6 +452,10 @@ func (c *stubConn) AdoptWorkingCopy(context.Context, runtime.GitIdentity, string
 	return errors.New("the stream stub does not adopt working copies")
 }
 
+func (c *stubConn) StartAtBranch(context.Context, runtime.StartAt, time.Duration) (runtime.StartedAt, error) {
+	return runtime.StartedAt{}, errors.New("the stream stub starts no working copy")
+}
+
 func (c *stubConn) Compact(context.Context, string, time.Duration) error {
 	return errors.New("the stream stub does not compact sessions")
 }
@@ -579,10 +584,11 @@ func (r *rig) newRuntime(adjust ...func(*Options)) *Runtime {
 		Conns:                r.stream,
 		Environ:              r.environ,
 		Executable:           func() (string, error) { return r.legion, nil },
-		GitHubCredential:     staticCredential,
+		GitHubBundles:        appauth.BundlesOf(staticCredential),
 		ControllerCredential: staticControllerCredential,
 		GH:                   fakeGH,
 		ClaimRepository:      acmeWidgets,
+		ClaimRole:            claimNamedRole,
 	}
 	for _, f := range adjust {
 		f(&opts)
@@ -631,8 +637,8 @@ func (r *rig) mustTmux(args ...string) string {
 // distinguishable from the daemon's, and an Envoy secret.
 func (r *rig) spec(tree, issue string, role claim.Role) runtime.SpawnSpec {
 	r.t.Helper()
-	// The token is the role's own agent's (claim.NewToken), as the daemon mints it for a step of no
-	// key; runtime.ValidateSpawnSpec holds every spec to the token of an agent of its issue.
+	// The token is the one the claim's coordinates derive, as the daemon mints it and as
+	// runtime.ValidateSpawnSpec holds every spec to.
 	derived, err := claim.NewToken(r.project, issue, role)
 	if err != nil {
 		r.t.Fatalf("claim token for %s/%s: %v", issue, role, err)
@@ -874,7 +880,7 @@ func procEnviron(t *testing.T, pid int) map[string]string {
 }
 
 // descendant is the first process under root, walking children breadth first, whose argv[0] is
-// named name — how the Stage 2 proof finds a pane's OMP.
+// named name.
 func descendant(t *testing.T, root int, name string) int {
 	t.Helper()
 	found := 0
@@ -1356,7 +1362,7 @@ func TestRealTmuxSplitsIntoTheIssueWindow(t *testing.T) {
 		bundle.Dirs[bundle.Default] = ghconfig.Render(token, written.App, staticCredentialExpiry)
 		return bundle, err
 	}
-	withMinting := func(o *Options) { o.GitHubCredential = minting }
+	withMinting := func(o *Options) { o.GitHubBundles = appauth.BundlesOf(minting) }
 	r := newRig(t, withMinting)
 	ctx := testwait.Context(t)
 
@@ -2043,7 +2049,7 @@ func TestRealTmuxOMPGetsTheConfiguredDispatchURLAndTokenFile(t *testing.T) {
 // A Go pane's bash tool must run this daemon's `legion`, not whichever `legion` the operator's PATH
 // holds (a TypeScript CLI has no `handoff complete`): the launcher directory leads the pane's PATH.
 // Its gh is the launcher directory's too, the `legion gh` wrapper, which runs the real gh the pane
-// is told (LEGION_GH_PATH) with GH_CONFIG_DIR at the gh directory of the owner a command names:
+// is told (LEGION_GH_PATH). The relay's hosts.yml links to the owner directory a command names:
 // sjawhar's for `gh api repos/sjawhar/…`, the issue owner's default for a command naming none.
 func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 	ctx := testwait.Context(t)
@@ -2052,7 +2058,7 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 	// real gh's help of that command, gh's own for none, saved beside the wrapper's own tests; the
 	// shared public leak check's own read of a repository's visibility — the one call `legion gh`
 	// hands gh unchecked, and the read the guard makes for every write that names a destination —
-	// with a visibility; and every other run with the GH_CONFIG_DIR it was given. It tells that
+	// with a visibility; and every other run with the routed credential directory. It tells that
 	// read by its argv, `api --hostname github.com repos/<slug> [--include] --jq .visibility`, as
 	// the real gh would have to: `legion gh` runs gh from an allowlist of its caller's environment,
 	// which holds no Legion variable naming the read. It reports `public` because that is the
@@ -2068,7 +2074,7 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 		"  path=$(printf '%s ' \"$@\" | sed -e 's/--help $//' -e 's/ $//' -e 's/ /_/g')\n" +
 		"  exec cat '" + help + "'/\"${path:-gh}\".txt\nfi\n" +
 		"case \" $* \" in\n\\ api\\ --hostname\\ github.com\\ *\\ --jq\\ .visibility\\ )\n  echo public\n  exit 0;;\nesac\n" +
-		"printf 'real gh %s\\n' \"$GH_CONFIG_DIR\"\n"
+		"printf 'real gh %s\\n' \"$LEGION_GH_ROUTED_DIR\"\n"
 	if err := os.WriteFile(realGH, []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -376,10 +376,8 @@ func valueStripCases() map[string]valueStripCase {
 				for _, entry := range every {
 					// The pod is below deploymentRolesContract too, so a claim of a role outside
 					// Legion's six is no entry of its body either (shaping.go's
-					// withoutDeploymentRoleClaims), and below strandedTokenContract, so no entry
-					// carries its `token` (withoutStrandedTokens).
+					// withoutDeploymentRoleClaims).
 					if entry["state"] != string(supervise.StateRetired) && claim.IsBuiltin(claim.Role(entry["role"])) {
-						delete(entry, "token")
 						kept = append(kept, entry)
 					}
 				}
@@ -475,11 +473,16 @@ func valueStripCases() map[string]valueStripCase {
 						quietTimeContract, mergeWaitContract, served, waits)
 				}
 				served := waitingLineFieldsServed(t, mixed)
+				fixture := narrowingState(t)
 				for key, member := range waitingLineFieldsServed(t, whole) {
 					// The band of priorityContract follows the pod's highest contract too, and
 					// 133 is below it, so no member is served the priority that placed it.
 					want := maps.Clone(member)
 					delete(want, "priority")
+					// This pod predates deliveryRankContract and is still served the root's board place.
+					if line := fixture.Issues[key].WaitingLine; line != nil && line.LegacyRootRank != "" {
+						want["rootRank"] = strconv.Quote(line.LegacyRootRank)
+					}
 					if member["kind"] == waitingOnIssue {
 						delete(want, "kind")
 					}
@@ -1356,10 +1359,8 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 					t.Error("the record served at the floor carries its tree's memory group, which the reader before memoryContract refuses")
 				}
 			case AnswerReleaseRecords:
-				records := ReleaseRecordsResponse{Holds: []HoldRecord{},
-					Releases: []ReleaseRecord{{ID: 101, Issue: "LEGION-208", Roles: []string{"implementer"},
-						Claims: []string{"legion-legion-legion-208-implementer", "legion-legion-legion-208-tester"}}},
-					Resumes: []ResumeRecord{{ID: 203, Issue: "LEGION-210", Kind: "pause", Pause: 7, Claim: "legion-legion-legion-210-tester"}}}
+				records := ReleaseRecordsResponse{Releases: []ReleaseRecord{}, Holds: []HoldRecord{},
+					Resumes: []ResumeRecord{{ID: 203, Issue: "LEGION-210", Kind: "pause", Pause: 7}}}
 				body, _ := shapeAnswer(AnswerReleaseRecords, records, ServingFloor, ServingFloor)
 				shaped, isRecords := body.(ReleaseRecordsResponse)
 				if !isRecords {
@@ -1371,23 +1372,6 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				if records.Resumes[0].Pause != 7 {
 					t.Error("the shaping wrote the resume of the body the route built: the resumes are copied before one is written")
 				}
-				if len(shaped.Releases) != 1 || shaped.Releases[0].Claims != nil {
-					t.Errorf("the release records served at the floor carry a release's `claims`, which strandedTokenContract added: %+v", shaped.Releases)
-				}
-				if len(records.Releases[0].Claims) != 2 {
-					t.Error("the shaping wrote the release of the body the route built: the releases are copied before one is written")
-				}
-				if len(shaped.Resumes) != 1 || shaped.Resumes[0].Claim != "" {
-					t.Errorf("the release records served at the floor carry a resume's `claim`, which strandedTokenContract added: %+v", shaped.Resumes)
-				}
-				if records.Resumes[0].Claim == "" {
-					t.Error("the shaping wrote the resume of the body the route built: the resumes are copied before one is written")
-				}
-				ownContract := entryNumber(strandedTokenContract)
-				atOwn, _ := shapeAnswer(AnswerReleaseRecords, records, ownContract, ownContract)
-				if own := atOwn.(ReleaseRecordsResponse); len(own.Releases[0].Claims) != 2 || own.Resumes[0].Claim == "" {
-					t.Errorf("the release records served at contract %d lost a release's `claims` or a resume's `claim`: %+v", ownContract, own)
-				}
 			case AnswerRefusal:
 				failure := Failure{Code: "GRANT_NOT_FOUND", Error: "no grant for this command"}
 				if shaped, _ := shapeAnswer(AnswerRefusal, failure, ServingFloor, ServingFloor); shaped != any(failure) {
@@ -1398,21 +1382,27 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 					t.Errorf("a PauseFailure was shaped to %+v at the floor, want its Failure alone", shaped)
 				}
 			case AnswerPlanRegister:
-				// A task that runs carries `running` from the running-step entry on, and a caller
-				// below it is served the task without it, on a copy: the body the route built
-				// keeps it.
-				taken := PlanRegisterResponse{Plan: RegisteredPlan{Version: 2, Tasks: []RegisteredTask{
-					{ID: "a", Steps: []string{"implementer"}, Running: []RunningStep{{Kind: "step", Place: 1, Role: "implementer"}}}}}}
+				// A task that runs carries `running` from the running-step entry on, and each task
+				// `needs` and the plan `added` from the several-tasks entry on; a caller below an
+				// entry is served the answer without what it added, on a copy: the body the route
+				// built keeps it.
+				needs, added := []string{}, []string{"a"}
+				taken := PlanRegisterResponse{Plan: RegisteredPlan{Version: 2, Added: &added, Tasks: []RegisteredTask{
+					{ID: "a", Steps: []string{"implementer"}, Needs: &needs, Running: []RunningStep{{Kind: "step", Place: 1, Role: "implementer"}}}}}}
 				below, _ := shapeAnswer(AnswerPlanRegister, taken, entryNumber(runningStepContract)-1, entryNumber(runningStepContract)-1)
-				if shaped, isTaken := below.(PlanRegisterResponse); !isTaken || shaped.Plan.Tasks[0].Running != nil {
-					t.Errorf("register_plan's answer served below the running-step entry = %+v, want its task without `running`", below)
+				if shaped, isTaken := below.(PlanRegisterResponse); !isTaken || shaped.Plan.Tasks[0].Running != nil || shaped.Plan.Tasks[0].Needs != nil || shaped.Plan.Added != nil {
+					t.Errorf("register_plan's answer served below the running-step entry = %+v, want its task without `running` or `needs`, and no `added`", below)
 				}
-				if taken.Plan.Tasks[0].Running == nil {
+				if taken.Plan.Tasks[0].Running == nil || taken.Plan.Tasks[0].Needs == nil || taken.Plan.Added == nil {
 					t.Error("the shaping wrote the task of the body the route built: the tasks are copied before one is written")
 				}
 				at, _ := shapeAnswer(AnswerPlanRegister, taken, entryNumber(runningStepContract), entryNumber(runningStepContract))
-				if shaped, isTaken := at.(PlanRegisterResponse); !isTaken || shaped.Plan.Tasks[0].Running == nil {
-					t.Errorf("register_plan's answer served at the running-step entry = %+v, want its task with `running`", at)
+				if shaped, isTaken := at.(PlanRegisterResponse); !isTaken || shaped.Plan.Tasks[0].Running == nil || shaped.Plan.Tasks[0].Needs != nil || shaped.Plan.Added != nil {
+					t.Errorf("register_plan's answer served at the running-step entry = %+v, want its task with `running` and without `needs`, and no `added`", at)
+				}
+				several, _ := shapeAnswer(AnswerPlanRegister, taken, entryNumber(severalTasksContract), entryNumber(severalTasksContract))
+				if !reflect.DeepEqual(several, any(taken)) {
+					t.Errorf("register_plan's answer served at the several-tasks entry = %+v, want the body the route built, `needs` and `added` with it", several)
 				}
 			case AnswerRegister:
 				registration := claim.RegisterResponse{ClaimToken: "legion-legion-legion-208-architect", PromptAgents: []string{"oracle"}, Replaces: "ses_before"}

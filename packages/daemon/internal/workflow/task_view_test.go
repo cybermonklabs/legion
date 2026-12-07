@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"maps"
 	"strings"
 	"testing"
 
@@ -16,22 +15,25 @@ import (
 )
 
 // planTask is one task of a plan these tests write through the store: its id, each of its steps
-// as `role` or `role:key` with the name of the step's agent beside it, the tasks it needs, and
-// where it stands. The agents are named as given: this release names one agent of each role of an
-// issue (record.NameAgents), and a plan of several tasks of one role needs one agent for each,
-// whose name a test runs on a deployment that defines (definingAgents).
+// as `role` or `role:key` with the name of the step's agent beside it, the tasks it needs, the task
+// it is a part of ("" for a task of the top level) and the role of its sub-owner ("" for none), and
+// where it stands. The agents are named as given, not by record.NameAgents: the store writes the
+// names a test gives, so a plan of several tasks of one role names each agent as the test needs.
 type planTask struct {
 	id     string
 	steps  []string
 	agents []claim.Agent
 	needs  []string
+	partOf string
+	owner  string
 	state  record.TaskState
 	place  record.TaskPlace
 }
 
 // seedTasks writes version 1 of the owner's plan of key at generation, holding tasks: each task's
 // block is "Do <id>.", and each step takes the type its role has among Legion's own roles. The
-// store writes it directly, since register_plan refuses a plan of several tasks.
+// store writes it directly, so each task stands where the test puts it without the facts that
+// would lead there.
 func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...planTask) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -41,7 +43,7 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	var steps []record.PlanStep
 	for _, task := range tasks {
 		rows = append(rows, record.PlanTask{Issue: key, Generation: generation, Task: task.id, PlanVersion: 1, BlockText: "Do " + task.id + ".",
-			Needs: task.needs, State: task.state, Place: task.place})
+			Needs: task.needs, PartOf: task.partOf, OwnerRole: task.owner, State: task.state, Place: task.place})
 		for i, word := range task.steps {
 			role, agentKey, _ := strings.Cut(word, ":")
 			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task.id, Position: i + 1, Role: role, AgentKey: agentKey,
@@ -49,32 +51,6 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 		}
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().PutPlan(t.Context(), tx, v, rows, steps) })
-}
-
-// seededAgents is each name the plans of these tests give an agent beside Legion's own roles, with
-// the role of the steps it works.
-var seededAgents = map[claim.Agent]string{
-	"implementer-2": "implementer", "implementer-3": "implementer", "implementer-4": "implementer",
-	"impl-a": "implementer", "impl-b": "implementer", "impl-c": "implementer", "impl-d": "implementer",
-	"reviewer-2": "reviewer", "rev-x": "reviewer", "test-c": "tester",
-}
-
-// definingAgents is engine under a deployment that defines, beside the roles engine's deployment
-// defines, a role of each name of seededAgents, of the type of the role of the steps it works. An
-// agent runs in the slot of its name (claim.Token.Slot), and a pod the deployment builds has a slot
-// only for a role it defines, so the step of an agent whose name is no role of the deployment is
-// lost to it and its task stops there (Walk.lostAt, lostAgent, and the boot's stopLostRoles). This
-// release names every agent for a role (record.NameAgents, RoleName), one agent of each role for an
-// issue, so a second agent of one role, which a plan of several tasks of one role needs, has a name
-// of its own only where the deployment defines that name.
-func definingAgents(engine *Engine) *Engine {
-	roles := maps.Clone(engine.cfg.Deployment.Roles)
-	builtin := plan.BuiltinRoles()
-	for name, of := range seededAgents {
-		roles[string(name)] = plan.RoleDef{Name: string(name), Type: builtin[of].Type}
-	}
-	engine.cfg.Deployment = plan.Deployment{Roles: roles}
-	return engine
 }
 
 // onTask runs act in one transaction, as a fact applies it (applyInTx), on the scope of task of key
@@ -94,22 +70,37 @@ func onTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, 
 	})
 }
 
-// taskMoves runs one transition of task of key on trigger, as a completion of the step task
+// taskMovesRaw runs one transition of task of key on trigger, as a completion of the step task
 // stands at moves it: on the copy of key read for task, with the phases row of that step's role
-// and the issue's pull request, and reason for the move's notice and the step its work returns to.
-func taskMoves(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, trigger TriggerKind, reason string) {
+// and the pull request of that task (Engine.scopePullRequest), as the completion reads it, and
+// reason for the move's notice and the step its work returns to. The implementer's pass moves a
+// task only on an open or merged pull request of its own (hasOpenOrMergedPR): stepRoot's #42 on
+// the issue's branch where the task holds that branch (record.StoredPlan.TaskOfBranch), and else
+// one the test gives it (seedTaskPRs). It ends no join: a test of the wait itself reads the plan
+// as the move left it.
+func taskMovesRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, trigger TriggerKind, reason string) {
 	t.Helper()
 	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		pr, err := engine.store.PullRequest(ctx, tx, key)
+		pr, err := engine.scopePullRequest(ctx, tx, s)
 		if err != nil {
 			return err
 		}
-		row, err := engine.phaseRow(ctx, tx, key, s.walk.RoleAt(s.walk.Place))
+		row, err := engine.phaseRowOn(ctx, tx, s.issue, s.walk, s.walk.endingRole(s.issue.Phase))
 		if err != nil {
 			return err
 		}
 		return engine.transition(ctx, tx, s, trigger, record.TaskPlace{}, row, pr, reason)
 	})
+}
+
+// taskMoves is taskMovesRaw, then the end of the join of each task whose step waits for one. A
+// move to done starts each task whose needs it made done, and a task that starts on a branch of
+// its own waits for the join of its needs, so the join of each such task ends after the move
+// (joinsEnd), as the outbox's row of it would end it: the test reads the plan as the start left it.
+func taskMoves(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, trigger TriggerKind, reason string) {
+	t.Helper()
+	taskMovesRaw(t, pool, engine, key, task, trigger, reason)
+	joinsEnd(t, pool, engine, key)
 }
 
 // tasksOf is each task of the plan of key at its generation as the store holds it now, by id.
@@ -150,7 +141,7 @@ func assertTask(t *testing.T, tasks map[string]record.PlanTask, task string, sta
 func TestATaskThatPassesItsLastStepIsDoneAndTheIssueGoesOn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := definingAgents(returnEngine())
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Reviewing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
@@ -180,10 +171,11 @@ func TestATaskThatPassesItsLastStepIsDoneAndTheIssueGoesOn(t *testing.T) {
 }
 
 // A move of one task writes the issue in the phase its tasks put it in, with that phase's Dispatch
-// status: with task a at its implementer's step and task b at its review, b's review that requests
-// changes takes b back to its implementer and writes the issue in implementing with the status
-// in_progress, over the needs_review it showed; and a's implementation that passes takes a to its
-// review and leaves the issue in implementing, where b now stands, writing no needs_review.
+// status: with task a at its implementer's step, with its own pull request, and task b at its
+// review, which holds the issue's branch and #42, b's review that requests changes takes b back to
+// its implementer and writes the issue in implementing with the status in_progress, over the
+// needs_review it showed; and a's implementation that passes takes a to its review and leaves the
+// issue in implementing, where b now stands, writing no needs_review.
 //
 // The fault it catches is the issue that takes one task's phase as its own (its control: the
 // transition's write of the copy read for the task with the store's PutIssue, which its refusal of
@@ -192,7 +184,7 @@ func TestATaskThatPassesItsLastStepIsDoneAndTheIssueGoesOn(t *testing.T) {
 func TestAWriteOfAViewWritesTheIssuesDerivedPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := definingAgents(returnEngine())
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Implementing)
 	root.Status = "needs_review"
 	seedIssue(t, pool, root)
@@ -200,6 +192,7 @@ func TestAWriteOfAViewWritesTheIssuesDerivedPhase(t *testing.T) {
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(2)},
 		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	seedTaskPRs(t, pool, root.Key, "a")
 
 	taskMoves(t, pool, engine, root.Key, "b", TriggerReviewRejected, changesBody)
 
@@ -235,7 +228,7 @@ func TestAWriteOfAViewWritesTheIssuesDerivedPhase(t *testing.T) {
 // review and writes the issue in reviewing with needs_review, in one row more.
 //
 // It is the twin of TestAWriteOfAViewWritesTheIssuesDerivedPhase on a plan of one task: the same
-// move, the same derived phase and one status row for each move, as on the release before.
+// move, the same derived phase and one status row for each move.
 func TestAMoveOfThePlansOneTaskWritesTheIssueInItsTasksPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

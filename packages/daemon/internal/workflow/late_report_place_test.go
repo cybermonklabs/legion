@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -22,9 +21,12 @@ import (
 // (intake.LateReportOfStoppedTask), names step 3, moves nothing, and keeps its handoff record as
 // the checker's last one.
 //
-// (b) The linter's report of its step 2, a run an event ended before the stop with no report, is
-// no report of the stopped step, though its step runs as step too: it is taken onto the linter's
-// row (leftItsPhase) and moves nothing, the issue held for its stopped task as before.
+// (b) The linter's report of its step 2, a run that ended before the stop, is no report of the
+// stopped step, though its step runs as step too: it is not refused TASK_STOPPED, and it moves
+// nothing, the issue held for its stopped task as before. The linter works no step of the held
+// phase (record.WorkingRoles names the checker, whose step the stop ended), and its step 2 ran
+// unreported (ranUnreported), so its report is taken as the late report of a run the daemon moved
+// the issue on from: no refusal, and nothing moves.
 //
 // (c) lateReport itself, asked of each role as a report of the step the stop ended
 // (stoppedStepReported), refuses the checker's and answers nil for the linter's: the linter's own
@@ -32,7 +34,7 @@ import (
 func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := deploymentEngine()
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Step)
 	seedStepsAt(t, pool, root.Key, root.Generation, 3, map[string]string{"linter": "testing", "checker": "testing"}, "implementer", "linter", "checker")
 	checker := seedPhaseWorker(t, pool, root.Key, "checker", "")
@@ -46,11 +48,20 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 	if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 	}
-	stopped := record.Hold{From: phase.Step, Reason: record.HoldTaskStopped}
-	if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || held.Hold == nil || *held.Hold != stopped ||
-		len(held.Running) != 0 || stoppedStepOf(t, pool, held).Role != "checker" {
-		t.Fatalf("premise: %s after the stop stands in %s with hold %+v, the running steps %+v and the stopped step %+v, want held %+v at the checker's, no step running",
-			root.Key, held.Phase, held.Hold, held.Running, stoppedStepOf(t, pool, held), stopped)
+	stopped := &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped, Since: new(stepClock)}
+	// The step a stop ended is no running step, so its role is read as the stop's (StoppedStepRole).
+	stoppedRole := func(held record.Issue) claim.Role {
+		t.Helper()
+		var role claim.Role
+		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			role, err = StoppedStepRole(ctx, engine.store, tx, held)
+			return err
+		})
+		return role
+	}
+	if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, stopped) || stoppedRole(held) != "checker" {
+		t.Fatalf("premise: %s after the stop stands in %s with hold %+v at the %q step, want held %+v at the checker's", root.Key, held.Phase, held.Hold, stoppedRole(held), stopped)
 	}
 	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.Place != stepPlace(3) {
 		t.Fatalf("premise: task a = %s at %+v, want stopped at step 3", task.State, task.Place)
@@ -66,15 +77,11 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 	t.Run("b: the linter's report of its step 2 is no report of the stopped step", func(t *testing.T) {
 		issue, task := issueOf(t, pool, engine, root.Key), taskOf(t, pool, engine, root.Key)
 		if result := apply("linter-late", reportOf("linter", linter, "lint-1")); result.Refusal != nil {
-			t.Fatalf("the linter's report of its step 2 = %+v, want it taken: the stop ended step 3, the checker's", result.Refusal)
+			t.Fatalf("the linter's report of its step 2 = %+v, want it taken: the stop ended step 3, the checker's, so it is no report of the stopped step", result.Refusal)
 		}
-		if row := roleRowOf(t, pool, engine, root.Key, "linter"); row.HandoffRecord != "lint-1" || !row.Completed() {
-			t.Fatalf("the linter's row = %+v, want its report recorded on it", row)
-		}
-		if after := issueOf(t, pool, engine, root.Key); after.Phase != issue.Phase || !reflect.DeepEqual(after.Hold, issue.Hold) ||
-			!reflect.DeepEqual(after.Running, issue.Running) || stoppedStepOf(t, pool, after) != stoppedStepOf(t, pool, issue) {
-			t.Fatalf("the linter's report moved %s to %s with hold %+v at the step %+v, want it as it stood: %s with hold %+v at the step %+v",
-				root.Key, after.Phase, after.Hold, stoppedStepOf(t, pool, after), issue.Phase, issue.Hold, stoppedStepOf(t, pool, issue))
+		if after := issueOf(t, pool, engine, root.Key); after.Phase != issue.Phase || !reflect.DeepEqual(after.Hold, issue.Hold) || !reflect.DeepEqual(after.Running, issue.Running) {
+			t.Fatalf("the linter's report moved %s to %s with hold %+v and running steps %+v, want it as it stood: %s with hold %+v and running steps %+v",
+				root.Key, after.Phase, after.Hold, after.Running, issue.Phase, issue.Hold, issue.Running)
 		}
 		if after := taskOf(t, pool, engine, root.Key); !reflect.DeepEqual(after, task) {
 			t.Fatalf("task a after the linter's report = %+v, want %+v as it stood", after, task)
@@ -94,18 +101,18 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				refusal, err = engine.lateReport(ctx, tx, s, intake.HandoffComplete{Issue: root.Key, Role: role, Claim: token, Generation: issue.Generation},
+				row, err := engine.phaseRowOn(ctx, tx, s.issue, s.walk, role)
+				if err != nil {
+					return err
+				}
+				refusal = engine.lateReport(s, row, intake.HandoffComplete{Issue: root.Key, Role: role, Claim: token, Generation: issue.Generation},
 					phase.Step, stoppedStepReported)
-				return err
+				return nil
 			})
 			return refusal
 		}
-		// Both runs are unreported here, so only the place tells the two apart: the checker's refused
-		// report kept its handoff record as the last one alone (record.PhaseRow.LastHandoff), and the
-		// linter's taken report is cleared off its row, as before it reported.
-		if _, err := pool.Exec(t.Context(), `update phases set handoff_record = '', handoff_commit = '' where issue = $1 and role = 'linter'`, root.Key); err != nil {
-			t.Fatalf("clear the linter's report: %v", err)
-		}
+		// Both runs are unreported here (the checker's refused report kept its handoff record as the
+		// last one alone, record.PhaseRow.LastHandoff), so only the place tells the two apart.
 		if row := roleRowOf(t, pool, engine, root.Key, "checker"); row.Completed() {
 			t.Fatalf("premise: the checker's row = %+v, want its run unreported", row)
 		}
@@ -116,17 +123,4 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 			t.Fatalf("lateReport of the linter's report = %+v, want nil: the linter's step 2 is not step 3, where the task stopped", late)
 		}
 	})
-}
-
-// stoppedStepOf is the step the stop of issue's task ended, as the store reads it
-// (record.StoppedStep), the zero step where there is none.
-func stoppedStepOf(t *testing.T, pool *pgxpool.Pool, issue record.Issue) record.RunningStep {
-	t.Helper()
-	var step record.RunningStep
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		var err error
-		step, _, err = record.NewStore().StoppedStep(t.Context(), tx, issue)
-		return err
-	})
-	return step
 }

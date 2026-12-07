@@ -194,6 +194,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"messages",
 		"message_deliveries",
 		"refs",
+		"reference_excerpt_freshness",
+		"reference_excerpt_owed",
 		"events",
 		"event_horizon",
 		"user_issue_state",
@@ -206,6 +208,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"block_grammar_owed",
 		"refs_grammar_owed",
 		"refs_forms_owed",
+		"refs_decisions_forms_owed",
+		"refs_decisions_forms_seed_owed",
 		"comment_blocks",
 		"message_blocks",
 		"comment_block_texts",
@@ -215,8 +219,13 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"message_block_refs",
 		"document_search",
 		"search_term_queue",
+		"search_items",
+		"search_items_fill",
+		"search_items_queue",
 		"handoffs",
 		"post_body_history",
+		"issue_sessions",
+		"issue_sessions_fill",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select tablename
@@ -255,6 +264,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"block_grammar_owed_enqueued",
 		"refs_grammar_owed_enqueued",
 		"refs_forms_owed_enqueued",
+		"refs_decisions_forms_owed_enqueued",
+		"refs_decisions_forms_seed_owed_enqueued",
 		"comment_blocks_node_id",
 		"comment_blocks_comment_id_text",
 		"message_blocks_node_id",
@@ -283,6 +294,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"block_refs_naming_no_node",
 		"events_person_words_destinations",
 		"events_backlog_moves",
+		"events_issue_ask_turns",
+		"events_issue_status_marks",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select indexname
@@ -420,6 +433,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"handoffs_phase_check",
 		"handoffs_version_check",
 		"handoffs_issue_key_phase_version_key",
+		"issue_sessions_pkey",
+		"issue_sessions_fill_pkey",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select conname
@@ -711,18 +726,17 @@ func TestMigrateRecordsTheVersionUnderTheValuesResetGives(t *testing.T) {
 }
 
 // openIsolatedStoreWithPool opens a database of its own and a pool to it, built as the shared pool
-// is (scanTimestampsInUTC on each connection), so a test can hold every connection the pool can
-// give and read each one. configure is given the pool's config before it opens, for the size a
-// test needs (MaxConns) or a tracer of its own.
+// is (PoolConfig), so a test can hold every connection the pool can give and read each one.
+// configure is given the pool's config before it opens, for the size a test needs (MaxConns) or a
+// tracer of its own.
 func openIsolatedStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *Store {
 	t.Helper()
 	ctx := context.Background()
 	adminURL := adminDatabaseURL(t)
-	config, err := pgxpool.ParseConfig(testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_test"))
+	config, err := PoolConfig(testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_test"))
 	if err != nil {
 		t.Fatalf("parse the isolated database's URL: %v", err)
 	}
-	config.AfterConnect = scanTimestampsInUTC
 	configure(config)
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
@@ -748,7 +762,7 @@ const appliedCheck = `select name, checksum, applied_checksum from "schema_migra
 // connectForTest opens one connection of its own to store's database, closed when t ends.
 func connectForTest(t *testing.T, ctx context.Context, store *Store) *pgx.Conn {
 	t.Helper()
-	conn, err := pgx.Connect(ctx, store.Pool.Config().ConnString())
+	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect to the test database: %v", err)
 	}
@@ -892,7 +906,6 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 // retry, and the third row fails on the first attempt's timeout.
 func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 	attempts := time.Duration(pgmigrate.LockTimeoutAttempts)
-	bound := attempts*pgmigrate.LockTimeout + (attempts-1)*pgmigrate.LockTimeoutRetryPause
 	for name, tc := range map[string]struct {
 		versionType string
 		set         []pgmigrate.Migration
@@ -925,7 +938,7 @@ func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 			}
 			t.Cleanup(func() { <-released })
 
-			ctx, cancel := context.WithTimeout(setup, bound+10*time.Second)
+			ctx, cancel := context.WithTimeout(setup, runnerGivesUpAfter+10*time.Second)
 			defer cancel()
 			started := time.Now()
 			_, err := store.prepareVersionTable(ctx, tc.set)
@@ -946,8 +959,8 @@ func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 			if pgmigrate.IsRefusal(err) {
 				t.Errorf("prepareVersionTable = %v; a lock timeout reads as a refusal of the recorded rows", err)
 			}
-			if elapsed < attempts*pgmigrate.LockTimeout || elapsed > bound+5*time.Second {
-				t.Errorf("prepareVersionTable returned after %v; want about %v, every attempt's LockTimeout and the pauses between", elapsed, bound)
+			if elapsed < attempts*pgmigrate.LockTimeout || elapsed > runnerGivesUpAfter+5*time.Second {
+				t.Errorf("prepareVersionTable returned after %v; want about %v, every attempt's LockTimeout and the pauses between", elapsed, runnerGivesUpAfter)
 			}
 		})
 	}

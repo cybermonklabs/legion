@@ -34,7 +34,7 @@ func (e *Engine) startPromotedOn(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	_, err = e.StartPromotedWorker(ctx, tx, s, role, false)
+	_, err = e.StartPromotedWorker(ctx, tx, s, role, false, nil)
 	return err
 }
 
@@ -73,6 +73,19 @@ func agentClaim(t *testing.T, key string, agent claim.Agent) claim.Token {
 	token, err := claim.AgentToken("legion", key, agent)
 	if err != nil {
 		t.Fatalf("the claim of %s on %s: %v", agent, key, err)
+	}
+	return token
+}
+
+// startClaim is the claim start, a start of key's outbox, stands for
+// (record.SuperviseRequest.ClaimOf), in the project the workflow's tests run: the claim it names,
+// else its role's own, which a start of its role's own claim names none of
+// (record.SuperviseClaimNamed).
+func startClaim(t *testing.T, key string, start record.SuperviseRequest) claim.Token {
+	t.Helper()
+	token, err := start.ClaimOf("legion", key)
+	if err != nil {
+		t.Fatalf("the claim of the start %+v of %s: %v", start, key, err)
 	}
 	return token
 }

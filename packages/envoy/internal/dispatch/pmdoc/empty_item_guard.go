@@ -61,7 +61,6 @@ func (p emptyItemGuard) Continue(node ast.Node, reader gmtext.Reader, pc parser.
 	return parser.Continue | parser.HasChildren
 }
 
-// orderedMarkerStart is an ordered list marker opening a line, its number captured.
 var orderedMarkerStart = regexp.MustCompile(`^ {0,3}([0-9]{1,9})[.)](?:[ \t]|\n|$)`)
 
 // orderedCannotInterrupt reports whether line opens an ordered list item the browser editor's

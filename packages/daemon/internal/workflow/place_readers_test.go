@@ -20,7 +20,7 @@ func assertStandsAtStep(t *testing.T, pool *pgxpool.Pool, engine *Engine, key st
 	if step, ok := stepAt(w, issue, standingIn(at)); !ok || step.place.Place != n || step.role != role || string(step.typ) != typ {
 		t.Fatalf("stepAt where the task stands = %+v, %t; want step %d, %s, %s", step, ok, n, role, typ)
 	}
-	text, err := standingText(issue, nil, w, nil)
+	text, err := standingText(issue, nil, w, nil, planTold{}, nil)
 	if want := fmt.Sprintf(" Step %d of %d: %s.", n, len(w.Steps), role); err != nil || !strings.Contains(text.String(), want) {
 		t.Fatalf("the standing of %s = %q, %v; want it to say%s", role, text, err, want)
 	}
@@ -48,7 +48,7 @@ func TestTheReadersOfWhereATaskStandsReadItsPlace(t *testing.T) {
 
 	t.Run("moved back from step 3 to step 1", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := deploymentEngine()
+		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Step)
 		seedStepsAt(t, pool, root.Key, root.Generation, 3, types, "implementer", "checker", "linter")
 		move(t, pool, engine, root.Key, TriggerBackward, stepPlace(1), record.PhaseRow{})
@@ -58,7 +58,7 @@ func TestTheReadersOfWhereATaskStandsReadItsPlace(t *testing.T) {
 
 	t.Run("the known pass: phases that each stand once", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := deploymentEngine()
+		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Testing)
 		seedStepsAt(t, pool, root.Key, root.Generation, 3, nil, "implementer", "reviewer", "tester")
 
@@ -70,9 +70,10 @@ func TestTheReadersOfWhereATaskStandsReadItsPlace(t *testing.T) {
 }
 
 // The record of a return names the place the work goes back to, not the first place of its phase
-// and not where the task stood: in `implementer checker linter critic` the critic at step 4 moves
-// back to step 3, and the end of step 4 is failed, returned to 3. The known pass: in
-// `implementer reviewer`, a rejected review ends the reviewer's step failed, returned to 1.
+// and not where the task stood: in `implementer checker linter critic` the linter's pass at step 3
+// starts the critic at step 4, the critic moves back to step 3, and the end of step 4 is failed,
+// returned to 3. The known pass: in `implementer reviewer`, a rejected review ends the reviewer's
+// step failed, returned to 1.
 func TestTheRecordOfAReturnNamesThePlaceItReturnsTo(t *testing.T) {
 	t.Parallel()
 	endOfStep := func(t *testing.T, pool *pgxpool.Pool, key string, step int) record.StepRecord {
@@ -99,8 +100,10 @@ func TestTheRecordOfAReturnNamesThePlaceItReturnsTo(t *testing.T) {
 		pool := migratedPool(t)
 		engine := deploymentEngine()
 		root := stepRoot(t, pool, phase.Step)
-		seedStepsAt(t, pool, root.Key, root.Generation, 4, map[string]string{"checker": "testing", "linter": "review", "critic": "review"},
+		seedStepsAt(t, pool, root.Key, root.Generation, 3, map[string]string{"checker": "testing", "linter": "review", "critic": "review"},
 			"implementer", "checker", "linter", "critic")
+		move(t, pool, engine, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
+		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(4))
 
 		move(t, pool, engine, root.Key, TriggerBackward, stepPlace(3), record.PhaseRow{})
 
@@ -112,7 +115,7 @@ func TestTheRecordOfAReturnNamesThePlaceItReturnsTo(t *testing.T) {
 
 	t.Run("the known pass: a rejected review returns to step 1", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := deploymentEngine()
+		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})

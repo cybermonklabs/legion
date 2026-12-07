@@ -1,12 +1,83 @@
 /**
  * A sideways scroll box a test sizes, an open panel that scrolls down laid out as a browser lays
- * it out, the `ResizeObserver` that tells a box it changed, and the end of a windowed table's
- * scroll. happy-dom lays nothing out, so `scrollWidth`, `clientWidth` and `clientHeight` read 0
- * and `scrollLeft` and `scrollTop` take any number, and its `ResizeObserver` never calls back; a
- * rule that reads them only runs where a test says how big the box is and when that changed.
+ * it out, the `ResizeObserver` that tells a box it changed, the end of a windowed table's scroll,
+ * and every scroll a page is asked for. happy-dom lays nothing out, so `scrollWidth`,
+ * `clientWidth` and `clientHeight` read 0 and `scrollLeft` and `scrollTop` take any number, and
+ * its `ResizeObserver` never calls back; a rule that reads them only runs where a test says how
+ * big the box is and when that changed.
  */
 
+import { spyOn } from "bun:test";
 import { act } from "@testing-library/react";
+
+/** A scroll a page is asked for: of `element`, or of the page itself where null, by the call
+ *  `how` names - or by a write of the element's `scrollTop` or `scrollLeft` - with what it is
+ *  given. */
+export interface WatchedScroll {
+  readonly element: Element | null;
+  readonly how: "scrollBy" | "scrollIntoView" | "scrollLeft" | "scrollTo" | "scrollTop";
+  readonly with: readonly unknown[];
+}
+
+/**
+ * Tells `note` of every scroll the page is asked for, in order, until what it answers is run: of
+ * the page itself, by `window.scrollBy` or `window.scrollTo` - which the page's own scrolls move
+ * it by (`features/doc/readers-place.ts`) - and of an element, by its own `scrollBy` or
+ * `scrollTo`, a write of its `scrollTop` or its `scrollLeft` - which `readers-place.ts`'s
+ * `moveTheBox` makes, down and across - or a scroll into view. A call is only noted, as happy-dom
+ * scrolls nothing; a write of either is made as well. A write to an element that holds a
+ * `scrollTop` or a `scrollLeft` of its own, as `layOutPanel` gives a panel and `layOutScrollBox`
+ * a box, is that element's and is not noted. While it watches, the page's placing port is the
+ * window's height, as a browser with no horizontal scrollbar reports it
+ * (`document.documentElement.clientHeight`, which happy-dom lays out as 0), so a placing in view
+ * measures the window a browser does.
+ */
+export function watchScrolls(note: (scroll: WatchedScroll) => void): () => void {
+  const onElement = (how: WatchedScroll["how"]) =>
+    function (this: Element, ...args: unknown[]): void {
+      note({ element: this, how, with: args });
+    };
+  const spies = [
+    spyOn(Element.prototype, "scrollBy").mockImplementation(onElement("scrollBy")),
+    spyOn(Element.prototype, "scrollIntoView").mockImplementation(onElement("scrollIntoView")),
+    spyOn(Element.prototype, "scrollTo").mockImplementation(onElement("scrollTo")),
+    spyOn(window, "scrollBy").mockImplementation((...args: unknown[]) =>
+      note({ element: null, how: "scrollBy", with: args })
+    ),
+    spyOn(window, "scrollTo").mockImplementation((...args: unknown[]) =>
+      note({ element: null, how: "scrollTo", with: args })
+    ),
+  ];
+  // A write of an element's `scrollLeft` or `scrollTop`, noted and then made by happy-dom's own.
+  const written = (["scrollLeft", "scrollTop"] as const).map((how) => {
+    const real = Object.getOwnPropertyDescriptor(Element.prototype, how);
+    Object.defineProperty(Element.prototype, how, {
+      configurable: true,
+      get(this: Element) {
+        return real?.get?.call(this);
+      },
+      set(this: Element, value: number) {
+        note({ element: this, how, with: [value] });
+        real?.set?.call(this, value);
+      },
+    });
+    return [how, real] as const;
+  });
+  const root = document.documentElement;
+  const port = Object.getOwnPropertyDescriptor(root, "clientHeight");
+  Object.defineProperty(root, "clientHeight", {
+    configurable: true,
+    get: () => window.innerHeight,
+  });
+  return () => {
+    for (const spy of spies) spy.mockRestore();
+    for (const [how, real] of written) {
+      if (real !== undefined) Object.defineProperty(Element.prototype, how, real);
+    }
+    if (port === undefined) Reflect.deleteProperty(root, "clientHeight");
+    else Object.defineProperty(root, "clientHeight", port);
+  };
+}
 
 /** A box `client` px wide around `scroll` px of content. A test may change either afterwards. */
 export interface ScrollBox {

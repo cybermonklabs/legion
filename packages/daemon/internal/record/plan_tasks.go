@@ -2,8 +2,10 @@ package record
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -23,8 +25,8 @@ import (
 // a task that starts after the first task to start was removed does not take the issue's branch,
 // and a removed id that comes back takes a later give of its slug.
 //
-// One case is different, so that a plan of one task goes on as on main: where the plan holds this
-// task alone and the generation gave each name it gave to the one task of a plan of one
+// One case is different, so that a plan of one task goes on on the issue's branch: where the plan
+// holds this task alone and the generation gave each name it gave to the one task of a plan of one
 // (plan_branches.one_task), the names the generation gave are not counted, and the task takes the
 // issue's branch again. That is the one task a later version of a plan of one task gives in place
 // of its stopped task, which goes on on the issue's branch and its pull request, as the task before
@@ -107,17 +109,36 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, issue string
 	return branch, nil
 }
 
-// SetJoinConflicts writes needs as the needs of task of the plan of issue at generation whose merge
-// into the task's branch GitHub refused as a conflict, in place of what the row held: each
-// task_branch row of the task joins its needs again, so the newest join is the one its first step
-// repairs. A task the plan does not hold is refused, naming it.
-func (s *Postgres) SetJoinConflicts(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, needs []string) error {
-	describe := fmt.Sprintf("write the needs whose join conflicted of task %s of %s at generation %d", task, issue, generation)
+// GaveBranchesToOneTask says whether each branch name the generation of issue gave went to the task
+// a plan of one held alone (plan_branches.one_task), true where it gave none: the rule by which
+// AssignTaskBranch counts no name the generation gave, and gives the issue's own branch again, to
+// the task a plan holds alone. A version that replaces the one task of a plan of one reads it
+// before the task it gives starts (the workflow's closeRemovedPullRequests), to know that task
+// goes on on the issue's branch and its pull request.
+func (s *Postgres) GaveBranchesToOneTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
+	var alone bool
+	if err := tx.QueryRow(ctx, `select not exists (select 1 from plan_branches where issue = $1 and generation = $2 and not one_task)`,
+		issue, int64(generation)).Scan(&alone); err != nil {
+		return false, fmt.Errorf("read whether each branch %s gave at generation %d went to the one task of a plan of one: %w", issue, generation, err)
+	}
+	return alone, nil
+}
+
+// SetJoinResult writes what the end of a join of task of the plan of issue at generation found, in
+// place of what the row held, in one write: needs, the needs whose merge into the branch the join
+// of its needs is made on GitHub refused as a conflict (the task's branch, or its join branch where
+// it has several needs), and unmerged, whether GitHub refused as a conflict the merge of the task's
+// join branch into the task's own branch. Only the task's own work on its branch makes that second
+// conflict, which a start again of the task meets, and its first step merges the join branch there
+// by hand. Each end of a join (the workflow's taskJoined) writes both, so the newest join is the one
+// its first step repairs. A task the plan does not hold is refused, naming it.
+func (s *Postgres) SetJoinResult(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, needs []string, unmerged bool) error {
+	describe := fmt.Sprintf("write the end of the join of task %s of %s at generation %d", task, issue, generation)
 	if needs == nil {
 		needs = []string{}
 	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set join_conflicts = $4 where issue = $1 and generation = $2 and task = $3`,
-		issue, int64(generation), task, needs)
+	tag, err := tx.Exec(ctx, `update plan_tasks set join_conflicts = $4, join_unmerged = $5 where issue = $1 and generation = $2 and task = $3`,
+		issue, int64(generation), task, needs, unmerged)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
@@ -172,6 +193,106 @@ func (s *Postgres) ReleaseTask(ctx context.Context, tx pgx.Tx, issue string, gen
 	return nil
 }
 
+// WaitForJoin writes that the step at the place of the running task of the plan of issue at
+// generation waits for the join of its task's needs (StepWaitJoin), since at, and answers the
+// attempt of that join: the task's last attempt and one more, written in the same statement, so
+// each write of the wait names a join of its own. The task_branch row that makes the join carries
+// the attempt and the end of the join names it again (record.TaskBranch, intake.TaskJoined), so
+// the row and the end of a join that a stop and a later start of the task replaced are told from
+// the ones of the join that follows. Every move and every stop of the task ends the wait and keeps
+// the attempt (MoveTask, StopTask); SetStepWait with StepWaitNone ends it where the join ends. A
+// task that is not running and a task the plan does not hold are refused, naming it.
+func (s *Postgres) WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, at time.Time) (int, error) {
+	describe := fmt.Sprintf("write that the step of task %s of %s at generation %d waits for its join", task, issue, generation)
+	var attempt int
+	err := tx.QueryRow(ctx, `update plan_tasks set step_wait = $4, step_wait_since = $5, join_attempt = join_attempt + 1
+		where issue = $1 and generation = $2 and task = $3 and state = 'running' returning join_attempt`,
+		issue, int64(generation), task, string(StepWaitJoin), at).Scan(&attempt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, fmt.Errorf("%s: the plan holds no such task that is running", describe)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", describe, err)
+	}
+	noteRecordWrite(ctx)
+	return attempt, nil
+}
+
+// SetStepWait writes what the step at the place of the running task of the plan of issue at
+// generation waits for, since at: StepWaitAgent with the moment its wait began, and StepWaitNone
+// with a nil at, which ends a wait, the wait for a join (WaitForJoin) among them. A step that waits
+// is one whose start was not delivered, which only a running task's place holds, and a later wait
+// takes its own moment. A wait with no moment, no wait with one, a wait of no kind (the wait for a
+// join is WaitForJoin's, which counts its attempt), a task that is not running and a task the plan
+// does not hold are refused, naming it.
+func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, wait StepWait, at *time.Time) error {
+	describe := fmt.Sprintf("write what the step of task %s of %s at generation %d waits for, %q", task, issue, generation, wait)
+	switch {
+	case wait != StepWaitNone && wait != StepWaitAgent:
+		return fmt.Errorf("%s: a step waits for no such thing", describe)
+	case (wait == StepWaitNone) != (at == nil):
+		return fmt.Errorf("%s: a wait names the moment it began, and no wait names one", describe)
+	}
+	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait = $4, step_wait_since = $5
+		where issue = $1 and generation = $2 and task = $3 and state = 'running'`, issue, int64(generation), task, string(wait), at)
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%s: the plan holds no such task that is running", describe)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
+// KeepWaitedStart writes start as what the start of the step at the place of the running task of
+// the plan of issue at generation kept for after the wait of that step for its join or its agent
+// (PlanTask.WaitedStart), in place of what the row kept: the workflow's Engine.start writes it in
+// the transaction that finds the step waiting, after its wait (WaitForJoin, SetStepWait), so the
+// start after the wait raises the entry and tells the task that start would have. Every move and
+// every stop of the task clears it (MoveTask, StopTask), and a carry that carries its run copies it
+// (CarryPlan). A task that is not running, whose step waits for neither, or that the plan does not
+// hold is refused, naming it.
+func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error {
+	describe := fmt.Sprintf("keep the start of the step of task %s of %s at generation %d for after its wait", task, issue, generation)
+	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait_from = $4, start_report = $5, start_reason = $6, start_task = $7, start_moved_back = $8,
+		start_readmission = $9
+		where issue = $1 and generation = $2 and task = $3 and state = $10 and step_wait in ($11, $12)`,
+		issue, int64(generation), task, string(start.StepWaitFrom), start.StartReport, start.StartReason, start.StartTask, start.StartMovedBack,
+		readmissionColumn(start.Readmission), string(TaskRunning), string(StepWaitJoin), string(StepWaitAgent))
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%s: the plan holds no such task that is running with a step that waits for its join or its agent", describe)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
+// SetStartReadmission writes r as the person's re-admission the next start of task of the plan of
+// issue at generation names (PlanTask.WaitedStart.Readmission), where the task waits at no act for
+// that start: a person's todo on a held root that leaves a stopped task waiting for its first step,
+// or for the tasks it needs, writes it (workflow's waitAtNoAct), so the start of that step, which
+// admission or a need's completion makes on a later fact (workflow's startReady), names it too.
+// The task's arrival at that step clears it (MoveTask), and a nil r
+// writes none. A task that is not waiting at no act, or that the plan does not hold, is refused,
+// naming it.
+func (s *Postgres) SetStartReadmission(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, r *Readmission) error {
+	describe := fmt.Sprintf("keep the re-admission of the next start of task %s of %s at generation %d", task, issue, generation)
+	tag, err := tx.Exec(ctx, `update plan_tasks set start_readmission = $4
+		where issue = $1 and generation = $2 and task = $3 and state = 'waiting' and running_kind = ''`,
+		issue, int64(generation), task, readmissionColumn(r))
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%s: the plan holds no such task that waits at no act", describe)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
 // SetHeldStart writes start as the start of task of the plan of issue at generation that the open
 // Dispatch children of its issue hold (PlanTask.HeldStart), in place of what the task held: the
 // move into awaiting_children writes it on a task of a plan of several, which stands running at the
@@ -187,9 +308,10 @@ func (s *Postgres) SetHeldStart(ctx context.Context, tx pgx.Tx, issue string, ge
 		return fmt.Errorf("%s: a held start is of planning through accepting or of step, with its task and its reason; this one has a task of %d bytes and reason %q",
 			describe, len(start.Task), start.Reason)
 	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set children_wait_start = $4, children_wait_task = $5, children_wait_reason = $6
+	tag, err := tx.Exec(ctx, `update plan_tasks set children_wait_start = $4, children_wait_task = $5, children_wait_reason = $6,
+		children_wait_readmission = $8
 		where issue = $1 and generation = $2 and task = $3 and (not $7 or state = 'running')`,
-		issue, int64(generation), task, string(start.Start), start.Task, start.Reason, held)
+		issue, int64(generation), task, string(start.Start), start.Task, start.Reason, held, readmissionColumn(start.Readmission))
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}

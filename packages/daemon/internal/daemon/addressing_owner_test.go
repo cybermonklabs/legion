@@ -4,6 +4,9 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -84,9 +87,7 @@ func TestTheAddressingNamesTheIssuesOwnArchitect(t *testing.T) {
 	// The whole sentence a child's planner is told, so nothing but the architect it names moved.
 	want := "Legion addressing: your role topic is `" + notify.RoleTopicPrefix + string(mustClaimToken(t, child, claim.RolePlanner)) + "`" + owns(child) +
 		"the project's controller is `" + notify.RoleTopicPrefix + string(claim.ControllerToken("legion")) + "`; " +
-		"your issue had no plan rows when you were started, so each of its roles is its own agent until it runs a plan: " +
-		"a sibling role on your issue is your topic with the trailing `-<role>` replaced, " +
-		"and once your issue runs a plan, `dispatch steps --issue " + child + "` gives the agent of each of its steps."
+		"a sibling role on your issue is your topic with the trailing `-<role>` replaced."
 	if got := addressing(child, claim.RolePlanner); got != want {
 		t.Errorf("the child's planner, while the child's architect works, is told %q; want %q", got, want)
 	}
@@ -108,41 +109,67 @@ func TestTheAddressingNamesTheIssuesOwnArchitect(t *testing.T) {
 	told(root, claim.RolePlanner, owns(root))
 }
 
-// The plan `implementer:a tester:a reviewer` runs key a's agent, `…-implementer`, on the
-// implementer's step and on the tester's, so the addressing the reviewer is told names the
-// tester's step on `…-implementer`, each step on its agent's topic, and says what a role's own
-// topic reaches. The token is the one claim.AgentToken spells from the step's agent's name
-// (record.PlanStep.AgentName). An issue with no plan rows is told the rule it was always told,
-// with the case it holds in (each role its own agent until the issue runs a plan) and the read
-// that names the agent of each step of a plan it runs later.
-func TestTheAddressingNamesTheAgentOfEachStep(t *testing.T) {
+// The launch of a phase worker names the owner of the task of the running step its agent works
+// (workflowRuntime.owningArchitect over record.RunOwnerClaim), which is where a worker-died about
+// the claim goes: the sub-owner of task f for the worker of f's part f1, and for the worker of a
+// task of the top level the architect the owner walk ends at, the child's own while its claim holds
+// its role. The child's architect works no task and is owned by the architect above it. The fault
+// is a part's worker owned by the issue's architect, which would send its worker-died there; the
+// control is an owningArchitect that reads no step of the claim's agent, under which the tester's
+// owner is the child's architect.
+func TestALaunchOfAPartsWorkerIsOwnedByItsTasksSubOwner(t *testing.T) {
 	t.Parallel()
-	steps := []record.PlanStep{
-		{Issue: "LEGION-209", Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "a", Agent: "implementer"},
-		{Issue: "LEGION-209", Generation: 1, Task: "a", Position: 2, Role: "tester", Type: "testing", AgentKey: "a", Agent: "implementer"},
-		{Issue: "LEGION-209", Generation: 1, Task: "a", Position: 3, Role: "reviewer", Type: "review", Agent: "reviewer"},
-	}
-	workers, err := stepWorkersOf("legion", "LEGION-209", "LEGION-208", &record.StoredPlan{Steps: map[string][]record.PlanStep{"a": steps}})
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	st, err := store.Open(ctx, pool.Config().ConnString())
 	if err != nil {
-		t.Fatalf("the step agents: %v", err)
+		t.Fatalf("open the store: %v", err)
 	}
-	reviewer := supervise.Claim{Token: mustClaimToken(t, "LEGION-209", claim.RoleReviewer), Issue: "LEGION-209", Tree: "LEGION-208", Role: claim.RoleReviewer}
-	architect := mustClaimToken(t, "LEGION-208", claim.RoleArchitect)
-	told := addressingFragment("legion", reviewer, architect, workers, launchRepository{}, nil)
-	for _, want := range []string{
-		"step 1 of task a (implementer) `" + notify.RoleTopicPrefix + "legion-legion-legion-209-implementer`",
-		"step 2 of task a (tester) `" + notify.RoleTopicPrefix + "legion-legion-legion-209-implementer`",
-		"step 3 of task a (reviewer) `" + notify.RoleTopicPrefix + "legion-legion-legion-209-reviewer`",
-		"your topic with the trailing `-<role>` replaced reaches the agent named for that role",
-	} {
-		if !strings.Contains(told, want) {
-			t.Errorf("the reviewer is told %q; want it naming %q", told, want)
+	t.Cleanup(st.Close)
+	records := record.NewStore()
+	const root, child = "LEGION-1", "LEGION-2"
+	for _, member := range []struct{ key, parent string }{{root, ""}, {child, root}} {
+		issue := record.Issue{Key: member.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root,
+			Title: member.key, Phase: phase.Testing, Generation: 1, Status: "in_progress"}
+		if member.parent != "" {
+			issue.Parent = new(member.parent)
 		}
+		putOutboxIssue(t, pool, records, issue)
 	}
-	if bare := addressingFragment("legion", reviewer, architect, nil, launchRepository{}, nil); !strings.HasSuffix(bare,
-		"your issue had no plan rows when you were started, so each of its roles is its own agent until it runs a plan: "+
-			"a sibling role on your issue is your topic with the trailing `-<role>` replaced, "+
-			"and once your issue runs a plan, `dispatch steps --issue LEGION-209` gives the agent of each of its steps.") {
-		t.Errorf("an issue with no plan rows is told %q; want the rule it was always told, its case and where a later plan's agents are read", bare)
+	// Task f names a sub-owner and stands waiting; its part f1 runs its tester, and the task top, of
+	// the top level, runs its implementer.
+	v := record.PlanVersion{Issue: child, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		GivenBy: mustClaimToken(t, child, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+	atStep1 := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+	tasks := []record.PlanTask{
+		{Issue: child, Generation: 1, Task: "f", PlanVersion: 1, BlockText: "Do f.", OwnerRole: "architect", State: record.TaskWaiting},
+		{Issue: child, Generation: 1, Task: "f1", PlanVersion: 1, BlockText: "Do f1.", PartOf: "f", State: record.TaskRunning, Place: atStep1},
+		{Issue: child, Generation: 1, Task: "top", PlanVersion: 1, BlockText: "Do top.", State: record.TaskRunning, Place: atStep1},
+	}
+	steps := []record.PlanStep{
+		{Issue: child, Generation: 1, Task: "f1", Position: 1, Role: "tester", Type: "testing", Agent: "tester"},
+		{Issue: child, Generation: 1, Task: "top", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error { return records.PutPlan(ctx, tx, v, tasks, steps) }); err != nil {
+		t.Fatalf("record the plan of %s: %v", child, err)
+	}
+	if err := st.PutClaim(ctx, supervise.Claim{Token: mustClaimToken(t, child, claim.RoleArchitect), Project: "legion", Tree: root, Issue: child,
+		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateWorking}); err != nil {
+		t.Fatalf("record the architect claim of %s: %v", child, err)
+	}
+	answers := &workflowRuntime{pool: pool, records: records}
+	for _, tc := range []struct {
+		role claim.Role
+		want claim.Token
+	}{
+		{role: claim.RoleTester, want: "legion-legion-legion-2-sub-owner-f"},
+		{role: claim.RoleImplementer, want: mustClaimToken(t, child, claim.RoleArchitect)},
+		{role: claim.RoleArchitect, want: mustClaimToken(t, root, claim.RoleArchitect)},
+	} {
+		got, err := answers.owningArchitect(ctx, "legion", supervise.Claim{Token: mustClaimToken(t, child, tc.role), Project: "legion", Tree: root,
+			Issue: child, Role: tc.role})
+		if err != nil || got != tc.want {
+			t.Errorf("the owner of %s's %s = %s, %v; want %s", child, tc.role, got, err, tc.want)
+		}
 	}
 }

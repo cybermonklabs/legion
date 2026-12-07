@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -28,25 +27,30 @@ func PlanID(issue string, generation uint64) string {
 	return uuid.NewSHA1(planRecordNamespace, []byte(fmt.Sprintf("%s/%d", issue, generation))).String()
 }
 
-// planNode is the plan node of issue's run: the plan w walks, as Dispatch records it under
-// the run's one id (PlanID). Its source is the version in force's (record.PlanVersion.Source):
-// owner, with the document and the version of it Legion took, or default, the project's default
-// steps, with neither. Its task is the run's one task, with its steps in order, each a role or
-// `role:key` (plan.Step.String), and the tasks it needs, each by the id register_plan resolved
+// planNode is the plan node of issue's run: the plan walks walk, one walk for each task of the plan
+// in task id order (walksOf), as Dispatch records it under the run's one id (PlanID). Its source is
+// the version in force's (record.PlanVersion.Source), which each walk carries: owner, with the
+// document and the version of it Legion took, or default, the project's default steps, with
+// neither. It holds each task of the plan, with its steps in order, each a role or `role:key`
+// (plan.Step.String), and the tasks it needs, each by the id register_plan resolved
 // (record.PlanTask.Needs), [] where it needs none: the one record of the needs that Dispatch
-// serves. The node is written at the start of the work and again, whole, at each later version
-// Legion takes (planGiven): Dispatch replaces all four fields for a version above the one it
-// holds. Both read w with its plan rows: the start's first step writes them (planFirstStep), and a
-// version taken is one. A run with no plan rows walks today's line, so its node is the task
-// default of todaysSteps, which needs none: a hand-over's carry of an orphan that ran before plans
-// (WritePlan).
-func planNode(issue record.Issue, w Walk) record.PlanRecord {
+// serves, which refuses a need naming a task the node does not hold. The node is written at the
+// start of the work and again, whole, at each later version Legion takes (planGiven): Dispatch
+// replaces all four fields for a version above the one it holds. Both read the walks with their
+// plan rows: the start's first step writes them (planFirstStep), and a version taken is one. A run
+// with no plan rows walks today's line, so its node is the task default of todaysSteps, which
+// needs none: a hand-over's carry of an orphan that ran before plans (WritePlan).
+func planNode(issue record.Issue, walks []Walk) record.PlanRecord {
 	node := record.PlanRecord{ID: PlanID(issue.Key, issue.Generation), Generation: issue.Generation, Source: record.PlanSourceDefault}
-	needs := append([]string{}, w.Needs...)
-	if w.Version.Source == record.PlanSourceOwner {
-		node.Source, node.PlanDocument = record.PlanSourceOwner, &record.PlanDocument{ArtifactID: w.Version.ArtifactID, Version: w.Version.Version}
+	if len(walks) > 0 && walks[0].Version.Source == record.PlanSourceOwner {
+		version := walks[0].Version
+		node.Source, node.PlanDocument = record.PlanSourceOwner, &record.PlanDocument{ArtifactID: version.ArtifactID, Version: version.Version}
 	}
-	node.Tasks = []record.PlanRecordTask{{ID: w.Task, Steps: plan.Words(record.NamedSteps(w.Steps)), Needs: &needs}}
+	node.Tasks = make([]record.PlanRecordTask, len(walks))
+	for i, w := range walks {
+		needs := append([]string{}, w.Needs...)
+		node.Tasks[i] = record.PlanRecordTask{ID: w.Task, Steps: plan.Words(record.NamedSteps(w.Steps)), Needs: &needs}
+	}
 	return node
 }
 
@@ -135,7 +139,11 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 		}
 		return e.tellNotTaken(ctx, tx, issue, group, append(earlier, owners...))
 	}
-	if stored == nil {
+	// A next change runs the steps of the plan its owner gives for it, and never the last plan
+	// again by itself (D7, B09): the owner's newest plan of another generation is the plan of the
+	// work that merged, so a generation that is a next change (record.OnNextChange) takes it not,
+	// and with no plan of its own it runs the project's default steps.
+	if stored == nil && !record.OnNextChange(issue) {
 		if stored, err = record.OwnersNewestPlan(ctx, e.store, tx, issue); err != nil {
 			return err
 		}
@@ -160,10 +168,11 @@ func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issu
 		if err != nil {
 			return err
 		}
-		version, tasks, steps, handed := e.defaultRows(issue, earlierSteps, held)
-		if steps, err = e.leaveKeySessions(ctx, tx, issue, steps, handed); err != nil {
+		claims, err := e.nameClaims(ctx, tx, issue)
+		if err != nil {
 			return err
 		}
+		version, tasks, steps := e.defaultRows(issue, earlierSteps, held, claims)
 		if err := e.store.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
@@ -206,137 +215,25 @@ func (e *Engine) passOverOwners(ctx context.Context, tx pgx.Tx, issue record.Iss
 // document and no giver, and one task, default, whose block names no steps and so runs the
 // project's default steps (Config.DefaultSteps), waiting at no act. Its steps are named from
 // earlier, every plan_steps row of the issue, and held, the lasting record of the names its keys
-// held (record.NameAgents), so a key keeps its name and a name a key held stays that key's, even
-// after the rows of the key's plan went (an earlier owner's plan, or an owner's plan the group
-// passed over, at this first step, among them). The default steps cannot be refused as an owner's
-// version is, so an agent NameAgents left with no name takes the name it would have taken all the
-// same, and handed answers each such agent with the key that holds its name; its claim then starts
-// it in a session of its own (leaveKeySessions). Where default steps of an earlier generation took
-// the name already (handedBefore), the agent is handed on again with the session those steps left,
-// so its claim leaves that session if it still records it, and nobody is told a second time.
-func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held []record.KeyName) (record.PlanVersion, []record.PlanTask, []record.PlanStep, []handOn) {
+// held (record.NameAgents), so a step keeps the name its place had and a name a key held stays
+// that key's, even after the rows of the key's plan went (an earlier owner's plan, or an owner's
+// plan the group passed over, at this first step, among them). The default steps cannot be refused
+// as an owner's version is: an agent whose name a key holds is given a name of its own instead, the
+// role with the first free number (record.NameAgents). Each start runs its step on the claim the
+// step runs as (PlanStep.RunsAsAgent, record.PlaceClaim), which the design news follows
+// (record.PlaceAgents, record.RunningStep.RunsAsAgent). On an issue whose plans name no key, each
+// step is named for its role.
+func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held []record.KeyName, claims record.NameClaims) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: e.now()}
 	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: defaultTask, BlockText: "The project's default steps.",
 		StepsByDefault: true, State: record.TaskWaiting}
-	steps := record.NameAgents(earlier, planSteps(e.cfg.Deployment, issue.Key, issue.Generation, defaultTask, e.cfg.DefaultSteps), held)
-	var handed []handOn
-	for _, agent := range record.UnnamedAgents(earlier, steps, held) {
-		// A name another agent of these steps holds would make two agents one claim; only a name
-		// a key of an earlier generation holds is handed on.
-		if slices.ContainsFunc(steps, func(step record.PlanStep) bool { return step.Agent == agent.Name }) {
-			continue
-		}
-		for i := range steps {
-			if steps[i].PlanAgent() == agent.Step.PlanAgent() {
-				steps[i].Agent = agent.Name
-			}
-		}
-		left, before := handedBefore(earlier, held, agent.Name)
-		handed = append(handed, handOn{UnnamedAgent: agent, before: before, left: left})
-	}
-	return version, []record.PlanTask{task}, steps, handed
-}
-
-// handOn is an agent of the default steps that takes a name a key's agent held (defaultRows):
-// before is whether default steps of an earlier generation took that name already, and left the
-// session their step was written to leave (record.PlanStep.LeaveSession), empty where the claim
-// recorded none then.
-type handOn struct {
-	record.UnnamedAgent
-	before bool
-	left   string
-}
-
-// handedBefore answers whether a row of earlier with no key holds name in a generation at or after
-// the latest generation a key held it at — default steps of an earlier generation took the name
-// from its key then — and the session the newest such row leaves. The key's hold is read from its
-// rows of earlier and from the lasting record (held, record.KeyName.Generation), since the key's
-// rows go where a first step passes over its owner's plan while the default steps' rows of an
-// earlier generation stay: a row with no key older than the key's hold showed the name before the
-// key took it, and is no hand-over.
-func handedBefore(earlier []record.PlanStep, held []record.KeyName, name claim.Agent) (string, bool) {
-	var keyed, free uint64
-	var freeSeen bool
-	var left string
-	for _, h := range held {
-		if h.Name == name {
-			keyed = max(keyed, h.Generation)
-		}
-	}
-	for _, row := range earlier {
-		if row.AgentName() != name {
-			continue
-		}
-		if row.AgentKey != "" {
-			keyed = max(keyed, row.Generation)
-			continue
-		}
-		if !freeSeen || row.Generation >= free {
-			free, freeSeen, left = row.Generation, true, row.LeaveSession
-		}
-	}
-	return left, freeSeen && free >= keyed
-}
-
-// leaveKeySessions is steps with the session each agent of handed must leave (record.PlanStep's
-// LeaveSession): an agent of the default steps that took a name a key's agent held (defaultRows)
-// runs in that name's claim, whose session is the key's until the claim leaves it, so every start
-// of the agent carries the session the claim records now, and the claim leaves it (supervise's
-// revive). No agent but the key resumes a session of a name the key's rows held. The issue and its
-// owning architect, with the controller, are told, as for a lost session (sessionLost), once for
-// that name: an agent handed on before carries the session its earlier steps left where the claim
-// still records it, since no start of those steps ran to leave it, and tells nobody again; where
-// the claim records another session, or none, the claim left the key's session then, and the
-// session it records is that agent's own. A claim that records no session has nothing to leave,
-// and nobody is told.
-func (e *Engine) leaveKeySessions(ctx context.Context, tx pgx.Tx, issue record.Issue, steps []record.PlanStep, handed []handOn) ([]record.PlanStep, error) {
-	if len(handed) == 0 {
-		return steps, nil
-	}
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return nil, err
-	}
-	for _, agent := range handed {
-		token, err := claim.AgentToken(project, issue.Key, agent.Name)
-		if err != nil {
-			return nil, err
-		}
-		session, err := e.store.ClaimSession(ctx, tx, token)
-		if err != nil {
-			return nil, err
-		}
-		if session == "" || (agent.before && session != agent.left) {
-			continue
-		}
-		for i := range steps {
-			if steps[i].PlanAgent() == agent.Step.PlanAgent() {
-				steps[i].LeaveSession = session
-			}
-		}
-		if agent.before {
-			continue
-		}
-		told := fmt.Sprintf("The %s of %s at generation %d takes the name %s, which key %s held in an earlier generation, so it starts in a session of its own: the claim %s leaves the session it recorded, %s, which was key %s's. "+
-			"The new agent has read none of that session's turns; only what was pushed and committed survives.",
-			agent.Step.Role, issue.Key, issue.Generation, agent.Name, agent.Holder, token, strconv.Quote(session), agent.Holder)
-		if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: told}); err != nil {
-			return nil, err
-		}
-		e.warnOnCommit(ctx, "workflow: a default step's agent takes a name a key held, and starts in a session of its own",
-			"issue", issue.Key, "claim", token, "key", agent.Holder, "session", session)
-		if err := e.noticeWithController(ctx, tx, issue.Key, record.Notice{Kind: "session-lost", Role: claim.Role(agent.Step.Role), Phase: issue.Phase, Reason: told}); err != nil {
-			return nil, err
-		}
-	}
-	return steps, nil
+	steps := record.NameAgents(earlier, held, claims, planSteps(e.cfg.Deployment, issue.Key, issue.Generation, defaultTask, e.cfg.DefaultSteps))
+	return version, []record.PlanTask{task}, steps
 }
 
 // planSteps is steps as the rows of the steps of task of issue's plan at generation: each at its
 // place from 1, with its agent key and the type its role has in d, the engine's deployment
-// (Config.Deployment), so a role the deployment defines is stored with its own type. It is the
-// one writer of a stored step's type, which the step record names and the return of a failed
-// step, the count of a review round and the commit of a review step read.
+// (Config.Deployment), so a role the deployment defines is stored with its own type.
 func planSteps(d plan.Deployment, issue string, generation uint64, task string, steps []plan.Step) []record.PlanStep {
 	rows := make([]record.PlanStep, len(steps))
 	for i, step := range steps {
@@ -469,31 +366,31 @@ func listed(words []string, conjunction string) string {
 }
 
 // WritePlan queues the plan node of issue's run (planNode), the plan it carries out, read from the
-// walk of the task of its plan that merges (mergingScope), where the run's work starts: at the
-// run's move out of admitted (startReady at the gate's opening, which queues it on the walk of the
-// first task it starts, after that task's status, writePlanOn; and transition's TriggerGateOpened
-// for a run with no plan rows), after the first step has settled the plan (planFirstStep), and at a
-// hand-over's carry, which re-admits an orphan at a new generation in the phase it ran in elsewhere
-// (admit's readmit), so that run never leaves admitted, after the carry has written its plan rows
-// (record.Store.CarryPlan). A record key that is no issue key writes nothing (recordsSteps), and
-// reads no walk.
+// walk of each task of its plan (readWalks), where the run's work starts: at the run's move out of
+// admitted (startReady at the gate's opening, which queues it on the walks of the plan as the
+// first task it starts left them, after that task's status, writePlanOn; and transition's
+// TriggerGateOpened for a run with no plan rows), after the first step has settled the plan
+// (planFirstStep), and at a hand-over's carry, which re-admits an orphan at a new generation in
+// the phase it ran in elsewhere (admit's readmit), so that run never leaves admitted, after the
+// carry has written its plan rows (record.Store.CarryPlan). A record key that is no issue key
+// writes nothing (recordsSteps), and reads no walk.
 func (e *Engine) WritePlan(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if !recordsSteps(issue) {
 		return nil
 	}
-	s, err := e.mergingScope(ctx, tx, issue)
+	_, walks, err := readWalks(ctx, e.store, tx, issue)
 	if err != nil {
 		return err
 	}
-	return e.writePlanOn(ctx, tx, issue, s.walk)
+	return e.writePlanOn(ctx, tx, issue, walks)
 }
 
-// writePlanOn is WritePlan on w, the walk of issue's run as its caller read it.
-func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) error {
+// writePlanOn is WritePlan on walks, the walk of each task of issue's run as its caller read them.
+func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue, walks []Walk) error {
 	if !recordsSteps(issue) {
 		return nil
 	}
-	return e.enqueue(ctx, tx, issue.Key, planNode(issue, w))
+	return e.enqueue(ctx, tx, issue.Key, planNode(issue, walks))
 }
 
 // rateRetro writes the rating the retro of s's task gave the plan onto that retro's record, in
@@ -585,16 +482,18 @@ const (
 // report is the run the stop ended and is no left phase's, so a run of a left phase is never also
 // that run.
 // A left phase is reported only if its row holds this run's started task (ranUnreported), not
-// merely a claim that may have been created to look at a production check.
-func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, s TaskScope, fact intake.HandoffComplete, reported phase.Phase) (pastReport, error) {
+// merely a claim that may have been created to look at a production check. row is the role's row
+// where s's task stands, as the caller read it.
+func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, fact intake.HandoffComplete, reported phase.Phase) (pastReport, error) {
 	issue := s.issue
-	left, err := e.leftItsPhase(ctx, tx, issue, fact.Role, fact.Claim)
-	switch {
-	case err != nil:
+	left, err := e.leftItsPhase(ctx, tx, issue, row, fact.Role, fact.Claim)
+	if err != nil {
 		return noRunReported, err
+	}
+	switch {
 	case left:
 		return leftPhaseReported, nil
-	case record.HeldFor(issue, record.HoldTaskStopped) && issue.Hold.From == reported:
+	case record.HeldFor(issue, record.HoldTaskStopped) && record.PlacedAt(issue) == reported:
 		if !planHold(issue, s.walk.Stored) {
 			return noRunReported, nil
 		}
@@ -613,37 +512,31 @@ func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, s TaskScope, fact 
 // gone; one of the retro or the merge; one of a task whose issue left the workflow
 // (HANDOFF_NOT_CURRENT_PHASE); and one of a step other than the one the stop ended. The refusal
 // writes nothing itself: the caller answers it after the lingering tree's and keeps the report's
-// handoff record (spendLateHandoff).
-func (e *Engine) lateReport(ctx context.Context, tx pgx.Tx, s TaskScope, fact intake.HandoffComplete, reported phase.Phase, past pastReport) (*intake.Refusal, error) {
+// handoff record (spendLateHandoff). row is the role's row where s's task stands, as the caller
+// read it.
+func (e *Engine) lateReport(s TaskScope, row record.PhaseRow, fact intake.HandoffComplete, reported phase.Phase, past pastReport) *intake.Refusal {
 	issue, w := s.issue, s.walk
 	if past != stoppedStepReported || !w.Stored {
-		return nil, nil
+		return nil
 	}
 	// The report is of the role's own step, so of two steps that run as step, only the one the stop
 	// ended (the task keeps its place at its stop) is late.
 	at, ok := w.placeOfRole(fact.Role)
-	if !ok || at != w.Place || at.Kind != record.PlaceStep {
-		return nil, nil
+	if !ok || at != w.Place || at.Kind != record.PlaceStep || !e.ranUnreported(issue, row, fact.Claim) {
+		return nil
 	}
-	ran, err := e.ranUnreported(ctx, tx, issue, fact.Role, fact.Claim)
-	if err != nil || !ran {
-		return nil, err
-	}
-	return intake.LateReportOfStoppedTask(issue.Key, w.Task, w.StoppedReason, at.Position, w.Steps[at.Position-1].Role, fact.HandoffRecord != ""), nil
+	return intake.LateReportOfStoppedTask(issue.Key, w.Task, w.StoppedReason, at.Position, w.Steps[at.Position-1].Role, fact.HandoffRecord != "")
 }
 
 // spendLateHandoff keeps the handoff record fact names, a late report lateReport refused, as its
 // role's last one (record.PhaseRow.LastHandoff), and writes nothing else: the issue, its task and
 // the rest of the row stand as they were, and no movement is marked. The record counts as used, so
 // the step's next run is refused it (HANDOFF_NOT_NEW) and writes a handoff of its own, as the
-// refusal tells the agent. A report that names no record writes nothing.
-func (e *Engine) spendLateHandoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete) error {
-	if fact.HandoffRecord == "" {
+// refusal tells the agent. A report that names no record writes nothing. row is the role's phases
+// row as handoff read it in this transaction, which nothing has written since.
+func (e *Engine) spendLateHandoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete, row record.PhaseRow) error {
+	if fact.HandoffRecord == "" || row.LastHandoff == fact.HandoffRecord {
 		return nil
-	}
-	row, err := e.phaseRow(ctx, tx, fact.Issue, fact.Role)
-	if err != nil || row.LastHandoff == fact.HandoffRecord {
-		return err
 	}
 	row.LastHandoff = fact.HandoffRecord
 	return e.store.PutPhase(ctx, tx, row)

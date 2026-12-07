@@ -202,7 +202,7 @@ func TestARefusedStopOfAStuckClockIsRetriedAndLandsBeforeTheLetOutsStart(t *test
 		t.Fatalf("the stranded read a minute before the let-out = %+v; want none: the resume's clock runs from the let-out", wakes)
 	}
 	due := letOut.Add(workflow.StrandedReleaseWake)
-	if wakes := stranded(due); len(wakes) != 1 || wakes[0].Claim != token || !wakes[0].ClockAt.Equal(letOut) {
+	if wakes := stranded(due); len(wakes) != 1 || wakes[0].Issue != issue || wakes[0].Role != string(role) || !wakes[0].ClockAt.Equal(letOut) {
 		t.Fatalf("the stranded read ten minutes after the let-out = %+v; want the %s's resume of %s with its clock at %s", wakes, role, issue, letOut)
 	}
 	const stuckLine = "has had no first turn"

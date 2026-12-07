@@ -2,17 +2,20 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"slices"
+	"net/http"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // branchClient is the client a write of one of issue's branches is made with, and the repository
@@ -35,20 +38,33 @@ func (r *outbox) branchClient(ctx context.Context, issue record.Issue) (githubre
 }
 
 // taskBranch makes the GitHub branch of the row's task (record.PlanTask.BranchOf) start from the
-// work of the tasks it needs. A task that needs none starts at the default branch the issue's
-// record names; one that needs some starts at the head of its first need's branch, in the order of
-// its needs. Each need is then merged into the branch in that order (ghbranch.Merge), whether the
-// row created the branch or GitHub had it: a branch GitHub has keeps its head, so the row joins
-// each need whose head the branch does not hold, a need a later version gave the task among them,
-// and GitHub answers a need the branch holds with nothing to merge, which moves no ref, so a row
-// that runs again changes nothing. A merge GitHub refuses as a conflict is no refusal: the branch
-// stands on the needs that joined, and the id of each need that conflicted is written on the
-// task's row (record.Store.SetJoinConflicts), in place of what an earlier row wrote, once the task
-// is judged again as the row read it (writeJoinConflicts). Every other answer GitHub gives fails
-// the row, which runs again on its backoff: a need whose branch GitHub does not have among them.
-// No start waits for the row (record.TaskBranch). A row of a task its plan no longer holds, of a
-// generation the issue has left, or of a tree that lingers finishes without acting, as
-// issueBranch's does.
+// joined work of the tasks it needs, the work its first step starts on. A task that needs none
+// starts at the default branch the issue's record names; one that needs some starts at the head of
+// its first need's branch, in the order of its needs. A task with several needs joins them on its
+// join branch (<branch>.join), which keeps the task's own work out of the join, and its branch
+// starts at that join branch's head. Each need is then merged into the branch the join is made on
+// in that order (ghbranch.Merge), whether the row created the branch or GitHub had it: a branch
+// GitHub has keeps its head, so the row joins each need whose head the branch does not hold, and
+// GitHub answers a need the branch holds with nothing to merge, which moves no ref, so a row that
+// runs again changes nothing. A merge GitHub refuses as a conflict is no refusal: the branch stands
+// on the needs that joined. Each start of the task queues the row (workflow's Engine.start), the
+// first and a start again, so a need a later version gave a stopped task is joined into its branch
+// when it starts again. A task none of whose steps implements then gets its pull request from
+// Legion, where its branch holds work its base lacks (openTaskPullRequest), since no step of it
+// opens one. Once its merges end, the end of the join is applied as a fact
+// (intake.TaskJoined, joined) at the row's own generation, naming the branch, the needs it joined,
+// each need GitHub refused as a conflict and whether the join branch merged into the task's branch
+// (joinBranch): the workflow writes those on the task, for its first step to repair, and starts the
+// step that waits for that join, and changes nothing where the task no longer waits for it, a task
+// a stop and a later version changed while the row joined, whose start again queued a join of its
+// own, or a run a re-admission carried to the next generation, whose join the settle of that
+// re-admission queued again there (workflow's joinAgain). The row acts for the task's current
+// attempt alone: it reads the task in one read-only transaction before it reads or writes anything
+// on GitHub, and finishes without acting (no ref, no merge, no fact, no retry) where the task is
+// not running, its step does not wait for a join, or its attempt is not the row's
+// (record.PlanTask.JoinAttempt), a row that a stop and a later start of the task left behind. A row
+// of a task its plan no longer holds, of a generation the issue has left, or of a tree that lingers
+// finishes without acting too, as issueBranch's does.
 func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload record.TaskBranch) error {
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {
@@ -81,6 +97,11 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 			"task", payload.Task, "generation", payload.Generation)
 		return nil
 	}
+	if task.State != record.TaskRunning || task.StepWait != record.StepWaitJoin || task.JoinAttempt != payload.Attempt {
+		r.log.Info("outbox task branch of a join the task's step does not wait for; finished without acting", "row", row.ID, "issue", issue.Key,
+			"task", payload.Task, "state", task.State, "wait", task.StepWait, "attempt", task.JoinAttempt, "row_attempt", payload.Attempt)
+		return nil
+	}
 	needs := make([]record.PlanTask, 0, len(task.Needs))
 	for _, id := range task.Needs {
 		need, ok := stored.TaskOf(id)
@@ -90,107 +111,173 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 		needs = append(needs, need)
 	}
 	branch := task.BranchOf(issue.Key)
-	conflicts, err := r.joinBranch(ctx, issue, branch, needs)
+	conflicts, unmerged, github, repo, err := r.joinBranch(ctx, issue, branch, needs)
+	var missing *needBranchMissing
+	if errors.As(err, &missing) {
+		return r.joinCannotEnd(ctx, row, issue, task, missing)
+	}
 	if err != nil {
 		return fmt.Errorf("make the branch %s of task %s of %s: %w", branch, task.Task, issue.Key, err)
 	}
-	return r.writeJoinConflicts(ctx, row, task, conflicts)
+	if !stored.Implements(task.Task) {
+		base, err := stored.BaseOf(issue, task.Task)
+		if err != nil {
+			return err
+		}
+		if err := r.openTaskPullRequest(ctx, github, repo, issue, task.Task, branch, base); err != nil {
+			return fmt.Errorf("open the pull request of task %s of %s, which no step of it implements: %w", task.Task, issue.Key, err)
+		}
+	}
+	return r.joined(ctx, row, intake.TaskJoined{Issue: issue.Key, Generation: payload.Generation, Task: task.Task, Branch: branch, Needs: task.Needs,
+		Conflicts: conflicts, Unmerged: unmerged, Attempt: payload.Attempt})
 }
 
-// writeJoinConflicts writes conflicts, what the join of the needs of joined found, onto the task as
-// it stands now. joined is the task as the row read it, at the generation the row serves, before
-// the GitHub calls of the join, which hold no transaction, so a fact can land while they run: the
-// owner's stop of the task and a later version that changes it, or admission's re-admission of the
-// issue, which carries its run to a new generation. The write therefore runs in a transaction of
-// its own that first takes the lock every fact applies under (serializedTx), and judges there the
-// issue's generation and the task at it, by its branch, its version and its needs:
-//   - The task as joined: the conflicts are written onto it. At the row's own generation that is
-//     the task the row read. At a later one it is the task of the run admission carried there
-//     (record.Store.CarryPlan, carried), in the same branch at the same version: the run goes on
-//     at that generation, and nothing joins its task again, since this row's retry would serve a
-//     generation the issue has left and finish without acting.
-//   - At the row's own generation, a task a later version changed: nothing is written, and the row
-//     waits (wait.ErrWaiting), so its next run joins the needs the task holds then.
-//   - Any other: nothing is written, and the row finishes. The plan no longer holds the task, or a
-//     later generation holds a task that is not the one joined: a plan carried from its start,
-//     whose task's first start there joins its needs itself (workflow's startTaskCopy), or a task a
-//     later version changed there, which this join no longer describes.
-func (r *outbox) writeJoinConflicts(ctx context.Context, row record.OutboxRow, joined record.PlanTask, conflicts []string) error {
-	var generation uint64
-	var written bool
-	if err := serializedTx(ctx, r.pool, "serialize the write with every fact", func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := r.records.Issue(ctx, tx, joined.Issue)
-		if err != nil {
-			return err
-		}
-		if issue == nil {
-			return fmt.Errorf("workflow issue %s is not recorded", joined.Issue)
-		}
-		generation = issue.Generation
-		stored, err := r.records.Plan(ctx, tx, joined.Issue, generation)
-		if err != nil {
-			return err
-		}
-		now, holds := stored.TaskOf(joined.Task)
-		switch {
-		case holds && sameJoin(now, joined):
-			written = true
-			return r.records.SetJoinConflicts(ctx, tx, joined.Issue, generation, joined.Task, conflicts)
-		case holds && generation == joined.Generation:
-			return wait.Errorf("the task changed while its needs were joined, to version %d needing %v from version %d needing %v; the row joins again",
-				now.PlanVersion, now.Needs, joined.PlanVersion, joined.Needs)
-		}
-		return nil
-	}); err != nil {
-		return fmt.Errorf("write the join's conflicts of task %s of %s: %w", joined.Task, joined.Issue, err)
+// openTaskPullRequest opens the pull request of task of issue, on branch against base
+// (record.StoredPlan.BaseOf), with github, the client of repo the row's join made its writes with
+// (joinBranch, branchClient), within branchRowTimeout: the pull request of a task none of whose
+// steps implements, which no step opens. It is opened once the join leaves branch holding a commit
+// base lacks (githubrest.Comparison.AheadBy above 0, whatever the compare's status: ahead, or
+// diverged once base moved on after the task's needs started), with the title `<KEY>: <task id>`
+// and a body holding the line `Dispatch: <KEY>`, as an implementer's does. A branch that holds
+// nothing base lacks gets none, no error and no commit, and a pull request open on branch already
+// is kept (ghbranch.OpenPullRequest), so a row that runs again opens none. It runs after the check
+// of the row's attempt (taskBranch), so a row of an attempt the task left opens nothing.
+func (r *outbox) openTaskPullRequest(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, issue record.Issue, task, branch, base string) error {
+	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
+	defer cancel()
+	comparison, err := github.Compare(ctx, base, branch)
+	if err != nil {
+		return fmt.Errorf("compare %s with %s on %s: %w", branch, base, repo, err)
 	}
-	if !written {
-		r.log.Info("outbox task branch joined the needs of a task its run no longer holds as joined; finished without writing its conflicts", "row", row.ID,
-			"issue", joined.Issue, "task", joined.Task, "joined_at", joined.Generation, "generation", generation)
+	if comparison.AheadBy <= 0 {
+		r.log.Info("outbox task branch holds nothing its base lacks; no pull request opened", "issue", issue.Key, "task", task,
+			"branch", branch, "base", base, "status", comparison.Status)
 		return nil
 	}
-	r.log.Info("outbox task branch joined its needs", "row", row.ID, "issue", joined.Issue, "task", joined.Task, "branch", joined.BranchOf(joined.Issue),
-		"needs", joined.Needs, "conflicts", conflicts, "generation", generation, "joined_at", joined.Generation)
+	body := fmt.Sprintf("No step of task %s of %s implements, so Legion opened this pull request for the work its branch holds.\n\nDispatch: %s",
+		task, issue.Key, issue.Key)
+	number, err := ghbranch.OpenPullRequest(ctx, github, repo, branch, base, fmt.Sprintf("%s: %s", issue.Key, task), body, r.privateNameRules)
+	if err != nil {
+		return err
+	}
+	r.log.Info("outbox opened the pull request of a task no step of which implements", "issue", issue.Key, "task", task,
+		"branch", branch, "base", base, "pullRequest", number)
 	return nil
 }
 
-// sameJoin says whether task now is the task joined as the join read it: the same branch, at the
-// same version of its plan, with the same needs in the same order.
-func sameJoin(now, joined record.PlanTask) bool {
-	return now.Branch == joined.Branch && now.PlanVersion == joined.PlanVersion && slices.Equal(now.Needs, joined.Needs)
+// joined applies fact, the end of the join row made (intake.TaskJoined), through the outbox's
+// handlers, which write what the join found on the task and start the step that waits for it, under
+// an id of the issue, the generation, the task and the row, so a row that runs again applies one
+// fact. A fact that fails fails the row, which joins again on its backoff and finds each need
+// joined.
+func (r *outbox) joined(ctx context.Context, row record.OutboxRow, fact intake.TaskJoined) error {
+	id := fmt.Sprintf("task-joined:%s:%d:%s:%d", fact.Issue, fact.Generation, fact.Task, row.ID)
+	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", id, fact, r.handlers...); err != nil {
+		return fmt.Errorf("apply the end of the join of task %s of %s: %w", fact.Task, fact.Issue, err)
+	}
+	return nil
 }
 
-// joinBranch makes branch of issue on GitHub at the head of the first of needs, or at the issue's
-// default branch where it needs none, unless GitHub has it, and merges each of needs into it in
-// order, with the message `<KEY>: join the work of task <id>`, as branchClient makes each write of
-// a branch, within branchRowTimeout. The create passes the ref name, and each merge its message,
-// through the deployment's private-name rules first (privateNameRules), as the issue branch's
-// create does (createBranch). It answers the id of each need whose merge GitHub refused as a
-// conflict, nil for none.
-func (r *outbox) joinBranch(ctx context.Context, issue record.Issue, branch string, needs []record.PlanTask) ([]string, error) {
+// joinBranch joins needs onto branch, or onto a join branch (<branch><JoinBranchSuffix>) when two
+// or more needs are joined, and incorporates that join branch into branch. A need's merge conflict
+// is returned by task ID. unmerged says GitHub refused as a conflict the merge of the join branch
+// into branch, which only the task's own work on branch makes: the two conflicts are told apart,
+// since the first step repairs each on another branch (workflow's joinToRepair). GitHub's 404 for a
+// need's branch, to the read of the first need's head or to the merge of a need, is a
+// *needBranchMissing naming that need. github and repo are the client and the repository it made
+// its writes with (branchClient), which the row's open of a pull request writes with too
+// (openTaskPullRequest): a githubrest.Client is bound to no context, so each keeps its own timeout.
+func (r *outbox) joinBranch(ctx context.Context, issue record.Issue, branch string, needs []record.PlanTask) (conflicts []string, unmerged bool, github githubrest.Client, repo ghrepo.Repository, err error) {
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
-	github, repo, err := r.branchClient(ctx, issue)
+	github, repo, err = r.branchClient(ctx, issue)
 	if err != nil {
-		return nil, err
+		return nil, false, githubrest.Client{}, ghrepo.Repository{}, err
+	}
+	onto := branch
+	if len(needs) > 1 {
+		onto += claim.JoinBranchSuffix
 	}
 	base := issue.DefaultBranch
 	if len(needs) > 0 {
 		base = needs[0].BranchOf(issue.Key)
 	}
-	if err := ghbranch.Create(ctx, github, repo, branch, base, r.privateNameRules); err != nil {
-		return nil, err
+	if err := ghbranch.Create(ctx, github, repo, onto, base, r.privateNameRules); err != nil {
+		if len(needs) > 0 && githubAnswered(err, http.StatusNotFound) {
+			return nil, false, githubrest.Client{}, ghrepo.Repository{}, &needBranchMissing{need: needs[0].Task, branch: base, err: err}
+		}
+		return nil, false, githubrest.Client{}, ghrepo.Repository{}, err
 	}
-	var conflicts []string
 	for _, need := range needs {
 		message := fmt.Sprintf("%s: join the work of task %s", issue.Key, need.Task)
-		joined, err := ghbranch.Merge(ctx, github, repo, branch, need.BranchOf(issue.Key), message, r.privateNameRules)
+		head := need.BranchOf(issue.Key)
+		joined, err := ghbranch.Merge(ctx, github, repo, onto, head, message, r.privateNameRules)
 		if err != nil {
-			return nil, err
+			if githubAnswered(err, http.StatusNotFound) && !mergeBaseMissing(err) {
+				return nil, false, githubrest.Client{}, ghrepo.Repository{}, &needBranchMissing{need: need.Task, branch: head, err: err}
+			}
+			return nil, false, githubrest.Client{}, ghrepo.Repository{}, err
 		}
 		if joined == ghbranch.MergeConflict {
 			conflicts = append(conflicts, need.Task)
 		}
 	}
-	return conflicts, nil
+	if onto == branch {
+		return conflicts, false, github, repo, nil
+	}
+	if err := ghbranch.Create(ctx, github, repo, branch, onto, r.privateNameRules); err != nil {
+		return nil, false, githubrest.Client{}, ghrepo.Repository{}, err
+	}
+	result, err := ghbranch.Merge(ctx, github, repo, branch, onto, fmt.Sprintf("%s: merge the joined needs", issue.Key), r.privateNameRules)
+	if err != nil {
+		return nil, false, githubrest.Client{}, ghrepo.Repository{}, err
+	}
+	return conflicts, result == ghbranch.MergeConflict, github, repo, nil
+}
+
+// needBranchMissing is a join that cannot end: GitHub has no branch, branch, of the need need, so
+// the row waits for that branch on its backoff (joinCannotEnd).
+type needBranchMissing struct {
+	need, branch string
+	err          error
+}
+
+func (e *needBranchMissing) Error() string {
+	return fmt.Sprintf("GitHub has no branch %s of the need %s: %v", e.branch, e.need, e.err)
+}
+
+func (e *needBranchMissing) Unwrap() error { return e.err }
+
+// githubAnswered says whether err carries GitHub's answer of status (a *githubrest.Answer).
+func githubAnswered(err error, status int) bool {
+	var answer *githubrest.Answer
+	return errors.As(err, &answer) && answer.Status == status
+}
+
+// mergeBaseMissing says whether err is GitHub's 404 to a merge whose base, not its head, it lacks
+// ("Base does not exist"): the task's own branch, which names no need.
+func mergeBaseMissing(err error) bool {
+	var answer *githubrest.Answer
+	return errors.As(err, &answer) && strings.Contains(answer.Body, "Base does not exist")
+}
+
+// taskJoinToldPrefix begins the last error of a task_branch row whose join cannot end once its
+// task's owner is told (joinCannotEnd), the one record that the notice was written, so the row's
+// next 404 tells nobody again; a try that fails for another cause between two such answers
+// replaces the last error, and the next 404 tells again.
+const taskJoinToldPrefix = "the owner is told: "
+
+// joinCannotEnd is the failure of the row of task of issue whose join waits for missing, a need's
+// branch GitHub does not have: the row tries again on its backoff, the task's step keeps its wait
+// for the join, and at the row's first such answer the issue's architect, the task's owner, is told
+// once, in a task-join-failed notice that names the task, the need and the branch.
+func (r *outbox) joinCannotEnd(ctx context.Context, row record.OutboxRow, issue record.Issue, task record.PlanTask, missing *needBranchMissing) error {
+	words := fmt.Sprintf("task %s of %s waits for the join of its needs: GitHub has no branch %s of its need %s", task.Task, issue.Key, missing.branch, missing.need)
+	if !strings.HasPrefix(row.LastError, taskJoinToldPrefix) {
+		notice := record.Notice{Kind: record.TaskJoinFailedNotice, Role: claim.RoleArchitect, Reason: words + ". Push that branch again, or stop the task with stop_task."}
+		if err := r.enqueueNotice(ctx, issue.Key, notice.Kind, notice); err != nil {
+			return err
+		}
+	}
+	return fmt.Errorf("%s%s: %w", taskJoinToldPrefix, words, missing.err)
 }

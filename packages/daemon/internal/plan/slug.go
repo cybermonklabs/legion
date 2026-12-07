@@ -62,10 +62,10 @@ func SubOwnerAgent(task string) claim.Agent {
 }
 
 // IsSubOwnerAgent reports whether agent is the agent of a task's sub-owner (SubOwnerAgent): a name
-// that starts with subOwnerPrefix. A step's agent is named for its role (record.RoleName), and the
-// configuration refuses a role of the deployment named `sub-owner` or starting with
-// subOwnerPrefix, so no step's agent is so named. The record's test of a claim (record.SubOwnerOf)
-// asks it.
+// that starts with subOwnerPrefix. A step's agent is named for its role, the role's own name or a
+// numbered one (record.NameAgents, claim.RoleAgentName), and the configuration refuses a role of
+// the deployment named `sub-owner` or starting with subOwnerPrefix, so no step's agent is so named.
+// The record's test of a claim (record.SubOwnerOf) asks it.
 func IsSubOwnerAgent(agent claim.Agent) bool {
 	return strings.HasPrefix(string(agent), subOwnerPrefix)
 }

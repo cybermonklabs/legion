@@ -19,26 +19,28 @@ import (
 // The owner's stop of one task of a plan of several stops that task alone, and the other task
 // goes on: tasks a, `implementer`, and b, `implementer reviewer`, need nothing, and c, which needs
 // both, waits, so c is the task that merges. The first step starts a and b, each under its own
-// agent, so the implementer's phases row names b's agent impl-b, whose entry came after a's. The
-// owner stops a: a stands stopped at its step with its owner's reason, the record of a's step ends
-// stopped, and the process of a's agent impl-a is stopped with its session kept (one step_stop,
-// under impl-a's claim, and no suspend). b runs on at its step, the issue stands in implementing
-// with no hold, and the owner is told that c needs a and waits. b's implementation then passes:
-// b moves to its review, whose reviewer starts, and the issue stands in reviewing, where b runs.
-// A later version that changes a's text starts a again at its first step, under impl-a's claim,
-// its pass raised and its stop's reason gone, and leaves b as it stood: no row of b changes and
-// no agent of b starts. No delivery runs here, so each start stays queued until a later start of
-// its task takes its place (record.Postgres.EnqueueStart): b's review's start takes b's first
-// start's, and a's start again takes a's first start's, so a's start again is read as the one
-// start the version queues (startsSince).
+// agent, so the implementer's phases row runs b's step, whose entry came after a's, and names the
+// claim of neither agent, since no completion wrote one. The owner stops a: a stands stopped at its
+// step with its owner's reason, the record of a's step ends stopped, and the process of a's agent
+// impl-a is stopped with its session kept (one step_stop, under impl-a's claim, and no suspend). b
+// runs on at its step, the issue stands in implementing with no hold, and the owner is told that c
+// needs a and waits. b's implementation then passes, on b's own pull request on the branch its
+// first start gave it (a took the issue's): b moves to its review, whose reviewer starts, and the
+// issue stands in reviewing, where b runs. A later version that changes a's text starts a again
+// at its first step, under impl-a's claim, its pass raised and its stop's reason gone, and leaves
+// b as it stood: no row of b changes and no agent of b starts. No delivery runs here, so each start
+// stays queued until a later start of its task takes its place (record.Postgres.EnqueueStart): b's
+// review's start takes b's first start's, and a's start again takes a's first start's, so a's
+// start again is read as the one start the version queues (startsSince).
 //
 // The fault it catches is a stop that halts every task of the issue (its control: the stop of a
 // task holding the whole issue, as the stop of a plan of one task does, so b stops too), and a
-// stop that stops the agent the role's phases row names, b's, rather than the stopped task's own.
+// stop that stops the claim the role's phases row names, the implementer's own, rather than the
+// stopped task's own agent.
 func TestAStoppedTaskLeavesTheOtherTasksRunning(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := definingAgents(returnEngine())
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedTasks(t, pool, root.Key, root.Generation,
@@ -88,6 +90,7 @@ func TestAStoppedTaskLeavesTheOtherTasksRunning(t *testing.T) {
 		t.Fatalf("the task-stopped notices of %s = %+v, want the one of a's stop naming c, which waits on it", root.Key, notices)
 	}
 
+	seedTaskPRs(t, pool, root.Key, "b")
 	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 
 	tasks = tasksOf(t, pool, engine, root.Key)
@@ -130,7 +133,7 @@ func TestAStoppedTaskLeavesTheOtherTasksRunning(t *testing.T) {
 // startsSince is every start of key's outbox newer than mark (lastOutboxID), oldest first: the
 // starts a write after mark queued. A start written over its task's start that no delivery ran is
 // among them, since it is a row of its own (record.Postgres.EnqueueStart), while the starts of its
-// role (startClaims) name its agent no more often than before.
+// role (roleStartsOf) name its agent no more often than before.
 func startsSince(t *testing.T, pool *pgxpool.Pool, key string, mark int64) []record.SuperviseRequest {
 	t.Helper()
 	var starts []record.SuperviseRequest
@@ -158,10 +161,11 @@ func seedAToE(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 
 // A stop holds only the tasks that need the stopped task: tasks a to e of one step each, each step
 // its own agent's, where c needs b, d needs a and c, and e needs d, so e is the task that merges
-// (seedAToE). The first step starts a and b, and b's implementation leaves b done and starts c. The
-// owner's stop of c while a runs stops c and the step of c's agent, a goes on, d and e, which need
-// c, stay waiting, and the issue is not held, since a runs. The owner is told the stop, and which
-// tasks wait on it: `Tasks d, e need it and wait; each other task goes on.` Once a is done nothing
+// (seedAToE). The first step starts a and b, and b's implementation, on b's own pull request,
+// leaves b done and starts c. The owner's stop of c while a runs stops c and the step of c's
+// agent, a goes on, d and e, which need c, stay waiting, and the issue is not held, since a runs.
+// The owner is told the stop, and which tasks wait on it: `Tasks d, e need it and wait; each other
+// task goes on.` Once a is done, on stepRoot's #42 on the issue's branch, which a took, nothing
 // runs, and the issue is held from c's phase for the stopped task.
 //
 // The fault it catches is a stop that halts every task of the issue (its control: the stop of a
@@ -170,10 +174,11 @@ func seedAToE(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 func TestAStoppedTaskHoldsOnlyTheTasksThatNeedIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := definingAgents(returnEngine())
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedAToE(t, pool, root)
 	firstStep(t, pool, engine, root.Key)
+	seedTaskPRs(t, pool, root.Key, "b")
 	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 
 	stop := ownersStop(t, root, "c")
@@ -203,8 +208,8 @@ func TestAStoppedTaskHoldsOnlyTheTasksThatNeedIt(t *testing.T) {
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskDone, stepPlace(1))
 	assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil ||
-		*issue.Hold != (record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}) {
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != phase.Implementing ||
+		issue.Hold.Reason != record.HoldTaskStopped {
 		t.Fatalf("%s once a is done stands in %s (hold %+v), want held from implementing, c's phase, for the stopped task", root.Key, issue.Phase, issue.Hold)
 	}
 }
@@ -238,9 +243,11 @@ func stepWords(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task strin
 // changes g's steps to `implementer reviewer` and removes k, neither of which has started: Legion
 // takes it, f runs in the same transaction, g waits with its two steps, and k is gone, never
 // started. Version 3 changes the steps of the running a and is refused with the one reason that
-// names a, and a keeps the steps it started with: its review approved, a is done at step 2, its
-// last. g, whose need is done, starts and runs its changed steps, its implementation moving it to
-// its new review under its own reviewer; no tester ever starts.
+// names a, and a keeps the steps it started with: its implementation passes, on stepRoot's #42 on
+// the issue's branch, which a holds, and its review approved, a is done at step 2, its last. g,
+// whose need is done, starts on a branch of its own and runs its changed steps, its implementation,
+// on g's own pull request, moving it to its new review under its own reviewer; no tester ever
+// starts.
 //
 // The fault it catches is a version that changes what runs, or that loses a task it adds or
 // changes (its control: version 3 changing only the waiting g again, which Legion takes, so the
@@ -248,7 +255,7 @@ func stepWords(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task strin
 func TestALaterVersionAddsChangesAndRemovesTasks(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := definingAgents(returnEngine())
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer:a", "reviewer:ar"}, agents: []claim.Agent{"impl-a", "rev-x"}, state: record.TaskRunning, place: stepPlace(1)},
@@ -290,6 +297,7 @@ func TestALaterVersionAddsChangesAndRemovesTasks(t *testing.T) {
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskDone, stepPlace(2))
 	assertTask(t, tasks, "g", record.TaskRunning, stepPlace(1))
+	seedTaskPRs(t, pool, root.Key, "g")
 	taskMoves(t, pool, engine, root.Key, "g", TriggerImplementationReady, "")
 
 	tasks = tasksOf(t, pool, engine, root.Key)
@@ -307,22 +315,24 @@ func TestALaterVersionAddsChangesAndRemovesTasks(t *testing.T) {
 }
 
 // A version that changes the stopped task of a held issue starts that task again at its first
-// step, where its needs are done, and the issue's hold goes: of the plan a to e (seedAToE), b done
-// and c stopped by its owner, a's implementation leaves a done and nothing running, so the issue
-// is held from implementing for the stopped task. A version that changes c's text starts c again
-// at its step, under its own agent, d waits for it, and the issue stands in implementing with no
-// hold. c's start again is the one start the version queues (startsSince), written over c's first
-// start, which no delivery ran (record.Postgres.EnqueueStart).
+// step, where its needs are done, and the issue's hold goes: of the plan a to e (seedAToE), b done,
+// on its own pull request, and c stopped by its owner, a's implementation, on stepRoot's #42 on the
+// issue's branch, which a took, leaves a done and nothing running, so the issue is held from
+// implementing for the stopped task. A version that changes c's text starts c again at its step,
+// under its own agent, d waits for it, and the issue stands in implementing with no hold. c's start
+// again is the one start the version queues (startsSince), written over c's first start, which no
+// delivery ran (record.Postgres.EnqueueStart).
 //
 // The fault it catches is a held issue that a change of its stopped task leaves held (its control:
 // afterVersion ending no stop of a held issue, under which c stays stopped and the issue held).
 func TestAVersionThatChangesTheStoppedTaskStartsItAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := definingAgents(returnEngine())
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedAToE(t, pool, root)
 	firstStep(t, pool, engine, root.Key)
+	seedTaskPRs(t, pool, root.Key, "b")
 	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 	apply := applyFacts(t, pool, engine)
 	mustTake(t, "the owner's stop of c", apply("stop-c", ownersStop(t, root, "c")))
@@ -364,7 +374,7 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
 	for _, held := range []bool{false, true} {
 		t.Run(map[bool]string{false: "c runs", true: "c is held"}[held], func(t *testing.T) {
 			pool := migratedPool(t)
-			engine := definingAgents(returnEngine())
+			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Implementing)
 			seedTasks(t, pool, root.Key, root.Generation,
 				planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
@@ -392,7 +402,7 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
 	}
 	t.Run("the twin: c waits", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := definingAgents(returnEngine())
+		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Implementing)
 		seedTasks(t, pool, root.Key, root.Generation,
 			planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
@@ -405,4 +415,79 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
 		assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
 		assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
 	})
+}
+
+func TestAVersionThatMovesTheBaseOfAStartedTaskIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, state := range []record.TaskState{record.TaskRunning, record.TaskHeld} {
+		t.Run(string(state), func(t *testing.T) { planBaseChange(t, state) })
+	}
+}
+
+func TestAVersionMovesTheBaseOfAWaitingTaskAndNotOfAStartedOne(t *testing.T) {
+	t.Parallel()
+	planBaseChange(t, record.TaskWaiting)
+	planBaseChange(t, record.TaskRunning)
+}
+
+// Removing the only task that needs c makes c the merging task. Its base
+// moves from its join branch to main, even though its own block is unchanged.
+func planBaseChange(t *testing.T, state record.TaskState) {
+	t.Helper()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	place := stepPlace(1)
+	if state == record.TaskWaiting {
+		place = record.TaskPlace{}
+	}
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"reviewer:a"}, agents: []claim.Agent{"rev-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"tester:b"}, agents: []claim.Agent{"test-b"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b"}, state: state, place: place},
+		planTask{id: "d", steps: []string{"tester:d"}, agents: []claim.Agent{"test-d"}, needs: []string{"c"}, state: record.TaskWaiting})
+	if state.RunningOrHeld() {
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			_, err := record.NewStore().AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, "c")
+			return err
+		})
+	}
+	result := applyFacts(t, pool, engine)("new-base", laterVersion(t, root.Key, root.Generation, 2,
+		keyed(t, "a", "", []string{"reviewer:a"}),
+		keyed(t, "b", "", []string{"tester:b"}),
+		keyed(t, "c", "", []string{"implementer:c"}, "a", "b")))
+	_, kept := tasksOf(t, pool, engine, root.Key)["d"]
+	if state == record.TaskWaiting {
+		mustTake(t, "new base of the waiting task", result)
+		if kept {
+			t.Error("accepted plan kept removed task d")
+		}
+		stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+		if base, err := stored.BaseOf(root, "c"); err != nil || base != "main" {
+			t.Errorf("base of task c = %q (error: %v), want main", base, err)
+		}
+		return
+	}
+	want := "task c has started on the base legion/LEGION-208.c.join, and this version would base it on main"
+	if result.Refusal == nil || !strings.Contains(result.Refusal.Message, want) || !kept {
+		t.Fatalf("the version returned refusal %+v, kept d = %t; want %q and the original plan", result.Refusal, kept, want)
+	}
+}
+
+func TestAVersionThatNeedsTheMergingTaskAtItsRetroIsRefused(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Retro)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceRetro}})
+	result := applyFacts(t, pool, engine)("new-dependent", laterVersion(t, root.Key, root.Generation, 2,
+		keyed(t, "c", "Do c.", []string{"implementer:c"}),
+		keyed(t, "d", "", []string{"tester:d"}, "c")))
+	if result.Refusal == nil || !strings.Contains(result.Refusal.Message, "task c") || !strings.Contains(result.Refusal.Message, "task d") {
+		t.Fatalf("the version returned %+v, want a refusal naming c and d", result.Refusal)
+	}
+	if _, ok := tasksOf(t, pool, engine, root.Key)["d"]; ok {
+		t.Fatal("refused plan added task d")
+	}
 }

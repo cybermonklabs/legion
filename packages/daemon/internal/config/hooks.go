@@ -30,9 +30,8 @@ const HookEventWorkBack = "work_back"
 var HookEvents = []string{HookEventWorkBack}
 
 // Hook is one entry of `hooks`, the deployment's own prompt in front of named roles every Every
-// moves back. PromptFile is kept as a path: this loader reads no hook's file, though the daemon's
-// own load reads each role's prompt_file (CheckRolePrompts), and boot reads the words
-// (ReadHookPrompt, daemon.readBoot).
+// moves back. PromptFile is kept as a path: this loader reads no file it names, and boot reads
+// the words (ReadHookPrompt, daemon.readBoot).
 type Hook struct {
 	Name       string
 	On         string   // the event; work_back is the one that ships
@@ -171,12 +170,10 @@ func readHookEvery(value *yaml.Node, field string) (int, error) {
 }
 
 // readHookRoles is a hook's `roles`: the roles its words are put in front of, at least one, each
-// a role of an issue: a Legion role, or a name of the role grammar (claim.IsRole), which
-// checkDeploymentRoleKeys holds to a role of `roles` once every key is read. A name outside the
-// grammar (roleWordShape) is refused by its place alone (roleEntryAt), never as written; the
-// controller and the sub-owner, names of the grammar that are no role of an issue, are named. The
-// architect is refused: the daemon's own wake to an architect is a notice it writes itself, and a
-// hook writes none.
+// a Legion role of an issue. A name outside the role grammar (roleWordShape) is refused by its
+// place alone (roleEntryAt), never as written; a name of the grammar that is no Legion role, the
+// controller among them, is named. The architect is refused: the daemon's own wake to an
+// architect is a notice it writes itself, and a hook writes none.
 func readHookRoles(value *yaml.Node, field string) ([]claim.Role, error) {
 	key := field + ".roles"
 	if value == nil {
@@ -195,30 +192,40 @@ func readHookRoles(value *yaml.Node, field string) ([]claim.Role, error) {
 			return nil, roleEntryAt(key, index, "a role's name is")
 		}
 		role := claim.Role(name)
-		if !claim.IsRole(role) {
+		if !slices.Contains(claim.Roles, role) {
 			return nil, fmt.Errorf("%s names %q, which is not a Legion role (%s)", key, name, runtime.JoinRoles(claim.Roles))
 		}
 		if role == claim.RoleArchitect {
-			return nil, fmt.Errorf("%s names the architect, which no hook writes to: the daemon's own wake to an architect is a notice", key)
+			return nil, &hookRoleRefusal{field: key, role: role}
 		}
 		roles = append(roles, role)
 	}
 	return roles, nil
 }
 
+// hookRoleRefusal is the refusal of a role a hook's `roles` may not name (readHookRoles): field is
+// the key that names it, `hooks[<i>].roles`, and role the role it names, the architect. A reader
+// that needs either takes it from these fields (errors.As), not from the sentence.
+type hookRoleRefusal struct {
+	field string
+	role  claim.Role
+}
+
+func (r *hookRoleRefusal) Error() string {
+	return fmt.Sprintf("%s names the %s, which no hook writes to: the daemon's own wake to an architect is a notice", r.field, r.role)
+}
+
 // readHookMoves is a hook's `moves`: the moves back it selects, each written "<from>-<to>" as the
 // daemon counts them: a move back some task's line makes (plan.CanMoveBack). A task moves back
 // by its own order, which need not be today's, so the move back of one task (testing-reviewing,
-// where its review comes before its test) is a forward move of another. A step of a role the
-// deployment defines runs as step, so a move may leave or reach step, and the move back from one
-// such step to another is step-step. A pair of two workflow phases that no line makes as a move
-// back is refused, since the hook would never fire, and so is any other phase paired with itself
-// or a word that is no pair, that one by its place in the list alone, never as written: only a
-// word of the closed set of pairs passes phase.ParsePair, and any other, a token pasted there
-// among them, is no word a refusal may print. The key left out, and the word `any`, each select
-// every move back, which is the empty list this answers. The empty list in the file is refused
-// instead: it selects nothing, so the hook could never fire, and the operator meant `any` or meant
-// to name a move.
+// where its review comes before its test) is a forward move of another. A pair of two different
+// workflow phases that no line makes as a move back is refused, since the hook would never fire,
+// naming why as plan gives it (plan.MoveBackRefusal). So is a phase paired with itself or a word
+// that is no pair, that one by its place in the list alone, never as written: only a word of the
+// closed set of pairs passes phase.ParsePair, and any other, a token pasted there among them, is
+// no word a refusal may print. The key left out, and the word `any`, each select every move back,
+// which is the empty list this answers. The empty list in the file is refused instead: it selects
+// nothing, so the hook could never fire, and the operator meant `any` or meant to name a move.
 func readHookMoves(value *yaml.Node, field string) ([]string, error) {
 	key := field + ".moves"
 	if value == nil {
@@ -240,10 +247,10 @@ func readHookMoves(value *yaml.Node, field string) ([]string, error) {
 	for index, move := range moves {
 		from, to, ok := phase.ParsePair(move)
 		if !ok {
-			return nil, fmt.Errorf("%s entry %d is no move the daemon counts: a move is written \"<from>-<to>\", two workflow phases, which differ but in step-step", key, index+1)
+			return nil, fmt.Errorf("%s entry %d is no move the daemon counts: a move is written \"<from>-<to>\", two different workflow phases", key, index+1)
 		}
-		if !plan.CanMoveBack(from, to) {
-			return nil, fmt.Errorf("%s names %q, which no task's line makes as a move back, so the hook would never fire: retro and merging end every line, and every tester, reviewer and acceptance step comes after the implementer's", key, move)
+		if why := plan.MoveBackRefusal(from, to); why != "" {
+			return nil, fmt.Errorf("%s names %q, which no task's line makes as a move back, so the hook would never fire: %s", key, move, why)
 		}
 	}
 	return moves, nil

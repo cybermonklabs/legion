@@ -110,8 +110,10 @@ func observedClaim(t *testing.T, issue, tree string, role claim.Role, state supe
 // awaiting_children), a parent held before its retro for the child at work beneath it
 // (LEGION-195 over LEGION-196, children_before_retro) and a root whose task was stopped in its
 // merge (LEGION-197, task_stopped). Its second part is a running tree, LEGION-300, whose members
-// stand in the phases the first part leaves out — planning, testing, reviewing, accepting, retro
-// and held — and its third the phases rows, pull requests and claims both views of the state
+// stand in the phases the first part leaves out — planning, testing, reviewing, step (LEGION-308,
+// a child at the step of a role the deployment defines), accepting, retro, verifying (LEGION-307, a
+// merged child whose close waits for its checks) and held — and its third the phases rows, pull
+// requests and claims both views of the state
 // read: rows of several roles whose claims stand, a row whose claim is gone, claims no row names,
 // an architect, claims on issues the workflow does not record, and the daemon's own controller's
 // claim.
@@ -143,7 +145,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		Reason: "a review asked for changes, while these Dispatch children of LEGION-186 were open: LEGION-187 (todo)", Since: releasedAt}
 	// A child at the step of a role the deployment defines: its task's plan, `implementer
 	// checker`, stands at step 2, so the issue's record reads the checker as its step's role.
-	atStep := observedIssue("LEGION-307", "LEGION-300", "LEGION-300", "in_progress", phase.Step)
+	atStep := observedIssue("LEGION-308", "LEGION-300", "LEGION-300", "in_progress", phase.Step)
 	issues := []record.Issue{
 		observedIssue("LEGION-100", "LEGION-100", "", "done", phase.Done),
 		observedIssue("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted),
@@ -176,6 +178,9 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		observedIssue("LEGION-303", "LEGION-300", "LEGION-300", "needs_review", phase.Reviewing),
 		observedIssue("LEGION-304", "LEGION-300", "LEGION-300", "needs_review", phase.Accepting),
 		observedIssue("LEGION-305", "LEGION-300", "LEGION-300", "in_progress", phase.Retro),
+		// A merged child whose close waits for the checks of its goal: verifying holds no slot,
+		// and Dispatch shows it at testing.
+		observedIssue("LEGION-307", "LEGION-300", "LEGION-300", "testing", phase.Verifying),
 		held,
 		atStep,
 	}
@@ -203,7 +208,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		{Issue: "LEGION-306", Role: claim.RoleImplementer, Claim: "legion-legion-legion-306-implementer"},
 	}
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		version := record.PlanVersion{Issue: atStep.Key, Generation: atStep.Generation, Version: 1, ArtifactID: "artifact-plan-307",
+		version := record.PlanVersion{Issue: atStep.Key, Generation: atStep.Generation, Version: 1, ArtifactID: "artifact-plan-308",
 			Source: record.PlanSourceOwner, GivenBy: "legion-legion-legion-300-architect", GivenAt: opened}
 		task := record.PlanTask{Issue: atStep.Key, Generation: atStep.Generation, Task: "a", PlanVersion: 1, BlockText: "Check the widget.",
 			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
@@ -328,12 +333,14 @@ func (r *observedRig) readOnly(t *testing.T, read func(ctx context.Context, tx p
 // Every read of all issues the state route makes in place of a read for each issue answers each
 // issue what that issue's own read answers it, on a store holding an issue in every phase, an
 // issue for every word of admission.held, and phases rows of several roles: AllPhases beside
-// Phases, row for row, in order and in each column AllPhases reads (listedPhases), PullRequestsOf
-// beside PullRequest but for what each pull request remembers of its settled heads, which
-// PullRequestsOf loads none of and the state shows none of (listedPullRequest), and Gates beside
-// GatesOf. An issue with no row is absent from the bulk answer, which reads as the empty answer its
-// own read gives. The seed is held to its own claim first, so the comparison runs over what it
-// says.
+// Phases, row for row, in order and in each column AllPhases reads (listedPhases), and Gates beside
+// GatesOf. Beside them PullRequestsOf, the read of the merge of several issues in one query (admit's
+// tellStalledTrees among its readers), answers what MergePullRequest answers but for what each pull
+// request remembers of its settled heads, which PullRequestsOf loads none of and the state shows
+// none of (listedPullRequest). The state route reads the pull requests through
+// ProjectionPullRequests (projection.Project), over the same query, which this test does not read.
+// An issue with no row is absent from the bulk answer, which reads as the empty answer its own read
+// gives. The seed is held to its own claim first, so the comparison runs over what it says.
 func TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers(t *testing.T) {
 	t.Parallel()
 	r := newObservedRig(t)
@@ -397,17 +404,17 @@ func TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers(t *testing.T) {
 				t.Errorf("%s: AllPhases answers %#v, Phases answers %#v", key, bulk, own)
 			}
 
-			pr, err := r.scoped.PullRequest(ctx, tx, key)
+			pr, err := r.scoped.MergePullRequest(ctx, tx, key)
 			if err != nil {
 				t.Fatalf("read the pull request of %s: %v", key, err)
 			}
 			bulkPR, recorded := pullRequests[key]
 			if pr == nil {
 				if recorded {
-					t.Errorf("%s: PullRequestsOf answers %#v, PullRequest answers none", key, bulkPR)
+					t.Errorf("%s: PullRequestsOf answers %#v, MergePullRequest answers none", key, bulkPR)
 				}
 			} else if withPullRequests++; !recorded || listedPullRequest(t, bulkPR) != listedPullRequest(t, *pr) {
-				t.Errorf("%s: PullRequestsOf answers %#v (%t), PullRequest answers %#v", key, bulkPR, recorded, *pr)
+				t.Errorf("%s: PullRequestsOf answers %#v (%t), MergePullRequest answers %#v", key, bulkPR, recorded, *pr)
 			}
 
 			ownGates, err := r.scoped.GatesOf(ctx, tx, key)
@@ -449,14 +456,14 @@ func listedPullRequest(t *testing.T, pr record.PullRequest) string {
 
 // listedPhases is rows with only the columns AllPhases reads (record.Postgres.AllPhases): the
 // issue, the role, the claim, the handoff commit, the pass, the handoff record and its version,
-// the rounds, the counts of the moves back, the review decision, the entry and the task of the
-// step the row runs.
+// the rounds, the counts of the moves back, the review decision, the entry and the step the row
+// runs, its task and its place.
 func listedPhases(rows []record.PhaseRow) []record.PhaseRow {
 	listed := make([]record.PhaseRow, len(rows))
 	for i, row := range rows {
 		listed[i] = record.PhaseRow{Issue: row.Issue, Role: row.Role, Claim: row.Claim, HandoffCommit: row.HandoffCommit,
 			Pass: row.Pass, HandoffRecord: row.HandoffRecord, HandoffVersion: row.HandoffVersion, Rounds: row.Rounds,
-			BackwardMoves: row.BackwardMoves, Decision: row.Decision, Entry: row.Entry, StepTask: row.StepTask}
+			BackwardMoves: row.BackwardMoves, Decision: row.Decision, Entry: row.Entry, StepTask: row.StepTask, StepPlace: row.StepPlace}
 	}
 	return listed
 }
@@ -465,9 +472,13 @@ func listedPhases(rows []record.PhaseRow) []record.PhaseRow {
 // (source.State) Dispatch observes, read in one snapshot over the seeded store: both list the same
 // issues; each issue's key, phase, tree, slot index, wait, architect's claim state and each worker
 // role's claim state are the full view's; and the daemon block, the settings and the admission
-// block are the full state's own, the admission block byte for byte, since a reader takes an
-// issue's place in the line from its index in `admission.waiting`. Both reads answer the same
-// claims beside their view, which the route places its caller by.
+// block are the full state's own, the admission block byte for byte but for one key, since a
+// reader takes an issue's place in the line from its index in `admission.waiting`. The one key is
+// `admission.slots`, the slots reading, which only the full state serves: it is for `legion state`
+// alone, and reading it costs the holders' claims and the stranded judgement, which the observed
+// read leaves out on purpose since Dispatch reads the view often. So the full block is compared
+// with its `slots` taken off. Both reads answer the same claims beside their view, which the route
+// places its caller by.
 func TestTheObservedViewIsTheFullStatesObservedPart(t *testing.T) {
 	t.Parallel()
 	r := newObservedRig(t)
@@ -486,7 +497,12 @@ func TestTheObservedViewIsTheFullStatesObservedPart(t *testing.T) {
 
 	sameJSON(t, "the daemon block", full.Daemon, observed.Daemon)
 	sameJSON(t, "the settings", full.Settings, observed.Settings)
-	sameJSON(t, "the admission block", full.Admission, observed.Admission)
+	fullAdmission := full.Admission
+	if fullAdmission.Slots == nil {
+		t.Error("the full state serves no admission.slots: projection.Project sets it on every full state, so the comparison below takes nothing off")
+	}
+	fullAdmission.Slots = nil
+	sameJSON(t, "the admission block but its slots", fullAdmission, observed.Admission)
 	tokens := func(claims []supervise.Claim) []claim.Token {
 		listed := make([]claim.Token, len(claims))
 		for i, current := range claims {

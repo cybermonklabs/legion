@@ -19,8 +19,8 @@ import (
 // the task (record.Issue.ViewTask, which the store refuses to write), whatever the plan's count of
 // tasks; a run with no plan rows is its issue itself, walking today's line (noPlanScope). Every
 // function that starts, moves, holds, stops or restarts a step takes one, and its fields are
-// unexported, so a scope is made only by the readers of this file: a bare record.Issue reaches no
-// step, and the one place a run with no plan rows becomes a scope is noPlanScope.
+// unexported, so no package but workflow can make or change a scope: a bare record.Issue reaches
+// no step, and the one place a run with no plan rows becomes a scope is noPlanScope.
 type TaskScope struct {
 	issue record.Issue
 	walk  Walk
@@ -30,12 +30,19 @@ type TaskScope struct {
 // Task is the id of s's task: a task of the plan, or defaultTask for a run with no plan rows.
 func (s TaskScope) Task() string { return s.walk.Task }
 
-// textNamesTask is the one presentation rule of the workflow's texts about s's task: a text names
-// the task only where s's plan holds a choice of tasks, so a plan of one task, and a run with no
-// plan rows, say what they always said. arrive's journal line and the held notice's summary
-// (heldSummary) read it, and nothing else does: no rule of what a step does reads the plan's count
-// of tasks, and the two other readers of that count are whom a work-back hook prompts
-// (hookReachesTaskAlone) and where a wait on children keeps the start it holds (waitsByTask).
+// textNamesTask says whether arrive's journal line and the held notice's summary (heldSummary)
+// name s's task: they do only where s's plan holds more than one task, and a plan of one task, and
+// a run with no plan rows, write them with no task in them. These two texts alone read it. The
+// texts about a task's returns name the task whatever the plan's count of tasks, for every run
+// with plan rows: the notices and the prompts (taskLabel) and the messages on the issue
+// (taskSentence). Every other reader of the plan's count of tasks decides something only for a
+// plan of several tasks, so a plan of one task, and a run with no plan rows, go where they went
+// before tasks: whom a work-back hook prompts (hookReachesTaskAlone), where a wait on children
+// keeps the start it holds (waitsByTask), which steps a CI settlement tells and wakes
+// (settlementReach), where a completion is keyed and judged (api's handoffPosition), which task's
+// branch the start read looks a missing pull request up on (record's
+// HandedOffWithoutOpenOrMergedPullRequest), and whether the per-issue read reads the implementer's
+// phases row to judge a task (daemon's implementerDecides).
 func textNamesTask(s TaskScope) bool { return s.plan != nil && len(s.plan.Tasks) > 1 }
 
 // waitsByTask is the one rule of where the move of s's task into awaiting_children writes the start
@@ -43,26 +50,24 @@ func textNamesTask(s TaskScope) bool { return s.plan != nil && len(s.plan.Tasks)
 // s's plan holds a choice of tasks, so each task keeps the start its issue's open children hold and
 // the return sends each of them to its own task's agent (ReturnFromChildren), with the issue's wait
 // written from those starts; and on the issue alone (record.Issue.ChildrenWait) for a plan of one
-// task and a run with no plan rows, as before tasks held starts of their own, since an issue of one
-// task differs from main only in the words that name its task. The readers of a wait read it by
-// what the tasks hold (record.StoredPlan.HoldsStarts), not by this count.
+// task: it writes its wait on the issue, as a run with no plan rows does, and only the words that
+// name its task differ. The readers of a wait read it by what the tasks hold
+// (record.StoredPlan.HoldsStarts), not by this count.
 func waitsByTask(s TaskScope) bool { return s.plan != nil && len(s.plan.Tasks) > 1 }
 
 // hookReachesTaskAlone is the one rule of whom a work-back hook that s's task's returns fired
-// prompts (hookWorker): where s's plan holds a choice of tasks, the agents of s's task alone, each
-// at the claim of its own step of the task, and no role the task has no step of, since the role's
-// phases row, and its own claim, can name an agent of another task (spec R7 of
-// dispatch://INFRA-6524: at the hook of a task, Legion prompts only the agents of that task). A
-// plan of one task, and a run with no plan rows, prompt each role the hook names at the claim its
-// phases row names, as before tasks counted their own returns, because R11 of that spec lets an
-// issue of one task differ from main only in the words that name its task (taskLabel,
-// taskSentence): a prompt fewer, or another claim, would be a difference more.
+// prompts (hookReaches): where s's plan holds a choice of tasks, only the roles that work a phase
+// of s's task's line (taskWorks), and no role the task has no step of, since the role's phases row
+// can name an agent of another task: at the hook of a task, Legion prompts only the roles of that
+// task. A plan of one task prompts each role the hook names, as a run with no plan rows does: the
+// same roles, and only the words that name its task differ (taskLabel, taskSentence). Each prompt
+// names the claim of the worker on its role's step of s's task (fireHook, scopeWorkerNamed):
+// ScopeWorker reads that task's own row and the claim its entry records.
 func hookReachesTaskAlone(s TaskScope) bool { return s.plan != nil && len(s.plan.Tasks) > 1 }
 
 // heldSummary is what a held notice of s's task says of the step it holds (heldTaskSummary): its
 // owner reads which of its tasks is held only where the plan holds a choice of them
-// (textNamesTask), so a plan of one task, and a run with no plan rows, say none, as before tasks
-// were held.
+// (textNamesTask), so a plan of one task, and a run with no plan rows, say none.
 func heldSummary(s TaskScope) string {
 	if !textNamesTask(s) {
 		return ""
@@ -83,18 +88,6 @@ func heldTaskSummary(w Walk) string {
 	return fmt.Sprintf("task %s, step %d", w.Task, w.Place.Position)
 }
 
-// StepKey is the step of s's task the copy stands in, as a phases row keys it
-// (record.PhaseRow.StepTask, StepPlace, which enter writes): the task and the place of the step
-// (placeOnWalk), from 1 for a step and 0 for the retro and the merge; ("", 0) for a run with no
-// plan rows and for a task at no act.
-func (s TaskScope) StepKey() (string, int) {
-	place, _, _, ok := placeOnWalk(s.walk, standingIn(record.StandsAt(s.issue)))
-	if s.plan == nil || !ok {
-		return "", 0
-	}
-	return s.walk.Task, place.Place
-}
-
 // scopeOn is the scope of task of stored, the plan of issue's run, which the caller read and which
 // is not nil, whatever its count of tasks (scopeOfRow). False where the plan holds no such task.
 func scopeOn(issue record.Issue, stored *record.StoredPlan, task string) (TaskScope, bool) {
@@ -112,79 +105,22 @@ func scopeOn(issue record.Issue, stored *record.StoredPlan, task string) (TaskSc
 // (scopeStanding).
 func scopeOfRow(issue record.Issue, stored *record.StoredPlan, row record.PlanTask, merging string) TaskScope {
 	w := walkOfTask(issue.Key, stored, row, merging)
-	issue.Phase, issue.Hold = scopeStanding(issue, w, stored)
+	issue.Phase, issue.Hold = scopeStanding(issue, stored, row, w)
 	issue.ViewTask = row.Task
 	return TaskScope{issue: issue, walk: w, plan: stored}
 }
 
-// scopeStanding is where the copy of issue read for w's task, of stored, stands: the task's own
-// phase and hold (taskStanding), with three readings of the issue's own standing kept over it.
-//   - A running task whose issue stands at that task's phase (issueStandsAt) stands where the
-//     issue does: held, with the issue's hold, where the release before wrote a hold on the issue
-//     alone beside its running task, which record.RunningOf reads as that step held; and in
-//     awaiting_children where the issue waits there holding the start of that phase of that task
-//     (heldStartOf), its task at the place of that start (awaitChildren). Where the tasks hold
-//     starts of their own, a running task that holds none stands at its own place while its issue
-//     waits on another task's start.
-//   - A root that waits on a person before its first step stands in awaiting_person over the
-//     admitted of a task at no act.
-//   - A task waiting at no act while no other task of the plan has started stands where the issue
-//     stands: plan rows written while the issue already stood in a step, before any move named a
-//     place (Walk.placeIn reads such a task so). A task that waits while another task has run,
-//     done among them, stands at admitted, so no step of it stands before its start: no run of it
-//     is opened (OpenUncountedRuns) or ended before its first step.
-//
-// A held or stopped task stands in its own hold (record.TaskStanding), whatever the issue's.
-func scopeStanding(issue record.Issue, w Walk, stored *record.StoredPlan) (phase.Phase, *record.Hold) {
-	at, hold := taskStanding(w)
-	switch {
-	case w.State == record.TaskRunning && issueStandsAt(issue, w, stored) == at:
-		return issue.Phase, issue.Hold
-	case at == phase.Admitted && issue.Phase == phase.AwaitingPerson:
-		return issue.Phase, issue.Hold
-	case w.State == record.TaskWaiting && w.Place.Kind == "" && !otherTaskStarted(stored, w.Task):
-		return issue.Phase, issue.Hold
-	}
-	return at, hold
-}
-
-// issueStandsAt is the phase of the step issue stands at for w's task, of stored: where it is held,
-// the phase the hold is from (record.StandsAt), and where it waits in awaiting_children, the phase
-// of the start the wait holds of that task (heldStartOf), where the task stands (awaitChildren), ""
-// for a task whose start it holds none of.
-func issueStandsAt(issue record.Issue, w Walk, stored *record.StoredPlan) phase.Phase {
-	if issue.Phase == phase.AwaitingChildren && issue.ChildrenWait != nil {
-		return heldStartOf(issue, w, stored)
-	}
-	return record.StandsAt(issue)
-}
-
-// heldStartOf is the phase of the start that issue's wait on its children holds of w's task, of
-// stored, the plan of issue's run, which the caller read: the task's own start (Walk.HeldStart),
-// "" for a task that holds none, where the plan's tasks hold starts of their own
-// (record.StoredPlan.HoldsStarts), which a parent of several tasks writes (waitsByTask); and the
-// issue's start (record.ChildrenWait.Start) where none does, which is the wait of a plan of one task
-// and a wait the release before wrote, read as before tasks held starts of their own. issue waits
-// in awaiting_children.
-func heldStartOf(issue record.Issue, w Walk, stored *record.StoredPlan) phase.Phase {
-	if stored.HoldsStarts() {
-		return w.HeldStart.Start
-	}
-	return issue.ChildrenWait.Start
-}
-
-// otherTaskStarted says whether a task of stored other than task has left its wait: running,
-// held, stopped, done or left.
-func otherTaskStarted(stored *record.StoredPlan, task string) bool {
-	return slices.ContainsFunc(stored.Tasks, func(row record.PlanTask) bool {
-		return row.Task != task && row.State != record.TaskWaiting
-	})
+// scopeStanding is where the copy of issue read for row's task, of stored, stands, w being that
+// task's walk: record.StandingOfTask on the line the task walks (Walk.Line), the one rule of where
+// a task stands, which the completion route also reads for a task of a plan of several (api's
+// handoffPosition).
+func scopeStanding(issue record.Issue, stored *record.StoredPlan, row record.PlanTask, w Walk) (phase.Phase, *record.Hold) {
+	return record.StandingOfTask(issue, stored, row, w.Line)
 }
 
 // noPlanScope is the scope of a run with no plan rows: the issue itself, walking today's line as
-// the task default (todaysWalk). It is the one adapter of such a run, which reads and runs exactly
-// as before plans: a run from before plans, a generation not started, and a run resumed after a
-// rollback.
+// the task default (todaysWalk). It is the one adapter of such a run, which reads no plan: a run
+// that started with no plan rows, a generation not started, and a run resumed after a rollback.
 func noPlanScope(issue record.Issue) TaskScope {
 	issue.ViewTask = ""
 	return TaskScope{issue: issue, walk: todaysWalk()}
@@ -207,7 +143,7 @@ func scopesOn(issue record.Issue, stored *record.StoredPlan) []TaskScope {
 
 // scopeOrNoPlan is the scope of task of stored, the plan of issue's run at the generation issue
 // names, which the caller read: noPlanScope where stored is nil, whatever task is named; false
-// where the plan holds no such task.
+// where the plan holds no such task (scopeOn).
 func scopeOrNoPlan(issue record.Issue, stored *record.StoredPlan, task string) (TaskScope, bool) {
 	if stored == nil {
 		return noPlanScope(issue), true
@@ -257,7 +193,10 @@ func (e *Engine) mergingScope(ctx context.Context, tx pgx.Tx, issue record.Issue
 // which is not nil.
 func mergingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, error) {
 	task, ok := stored.MergingTask()
-	if s, on := scopeOn(issue, stored, task); ok && on {
+	if !ok {
+		return TaskScope{}, fmt.Errorf("read %s at generation %d: its plan of %d tasks holds no one task that merges", issue.Key, issue.Generation, len(stored.Tasks))
+	}
+	if s, on := scopeOn(issue, stored, task); on {
 		return s, nil
 	}
 	return TaskScope{}, fmt.Errorf("read %s at generation %d: its plan of %d tasks holds no one task that merges", issue.Key, issue.Generation, len(stored.Tasks))
@@ -290,54 +229,124 @@ func standingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, 
 	return mergingScopeOn(issue, stored)
 }
 
-// pullRequestScope is the scope a fact of pr, a pull request of issue, is read on: the task whose
-// branch pr is on (record.StoredPlan.TaskOfBranch, the rule every read of a pull request's task
-// reads by, record.PullRequest.Task), else the task that merges (mergingScopeOn), whose pull request
-// is the issue's own where no one task holds the branch. A run with no plan rows is its issue,
-// whatever branch the pull request is on.
-func (e *Engine) pullRequestScope(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (TaskScope, error) {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil {
+// pullRequestScope is the scope a fact of pr, a pull request of issue, is read on, from the plan
+// of issue's run at its generation as store holds it in tx: the task whose branch pr is on
+// (pullRequestScopeOn), whatever task its row was recorded under, so a fact of one task's pull
+// request moves that task and no other, and one of a done or left task's moves none, its copy
+// standing in done; else the task that merges (mergingScopeOn), whose pull request is the issue's
+// own where no one task holds the branch. A run with no plan rows is its issue, whatever branch
+// the pull request is on. Every handler of a fact of a pull request reads its task here, never the
+// phase the issue's tasks derive: the opened (pullRequestOpened, on the plan it read,
+// pullRequestScopeIn), and through issueOfPullRequest the synchronize, the push, the merge state's
+// read and its failed read, the review, the merge and the close.
+func pullRequestScope(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (TaskScope, error) {
+	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
 		return noPlanScope(issue), err
 	}
-	if task, ok := stored.TaskOfBranch(issue.Key, pr.Branch); ok {
-		if s, ok := scopeOn(issue, stored, task); ok {
-			return s, nil
-		}
+	return pullRequestScopeIn(issue, stored, pr)
+}
+
+// pullRequestScopeIn is pullRequestScope on stored, the plan of issue's run, which the caller read:
+// noPlanScope where stored is nil.
+func pullRequestScopeIn(issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) (TaskScope, error) {
+	if stored == nil {
+		return noPlanScope(issue), nil
+	}
+	if s, ok := pullRequestScopeOn(issue, stored, pr); ok {
+		return s, nil
 	}
 	return mergingScopeOn(issue, stored)
 }
 
-// issueOfPullRequest is the issue pr is recorded for, read on pr's scope (pullRequestScope): what
-// each handler of a fact of the pull request acts on. ok is false where the record holds no such
-// issue.
+// pullRequestScopeOn is the scope of the task of stored, the plan of issue's run, which the caller
+// read and which is not nil, whose branch pr is on (record.StoredPlan.TaskOfBranch, the rule every
+// read of a pull request's task reads by, record.PullRequest.Task). False where no one task of
+// stored holds the branch (scopeOn).
+func pullRequestScopeOn(issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) (TaskScope, bool) {
+	task, ok := stored.TaskOfBranch(issue.Key, pr.Branch)
+	if !ok {
+		return TaskScope{}, false
+	}
+	return scopeOn(issue, stored, task)
+}
+
+// issueOfPullRequest is the issue pr is recorded for, read through the engine's store on pr's
+// scope (pullRequestIssueScope, pullRequestScope): what each handler of a fact of the pull request
+// acts on. ok is false where the record holds no such issue.
 func (e *Engine) issueOfPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (TaskScope, bool, error) {
-	issue, err := e.store.Issue(ctx, tx, pr.Issue)
+	return pullRequestIssueScope(ctx, e.store, tx, pr)
+}
+
+// StandingOfPullRequest is the issue pr is recorded for as it stands for pr's task, and the line of
+// phases that task walks (Walk.Line), as store holds them in tx: the copy of the issue and the walk
+// of the scope each handler of a fact of the pull request acts on (issueOfPullRequest), and the
+// issue itself on today's line for a run with no plan rows. ok is false where the record holds no
+// such issue. It is the one reader of them outside the engine, as LineOf is of the line of the
+// scope that stands where the issue stands: the daemon's read of a head GitHub answers
+// conflicting asks on them whether that read reads the head's checks too
+// (classify.ConflictReadsHeadChecks, the daemon's conflictReadsHeadChecks), which the decision on
+// a confirmed conflict waits on there (mergeability).
+func StandingOfPullRequest(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (record.Issue, []phase.Phase, bool, error) {
+	s, ok, err := pullRequestIssueScope(ctx, store, tx, pr)
+	if err != nil || !ok {
+		return record.Issue{}, nil, false, err
+	}
+	return s.issue, s.walk.Line, true, nil
+}
+
+// pullRequestIssueScope is the scope of the issue pr is recorded for, read through store in tx on
+// pr's scope (pullRequestScope), the one body of issueOfPullRequest and StandingOfPullRequest. ok
+// is false where the record holds no such issue.
+func pullRequestIssueScope(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (TaskScope, bool, error) {
+	issue, err := store.Issue(ctx, tx, pr.Issue)
 	if err != nil || issue == nil {
 		return TaskScope{}, false, err
 	}
-	s, err := e.pullRequestScope(ctx, tx, *issue, pr)
+	s, err := pullRequestScope(ctx, store, tx, *issue, pr)
 	return s, err == nil, err
 }
 
-// scopeOfStep is the scope a reader that weighs or gives step its work reads, read in tx from its
-// run's plan rows (scopeOfStepOn). It is the one read of each reader that gives one step its work:
-// the boot's resume (suspendedPhaseOwners) and the silence repair (phaseWorkerRecord). The ready
-// of a claim (readyWorkerTask) takes its scope from scopeOfStepOn, on the plan its fact read once
-// for the ask and the hold too (claimReady).
-func (e *Engine) scopeOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep) (TaskScope, error) {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return TaskScope{}, err
+// settlementReach is the copy of issue a CI settlement of pr, a pull request of issue, is told and
+// woken on (tellChecks, settlementWakeRoles), and the task whose steps alone it reaches (ownSteps):
+// where issue's plan holds several tasks, the task whose branch pr is on (pullRequestScopeOn) and
+// the copy read for it, which stands where that task stands, so no step of another task hears of
+// it. A plan of one task, a run with no plan rows, and a pull request on a branch no one task of a
+// plan of several holds reach issue itself and each of its steps (task ""), as before tasks held
+// branches of their own. A pull request whose branch is no task's (record.PullRequest.Task "",
+// read from the plan at the issue's generation in this transaction), which every pull request of a
+// run with no plan rows is, reaches issue itself with no read of the plan.
+func (e *Engine) settlementReach(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (record.Issue, string, error) {
+	if pr.Task == "" {
+		return issue, "", nil
 	}
-	return scopeOfStepOn(issue, stored, step)
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil || len(stored.Tasks) <= 1 {
+		return issue, "", err
+	}
+	s, ok := pullRequestScopeOn(issue, stored, pr)
+	if !ok {
+		return issue, "", nil
+	}
+	return s.issue, s.walk.Task, nil
 }
 
-// scopeOfStepOn is scopeOfStep on stored, the plan of issue's run, which the caller read: the scope
-// of step's task on the issue standing at the phase step runs as (IssueAtStep, scopeOrNoPlan), so a
-// walk of it and the resume composed on it (ResumeTask) are that task's; for a run with no plan
-// rows that issue itself. What the reader queues for the step names the step's phase, so two steps
-// of one issue at two phases are two starts rather than one start of the issue's phase.
+// ownSteps is each of steps that is a step of task (record.RunningStep.Task), and each of them for
+// task "", a settlement that reaches every step of its issue (settlementReach).
+func ownSteps(steps []record.RunningStep, task string) []record.RunningStep {
+	if task == "" {
+		return steps
+	}
+	return slices.DeleteFunc(slices.Clone(steps), func(step record.RunningStep) bool { return step.Task != task })
+}
+
+// scopeOfStepOn is the scope a reader that weighs or gives step its work reads, on stored, the plan
+// of issue's run, which the caller read: the scope of step's task on the issue standing at the
+// phase step runs as (IssueAtStep, scopeOrNoPlan), so a walk of it and the resume composed on it
+// (ResumeTask) are that task's; for a run with no plan rows that issue itself. What the reader
+// queues for the step names the step's phase, so two steps of one issue at two phases are two
+// starts rather than one start of the issue's phase. The repairs read it through OpenStepWorkers,
+// and the ready of a claim through readyStepOf.
 func scopeOfStepOn(issue record.Issue, stored *record.StoredPlan, step record.RunningStep) (TaskScope, error) {
 	issue = IssueAtStep(issue, step)
 	s, ok := scopeOrNoPlan(issue, stored, step.Task)
@@ -347,46 +356,86 @@ func scopeOfStepOn(issue record.Issue, stored *record.StoredPlan, step record.Ru
 	return s, nil
 }
 
-// scopeOfAgent is the scope of the task whose step a fact of role's claim token is of: the task
-// whose step the claim's agent runs (record.Issue.StepOfAgent, a held step among them), else the
-// held or stopped task whose step at its place has that claim (rowClaim), first in task id order,
-// since a stopped task's step is no running step; a fact whose token names no agent, from a daemon
-// before the claim was carried, keeps the role's rule, and is of the first running step of role.
-// It is the one reading of a fact of a step that reaches its task by the claim it names, whatever
-// the plan's count of tasks. Where the claim runs no step of the plan and stands at no held or
-// stopped one, the fact is read on the task that stands where the issue stands (standingScopeOn,
-// on the plan read here), whose phase the role works or not. A run with no plan rows is its
-// issue, whatever claim is named.
-func (e *Engine) scopeOfAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, token claim.Token) (TaskScope, error) {
+// scopeOfClaimOn finds the first task in plan order whose planned step of role is worked by want.
+// Each candidate uses its own scope and rows (ScopeWorker); nil rows derives the claim of a
+// missing row through PlaceClaim. keep may restrict candidates, and nil accepts every task.
+func scopeOfClaimOn(issue record.Issue, stored *record.StoredPlan, role claim.Role, want claim.Token,
+	rows []record.PhaseRow, keep func(record.PlanTask) bool) (TaskScope, bool, error) {
+	if stored == nil || want == "" || !recordsSteps(issue) {
+		return TaskScope{}, false, nil
+	}
+	merging, _ := stored.MergingTask()
+	for _, task := range stored.Tasks {
+		if keep != nil && !keep(task) {
+			continue
+		}
+		if !slices.ContainsFunc(stored.Steps[task.Task], func(step record.PlanStep) bool { return claim.Role(step.Role) == role }) {
+			continue
+		}
+		s := scopeOfRow(issue, stored, task, merging)
+		worker, err := ScopeWorker(s, role, rows)
+		if err != nil {
+			return TaskScope{}, false, err
+		}
+		if worker == want {
+			return s, true, nil
+		}
+	}
+	return TaskScope{}, false, nil
+}
+
+// scopeOfRole is the scope of the task whose step a fact of role's claim named is of
+// (intake.ClaimFailed, intake.RestartPhase). It first reads the running step of that claim
+// (StepOfClaimAgent), including a keyed claim's step of another role in a plan of several tasks.
+// A held or stopped task whose step of role belongs to that claim is the fallback where claims
+// go by task: a stopped step is no running step. Otherwise it reads the first running step of
+// role, then its first held or stopped task, then the task standing where the issue stands.
+// Callers fence the fact against that task's worker (claimWorksOn, stepMovedRefusal).
+// A run with no plan rows is its issue.
+func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, named claim.Token) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
 		return noPlanScope(issue), err
 	}
-	if step, ok := issue.StepOfAgent(factAgent(role, token)); ok {
+	if step, ok := issue.StepOfClaimAgent(factAgent(role, named)); ok && (step.Role == role || record.ClaimsByTask(stored)) {
 		return scopeOrStanding(issue, stored, step.Task)
 	}
-	if tokenAgent(token) == "" {
-		for _, step := range issue.Running {
-			if step.Role == role {
-				return scopeOrStanding(issue, stored, step.Task)
-			}
-		}
-	}
-	if token = factClaim(issue, role, token); token != "" {
-		for _, s := range scopesOn(issue, stored) {
-			if s.walk.State != record.TaskHeld && s.walk.State != record.TaskStopped {
-				continue
-			}
-			at, err := e.rowClaim(s, role)
+	if record.ClaimsByTask(stored) {
+		if want := factClaim(issue, role, named); want != "" {
+			rows, err := e.store.Phases(ctx, tx, issue.Key)
 			if err != nil {
 				return TaskScope{}, err
 			}
-			if at == token {
-				return s, nil
+			keep := func(task record.PlanTask) bool {
+				return task.State == record.TaskHeld || task.State == record.TaskStopped
+			}
+			if s, ok, err := scopeOfClaimOn(issue, stored, role, want, rows, keep); err != nil || ok {
+				return s, err
 			}
 		}
 	}
+	for _, step := range issue.Running {
+		if step.Role == role {
+			return scopeOrStanding(issue, stored, step.Task)
+		}
+	}
+	if s, ok := heldOrStoppedOf(issue, stored, role); ok {
+		return s, nil
+	}
 	return standingScopeOn(issue, stored)
+}
+
+// heldOrStoppedOf is the scope of the held or stopped task of stored, the plan of issue's run, whose
+// step at its place is role's (Walk.endingRole), first in task id order: a stopped task's step is no
+// running step, so a fact of role reaches it here (scopeOfRole, completionScope). ok is false
+// where no such task stands.
+func heldOrStoppedOf(issue record.Issue, stored *record.StoredPlan, role claim.Role) (TaskScope, bool) {
+	for _, s := range scopesOn(issue, stored) {
+		if (s.walk.State == record.TaskHeld || s.walk.State == record.TaskStopped) && s.walk.endingRole(record.StandsAt(s.issue)) == role {
+			return s, true
+		}
+	}
+	return TaskScope{}, false
 }
 
 // scopeOrStanding is the scope of task of stored, the plan of issue's run, which the caller read
@@ -417,10 +466,9 @@ func factAgent(role claim.Role, token claim.Token) claim.Agent {
 	return claim.Agent(role)
 }
 
-// factClaim is the claim a fact of role's claim token is of on issue, as a phases row and a step's
-// start name it (rowClaim): token where it names an agent, and role's own token (claim.NewToken)
-// where it names none, as factAgent reads it; none where issue names no claims (recordsSteps) or
-// role is no role, which claim.NewToken refuses.
+// factClaim is the claim a fact of role's claim token is of on issue, as a phases row names it:
+// token where it names an agent, and role's own token (claim.NewToken) where it names none,
+// as factAgent reads it; none where issue names no claims (recordsSteps) or role is no role.
 func factClaim(issue record.Issue, role claim.Role, token claim.Token) claim.Token {
 	if tokenAgent(token) != "" {
 		return token
@@ -435,58 +483,114 @@ func factClaim(issue record.Issue, role claim.Role, token claim.Token) claim.Tok
 	return own
 }
 
-// completionScope is the scope a completion (fact, intake.HandoffComplete) is read on: the task of
-// the step the claim's agent runs now (record.Issue.StepOfAgent), else the task of the latest
-// phases row that names the claim (a completion of a step the task has left), the claim and its
-// agent read as factClaim and factAgent read them, else the plan's task that merges
-// (mergingScopeOn), whose step the completion's own refusals then judge (a claim of the role that
-// works no step of it, HANDOFF_NOT_THE_STEPS_WORKER). ok is false where none of them is a task of
-// the plan: the completion is of no step. A run with no plan rows is its issue.
+// completionScope is the scope a completion (fact, intake.HandoffComplete) is read on: the task the
+// route named (fact.Task); for a fact that names none, the task of the step the claim runs now
+// (record.Issue.StepOfClaimAgent), else the task of the latest phases row that names the claim,
+// ordered by the moment its entry was raised and then its entry (record.PhaseRow.RaisedAfter).
+// Entries of different roles have separate counters, so the highest entry need not be latest.
+// Next is the held or stopped task whose step at its place is the role's (heldOrStoppedOf),
+// the report of the run a stop ended. A role's own claim that none reaches is of the plan's
+// merging task; a keyed claim that none reaches runs no step, and ok is false.
+// A run with no plan rows is its issue.
 func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.HandoffComplete) (TaskScope, bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
 		return noPlanScope(issue), err == nil, err
 	}
-	if step, ok := issue.StepOfAgent(factAgent(fact.Role, fact.Claim)); ok {
-		s, ok := scopeOn(issue, stored, step.Task)
-		return s, ok, nil
+	task := fact.Task
+	if task == "" {
+		if step, ok := issue.StepOfClaimAgent(factAgent(fact.Role, fact.Claim)); ok {
+			task = step.Task
+		}
 	}
-	if token := factClaim(issue, fact.Role, fact.Claim); token != "" {
+	token := factClaim(issue, fact.Role, fact.Claim)
+	if task == "" && token != "" {
 		rows, err := e.store.Phases(ctx, tx, issue.Key)
 		if err != nil {
 			return TaskScope{}, false, err
 		}
-		task, latest := "", int64(0)
-		for _, row := range rows {
-			if row.Claim == token && row.StepTask != "" && row.Entry > latest {
-				task, latest = row.StepTask, row.Entry
+		// A row names the claim its completion carried (handoff writes it) or the claim its entry
+		// wrote (enter), so either reading of the fact's claim finds its row; of those, a row that
+		// names a step and whose entry was raised (Entry above 0) is read. One claim's rows can be of
+		// two roles, a key's agent on a step of each, whose entries each role numbers apart, so the
+		// latest is the row raised last, not the row of the highest entry.
+		var latest *record.PhaseRow
+		for at := range rows {
+			row := &rows[at]
+			named := row.Claim == token || fact.Claim != "" && row.Claim == fact.Claim
+			if named && row.StepTask != "" && row.Entry > 0 && (latest == nil || row.RaisedAfter(*latest)) {
+				latest = row
 			}
 		}
-		if task != "" {
-			s, ok := scopeOn(issue, stored, task)
-			return s, ok, nil
+		if latest != nil {
+			task = latest.StepTask
 		}
 	}
-	s, err := mergingScopeOn(issue, stored)
-	return s, err == nil, nil
-}
-
-// actScope is the scope an owner's call on the act at answers is read on (sign_off and the
-// architect's move back, at accepting): the task that stands at at, the first in task id order. With
-// none there ok is false: the issue stands at another act, and each call refuses it with the
-// issue's own phase. A run with no plan rows is its issue, which stands at at only where its own
-// phase is at, as before plans.
-func (e *Engine) actScope(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase) (TaskScope, bool, error) {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil {
-		return noPlanScope(issue), err == nil && issue.Phase == at, err
+	if task == "" && token != "" {
+		if s, ok := heldOrStoppedOf(issue, stored, fact.Role); ok {
+			return s, true, nil
+		}
+		if own, err := stepClaim(issue, issue.Key, fact.Role); err == nil && token == own {
+			task, _ = stored.MergingTask()
+		}
 	}
-	s, ok := actScopeOn(issue, stored, at)
+	s, ok := scopeOn(issue, stored, task)
 	return s, ok, nil
 }
 
-// actScopeOn is actScope on stored, the plan of issue's run, which the caller read and which is
+// actScope is the scope an owner's call on the act at answers is read on (sign_off and the
+// architect's move back, at accepting): the task the call names, or, where it names none, the one
+// task that stands at at. A named task that does not stand at at is refused (intake.TaskNotAtPhase),
+// and so is a call that names none while two or more tasks stand there (intake.TaskRequired). With
+// none there ok is false: the issue stands at another act, and each call refuses it with the
+// issue's own phase. A run with no plan rows is its issue, which holds no task: a call that names
+// one is refused (intake.TaskOfNoPlan), and one that names none stands at at only where the issue's
+// own phase is at.
+func (e *Engine) actScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, at phase.Phase) (TaskScope, bool, *intake.Refusal, error) {
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	switch {
+	case err != nil:
+		return TaskScope{}, false, nil, err
+	case stored == nil && task != "":
+		return TaskScope{}, false, intake.TaskOfNoPlan(issue.Key, task), nil
+	case stored == nil:
+		return noPlanScope(issue), issue.Phase == at, nil, nil
+	}
+	s, ok, refusal := actScopeWith(issue, stored, task, at)
+	return s, ok, refusal, nil
+}
+
+// actScopeWith is actScope on stored, the plan of issue's run, which the caller read and which is
 // not nil.
+func actScopeWith(issue record.Issue, stored *record.StoredPlan, task string, at phase.Phase) (TaskScope, bool, *intake.Refusal) {
+	if task != "" {
+		s, ok := scopeOn(issue, stored, task)
+		switch {
+		case !ok:
+			return TaskScope{}, false, intake.TaskNotAtPhase(issue.Key, task, "", at)
+		case s.issue.Phase != at:
+			return TaskScope{}, false, intake.TaskNotAtPhase(issue.Key, task, s.issue.Phase, at)
+		}
+		return s, true, nil
+	}
+	var standing []TaskScope
+	var ids []string
+	for _, s := range scopesOn(issue, stored) {
+		if s.issue.Phase == at {
+			standing, ids = append(standing, s), append(ids, s.walk.Task)
+		}
+	}
+	switch len(standing) {
+	case 0:
+		return TaskScope{}, false, nil
+	case 1:
+		return standing[0], true, nil
+	}
+	return TaskScope{}, false, intake.TaskRequired(issue.Key, ids, at)
+}
+
+// actScopeOn is the first task of stored that stands at at, in task id order, for readers that pick
+// one task standing at issue's phase (standingScopeOn).
 func actScopeOn(issue record.Issue, stored *record.StoredPlan, at phase.Phase) (TaskScope, bool) {
 	for _, s := range scopesOn(issue, stored) {
 		if s.issue.Phase == at {
@@ -497,66 +601,103 @@ func actScopeOn(issue record.Issue, stored *record.StoredPlan, at phase.Phase) (
 }
 
 // backwardScope is the scope a move back (fact) is read on: the owner's, at accepting, on the task
-// that stands there (actScopeOn, on the plan read here); a phase worker's on the task of the step
-// its claim's agent runs, else the plan's task that merges (mergingScopeOn). The owner's move
-// while no task stands at accepting is read on the issue's own phase, which the table's guard
-// refuses. A run with no plan rows is its issue.
-func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.BackwardMove) (TaskScope, error) {
+// it names or the one task there (actScopeWith); a phase worker's on the task its route names
+// (intake.BackwardMove.Task), else the task of the step its claim runs (record.Issue.StepOfClaimAgent),
+// else the plan's task that merges (mergingScopeOn, which a merge row's nameless agent takes too). The owner's
+// move that names no task while none stands at accepting is read on the task that merges, whose
+// phase the table's guard (or waitingRefusal) refuses as before. A run with no plan rows is its
+// issue, which holds no task, so a move that names one, the owner's or a phase worker's, is refused
+// (intake.TaskOfNoPlan).
+func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.BackwardMove) (TaskScope, *intake.Refusal, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil {
-		return noPlanScope(issue), err
+	switch {
+	case err != nil:
+		return TaskScope{}, nil, err
+	case stored == nil && fact.Task != "":
+		return TaskScope{}, intake.TaskOfNoPlan(issue.Key, fact.Task), nil
+	case stored == nil:
+		return noPlanScope(issue), nil, nil
 	}
 	if fact.Requester == claim.RoleArchitect {
-		if s, ok := actScopeOn(issue, stored, phase.Accepting); ok {
-			return s, nil
+		s, ok, refusal := actScopeWith(issue, stored, fact.Task, phase.Accepting)
+		if refusal != nil || ok {
+			return s, refusal, nil
 		}
-	} else if step, ok := issue.StepOfAgent(tokenAgent(fact.By)); ok {
-		if s, ok := scopeOn(issue, stored, step.Task); ok {
-			return s, nil
+		s, err = mergingScopeOn(issue, stored)
+		return s, nil, err
+	}
+	task := fact.Task
+	if task == "" {
+		if step, ok := issue.StepOfClaimAgent(tokenAgent(fact.By)); ok {
+			task = step.Task
 		}
 	}
-	return mergingScopeOn(issue, stored)
+	if task != "" {
+		if s, ok := scopeOn(issue, stored, task); ok {
+			return s, nil, nil
+		}
+	}
+	s, err := mergingScopeOn(issue, stored)
+	return s, nil, err
 }
 
-// heldScopes is the scope of each held task an owner's decision on a hold is of
-// (retryOrEscalate): where the decision names a claim, the operator's retry of one claim, the task
-// whose step that claim's agent runs (record.Issue.StepOfAgent), where that task stands held; else
-// each held task of the plan, in task id order; and with none held, the first stopped task, whose
-// hold its stop is (planHoldRefusal refuses its release). A task stands held where its copy does
-// (scopeStanding, standsHeld): a held task, and a running task whose issue the release before held
-// from its phase. With no task held or stopped there is none, and the decision changes nothing. A
-// run with no plan rows is its issue where that issue stands held. A plan of one task holds its one
-// task or none, so the decision on its issue is of that one hold, as before tasks were held.
-func (e *Engine) heldScopes(ctx context.Context, tx pgx.Tx, issue record.Issue, by claim.Token) ([]TaskScope, error) {
+// heldScope is the scope of the held task an owner's decision on a hold is of (retryOrEscalate):
+// the task it names; else the one held task of the plan; and with none held, the first stopped task
+// in task id order, whose hold its stop is (planHoldRefusal refuses its release). A task stands held
+// where its copy does (scopeStanding, standsHeld): a held task, and a running task whose issue the
+// release before held from its phase. A named task that does not stand held is refused
+// (intake.TaskNotAtPhase), and so is a decision that names no task while two or more tasks are
+// held (intake.TaskRequired). With no task held or stopped the scope is the zero one, which stands
+// in no hold, and the decision changes nothing. A run with no plan rows is its issue where that
+// issue stands held, and holds no task, so a decision that names one is refused
+// (intake.TaskOfNoPlan).
+func (e *Engine) heldScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (TaskScope, *intake.Refusal, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return nil, err
+	switch {
+	case err != nil:
+		return TaskScope{}, nil, err
+	case stored == nil && task != "":
+		return TaskScope{}, intake.TaskOfNoPlan(issue.Key, task), nil
+	case stored == nil && !standsHeld(issue):
+		return TaskScope{}, nil, nil
+	case stored == nil:
+		return noPlanScope(issue), nil, nil
 	}
-	if stored == nil {
-		if !standsHeld(issue) {
-			return nil, nil
-		}
-		return []TaskScope{noPlanScope(issue)}, nil
-	}
-	if step, ok := issue.StepOfAgent(tokenAgent(by)); ok {
-		if s, ok := scopeOn(issue, stored, step.Task); ok && standsHeld(s.issue) {
-			return []TaskScope{s}, nil
-		}
-	}
-	var held, stopped []TaskScope
-	for _, s := range scopesOn(issue, stored) {
+	if task != "" {
+		s, ok := scopeOn(issue, stored, task)
 		switch {
+		case !ok:
+			return TaskScope{}, intake.TaskNotAtPhase(issue.Key, task, "", phase.Held), nil
 		case !standsHeld(s.issue):
-		case s.walk.State == record.TaskStopped:
+			return TaskScope{}, intake.TaskNotAtPhase(issue.Key, task, s.issue.Phase, phase.Held), nil
+		}
+		return s, nil, nil
+	}
+	scopes := scopesOn(issue, stored)
+	// Which tasks stand held, held or stopped, is the one rule record.HeldTasks reads, which a
+	// retry of a held claim reads too (api's heldTaskOfClaim); each is taken on its scope.
+	var held, stopped []TaskScope
+	for _, task := range record.HeldTasks(issue, stored) {
+		s := scopes[slices.IndexFunc(scopes, func(s TaskScope) bool { return s.walk.Task == task.Task })]
+		if task.Stopped {
 			stopped = append(stopped, s)
-		default:
+		} else {
 			held = append(held, s)
 		}
 	}
-	if len(held) == 0 && len(stopped) > 0 {
-		return stopped[:1], nil
+	switch {
+	case len(held) == 0 && len(stopped) > 0:
+		return stopped[0], nil, nil
+	case len(held) == 0:
+		return TaskScope{}, nil, nil
+	case len(held) == 1:
+		return held[0], nil, nil
 	}
-	return held, nil
+	heldIDs := make([]string, len(held))
+	for i, s := range held {
+		heldIDs[i] = s.walk.Task
+	}
+	return TaskScope{}, intake.TaskRequired(issue.Key, heldIDs, phase.Held), nil
 }
 
 // standsHeld says whether issue, or a copy of it read for one task, stands held: in the phase held,
@@ -567,8 +708,9 @@ func standsHeld(issue record.Issue) bool {
 
 // scopeAgain is s read again from the record in tx: the issue as it stands now and the scope of s's
 // task on it (scopeOf), for a writer that acts on several tasks of one issue in one transaction
-// (retryOrEscalate, releaseHeldRoot, the boot's stopLostRoles), whose write for one task moved the
-// issue the copy of the next was read from.
+// (releaseHeldRoot, stopLostRoles, ReturnFromChildren), whose write for one task moved the issue
+// the copy of the next was read from, and for one whose own write moved the issue s was read from
+// (taskJoined, whose end of the step's wait puts that step among the issue's running steps).
 func (e *Engine) scopeAgain(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskScope, error) {
 	issue, err := e.store.Issue(ctx, tx, s.issue.Key)
 	if err != nil {
@@ -587,11 +729,29 @@ func (e *Engine) scopePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope) (
 	return e.store.PullRequestOfTask(ctx, tx, s.issue.Key, s.pullRequestTask())
 }
 
+// scopePullRequestRow is scopePullRequest's pull request as its row alone, among each task's rows
+// (record.Store.TaskPullRequestRows): none of what it remembers of its settled heads, and a record
+// PutPullRequest refuses. It is the read of a handler that writes the record back nowhere and reads
+// neither its SettledHeads nor its head run's Settled (handoff, backward, signOff and the sign_off
+// route's judgement, SignOffRefusal), which read the issue's row alone before tasks had pull
+// requests of their own (record.Store.PullRequestRow).
+func (e *Engine) scopePullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
+	prs, err := e.store.TaskPullRequestRows(ctx, tx, s.issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	task := s.pullRequestTask()
+	at := slices.IndexFunc(prs, func(pr record.PullRequest) bool { return pr.Task == task })
+	if at < 0 {
+		return nil, nil
+	}
+	return &prs[at], nil
+}
+
 // pullRequestTask is the task a pull request of s's task names (record.PullRequest.Task), which
 // record.Store.PullRequestOfTask reads by: s's task, and "" for a run with no plan rows, whose row
 // is the issue's own. The one task of a plan of one holds the issue's branch
-// (record.StoredPlan.TaskOfBranch), so each of them reads the issue's pull request, as every reader
-// read it before tasks had pull requests of their own.
+// (record.StoredPlan.TaskOfBranch), so each of them reads the issue's pull request.
 func (s TaskScope) pullRequestTask() string {
 	if s.plan == nil {
 		return ""
@@ -599,13 +759,12 @@ func (s TaskScope) pullRequestTask() string {
 	return s.walk.Task
 }
 
-// PromotedScope is the scope a re-admitted tree's promotion starts role on (admit's
-// startMidPhaseMembers): the scope of the task whose step role works among the steps that take
-// work (OpenStepsOf, the first in task id order, as the promotion takes each role once), else the
-// plan's task that merges. The promotion reads its start's claim (PromotedWorkerClaim) and starts
-// the role (StartPromotedWorker) on it, and admission's repair of a slot whose worker has no task
-// sends that worker its owed entry on it (admit's resumeSlottedWorkers, SendOwedEntry). A run with
-// no plan rows is its issue.
+// PromotedScope is the scope of role's first open step of issue: the scope of the task whose step
+// role works among the steps that take work (OpenStepsOf, the first in task id order), else the
+// plan's task that merges. A run with no plan rows is its issue. The promotion of a re-admitted
+// tree (admit's startMidPhaseMembers) does not read it: it starts each open step's worker on that
+// step's own scope (OpenStepWorkers' Scope, StartPromotedWorker), so two open steps of one role
+// each start on their own task. Tests read it for the scope of a role's step.
 func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -632,11 +791,11 @@ func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 // outlives the derivation.
 //
 // Where the issue stands where s's copy stands, which is every write of an issue whose plan holds
-// one task, the caller's own status and run mark are written as given, as every writer wrote them
-// before plans; where its tasks put it elsewhere, it takes the Dispatch status of that phase where
-// it has one and the issue shows another, and the run's mark (record.Issue.TakenBack) where that
-// phase carries a run. s's copy keeps standing where its task stands, takes the status and the
-// mark the write gave the issue, and its plan is the one read.
+// one task, the caller's own status and run mark are written as given; where its tasks put it
+// elsewhere, it takes the Dispatch status of that phase where it has one and the issue shows
+// another, and the run's mark (record.Issue.TakenBack) where that phase carries a run. s's copy
+// keeps standing where its task stands, takes the status and the mark the write gave the issue,
+// and its plan is the one read.
 func (e *Engine) putScope(ctx context.Context, tx pgx.Tx, s *TaskScope) (record.Issue, error) {
 	at, hold, stored, err := e.tasksStanding(ctx, tx, *s)
 	if err != nil {
@@ -703,12 +862,14 @@ func tasksStandingOn(s TaskScope, stored *record.StoredPlan) (phase.Phase, *reco
 }
 
 // derivedStanding is where an issue standing as issue stands for its tasks, the walk of each
-// (issuePhaseOfTasks), with three readings of the issue's own standing kept over it: a root that
-// waits on a person before its first step stands in awaiting_person over admitted; a parent that
-// waits on its open Dispatch children stands in awaiting_children, whatever phase its other tasks
-// stand at, where a running task stands at the start the wait holds of it (startHeldAt,
-// awaitChildren): its own start (Walk.HeldStart) where the tasks hold starts of their own, which a
-// parent of several tasks writes (waitsByTask), and otherwise the issue's
+// (issuePhaseOfTasks), with four readings of the issue's own standing kept over it: a root that
+// waits on a person before its first step stands in awaiting_person over admitted; a merged issue
+// whose close waits stands in verifying over the done of its tasks, the task that merges done at
+// its merge (enterVerifying), since issuePhaseOfTasks reads no wait after the last task's end; a
+// parent that waits on its open Dispatch children stands in awaiting_children, whatever phase its
+// other tasks stand at, where a running task stands at the start the wait holds of it
+// (startHeldAt, awaitChildren): its own start (Walk.HeldStart) where the tasks hold starts of
+// their own, which a parent of several tasks writes (waitsByTask), and otherwise the issue's
 // (record.ChildrenWait.Start, runsAt), which a plan of one task keeps alone; and, where keepsHold
 // says issue's hold is one the release before wrote on the issue alone beside its running task
 // (heldBefore, heldBeforeOver), that hold stands where the tasks derive none and put the issue in
@@ -716,15 +877,17 @@ func tasksStandingOn(s TaskScope, stored *record.StoredPlan) (phase.Phase, *reco
 //
 // The wait is kept where any running task stands at its start, not only where that start is the
 // phase the tasks derive, the first of them in today's order: a parent of several tasks waits
-// holding the start of the task the child holds, which can stand after another task's (R8 of
-// dispatch://INFRA-6524). A task's own start is read whatever the copy issue is, which stands where
-// the task it was read for stands: a write of another task while the parent waits keeps the
-// parent in awaiting_children. Of a plan of one task the running task is the one the issue
-// derives, so its wait is kept exactly where its start is that phase, as before.
+// holding the start of the task the child holds, which can stand after another task's. A task's
+// own start is read whatever the copy issue is, which stands where the task it was read for
+// stands: a write of another task while the parent waits keeps the parent in awaiting_children.
+// Of a plan of one task the running task is the one the issue derives, so its wait is kept exactly
+// where its start is that phase.
 func derivedStanding(issue record.Issue, tasks []Walk, keepsHold bool) (phase.Phase, *record.Hold) {
 	at, hold := issuePhaseOfTasks(tasks)
 	switch {
 	case at == phase.Admitted && issue.Phase == phase.AwaitingPerson:
+		return issue.Phase, nil
+	case at == phase.Done && issue.Phase == phase.Verifying:
 		return issue.Phase, nil
 	case startHeldAt(tasks):
 		return phase.AwaitingChildren, nil
@@ -812,46 +975,4 @@ func (e *Engine) releaseTask(ctx context.Context, tx pgx.Tx, s *TaskScope) error
 	}
 	s.walk.State, s.walk.HoldReason = record.TaskRunning, ""
 	return nil
-}
-
-// rowClaim is the claim of the agent of the step s's copy stands in for role (placeToken): the
-// claim an entry of that step writes on role's phases row (enter), which record.WorkerClaim reads
-// back; role's own token where the walk holds no place there.
-func (e *Engine) rowClaim(s TaskScope, role claim.Role) (claim.Token, error) {
-	return e.placeToken(s, record.StandsAt(s.issue), role)
-}
-
-// startClaim is the claim a start of role's step of s names (record.SuperviseRequest.Claim): for a
-// run with plan rows, whatever the plan's count of tasks, the claim of the agent that works role's
-// step of s's task now (stepWorker: the claim the step's entry wrote on the role's row, a keyed
-// agent on a step of another role included), so a start of one task's step names its own agent,
-// the retry of a held task's step among them (restart); none for a run with no plan rows, whose
-// start reaches the claim of its role's row when it runs, as before plans, and none for an issue
-// whose key names no claims (recordsSteps), whose entry writes none (enter).
-func (e *Engine) startClaim(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role) (claim.Token, error) {
-	if s.plan == nil || !recordsSteps(s.issue) {
-		return "", nil
-	}
-	return e.stepWorker(ctx, tx, s, role)
-}
-
-// stepWorker is the claim of the agent that works role's step of s's task now, read from the
-// issue's phases rows in tx. One phases row holds a role, and the entry of the latest step of that
-// role writes its claim there (enter), whichever task the step is of. So it is the claim the role's
-// row names (record.WorkerClaim, as workerClaim reads it) wherever that row runs no step of another
-// task of s's plan: every row of a plan of one task and of a run with no plan rows, which read it as
-// before tasks were held. Where the row runs another task's step, whose entry came after the entry
-// of s's step, it is the claim the entry of s's step wrote there (rowClaim). It is what a failed
-// claim of a step is judged against (claimFailed), what a retry that names a claim is fenced on
-// (stepMovedRefusal), the claim a start of the step names (startClaim), and the claim the stop of
-// s's task stops (stopTask).
-func (e *Engine) stepWorker(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role) (claim.Token, error) {
-	project, rows, err := e.workerRows(ctx, tx, s.issue)
-	if err != nil {
-		return "", err
-	}
-	if row := record.PhaseRowOf(rows, role); s.plan != nil && recordsSteps(s.issue) && row.StepTask != "" && row.StepTask != s.walk.Task {
-		return e.rowClaim(s, role)
-	}
-	return record.WorkerClaim(project, s.issue.Key, role, rows)
 }

@@ -103,10 +103,10 @@ func TestAParentHeldForItsChildrenIsReleasedWheneverNothingBeneathItIsOpen(t *te
 			GivenBy: "legion-legion-legion-208-architect", GivenAt: fixedNow.Add(-time.Hour)}
 		task := record.PlanTask{Issue: parent, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskRunning,
 			Place: record.TaskPlace{Kind: record.PlaceRetro}}
-		steps := record.NameAgents(nil, []record.PlanStep{
+		steps := []record.PlanStep{
 			{Issue: parent, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: parent, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
-		}, nil)
+		}
 		inTx(t, pool, func(tx pgx.Tx) {
 			records := record.NewStore()
 			for _, put := range []error{
@@ -151,7 +151,7 @@ func assertRetriesRefused(t *testing.T, pool *pgxpool.Pool, admission *Admission
 		intake.RetryOrEscalate{Issue: key, Decision: intake.RetryDecision, Reason: "try again"},
 		intake.RestartPhase{Issue: key, Role: claim.RoleImplementer},
 	} {
-		result, err := intake.ApplyFact(context.Background(), pool, "api", fmt.Sprintf("retry-%s-%d", key, i), fact, engine, admission)
+		result, err := applyRankedFact(t, context.Background(), pool, "api", fmt.Sprintf("retry-%s-%d", key, i), fact, engine, admission)
 		if err != nil || result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "HELD_FOR_CHILDREN" || result.Refusal.Message != want {
 			t.Fatalf("the release %T of %s = %+v, %v; want 409 HELD_FOR_CHILDREN %q", fact, key, result.Refusal, err, want)
 		}
@@ -180,7 +180,7 @@ func TestARetryOfAParentHeldForItsChildrenSaysWhyItsRetroWaits(t *testing.T) {
 		assertHeldForChildren(t, pool, inRetro, "while its tree lingers")
 
 		assertRetriesRefused(t, pool, admission, engine, inRetro, inRetro+" waits before its retro, and no issue holds it any longer: its tree "+finishedRoot+
-			" lingers after its root left the workflow, and Legion starts the retro once the tree runs again. This retry changed nothing.")
+			" lingers after its root left the workflow, and Legion starts its retro once the tree runs again. This retry changed nothing.")
 	})
 
 	t.Run("it waits in the line as a root of its own with nothing beneath it", func(t *testing.T) {
@@ -197,10 +197,10 @@ func TestARetryOfAParentHeldForItsChildrenSaysWhyItsRetroWaits(t *testing.T) {
 			GivenBy: "legion-legion-legion-208-architect", GivenAt: fixedNow.Add(-time.Hour)}
 		task := record.PlanTask{Issue: parent, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskRunning,
 			Place: record.TaskPlace{Kind: record.PlaceRetro}}
-		steps := record.NameAgents(nil, []record.PlanStep{
+		steps := []record.PlanStep{
 			{Issue: parent, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: parent, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
-		}, nil)
+		}
 		// The operator paused the project, so nothing promotes the parent once it is a root.
 		pauseTestProject(t, pool, fixedNow)
 		inTx(t, pool, func(tx pgx.Tx) {
@@ -230,7 +230,7 @@ func TestARetryOfAParentHeldForItsChildrenSaysWhyItsRetroWaits(t *testing.T) {
 		assertHeldForChildren(t, pool, parent, "while it waits in the line")
 
 		waits := parent + " waits before its retro, and no issue holds it any longer: its tree " + parent +
-			" waits in the line to be opened, and Legion starts the retro once the tree runs."
+			" waits in the line to be opened, and Legion starts its retro once the tree runs."
 		assertRetriesRefused(t, pool, admission, engine, parent, waits+" This retry changed nothing.")
 
 		// A person moves the waiting root and sets it to todo again. The todo leaves the hold, and

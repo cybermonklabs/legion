@@ -203,9 +203,9 @@ func TestALateEventOfAMergedPullRequestChangesNothing(t *testing.T) {
 			seedTreeLifecycle(t, pool, "LEGION-208")
 			apply := githubFacts(t, pool, New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return now }}, nil))
 			apply("merged-read", lateMerged)
-			assertPhase(t, pool, phase.Done)
-			if check := productionCheck(t, pool, "LEGION-208"); check == nil || !check.Open() || check.MergeSHA != "merge" {
-				t.Fatalf("after the merge the production check is %+v, want it open at merge", check)
+			assertPhase(t, pool, phase.Verifying)
+			if got := len(issueOutboxOf(t, pool, "LEGION-208", "close_read")); got != 1 {
+				t.Fatalf("after the merge the close_read rows = %d, want the one read of the checks", got)
 			}
 			return pool, apply
 		}},
@@ -328,6 +328,46 @@ func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 	}
 }
 
+// A deciding review no newer than ReviewSeen writes nothing in a later round, refusal included,
+// even when its footer names a stale head or no head (RefusesRound would otherwise record
+// RefusedAtThisHead on the reviewer's row before seeReview drops it). A person's newer review in
+// that round still decides as today.
+func TestASeenReviewWritesNoRefusalInALaterRound(t *testing.T) {
+	t.Parallel()
+	raised := time.Date(2026, 9, 21, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "a footer naming an earlier head", body: reviewBody("ship it", headOne)},
+		{name: "a footer naming no head", body: reviewBody("ship it", "not-a-sha")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedLateIssue(t, pool, phase.Reviewing, "needs_review", &record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208",
+				Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headTwo, HeadUpdatedAt: raised, Failing: []string{},
+				ReviewSeen: record.ReviewOrder{ID: 11, SubmittedAt: raised}})
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Entry: 2,
+				EntryTask: "Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: #42.", EntryRaisedAt: raised})
+			seedClaimSession(t, pool, claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleReviewer)), "ses-reviewer")
+			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+
+			lateChangesNothing(t, pool, apply, "seen-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11,
+				SubmittedAt: raised, State: "approved", CommitID: headTwo, Author: testReviewApp, Body: tc.body, ReadFromList: true})
+			if row := reviewerRow(t, pool); row.Decision != nil {
+				t.Fatalf("round 2's reviewer row after a seen review = %+v, want no decision and no refusal", *row.Decision)
+			}
+
+			apply("person-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12,
+				SubmittedAt: raised.Add(time.Minute), State: "changes_requested", CommitID: headTwo,
+				Author: "a-writer", AuthorCanWrite: true, Body: "rename the widget"})
+			if row := reviewerRow(t, pool); row.Decision == nil || row.Decision.State != "changes_requested" || !row.Decision.Person {
+				t.Fatalf("round 2's reviewer row after a person's newer review = %+v, want changes_requested by a person", row.Decision)
+			}
+		})
+	}
+}
+
 // A CI settlement whose runs are older, check by check, than the settlement the record holds - the
 // listener's earlier settlement of the head, delivered late - is stale and changes nothing, whether
 // the head stays green and the issue in testing, though the late settlement is red.
@@ -414,7 +454,7 @@ func latePullRequest(t *testing.T, pool *pgxpool.Pool) record.PullRequest {
 	var got *record.PullRequest
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
-		got, err = record.NewStore().PullRequest(t.Context(), tx, "LEGION-208")
+		got, err = record.NewStore().MergePullRequest(t.Context(), tx, "LEGION-208")
 		return err
 	})
 	if got == nil {

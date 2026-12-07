@@ -25,11 +25,8 @@ func (c *readClock) Now() time.Time {
 	return now
 }
 
-// loggedStep is one line a Steps logs, read: a step that took or failed after its duration, or the
-// total, each in tenths of a second.
 var loggedStep = regexp.MustCompile(`^(?:step ([a-z]+(?:-[a-z]+)*) (took|failed after) ([0-9]+)\.([0-9])s|steps took ([0-9]+)\.([0-9])s)$`)
 
-// tenthsOf is the duration whose whole seconds and tenth a logged line printed, in tenths.
 func tenthsOf(t *testing.T, whole, tenth string) int {
 	t.Helper()
 	w, err := strconv.Atoi(whole)
@@ -43,8 +40,6 @@ func tenthsOf(t *testing.T, whole, tenth string) int {
 	return 10*w + f
 }
 
-// stepSums is the sum of the steps' durations lines logs, and the total its last line logs, -1
-// when it logs none, both in tenths of a second; it fails the test on a line no Steps logs.
 func stepSums(t *testing.T, lines []string) (steps, total int) {
 	t.Helper()
 	total = -1
@@ -62,12 +57,6 @@ func stepSums(t *testing.T, lines []string) (steps, total int) {
 	return steps, total
 }
 
-// A provision's step clock gives each instant of its run to exactly one step: each boundary reads
-// the clock once, and that instant ends one step and opens the next. On a clock that also moves on
-// at each read, the steps' durations add up to the total End logs exactly, and those of a run that
-// failed add up to its whole span; Fail names the step that was open. A nil Steps, the tmux
-// runtime's, logs nothing, and a step name that is not lower-case words joined by hyphens panics,
-// naming it.
 func TestProvisionStepsGiveEachInstantToOneStep(t *testing.T) {
 	t.Parallel()
 	const perRead = 100 * time.Millisecond

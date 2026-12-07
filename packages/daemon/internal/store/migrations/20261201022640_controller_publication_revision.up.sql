@@ -1,0 +1,7 @@
+-- Each mint or registration advances the revision. Existing rows start at 1.
+-- A daemon with a broker credential advances an existing row's revision on boot.
+-- If the row does not exist, the daemon publishes a null session at revision 0.
+--
+-- Dispatch keeps its highest revision after a clear and ignores lower revisions.
+-- See the controller rollback and recovery procedure in docs/kubernetes.md.
+alter table controllers add column publication_revision bigint not null default 1;

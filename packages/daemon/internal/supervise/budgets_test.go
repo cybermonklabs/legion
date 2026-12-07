@@ -3,7 +3,6 @@ package supervise
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -589,63 +588,6 @@ func TestSpawnsTheRuntimeKeepsRefusingEndInFailed(t *testing.T) {
 	h.wantCalls("Suspend", 0)
 }
 
-// A launch the runtime refuses because the claim's issue pod cannot run it until the pod's update
-// round or its release replaces it (runtime.ErrAwaitsPodUpdate) is no launch failure: the pod is
-// the daemon's to replace, and nothing of the claim failed. The claim is charged nothing, keeps
-// the refusal as its last start failure, and is suspended by the daemon (podRefused). Resumed while
-// the pod still refuses it — a refusal that names no pod holds no resume back — it is refused
-// again, past what the launch budget allows, and never failed; the resume after the pod is
-// replaced starts it. The control is another refusal of the runtime's, which is charged and fails
-// the claim at the budget, as every refusal of the runtime's did before.
-func TestALaunchThatWaitsForItsPodsUpdateIsChargedNothing(t *testing.T) {
-	waits := fmt.Errorf("launch %s: the pod pod-1 of LEGION-208 was built before its launchers waited for a start's credential: %w", testToken, runtime.ErrAwaitsPodUpdate)
-	limit := testLimits().LaunchFailures
-
-	t.Run("a launch that waits for its pod's update", func(t *testing.T) {
-		h := newHarness(t)
-		refusals := make([]fake.SpawnResult, limit+2)
-		for i := range refusals {
-			refusals[i] = fake.SpawnResult{Err: waits}
-		}
-		h.rt.ScriptSpawn(refusals...)
-		if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
-			t.Fatalf("the spawn answered %v, want the runtime's refusal, which is runtime.ErrAwaitsPodUpdate", err)
-		}
-		for range limit + 1 {
-			if err := h.handle(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's step"}); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
-				t.Fatalf("a resume answered %v, want the runtime's refusal, which is runtime.ErrAwaitsPodUpdate", err)
-			}
-		}
-		h.wantCalls("Spawn", limit+2)
-		h.wantState(StateSuspended)
-		h.wantBudgets(Budgets{})
-		if got := h.claim(); !strings.Contains(got.LastStartFailure, waits.Error()) || got.Locator != nil {
-			t.Fatalf("after %d refusals the claim records the last start failure %q and locator %+v, want %q and none",
-				limit+2, got.LastStartFailure, got.Locator, waits.Error())
-		}
-
-		if err := h.handle(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's step"}); err != nil {
-			t.Fatalf("the resume after the pod's replacement = %v, want the claim started", err)
-		}
-		h.wantCalls("Spawn", limit+3)
-		h.wantBudgets(Budgets{})
-		if h.claim().Locator == nil {
-			t.Fatal("the try after the pod's replacement recorded no process, want the claim started")
-		}
-	})
-
-	t.Run("control: another refusal", func(t *testing.T) {
-		h := newHarness(t)
-		h.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom})
-		if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, errBoom) {
-			t.Fatalf("the spawn answered %v, want the runtime's last refusal", err)
-		}
-		h.wantState(StateFailed)
-		h.wantBudgets(Budgets{LaunchFailures: limit})
-		h.wantCalls("Spawn", limit)
-	})
-}
-
 // testLaunchBackoff is the first wait before a launch tried again after a charged launch failure
 // in every machine the harness builds (Timeouts.LaunchBackoff). The harness's clock records each
 // wait rather than waiting it, so it costs the suite nothing.
@@ -892,7 +834,9 @@ func TestAMachineRefusesLimitsOrTimeoutsThatCannotWork(t *testing.T) {
 // phase decides it for a worker, and the operator's retry for an architect, which a later start
 // the daemon writes for it also relaunches (a child's next phase start, a re-admission of its
 // tree), and for a phase worker whose own retries do not reach it. Each relaunches the same
-// session with fresh budgets, or a new one once Machine.forgetSession has dropped it.
+// session with fresh budgets, or a new one once Machine.forgetSession has dropped it. The
+// architect's retry reaches the claim as the workflow's start (RequestRetry), which leaves the
+// hour of the claim's failed launches (Claim.LaunchFailureTimes), so it comes after that hour.
 func TestRetryRelaunchesAFailedClaimOnItsSessionWithFreshBudgets(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -910,6 +854,9 @@ func TestRetryRelaunchesAFailedClaimOnItsSessionWithFreshBudgets(t *testing.T) {
 				h.observe(runtime.Gone)
 			}
 			h.wantState(StateFailed)
+			if _, workflow := tc.retry.(RequestRetry); workflow {
+				h.advance(time.Hour)
+			}
 			resumes := len(h.calls("Resume"))
 
 			h.must(tc.retry)
@@ -927,7 +874,9 @@ func TestRetryRelaunchesAFailedClaimOnItsSessionWithFreshBudgets(t *testing.T) {
 }
 
 // The operator's retry is no route to the daemon's controller, which its keeper retries, so the
-// operator's retry of it is refused, naming that keeper, and changes nothing.
+// operator's retry of it is refused, naming that keeper, and changes nothing. The controller here
+// failed an hour before the retry, so its launches did not fail launch_failure_limit times within
+// the hour, which would admit the operator's retry (TestALaunchThatFailsPastTheLimitWaitsOutTheWindow).
 func TestTheOperatorsRetryOfTheControllerIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name, names string
@@ -942,6 +891,7 @@ func TestTheOperatorsRetryOfTheControllerIsRefused(t *testing.T) {
 				h.observe(runtime.Gone)
 			}
 			h.wantState(StateFailed)
+			h.advance(time.Hour)
 			before, calls, puts := h.claim(), len(h.rt.Calls()), len(h.store.history())
 
 			err := h.handle(RequestAskedRetry{Claim: tc.claim.Token, By: SuspendedByOperator})
@@ -966,10 +916,13 @@ func TestTheOperatorsRetryOfTheControllerIsRefused(t *testing.T) {
 
 // A retry that keeps the recorded session relaunches it, so it hands the runtime the process the
 // claim last ran to wait out — the one its own exit released, or the one it failed on — rather
-// than open a second agent on the session while the first may still be going.
+// than open a second agent on the session while the first may still be going. The retry is the
+// workflow's start (RequestRetry), which leaves the hour of the claim's failed launches
+// (Claim.LaunchFailureTimes), so it comes after that hour.
 func TestRetryWaitsOutTheProcessTheClaimLastRan(t *testing.T) {
 	wantRetryWaitsOut := func(t *testing.T, h *harness, last runtime.Locator) {
 		t.Helper()
+		h.advance(time.Hour)
 		resumes := len(h.calls("Resume"))
 		h.must(RequestRetry{Claim: testToken})
 		calls := h.wantCalls("Resume", resumes+1)

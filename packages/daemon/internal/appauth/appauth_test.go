@@ -28,6 +28,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -302,6 +303,46 @@ func TestADeploymentRolesBundleIsMintedAsItsApp(t *testing.T) {
 		ghrepo.Renames{}, nil, nil, deployed, quietBundleLog())
 	if _, err := counted(context.Background(), "ghost", repo); !errors.Is(err, ErrRoleNotDefined) || len(minted) != 0 {
 		t.Errorf("the bundle of ghost = %v, minting %v; want an error that is ErrRoleNotDefined and no mint", err, minted)
+	}
+}
+
+// A walk's memo from GitHubBundles keys a role of the deployment by the App its credential mints it
+// as, since the one source builds both over one map: the checker, set to implement, is minted as
+// the implement App and the implementer takes the checker's build, and the critic, set to review,
+// takes the reviewer's. One lease is minted per App.
+func TestAWalksMemoKeysADeploymentRoleByTheAppItsCredentialMintsItAs(t *testing.T) {
+	var minted []string
+	repo := ghrepo.MustParse("sjawhar/legion")
+	walk := GitHubBundles(sourceOf(countingTokens{ownerTokens: ownerTokens{}, minted: &minted}, installedEverywhere("sjawhar/legion")),
+		servesOneOf("sjawhar/legion"), ghrepo.Renames{}, nil, nil, DeploymentApps{"checker": Implement, "critic": Review}, quietBundleLog())()
+	for _, tc := range []struct {
+		role claim.Role
+		app  string
+	}{{"checker", "implement"}, {claim.RoleImplementer, "implement"}, {claim.RoleReviewer, "review"}, {"critic", "review"}} {
+		bundle, err := walk.Bundle(context.Background(), tc.role, repo)
+		if err != nil {
+			t.Fatalf("the %s's bundle: %v", tc.role, err)
+		}
+		if rendered := bundle.Dirs["sjawhar"]; rendered.App != tc.app {
+			t.Errorf("the %s's gh files are rendered for the %q App, want %q", tc.role, rendered.App, tc.app)
+		}
+	}
+	if !slices.Equal(minted, []string{"sjawhar", "sjawhar"}) {
+		t.Errorf("the walk minted %q, want sjawhar's lease once for each App: the checker's build, which the implementer shares, and the reviewer's, which the critic shares", minted)
+	}
+}
+
+// A walk's memo refuses a role nothing defines (ErrRoleNotDefined) before it asks its credential
+// for anything.
+func TestAWalksMemoRefusesARoleNothingDefinesBeforeItsCredentialIsAsked(t *testing.T) {
+	var asked []claim.Role
+	credential := func(_ context.Context, role claim.Role, _ ghrepo.Repository) (ghconfig.Bundle, error) {
+		asked = append(asked, role)
+		return ghconfig.Bundle{}, errors.New("the credential was asked")
+	}
+	_, err := bundlesOver(credential, DeploymentApps{"checker": Implement})().Bundle(context.Background(), "ghost", ghrepo.MustParse("sjawhar/legion"))
+	if !errors.Is(err, ErrRoleNotDefined) || len(asked) != 0 {
+		t.Errorf("the ghost's bundle = %v, asking the credential for %q; want an error that is ErrRoleNotDefined and no ask", err, asked)
 	}
 }
 

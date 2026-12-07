@@ -113,11 +113,9 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				unsettled := owed == "an edit not yet settled"
-				settle := 20 * time.Millisecond
-				if unsettled {
-					settle = time.Hour
-				}
-				tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentSocket: true, settle: settle})
+				// Drive settlement explicitly so the timer cannot move the approval
+				// before the test reads the version selected by the reopen.
+				tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentSocket: true, settle: time.Hour})
 				documents := tree.deps.Docs.(*docs.Service)
 				body := fault.document(fault.clean)
 				if !unsettled {
@@ -135,18 +133,21 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 				request := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil)).Ask.ID
 				peer := connectBrowserPeer(t, documents, issue.PrimaryArtifactID)
 				closeIssueThroughPatch(t, tree.handler, tree.database, issue.Key)
-				change := edited(edit)
-				if unsettled {
-					stored := storedUpdateCount(t, tree.database, issue.PrimaryArtifactID)
-					peer.edit(t, change)
-					peer.barrier(t)
-					awaitStoredUpdates(t, tree.database, issue.PrimaryArtifactID, stored+1)
-				} else {
-					if err := documents.ResumeOwedSettlementsForTest(context.Background(), 0); err != nil {
+				if !unsettled {
+					if err := documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
 						t.Fatal(err)
 					}
 					awaitSettled(t, tree.database, issue.PrimaryArtifactID)
-					settleClosedEdit(t, closedEditFixture{handler: tree.handler, database: tree.database, documents: documents, spec: issue.PrimaryArtifactID, peer: peer}, change)
+				}
+				stored := storedUpdateCount(t, tree.database, issue.PrimaryArtifactID)
+				peer.edit(t, edited(edit))
+				peer.barrier(t)
+				awaitStoredUpdates(t, tree.database, issue.PrimaryArtifactID, stored+1)
+				if !unsettled {
+					if err := documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
+						t.Fatal(err)
+					}
+					awaitSettled(t, tree.database, issue.PrimaryArtifactID)
 				}
 				if response := dispatchRequest(t, tree.handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "todo"}, "alice"); response.Code != http.StatusOK {
 					t.Fatalf("reopen %s: status=%d body=%s", issue.Key, response.Code, response.Body.String())
@@ -154,13 +155,7 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 				if state, named := readBlockAsk(t, tree.handler, request).State, readCarriedAsk(t, tree.handler, request).Approval.Version; state != "open" || named != 1 {
 					t.Fatalf("after the reopen the request is %s at version %d, want open at version 1, the clean version that the reopen judged", state, named)
 				}
-				var err error
-				if unsettled {
-					err = documents.SettleIssueDocuments(context.Background(), issue.Key)
-				} else {
-					err = documents.ResumeOwedSettlementsForTest(context.Background(), 0)
-				}
-				if err != nil {
+				if err := documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
 					t.Fatal(err)
 				}
 				awaitSettled(t, tree.database, issue.PrimaryArtifactID)

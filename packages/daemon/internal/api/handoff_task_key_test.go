@@ -23,16 +23,17 @@ type taskStanding struct {
 }
 
 // seedTaskPlan gives key, at generation 1, an owner's plan of one task, which runs the steps
-// implementer and tester, and stands it as s says, its pass on the task.
+// implementer and tester, each named for its agent as a plan's write names it (record.NameAgents),
+// and stands it as s says, its pass on the task.
 func seedTaskPlan(t *testing.T, h *harness, key string, s taskStanding) {
 	t.Helper()
 	ctx, records := context.Background(), record.NewStore()
 	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 		GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
 	tasks := []record.PlanTask{{Issue: key, Generation: 1, Task: s.task, PlanVersion: 1, BlockText: "Task " + s.task + ".", State: record.TaskWaiting}}
-	steps := record.NameAgents(nil, []record.PlanStep{
+	steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
 		{Issue: key, Generation: 1, Task: s.task, Position: 1, Role: "implementer", Type: "implementation"},
-		{Issue: key, Generation: 1, Task: s.task, Position: 2, Role: "tester", Type: "testing"}}, nil)
+		{Issue: key, Generation: 1, Task: s.task, Position: 2, Role: "tester", Type: "testing"}})
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
@@ -85,10 +86,9 @@ func holdForTheStop(t *testing.T, h *harness, key string) {
 
 // The completion of an issue with plan rows names the task of its plan in its key, and its pass is
 // that task's count of returns, never the implementer's phases row's: a new task at pass 0 takes no
-// key an earlier task of the issue used. The task is the plan's one task whatever its state
-// (record.StoredPlan.Task), a stopped one among them, whose issue is held for the stop. An issue
-// with no plan rows keeps today's key byte for byte, its pass read from its implementer's row (the
-// control).
+// key an earlier task of the issue used. The task is the plan's one task whatever its state, a
+// stopped one among them, whose issue is held for the stop. An issue with no plan rows keeps
+// today's key byte for byte, its pass read from its implementer's row (the control).
 func TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows(t *testing.T) {
 	h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	for _, tc := range []struct {

@@ -7,6 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/agents/{session_id}/answers", Auth: authAny, Versions: onlyV2,
+		Read: declaredRead("GET /api/v1/agents/{session_id}/answers"),
 		Description: "What people wrote that Dispatch delivered to one session, newest first by at, then by id: " +
 			"each ask's current answer (replaced when it changed an earlier answer), each comment at its current body " +
 			"(edited_at when edited; a resolved comment stays), each message at its current body (edited_at when " +
@@ -29,8 +30,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"boundary: a person may read any session's list.",
 		Handler:  s.listSessionAnswersV2,
 		Resource: "answers", Kind: kindCollection, TimeFields: []string{"at"},
-		Query:    sessionAnswersV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: sessionAnswersV2{}},
+		Query: sessionAnswersV2Query{},
+		Shape: routeShape{
+			Status: http.StatusOK, Response: sessionAnswersV2{},
+			NoETag: "This read has no conditional read, since the server would run the same query for a 304, " +
+				"and its window's from defaults to 72 hours before the clock " +
+				"(sessionAnswersWindow, listSessionAnswersV2).",
+		},
 		Refusals: listRefusals(sessionIDMalformedRefusal),
 	}
 })

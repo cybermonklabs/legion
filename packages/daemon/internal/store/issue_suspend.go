@@ -15,10 +15,9 @@ import (
 
 // IssueClose is one workflow close of an issue, as its issue_suspend outbox row names it: the run
 // it closed (the issue's generation and its tree root's) and the row, written after the close's
-// stops of each claim (one for each stored claim of the issue, and one by role for each role whose
-// worker claim is none of those). A later start supersedes it even within the same generation.
-// TurnStart is the turn start a left pod's close fences on (record.IssueSuspend.TurnStart), nil for
-// every other close.
+// per-role stops. A later start supersedes it even within the same generation. TurnStart is the
+// turn start a left pod's close fences on (record.IssueSuspend.TurnStart), nil for every other
+// close.
 type IssueClose struct {
 	Issue, Tree                     string
 	IssueGeneration, TreeGeneration uint64
@@ -72,7 +71,7 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 		var issueGeneration, rootGeneration int64
 		var issuePhase, status string
 		var lingering bool
-		err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, root.generation, root.linger_until is not null
+		err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, root.tree_generation, root.linger_until is not null
 			from issues i join issues root on root.key = i.tree where i.key = $1 and i.tree = $2`,
 			close.Issue, close.Tree).Scan(&issueGeneration, &issuePhase, &status, &rootGeneration, &lingering)
 		if errors.Is(err, pgx.ErrNoRows) {

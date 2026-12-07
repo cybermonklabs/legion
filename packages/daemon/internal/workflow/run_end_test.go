@@ -24,10 +24,11 @@ func TestEveryMoveOutOfAStepNamesItsEnd(t *testing.T) {
 	engine := stepEngine(nil)
 	moved := 0
 	for i, row := range Table {
-		from, _, _, runs := placeOnWalk(todaysWalk(), standingIn(row.From))
+		s, runs := placeOnWalk(todaysWalk(), standingIn(row.From))
 		if !runs {
 			continue
 		}
+		from := s.place
 		moved++
 		name := fmt.Sprintf("%s --%s--> %s", row.From, row.Trigger, row.To)
 		key := fmt.Sprintf("LEGION-%d", 400+i)
@@ -44,7 +45,7 @@ func TestEveryMoveOutOfAStepNamesItsEnd(t *testing.T) {
 		var named StepEnd
 		var found bool
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			pr, err := engine.store.PullRequest(ctx, tx, key)
+			pr, err := engine.store.MergePullRequest(ctx, tx, key)
 			if err != nil {
 				return err
 			}
@@ -95,10 +96,11 @@ func TestAMoveAnOpenChildHoldsNamesTheEndOfTheStepItLeaves(t *testing.T) {
 	engine := stepEngine(nil)
 	held := 0
 	for i, row := range Table {
-		from, _, _, runs := placeOnWalk(todaysWalk(), standingIn(row.From))
+		s, runs := placeOnWalk(todaysWalk(), standingIn(row.From))
 		if !runs {
 			continue
 		}
+		from := s.place
 		name := fmt.Sprintf("%s --%s--> %s", row.From, row.Trigger, row.To)
 		key, child := fmt.Sprintf("LEGION-%d", 600+i), fmt.Sprintf("LEGION-%d", 900+i)
 		issue := record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key, Project: "LEGION",
@@ -113,7 +115,7 @@ func TestAMoveAnOpenChildHoldsNamesTheEndOfTheStepItLeaves(t *testing.T) {
 			target = row.ToPlace
 		}
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			pr, err := engine.store.PullRequest(ctx, tx, key)
+			pr, err := engine.store.MergePullRequest(ctx, tx, key)
 			if err != nil {
 				return err
 			}

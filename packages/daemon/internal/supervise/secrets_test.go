@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
@@ -40,10 +39,9 @@ func TestAFreshLaunchEnrollsAtRegistrationWithTheSession(t *testing.T) {
 	}
 }
 
-// In an issue pod the processes of the issue's claims share one pod uid, so the broker tells their
-// enrollments apart by slot: the pod's real uid stays the identity the broker verifies against the
-// projected token, and the slot is the daemon's own `<agent>-g<generation>`, never the composed
-// incarnation.
+// In an issue pod every role process shares one pod uid, so the broker tells their enrollments
+// apart by slot: the pod's real uid stays the identity the broker verifies against the projected
+// token, and the slot is the daemon's own `<role>-g<generation>`, never the composed incarnation.
 func TestAnIssuePodProcessEnrollsWithItsPodUIDAndRoleSlot(t *testing.T) {
 	h := newHarness(t)
 	broker := h.withSecrets()
@@ -64,47 +62,6 @@ func TestAnIssuePodProcessEnrollsWithItsPodUIDAndRoleSlot(t *testing.T) {
 	}
 }
 
-// The broker's slot of an issue pod's process is the slot of the claim's agent, the name its
-// token ends in (`<agent>-g<generation>`), never the role its step is on now. Two claims of one
-// role run in one pod side by side: here the tester's own claim and key a's claim, named
-// implementer, which took the tester's role for its tester step, both at generation 1 of pod
-// pod-uid-9. A slot spelled from the role would give both `tester-g1`, and the broker, which keeps
-// one live enrollment per slot of a pod, refuses the second (ErrAlreadyEnrolled). Key a's claim
-// keeps the slot it had on its implementer step, and the tester's own claim, whose agent's name is
-// its role, keeps the slot a claim named by its role always had.
-func TestTwoClaimsOfOneRoleInOnePodEnrollUnderTheSlotsOfTheirAgents(t *testing.T) {
-	enrolledSlot := func(t *testing.T, token claim.Token, role claim.Role) string {
-		t.Helper()
-		c := queuedClaim()
-		c.Token, c.Role = token, role
-		h := newHarnessOf(t, c)
-		broker := h.withSecrets()
-		h.rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
-			Runtime: runtime.RuntimeSandbox, Claim: token, Incarnation: runtime.SandboxIncarnation("pod-uid-9", 1),
-			Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-209", PodUID: "pod-uid-9", Container: "roles", Generation: 1},
-		}})
-		h.launch()
-		h.helloWithIdentity()
-		h.register()
-		enrollments := broker.enrolled()
-		if len(enrollments) != 1 || enrollments[0].PodUID != "pod-uid-9" || enrollments[0].Claim != string(token) {
-			t.Fatalf("enrolled %+v, want one enrollment of %s in pod-uid-9", enrollments, token)
-		}
-		return enrollments[0].Slot
-	}
-	own := enrolledSlot(t, "legion-legion-legion-209-tester", claim.RoleTester)
-	keyed := enrolledSlot(t, "legion-legion-legion-209-implementer", claim.RoleTester)
-	if own != "tester-g1" {
-		t.Errorf("the tester's own claim enrolled in slot %q, want %q, the slot a claim named by its role has", own, "tester-g1")
-	}
-	if keyed != "implementer-g1" {
-		t.Errorf("key a's claim on its tester step enrolled in slot %q, want %q, its agent's slot", keyed, "implementer-g1")
-	}
-	if own == keyed {
-		t.Errorf("two claims of one role in one pod enrolled in one slot %q; the broker refuses the second", own)
-	}
-}
-
 func TestAResumedClaimEnrollsOnItsHello(t *testing.T) {
 	h := newHarness(t)
 	broker := h.withSecrets()
@@ -120,7 +77,7 @@ func TestAResumedClaimEnrollsOnItsHello(t *testing.T) {
 	}
 	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
 	h.wantState(StateLaunching)
-	h.helloWithIdentity() // the resumed pod's hello: the claim already records its session
+	h.helloWithIdentity()
 	enrollments := broker.enrolled()
 	if len(enrollments) != 2 || enrollments[1].Session != session || enrollments[1].PodUID != h.locator().Incarnation ||
 		enrollments[1].PodUID == enrollments[0].PodUID {
@@ -192,12 +149,12 @@ func TestAFailedRevocationIsRetriedThenLeftToTheLease(t *testing.T) {
 	h.helloWithIdentity()
 	h.register()
 	id := h.claim().Enrollment.ID
-	h.observe(runtime.Gone) // the first attempt runs on the machine's goroutine and fails
+	h.observe(runtime.Gone)
 	if got := broker.revocations(); len(got) != 0 {
 		t.Fatalf("revoked %v before any retry", got)
 	}
-	h.advance(revokeRetryDelay) // the second attempt, from the clock; fails
-	h.advance(revokeRetryDelay) // the third succeeds
+	h.advance(revokeRetryDelay)
+	h.advance(revokeRetryDelay)
 	if got := broker.revocations(); len(got) != 1 || got[0] != id {
 		t.Fatalf("revocations %v after two failures, want [%s] on the third attempt", got, id)
 	}
@@ -279,7 +236,7 @@ func TestAnEnrollmentHeldPastTheHelloTokensExpiryPresentsAFreshToken(t *testing.
 		t.Fatalf("enrolled %+v while the login was pending", c.Enrollment)
 	}
 
-	h.clock.Advance(80 * time.Minute) // the login is approved long after the hello
+	h.clock.Advance(80 * time.Minute)
 	broker.enrollErr = nil
 	fresh := podToken(h.clock.Now().Add(time.Hour))
 	h.conn.SetAgentSecretsToken(fresh)
@@ -359,7 +316,7 @@ func TestAShimThatCannotReadItsTokenAgainWaitsForItsNextHello(t *testing.T) {
 	if refused := h.logs.lines("agent-secrets: enrollment refused"); len(refused) != 0 {
 		t.Fatalf("the expired token reached the broker: %q", refused)
 	}
-	h.helloWithToken(podToken(h.clock.Now().Add(time.Hour))) // the shim reconnected
+	h.helloWithToken(podToken(h.clock.Now().Add(time.Hour)))
 	if c := h.claim(); c.Enrollment == nil {
 		t.Fatal("the fresh hello did not enroll")
 	}
@@ -400,7 +357,7 @@ func TestAPermanentEnrollmentRefusalWaitsForTheNextHello(t *testing.T) {
 	if lines := h.logs.lines("agent-secrets: enrollment refused", "POD_IDENTITY_MISMATCH"); len(lines) != 1 {
 		t.Fatalf("log %q", h.logs.lines("agent-secrets"))
 	}
-	h.helloWithIdentity() // the shim reconnected with a fresh token
+	h.helloWithIdentity()
 	if c := h.claim(); c.Enrollment == nil {
 		t.Fatal("the fresh hello did not enroll")
 	}

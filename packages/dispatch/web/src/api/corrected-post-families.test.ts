@@ -288,6 +288,9 @@ function keyFamilies(
     if (returns.length === 0 || returns.some((one) => one === undefined)) return undefined;
     return returns.flatMap((one) => (Array.isArray(one) ? one : []));
   }
+  // An empty key is the prefix of every key, which a refresh narrows by its `when`: it keys no
+  // query, so it names no family.
+  if (/^\[\s*\]$/u.test(bare)) return [];
   if (bare.startsWith("[")) {
     const head = /^\[\s*"([a-zA-Z_-]+)"(?:\s*,\s*"([a-zA-Z_-]+)")?/u.exec(bare);
     if (head !== null) return [familyName(head[1] ?? "", head[2])];

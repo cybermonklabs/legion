@@ -3,6 +3,7 @@ package workflow
 import (
 	"slices"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -68,21 +69,22 @@ func lastStartRow(run record.RoleRun) int64 {
 }
 
 // StartFor is whether a re-admitted tree's promotion starts the role of a mid-phase child, from
-// run, the role's queued rows and claim for generation, with the child in phase current and root
-// its re-admitted tree root. It does
-// not when the role is already started for this run: the newest of its operations that will still
-// act is a start. A stop that still acts (actingStop) undoes any older start, which may run first,
-// so past one only a newer queued start for current counts. With none, a queued start for current
-// counts, and so does a claim of root's tree that may have a process: a live one, or one whose
-// launch is uncertain holding current's task for generation undelivered or unconfirmed (the task
-// its start gave it). No start acts while the tree lingers, and the tree's close queues a suspend
-// of every claim, so such a claim was started since the tree ran again. A claim still in another
-// tree was not: a carried child's role whose turn in its old tree has not ended is live there, and
-// promotion starts it, a start that waits until the claim has stopped in that tree (the outbox's
-// stopElsewhere) and then resumes it in this one. A failed, retired, suspended or queued claim runs
-// nothing, so promotion starts it whatever task it holds. Whether the start's resume task is
-// delivered is the outbox executor's decision when the start runs: not to a claim that holds a task
-// for the same generation and phase by then (record.SuperviseRequest's ResumeTask).
+// run, one claim's run (record.RoleRun): the claim with the key's token and the queued supervise
+// rows of that claim on the child, the role and generation (rows that name it, or name none where
+// it is the role's own claim), with the child in phase current and root its re-admitted tree root.
+// It does not when the role is already started for this run: the newest of its operations that will
+// still act is a start. A stop that still acts (actingStop) undoes any older start, which may run
+// first, so past one only a newer queued start for current counts. With none, a queued start for
+// current counts, and so does a claim of root's tree that may have a process: a live one, or one
+// whose launch is uncertain holding current's task for generation undelivered or unconfirmed (the
+// task its start gave it). No start acts while the tree lingers, and the tree's close queues a
+// suspend of every claim, so such a claim was started since the tree ran again. A claim still in
+// another tree was not: a carried child's role whose turn in its old tree has not ended is live
+// there, and promotion starts it, a start that waits until the claim has stopped in that tree (the
+// outbox's stopElsewhere) and then resumes it in this one. A failed, retired, suspended or queued
+// claim runs nothing, so promotion starts it whatever task it holds. Whether the start's resume
+// task is delivered is the outbox executor's decision when the start runs: not to a claim that
+// holds a task for the same generation and phase by then (record.SuperviseRequest's ResumeTask).
 //
 // Stranded reads the same rule for a failed claim, and for a suspended one that no holding
 // suspension holds: a claim for which StartFor is true has no queued start that will wake it. A
@@ -148,14 +150,17 @@ func startsWork(request record.SuperviseRequest) bool {
 }
 
 // OwedEntry is whether a role is owed the work the entry its phases row names stands for: entry
-// is that number (record.PhaseRow.Entry), run the role's queued rows and claim for the issue's
-// generation, and root the issue's tree root as recorded, which StopActs reads for a tree close.
-// Admission asks it of every role of an issue at work and sends the ones it answers true for the
-// work of that entry (admit's owedEntryRoles and resumeSlottedWorkers, SendOwedEntry).
+// is that number (record.PhaseRow.Entry), role that role, run the role's queued rows and claim for
+// the issue's generation, and root the issue's tree root as recorded, which StopActs reads for a
+// tree close. Admission asks it of every role of an issue at work and sends the ones it answers
+// true for the work of that entry (admit's owedEntryRoles and resumeSlottedWorkers,
+// SendOwedEntry).
 //
-// It answers true when the entry the claim was given (GivenEntry: record.RoleClaim.GivenEntry,
-// and 0 for a role the daemon holds no claim row of at all, which was given nothing) is below
-// entry, and no queued start of the role carries an entry at or above it. That second term is
+// It answers true when the entry of role the claim was given (GivenEntry: record.RoleClaim's
+// GivenEntryOf, and 0 for a role the daemon holds no claim row of at all, which was given
+// nothing) is below entry, and no queued start of the role carries an entry at or above it: a
+// start of the role, since a run read for two roles holds the rows of both (record.Postgres's
+// RoleRuns) and an entry of the other role is numbered apart. That second term is
 // what keeps one entry to one start row: the given number moves when the outbox queues the
 // delivery, not when the transition writes the row, and more than one reading of the entries can
 // come between the two — an admission pass on each fact that writes a record, the tick's and a
@@ -175,29 +180,30 @@ func startsWork(request record.SuperviseRequest) bool {
 // or idle claim holding none of entry's work is the very claim this exists to close the
 // difference for. The states no start may reach — a suspension that holds, a retirement — are
 // the caller's own skips.
-func OwedEntry(run record.RoleRun, root record.Issue, entry int64) bool {
-	if GivenEntry(run) >= entry {
+func OwedEntry(run record.RoleRun, root record.Issue, role claim.Role, entry int64) bool {
+	if GivenEntry(run, role) >= entry {
 		return false
 	}
 	stop := actingStop(run, root)
 	for _, queued := range run.Queued {
-		if queued.Request.Op == "start" && queued.Request.Entry >= entry && queued.ID > stop {
+		if queued.Request.Op == "start" && queued.Request.Role == role && queued.Request.Entry >= entry && queued.ID > stop {
 			return false
 		}
 	}
 	return true
 }
 
-// GivenEntry is the phase entry run's claim was last queued a task of
-// (record.RoleClaim.GivenEntry), and 0 where the daemon holds no claim row of the role, which was
+// GivenEntry is the phase entry of role run's claim was last queued a task of
+// (record.RoleClaim.GivenEntryOf), and 0 where the daemon holds no claim row of the role, which was
 // given nothing. It is the one reading of that number the rules over a role's entry make:
 // OwedEntry, resumeOwed and the admission pass's record of what each owed role was given (admit's
-// owedOf).
-func GivenEntry(run record.RoleRun) int64 {
+// owedOf). It is read for role, the role whose phases row's entry it is weighed against: entries
+// are numbered per role, so a claim whose agent works steps of two roles holds each role's apart.
+func GivenEntry(run record.RoleRun, role claim.Role) int64 {
 	if run.Claim == nil {
 		return 0
 	}
-	return run.Claim.GivenEntry
+	return run.Claim.GivenEntryOf(role)
 }
 
 // queuedStart says whether a start of the role that brings it work still waits in the outbox
@@ -207,24 +213,6 @@ func GivenEntry(run record.RoleRun) int64 {
 func queuedStart(run record.RoleRun) bool {
 	for _, queued := range run.Queued {
 		if startsWork(queued.Request) {
-			return true
-		}
-	}
-	return false
-}
-
-// startBringsBack is whether a queued start of the claim resumes it once the pod that refused the
-// claim's launch is replaced (podRefusedLaunch): any start that reaches the claim's token at the
-// issue's generation, whatever role its payload names (record.Store.ClaimQueued), the outbox start
-// whose own launch the pod refused among them, but a wake's. A keyed agent's claim holds the role
-// of each of its steps in turn, so the start of its next step reaches it as much as a start of the
-// role it holds now. A wake's start (record.SuperviseRequest.WakeKind) finishes without acting on a
-// claim the daemon suspended, and the daemon suspends every claim whose launch its pod refused
-// (supervise's podRefused). A start of an earlier generation finishes without acting too, and
-// ClaimQueued reads none.
-func startBringsBack(queued []record.QueuedSupervise) bool {
-	for _, row := range queued {
-		if row.Request.Op == "start" && row.Request.WakeKind == "" {
 			return true
 		}
 	}

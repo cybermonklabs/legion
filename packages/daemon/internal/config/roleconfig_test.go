@@ -33,8 +33,8 @@ func TestRoleConfigFilesGiveEachRoleItsOwnOverlays(t *testing.T) {
 	}
 }
 
-// Every shape no role could load is refused at load, naming the entry: a name that is neither a
-// Legion role nor one of `roles`, an empty list, a relative or unclean path, one holding PI_CONFIG_FILES' separator, a repeat,
+// Every shape no role could load is refused at load, naming the entry: a name that is not a Legion
+// role, an empty list, a relative or unclean path, one holding PI_CONFIG_FILES' separator, a repeat,
 // the controller's entry with no controller the daemon launches, a role on a harness that reads
 // no overlay, and an overlay every pane already names. A relative or unclean path, and one holding
 // the separator, is named by its number alone, never as written.
@@ -44,6 +44,8 @@ func TestRoleConfigFilesRefusals(t *testing.T) {
 			"role_config_files must be a mapping of a role to the absolute paths of its Oh My Pi overlays, e.g. {implementer: [/etc/legion-operator/fallback.yml]}"},
 		{"an unknown role", "role_config_files: {coder: [/etc/a.yml]}\n",
 			`role_config_files names "coder", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger, controller)`},
+		{"a role no setting defines", "role_config_files: {checker: [/etc/a.yml]}\n",
+			`role_config_files names "checker", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger, controller)`},
 		{"a role named twice", "role_config_files: {tester: [/etc/a.yml], tester: [/etc/b.yml]}\n",
 			"role_config_files names tester twice"},
 		{"an empty list", "role_config_files: {tester: []}\n",

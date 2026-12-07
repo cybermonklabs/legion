@@ -2,8 +2,12 @@ package admit
 
 import (
 	"context"
+	"io"
+	"log/slog"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -12,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -53,17 +58,13 @@ func putThreeTasks(t *testing.T, pool *pgxpool.Pool, key string) {
 	})
 }
 
-// A promotion brings back the worker of each running step of a member (workflow.PromotedOwners,
-// the owners startMidPhaseMembers starts on their work): a member with task a at the implementer's
+// A promotion brings back the worker of each running step of a member (workflow.OpenStepWorkers,
+// whose roles OpenWorkers lists): a member with task a at the implementer's
 // step and task b at the reviewer's, read as the store reads it, has the implementer and the
 // reviewer as owners while it stands in implementing, and task c stopped at the tester's step adds
 // none. A member with no plan rows standing in testing has its tester, as before; one held from a
 // phase has none, since a held step takes no work; and one at accepting has none, since that step
 // is the architect's own.
-//
-// The promotion is held at its selection here: its start of a step composes the task's work from
-// the walk of the issue, which reads the one task of a plan, so a promotion of a member of two
-// running tasks runs only once each task has a walk of its own (part P4 of dispatch://INFRA-4113).
 //
 // The fault it catches is a promotion that starts one running step of several (its control: the
 // owners read as the single role of the member's phase, which brings back the implementer alone).
@@ -93,8 +94,105 @@ func TestAPromotionStartsEachRunningStepOfAMember(t *testing.T) {
 		"LEGION-703": nil,
 		"LEGION-704": nil,
 	} {
-		if got := workflow.PromotedOwners(issue(t, pool, key)); !slices.Equal(got, want) {
+		if got := workflow.OpenWorkers(issue(t, pool, key)); !slices.Equal(got, want) {
 			t.Errorf("the promotion's owners of %s = %v, want %v", key, got, want)
 		}
+	}
+}
+
+// A promotion starts the worker of each running step of a member on its work: LEGION-306, a member
+// of the running tree in implementing with task a at the implementer's step and task b at the
+// reviewer's (putThreeTasks), each worker's claim suspended by the daemon, has both owners started
+// by startMidPhaseMembers, the implementer and then the reviewer, in task id order.
+//
+// Starting only the first owner would leave the reviewer's entry unraised.
+func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	plans := record.NewStore()
+	engine := workflow.New(plans, workflow.Config{Project: testProject, Repositories: testRepositories,
+		Clock: func() time.Time { return fixedNow }}, log)
+	admission := New(plans, engine, 1, testProject, log)
+	admission.now = func() time.Time { return fixedNow }
+	runningTree(t, pool, false)
+	const member = "LEGION-306"
+	parent := rmRoot
+	putIssue(t, pool, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+		Title: member, Tree: rmRoot, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+		DispatchStatus: "in_progress", Rank: "B6", LastDispatchSeq: 1})
+	putThreeTasks(t, pool, member)
+	seedStoredClaim(t, pool, rmRoot, member, agentToken(t, member, "implementer-a"), claim.RoleImplementer, "suspended", "daemon")
+	seedStoredClaim(t, pool, rmRoot, member, agentToken(t, member, "reviewer-b"), claim.RoleReviewer, "suspended", "daemon")
+	root := issue(t, pool, rmRoot)
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		ctx = admission.OpenFact(ctx)
+		issues, _, _, err := admission.reread(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := admission.startMidPhaseMembers(ctx, tx, root, issues, nil, false, fixedNow); err != nil {
+			return err
+		}
+		return admission.SettleFact(ctx, tx)
+	}); err != nil {
+		t.Fatalf("promote the members of %s: %v", rmRoot, err)
+	}
+	// Each owner's start raises the entry of its own step (workflow's enter).
+	var rows []record.PhaseRow
+	inTx(t, pool, func(tx pgx.Tx) {
+		var err error
+		if rows, err = record.NewStore().Phases(context.Background(), tx, member); err != nil {
+			t.Fatalf("read the phases rows of %s: %v", member, err)
+		}
+	})
+	var got []string
+	for _, row := range rows {
+		if row.Entry > 0 {
+			got = append(got, string(row.Role))
+		}
+	}
+	slices.Sort(got)
+	if want := []string{string(claim.RoleImplementer), string(claim.RoleReviewer)}; !slices.Equal(got, want) {
+		t.Fatalf("the promotion of %s raised the entries of %v (rows %+v, starts %+v), want %v: the worker of each running step",
+			member, got, rows, memberStarts(t, pool, member), want)
+	}
+}
+
+func TestTheEntryRepairResumesAStepOnItsTasksCopy(t *testing.T) {
+	pool := migratedPool(t)
+	const root, key = "LEGION-750", "LEGION-751"
+	seedTreeAndMember(t, pool, root, key, phase.Implementing, 1, false)
+	takeSlot(t, pool, key)
+	putThreeTasks(t, pool, key)
+	project, err := claim.ProjectToken(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := claim.AgentToken(project, key, "reviewer-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx, records := t.Context(), record.NewStore()
+		if _, err := records.AssignTaskBranch(ctx, tx, key, 1, "b"); err != nil {
+			t.Fatal(err)
+		}
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: token,
+			StepTask: "b", StepPlace: 2, Entry: seededEntry, EntryRaisedAt: fixedNow}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	tick(t, pool, quiet(t, 1), "converge-pass-1")
+	starts := roleStarts(t, pool, key, claim.RoleReviewer)
+	if len(starts) != 1 || starts[0].Phase != phase.Reviewing || starts[0].Entry != seededEntry ||
+		starts[0].PlanTask != "b" || starts[0].Branch != "legion/LEGION-751.b" ||
+		!strings.Contains(starts[0].Task, "Task: b. Step 2 of 3: reviewer.") ||
+		!strings.Contains(starts[0].Task, "Resume the existing phase work.") {
+		t.Fatalf("entry repair queued %+v, want one resume of b's step 2 on its own branch at entry %d", starts, seededEntry)
+	}
+	if starts := roleStarts(t, pool, key, claim.RoleImplementer); len(starts) != 0 {
+		t.Fatalf("entry repair queued %+v for the implementer, which is owed no entry", starts)
 	}
 }

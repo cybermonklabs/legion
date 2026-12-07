@@ -36,8 +36,8 @@ func ownersPlan(issue string, generation uint64, version int, givenBy claim.Toke
 		StepsByDefault: true, State: TaskWaiting,
 	}}
 	steps := []PlanStep{
-		{Issue: issue, Generation: generation, Task: "a", Position: 1, Role: planStepOne, Type: "implementation", AgentKey: "fast", Agent: "implementer"},
-		{Issue: issue, Generation: generation, Task: "a", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"},
+		{Issue: issue, Generation: generation, Task: "a", Position: 1, Role: planStepOne, Type: "implementation", AgentKey: "fast"},
+		{Issue: issue, Generation: generation, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
 	}
 	return v, tasks, steps
 }
@@ -100,38 +100,6 @@ func TestPlanRowsRoundTrip(t *testing.T) {
 		must(t, err)
 		if recorded != nil {
 			t.Fatalf("%s is recorded as %#v, want no record: the fixture must hold a plan of an issue the daemon has not recorded", unrecorded, recorded)
-		}
-	})
-}
-
-// PlanStepsOf is every plan_steps row of an issue, of every generation, each with the name of its
-// agent, ordered by generation, task and place: what the naming of a version's agents reads before
-// the version is written, so a key keeps the name an earlier generation gave it. Another issue's
-// rows are not among them.
-func TestPlanStepsOfReadsEveryGenerationsStepsWithTheirNames(t *testing.T) {
-	st := migratedStore(t)
-	ctx := context.Background()
-	issue := issueFixture(planIssue)
-	issue.Generation = 2
-	first, firstTasks, firstSteps := ownersPlan(planIssue, 1, 1, planOwner, planGivenAt)
-	second, secondTasks, secondSteps := ownersPlan(planIssue, 2, 1, planOwner, planGivenAt.Add(time.Hour))
-	secondTasks[0].Task = "b"
-	for i := range secondSteps {
-		secondSteps[i].Task = "b"
-	}
-	secondSteps[0].Agent = "implementer-of-b"
-	other, otherTasks, otherSteps := ownersPlan(unrecorded, 2, 1, otherOwner, planGivenAt)
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, NewStore().PutIssue(ctx, tx, issue))
-		putPlan(t, tx, second, secondTasks, secondSteps)
-		putPlan(t, tx, first, firstTasks, firstSteps)
-		putPlan(t, tx, other, otherTasks, otherSteps)
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		got, err := NewStore().PlanStepsOf(ctx, tx, planIssue)
-		must(t, err)
-		if want := append(append([]PlanStep{}, firstSteps...), secondSteps...); !reflect.DeepEqual(got, want) {
-			t.Fatalf("the steps of %s = %#v, want every generation's, in order: %#v", planIssue, got, want)
 		}
 	})
 }
@@ -810,29 +778,6 @@ func TestReturnCountsLiveOnTheTaskOrOnTheImplementersRow(t *testing.T) {
 	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := records.ReturnCounts(ctx, tx, planIssue, 1, "z"); err == nil {
 		t.Fatalf("the counts of a task the plan does not hold were read, want them refused")
-	}
-}
-
-// The task a run with plan rows is on is its plan's one task, whatever that task's state: this
-// release's plans hold one (plan.Supported). A plan that holds none, or more than one, names no
-// task, and says how many it holds.
-func TestThePlansTaskIsItsOneTask(t *testing.T) {
-	v := PlanVersion{Issue: "LEGION-212", Generation: 1}
-	stopped := PlanTask{Issue: "LEGION-212", Generation: 1, Task: "a", State: TaskStopped}
-	if got, err := (&StoredPlan{Version: v, Tasks: []PlanTask{stopped}}).Task(); err != nil || !reflect.DeepEqual(got, stopped) {
-		t.Fatalf("the task of a plan of one task = %+v, %v; want %+v", got, err, stopped)
-	}
-	for _, tc := range []struct {
-		tasks []PlanTask
-		want  string
-	}{
-		{nil, "the plan of LEGION-212 at generation 1 holds 0 tasks, and this release walks one"},
-		{[]PlanTask{{Task: "a", State: TaskWaiting}, {Task: "b", State: TaskRunning}},
-			"the plan of LEGION-212 at generation 1 holds 2 tasks, and this release walks one"},
-	} {
-		if got, err := (&StoredPlan{Version: v, Tasks: tc.tasks}).Task(); err == nil || err.Error() != tc.want || !reflect.DeepEqual(got, PlanTask{}) {
-			t.Errorf("the task of a plan of %d tasks = %+v, %v; want no task and %q", len(tc.tasks), got, err, tc.want)
-		}
 	}
 }
 

@@ -231,7 +231,7 @@ func legionIssueStateOf(key string, current legion.IssueCurrent) *legionIssueSta
 // into the answer's seven members. One where any of the seven does not decode, such as a
 // gateVersion that is no integer or a since that is no time, or that names no kind, is nil, and
 // logs one warning that names key and holds no value of the object, since the daemon chooses
-// those values. The board's card reads three of the members (legionBoardWaitOf), so such an
+// those values. The board's card reads three of the members (legion.ParseWait), so such an
 // object can still give a card its wait. A negative gateVersion is passed on as stored: the page
 // checks a version before it links one.
 func legionIssueWaitOf(key string, stored json.RawMessage) *legionIssueWaitingOn {

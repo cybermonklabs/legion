@@ -530,10 +530,12 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       },
       "handoff-complete.json",
     ],
+    // The controller's status write names the Dispatch last_seq of the reading it was decided
+    // on (entry 20261129202346 (status-writes-name-their-reading)).
     [
       "issueStatus",
       "/legion/v1/issues/status",
-      { grantId: "grant-208", issue: "LEGION-208", status: "todo" },
+      { grantId: "grant-208", issue: "LEGION-208", status: "todo", expectedSequence: 10 },
       "issue-status.json",
     ],
     [
@@ -712,6 +714,40 @@ test("posts every Stage 3 workflow request through its matching route", async ()
   }
 });
 
+// The contract entry 20261204223640 (several-tasks): register_plan's answer names each task's
+// `needs` and the tasks its version `added`, and the client keeps both whole, so the `legion` tool
+// hands them to its agent. A reader that dropped either key would answer the plan without them.
+test("register_plan's answer keeps each task's needs and the tasks its version added", async () => {
+  const taken = {
+    plan: {
+      version: 2,
+      added: ["b"],
+      tasks: [
+        { id: "a", steps: ["implementer", "reviewer"], needs: [] },
+        {
+          id: "b",
+          steps: ["implementer", "reviewer"],
+          needs: ["a"],
+          running: [{ kind: "step", place: 1, role: "implementer" }],
+        },
+      ],
+    },
+  };
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: daemon(() => Response.json(taken)).fetch,
+  });
+
+  await expect(
+    client.planRegister({
+      grantId: "grant-208",
+      issue: "LEGION-209",
+      artifactId: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
+      version: 2,
+    })
+  ).resolves.toEqual(taken);
+});
+
 test("a workflow refusal surfaces its stable code and message", async () => {
   const client = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,
@@ -741,6 +777,70 @@ test("a workflow refusal surfaces its stable code and message", async () => {
     message:
       "POST /legion/v1/gates/register failed with 409 GATE_UNAPPROVED: the current spec version needs approval",
   });
+});
+
+// The defect routes: report_defect's and withdraw_defect's requests go on their own routes as the
+// contract shapes them, and each answer is read as the daemon wrote it. No plugin code reads the
+// answer, which the tool hands to its agent whole, so a state word a later daemon adds is read
+// rather than refused, and a body that leaves out a key it always writes is read too.
+test("reportDefect and withdrawDefect post the contract's requests to the defect routes and read the daemon's answers", async () => {
+  const report = {
+    grantId: "grant-208",
+    issue: "LEGION-208",
+    defect: "The merged widget drops its last row: `bun test widget` fails on row 12.",
+    head: "3f2a9c41d0b7e6a85c1f4d2e9b0a7c6d5e4f3a2b",
+    check: "c-after",
+  };
+  const withdrawal = {
+    grantId: "grant-208",
+    issue: "LEGION-208",
+    defect: "41",
+    reason: "The row the report names is the fixture's own, not the widget's.",
+  };
+  for (const [operation, route, body, answer] of [
+    [
+      "reportDefect",
+      "/legion/v1/defects/report",
+      report,
+      { defect: "41", state: "recorded", nextChange: 4 },
+    ],
+    ["reportDefect", "/legion/v1/defects/report", report, { defect: "41", state: "same" }],
+    ["reportDefect", "/legion/v1/defects/report", report, { defect: "41", state: "a_later_word" }],
+    [
+      "withdrawDefect",
+      "/legion/v1/defects/withdraw",
+      withdrawal,
+      { defect: "41", state: "withdrawn" },
+    ],
+  ] as const) {
+    const { fetch, requests } = daemon(() => Response.json(answer));
+    const client = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch,
+    }) as unknown as Record<string, ((body: object) => Promise<unknown>) | undefined>;
+    const call = client[operation];
+    expect(call, `${operation} is available`).toBeDefined();
+    await expect(call?.(body)).resolves.toEqual(answer);
+    expect(requests).toEqual([{ method: "POST", url: `http://daemon.test${route}`, body }]);
+  }
+
+  // A request the contract refuses never leaves the pane: a report with no head, and a
+  // withdrawal with no reason. The client parses a request before it posts it, and that parse
+  // throws, so each call runs inside an async function that turns the throw into its rejection.
+  const unsent = daemon(() => Response.json({}));
+  const guarded = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: unsent.fetch,
+  }) as unknown as Record<string, ((body: object) => Promise<unknown>) | undefined>;
+  for (const [operation, body] of [
+    ["reportDefect", without(report, "head")],
+    ["withdrawDefect", without(withdrawal, "reason")],
+  ] as const) {
+    await expect((async () => guarded[operation]?.(body))(), operation).rejects.toBeInstanceOf(
+      z.ZodError
+    );
+  }
+  expect(unsent.requests).toEqual([]);
 });
 
 // A refused plan is answered 409 PLAN_REFUSED with every reason in its sentence, beside `reasons`
@@ -849,6 +949,21 @@ test("a give-up selection of both forms or neither, and a discard with no reason
   expect(() => client.intakeReplay(both as never)).toThrow();
   expect(() => client.intakeReplay({ grantId: "grant-208" } as never)).toThrow();
   expect(() => client.intakeDiscard({ grantId: "grant-208", giveUp: 41, reason: "" })).toThrow();
+  expect(requests).toEqual([]);
+});
+
+// A status write that names no expectedSequence, or one below 1, is refused before it leaves the
+// pane, as every request the schema does not describe is; the daemon would refuse it
+// (`400 MISSING_FIELD`).
+test("a status write with no expectedSequence, or one below 1, is refused before any request", () => {
+  const { fetch, requests } = daemon(() => Response.json(daemonFixture("issue-status.json")));
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch,
+  });
+  const write = { grantId: "grant-208", issue: "LEGION-208", status: "todo" } as const;
+  expect(() => client.issueStatus(write as never)).toThrow();
+  expect(() => client.issueStatus({ ...write, expectedSequence: 0 })).toThrow();
   expect(requests).toEqual([]);
 });
 

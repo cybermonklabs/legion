@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -118,7 +119,7 @@ func onStored(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, writ
 func move(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, trigger TriggerKind, target record.TaskPlace, handoff record.PhaseRow) {
 	t.Helper()
 	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		pr, err := engine.store.PullRequest(ctx, tx, key)
+		pr, err := engine.store.MergePullRequest(ctx, tx, key)
 		if err != nil {
 			return err
 		}
@@ -328,10 +329,10 @@ func TestAMoveBackToTheRetroReturnsToPlaceZero(t *testing.T) {
 // on through the merge.
 func TestAConflictEndsNoStep(t *testing.T) {
 	t.Parallel()
-	pool := seedConflictIssue(t, phase.Testing, "testing", record.PullRequest{})
-	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
-	if asked := recordedPR(t, pool, "LEGION-208").MergeForward; asked == nil || asked.Phase != phase.Testing {
-		t.Fatalf("the merge forward = %+v, want one asked with the issue in testing", asked)
+	pool := seedConflictIssue(t, phase.Implementing, "in_progress", record.PullRequest{})
+	confirmsConflict(t, pool, requiresCurrent)
+	if asked := recordedPR(t, pool, "LEGION-208").MergeForward; asked == nil || asked.Phase != phase.Implementing {
+		t.Fatalf("the merge forward = %+v, want one asked with the issue in implementing", asked)
 	}
 	if writes := stepWrites(t, pool, "LEGION-208"); len(writes) != 0 {
 		t.Fatalf("step rows = %+v, want none: a confirmed conflict ends no step and starts none", writes)
@@ -445,7 +446,7 @@ func TestTheEndNamesTheModelThatAnswered(t *testing.T) {
 	})
 }
 
-// The report of a step whose role writes a handoff is the handoff its role's completion named, whichever of that completion
+// The report of a step is the handoff its role's completion named, whichever of that completion
 // and the review event lands first: an event that decides the round first ends the review before
 // the reviewer completes, and the completion then names its handoff on that ended run's record,
 // so one write of the run carries it. That write is the run's: its id, its role, its type, its
@@ -603,28 +604,27 @@ func TestAcceptingAndAMergeGitHubMadeGetAStart(t *testing.T) {
 		if end.ID != start.ID || end.Agent != "" || end.StartedAt == nil || !end.StartedAt.Equal(*start.StartedAt) {
 			t.Fatalf("the merge's end = %+v, want the start's id %s, no agent and the start's moment %v", end, start.ID, start.StartedAt)
 		}
-		if got := issueAt(t, pool, "LEGION-208"); got != phase.Done {
-			t.Fatalf("LEGION-208 stands at %s, want done", got)
+		if got := issueAt(t, pool, "LEGION-208"); got != phase.Verifying {
+			t.Fatalf("LEGION-208 stands at %s, want verifying: its close waits for its checks", got)
 		}
 	})
 }
 
-// The acceptance of a child is the work of the architect that owns the child when the step starts
-// (record.OwnerWalk.Architect): the child's own architect while its claim holds its role, or while
-// a start of it the outbox will act on is queued (the move into accepting starts a failed one
-// again, reviveArchitect), and the tree's architect otherwise. The record of step 5 names that
-// architect's token at the start the review's approval writes and at the end the sign-off writes,
+// The acceptance of a child is its own architect's, the owner of its acceptance by rule
+// (record.OwnerClaim), whatever architect runs now: the record of step 5 names the child's own
+// architect at the start the review's approval writes and at the end the root's sign-off writes,
 // and the end names the session and the model the daemon reads of that token (the start names
 // neither: startStep); so does the end of a run of accepting the release before started, which no
-// start counted. Each architect answers with a session and a model of its own, so a record that
-// named the other one would carry the other's.
+// start counted. The one owner-step of the start is queued on the child's key, which the daemon's
+// executor sends to the child's own architect alone (noticeRecipient) and holds for that claim,
+// with the run it tells and the task of the acceptance. The root's architect keeps its two acts on
+// the child in accepting: its sign_off is taken, and so is its request_backward_move. This holds
+// for each state of the child's own claim: it holds its role, it failed, it has no claim, and the
+// operator suspended it.
 //
-// A failed child architect is the tree's at a run the release before started: nothing starts it
-// again before the sign-off, and the start the sign-off's own move into the retro queues is the
-// retro's, not the acceptance's. The controls are a child architect with no claim, and one the
-// operator suspended, which no start wakes before the operator's resume: neither holds its role,
-// and the tree's architect owns the child.
-func TestAChildsAcceptanceIsItsOwningArchitects(t *testing.T) {
+// The control: Engine.startAgent's phase.Accepting case answering the tree's architect, in place of
+// record.OwnerClaim of the child's task, makes the record name the root's architect in the last three cases.
+func TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove(t *testing.T) {
 	t.Parallel()
 	tree, own := treeRoleToken(t, "LEGION-208", claim.RoleArchitect), treeRoleToken(t, "LEGION-209", claim.RoleArchitect)
 	reads := map[string]StepAgent{
@@ -637,17 +637,15 @@ func TestAChildsAcceptanceIsItsOwningArchitects(t *testing.T) {
 		// state is the child architect's claim, "" for none, suspended by by.
 		state supervise.ClaimState
 		by    supervise.SuspendSource
-		// approval is the owner of a run the approval starts, before of one the release before
-		// started.
-		approval, before string
 	}{
-		{name: "the child's own architect holds its role", state: supervise.StateIdle, approval: own, before: own},
-		{name: "the child's own architect failed, which the move into accepting starts again", state: supervise.StateFailed, approval: own, before: tree},
-		{name: "control: the child's own architect has no claim", approval: tree, before: tree},
-		{name: "control: the operator suspended the child's own architect", state: supervise.StateSuspended, by: supervise.SuspendedByOperator, approval: tree, before: tree},
+		{name: "the child's own architect holds its role", state: supervise.StateIdle},
+		{name: "the child's own architect failed", state: supervise.StateFailed},
+		{name: "the child's own architect has no claim"},
+		{name: "the operator suspended the child's own architect", state: supervise.StateSuspended, by: supervise.SuspendedByOperator},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			run := func(t *testing.T, at phase.Phase, enter func(pool *pgxpool.Pool, engine *Engine)) []record.StepRecord {
+			t.Parallel()
+			seed := func(t *testing.T, at phase.Phase) (*pgxpool.Pool, *Engine) {
 				t.Helper()
 				pool := migratedPool(t)
 				stepRoot(t, pool, phase.Implementing)
@@ -656,18 +654,12 @@ func TestAChildsAcceptanceIsItsOwningArchitects(t *testing.T) {
 				if tc.state != "" {
 					seedArchitectClaimIn(t, pool, "LEGION-1", "LEGION-209", 1, tc.state, tc.by)
 				}
-				engine := stepEngine(agent)
-				enter(pool, engine)
-				applyFacts(t, pool, engine)("sign-off", rootsSignOff(t, pool, engine, "LEGION-209"))
-				if got := issueAt(t, pool, "LEGION-209"); got != phase.Retro {
-					t.Fatalf("LEGION-209 stands at %s after the sign-off, want retro", got)
-				}
-				return writesAt(stepWrites(t, pool, "LEGION-209"), "step", 5)
+				return pool, stepEngine(agent)
 			}
-			owners := func(t *testing.T, w record.StepRecord, owner string) {
+			owners := func(t *testing.T, w record.StepRecord) {
 				t.Helper()
-				if w.Agent != owner || w.Role != "acceptance" || w.Generation != 3 {
-					t.Fatalf("the record of LEGION-209's acceptance = %+v, want agent %s, the architect that owns the child", w, owner)
+				if w.Agent != own || w.Role != "acceptance" || w.Generation != 3 {
+					t.Fatalf("the record of LEGION-209's acceptance = %+v, want agent %s, the child's own architect", w, own)
 				}
 				if !isEnd(w) {
 					if w.Session != nil || w.Model != nil {
@@ -675,28 +667,51 @@ func TestAChildsAcceptanceIsItsOwningArchitects(t *testing.T) {
 					}
 					return
 				}
-				if want := reads[owner]; w.Session == nil || *w.Session != want.Session || w.Model == nil || *w.Model != want.Model {
-					t.Fatalf("the end of LEGION-209's acceptance names session %v and model %v, want the owner's %s and %s", w.Session, w.Model, want.Session, want.Model)
+				if want := reads[own]; w.Session == nil || *w.Session != want.Session || w.Model == nil || *w.Model != want.Model {
+					t.Fatalf("the end of LEGION-209's acceptance names session %v and model %v, want the child architect's %s and %s", w.Session, w.Model, want.Session, want.Model)
 				}
 			}
 
-			t.Run("the approval starts it", func(t *testing.T) {
-				writes := run(t, phase.Reviewing, func(pool *pgxpool.Pool, engine *Engine) {
-					move(t, pool, engine, "LEGION-209", TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
-				})
+			t.Run("the approval starts it and the root's architect signs it off", func(t *testing.T) {
+				pool, engine := seed(t, phase.Reviewing)
+				move(t, pool, engine, "LEGION-209", TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+				told := noticesOf(t, pool, "LEGION-209", record.OwnerStepNotice)
+				want := record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}
+				if len(told) != 1 || told[0].OwnerStep == nil || *told[0].OwnerStep != want || told[0].Phase != phase.Accepting ||
+					!strings.Contains(told[0].Reason, "LEGION-209") {
+					t.Fatalf("the move into accepting told %+v, want one owner-step on LEGION-209 of run %+v with the acceptance's task", told, want)
+				}
+				if above := noticesOf(t, pool, "LEGION-208", record.OwnerStepNotice); len(above) != 0 {
+					t.Fatalf("the root's outbox holds the owner-steps %+v, want none", above)
+				}
+				applyFacts(t, pool, engine)("sign-off", rootsSignOff(t, pool, engine, "LEGION-209"))
+				if got := issueAt(t, pool, "LEGION-209"); got != phase.Retro {
+					t.Fatalf("LEGION-209 stands at %s after the root architect's sign-off, want retro", got)
+				}
+				writes := writesAt(stepWrites(t, pool, "LEGION-209"), "step", 5)
 				if len(writes) != 2 || !isStart(writes[0]) || !isEnd(writes[1]) || writes[1].ID != writes[0].ID {
 					t.Fatalf("the writes of LEGION-209's step 5 = %+v, want the start of accepting and its end", writes)
 				}
-				owners(t, writes[0], tc.approval)
-				owners(t, writes[1], tc.approval)
+				owners(t, writes[0])
+				owners(t, writes[1])
 				assertEnd(t, writes[1], "step", 5, 3, "passed", nil)
 			})
+			t.Run("the root's architect moves it back", func(t *testing.T) {
+				pool, engine := seed(t, phase.Reviewing)
+				move(t, pool, engine, "LEGION-209", TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+				applyFacts(t, pool, engine)("move-back", rootsMoveBack(t, pool, engine, "LEGION-209", phase.Implementing, "the evidence does not cover the migration"))
+				if got := issueAt(t, pool, "LEGION-209"); got != phase.Implementing {
+					t.Fatalf("LEGION-209 stands at %s after the root architect's move back, want implementing", got)
+				}
+			})
 			t.Run("a run the release before started", func(t *testing.T) {
-				writes := run(t, phase.Accepting, func(*pgxpool.Pool, *Engine) {})
+				pool, engine := seed(t, phase.Accepting)
+				applyFacts(t, pool, engine)("sign-off", rootsSignOff(t, pool, engine, "LEGION-209"))
+				writes := writesAt(stepWrites(t, pool, "LEGION-209"), "step", 5)
 				if len(writes) != 1 || writes[0].ID != StepID("LEGION-209", 3, placeOf("step", 5), 0) {
 					t.Fatalf("the writes of LEGION-209's step 5 = %+v, want one end at the count 0", writes)
 				}
-				owners(t, writes[0], tc.before)
+				owners(t, writes[0])
 				assertEnd(t, writes[0], "step", 5, 3, "passed", nil)
 			})
 		})
@@ -731,8 +746,9 @@ func TestAnIssueRunningAtTheUpgradeEndsWithOneRecord(t *testing.T) {
 // the entry its merger still holds is an earlier visit's, raised before that completion: that
 // merge ends with no agent and no start. One whose merger this visit started ends under that
 // merger, at its entry, which the move into merging raised (enter) after that completion, or at
-// its very moment where the clock gave the two one reading. Each merge waits on a child, whose
-// departure closes the root.
+// its very moment where the clock gave the two one reading. The release before left each root
+// waiting in merging on a child, and the boot's sweep takes the merge (sweepMerged): the root
+// waits in verifying, and the move ends the merge.
 func TestAnUpgradedMergeNamesOnlyAMergerOfItsOwnVisit(t *testing.T) {
 	t.Parallel()
 	retroCompleted := stepClock.Add(-2 * time.Hour)
@@ -754,10 +770,9 @@ func TestAnUpgradedMergeNamesOnlyAMergerOfItsOwnVisit(t *testing.T) {
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Entry: 5, EntryRaisedAt: retroCompleted.Add(-time.Hour),
 				CompletedAt: retroCompleted})
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleMerger, Entry: 2, EntryRaisedAt: tc.entry})
-			applyFacts(t, pool, stepEngine(nil))("child-done", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2,
-				Type: "issue.updated", Status: "done", Title: "LEGION-209", Parent: "LEGION-208", Rank: "V"})
-			if got := issueAt(t, pool, "LEGION-208"); got != phase.Done {
-				t.Fatalf("LEGION-208 stands at %s once its last child left, want done", got)
+			applyFacts(t, pool, stepEngine(nil))("boot", intake.DaemonBooted{Boot: 1})
+			if got := issueAt(t, pool, "LEGION-208"); got != phase.Verifying {
+				t.Fatalf("LEGION-208 stands at %s after the boot took its merge, want verifying", got)
 			}
 			writes := stepWrites(t, pool, "LEGION-208")
 			if len(writes) != 1 || writes[0].ID != StepID("LEGION-208", 1, placeOf("merge", 0), 0) {
@@ -778,9 +793,9 @@ func TestAnUpgradedMergeNamesOnlyAMergerOfItsOwnVisit(t *testing.T) {
 // An issue at admitted runs no step: the architect works that phase (phase.RoleFor), and the
 // task's first step is planning. So an end and a start of the step an issue at admitted stands in
 // write nothing, and the opening of its gate (StartFirstPhase) writes the start of planning and no
-// end. It is what the four readers of phase.RoleFor in steps.go answer for admitted
-// (internal/textcheck's roleForReaders): startAgent, upgradedStart and startStep are never asked
-// there, and endOfTransition's answer is read by no end.
+// end. It is what the three readers of phase.RoleFor in steps.go answer for admitted
+// (internal/textcheck's roleForReaders): startAgent and upgradedStart are never asked there, and
+// endOfTransition's answer is read by no end.
 func TestAnIssueAtAdmittedRunsNoStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

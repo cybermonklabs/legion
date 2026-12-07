@@ -303,9 +303,10 @@ func (r *liveRig) gkeEphemeralStorageClamped() bool {
 
 // isGKEExtendedDurationAffinity reports whether a carries exactly the NodeAffinity GKE Autopilot
 // adds on its own to a pod carrying `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`
-// (manifest.go's safeToEvictAnnotation, every issue pod's, never the probe's — probeManifest's
-// own doc says why) to protect it from disruption for up to seven days (confirmed live,
-// 2026-10-17: a real root issue pod on the production GKE cluster carried exactly this one
+// (manifest.go's safeToEvictAnnotation: the controller's pod's always, an issue pod's while its
+// reservation is Guaranteed, as every reservation of this harness is, and never the probe's —
+// probeManifest's own doc says why) to protect it from disruption for up to seven days (confirmed
+// live, 2026-10-17: a real root issue pod on the production GKE cluster carried exactly this one
 // required NodeAffinity term, keyed `cloud.google.com/extended-duration-pods`, nothing else —
 // https://docs.cloud.google.com/kubernetes-engine/docs/how-to/extended-duration-pods). It is
 // GKE's own addition, not a pod affinity or anti-affinity the pod spec asks for, and it still
@@ -693,8 +694,8 @@ func (r *liveRig) checkResume() error {
 	return nil
 }
 
-// stalePluginBlocked reports why stale-plugin-install cannot run: the script packs the two
-// checkout tarballs and names them in these four variables together, so one set or none. Its
+// stalePluginBlocked reports why stale-plugin-install cannot run: it needs the two checkout
+// tarballs named in these four variables together, so one set or none. Its
 // negative control needs no tarball of its own: it names the published pi-legion@9.6.1 by exact
 // version, which the install script resolves through the registry inside the pod.
 func stalePluginBlocked(r *liveRig) string {
@@ -702,7 +703,7 @@ func stalePluginBlocked(r *liveRig) string {
 		r.env.piEnvoyVersion != "" {
 		return ""
 	}
-	return "LEGION_E2E_PI_LEGION_TARBALL/PI_ENVOY_TARBALL/PI_LEGION_VERSION/PI_ENVOY_VERSION are unset; an older invocation of scripts/e2e/stage4a-sandbox-runtime.sh packs no plugins"
+	return "LEGION_E2E_PI_LEGION_TARBALL/PI_ENVOY_TARBALL/PI_LEGION_VERSION/PI_ENVOY_VERSION are unset"
 }
 
 // pluginPackageInfo reads an installed plugin's package.json through node, as the wrapper's own

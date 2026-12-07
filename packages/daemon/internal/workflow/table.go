@@ -24,15 +24,16 @@ const (
 	TriggerStepFailed        TriggerKind = "step_failed"
 	TriggerRetroCompleted    TriggerKind = "retro_completed"
 	TriggerPullRequestMerged TriggerKind = "pull_request_merged"
-	TriggerSignOff           TriggerKind = "sign_off"
-	TriggerBackward          TriggerKind = "backward"
+	// TriggerChecksPassed is the judge's answer that a merged issue's close waits for nothing
+	// (record.CloseWait.Done, judgeClose): the one trigger out of verifying.
+	TriggerChecksPassed TriggerKind = "checks_passed"
+	TriggerSignOff      TriggerKind = "sign_off"
+	TriggerBackward     TriggerKind = "backward"
 )
 
 // EffectKind identifies the durable outbox consequences selected by a row. EffectSuspend is the
-// issue's close alone (Engine.leave): a phase worker stays live until its issue closes, so no row
-// that only moves the issue between phases suspends anyone. The one other suspension of a claim of
-// an open issue, of a keyed agent's claim whose next step is of another role, is that step's
-// start's, at the claim's turn's end, and no row's (the outbox's reroleForStep).
+// issue's close alone (Engine.leave): a phase worker stays live from its role's first assignment
+// until its issue closes, so no row that only moves the issue between phases suspends anyone.
 type EffectKind string
 
 const (
@@ -44,21 +45,29 @@ const (
 
 // Snapshot is the record state a row guard reads. Guards are pure and contain no side effects.
 // HasOpenOrMergedPR is whether the issue's pull request record is open or merged. A merged record
-// counts: the work landed, the merge told the architect (pr-merged), and the workflow runs on. The
-// implementer's completion never moves an issue on a pull request closed without merging, nor with
-// none recorded (hasOpenOrMergedPR). No other step's completion reads it.
+// counts: the work landed, the merge told the architect (pr-merged), and the workflow runs on. A
+// completion never moves an issue on a pull request closed without merging, nor with none recorded.
+// CloseWaits is whether the close of a merged issue waits for anything (record.CloseWaitOf, read
+// by closeWait at the merge): transition fills it for TriggerPullRequestMerged alone, and it picks
+// which of the merge's two rows the merge takes.
 type Snapshot struct {
 	Phase             phase.Phase
 	HasOpenOrMergedPR bool
 	GateOpen          bool
+	CloseWaits        bool
 }
 
 // Row is one declarative workflow transition. The engine interprets its effects transactionally.
 // FromPlace and ToPlace are where the task stands before and after the move, by the positions of
 // the line the row was built from (TableOf): a step at its place from 1, the retro and the merge at
-// place 0, and admitted and done at no place. A stored walk takes the row whose FromPlace is where
-// its task stands (Walk.row) and moves the task to its ToPlace, so two steps that run as one phase
-// are two rows; a walk with no plan rows reads neither.
+// place 0, admitted at no place, and done where the task stays: at the merge, or at the last step
+// of a line with no merge. Verifying, which the merge enters where the close waits, is keyed at
+// the merge too, while the task in verifying stays where it stands, done: at its merge after a
+// merge, or where the end of a next change with no pull request left it (endChange), and Walk.row
+// reads verifying's row at the merge whatever place the task stays at. A walk takes the row whose
+// FromPlace is where its task stands, and a walk with plan rows moves its task to the row's
+// ToPlace, so two steps that run as one phase are two rows; verifying's close moves a task that is
+// done already, which stays where it stands (closeOnChecks).
 type Row struct {
 	From      phase.Phase
 	Trigger   TriggerKind
@@ -74,6 +83,11 @@ func allow(Snapshot) bool { return true }
 // hasOpenOrMergedPR is the guard of the implementer's move on: a completion moves an issue only on
 // a pull request that is open or merged (Snapshot).
 func hasOpenOrMergedPR(s Snapshot) bool { return s.HasOpenOrMergedPR }
+
+// closeWaits and closeWaitsNot are the guards of the merge's two rows: a merge whose close waits
+// for anything enters verifying, and only a merge whose close waits for nothing closes the issue.
+func closeWaits(s Snapshot) bool    { return s.CloseWaits }
+func closeWaitsNot(s Snapshot) bool { return !s.CloseWaits }
 
 // Table is the table of today's line, phase.Order: every row an issue with no plan rows walks
 // (Walk), built once. TableOf(phase.Order) is the table the workflow had before a plan picked an
@@ -109,18 +123,23 @@ var stepRows = []struct {
 // merges (plan.Line of a plan plan.Validate took). Rows, not switch-case scheduling, define every
 // phase change. Its rows, in this order: the gate's opening, out of admitted into the first phase
 // of the line; each phase's rows on its role's trigger (stepRows), at each position of the line
-// that phase stands at, the last step of a line with no retro moving to done at its own place,
-// since its task is done there; the merge, out of merging into done, where the line holds it; and
-// a backward row from each position of the line to each position before it (backwardRows). A head
-// that conflicts with its base moves no phase (merge_forward.go). A failed step's return is one of
-// those backward rows: to the first step of the type implementation before it
-// (Walk.returnTarget), or to the earlier step its completion names, and a failed step with
-// neither stops its task. Each row carries the places of its two positions (placeAt), so a line
-// that holds a phase at two places, two steps of roles the deployment defines, has a row for each.
+// that phase stands at, the last step of a line with no retro moving to done, since its task is
+// done there; where the line holds the merge, the merge's two rows, out of merging into done where
+// the close waits for nothing and into verifying where it waits, and the close out of verifying
+// into done once the checks of the goal pass; and a backward row from each position of the line to
+// each position before it (backwardRows). A head that conflicts with its base moves no phase
+// (merge_forward.go). A failed step's return is one of those rows: to the first step of the type
+// implementation before it (Walk.returnTarget), or to the earlier step its completion names
+// (StoredTableOf), and a failed step with neither stops its task. Each row carries the places of
+// its two positions (placeAt), so a line that holds a phase at two places, two steps of roles the
+// deployment defines, has a row for each; the merge's two rows and verifying's close are each at
+// the merge, where the merge leaves the task done. In verifying the task stays where it stands,
+// done: at its merge after a merge, or where the end of a next change with no pull request left
+// it (endChange); Walk.row reads verifying's close at the merge whatever place the task stays at.
 // A row into accepting starts nobody, because accepting's role is the tree's architect; every
-// other row into a phase of the line starts its role, and a row into done starts nobody. No row
-// carries a status of its own: every status a row writes is its target phase's, which PhaseStatus
-// holds.
+// other row into a phase of the line starts its role, and a row into done starts nobody. A row
+// into verifying starts nobody either: no role works the wait. No row carries a status of its
+// own: every status a row writes is its target phase's, which PhaseStatus holds.
 func TableOf(line []phase.Phase) []Row {
 	rows := []Row{{From: phase.Admitted, Trigger: TriggerGateOpened, Guard: allow, To: line[0], ToPlace: placeAt(line, 0),
 		Effects: effectsInto(line[0])}}
@@ -129,18 +148,19 @@ func TableOf(line []phase.Phase) []Row {
 			if from != step.from {
 				continue
 			}
+			if step.to == "" && at+1 == len(line) {
+				// The last step of a task that does not merge (plan.Line): its pass leaves the
+				// task done at that step.
+				here := placeAt(line, at)
+				rows = append(rows, Row{From: from, Trigger: step.trigger, Guard: step.guard, To: phase.Done, FromPlace: here,
+					ToPlace: here, Effects: []EffectKind{EffectNotice}})
+				continue
+			}
 			next := at + 1
 			if step.to != "" {
 				if next = slices.Index(line[:at], step.to); next < 0 {
 					continue
 				}
-			}
-			if next == len(line) {
-				// The last step of a task that does not merge (plan.Line): its pass leaves the
-				// task done at that step's place.
-				rows = append(rows, Row{From: from, Trigger: step.trigger, Guard: step.guard, To: phase.Done, FromPlace: placeAt(line, at),
-					ToPlace: placeAt(line, at), Effects: []EffectKind{EffectNotice}})
-				continue
 			}
 			to := line[next]
 			rows = append(rows, Row{From: from, Trigger: step.trigger, Guard: step.guard, To: to, FromPlace: placeAt(line, at),
@@ -148,12 +168,24 @@ func TableOf(line []phase.Phase) []Row {
 		}
 	}
 	// The merger merges, and the merge is what ends merging: the daemon submits none and reads
-	// GitHub's merge of the pull request as the phase's own terminating fact. The task stays at its
-	// merge, done.
+	// GitHub's merge of the pull request as the phase's own terminating fact, where the line holds
+	// the merge: the line of the task that merges. The merge closes the issue only where its close
+	// waits for nothing (closeWaitsNot). Else the issue waits in verifying, on no slot and with no
+	// role, until the judge finds that the checks of its goal passed (judgeClose), which closes it
+	// out of verifying. A line with no merge never reaches verifying, so it holds none of the three.
+	// Each of the three is from the merge and to it, where the merge leaves the task done. In
+	// verifying the task stays where it stands, done: at its merge after a merge, or where the end
+	// of a next change with no pull request left it (endChange); Walk.row reads an issue in
+	// verifying at the merge it waits on, whatever place the task stays at.
 	if slices.Contains(line, phase.Merging) {
 		merge := record.TaskPlace{Kind: record.PlaceMerge}
-		rows = append(rows, Row{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: allow, To: phase.Done,
-			FromPlace: merge, ToPlace: merge, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}})
+		rows = append(rows,
+			Row{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: closeWaitsNot, To: phase.Done,
+				FromPlace: merge, ToPlace: merge, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}},
+			Row{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: closeWaits, To: phase.Verifying,
+				FromPlace: merge, ToPlace: merge, Effects: []EffectKind{EffectNotice}},
+			Row{From: phase.Verifying, Trigger: TriggerChecksPassed, Guard: allow, To: phase.Done,
+				FromPlace: merge, ToPlace: merge, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}})
 	}
 	return append(rows, backwardRows(line)...)
 }
@@ -198,7 +230,7 @@ func StoredTableOf(line []phase.Phase) []Row {
 }
 
 // placeAt is where a task stands at position at of line: the retro or the merge at place 0, and
-// any other phase at the step of place at+1.
+// any other phase at the step of place at+1, since the steps stand first on every line.
 func placeAt(line []phase.Phase, at int) record.TaskPlace {
 	switch line[at] {
 	case phase.Retro:
@@ -248,7 +280,9 @@ func backwardRows(line []phase.Phase) []Row {
 // that Legion works it, and merging keeps the retro that the phase before it wrote. The phases
 // where an issue waits rather than works have no status of their own: the issue keeps the one it
 // already shows, which is what the empty status does, since no write is enqueued for one
-// (Engine.status).
+// (Engine.status). Two waits have a status of their own: verifying shows testing, since what it
+// waits for is the checks of the merged work, and awaiting_children shows in_progress, since the
+// parent's work is under way (dispatch://INFRA-3320 R11).
 func PhaseStatus(to phase.Phase) string {
 	return phaseStatus[to]
 }
@@ -273,7 +307,10 @@ var phaseStatus = map[phase.Phase]string{
 	phase.Accepting:        "needs_review",
 	phase.Retro:            "retro",
 	phase.Merging:          "retro",
-	phase.Done:             "done",
+	// The issue's work merged and its close waits for the checks of its goal: Dispatch's own word for
+	// testing on a production-like surface.
+	phase.Verifying: "testing",
+	phase.Done:      "done",
 	// The issue waits on an unfinished Dispatch issue and runs nothing.
 	phase.Held: "",
 }

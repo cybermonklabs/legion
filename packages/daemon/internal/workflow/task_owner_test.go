@@ -1,0 +1,565 @@
+package workflow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+// Each task notice producer addresses a part's owner from the task it acts for, not the issue's
+// architect or another task of the plan. Siblings share their parent's sub-owner; a nested part
+// reaches its immediate parent's sub-owner, on this issue rather than its tree root. Default and
+// top-level notices leave To empty for the delivery-time owner walk. The controller receives no
+// copy. The control is the producers calling notice directly: every part's To is empty,
+// including the worker-died beside a failed claim's held notice.
+func TestEachNoticeAboutAPartGoesToItsTasksSubOwner(t *testing.T) {
+	t.Parallel()
+	for _, recipient := range []struct {
+		name, task, parent string
+		owner              claim.Agent
+		noPlan             bool
+	}{
+		{name: "first sibling", task: "f1", parent: "f", owner: "sub-owner-f"},
+		{name: "second sibling", task: "f2", parent: "f", owner: "sub-owner-f"},
+		{name: "nested part", task: "f1a", parent: "f1", owner: "sub-owner-f1"},
+		{name: "another parents part", task: "g1", parent: "g", owner: "sub-owner-g"},
+		{name: "top-level task", task: "top"},
+		{name: "default without plan rows", task: defaultTask, noPlan: true},
+	} {
+		t.Run(recipient.name, func(t *testing.T) {
+			for _, producer := range []string{"review cap", "failed claim", "lost session", "forgotten session"} {
+				t.Run(producer, func(t *testing.T) {
+					pool := migratedPool(t)
+					engine := stepEngine(nil)
+					stepRoot(t, pool, phase.Implementing)
+					issue := stepChild(t, pool, "LEGION-209", phase.Reviewing, nil)
+					agent := claim.Agent("reviewer")
+					var to claim.Token
+					if recipient.owner != "" {
+						to = agentClaim(t, issue.Key, recipient.owner)
+					}
+					if !recipient.noPlan {
+						// A part's owner comes from stored PartOf independently of its parent's place.
+						tasks := []planTask{
+							{id: "f", owner: "architect", state: record.TaskWaiting},
+							{id: "g", owner: "planner", state: record.TaskWaiting},
+							{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
+						}
+						for _, sibling := range []string{"f1", "f2"} {
+							if sibling == recipient.task {
+								continue
+							}
+							parent := planTask{id: sibling, partOf: "f", state: record.TaskWaiting}
+							if sibling == recipient.parent {
+								parent.owner = "architect"
+							}
+							tasks = append(tasks, parent)
+						}
+						agent = "reviewer-2"
+						tasks = append(tasks, planTask{id: recipient.task, partOf: recipient.parent,
+							steps: []string{"implementer:work", "reviewer:review"}, agents: []claim.Agent{"implementer-2", agent},
+							state: record.TaskRunning, place: stepPlace(2)})
+						seedTasks(t, pool, issue.Key, issue.Generation, tasks...)
+						// The role row belongs to a different running task. A claim's producer must
+						// use the task of the step its claim works, not the first task or the role
+						// row's task.
+						seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleReviewer,
+							Claim: agentClaim(t, issue.Key, "reviewer"), StepTask: "a", StepPlace: 2})
+					} else {
+						seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleReviewer,
+							Claim: agentClaim(t, issue.Key, agent)})
+					}
+
+					var wantNotices []record.Notice
+					switch producer {
+					case "review cap":
+						onTask(t, pool, engine, issue.Key, recipient.task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+							for range 3 {
+								if err := engine.recordRound(ctx, tx, s.issue, s.walk, nil, nil); err != nil {
+									return err
+								}
+							}
+							return nil
+						})
+						wantNotices = []record.Notice{{Kind: "pr-blocked", Role: claim.RoleArchitect, To: to}}
+					case "failed claim":
+						fact := failedClaimOf(t, issue.Key, claim.RoleReviewer, agent)
+						applyRefusingNothing(t, pool, engine, fact)
+						if !recipient.noPlan {
+							tasks := tasksOf(t, pool, engine, issue.Key)
+							assertHeld(t, tasks, recipient.task, stepPlace(2), "")
+							assertRuns(t, tasks, "a", stepPlace(2))
+						}
+						wantNotices = []record.Notice{
+							{Kind: "held", Role: claim.RoleReviewer, Phase: phase.Reviewing, To: to},
+							{Kind: "worker-died", Role: claim.RoleReviewer, Phase: phase.Reviewing, To: to},
+						}
+					case "lost session", "forgotten session":
+						fact := intake.SessionLost{Issue: issue.Key, Role: claim.RoleReviewer, Claim: agentClaim(t, issue.Key, agent),
+							Session: "earlier-session", Detail: "the recorded session is unavailable"}
+						kind := record.NoticeKind("session-lost")
+						if producer == "forgotten session" {
+							fact.Cause, kind = supervise.SessionLossNotResumedByID, "session-forgotten"
+						}
+						applyRefusingNothing(t, pool, engine, fact)
+						wantNotices = []record.Notice{{Kind: kind, Role: claim.RoleReviewer, Phase: phase.Reviewing, To: to}}
+					}
+
+					gotNotices := issueNotices(t, pool, issue.Key)
+					if len(gotNotices) != len(wantNotices) {
+						t.Errorf("queued %d notices, want %d", len(gotNotices), len(wantNotices))
+					}
+					for i, want := range wantNotices {
+						if i >= len(gotNotices) {
+							break
+						}
+						got := gotNotices[i]
+						if got.Kind != want.Kind || got.Role != want.Role || got.Phase != want.Phase || got.To != want.To {
+							t.Errorf("notice %d routes kind=%s role=%s phase=%s To=%q, want kind=%s role=%s phase=%s To=%q for task %s",
+								i, got.Kind, got.Role, got.Phase, got.To, want.Kind, want.Role, want.Phase, want.To, recipient.task)
+						}
+					}
+					if got := controllerNoticesOn(t, pool, issue.Key); len(got) != 0 {
+						t.Errorf("the controller received %v, want no copy of these task notices", got)
+					}
+				})
+			}
+		})
+	}
+
+	t.Run("owner read errors propagate", func(t *testing.T) {
+		readErr := errors.New("cannot read the task owner plan")
+		for _, missing := range []bool{false, true} {
+			t.Run(fmt.Sprintf("missing task %t", missing), func(t *testing.T) {
+				pool := migratedPool(t)
+				engine := stepEngine(nil)
+				issue := stepRoot(t, pool, phase.Reviewing)
+				seedTasks(t, pool, issue.Key, issue.Generation,
+					planTask{id: "f1", partOf: "f", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"},
+						state: record.TaskRunning, place: stepPlace(2)})
+				var scope TaskScope
+				onTask(t, pool, engine, issue.Key, "f1", func(_ context.Context, _ pgx.Tx, s TaskScope) error {
+					scope = s
+					return nil
+				})
+				failed := &noticeOwnerPlanStore{Store: engine.store, err: readErr}
+				if missing {
+					failed.err = nil
+					failed.plan = &record.StoredPlan{Version: record.PlanVersion{Issue: issue.Key, Generation: issue.Generation}, Tasks: []record.PlanTask{{Task: "another"}}}
+				}
+				engine.store, engine.cfg.ReviewRoundCap = failed, 1
+				err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+					return engine.recordRound(ctx, tx, scope.issue, scope.walk, nil, nil)
+				})
+				if missing {
+					if err == nil || !strings.Contains(err.Error(), "task f1") || !strings.Contains(err.Error(), "no such task") {
+						t.Errorf("the cap with a missing task returned %v, want the missing-task error", err)
+					}
+				} else if !errors.Is(err, readErr) {
+					t.Errorf("the cap returned %v, want the plan-read error %v", err, readErr)
+				}
+				if got := issueOutboxOf(t, pool, issue.Key, string(record.OutboxKindNotice)); len(got) != 0 {
+					t.Errorf("the failed owner read queued %d notices, want the whole transaction rolled back", len(got))
+				}
+				if got := messageBodies(t, pool); len(got) != 0 {
+					t.Errorf("the failed owner read posted %q, want no issue message", got)
+				}
+			})
+		}
+	})
+}
+
+// issueNotices is each notice the outbox of key holds, in the order written.
+func issueNotices(t *testing.T, pool *pgxpool.Pool, key string) []record.Notice {
+	t.Helper()
+	var notices []record.Notice
+	for _, row := range issueOutboxOf(t, pool, key, string(record.OutboxKindNotice)) {
+		payload, err := record.DecodeOutboxPayload(record.OutboxRow{ID: row.id, Issue: key, Kind: record.OutboxKindNotice, Payload: row.payload})
+		if err != nil {
+			t.Fatal(err)
+		}
+		notices = append(notices, payload.(record.Notice))
+	}
+	return notices
+}
+
+// noticeOwnerPlanStore fails only the owner lookup of a producer whose scope was already read.
+// Counts and outbox writes still use PostgreSQL, so a returned error must roll them back together.
+type noticeOwnerPlanStore struct {
+	record.Store
+	plan *record.StoredPlan
+	err  error
+}
+
+func (s *noticeOwnerPlanStore) Plan(context.Context, pgx.Tx, string, uint64) (*record.StoredPlan, error) {
+	return s.plan, s.err
+}
+
+// testerAlone is task id, a part of parent ("" for a task of the top level), running its one step,
+// the tester's: no step before it can take back the work of a failed test (returnTarget).
+func testerAlone(id, parent string) planTask {
+	return planTask{id: id, partOf: parent, steps: []string{"tester"}, agents: []claim.Agent{"tester"},
+		state: record.TaskRunning, place: stepPlace(1)}
+}
+
+// assertOneNotice fails unless want is the one notice key's outbox holds, and the controller has
+// no copy of it.
+func assertOneNotice(t *testing.T, pool *pgxpool.Pool, key string, want record.Notice) {
+	t.Helper()
+	if got := issueNotices(t, pool, key); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+		t.Errorf("the notices of %s = %+v, want the one %+v", key, got, want)
+	}
+	if got := controllerNoticesOn(t, pool, key); len(got) != 0 {
+		t.Errorf("the controller received %v, want no copy of the task-stopped notice", got)
+	}
+}
+
+// stoppedPartRecipients is each task the stop tests stop, with the sub-owner whose claim the
+// task-stopped notice names: siblings share their parent's sub-owner, a nested part reaches its
+// immediate parent's, a part of another task that task's alone, and a task of the top level, the
+// task default among them, names none.
+var stoppedPartRecipients = []struct {
+	name, task, parent string
+	owner              claim.Agent
+}{
+	{name: "first sibling", task: "f1", parent: "f", owner: "sub-owner-f"},
+	{name: "second sibling", task: "f2", parent: "f", owner: "sub-owner-f"},
+	{name: "nested part", task: "f1a", parent: "f1", owner: "sub-owner-f1"},
+	{name: "another parents part", task: "g1", parent: "g", owner: "sub-owner-g"},
+	{name: "top-level task", task: "top"},
+	{name: "default task", task: defaultTask},
+}
+
+// seedStoppedPartPlan writes the plan of issue the stop tests stop recipient in: tasks f and g with
+// sub-owners, a's step 2 running beside it, so the stop holds no issue, the sibling parts of f that
+// are not the recipient, and the recipient running its tester alone (testerAlone).
+func seedStoppedPartPlan(t *testing.T, pool *pgxpool.Pool, issue record.Issue, task, parent string) {
+	t.Helper()
+	tasks := []planTask{
+		{id: "f", owner: "architect", state: record.TaskWaiting},
+		{id: "g", owner: "planner", state: record.TaskWaiting},
+		{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
+	}
+	for _, sibling := range []string{"f1", "f2"} {
+		if sibling == task {
+			continue
+		}
+		part := planTask{id: sibling, partOf: "f", state: record.TaskWaiting}
+		if sibling == parent {
+			part.owner = "architect"
+		}
+		tasks = append(tasks, part)
+	}
+	seedTasks(t, pool, issue.Key, issue.Generation, append(tasks, testerAlone(task, parent))...)
+}
+
+// The task-stopped notice of a stopped part goes to its task's sub-owner, from each of the two
+// stops that write it: the owner's stop_task, and a failed step with no earlier step of the type
+// implementation to take its work back (stopUnreturned). The owner is read after the stop, from
+// the task's stored row, which the stop has written stopped: the issue's running steps
+// (record.Issue.Running) then hold none of the task. Siblings share their parent's sub-owner, a
+// nested part reaches its immediate parent's sub-owner, and a part of another task reaches that
+// task's sub-owner alone. A task of the top level, the task default among them, leaves To empty
+// for the delivery-time owner walk, and so does the stop of a run with no plan rows before its
+// first step, the one stop such a run takes. Each notice keeps its kind, role, phase, reason and
+// caller (StoppedBy), the stopped task's row keeps its reason, each other task goes on, and the
+// controller receives no copy. A failed read of the owner, or a plan that no longer holds the
+// task, fails the stop, and the stop and its notice roll back together.
+//
+// The fault it catches is a stopped part told to the issue's architect, or an owner read that
+// fails and leaves the stop written. Its control is both stops calling notice directly: each
+// part's To is empty, and each stop whose owner read fails commits.
+func TestStoppedPartNoticesReachItsStoredOwner(t *testing.T) {
+	t.Parallel()
+	producers := []struct {
+		name string
+		// stop stops task of issue, failing the test where the stop fails, and answers the reason
+		// the task's row keeps and the notice the stop writes, its To left empty.
+		stop func(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue, task string) (string, record.Notice)
+		// attempt makes the same stop in a transaction of its own and answers its error.
+		attempt func(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue, task string) error
+	}{
+		{
+			name: "the owner's stop",
+			stop: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue, task string) (string, record.Notice) {
+				t.Helper()
+				fact := ownersStop(t, issue, task)
+				mustTake(t, "the owner's stop of task "+task, applyFacts(t, pool, engine)("stop-"+task, fact))
+				why := fmt.Sprintf("task %s of %s was stopped by its owner", task, issue.Key)
+				return why, record.Notice{Kind: "task-stopped", Role: claim.RoleTester, Phase: phase.Testing, StoppedBy: fact.By,
+					Reason: why + ", the architect " + string(fact.By)}
+			},
+			attempt: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue, task string) error {
+				_, err := intake.ApplyFact(t.Context(), pool, "api", "stop-"+task, ownersStop(t, issue, task), engine, admissionStub{})
+				return err
+			},
+		},
+		{
+			name: "a failed step with no implementation before it",
+			stop: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue, task string) (string, record.Notice) {
+				t.Helper()
+				taskMoves(t, pool, engine, issue.Key, task, TriggerTesterFailed, "")
+				why := "step 1 (tester) failed and no earlier step of the type implementation can take the work"
+				return why, record.Notice{Kind: "task-stopped", Role: claim.RoleTester, Phase: phase.Testing,
+					Reason: fmt.Sprintf("task %s of %s was stopped: %s", task, issue.Key, why)}
+			},
+			attempt: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue, task string) error {
+				return onTaskAttempt(t, pool, engine, issue.Key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+					return engine.transition(ctx, tx, s, TriggerTesterFailed, record.TaskPlace{}, record.PhaseRow{}, nil, "")
+				})
+			},
+		},
+	}
+
+	for _, recipient := range stoppedPartRecipients {
+		t.Run(recipient.name, func(t *testing.T) {
+			for _, producer := range producers {
+				t.Run(producer.name, func(t *testing.T) {
+					pool := migratedPool(t)
+					engine := stepEngine(nil)
+					stepRoot(t, pool, phase.Implementing)
+					issue := stepChild(t, pool, "LEGION-209", phase.Testing, nil)
+					seedStoppedPartPlan(t, pool, issue, recipient.task, recipient.parent)
+
+					why, want := producer.stop(t, pool, engine, issue, recipient.task)
+
+					after := tasksOf(t, pool, engine, issue.Key)
+					assertTask(t, after, recipient.task, record.TaskStopped, stepPlace(1))
+					if got := after[recipient.task].StoppedReason; got != why {
+						t.Errorf("task %s is stopped for %q, want %q", recipient.task, got, why)
+					}
+					assertRuns(t, after, "a", stepPlace(2))
+					// The stopped task runs no step, so only its stored row names its owner.
+					running := issueOf(t, pool, engine, issue.Key).Running
+					if slices.ContainsFunc(running, func(step record.RunningStep) bool { return step.Task == recipient.task }) {
+						t.Errorf("the running steps of %s after the stop = %+v, want none of the stopped task %s", issue.Key, running, recipient.task)
+					}
+					if recipient.owner != "" {
+						want.To = agentClaim(t, issue.Key, recipient.owner)
+					}
+					assertOneNotice(t, pool, issue.Key, want)
+				})
+			}
+		})
+	}
+
+	// A run with no plan rows takes a stop only before its first step: the stop settles the plan
+	// that step would walk, here the project's default steps, and stops their task default, whose
+	// owner is the architect the issue's notices reach. The notice names admitted and that
+	// architect's role, as every stop before a first step does.
+	t.Run("default without plan rows", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := stepEngine(nil)
+		stepRoot(t, pool, phase.Implementing)
+		issue := stepChild(t, pool, "LEGION-209", phase.Admitted, nil)
+		fact := ownersStop(t, issue, defaultTask)
+		mustTake(t, "the owner's stop of task default", applyFacts(t, pool, engine)("stop-default", fact))
+
+		why := fmt.Sprintf("task %s of %s was stopped by its owner", defaultTask, issue.Key)
+		after := tasksOf(t, pool, engine, issue.Key)
+		assertTask(t, after, defaultTask, record.TaskStopped, record.TaskPlace{})
+		if got := after[defaultTask].StoppedReason; got != why {
+			t.Errorf("task default is stopped for %q, want %q", got, why)
+		}
+		held := issueOf(t, pool, engine, issue.Key)
+		if held.Phase != phase.Held || held.Hold == nil || held.Hold.From != phase.Admitted || !record.HeldFor(held, record.HoldTaskStopped) {
+			t.Errorf("%s after the stop stands in %s with hold %+v, want held from admitted for its stopped task", issue.Key, held.Phase, held.Hold)
+		}
+		assertOneNotice(t, pool, issue.Key, record.Notice{Kind: "task-stopped", Role: claim.RoleArchitect, Phase: phase.Admitted, StoppedBy: fact.By,
+			Reason: why + ", the architect " + string(fact.By)})
+	})
+
+	// f1 is the one task that runs, so its stop holds the issue. The owner read between that hold
+	// and the stop's notice reads the plan through stoppedOwnerPlanStore.
+	t.Run("a failed owner read rolls the stop back with its notice", func(t *testing.T) {
+		for _, producer := range producers {
+			assertStopRollsBackOnAFailedOwnerRead(t, producer.name, producer.attempt)
+		}
+	})
+}
+
+// The task-stopped notice of a task stopped for a role the deployment no longer defines goes to
+// the stopped task's owner, from each of the two writers of that stop: the stop of the task at its
+// lost step (stopLostRole), and the stop a person's todo keeps on a root held for that task
+// (keepLostStop). The owner is read after the stop, from the task's stored row (noticeOwner):
+// siblings share their parent's sub-owner, a nested part reaches its immediate parent's, a part of
+// another task that task's alone, and a task of the top level, the task default among them, leaves
+// To empty for the delivery-time owner walk. Each notice keeps the kind, the lost role, the place
+// the copy stands at and the reason that names the step and the role, the stopped task's row keeps
+// that reason, each other task goes on, and the controller receives no copy. A failed read of the
+// owner, or a plan that no longer holds the task, fails the stop, and the stop, the status write a
+// kept stop queues and the notice roll back together.
+//
+// The fault it catches is a part stopped for its lost role told to the issue's architect, or an
+// owner read that fails and leaves the stop written. Its control is both writers calling notice
+// directly: each part's To is empty, and each stop whose owner read fails commits.
+func TestLostRoleStopNoticesReachTheStoppedTasksOwner(t *testing.T) {
+	t.Parallel()
+	const why = "step 1 names the role tester, which the deployment no longer defines"
+	producers := []struct {
+		name string
+		stop func(ctx context.Context, tx pgx.Tx, engine *Engine, s TaskScope) error
+	}{
+		{name: "the stop at the lost step", stop: func(ctx context.Context, tx pgx.Tx, engine *Engine, s TaskScope) error {
+			return engine.stopLostRole(ctx, tx, s, stepPlace(1), stepStopped)
+		}},
+		{name: "the stop a todo keeps", stop: func(ctx context.Context, tx pgx.Tx, engine *Engine, s TaskScope) error {
+			return engine.keepLostStop(ctx, tx, s, stepPlace(1), personsTodo(s.issue.Key))
+		}},
+	}
+
+	for _, recipient := range stoppedPartRecipients {
+		t.Run(recipient.name, func(t *testing.T) {
+			for _, producer := range producers {
+				t.Run(producer.name, func(t *testing.T) {
+					pool := migratedPool(t)
+					engine := stepEngine(nil)
+					stepRoot(t, pool, phase.Implementing)
+					issue := stepChild(t, pool, "LEGION-209", phase.Testing, nil)
+					seedStoppedPartPlan(t, pool, issue, recipient.task, recipient.parent)
+
+					var standing phase.Phase
+					onTask(t, pool, engine, issue.Key, recipient.task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+						standing = record.StandsAt(s.issue)
+						return producer.stop(ctx, tx, engine, s)
+					})
+
+					after := tasksOf(t, pool, engine, issue.Key)
+					if got := after[recipient.task]; got.State != record.TaskStopped || got.StoppedReason != why {
+						t.Errorf("task %s after the stop = %s with %q, want stopped with %q", recipient.task, got.State, got.StoppedReason, why)
+					}
+					assertRuns(t, after, "a", stepPlace(2))
+					want := record.Notice{Kind: "task-stopped", Role: claim.RoleTester, Phase: standing,
+						Reason: fmt.Sprintf("task %s of %s was stopped: %s", recipient.task, issue.Key, why)}
+					if recipient.owner != "" {
+						want.To = agentClaim(t, issue.Key, recipient.owner)
+					}
+					assertOneNotice(t, pool, issue.Key, want)
+				})
+			}
+		})
+	}
+
+	// f1 is the one task that runs, so its stop holds the issue. The owner read between that hold
+	// and the stop's notice reads the plan through stoppedOwnerPlanStore.
+	t.Run("a failed owner read rolls the stop back with its notice", func(t *testing.T) {
+		for _, producer := range producers {
+			assertStopRollsBackOnAFailedOwnerRead(t, producer.name, func(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue, task string) error {
+				return onTaskAttempt(t, pool, engine, issue.Key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+					return producer.stop(ctx, tx, engine, s)
+				})
+			})
+		}
+	})
+}
+
+// onTaskAttempt runs act as onTask does, in one transaction of its own that opens and settles a
+// fact, on the scope of task of key, and answers act's error, or the transaction's, rather than
+// failing the test on it.
+func onTaskAttempt(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, act func(ctx context.Context, tx pgx.Tx, s TaskScope) error) error {
+	t.Helper()
+	return store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		ctx = engine.OpenFact(ctx)
+		stored, err := engine.store.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		s, err := engine.scopeOf(ctx, tx, *stored, task)
+		if err != nil {
+			return err
+		}
+		if err := act(ctx, tx, s); err != nil {
+			return err
+		}
+		return engine.SettleFact(ctx, tx)
+	})
+}
+
+// assertStopRollsBackOnAFailedOwnerRead seeds LEGION-209 in testing with task f, which names a
+// sub-owner, and its part f1 running its tester alone, the one task that runs, and makes the stop
+// attempt names of f1 while the owner read of its notice fails (stoppedOwnerPlanStore): with an
+// error of the read, and with a plan that holds no f1. Each attempt fails, the first with the
+// read's error and the second naming f1 as no task of the plan, and leaves the issue in testing
+// with no hold, no notice, no step stop and f1 running at its step.
+func assertStopRollsBackOnAFailedOwnerRead(t *testing.T, name string, attempt func(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue, task string) error) {
+	t.Helper()
+	readErr := errors.New("cannot read the stopped task's owner")
+	for _, missing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("%s, missing task %t", name, missing), func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := stepEngine(nil)
+			stepRoot(t, pool, phase.Implementing)
+			issue := stepChild(t, pool, "LEGION-209", phase.Testing, nil)
+			seedTasks(t, pool, issue.Key, issue.Generation, planTask{id: "f", owner: "architect", state: record.TaskWaiting}, testerAlone("f1", "f"))
+			bootBefore(t, pool, engine)
+			failed := &stoppedOwnerPlanStore{noticeOwnerPlanStore: noticeOwnerPlanStore{Store: engine.store, err: readErr}}
+			if missing {
+				failed.err = nil
+				failed.plan = &record.StoredPlan{Version: record.PlanVersion{Issue: issue.Key, Generation: issue.Generation}, Tasks: []record.PlanTask{{Task: "another"}}}
+			}
+			engine.store = failed
+			err := attempt(t, pool, engine, issue, "f1")
+			engine.store = failed.Store
+
+			if missing {
+				if err == nil || !strings.Contains(err.Error(), "task f1") || !strings.Contains(err.Error(), "no such task") {
+					t.Errorf("the stop with a missing task returned %v, want the missing-task error", err)
+				}
+			} else if !errors.Is(err, readErr) {
+				t.Errorf("the stop returned %v, want the owner-read error %v", err, readErr)
+			}
+			if now := issueOf(t, pool, engine, issue.Key); now.Phase != phase.Testing || now.Hold != nil {
+				t.Errorf("%s after the failed owner read stands in %s with hold %+v, want testing with no hold", issue.Key, now.Phase, now.Hold)
+			}
+			if got := issueOutboxOf(t, pool, issue.Key, string(record.OutboxKindNotice)); len(got) != 0 {
+				t.Errorf("the failed owner read queued %d notices, want the stop and its notice rolled back together", len(got))
+			}
+			if got := superviseRowsOf(t, pool, issue.Key, "step_stop"); len(got) != 0 {
+				t.Errorf("the failed owner read queued the step stops %+v, want none", got)
+			}
+			assertRuns(t, tasksOf(t, pool, engine, issue.Key), "f1", stepPlace(1))
+		})
+	}
+}
+
+// stoppedOwnerPlanStore gives noticeOwnerPlanStore's answer to the plan reads made while a stop
+// holds the issue for its stopped task and no notice is queued yet: the owner read of the stop's
+// notice, which comes after the stop's writes and before the notice. Every other read, the stop's
+// own and the fact's settle after the notice among them, uses PostgreSQL, so a stop that reads no
+// owner commits, and a stop whose owner read fails must roll back the rows it wrote.
+type stoppedOwnerPlanStore struct {
+	noticeOwnerPlanStore
+	noticed bool
+}
+
+func (s *stoppedOwnerPlanStore) Enqueue(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
+	if row.Kind == record.OutboxKindNotice {
+		s.noticed = true
+	}
+	return s.Store.Enqueue(ctx, tx, row)
+}
+
+func (s *stoppedOwnerPlanStore) Plan(ctx context.Context, tx pgx.Tx, key string, generation uint64) (*record.StoredPlan, error) {
+	issue, err := s.Issue(ctx, tx, key)
+	if err != nil {
+		return nil, err
+	}
+	if s.noticed || issue == nil || issue.Hold == nil || issue.Hold.Reason != record.HoldTaskStopped {
+		return s.Store.Plan(ctx, tx, key, generation)
+	}
+	return s.noticeOwnerPlanStore.Plan(ctx, tx, key, generation)
+}

@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// jjTools is testTools with a jj that first matches its arguments against arms, the arms of a sh
-// `case " $* " in`, each ending `;;`, and runs every command no arm ends as the real jj.
 func jjTools(t *testing.T, arms string) map[string]string {
 	t.Helper()
 	tools := testTools(t)
@@ -32,14 +30,10 @@ func jjTools(t *testing.T, arms string) map[string]string {
 	return tools
 }
 
-// recordCheckoutMarker is the sh line that writes to record whether `.jj/legion-checkout` exists
-// in the directory the command runs in: `present` or `absent`.
 func recordCheckoutMarker(record string) string {
 	return "  if [ -f .jj/" + checkoutMarkerFile + " ]; then printf 'present\\n' > '" + record + "'; else printf 'absent\\n' > '" + record + "'; fi\n"
 }
 
-// markerAtCheckoutTools is testTools with a jj that records at `sparse reset` whether
-// `.jj/legion-checkout` exists (recordCheckoutMarker), then checks out as the real jj does.
 func markerAtCheckoutTools(t *testing.T, record string) map[string]string {
 	t.Helper()
 	return jjTools(t, "*' sparse reset '*)\n"+recordCheckoutMarker(record)+";;\n")
@@ -53,8 +47,6 @@ func cutShortCheckoutTools(t *testing.T, record, partial string) map[string]stri
 	return jjTools(t, "*' sparse reset '*)\n"+recordCheckoutMarker(record)+"  cp -RP '"+partial+"/.' .\n  exit 137\n;;\n")
 }
 
-// readCheckoutRecord is what the jj of markerAtCheckoutTools or cutShortCheckoutTools recorded at
-// its `sparse reset`, failing the test when no `sparse reset` ran.
 func readCheckoutRecord(t *testing.T, record string) string {
 	t.Helper()
 	recorded, err := os.ReadFile(record)
@@ -64,7 +56,6 @@ func readCheckoutRecord(t *testing.T, record string) string {
 	return strings.TrimSpace(string(recorded))
 }
 
-// pushTreeFiles commits every path->content entry in files onto branch on the bare remote.
 func pushTreeFiles(t *testing.T, remote, branch string, files map[string]string) {
 	t.Helper()
 	scratch := t.TempDir()
@@ -85,9 +76,6 @@ func pushTreeFiles(t *testing.T, remote, branch string, files map[string]string)
 	runSetup(t, other, "git", "push", "--quiet", "origin", branch)
 }
 
-// R3-3: a tmux-runtime provision (FromGitHub) whose first checkout was cut short after writing
-// half of the tree and half of one file's bytes has its workspace removed and added again by the
-// next provision, which checks out the whole tree.
 func TestProvisionRedoesACheckoutThatWasCutShort(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -127,7 +115,6 @@ func TestProvisionRedoesACheckoutThatWasCutShort(t *testing.T) {
 		t.Errorf("the checkout stand-in recorded .jj/legion-checkout as %q, want present", got)
 	}
 
-	// Second provision with the real jj must remove the half-written workspace and check out whole.
 	working, err := Provision(context.Background(), run, req)
 	if err != nil {
 		t.Fatalf("second Provision: %v", err)
@@ -151,15 +138,8 @@ func TestProvisionRedoesACheckoutThatWasCutShort(t *testing.T) {
 	}
 }
 
-// markedCheckoutTree is the tree the marked-workspace tests push to main; half.txt is the file
-// whose first half a cut-short checkout leaves behind (requireCutShortCheckoutRedone).
 var markedCheckoutTree = map[string]string{"alpha.txt": "alpha content\n", "half.txt": "first half\nsecond half\n"}
 
-// requireCutShortCheckoutRedone provisions req's workspace, marked and holding no sparse pattern,
-// twice more on run. The first provision's checkout writes half of half.txt and is cut short
-// (cutShortCheckoutTools), and must find the marker there. The second, with the real jj, must
-// remove the workspace that checkout wrote into and add it again (workspace-reset), checking out
-// markedCheckoutTree whole and leaving no marker.
 func requireCutShortCheckoutRedone(t *testing.T, run *recordingRunner, req Request) {
 	t.Helper()
 	cutShortCheckout(t, run, req)
@@ -185,11 +165,6 @@ func requireCutShortCheckoutRedone(t *testing.T, run *recordingRunner, req Reque
 	}
 }
 
-// A freshly registered workspace is marked as soon as it is registered, before the provision's
-// configuration: a provision stopped between the registration and the checkout (here, its wait for
-// a checkout's place ends) leaves the workspace marked, so the next provision adds it again, marked,
-// for a checkout that is then cut short, and the one after that removes the workspace the cut-short
-// checkout wrote into (workspace-reset) and adds it again, checking out the whole tree.
 func TestProvisionMarksAWorkspaceAsSoonAsItIsRegistered(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -249,11 +224,6 @@ func TestProvisionMarksAWorkspaceWhoseRegistrationFailedAfterItsAdd(t *testing.T
 	requireCutShortCheckoutRedone(t, run, req)
 }
 
-// A provision that fails at the registration's last step, the `jj bookmark set` that puts the
-// bookmark of an issue whose branch GitHub does not have on the new workspace, leaves the workspace
-// registered and marked with no bookmark. The provision after it reports the workspace on that
-// bookmark (Workspace.Bookmark, workspace-init's last line), so it is there: on the workspace's
-// working-copy commit, where a first provision that did not fail puts it.
 func TestProvisionSetsTheBookmarkOfAWorkspaceWhoseRegistrationFailedAfterItsAdd(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -293,9 +263,6 @@ func failBookmarkSet(t *testing.T, run *recordingRunner, req Request) {
 	}
 }
 
-// stopAfterTheAdd provisions req's workspace with a jj whose `workspace add` adds the workspace and
-// then plants a FIFO at its creation record, so the provision stops where RecordCreated refuses the
-// FIFO: right after the add and the checkout marker, before the creation record and any bookmark.
 func stopAfterTheAdd(t *testing.T, run *recordingRunner, req Request, location Workspace) {
 	t.Helper()
 	record := filepath.Join(location.Dir, ".jj", createdFile)
@@ -308,9 +275,6 @@ func stopAfterTheAdd(t *testing.T, run *recordingRunner, req Request, location W
 	}
 }
 
-// stopping is a provision TestProvisionAddsAgainAWorkspaceWhoseProvisionStoppedBeforeItsCheckoutEnded
-// stops: its runner, its request and the workspace it provisions, and a directory outside that
-// workspace, holding precious.txt, which a stop may link to from inside the workspace.
 type stopping struct {
 	run      *recordingRunner
 	req      Request
@@ -318,7 +282,6 @@ type stopping struct {
 	outside  string
 }
 
-// stepNames is the name of each step that lines, a step clock's lines, ended, in order.
 func stepNames(lines []string) []string {
 	var names []string
 	for _, line := range lines {
@@ -330,10 +293,6 @@ func stepNames(lines []string) []string {
 	return names
 }
 
-// requireWholeTree fails the test unless working holds tree and nothing else, checked out and
-// unchanged: its sparse patterns are the whole tree (.), every entry below it but .jj and .git is a
-// regular file of tree with the content tree gives it, every file of tree is there, and jj finds
-// nothing changed.
 func requireWholeTree(t *testing.T, working Workspace, tree map[string]string) {
 	t.Helper()
 	if listed := strings.TrimSpace(runSetup(t, working.Dir, "jj", "sparse", "list", "-R", working.Dir)); listed != "." {
@@ -593,9 +552,6 @@ func TestProvisionAddsAgainAWorkspaceWhoseProvisionStoppedBeforeItsCheckoutEnded
 	}
 }
 
-// cutShortCheckout provisions req's workspace with a checkout cut short after writing the first
-// half of half.txt (cutShortCheckoutTools), so the workspace is left registered, marked and holding
-// no sparse pattern: the workspace a workspace-reset takes away.
 func cutShortCheckout(t *testing.T, run *recordingRunner, req Request) {
 	t.Helper()
 	partial := t.TempDir()
@@ -615,27 +571,6 @@ func cutShortCheckout(t *testing.T, run *recordingRunner, req Request) {
 	}
 }
 
-// workspace-reset can itself stop, on a failure or a kill, at each of its own steps, and a
-// provision stopped there must leave one after it that ends where a first provision ends. Each row
-// makes a real marked workspace whose checkout was cut short (cutShortCheckout), for an issue whose
-// branch GitHub has and for one GitHub has no branch of, whose bookmark the cut-short provision set
-// on the workspace's working-copy commit. It then has the next provision's real workspace-reset stop
-// at one of its own points, with a jj that fails one command:
-//   - at its jj bookmark delete, which only the issue with no branch reaches, before the rename:
-//     the workspace stays where it was, marked, with the bookmark on its working-copy commit;
-//   - at its jj workspace forget, after the bookmark's deletion and the rename aside: the directory
-//     is aside and the workspace still registered;
-//   - after the reset ended and before its directory aside is deleted (workspace-delete), at the
-//     registration's jj workspace add: the directory is aside and the workspace forgotten.
-//
-// The provision after the stop, with the real jj, deletes a directory left aside before it takes
-// the store lock (workspace-delete, its first step) and adds the workspace again, or resets the
-// workspace still marked (workspace-reset, then workspace-delete once the lock is let go). It ends
-// with the whole tree of GitHub's tip of the issue's branch, or of main for an issue with none,
-// checked out on that commit and unchanged, never on the old workspace's empty working-copy commit,
-// which is abandoned; with the issue's bookmark alone on the working-copy commit for an issue with
-// no branch, or on origin's tip tracking origin's; with its creation recorded no earlier than it
-// began; and with no marker and nothing left aside.
 func TestProvisionRecoversFromAStoppedWorkspaceReset(t *testing.T) {
 	t.Parallel()
 	// pushed is what pushRemoteBranch writes into the file it adds.
@@ -659,7 +594,6 @@ func TestProvisionRecoversFromAStoppedWorkspaceReset(t *testing.T) {
 	}
 	for _, branch := range []struct {
 		name string
-		// file is the file a commit on the issue's branch adds on GitHub; "" for no branch.
 		file string
 	}{
 		{"a branch on GitHub", "branch.txt"},
@@ -694,7 +628,6 @@ func TestProvisionRecoversFromAStoppedWorkspaceReset(t *testing.T) {
 					}
 				}
 
-				// The next provision, its workspace-reset stopped.
 				var stoppedSteps []string
 				stopped := req
 				stopped.Steps = NewSteps(newTestClock(), func(line string) { stoppedSteps = append(stoppedSteps, line) })
@@ -736,7 +669,6 @@ func TestProvisionRecoversFromAStoppedWorkspaceReset(t *testing.T) {
 					t.Fatalf("after the stop, bookmark %s is %+v, want it deleted, as the reset deletes it before its rename", location.Bookmark, rows.local)
 				}
 
-				// The provision after the stop, with the real jj.
 				var steps []string
 				retry := req
 				retry.Steps = NewSteps(newTestClock(), func(line string) { steps = append(steps, line) })
@@ -794,9 +726,6 @@ func TestProvisionRecoversFromAStoppedWorkspaceReset(t *testing.T) {
 	}
 }
 
-// R3-4: a workspace that Legion finished checking out leaves no `.jj/legion-checkout`. When an
-// agent later clears its sparse patterns and leaves an untracked file, the next provision writes
-// no marker, removes nothing (no workspace-reset) and keeps the untracked file.
 func TestProvisionKeepsTheFilesOfAWorkspaceItDidNotCheckOut(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -811,7 +740,6 @@ func TestProvisionKeepsTheFilesOfAWorkspaceItDidNotCheckOut(t *testing.T) {
 		t.Fatalf("after a finished checkout, .jj/legion-checkout lstat = %v, want ErrNotExist", err)
 	}
 
-	// An agent clears sparse patterns and writes an untracked file in the workspace.
 	runSetup(t, working.Dir, "jj", "sparse", "set", "--clear", "-R", working.Dir)
 	untracked := filepath.Join(working.Dir, "notes.txt")
 	const wantNotes = "agent notes\n"
@@ -869,7 +797,6 @@ func TestProvisionRemovesTheMarkerOfAFinishedCheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Provisioning the already-checked-out workspace must remove the leftover marker.
 	if _, err := Provision(context.Background(), run, req); err != nil {
 		t.Fatalf("second Provision: %v", err)
 	}
@@ -877,7 +804,6 @@ func TestProvisionRemovesTheMarkerOfAFinishedCheckout(t *testing.T) {
 		t.Errorf("after provisioning a checked-out workspace, .jj/legion-checkout lstat = %v, want ErrNotExist", err)
 	}
 
-	// An agent clears sparse patterns and writes an untracked file; the next provision keeps it.
 	runSetup(t, working.Dir, "jj", "sparse", "set", "--clear", "-R", working.Dir)
 	untracked := filepath.Join(working.Dir, "notes.txt")
 	const wantNotes = "keep me\n"
@@ -896,8 +822,6 @@ func TestProvisionRemovesTheMarkerOfAFinishedCheckout(t *testing.T) {
 	}
 }
 
-// The checkout marker's helpers refuse a symlinked `.jj`: none writes, reads or removes a marker
-// through it.
 func TestProvisionCheckoutMarkerHelpersRefuseALinkedJJ(t *testing.T) {
 	t.Parallel()
 	outside := t.TempDir()

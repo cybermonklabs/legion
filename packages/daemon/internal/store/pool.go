@@ -196,10 +196,11 @@ type Pool struct {
 	maxConns int
 	// factTurn holds the one turn this pool gives at a time to a fact (FactTurn).
 	factTurn chan struct{}
-	// log is where the pool's refusals (logRefusal) and Transact's lines about a commit over the
-	// pool (logOf) are written, and nil writes them to the process's default logger, as the
-	// daemon's are. A test that reads those lines gives its own pool a logger of its own, so it
-	// reads its own lines beside tests running in parallel.
+	// log is where the pool's refusals (logRefusal), Transact's lines about a commit over the
+	// pool (logOf) and the due read's line about a backstop it does not fire (DuePodBackstops) are
+	// written, and nil writes them to the process's default logger, as the daemon's are. A test
+	// that reads those lines gives its own pool a logger of its own, so it reads its own lines
+	// beside tests running in parallel.
 	log *slog.Logger
 	// refused is the calling stacks that logged a refusal on this pool (logRefusal).
 	refused refusalSites
@@ -360,10 +361,11 @@ func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comman
 }
 
 // acquire hands out one of the pool's connections to a caller that must run its own work on the
-// connection after its transaction ends and before the connection returns to the pool. Store.apply
-// is the one such caller: it resets the session of the connection that a migration ran on
-// (releaseMigrationConn). A transaction from BeginTx cannot serve it, because pgx returns that
-// transaction's connection to the pool as the transaction ends. acquire runs the guard first, as
+// connection outside a transaction, before the connection returns to the pool. It has two such
+// callers. Store.apply resets the session of the connection that a migration ran on
+// (releaseMigrationConn). TakeMergeReadSlot holds the merge read's session advisory lock on its
+// connection (MergeReadSlot). A transaction from BeginTx cannot serve either, because pgx returns
+// that transaction's connection to the pool as the transaction ends. acquire runs the guard first, as
 // every other way this pool hands out a connection does. Then it marks the caller as holding a
 // connection, as BeginTx does. The caller runs release only once the connection is back in the pool
 // or closed, so the guard sees the connection for as long as the caller holds it. release is never

@@ -292,7 +292,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 7, Branch: claim.IssueBranch(movedIssue),
 			HeadSHA: "a1", UpdatedAt: at(26)})
 	inTx(t, pool, func(tx pgx.Tx) {
-		pr, err := record.NewStore().PullRequest(ctx, tx, movedIssue)
+		pr, err := record.NewStore().MergePullRequest(ctx, tx, movedIssue)
 		if err != nil || pr == nil {
 			t.Fatalf("read the pull request of %s = %+v, %v", movedIssue, pr, err)
 		}
@@ -327,7 +327,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		intake.PullRequestChecks{Repo: "acme/widgets", Number: 7, HeadSHA: "a1", Generation: 1, Snapshot: "settled-a1",
 			CheckRuns: []record.AttemptRun{{Name: "unit", ID: 70}}, Failing: []string{}, Cancelled: []string{}})
 	inTx(t, pool, func(tx pgx.Tx) {
-		pr, err := record.NewStore().PullRequest(ctx, tx, movedIssue)
+		pr, err := record.NewStore().MergePullRequest(ctx, tx, movedIssue)
 		if err != nil || pr == nil {
 			t.Fatalf("read the pull request of %s = %+v, %v", movedIssue, pr, err)
 		}
@@ -359,7 +359,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		t.Helper()
 		var got record.PullRequest
 		inTx(t, pool, func(tx pgx.Tx) {
-			pr, err := record.NewStore().PullRequest(ctx, tx, movedIssue)
+			pr, err := record.NewStore().MergePullRequest(ctx, tx, movedIssue)
 			if err != nil || pr == nil {
 				t.Fatalf("read the pull request of %s = %+v, %v", movedIssue, pr, err)
 			}
@@ -668,7 +668,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the scope of %s's implementer: %v", issueKey, err)
 			}
-			if _, err := engine.StartPromotedWorker(fact, tx, s, claim.RoleImplementer, false); err != nil {
+			if _, err := engine.StartPromotedWorker(fact, tx, s, claim.RoleImplementer, false, nil); err != nil {
 				t.Fatalf("start the implementer of %s again: %v", issueKey, err)
 			}
 			if err := engine.SettleFact(fact, tx); err != nil {
@@ -809,7 +809,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 			t.Helper()
 			var got record.PullRequest
 			inTx(t, pool, func(tx pgx.Tx) {
-				pr, err := record.NewStore().PullRequest(ctx, tx, issueKey)
+				pr, err := record.NewStore().MergePullRequest(ctx, tx, issueKey)
 				if err != nil || pr == nil {
 					t.Fatalf("read the pull request of %s = %+v, %v", issueKey, pr, err)
 				}
@@ -1009,7 +1009,7 @@ func movedAtMigration(t *testing.T) string {
 // sources alone.
 func applyMovement(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler, source, eventID string, fact intake.Fact) {
 	t.Helper()
-	result, err := intake.ApplyFact(context.Background(), pool, source, eventID, fact, engine, admission)
+	result, err := applyRankedFact(t, context.Background(), pool, source, eventID, fact, engine, admission)
 	if err != nil {
 		t.Fatalf("ApplyFact %s: %v", eventID, err)
 	}

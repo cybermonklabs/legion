@@ -300,7 +300,7 @@ func TestANoticeGoesToTheClaimItNames(t *testing.T) {
 	// sub-owner of f, a claim a notice goes to (record.NoticeGoesTo) and no case's owner.
 	run := &record.StoredPlan{Version: record.PlanVersion{Issue: "LEGION-3", Generation: 1},
 		Tasks: []record.PlanTask{{Task: "f", OwnerRole: "architect"}, {Task: "f1", PartOf: "f"}}}
-	named, err := record.OwnerClaim(mustClaimToken(t, "LEGION-2", claim.RoleArchitect), run, "f1")
+	named, err := record.OwnerClaim(record.Issue{Key: "LEGION-3", Project: "legion", Tree: "LEGION-1"}, run, "f1")
 	if err != nil || named != "legion-legion-legion-3-sub-owner-f" || !record.NoticeGoesTo(named) {
 		t.Fatalf("the owner of the part f1 of task f of LEGION-3 = %q, %v; want the sub-owner of f, a claim a notice goes to", named, err)
 	}

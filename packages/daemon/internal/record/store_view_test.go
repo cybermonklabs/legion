@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -13,7 +14,7 @@ import (
 // A copy of an issue read for one of its tasks (Issue.ViewTask) stands in the phase of that task,
 // which is not the issue's, so the store refuses to write it: the workflow's putScope writes it, as
 // the issue, in the phase each of its tasks derives. The refusal names the task and writes nothing,
-// and the same issue read for no task is written as before.
+// and the same issue read for no task is written.
 //
 // The fault it catches is a write of a copy read for a task that skips the derivation, which
 // would leave the issue in one task's phase (its control: PutIssue without the refusal, which
@@ -28,9 +29,8 @@ func TestAWriteOfACopyReadForATaskIsRefused(t *testing.T) {
 	view := issue
 	view.ViewTask, view.Phase = "a", phase.Reviewing
 	err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return records.PutIssue(ctx, tx, view) })
-	want := "put issue LEGION-208: a copy read for task a is written by the workflow's putScope, which derives the issue's phase"
-	if err == nil || err.Error() != want {
-		t.Fatalf("the write of %s read for task a = %v, want the refusal %q", issue.Key, err, want)
+	if err == nil || !strings.Contains(err.Error(), issue.Key) || !strings.Contains(err.Error(), "task a") {
+		t.Fatalf("the write of %s read for task a = %v, want it refused, naming the issue and task a", issue.Key, err)
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		got, err := records.Issue(ctx, tx, issue.Key)

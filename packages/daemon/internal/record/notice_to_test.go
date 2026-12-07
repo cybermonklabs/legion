@@ -24,7 +24,7 @@ func TestANoticeKeepsTheClaimItNamesAndAControllerNoticeNone(t *testing.T) {
 	if !NoticeGoesTo(to) {
 		t.Fatalf("NoticeGoesTo(%s) = false, want an architect's claim taken", to)
 	}
-	subOwner, err := OwnerClaim(to, runOfTasks(PlanTask{Task: "f", OwnerRole: "architect"}, PlanTask{Task: "f1", PartOf: "f"}), "f1")
+	subOwner, err := OwnerClaim(ownerIssue, runOfTasks(PlanTask{Task: "f", OwnerRole: "architect"}, PlanTask{Task: "f1", PartOf: "f"}), "f1")
 	if err != nil || !NoticeGoesTo(subOwner) {
 		t.Fatalf("the owner of the part f1 of task f = %q, %v; want a claim a notice goes to", subOwner, err)
 	}

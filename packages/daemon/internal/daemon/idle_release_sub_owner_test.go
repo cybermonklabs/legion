@@ -59,9 +59,10 @@ func (r *idleRig) subOwner(t *testing.T, agent claim.Agent) *supervise.Machine {
 // message's wake (wakeReleased: the resume, then the start that carries the wake's task), resumes
 // that claim in its own session: the runtime resumes sub-owner-f's session file under
 // sub-owner-f's claim and sub-owner-g's under sub-owner-g's. The control is the mark keyed by role
-// that 20261128145836_release_suspends_claims replaced, with a wake's resume open for each role:
+// that 20261203182606_release_suspends_claims replaced, with a wake's resume open for each role:
 // the release records no claim of the role sub-owner, and the second claim's wake takes no resume
-// of its own, so the second claim is not resumed.
+// of its own, so the second claim is not resumed. Each stop names its claim as the release writes
+// it, the role's own claim by no name (record.SuperviseRequest.ClaimOf).
 func TestAReleaseResumesEachSuspendedClaimOfOneRole(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -75,9 +76,12 @@ func TestAReleaseResumesEachSuspendedClaimOfOneRole(t *testing.T) {
 	}
 	wantClaims := []string{string(rig.token), string(subOwners[0].Claim().Token), string(subOwners[1].Claim().Token)}
 	slices.Sort(wantClaims)
-	stops := claimsOfRows(t, rig, string(record.OutboxKindSupervise), "release")
-	gotStops := make([]string, 0, len(stops))
-	for _, token := range stops {
+	var gotStops []string
+	for _, stop := range outboxClaimRequests(t, rig.pool, rig.issue.Key, "release") {
+		token, err := stop.ClaimOf("legion", rig.issue.Key)
+		if err != nil {
+			t.Fatalf("the claim of the release's stop %+v: %v", stop, err)
+		}
 		gotStops = append(gotStops, string(token))
 	}
 	slices.Sort(gotStops)

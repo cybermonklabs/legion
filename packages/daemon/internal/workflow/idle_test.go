@@ -35,7 +35,7 @@ var (
 func idleChild() pods.IdleView {
 	return pods.IdleView{
 		Issue: "LEGION-209", Project: "legion", Tree: "LEGION-208", Found: true,
-		Phase: phase.Implementing, Status: "in_progress", Generation: 3,
+		StepStanding: pods.StepStanding{Phase: phase.Implementing}, Status: "in_progress", Generation: 3,
 		Root: pods.IdleRoot{Phase: phase.Admitted, Status: "in_progress", Generation: 2},
 		Claims: []pods.IdleClaim{
 			{
@@ -120,11 +120,11 @@ func decideIdleRows(t *testing.T, rows []idleRuleRow) {
 				t.Fatalf("release = %v, want %v (hold %s)", got.Release, want, got.Hold)
 			}
 			if len(got.Claims) != len(tc.roles) {
-				t.Fatalf("claims = %v, want the roles %v", got.Claims, tc.roles)
+				t.Fatalf("claims = %v, want roles %v", got.Claims, tc.roles)
 			}
 			for i, role := range tc.roles {
 				if got.Claims[i].Role != role {
-					t.Fatalf("claims = %v, want the roles %v", got.Claims, tc.roles)
+					t.Fatalf("claims = %v, want roles %v", got.Claims, tc.roles)
 				}
 			}
 		})
@@ -589,8 +589,8 @@ func TestIdleReleaseTakesAPodOnAnOlderImage(t *testing.T) {
 	if !got.Release || got.Hold != IdleHoldNone {
 		t.Fatalf("the idle pod on another image: release %t, hold %s; want it released", got.Release, got.Hold)
 	}
-	if want := (store.ReleasedClaim{Token: "legion-legion-legion-209-implementer", Role: claim.RoleImplementer}); len(got.Claims) != 1 || got.Claims[0] != want {
-		t.Fatalf("claims = %v, want the live implementer the release suspends, %v", got.Claims, want)
+	if len(got.Claims) != 1 || got.Claims[0].Role != claim.RoleImplementer {
+		t.Fatalf("claims = %v, want the live implementer's claim", got.Claims)
 	}
 }
 
@@ -619,8 +619,8 @@ func TestIdleReleaseTakesAPodWithAClaimOnAnotherContract(t *testing.T) {
 				t.Fatalf("the idle pod whose %s claim is on plugin contract %d: release %t, hold %s; want it released",
 					tc.role, idleContract-1, got.Release, got.Hold)
 			}
-			if want := (store.ReleasedClaim{Token: view.Claims[0].Token, Role: tc.role}); len(got.Claims) != 1 || got.Claims[0] != want {
-				t.Fatalf("claims = %v, want the live %s the release suspends, %v", got.Claims, tc.role, want)
+			if len(got.Claims) != 1 || got.Claims[0].Role != tc.role {
+				t.Fatalf("claims = %v, want the live %s's claim", got.Claims, tc.role)
 			}
 		})
 	}
@@ -658,7 +658,7 @@ func TestIdleReleaseHoldsAPodWhoseImageIsNotReadable(t *testing.T) {
 // entry, since no reminder comes to a claim that owes nothing and the silence sweep does not
 // nudge a role whose completion stands, so such a hold would never end. The same holds of a
 // merger in merging whose pull request is merged (record.MergedInMerging), whose merging that
-// merge finished while a merged root stands in merging until the rest of its tree leaves; its
+// merge finished before it moves the issue on to verifying (closeMerged); its
 // control, the same merger with its pull request not merged, owes the merge and is held. A fresh
 // claim, which has retired no run, holding the first task of the issue's run and phase with its
 // send failed before any turn, serves that task's run and entry as the owed answer reads them

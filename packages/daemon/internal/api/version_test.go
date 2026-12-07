@@ -65,27 +65,32 @@ func TestFailureCausesGolden(t *testing.T) {
 }
 
 // Below deploymentRolesContract a reader reads the `role` of a stranded claim, of a waiting wake
-// and of a pause stop with an enumeration of Legion's six roles, and the band of that contract
-// serves it the claims of claim.Roles alone (shaping.go's withoutDeploymentRoleClaims), whatever
-// roles the deployment defines. From that contract the three fields, and a registration's `role`,
-// take any role of the role grammar (claim.IsRole): the entry opens their rows there
-// (EnumeratedField.OpenFrom), and the six their rows hold below it are answers.go's floorRoles,
-// not claim.Roles. So claim.Roles must be those six, named here one by one: a role added
-// to claim.Roles would pass the band and reach a reader whose enumeration refuses the whole state
-// for it. And the band is held to them: a claim of each of the six is kept in each of the three
-// lists, and a claim of a role of the deployment is dropped from each.
+// and of a pause stop with an enumeration of Legion's six roles, the domain each of those three
+// rows holds below the entry (answers.go's claimRoles, wakeRoles and pauseStopRoles). The band of
+// that contract serves such a caller the claims of a role of that domain alone, whatever roles
+// the deployment defines (shaping.go's withoutDeploymentRoleClaims): a claim of each role of the
+// row's domain is kept in each of the three lists, and a claim of a role of the deployment is
+// dropped from each.
 func TestEveryRoleAnOlderReaderIsServedIsOneItsEnumerationNames(t *testing.T) {
-	olderReaders := []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester,
-		claim.RoleReviewer, claim.RoleMerger}
-	if !slices.Equal(claim.Roles, olderReaders) {
-		t.Fatalf("claim.Roles = %v, want the six roles a reader below deploymentRolesContract enumerates, %v: "+
-			"withoutDeploymentRoleClaims keeps every role of claim.Roles, so a role added there is served to a reader "+
-			"that refuses the whole state for it; serve it down below the contract it arrives at", claim.Roles, olderReaders)
+	lists := []string{"strandedClaims", "wakesWaiting", "paused.waitsOn"}
+	domains := map[string][]claim.Role{}
+	for _, list := range lists {
+		field, held := fieldAt(EnumeratedFields(), AnswerState, list+".*.role")
+		if !held || len(field.Values) == 0 {
+			t.Fatalf("EnumeratedFields holds no domain of `%s.*.role` of the state answer (held: %t)", list, held)
+		}
+		for _, value := range field.Values {
+			domains[list] = append(domains[list], claim.Role(value.Value))
+		}
 	}
 	state := State{Paused: &PausedView{}}
-	for _, role := range append(slices.Clone(claim.Roles), "checker") {
+	for _, role := range append(slices.Clone(domains["strandedClaims"]), "checker") {
 		state.StrandedClaims = append(state.StrandedClaims, StrandedClaim{Issue: "LEGION-208", Role: role, State: "failed"})
+	}
+	for _, role := range append(slices.Clone(domains["wakesWaiting"]), "checker") {
 		state.WakesWaiting = append(state.WakesWaiting, WakeWaiting{Issue: "LEGION-208", Role: role, Kind: "launch"})
+	}
+	for _, role := range append(slices.Clone(domains["paused.waitsOn"]), "checker") {
 		state.Paused.WaitsOn = append(state.Paused.WaitsOn, PauseStopView{Issue: "LEGION-208", Role: role})
 	}
 	served, moved := withoutDeploymentRoleClaims(state)
@@ -102,10 +107,10 @@ func TestEveryRoleAnOlderReaderIsServedIsOneItsEnumerationNames(t *testing.T) {
 	for _, stop := range served.Paused.WaitsOn {
 		kept["paused.waitsOn"] = append(kept["paused.waitsOn"], stop.Role)
 	}
-	for _, list := range []string{"strandedClaims", "wakesWaiting", "paused.waitsOn"} {
-		if !slices.Equal(kept[list], claim.Roles) {
-			t.Errorf("%s served below deploymentRolesContract names %v, want Legion's six %v and no role of the deployment",
-				list, kept[list], claim.Roles)
+	for _, list := range lists {
+		if !slices.Equal(kept[list], domains[list]) {
+			t.Errorf("%s served below deploymentRolesContract names %v, want the domain of its row below the entry, %v, "+
+				"and no role of the deployment", list, kept[list], domains[list])
 		}
 	}
 }

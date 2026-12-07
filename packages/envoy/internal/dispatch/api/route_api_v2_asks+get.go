@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/asks", Auth: authAny, Versions: onlyV2,
+		Read: readNoHistory, // Reads ask rows, optional source mapping and caller marks.
 		Description: "The asks of every project, filtered; with no filter, every open ask of every project the caller reads, " +
 			"whoever it waits on. state=open (the default; an open ask on an open issue or a project document), answered, " +
 			"resolved or all. project=<key>, repeatable, keeps those projects' asks. waiting_on=me (the person scope) or " +
@@ -37,8 +38,11 @@ var _ = declareRow(func(s *server) routeRow {
 		CrossProject: true,
 		Query:        askListV2Query{},
 		List:         v2AskList,
-		Shape:        routeShape{Status: http.StatusOK, Response: askListV2{}},
-		Authorities:  []authorityRule{askWaitingOnMeAuthority, askMarkAuthority},
+		Shape: routeShape{
+			Status: http.StatusOK, Response: askListV2{},
+			NoETag: "Its as_of is the read's statement_timestamp() (listAsksV2).",
+		},
+		Authorities: []authorityRule{askWaitingOnMeAuthority, askMarkAuthority},
 		Refusals: listRefusals(
 			actingSessionMismatchRefusal, assigneeNotSignedInRefusal, refPrefixAmbiguousRefusal,
 			apicode.Refusal{Condition: apicode.QuestionSourceWithoutDocument, Code: apicode.NotFound},

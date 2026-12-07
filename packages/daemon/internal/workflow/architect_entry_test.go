@@ -76,8 +76,7 @@ func architectStartOf(t *testing.T, pool *pgxpool.Pool, issue string) record.Sup
 // a resume's entry kept goes with that entry: a raise that names none clears it.
 //
 // The row is the architect's own: the entry of a phase worker of the same issue stands where it
-// was, because each raise writes only the row of the role it starts, at one above every row of
-// the issue, and the architect's claim is no worker's.
+// was, because the record counts the entries each role has been handed.
 func TestTheRootArchitectEntryIsRaisedWithItsTaskAndTheMomentItWasRaised(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -167,14 +166,13 @@ func TestOwedEntryReadsARootArchitectEntryAsItReadsAPhaseWorkers(t *testing.T) {
 			}
 
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				runs, err := record.NewStore().RoleRuns(t.Context(), tx, []record.RoleRunKey{
-					{Token: token, Issue: root.Key, Role: claim.RoleArchitect, Generation: root.Generation}})
+				runs, err := record.NewStore().RoleRuns(t.Context(), tx, []record.RoleRunKey{record.RunKey(token, root, claim.RoleArchitect)})
 				if err != nil {
 					return err
 				}
 				run := runs[token]
 				row := entryRow(t, pool, claim.RoleArchitect)
-				if owed := OwedEntry(run, root, row.Entry); owed != tc.owed {
+				if owed := OwedEntry(run, root, claim.RoleArchitect, row.Entry); owed != tc.owed {
 					t.Fatalf("the architect is owed = %t on the entry %d its row names, with claim %+v and %d queued rows; want owed = %t",
 						owed, row.Entry, run.Claim, len(run.Queued), tc.owed)
 				}
@@ -343,8 +341,7 @@ func TestAWakeStartRaisesNoArchitectEntryAndLeavesTheArchitectOwedItsWork(t *tes
 		if err != nil {
 			return err
 		}
-		runs, err := store.RoleRuns(t.Context(), tx, []record.RoleRunKey{
-			{Token: token, Issue: entryIssue, Role: claim.RoleArchitect, Generation: root.Generation}})
+		runs, err := store.RoleRuns(t.Context(), tx, []record.RoleRunKey{record.RunKey(token, *root, claim.RoleArchitect)})
 		if err != nil {
 			return err
 		}
@@ -352,7 +349,7 @@ func TestAWakeStartRaisesNoArchitectEntryAndLeavesTheArchitectOwedItsWork(t *tes
 		if run.Claim == nil || run.Claim.GivenEntry != seededEntry-1 {
 			t.Fatalf("the architect's claim after the wake = %+v, want it still given entry %d", run.Claim, seededEntry-1)
 		}
-		if !OwedEntry(run, *root, seededEntry) {
+		if !OwedEntry(run, *root, claim.RoleArchitect, seededEntry) {
 			t.Fatalf("the architect reads as holding entry %d's work after the wake, want it still owed: the wake's start carries no entry", seededEntry)
 		}
 		return nil

@@ -645,12 +645,11 @@ func tailnetServiceLiveness(h tailnetServiceHost) *corev1.ProbeArgs {
 	}
 }
 
-// tailnetPodSecurity is a Tailscale Service host pod's security context: one uid for every
-// container, set here and overridden by none. tailscaled writes its state and certificate cache
-// owner-only (feature/acme/certstore.go:77,132,161), and grants LocalAPI write access to a caller
-// of its own uid, so the advertiser, the preStop hook and any container that reads the cache must
-// run as the uid tailscaled runs as. The Tailscale image's containers default to root otherwise.
-func tailnetPodSecurity(uid int) *corev1.PodSecurityContextArgs {
+// restrictedPodSecurity is the pod half of the Kubernetes Pod Security Standards' restricted
+// profile, with one uid: every container runs as uid, user and group, never as root, under the
+// runtime's default seccomp profile. No container's own context overrides it. A pod whose
+// containers must share a uid, or whose image would run as root otherwise, says why at its uid.
+func restrictedPodSecurity(uid int) *corev1.PodSecurityContextArgs {
 	return &corev1.PodSecurityContextArgs{
 		RunAsUser:      pulumi.Int(uid),
 		RunAsGroup:     pulumi.Int(uid),
@@ -659,10 +658,9 @@ func tailnetPodSecurity(uid int) *corev1.PodSecurityContextArgs {
 	}
 }
 
-// tailnetContainerSecurity is every container's security context in such a pod: no privilege
-// escalation and every Linux capability dropped. tailscaled runs in userspace (TS_USERSPACE), so
-// it needs no capability and no tun device.
-func tailnetContainerSecurity() *corev1.SecurityContextArgs {
+// restrictedContainerSecurity is a container's half of that profile: no privilege escalation and
+// every Linux capability dropped.
+func restrictedContainerSecurity() *corev1.SecurityContextArgs {
 	return &corev1.SecurityContextArgs{
 		AllowPrivilegeEscalation: pulumi.Bool(false),
 		Capabilities:             &corev1.CapabilitiesArgs{Drop: pulumi.StringArray{pulumi.String("ALL")}},

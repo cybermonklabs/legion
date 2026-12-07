@@ -39,6 +39,12 @@ const spMergeLine = "`children merged: full test round`"
 // does (intake.ApplyFact).
 func spPass(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
+	spPassBeforeRank(t, pool, admission)
+	drainRank(t, pool, admission)
+}
+
+func spPassBeforeRank(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, admission)
 		if _, _, err := admission.promote(ctx, tx); err != nil {
@@ -297,27 +303,46 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 			t.Fatalf("starts of %s = %+v, want none", spParent, starts)
 		}
 		// The stopped worker's task of the phase goes with it, bounded by the entry the phase stood
-		// on, so the return's own start is never taken. The retirement names the claim the
-		// phase-ended message names, read once when the move was written: a row that named none
-		// would reach whichever agent works the role's step when it runs.
-		if ended[0].Claim == "" {
-			t.Fatalf("the phase-ended message %+v names no claim, want the stopped worker's", ended[0])
-		}
+		// on, so the return's own start is never taken.
 		retired := spRetired(t, pool, spParent)
-		if want := []record.SuperviseRequest{{Op: "retire_task", Tree: spParent, Role: claim.RoleImplementer, Claim: ended[0].Claim, Generation: 1,
+		if want := []record.SuperviseRequest{{Op: "retire_task", Tree: spParent, Role: claim.RoleImplementer, Generation: 1,
 			Phase: phase.Implementing, Entry: 3}}; !reflect.DeepEqual(retired, want) {
 			t.Fatalf("task retirements = %+v, want %+v", retired, want)
 		}
 		var held []record.HeldIssue
 		inTx(t, pool, func(tx pgx.Tx) {
-			var err error
-			if held, _, _, err = admission.tickRows(context.Background(), tx, func() (*passJudgement, error) { return admission.finalJudgement(context.Background(), tx) }); err != nil {
+			reading, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) { return admission.finalJudgement(context.Background(), tx) })
+			if err != nil {
 				t.Fatalf("read what is held: %v", err)
 			}
+			held = reading.held
 		})
 		want := record.HeldIssue{Issue: spParent, Reason: record.HeldAwaitingChildren, HeldBy: []string{spChild}}
 		if !slices.ContainsFunc(held, func(row record.HeldIssue) bool { return reflect.DeepEqual(row, want) }) {
 			t.Fatalf("the held list = %+v, want %+v: the held word names the open children", held, want)
+		}
+	})
+
+	// The worker of the implementer's step is the agent of a key, `…-tester`, whose claim the
+	// implementer's phases row names on the step: the stopped phase's task retires from that claim,
+	// which the retirement names since it is not the implementer's own token. A retirement naming
+	// none would reach the implementer's own claim, which holds no task of the phase.
+	t.Run("a keyed agent mid-phase has its task retired from its own claim", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 2)
+		keyed := roleToken(t, spParent, claim.RoleTester)
+		spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
+		seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
+		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: keyed, StepTask: "a", StepPlace: 1, Entry: 3,
+			EntryTask: "Continue LEGION-300. Issue: LEGION-300. Phase: implementing.", EntryRaisedAt: fixedNow.Add(-time.Hour)})
+		seedMirrorChild(t, pool, spChild, "backlog", spParent)
+
+		spPass(t, pool, admission)
+
+		retired := spRetired(t, pool, spParent)
+		if want := []record.SuperviseRequest{{Op: "retire_task", Tree: spParent, Role: claim.RoleImplementer, Claim: keyed, Generation: 1,
+			Phase: phase.Implementing, Entry: 3}}; !reflect.DeepEqual(retired, want) {
+			t.Fatalf("task retirements = %+v, want %+v: the retirement names the claim that works the step", retired, want)
 		}
 	})
 }

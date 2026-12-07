@@ -204,12 +204,10 @@ type appendPlan struct {
 	last       persistence.Version
 }
 
-// queue adds one statement to the plan, with what to say when it fails.
 func (p *appendPlan) queue(what, sql string, args ...any) {
 	p.add(writeStatement{sql: sql, args: args, what: what})
 }
 
-// add adds a statement a builder made (pendingAuthorsStatement, updateOwedStatement).
 func (p *appendPlan) add(statement writeStatement) {
 	p.statements = append(p.statements, statement)
 }
@@ -341,7 +339,6 @@ type writeStatement struct {
 	what string
 }
 
-// exec runs the statement in tx.
 func (s writeStatement) exec(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, s.sql, s.args...); err != nil {
 		return fmt.Errorf("%s: %w", s.what, err)
@@ -349,13 +346,10 @@ func (s writeStatement) exec(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// write puts the statement on tx's write phase, so a transaction whose writes are queued runs it
-// in its own batch (writeExec), and one whose writes are not runs it at once.
 func (s writeStatement) write(ctx context.Context, tx pgx.Tx) error {
 	return writeExec(ctx, tx, s.what, s.sql, s.args...)
 }
 
-// queueWrite queues the statement on a write phase's batch, for a caller already building one.
 func (s writeStatement) queueWrite(b *store.WriteBatch) {
 	b.Queue(s.what, s.sql, s.args...)
 }

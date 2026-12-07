@@ -19,7 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 )
 
 // plannerClaim and implementerClaim are two role claims of one issue, as the Legion daemon spells
@@ -189,8 +189,8 @@ func TestALaterEnrollmentOfTheSameClaimReadsAndCancels(t *testing.T) {
 }
 
 // TestAnotherClaimOfTheSameServiceCannotCancel: the claim, not the service, is whose a pod's
-// request is, so another agent's claim of the same issue under the same launcher is refused
-// NOT_YOURS on both routes and the request is still pending for its own claim.
+// request is, so another role of the same issue under the same launcher is refused NOT_YOURS on
+// both routes and the request is still pending for its own claim.
 func TestAnotherClaimOfTheSameServiceCannotCancel(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -235,7 +235,7 @@ func TestAnotherVMOfTheSameServiceCannotReadTheRequest(t *testing.T) {
 	t.Parallel()
 	var enrollments *enroll.Service
 	ts := newTestServerWith(t, func(d *api.Deps) {
-		d.Enroll.VMServicesByAccount = map[string]string{vmAccount: vmFleet}
+		d.Enroll.Policy = fleetPolicy(t, map[string]string{vmAccount: vmFleet})
 		enrollments = d.Enroll
 	})
 	machine := func(instance string) launcherLogin {
@@ -244,9 +244,10 @@ func TestAnotherVMOfTheSameServiceCannotReadTheRequest(t *testing.T) {
 		thumbprint := thumbprintOf(t, key)
 		expires := time.Now().Add(time.Hour)
 		id, err := enrollments.IssueTokenLogin(context.Background(), enroll.TokenLogin{
-			Subject: exchange.MachineSubject(exchange.GoogleIdentity{Account: vmAccount, Compute: exchange.ComputeEngine{
+			Subject: google.MachineSubject(google.Identity{Account: vmAccount, Compute: google.ComputeEngine{
 				Project: "example-project", Zone: "example-zone-a", Instance: instance, InstanceID: instance,
 			}}, thumbprint),
+
 			Service: vmFleet, Host: "example-project/example-zone-a/" + instance,
 			TokenExpires: expires, Thumbprint: thumbprint, JWK: json.RawMessage(`{"kty":"EC"}`), Expires: expires,
 		})
@@ -348,13 +349,13 @@ func TestARequestOfAnEnrollmentWithNoOwnerIsItsAlone(t *testing.T) {
 	ts.wantCancelled(t, asker, created.RequestID)
 }
 
-// TestTwoSlotsOfAPodThatStatesNoClaimCannotReadOrCancelEachOther: every process of an issue pod
-// enrols under the pod's one uid, each in a slot of its own (<agent>-g<generation>, the slot of
-// its claim's agent). A pod whose launcher states no claim, which is every pod while the broker
-// runs this code and the daemon does not yet send one, is its own pod's, and each slot of it is
-// its own slot's, so one process of the pod is refused NOT_YOURS on the other's request on both
-// routes, as each slot of a pod holds its own requests (docs/site/src/content/docs/broker/concepts.md).
-// A second enrollment of the same slot, the same process enrolled again, reads its slot's request.
+// TestTwoSlotsOfAPodThatStatesNoClaimCannotReadOrCancelEachOther: every role process of an issue
+// pod enrols under the pod's one uid, each in a slot of its own (<role>-g<generation>). A pod
+// whose launcher states no claim, which is every pod while the broker runs this code and the
+// daemon does not yet send one, is its own pod's, and each slot of it is its own slot's, so one
+// role of the pod is refused NOT_YOURS on the other's request on both routes, as each slot of a
+// pod holds its own requests (docs/site/src/content/docs/broker/concepts.md). A second
+// enrollment of the same slot, the role process enrolled again, reads its slot's request.
 func TestTwoSlotsOfAPodThatStatesNoClaimCannotReadOrCancelEachOther(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

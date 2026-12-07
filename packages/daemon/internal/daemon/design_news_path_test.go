@@ -185,7 +185,7 @@ func (r *newsPathRig) member(m pathMember, i int) {
 // told raises issue's audience row to version of the spec, writing the row where there is none. A
 // holder row it writes is the issue's own record (record.DesignTold.Agent ""), which each agent's
 // entry starts its own record from where its task ran no step of another agent before it
-// (record.Store.BaselineTold).
+// (record.Store.BaselineAgentTold).
 func (r *newsPathRig) told(issue string, audience record.DesignAudience, version int) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
@@ -203,16 +203,16 @@ func raisedTo(versions map[record.DesignStep]int) []record.NewsItem {
 	return items
 }
 
-// holderAgent is the agent of issue's running step (record.Issue.Running, RunningStep.Agent), held
-// or not, the first in task id order, and "" where it runs none: the agent whose record says what
-// issue's holder took.
+// holderAgent is the agent of issue's running step (record.Issue.Running, under the name of the
+// step's claim, RunningStep.RunsAsAgent), held or not, the first in task id order, and "" where it
+// runs none: the agent whose record says what issue's holder took.
 func (r *newsPathRig) holderAgent(issue string) claim.Agent {
 	r.t.Helper()
 	stands := readIssue(r.t, r.pool, issue)
 	if stands == nil || len(stands.Running) == 0 {
 		return ""
 	}
-	return stands.Running[0].Agent
+	return stands.Running[0].RunsAsAgent
 }
 
 // toldOf is issue's audience row as the record holds it, the zero row where there is none: for the
@@ -613,14 +613,8 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 		t.Fatalf("the reconcile after the move queued %d news-only starts of the reviewer, want none: its phase start carries the news", len(got))
 	}
 	starts := r.run(startOf(pathRoot, claim.RoleReviewer, false))
-	// The reviewer's start carries its row's entry, above every earlier row of the issue.
-	var others int64
-	if err := r.pool.QueryRow(r.ctx, `select coalesce(max(entry), 0) from phases where issue = $1 and role <> 'reviewer'`, pathRoot).Scan(&others); err != nil {
-		t.Fatalf("read the entries of %s's other rows: %v", pathRoot, err)
-	}
-	entry := rolePhaseRow(t, r.pool, pathRoot, claim.RoleReviewer).Entry
-	if len(starts) != 1 || entry <= others || starts[0].payload.(record.SuperviseRequest).Entry != entry {
-		t.Fatalf("the reviewer's start rows = %+v under a row at entry %d, want its one phase start above every other row's entry %d", starts, entry, others)
+	if len(starts) != 1 || starts[0].payload.(record.SuperviseRequest).Entry != 1 {
+		t.Fatalf("the reviewer's start rows = %+v, want its one phase start of entry 1", starts)
 	}
 	reviewer, reviewerConn := r.connect(pathRoot, claim.RoleReviewer)
 	sent := r.delivered(reviewer)
@@ -890,7 +884,7 @@ func TestTheMergersStartIsHeldUntilTheChangeSetOfItsNewsIsRecorded(t *testing.T)
 // oneDeliveryOfTheOpening is the condition of one delivery of the opening (workflow's
 // openingDelivery), for the holder of role on the rig's root, which is between turns on its
 // phase's task: a version that changes nothing of the work closed the gate, so the holder was told
-// "closed" by the role message, and a person then approved it. The version changes decision blocks
+// "closed" by the role message, and a person then approved it. The version changes ask blocks
 // alone, or, where unchanged, holds the same text as the one before it. The holder is owed the
 // opening and, of the work, nothing: so it gets exactly one delivery of the opening, the news task
 // leading with the opening sentence and saying that nothing its issue holds changed, and why, with
@@ -910,7 +904,7 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 		t.Fatalf("the %s holds %+v after its turn, want nothing: the case's own premise", role, got.Pending)
 	}
 
-	// A writer saves version 5, which changes decision blocks alone or nothing at all, and the gate
+	// A writer saves version 5, which changes ask blocks alone or nothing at all, and the gate
 	// closes: the holder is told so by its role message.
 	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
 	r.run(ofKind(record.OutboxKindRoleMessage))
@@ -946,7 +940,7 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 	if len(prompted) != 1 || prompted[0].DeliveryID != sent.ID {
 		t.Fatalf("the %s's prompts after the approval = %+v, want the news task, once", role, prompted)
 	}
-	why := "Version 5 of its spec document (artifact-800) differs from it only in decision blocks."
+	why := "Version 5 of its spec document (artifact-800) differs from it only in ask blocks."
 	if unchanged {
 		why = "Version 5 of its spec document (artifact-800) holds the same text as version 4."
 	}
@@ -967,7 +961,7 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 }
 
 // The reviewer's half of oneDeliveryOfTheOpening: a reviewer between turns on its review, told the
-// gate closed, gets the decision-only opening once, as the news task, and no role message.
+// gate closed, gets the ask-only opening once, as the news task, and no role message.
 func TestAReviewerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -978,7 +972,7 @@ func TestAReviewerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening(t *test
 }
 
 // The merger's half of oneDeliveryOfTheOpening: a merger waiting between turns, told the gate
-// closed, gets the decision-only opening that releases its merge once, by its news-only start, and
+// closed, gets the ask-only opening that releases its merge once, by its news-only start, and
 // no role_message row is written for it.
 func TestAMergerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening(t *testing.T) {
 	t.Parallel()

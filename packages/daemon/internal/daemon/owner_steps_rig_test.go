@@ -26,8 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -58,13 +56,17 @@ const (
 // on the first issue until on moves them.
 func newOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project) *ownerStepsRig {
 	t.Helper()
-	return newOwnerStepsRigOver(t, proof, dispatch, issues, project, nil)
+	r := seededOwnerStepsRig(t, proof, dispatch, issues, project, newStepRecordsGitHub(t))
+	r.boot()
+	r.registerArchitects()
+	return r
 }
 
-// newOwnerStepsRigOver is newOwnerStepsRig whose daemon runs, at every boot, the runtime over
-// builds over that boot's fake (stepRecordsRig.over), the fake itself where over is nil.
-func newOwnerStepsRigOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project,
-	over func(*fake.Runtime) runtime.Runtime) *ownerStepsRig {
+// seededOwnerStepsRig is newOwnerStepsRig up to the boot, with github the GitHub its daemon will
+// read: Dispatch holds the run's project and its issues, and the daemon's store holds each issue at
+// admitted (seedAdmitted). A rig that boots the daemon its own way (tasksRig) boots it and then
+// registers the architects (registerArchitects).
+func seededOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project, github *stepRecordsGitHub) *ownerStepsRig {
 	t.Helper()
 	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
 	// project, so the run's project is a short one of its own.
@@ -79,8 +81,8 @@ func newOwnerStepsRigOver(t *testing.T, proof liveProof, dispatch *scratchDispat
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &ownerStepsRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: dispatch, github: newStepRecordsGitHub(t),
-		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16), over: over}, specs: map[string]string{}}
+	r := &ownerStepsRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: dispatch, github: github,
+		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}, specs: map[string]string{}}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
@@ -104,13 +106,18 @@ func newOwnerStepsRigOver(t *testing.T, proof liveProof, dispatch *scratchDispat
 		r.on(created.Key)
 		r.seedAdmitted(created.Rank, created.LastSeq)
 	}
-	r.boot()
+	return r
+}
+
+// registerArchitects registers each tree's architect, whose launch the boot relaunched
+// (seedAdmitted), and moves the walk's steps to the first issue.
+func (r *ownerStepsRig) registerArchitects() {
+	r.t.Helper()
 	for _, issue := range r.issues {
 		r.on(issue.key)
 		r.worker(claim.RoleArchitect)
 	}
 	r.on(r.issues[0].key)
-	return r
 }
 
 // seedAdmitted records the walk's issue as the daemon holds a root its architect has just begun:
@@ -259,7 +266,8 @@ func stepPhase(t *testing.T, step string) phase.Phase {
 
 // walkSteps walks the task of the walk's issue through steps from its first, the issue standing in
 // the first already, each step's agent answering as answers says in the order the steps run
-// (answerPass where answers names nothing), then its retro and its merge to done. A failed step
+// (answerPass where answers names nothing), then its retro and its merge (merge): the pass of the
+// last step moves the issue into the phase after it on its run's line (lastStepInto). A failed step
 // returns the task to its implementer, as the walk returns it.
 func (r *ownerStepsRig) walkSteps(steps []string, answers ...stepAnswer) {
 	r.t.Helper()
@@ -269,7 +277,7 @@ func (r *ownerStepsRig) walkSteps(steps []string, answers ...stepAnswer) {
 			answer = answers[run]
 		}
 		step := steps[place]
-		next := phase.Retro
+		next := r.lastStepInto()
 		if answer == answerFail {
 			place = slices.Index(steps, "implementer")
 			next = phase.Implementing
@@ -305,7 +313,9 @@ func (r *ownerStepsRig) runStep(step string, answer stepAnswer, next phase.Phase
 		}
 		r.review(state, next)
 	case step == "acceptance:owner" && answer == answerPass:
-		r.signOff(r.key)
+		if into := r.signOff(r.key); into != next {
+			t.Fatalf("the architect's sign-off of %s moved it into %s, want %s", r.key, into, next)
+		}
 	default:
 		t.Fatalf("the walk has no answer %s for the step %s", answer, step)
 	}

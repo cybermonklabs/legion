@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 var (
@@ -59,6 +60,10 @@ type Call struct {
 	PodUID string
 	// Token is WorkspaceWork's claim.
 	Token claim.Token
+	// AllHeads is the scope requested of the pod's launcher.
+	AllHeads bool
+	// StartAt is StartAtBranch's bookmark, base, and merged head.
+	StartAt runtime.StartAt
 }
 
 // SpawnResult is one scripted answer to Spawn or Resume.
@@ -132,6 +137,7 @@ type Runtime struct {
 	keptVolumes  map[string]time.Time
 	sessions     map[claim.Token]string
 	work         map[string]runtime.WorkspaceWork
+	startedAt    runtime.StartedAt
 	holdReplace  func()
 	replaceNoPod bool
 	holdIssue    func()
@@ -269,6 +275,17 @@ func (r *Runtime) FailReconcileOrphans(err error) { r.fail("ReconcileOrphans", e
 // FailAdoptWorkingCopy makes every later AdoptWorkingCopy return err.
 func (r *Runtime) FailAdoptWorkingCopy(err error) { r.fail("AdoptWorkingCopy", err) }
 
+// FailStartAtBranch makes every later StartAtBranch return err; nil clears it.
+func (r *Runtime) FailStartAtBranch(err error) { r.fail("StartAtBranch", err) }
+
+// ScriptStartAtBranch makes every later StartAtBranch that does not fail answer started. Until a
+// test sets it, the answer is the zero StartedAt: nothing moved.
+func (r *Runtime) ScriptStartAtBranch(started runtime.StartedAt) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.startedAt = started
+}
+
 // FailCleanupTree makes every later CleanupTree return err; nil clears it.
 func (r *Runtime) FailCleanupTree(err error) { r.fail("CleanupTree", err) }
 
@@ -345,14 +362,6 @@ func (r *Runtime) ScriptIssuePod(issue, pod string) {
 	r.issuePods[issue] = pod
 }
 
-// ScriptIssuePodUnread makes every later IssuePod of issue answer read false, as the Sandbox
-// runtime answers an issue whose Sandbox it cannot read, until a ScriptIssuePod names it again.
-func (r *Runtime) ScriptIssuePodUnread(issue string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.issuePods, issue)
-}
-
 // ScriptKeptVolume makes every later IssueKeepsVolume of issue answer as the Sandbox runtime
 // answers an issue Sandbox that owns a kept volume, carries no reset mark, has the disk shape that
 // the configuration renders and was made at created: true for a since whose second is after
@@ -394,9 +403,9 @@ func (r *Runtime) LaunchSession(loc runtime.Locator) (string, bool) {
 }
 
 // ScriptWorkspaceWork makes every later WorkspaceWork and PodWorkspaceWork of issue answer work, as
-// the Sandbox runtime answers what the shim of a claim in the issue's pod, or the pod's launcher,
-// read: the claims and the launcher of a pod read the one workspace. An issue no call named holds
-// no work, which is the uninteresting case.
+// the Sandbox runtime answers what the shim of a role in the issue's pod, or the pod's launcher,
+// read: the roles and the launcher of a pod read the one workspace. An issue no call named holds no
+// work, which is the uninteresting case.
 func (r *Runtime) ScriptWorkspaceWork(issue string, work runtime.WorkspaceWork) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -420,8 +429,7 @@ func (r *Runtime) WorkspaceWork(_ context.Context, issue string, token claim.Tok
 
 // OnWorkspaceWork makes every later WorkspaceWork and PodWorkspaceWork run during first, before it
 // answers, with no lock of the fake held, so during may drive the daemon and the fake again: a test
-// starts a turn of a claim there, as a turn can start while the read runs in the pod. nil clears
-// it.
+// starts a turn of a role there, as a turn can start while the read runs in the pod. nil clears it.
 func (r *Runtime) OnWorkspaceWork(during func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -443,11 +451,11 @@ func (r *Runtime) reading() {
 // holds at the call (ScriptIssuePod, followed through the replacements the fake made), as the
 // Sandbox runtime names the pod its launcher read, error or not. An issue no ScriptIssuePod named
 // names no pod.
-func (r *Runtime) PodWorkspaceWork(_ context.Context, issue string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) PodWorkspaceWork(_ context.Context, issue string, allHeads bool) (runtime.WorkspaceWork, error) {
 	r.reading()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "PodWorkspaceWork", Issue: issue})
+	r.calls = append(r.calls, Call{Method: "PodWorkspaceWork", Issue: issue, AllHeads: allHeads})
 	pod := ""
 	if scripted, ok := r.issuePods[issue]; ok && scripted != "" {
 		if now, live := r.podNow(scripted); live {
@@ -808,6 +816,26 @@ func (r *Runtime) AdoptWorkingCopy(_ context.Context, loc runtime.Locator, id ru
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, Call{Method: "AdoptWorkingCopy", Locator: loc, Identity: id, Branch: branch})
 	return r.failures["AdoptWorkingCopy"]
+}
+
+// StartAtBranch records the start of the working copy at the branch the daemon asked for, and
+// answers what ScriptStartAtBranch scripted, or FailStartAtBranch's error. The fake runs no shim
+// and no jj: the start itself is the shim's, which its own tests run (internal/shim). It first holds
+// the start to the rule the wire holds the frame the daemon would send to
+// (shimwire.StartAtBranch.Validate): a malformed start, an empty merged head or one that is no
+// commit id among them, is a bug the fake names rather than a start it records, as the wire would.
+func (r *Runtime) StartAtBranch(_ context.Context, loc runtime.Locator, at runtime.StartAt) (runtime.StartedAt, error) {
+	frame := shimwire.StartAtBranch{ID: "fake", Bookmark: at.Bookmark, Base: at.Base, MergedHead: at.MergedHead, TimeoutMs: int(runtime.StartAtBranchTimeout.Milliseconds())}
+	if err := frame.Validate(); err != nil {
+		return runtime.StartedAt{}, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, Call{Method: "StartAtBranch", Locator: loc, StartAt: at})
+	if err := r.failures["StartAtBranch"]; err != nil {
+		return runtime.StartedAt{}, err
+	}
+	return r.startedAt, nil
 }
 
 func (r *Runtime) ProvisionsWorkspaces() bool {

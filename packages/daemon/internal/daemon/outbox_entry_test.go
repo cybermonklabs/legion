@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -128,7 +128,7 @@ func startPromoted(ctx context.Context, db store.TxPool, engine *workflow.Engine
 		if err != nil {
 			return err
 		}
-		if _, err := engine.StartPromotedWorker(ctx, tx, s, role, false); err != nil {
+		if _, err := engine.StartPromotedWorker(ctx, tx, s, role, false, nil); err != nil {
 			return err
 		}
 		return engine.SettleFact(ctx, tx)
@@ -387,9 +387,8 @@ func TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds(t 
 // A re-admission leaves the role's entry where it stood and takes the work of it away: the task
 // is the ended generation's and goes with that generation's handoffs
 // (workflow.Engine.ClearGeneration, which workflow's Adopt and ReenterChild run for each issue
-// they move), while the number stays, because it is one counter of the issue's phases rows
-// (workflow's enter), and nothing of a re-admission unhands one (record.PhaseRow.Entry and
-// EntryTask).
+// they move), while the number stays, because it counts the entries the role has been handed on
+// this issue and nothing of a re-admission unhands one (record.PhaseRow.Entry and EntryTask).
 //
 // What writes the work again is the promotion of the re-admitted tree's member
 // (workflow.Engine.StartPromotedWorker): it raises the entry, writes that entry's task beside the
@@ -531,21 +530,20 @@ func TestAHeldPhasesRetryReachesAWorkerThatFinishedTheEntrysTask(t *testing.T) {
 // the entry its phases row names of its own accord once that task is retired.
 //
 // The sequence is the record's. The implementer's completion hands testing to the tester, whose
-// phases row is raised to its first entry with that entry's task and whose claim takes it and
-// begins a turn on it. The promotion of a re-admitted tree's member then raises the next entry with
-// the phase's resume task (workflow.Engine.StartPromotedWorker): the runner holds that task back,
-// since the claim is working the first entry's (keepsStartTask), and records nothing, so the claim
-// stands below its row. Each entry is one above every entry of the issue's rows (workflow's
-// enter), so the case reads the two off the tester's phases row rather than counting them.
+// phases row is raised to entry 1 with that entry's task and whose claim takes it and begins a
+// turn on it. The promotion of a re-admitted tree's member then raises entry 2 with the phase's
+// resume task (workflow.Engine.StartPromotedWorker): the runner holds that task back, since the
+// claim is working entry 1's (keepsStartTask), and records nothing, so the claim stands below its
+// row.
 //
 // What the claim standing below its row then gives the worker is the rest of this case. The
-// tester's completion of the first entry is refused 409 HANDOFF_STALE_ENTRY with nothing
-// recorded, saying the task of the next entry, the entry the phase is on, is owed to this claim
-// and arrives by itself (intake.StaleEntry). The admission pass passes over the claim while that
-// task is still worked, and on the first pass after the turn ends and the delivery is retired it
-// sends the next entry's own task (admit's resumeSlottedWorkers, workflow's SendOwedEntry). The
-// worker takes that task, and the completion it reports in its turn is the one the daemon takes:
-// the issue moves to reviewing.
+// tester's completion of entry 1 is refused 409 HANDOFF_STALE_ENTRY with nothing recorded,
+// saying the task of entry 2, the entry the phase is on, is owed to this claim and arrives by
+// itself (intake.StaleEntry). The admission pass passes over the claim while that task
+// is still worked, and on the first pass after the turn ends and the delivery is retired it sends
+// entry 2's own task (admit's resumeSlottedWorkers, workflow's SendOwedEntry). The worker takes
+// that task, and the completion it reports in its turn is the one the daemon takes: the issue
+// moves to reviewing.
 //
 // The supervisor writes its claims to the rig's own database here rather than to the outbox
 // tests' in-memory claim store, because what the admission pass weighs against the phases row is
@@ -578,7 +576,6 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	if issue := readIssue(t, rig.pool, rig.issue.Key); issue.Phase != phase.Testing {
 		t.Fatalf("the issue stands at %s after the implementer's completion, want testing: the case's own premise", issue.Phase)
 	}
-	first := rolePhaseRow(t, rig.pool, rig.issue.Key, claim.RoleTester).Entry
 
 	tester, err := claim.NewToken("legion", rig.issue.Key, claim.RoleTester)
 	if err != nil {
@@ -621,8 +618,8 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 		}
 	}
 
-	// The tester takes the first entry's task and begins its turn on it.
-	run("the tester's start row of its first entry", testerStart(first))
+	// The tester takes entry 1's task and begins its turn on it.
+	run("the tester's start row of entry 1", testerStart(1))
 	machine, found := rig.sup.Machine(tester)
 	if !found {
 		t.Fatal("the tester's start row created no claim")
@@ -639,41 +636,37 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	testwait.Eventually(t, "the first entry's task to be acknowledged", func() bool {
+	testwait.Eventually(t, "entry 1's task to be acknowledged", func() bool {
 		p := machine.Claim().Pending
 		return p != nil && !p.DeliveredAt.IsZero()
 	})
 	worked := machine.Claim().Pending.ID
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester, DeliveryID: worked}); err != nil {
-		t.Fatalf("start the turn of the first entry's task: %v", err)
+		t.Fatalf("start the turn of entry 1's task: %v", err)
 	}
 
-	// The phase is handed out again while that turn runs: the next entry, with the phase's resume
-	// task, whose row the runner holds back because the claim is working the first entry's task.
+	// The phase is handed out again while that turn runs: entry 2, with the phase's resume task,
+	// whose row the runner holds back because the claim is working entry 1's task.
 	issue := readIssue(t, rig.pool, rig.issue.Key)
 	if err := startPromoted(ctx, rig.pool, engine, *issue, claim.RoleTester); err != nil {
 		t.Fatalf("raise the tester's second entry: %v", err)
 	}
-	next := rolePhaseRow(t, rig.pool, rig.issue.Key, claim.RoleTester).Entry
-	if next <= first {
-		t.Fatalf("the tester's phases row stands at entry %d after the promotion, want one above its first entry %d", next, first)
-	}
-	second := testerStart(next)
+	second := testerStart(2)
 	if !second.request.ResumeTask {
-		t.Fatalf("the start row of entry %d = %+v, want it marked as the phase's resume task", next, second.request)
+		t.Fatalf("the start row of entry 2 = %+v, want it marked as the phase's resume task", second.request)
 	}
-	run("the start row of the next entry", second)
+	run("the start row of entry 2", second)
 	machine.Wait()
-	if got := machine.Claim(); got.Pending == nil || got.Pending.ID != worked || got.Pending.Entry != first || got.GivenEntry != first {
-		t.Fatalf("the claim after the start row of entry %d = %+v, want it still working entry %d's delivery %s and given entry %d", next, got, first, worked, first)
+	if got := machine.Claim(); got.Pending == nil || got.Pending.ID != worked || got.Pending.Entry != 1 || got.GivenEntry != 1 {
+		t.Fatalf("the claim after the start row of entry 2 = %+v, want it still working entry 1's delivery %s and given entry 1", got, worked)
 	}
 	row := rolePhaseRow(t, rig.pool, rig.issue.Key, claim.RoleTester)
-	if given := givenEntry(); given != first || row.Entry != next || row.EntryTask != second.request.Task {
-		t.Fatalf("the record holds the tester's claim given entry %d under a phases row at entry %d carrying %q, want %d under %d carrying the promotion's task %q: the claim stands below its row, which is what the admission pass reads",
-			given, row.Entry, row.EntryTask, first, next, second.request.Task)
+	if given := givenEntry(); given != 1 || row.Entry != 2 || row.EntryTask != second.request.Task {
+		t.Fatalf("the record holds the tester's claim given entry %d under a phases row at entry %d carrying %q, want 1 under 2 carrying the promotion's task %q: the claim stands below its row, which is what the admission pass reads",
+			given, row.Entry, row.EntryTask, second.request.Task)
 	}
 
-	// The completion that turn reports is of the first entry, which the phase has moved past.
+	// The completion that turn reports is of entry 1, which the phase has moved past.
 	grants := credential.New(nil)
 	handoffs := &fleetHandoffs{handoffs: map[string]dispatch.Handoff{}}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
@@ -698,11 +691,11 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	}
 	status, refusal := complete(handoffs.write(rig.issue.Key, "test", machine.Claim().Session), 1)
 	if status != http.StatusConflict {
-		t.Fatalf("the completion of the first entry's task = %d %s, want 409: the phase was entered again, and this turn is on the entry before", status, refusal)
+		t.Fatalf("the completion of entry 1's task = %d %s, want 409: the phase was entered again, and this turn is on the entry before", status, refusal)
 	}
 	for _, want := range []string{
 		"HANDOFF_STALE_ENTRY",
-		fmt.Sprintf("this completion is of entry %d, not the phase's current entry %d", first, next),
+		"this completion is of entry 1, which is 1 behind the entry 2 the phase is on",
 		"nothing was recorded",
 		"The task of the entry the phase is on is owed to this claim, and the daemon sends it by itself",
 	} {
@@ -726,16 +719,16 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	// production, rather than refusing nothing on an unmarked context (INFRA-3169).
 	sweeper.applyEntrySweep(store.ForConcurrentWorker(ctx), time.Now())
 	if starts := testerStarts(); len(starts) != 0 {
-		t.Fatalf("the sweep wrote the tester %+v while its worker works the first entry's task, want nothing: the pass passes over a claim whose pending delivery is still worked", starts)
+		t.Fatalf("the sweep wrote the tester %+v while its worker works entry 1's task, want nothing: the pass passes over a claim whose pending delivery is still worked", starts)
 	}
 
 	// The turn ends, the delivery is retired, and the next pass sends the row's own entry's task.
 	endTurn(ctx, t, machine, tester)
-	if got := machine.Claim(); got.Pending != nil || got.GivenEntry != first || got.ServedEntry != first {
-		t.Fatalf("the claim after the turn = %+v, want its delivery retired, entry %d given and entry %d served", got, first, first)
+	if got := machine.Claim(); got.Pending != nil || got.GivenEntry != 1 || got.ServedEntry != 1 {
+		t.Fatalf("the claim after the turn = %+v, want its delivery retired, entry 1 given and entry 1 served", got)
 	}
 	sweeper.applyEntrySweep(store.ForConcurrentWorker(ctx), time.Now().Add(time.Second))
-	owed := testerStart(next)
+	owed := testerStart(2)
 	if owed.row.ID == second.row.ID || owed.request.Task != row.EntryTask {
 		t.Fatalf("the start the sweep wrote = row %d carrying %q, want a row of its own carrying the task the tester's phases row names (%q)",
 			owed.row.ID, owed.request.Task, row.EntryTask)
@@ -744,27 +737,225 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	// The worker is given that task and completes it, which is the completion the daemon takes.
 	run("the start row the sweep wrote", owed)
 	machine.Wait()
-	if got := machine.Claim(); got.Pending == nil || got.Pending.Entry != next || got.Pending.Task != row.EntryTask || got.GivenEntry != next {
-		t.Fatalf("the claim after the sweep's start row = %+v, want it queued entry %d's task and given entry %d", got, next, next)
+	if got := machine.Claim(); got.Pending == nil || got.Pending.Entry != 2 || got.Pending.Task != row.EntryTask || got.GivenEntry != 2 {
+		t.Fatalf("the claim after the sweep's start row = %+v, want it queued entry 2's task and given entry 2", got)
 	}
-	testwait.Eventually(t, "the next entry's task to be acknowledged", func() bool {
+	testwait.Eventually(t, "entry 2's task to be acknowledged", func() bool {
 		p := machine.Claim().Pending
 		return p != nil && !p.DeliveredAt.IsZero()
 	})
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester, DeliveryID: machine.Claim().Pending.ID}); err != nil {
-		t.Fatalf("start the turn of the next entry's task: %v", err)
+		t.Fatalf("start the turn of entry 2's task: %v", err)
 	}
-	// The next entry's task is work of its own, so the turn that works it writes a handoff record
-	// of its own, which is what the refusal told the worker to do.
+	// Entry 2's task is work of its own, so the turn that works it writes a handoff record of its
+	// own, which is what the refusal told the worker to do.
 	own := dispatch.Handoff{ID: "handoff-" + rig.issue.Key + "-test-v2", IssueKey: rig.issue.Key, Phase: "test",
 		Version: 2, Author: dispatch.HandoffAuthor{Kind: "session", ID: machine.Claim().Session}}
 	handoffs.mu.Lock()
 	handoffs.handoffs[own.ID] = own
 	handoffs.mu.Unlock()
 	if status, body := complete(own.ID, own.Version); status != http.StatusOK {
-		t.Fatalf("the completion of the next entry's task = %d %s, want 200: the worker's turn is on the entry its phases row names", status, body)
+		t.Fatalf("the completion of entry 2's task = %d %s, want 200: the worker's turn is on the entry its phases row names", status, body)
 	}
 	if got := readIssue(t, rig.pool, rig.issue.Key); got.Phase != phase.Reviewing {
-		t.Fatalf("the issue stands at %s after the completion of the next entry's task, want reviewing", got.Phase)
+		t.Fatalf("the issue stands at %s after the completion of entry 2's task, want reviewing", got.Phase)
 	}
+}
+
+// seedStartFenceTasks puts a at implementing (entry 4) and b at its own step (entry 3).
+// The issue's phase stays implementing. Each task has its own implementer and tester agents.
+func seedStartFenceTasks(t *testing.T, rig oneStartRig, bPosition int, bRole claim.Role) {
+	t.Helper()
+	issue := rig.issue.Key
+	ctx := t.Context()
+	records := record.NewStore()
+	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		v := record.PlanVersion{Issue: issue, Generation: 1, Version: 1, ArtifactID: "start-fence-plan",
+			Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, issue, claim.RoleArchitect), GivenAt: time.Now()}
+		var tasks []record.PlanTask
+		var steps []record.PlanStep
+		for _, task := range []string{"a", "b"} {
+			tasks = append(tasks, record.PlanTask{Issue: issue, Generation: 1, Task: task, PlanVersion: 1,
+				BlockText: "Work on " + task, State: record.TaskWaiting})
+			steps = append(steps,
+				record.PlanStep{Issue: issue, Generation: 1, Task: task, Position: 1, Role: "implementer", Type: "implementation", Agent: claim.Agent("impl-" + task)},
+				record.PlanStep{Issue: issue, Generation: 1, Task: task, Position: 2, Role: "tester", Type: "testing", Agent: claim.Agent("test-" + task)})
+		}
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		for _, found := range []struct {
+			task     string
+			role     claim.Role
+			position int
+			entry    int64
+		}{{"a", claim.RoleImplementer, 1, 4}, {"b", bRole, bPosition, 3}} {
+			if _, err := records.AssignTaskBranch(ctx, tx, issue, 1, found.task); err != nil {
+				return err
+			}
+			if err := records.MoveTask(ctx, tx, issue, 1, found.task, record.TaskPlace{Kind: record.PlaceStep, Position: found.position}, record.TaskRunning); err != nil {
+				return err
+			}
+			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue, Role: found.role,
+				StepTask: found.task, StepPlace: found.position, Entry: found.entry}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed two tasks for the start fence: %v", err)
+	}
+}
+
+func runTaskStart(t *testing.T, rig oneStartRig, task string, role claim.Role, agent claim.Role, at phase.Phase, entry int64) claim.Token {
+	t.Helper()
+	token := mustClaimToken(t, rig.issue.Key, agent)
+	row := mustOutboxRow(t, rig.issue.Key, record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree,
+		Role: role, Claim: token, Generation: 1, Phase: at, PlanTask: task, Entry: entry, Task: "Work on task " + task + "."}, time.Now())
+	if err := rig.runner.execute(t.Context(), row); err != nil {
+		t.Fatalf("execute %s start for task %s: %v", at, task, err)
+	}
+	return token
+}
+
+func assertTaskStart(t *testing.T, rig oneStartRig, token claim.Token, task string, entry int64) {
+	t.Helper()
+	machine, found := rig.sup.Machine(token)
+	if !found {
+		t.Fatalf("task %s's current start created no claim %s", task, token)
+	}
+	machine.Wait()
+	got := machine.Claim().Pending
+	if got == nil || got.PlanTask != task || got.Entry != entry {
+		t.Fatalf("task %s's current start queued %+v, want its task at entry %d", task, got, entry)
+	}
+}
+
+func TestTheOutboxFencesEachTaskAgainstItsOwnStepEntry(t *testing.T) {
+	t.Parallel()
+	rig := newOneStartRig(t)
+	seedStartFenceTasks(t, rig, 1, claim.RoleImplementer)
+
+	staleA := runTaskStart(t, rig, "a", claim.RoleImplementer, "impl-a", phase.Implementing, 3)
+	if _, found := rig.sup.Machine(staleA); found {
+		t.Fatal("task a's start at entry 3 created a claim after a moved to entry 4")
+	}
+	currentB := runTaskStart(t, rig, "b", claim.RoleImplementer, "impl-b", phase.Implementing, 3)
+	assertTaskStart(t, rig, currentB, "b", 3)
+}
+
+func TestTheOutboxFencesEachTaskAgainstItsOwnPhase(t *testing.T) {
+	t.Parallel()
+	rig := newOneStartRig(t)
+	seedStartFenceTasks(t, rig, 2, claim.RoleTester)
+	rig.sup.deps.PhaseHolds = (&workflowRuntime{pool: rig.pool, records: record.NewStore()}).phaseHolds
+
+	staleA := runTaskStart(t, rig, "a", claim.RoleTester, "test-a", phase.Testing, 3)
+	if _, found := rig.sup.Machine(staleA); found {
+		t.Fatal("task a's testing start created a claim while task a was implementing")
+	}
+	currentB := runTaskStart(t, rig, "b", claim.RoleTester, "test-b", phase.Testing, 3)
+	assertTaskStart(t, rig, currentB, "b", 3)
+}
+
+// Both tasks stand at testing, at entries 4 and 3. The parent waits for children on a's
+// testing start alone. Only b has a start row; a's start is held in its plan task.
+func seedStartWhileSiblingWaits(t *testing.T) (oneStartRig, entryStartRow, record.HeldStart) {
+	t.Helper()
+	rig := newOneStartRig(t)
+	seedStartFenceTasks(t, rig, 2, claim.RoleTester)
+	issue := *readIssue(t, rig.pool, rig.issue.Key)
+	now := time.Now()
+	held := record.HeldStart{Start: phase.Testing, Task: "Test a.", Reason: "a child is open"}
+	issue.Phase = phase.AwaitingChildren
+	issue.ChildrenWait = &record.ChildrenWait{Start: held.Start, Task: held.Task, Reason: held.Reason,
+		Since: now, Children: []string{"LEGION-210"}}
+	records := record.NewStore()
+	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.MoveTask(ctx, tx, issue.Key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+			return err
+		}
+		if err := records.SetHeldStart(ctx, tx, issue.Key, 1, "a", held); err != nil {
+			return err
+		}
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, StepTask: "a", StepPlace: 2, Entry: 4}); err != nil {
+			return err
+		}
+		if err := records.PutIssue(ctx, tx, issue); err != nil {
+			return err
+		}
+		return workflow.StartOrOwe(ctx, tx, records, issue.Key, record.SuperviseRequest{
+			Op: "start", Tree: issue.Tree, Role: claim.RoleTester, Claim: mustClaimToken(t, issue.Key, "test-b"),
+			Phase: phase.Testing, PlanTask: "b", Generation: 1, Entry: 3, Task: "Test b.",
+		}, now)
+	}); err != nil {
+		t.Fatalf("seed the wait and b's testing start: %v", err)
+	}
+	rows := roleStartRows(t, rig.pool, issue.Key, claim.RoleTester)
+	if len(rows) != 1 || rows[0].request.PlanTask != "b" {
+		t.Fatalf("tester starts while a waits = %+v, want only b's", rows)
+	}
+	return rig, rows[0], held
+}
+
+func assertTaskAStillWaits(t *testing.T, rig oneStartRig, want record.HeldStart) {
+	t.Helper()
+	err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		p, err := record.NewStore().Plan(ctx, tx, rig.issue.Key, 1)
+		if err != nil {
+			return err
+		}
+		if a, ok := p.TaskOf("a"); !ok || a.HeldStart != want {
+			t.Fatalf("task a's held start = %+v, want %+v", a.HeldStart, want)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("read a's held start: %v", err)
+	}
+}
+
+func TestTheOutboxStartsATaskWhileItsSiblingWaitsForChildren(t *testing.T) {
+	t.Parallel()
+	rig, b, held := seedStartWhileSiblingWaits(t)
+	if err := rig.runner.execute(t.Context(), b.row); err != nil {
+		t.Fatalf("execute b's queued start: %v", err)
+	}
+	assertTaskStart(t, rig, b.request.Claim, "b", 3)
+	// A duplicate delivery attempt cannot start the task whose start the children hold.
+	a := runTaskStart(t, rig, "a", claim.RoleTester, "test-a", phase.Testing, 4)
+	if _, found := rig.sup.Machine(a); found {
+		t.Fatal("a acquired a claim while its own start was held for children")
+	}
+	assertTaskAStillWaits(t, rig, held)
+}
+
+func TestTheSupervisorStartsATaskWhileItsSiblingWaitsForChildren(t *testing.T) {
+	t.Parallel()
+	rig, b, held := seedStartWhileSiblingWaits(t)
+	rig.sup.deps.PhaseHolds = (&workflowRuntime{pool: rig.pool, records: record.NewStore()}).phaseHolds
+	// Ask the supervisor directly so the outbox's earlier check cannot decide this test.
+	spawn := func(task string, token claim.Token) (*supervise.Machine, error) {
+		m, _, err := rig.sup.Create(t.Context(), supervise.Claim{Token: token, Project: "legion",
+			Tree: rig.issue.Tree, Issue: rig.issue.Key, Role: claim.RoleTester, State: supervise.StateQueued}, "")
+		if err != nil {
+			t.Fatalf("create claim for %s: %v", task, err)
+		}
+		return m, m.Handle(t.Context(), supervise.RequestSpawn{Claim: token, Start: supervise.StartWork{
+			Phase: b.request.Phase, Generation: b.request.Generation, PlanTask: task,
+		}})
+	}
+	m, err := spawn("b", b.request.Claim)
+	if err != nil {
+		t.Fatalf("start b under the machine lock: %v", err)
+	}
+	m.Wait()
+	if got := m.Claim(); got.Locator == nil {
+		t.Fatalf("b's accepted start did not launch a process: %+v", got)
+	}
+	a, err := spawn("a", mustClaimToken(t, rig.issue.Key, "test-a"))
+	if !errors.Is(err, supervise.ErrStartLeft) || a.Claim().Locator != nil {
+		t.Fatalf("start a under the machine lock = %v, want refusal and no process", err)
+	}
+	assertTaskAStillWaits(t, rig, held)
 }

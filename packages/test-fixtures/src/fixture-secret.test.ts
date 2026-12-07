@@ -46,7 +46,6 @@ describe("wordBuiltFixtureSecrets", () => {
     expect(() => wordBuiltFixtureSecrets(root)).toThrow(`no test source under ${root}`);
   });
 
-  // The control: the fixture that hid the operator's claim refusal (#4140) is found.
   test.each([
     [
       "a word-built capability in a 0600 file",
@@ -92,7 +91,6 @@ describe("wordBuiltFixtureSecrets", () => {
   });
 
   test("classifies a file by its path under the root, not by the root's own", () => {
-    // A package whose checkout sits under a directory named `tests` reads its tests alone.
     const root = path.join(makeDirectory(), "tests", "package");
     mkdirSync(path.join(root, "src"), { recursive: true });
     writeFileSync(path.join(root, "src", "client.ts"), 'bearerCredential("production-token")');
@@ -135,7 +133,7 @@ describe("wordBuiltFixtureSecrets", () => {
     // biome-ignore lint/suspicious/noTemplateCurlyInString: source text the scanner reads
     ["a random call", "const token = `${crypto.randomUUID()}`;"],
     // biome-ignore lint/suspicious/noTemplateCurlyInString: source text the scanner reads
-    ["a claim token, which names an agent", "const claimToken = `legion-${name}-implementer`;"],
+    ["a claim token, which names a role", "const claimToken = `legion-${name}-implementer`;"],
     [
       "a refused value, exempted",
       'ENVOY_TOKEN: "S3CRET\\nnotes", // fixture-secret: refused for its newline, never held',

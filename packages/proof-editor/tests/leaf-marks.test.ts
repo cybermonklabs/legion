@@ -22,7 +22,6 @@ import { pastePlainText, withHTMLElementGlobal } from "./paste";
  * - so each is asserted separately, and a failing test's name says which one reads a row wrong.
  */
 
-/** The attribute that identifies an inline leaf node, which holds no text of its own. */
 const LEAF_IDENTITY: Record<string, string | undefined> = {
   footnote_reference: "label",
   html: "value",
@@ -32,17 +31,14 @@ const LEAF_IDENTITY: Record<string, string | undefined> = {
 interface InlineReading {
   /** Mark types in schema order; a link mark as `link(<href>)`, since the href is what moves. */
   readonly marks: readonly string[];
-  /** A text node's text, or what identifies the leaf (an image's `src`, and so on). */
   readonly text: string;
   readonly type: string;
 }
 
-/** What a reading holds for one text run. */
 function textRun(value: string, ...marks: string[]): InlineReading {
   return { marks, text: value, type: "text" };
 }
 
-/** What a reading holds for one inline leaf: the rule leaves it no mark, whatever wraps it. */
 function leaf(type: string, identity: string): InlineReading {
   return { marks: [], text: identity, type };
 }
@@ -51,7 +47,6 @@ function link(href: string): string {
   return `link(${href})`;
 }
 
-/** A node's own content: its text, or the attribute that identifies the leaf. */
 function contentOf(node: ProseMirrorNode): string {
   if (node.isText) return node.text ?? "";
   const identity = LEAF_IDENTITY[node.type.name];
@@ -81,7 +76,6 @@ interface Row {
   readonly reading: readonly InlineReading[];
 }
 
-/** The rows every seam reads this way; each of them read otherwise before this rule. */
 const CHANGED_ROWS: readonly Row[] = [
   {
     // Before this rule: text `a` [strong], html `<b>` [strong], text `c` [strong].
@@ -97,19 +91,16 @@ const CHANGED_ROWS: readonly Row[] = [
     reading: [leaf("image", "i.png")],
   },
   {
-    // The second run is the definition's own text, which this rule leaves alone.
     markdown: "*[^d]*\n\n[^d]: note",
     name: "a footnote reference inside emphasis",
     reading: [leaf("footnote_reference", "d"), textRun("note")],
   },
   {
-    // `a`, a backslash, a line ending, `b`, all wrapped in `**`: a backslash hard break.
     markdown: "**a\\\nb**",
     name: "a hard break inside strong",
     reading: [textRun("a", "strong"), leaf("hardbreak", ""), textRun("b", "strong")],
   },
   {
-    // Not a rule about `strong`: strikethrough and a link mark leave an inline leaf too.
     markdown: "~~<b>~~",
     name: "an inline html node inside strikethrough",
     reading: [leaf("html", "<b>")],
@@ -131,8 +122,6 @@ const CHANGED_ROWS: readonly Row[] = [
     ],
   },
   {
-    // The whole label is the autolink: one run, carrying the autolink's own link alone, before
-    // this rule as after it.
     markdown: "[<mailto:a@b.test>](u)",
     name: "an autolink alone in a link label",
     reading: [textRun("mailto:a@b.test", link("mailto:a@b.test"))],
@@ -150,7 +139,6 @@ const CHANGED_ROWS: readonly Row[] = [
   },
 ];
 
-/** Readings neither change touches: marks on text, and a link label holding no autolink. */
 const CONTROL_ROWS: readonly Row[] = [
   {
     markdown: "**a `b` c**",
@@ -199,7 +187,6 @@ async function readSetMarkdown(markdown: string): Promise<InlineReading[]> {
   return reading;
 }
 
-/** Asserts each row's whole reading, so a wrong mark anywhere in a row fails it by name. */
 async function expectRows(
   rows: readonly Row[],
   read: (markdown: string) => Promise<readonly InlineReading[]>

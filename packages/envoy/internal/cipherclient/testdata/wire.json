@@ -236,6 +236,121 @@
       }
     },
     {
+      "name": "a person asks for approve on the first trade of a new sign-in",
+      "about": "An opening trade that asks for approve sends approve=true, not an OAuth scope. The token has no scope, and only this answer carries the code, its expiry and the page where the person can confirm or refuse.",
+      "subject": {
+        "kind": "person-device-sign-in",
+        "token": "person.google.identity.token",
+        "token_type": "urn:envoy:params:oauth:token-type:person-google-identity"
+      },
+      "actor": {
+        "kind": "google-metadata",
+        "token": "google.machine.identity.token",
+        "token_type": "urn:envoy:params:oauth:token-type:machine-google-identity"
+      },
+      "session": "example-box-session",
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "dispatch-token-exchange",
+        "subject_token": "${subject_token}",
+        "subject_token_type": "urn:envoy:params:oauth:token-type:person-google-identity",
+        "actor_token": "${actor_token}",
+        "actor_token_type": "urn:envoy:params:oauth:token-type:machine-google-identity",
+        "session": "${session}",
+        "approve": "true"
+      },
+      "proof": {
+        "header": { "typ": "dpop+jwt", "alg": "ES256", "jwk": "${public_jwk}" },
+        "claims": { "jti": "${jti}", "htm": "POST", "htu": "${token_endpoint}", "iat": "${iat}" }
+      },
+      "answer": {
+        "status": 200,
+        "body": {
+          "access_token": "<broker-access-token-for-a-pending-sign-in>",
+          "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+          "token_type": "DPoP",
+          "expires_in": 3600,
+          "credential_id": "cred-signin-approve",
+          "credential_expires_at": "2026-03-04T06:06:07Z",
+          "approve_request": {
+            "state": "pending",
+            "code": "WXYZ-2345",
+            "expires_at": "2026-03-04T06:06:07Z",
+            "verification_uri": "https://dispatch.example/credentials/machine"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "accept",
+        "token": {
+          "access_token": "<broker-access-token-for-a-pending-sign-in>",
+          "token_type": "DPoP",
+          "expires_in": 3600,
+          "credential_id": "cred-signin-approve",
+          "credential_expires_at": "2026-03-04T06:06:07Z",
+          "approve_request": {
+            "state": "pending",
+            "code": "WXYZ-2345",
+            "expires_at": "2026-03-04T06:06:07Z",
+            "verification_uri": "https://dispatch.example/credentials/machine"
+          }
+        }
+      }
+    },
+    {
+      "name": "a sign-in its person confirmed trades for person approve",
+      "about": "A later trade of a confirmed sign-in sends no approve parameter. Its answer grants person approve and returns the request's state alone.",
+      "subject": {
+        "kind": "person-device-sign-in",
+        "token": "person.google.identity.token",
+        "token_type": "urn:envoy:params:oauth:token-type:person-google-identity"
+      },
+      "actor": {
+        "kind": "google-metadata",
+        "token": "google.machine.identity.token",
+        "token_type": "urn:envoy:params:oauth:token-type:machine-google-identity"
+      },
+      "session": "example-box-session",
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "dispatch-token-exchange",
+        "subject_token": "${subject_token}",
+        "subject_token_type": "urn:envoy:params:oauth:token-type:person-google-identity",
+        "actor_token": "${actor_token}",
+        "actor_token_type": "urn:envoy:params:oauth:token-type:machine-google-identity",
+        "session": "${session}"
+      },
+      "proof": {
+        "header": { "typ": "dpop+jwt", "alg": "ES256", "jwk": "${public_jwk}" },
+        "claims": { "jti": "${jti}", "htm": "POST", "htu": "${token_endpoint}", "iat": "${iat}" }
+      },
+      "answer": {
+        "status": 200,
+        "body": {
+          "access_token": "<broker-access-token-for-a-confirmed-sign-in>",
+          "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+          "token_type": "DPoP",
+          "expires_in": 3600,
+          "credential_id": "cred-signin-approve",
+          "credential_expires_at": "2026-03-04T06:06:07Z",
+          "scope": "person approve",
+          "approve_request": { "state": "approved" }
+        }
+      },
+      "expect": {
+        "outcome": "accept",
+        "token": {
+          "access_token": "<broker-access-token-for-a-confirmed-sign-in>",
+          "token_type": "DPoP",
+          "expires_in": 3600,
+          "credential_id": "cred-signin-approve",
+          "credential_expires_at": "2026-03-04T06:06:07Z",
+          "scope": "person approve",
+          "approve_request": { "state": "approved" }
+        }
+      }
+    },
+    {
       "name": "a person's session trades their sign-in naming its projects",
       "about": "A session started with AGENT_SECRETS_PROJECTS names the projects it works on, and its person's trade sends them as the broker's projects parameter: the keys sorted, each once, joined by one space. The broker mints a token naming them only when Dispatch says the person may see each one. A trade naming no project sends no projects parameter at all, which is every other entry here; a machine trading for itself never sends one, since its entry decides its project.",
       "subject": {
@@ -288,7 +403,7 @@
     },
     {
       "name": "a pod trades for a token that only reads",
-      "about": "A trade that asks for the scope read is narrowed to reading: the broker mints a token of the identity the same trade would have had, and Dispatch refuses every write it makes. A read trade makes, moves and extends no launcher credential, so an absent launcher_credential reads as declined and the answer carries no credential_id; the client reads the credential it was given as none. The answer names the scope it granted, which no client reads. A trade that asks for no scope sends no scope parameter at all, which is every entry here but the two read trades.",
+      "about": "A trade that asks for the scope read is narrowed to reading: the broker mints a token of the identity the same trade would have had, and Dispatch refuses every write it makes. A read trade makes, moves and extends no launcher credential, so an absent launcher_credential reads as declined and the answer carries no credential_id; the client reads the credential it was given as none. The client reads the scope the answer grants. A trade that asks for no scope sends no scope parameter at all, which is every entry here but the two read trades.",
       "subject": {
         "kind": "kubernetes-projected-file",
         "token": "projected.service.account.token",
@@ -323,7 +438,8 @@
           "access_token": "broker-access-token-that-only-reads-not-a-secret",
           "token_type": "DPoP",
           "expires_in": 900,
-          "credential_id": ""
+          "credential_id": "",
+          "scope": "read"
         }
       }
     },
@@ -365,7 +481,8 @@
           "access_token": "broker-access-token-reading-at-a-cut-not-a-secret",
           "token_type": "DPoP",
           "expires_in": 600,
-          "credential_id": ""
+          "credential_id": "",
+          "scope": "read"
         }
       }
     },

@@ -81,6 +81,13 @@ func (e *Engine) closedTreesMember(ctx context.Context, tx pgx.Tx, member record
 	if member.Phase != phase.Admitted {
 		return false, nil
 	}
+	// A member whose generation is a next change is work the daemon started after its own merge
+	// (record.OnNextChange, D10): another tree's release would clear that change with the whole
+	// new record it writes (moveIntoTree), so no release takes it, and it waits at admitted until
+	// its own tree runs again.
+	if record.OnNextChange(member) {
+		return false, nil
+	}
 	root, err := e.store.Issue(ctx, tx, member.Tree)
 	if err != nil || root == nil {
 		return false, err
@@ -291,9 +298,9 @@ func (e *Engine) Adopt(ctx context.Context, tx pgx.Tx, issue, root record.Issue,
 // cleared. That generation fences each row of the old tree that compares the issue's generation,
 // but for the old tree's suspend and tree-close rows, which still stop a claim standing in that tree
 // (the daemon outbox's stopInLeftTree); the old tree's workspace removal is fenced by its tree and
-// linger instead (record.WorkspaceRemove). Before that generation is written, StopLeftTree queues
-// the old tree's suspend of each claim of the issue. A prior old-tree stop can finish without
-// acting, and the new generation can fence an old issue close.
+// linger instead (record.WorkspaceRemove). Before
+// that generation is written, StopLeftTree queues the old tree's suspend for every role. A prior
+// old-tree stop can finish without acting, and the new generation can fence an old issue close.
 // A todo record enters the tree admitted on the repository it was first recorded with (enterChild,
 // RecordedFact, recordedResolution), as an unrecorded todo child does. It starts its first phase at
 // the slot the waiting line gives it, or is held at admitted while an unfinished Dispatch issue
@@ -334,7 +341,7 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 		return err
 	}
 	if member.Status == "todo" {
-		return e.enterChild(ctx, tx, root, fact, next, recordedResolution(member))
+		return e.enterChild(ctx, tx, root, fact, next, false, recordedResolution(member))
 	}
 	// The member is parked at done at its next run, and no task moves (moveTask): the write takes it
 	// out of the workflow without ending a task. The run it leaves keeps its task where it stood,
@@ -345,9 +352,7 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 	return e.WriteIssue(ctx, tx, member)
 }
 
-// StopLeftTree queues the old tree's suspend of each claim left can hold (everyClaim): one row for
-// each stored claim of left, naming it, and one by role for each role left can hold whose worker
-// claim is none of those. Every request names
+// StopLeftTree queues the old tree's suspend of every role left can hold. Every request names
 // left's tree and generation, so a run of the tree it enters does not read it. The rows remain
 // necessary because the new tree can be held before its first start while a prior old-tree stop
 // already finished without acting. The outbox decides whether a claim still stands in the old tree
@@ -386,7 +391,7 @@ func (e *Engine) catchUpOnWhatTheTreeIsOwed(ctx context.Context, tx pgx.Tx, root
 	if len(decisions) == 0 && approval.Approved == 0 {
 		return nil
 	}
-	return CatchUpTheTreesOwed(ctx, tx, e.store, e.cfg.Steps, []string{root.Tree}, e.now())
+	return e.CatchUpTheTreesOwed(ctx, tx, []string{root.Tree}, e.now())
 }
 
 // AdoptMember moves member, a member of a closed tree AdoptionRefusal found adoptable

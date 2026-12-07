@@ -372,7 +372,7 @@ func TestATeardownWhoseRecordFailsEveryTimeGivesUpAtTheBound(t *testing.T) {
 			}
 			const detail = "head1 failed build"
 			start, err := record.NewOutboxRow(rig.issue.Key, record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree,
-				Role: claim.RoleImplementer, Claim: rig.token, Generation: 1, Task: workflow.WakeTask(pods.WakeChecks, detail, workflow.StoppedByRelease),
+				Role: claim.RoleImplementer, Generation: 1, Task: workflow.WakeTask(pods.WakeChecks, detail, workflow.StoppedByRelease),
 				WakeKind: pods.WakeChecks, WakeDetail: detail}, time.Now().UTC())
 			if err != nil {
 				t.Fatalf("encode the wake's start: %v", err)
@@ -800,10 +800,10 @@ func (r *idleRig) implementerWake(t *testing.T, at time.Time) (newest int64, clo
 		if err != nil {
 			return err
 		}
-		if newest, closed, err = records.ClosePodGoneResume(ctx, tx, r.issue.Key, r.token, claim.RoleImplementer); err != nil {
+		if newest, closed, err = records.ClosePodGoneResume(ctx, tx, r.issue.Key, r.token); err != nil {
 			return err
 		}
-		taken, err = records.TakePodWake(ctx, tx, r.issue.Key, claim.RoleImplementer, r.token, pods.WakeBackstop, at, pause)
+		taken, err = records.TakePodWake(ctx, tx, r.issue.Key, r.token, claim.RoleImplementer, pods.WakeBackstop, at, pause)
 		return err
 	}); err != nil {
 		t.Fatalf("take the implementer's next wake: %v", err)

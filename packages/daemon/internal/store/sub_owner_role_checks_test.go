@@ -17,19 +17,19 @@ const roleCheckedTables = `select distinct c.conrelid::regclass::text from pg_co
 // The sub-owner of a task is an agent of its own whose claim's role is sub-owner
 // (claim.RoleSubOwner), so each check of the store over a role takes it: a row of role sub-owner
 // lands in each table that holds such a check at the head, two claims of that role on one issue
-// among them, each under the claim token of its own agent. No migration of the sub-owners writes a
-// role check: 20261124192838_deployment_roles writes the three checks that listed roles
-// (claims_role_check, phases_role_check and issue_releases_role_check) to take each name of the
-// role grammar, which sub-owner is, and every other check over a role takes any word already. The
+// among them, each under the claim token of its own agent. 20261207020714_sub_owners writes the
+// three checks that list the roles a row may hold (claims_role_check, phases_role_check and
+// issue_releases_role_check), which 20261130141605_deployment_roles left refusing sub-owner, to
+// take it, and every other check over a role takes any word of the role grammar already. The
 // tables are read from the catalog, so a check over a role that a later migration adds and this
 // test writes no row into fails it by name. A release that suspends no role still names none. The
-// negative control is the store before 20261124192838_deployment_roles, where those three checks
-// each refuse the row (SQLSTATE 23514), named.
+// negative control is the store before 20261207020714_sub_owners, where those three checks each
+// refuse the row (SQLSTATE 23514), named.
 func TestEachRoleCheckTakesTheSubOwner(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
-	migrateThrough(t, store, deploymentRolesVersion-1)
+	migrateThrough(t, store, subOwnersVersion-1)
 	exec := func(statement string, args ...any) error {
 		_, err := store.Pool().Exec(ctx, statement, args...)
 		return err
@@ -71,7 +71,7 @@ func TestEachRoleCheckTakesTheSubOwner(t *testing.T) {
 		{"issue_releases_role_check", releaseRow, []any{"LEGION-208", "sub-owner", "idle"}},
 	} {
 		if err := exec(refused.statement, refused.args...); !refusedByCheck(err, refused.check) {
-			t.Fatalf("a row of role sub-owner before 20261124192838_deployment_roles = %v, want %s to refuse it (23514)", err, refused.check)
+			t.Fatalf("a row of role sub-owner before 20261207020714_sub_owners = %v, want %s to refuse it (23514)", err, refused.check)
 		}
 	}
 

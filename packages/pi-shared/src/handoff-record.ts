@@ -1,7 +1,13 @@
 import { execFile } from "node:child_process";
+import { posix as path } from "node:path";
 import { promisify } from "node:util";
-import { DISPATCH_KEY_PATTERN, type LegionRole, type LegionStepRole } from "@legion/contracts";
-import type { LegionPhase } from "@legion/contracts/legion-api";
+import {
+  DISPATCH_KEY_PATTERN,
+  type LegionRole,
+  type LegionStepRole,
+  parseRoleToken,
+} from "@legion/contracts";
+import { LEGION_PHASES, type LegionIssue, type LegionPhase } from "@legion/contracts/legion-api";
 import { DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
@@ -14,32 +20,35 @@ import { staleGitLockNote } from "./git-lock";
  * What a `handoff_complete` reports beside its summary, found in the pane before anything is
  * posted: the Dispatch handoff record the phase ended with, and the commit the completion is of.
  * The daemon reads the record back from Dispatch and holds it to the issue, the phase, the version
- * and the claim's session; this module compares no session itself.
+ * and the claim's session. Two agents of one role can work two tasks of the issue at one time,
+ * each in its own session, and both write the issue's one handoff of the phase, so the record read
+ * here is the newest of the phase that this pane's own session wrote (`paneLatestOwnHandoff`): the
+ * author the daemon holds a completion's record to.
  *
- * The phase a completion is of is the issue's (from its record) when the session's role works
- * it, and otherwise the phase the role left (`completedPhase`), where the daemon records a
+ * The phase a completion is of is its step's (`stepCopy`, which is the issue's own phase where no
+ * task of the plan is the claim's) when the session's role works it, and otherwise the phase the
+ * role left (`completedPhase`), where the daemon records a
  * completion that arrives once the issue moved on: the reviewer's, whose review moves the issue
  * on before it completes, is one. A file-backed phase of the role's own (`FILE_BACKED`) ends with
  * a handoff record on the issue, which the worker writes with `dispatch handoff-write`; its
- * completion reports the newest record of the phase's word, `handoffId` and `handoffVersion`,
- * read from Dispatch here. No record of the phase the role works is refused naming the command
- * that writes one. A Dispatch that does not answer, or refuses the read, is refused with its
- * answer in either phase. The completion's `commit` is the head that record names: every
- * file-backed role's handoff body carries `head`, the 40-character lower-case commit the work
- * that handoff reports was done against, and the daemon takes a completion of an earlier phase
- * entry only at the head the record holds. It is read from the record and never from the
- * workspace, because a sibling role's push moves `legion/<issue>@origin` under a worker whose
+ * completion reports the newest record of the phase's word that this session wrote, `handoffId`
+ * and `handoffVersion`, read from Dispatch here. No such record of the phase the role works is
+ * refused naming the command that writes one. A Dispatch that does not answer, or refuses the
+ * read, is refused with its answer in either phase. The completion's `commit` is the head that
+ * record names: every file-backed role's handoff body carries `head`, the 40-character lower-case
+ * commit the work that handoff reports was done against, and the daemon takes a completion of an
+ * earlier phase entry only at the head the record holds. It is read from the record and never from
+ * the workspace, because a sibling role's push moves `legion/<issue>@origin` under a worker whose
  * evidence is older. A record whose body does not parse, holds no `head`, or holds one of another
  * shape reports no commit for the planner, the tester and the reviewer, whose completion still
  * goes; the daemon refuses it `HANDOFF_STALE_ENTRY` when it is of an earlier phase entry, and
  * `HANDOFF_HEAD_MERGED_FORWARD` when it is of planning, testing or reviewing once a merge forward of the
  * issue's pull request has landed, since a completion naming no commit says nothing about a head.
- * A role of the deployment writes no record and always reports `@-` (`completedPhase`), which the
- * daemon refuses `HANDOFF_HEAD_MERGED_FORWARD` when it is a head a merge forward replaced.
  *
- * While the issue stands in implementing, the phase the implementer works, its round is the
- * commit its workspace stands on, `@-`, so its record and its branch are held to that commit:
- * `@-` must be on `legion/<issue>@origin` in the pane's jj, at the branch's tip or behind it, and
+ * While the step stands in implementing, the phase the implementer works, its round is the
+ * commit its working copy stands on, `@-`, so its record and its branch are held to that commit:
+ * `@-` must be on its step's branch at origin in the pane's jj (`stepCopy`: `legion/<issue>@origin`
+ * for the task that holds the issue's own branch), at the branch's tip or behind it, and
  * the head the record names must be `@-` itself, which puts that head on the branch too. A record
  * naming no readable head is refused naming what to write. A workspace whose `@-` the branch does
  * not carry is refused naming the push, and saying that the record's head must name that pushed
@@ -47,19 +56,31 @@ import { staleGitLockNote } from "./git-lock";
  * a head the branch carries while the round's own work is under `@-` alone. A pushed `@-` the
  * record does not name is refused naming the rewrite of the record at `@-`: a head other than the
  * commit the round's work stands on is not the head that work was done against, whether the
- * branch carries it or not. These checks hold in the phase the implementer works alone.
+ * branch carries it or not. A branch GitHub deleted is the one exception: where the daemon's
+ * record holds the pull request of the step's branch merged at a head (`StepCopy.pullRequest`)
+ * and that branch is on origin at no commit at all, that head is the round's commit, since no
+ * push to a deleted branch reaches the pull request. A workspace standing on it whose record
+ * names it reports it; a workspace standing on another commit is refused naming the merged head,
+ * and one standing on it whose record names another head is told to write the record at that
+ * head, with no push, since a
+ * push would make the branch again. The daemon applies an implementing completion with no open
+ * pull request when its record holds that pull request merged, except one merged into another
+ * issue's branch (`record.LetsImplementationMove`, `MergedIntoIssueBase`), which the record serves
+ * as `merged` too: the pane lets that one through, and the daemon refuses it
+ * `HANDOFF_NO_PULL_REQUEST` (`packages/daemon/internal/api/handoff.go`,
+ * `implementationPullRequest`). These checks hold in the phase the implementer works alone.
  *
  * The left-phase rule, which every other comment of this module and its tests points at: a role
  * whose phase the issue has left never runs a workspace check, and where it holds a record of that
- * phase never reads `@-` as its own. The issue's workspace is one checkout every role of the issue
+ * phase never reads `@-` as its own. A task's working copy is one checkout every role of that task
  * shares, so once the issue has moved on, `@-` is often a sibling role's commit (the tester
  * commits there); such a completion reports its record as it stands, with the head that record
  * names, and the daemon decides it. Two shapes send the workspace's `@-` by design, and no record:
- * a left phase with no record at all, which a role on a held or an admitted issue can meet, and an
- * implementer's left record that names no readable head (one written before records carried
- * `head`). Each goes as a completion that names no record goes, with the commit the workspace
- * stands on (`standingReport`), because the daemon's completion route requires a commit on every
- * implementer and merger completion (`packages/daemon/internal/api/handoff.go`, its
+ * a left phase with no record this session wrote, which a role on a held or an admitted issue can
+ * meet, and an implementer's left record that names no readable head (one written before records
+ * carried `head`). Each goes as a completion that names no record goes, with the commit the
+ * workspace stands on (`standingReport`), because the daemon's completion route requires a commit
+ * on every implementer and merger completion (`packages/daemon/internal/api/handoff.go`, its
  * `requireFailureFields` call for `commit`). The daemon refuses each, so neither is recorded: the
  * workflow answers a completion of a left phase that names no record
  * `409 HANDOFF_NOT_CURRENT_PHASE` where its `leftItsPhase` would not record it (the role's
@@ -73,28 +94,33 @@ import { staleGitLockNote } from "./git-lock";
  * `check_opened_at` resolves neither: `legion-phase-ops.ts` bypasses this module for it. Without
  * that field, even a call on a done issue follows the phase path and asks this module.
  *
- * The module also reads the head of `legion/<issue>@origin` that a `ready_for_update` signal
- * reports (`findPushedBranchHead`), with the same jj and the same revset the completion's push
- * check uses.
+ * The module also reads the head of the step's branch at origin that a `ready_for_update` signal
+ * reports (`findPushedBranchHead`): `legion/<issue>@origin` for the task that holds the issue's own
+ * branch, and the task's own branch for any other, with the same jj and the same revset the
+ * completion's push check uses.
  */
 
 /** Runs the pane's jj with `args` against the workspace at `cwd` and answers its trimmed stdout;
  * throws on a non-zero exit. */
 export type JjRunner = (args: readonly string[], cwd: string) => Promise<string>;
 
-/** The newest handoff record of a phase as `LatestHandoff` answers it (envoy-client's `Handoff`
- * carries these fields among others). `body` is the record's exact text, the JSON object the
- * phase's role wrote, which names the head its work was done against. */
+/** A handoff record as `LatestOwnHandoff` answers it (envoy-client's `Handoff` carries these
+ * fields among others). `body` is the record's exact text, the JSON object the phase's role wrote,
+ * which names the head its work was done against. */
 export interface LatestHandoffRecord {
   readonly id: string;
   readonly version: number;
   readonly body: string;
 }
 
-/** The newest handoff record of `issue`'s phase `word` (envoy-client's
- * `DispatchClient.latestHandoff`): throws Dispatch's answer, a `404 HANDOFF_NOT_FOUND` when the
- * phase has none. */
-export type LatestHandoff = (issue: string, word: string) => Promise<LatestHandoffRecord>;
+/** The newest handoff record of `issue`'s phase `word` that the pane's own session wrote, its
+ * author a `session` of that id (the daemon's `HandoffAuthor.IsSession`, which a completion's
+ * record must meet for the claim's session), or `undefined` when that session wrote none of the
+ * phase. Throws Dispatch's answer to a read it refuses. */
+export type LatestOwnHandoff = (
+  issue: string,
+  word: string
+) => Promise<LatestHandoffRecord | undefined>;
 
 /** The fields a completion adds to its request (`LegionHandoffCompleteRequest`), each present only
  * when the completion carries it. */
@@ -105,17 +131,31 @@ export interface HandoffReport {
 }
 
 export interface HandoffReportInput {
-  /** The issue's phase, from its record (`read_record`'s `phase`). */
+  /** The phase the completion's step stands at: the step's (`StepCopy.phase`) where one is given,
+   * and the issue's own (`read_record`'s `phase`) for a session that knows no step. */
   readonly phase: LegionPhase;
-  /** The session's claim role: one of Legion's six or a role of the deployment. */
+  /** The claim's step, its phase, working copy and branch, when the Legion tool found it. */
+  readonly step?: StepCopy;
+  /** The session's claim role: one of Legion's six, or a role of the deployment. */
   readonly role: LegionStepRole;
+  /** The pull request of the step's branch as the daemon's record holds it, absent where the
+   * record holds none. A supplied `step` carries its own pull request instead. */
+  readonly pullRequest?: StepCopy["pullRequest"];
   /** The pane's environment: `LEGION_WORKSPACE` and `LEGION_ISSUE`. */
   readonly env: NodeJS.ProcessEnv;
-  /** The pane's Dispatch (`paneLatestHandoff`). */
-  readonly latestHandoff: LatestHandoff;
+  /** This session's newest record of a phase in the pane's Dispatch (`paneLatestOwnHandoff`). */
+  readonly latestHandoff: LatestOwnHandoff;
   /** PATH's jj by default, the one the pane's own shell runs. */
   readonly jj?: JjRunner;
 }
+
+/** What a completion by `role` reports beside its summary for the claim's step (`stepCopy`),
+ * as each harness's `legion` tool asks it (`findHandoffReport`). `step.pullRequest` is that
+ * task's pull request, or the issue's own without a task: where it is merged at a head and the
+ * step's branch is not on origin at all, as once GitHub deleted it, a `@-` at that head whose
+ * record names it is not refused as unpushed, one whose record names another head is refused
+ * naming the rewrite at that head, and any other `@-` is refused naming that head. */
+export type HandoffReporter = (role: LegionStepRole, step: StepCopy) => Promise<HandoffReport>;
 
 /** The handoff a file-backed phase ends with, by the phase's word, and the role that works it:
  * the daemon's `phase.Handoff` table (each phase's word and writer), mirrored. */
@@ -151,49 +191,57 @@ export const pathJj: JjRunner = async (args, cwd) => {
 };
 
 /**
- * The pane's Dispatch as its `dispatch` command reaches it: `file` is the session's envoy.json (the
- * one its plugin hands its shell as `ENVOY_CONFIG_FILE`), read again on each call with `env`, so a
- * file that moved its server takes effect without a restart. A pane whose Dispatch is off throws
- * why. `session` is the session this pane acts as, which a broker trade writes under. `userAgent`
- * is what the read names its program as: the plugin that
- * calls says which it is.
+ * This session's newest handoff of a phase in the pane's Dispatch, as its `dispatch` command
+ * reaches it: `file` is the session's envoy.json (the one its plugin hands its shell as
+ * `ENVOY_CONFIG_FILE`), read again on each call with `env`, so a file that moved its server takes
+ * effect without a restart. A pane whose Dispatch is off throws why. `session` is the session this
+ * pane acts as, which a broker trade writes under and which the pane's `dispatch handoff-write`
+ * writes a record as: the claim's session, which the daemon holds a completion's record to.
+ * `userAgent` is what the read names its program as: the plugin that calls says which it is.
  */
-export function paneLatestHandoff(
+export function paneLatestOwnHandoff(
   file: SessionConfigFile,
   env: NodeJS.ProcessEnv,
   cwd: string,
   session: string,
   userAgent: string,
   fetchImpl: typeof fetch = fetch
-): LatestHandoff {
+): LatestOwnHandoff {
   return async (issue, word) => {
     const { dispatch } = await sessionDispatchSettings(file, env, { cwd, session });
     if (!dispatch.enabled) {
       throw new Error(`Dispatch is off for this pane: ${dispatch.error ?? dispatch.notice}`);
     }
-    return new DispatchClient(dispatch.url, dispatch.credential, fetchImpl, {
-      userAgent,
-    }).latestHandoff(issue, word);
+    const client = new DispatchClient(dispatch.url, dispatch.credential, fetchImpl, { userAgent });
+    // The issue's handoffs come newest first and without bodies: the first of the phase that this
+    // session wrote is its newest, which is then read with its body.
+    const own = (await client.listHandoffs(issue)).find(
+      (summary) =>
+        summary.phase === word && summary.author.kind === "session" && summary.author.id === session
+    );
+    return own === undefined ? undefined : client.handoff(own.id);
   };
 }
 
-/** What a completion by `role` reports in the pane while the issue stands at `phase`
- * (`findHandoffReport` with the pane's environment `env` and its Dispatch,
- * `paneLatestHandoff(file, env, cwd, session, userAgent)`), as each harness's `legion` tool asks
- * it. */
+/** What a completion by `role` reports in the pane for the claim's step `step` (`stepCopy`), at
+ * the step's phase and with its pull request (`findHandoffReport` with the pane's environment
+ * `env` and its Dispatch, `paneLatestOwnHandoff(file, env, cwd, session, userAgent)`), as each
+ * harness's `legion` tool asks it. */
 export function paneHandoffReport(
   file: SessionConfigFile,
   env: NodeJS.ProcessEnv,
   cwd: string,
   session: string,
   userAgent: string
-): (phase: LegionPhase, role: LegionStepRole) => Promise<HandoffReport> {
-  return (phase, role) =>
+): HandoffReporter {
+  return (role, step) =>
     findHandoffReport({
-      phase,
+      phase: step.phase,
+      step,
       role,
       env,
-      latestHandoff: paneLatestHandoff(file, env, cwd, session, userAgent),
+      pullRequest: step.pullRequest,
+      latestHandoff: paneLatestOwnHandoff(file, env, cwd, session, userAgent),
     });
 }
 
@@ -222,11 +270,125 @@ function issueBranch(env: NodeJS.ProcessEnv, purpose: string): { issue: string; 
   return { issue, bookmark: `legion/${issue}` };
 }
 
+/** The step a session's claim works, as `stepCopy` finds it: the working copy its jj runs in
+ * (`""` where the pane names none, which leaves it to `LEGION_WORKSPACE`), the branch it pushes,
+ * the phase it stands at and that branch's pull request. */
+export interface StepCopy {
+  readonly workspace: string;
+  readonly bookmark: string;
+  readonly phase: LegionPhase;
+  readonly pullRequest?: NonNullable<LegionIssue["tasks"]>[number]["pullRequest"];
+}
+
+const FOR_STEP = "the working copy of this session's step cannot be found";
+
+/** Find the task of the delivered claim, not an undelivered step waiting for the same agent. */
+export function stepCopy(
+  env: NodeJS.ProcessEnv,
+  record: Pick<LegionIssue, "phase" | "tasks" | "pullRequest">,
+  token: string
+): StepCopy {
+  const own = issueBranch(env, FOR_STEP);
+  // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
+  const workspace = env["LEGION_WORKSPACE"] ?? "";
+  const project = token.split("-", 2)[1] ?? "";
+  const claim = parseRoleToken(project, token);
+  const task =
+    claim && "issue" in claim && claim.issue === own.issue
+      ? record.tasks?.find(
+          (task) =>
+            task.agent === claim.role &&
+            (task.state === "held" || (task.state === "running" && task.wait === undefined))
+        )
+      : undefined;
+  if (task === undefined) {
+    return {
+      workspace,
+      bookmark: own.bookmark,
+      phase: record.phase,
+      ...(record.pullRequest === undefined ? {} : { pullRequest: record.pullRequest }),
+    };
+  }
+  const dir = requiredVariable(env, "LEGION_WORKSPACE", FOR_STEP);
+  const phase =
+    task.state === "held" ? "held" : LEGION_PHASES.find((value) => value === task.phase);
+  if (phase === undefined) {
+    throw new Error(
+      `the daemon serves a step at phase ${JSON.stringify(task.phase ?? "")}, which this plugin does not know`
+    );
+  }
+  const bookmark = task.branch ?? own.bookmark;
+  return {
+    workspace: taskDir(dir, own, bookmark),
+    bookmark,
+    phase,
+    ...(task.pullRequest === undefined ? {} : { pullRequest: task.pullRequest }),
+  };
+}
+
+/** The shim's adoptionDir: map a review clone through workspace.IssueWorkspace before TaskDir,
+ * but keep the pane's own copy for the issue's branch. */
+function taskDir(
+  workspace: string,
+  own: { readonly issue: string; readonly bookmark: string },
+  bookmark: string
+): string {
+  const repositoryDir = path.dirname(workspace);
+  const ownerDir = path.dirname(repositoryDir);
+  const owner = path.basename(ownerDir);
+  const repository = path.basename(repositoryDir);
+  const name = own.issue.toLowerCase();
+  const stateDir = path.dirname(path.dirname(ownerDir));
+  const issueWorkspace = path.join(stateDir, "workspaces", owner, repository, name);
+  if (
+    !/^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/.test(owner) ||
+    !/^[A-Za-z0-9._-]{1,100}$/.test(repository) ||
+    repository === "." ||
+    repository === ".." ||
+    repository.endsWith(".git") ||
+    (issueWorkspace !== workspace &&
+      path.join(stateDir, "reviews", owner, repository, name) !== workspace)
+  ) {
+    throw new Error(
+      `LEGION_WORKSPACE ${JSON.stringify(workspace)} is not the issue's working copy`
+    );
+  }
+  if (bookmark === own.bookmark) return workspace;
+  const prefix = `${own.bookmark}.`;
+  const part = bookmark.slice(prefix.length);
+  const match = /^([a-z0-9][a-z0-9-]{0,39})(?:\.([2-9]|[1-9][0-9]+))?$/.exec(part);
+  if (
+    !bookmark.startsWith(prefix) ||
+    match === null ||
+    ["lock", "removing", "join"].includes(match[1] ?? "")
+  ) {
+    throw new Error(
+      `the daemon serves the step on ${JSON.stringify(bookmark)}, which is not a branch of ${own.bookmark}`
+    );
+  }
+  return `${issueWorkspace}.${part}`;
+}
+
+function stepWorkspace(
+  env: NodeJS.ProcessEnv,
+  step: StepCopy | undefined,
+  purpose: string
+): string {
+  if (step?.workspace) return step.workspace;
+  return requiredVariable(env, "LEGION_WORKSPACE", purpose);
+}
+
 /** The revset of `<bookmark>@origin`: the branch head as the remote has it, which the
  * implementer's completion in implementing holds the commit its workspace stands on to, and which
  * `ready_for_update` reports. */
 function pushedBranch(bookmark: string): string {
   return `remote_bookmarks(exact:${JSON.stringify(bookmark)}, exact:"origin")`;
+}
+
+/** The head of `<bookmark>@origin` as the pane's jj reads it in `workspace`, and `""` when the
+ * branch is not on the remote at all. */
+function readPushedBranch(jj: JjRunner, bookmark: string, workspace: string): Promise<string> {
+  return jj(["log", "-r", pushedBranch(bookmark), "--no-graph", "-T", "commit_id"], workspace);
 }
 
 /** The jj command that answers the commit the workspace stands on, `@-`. */
@@ -252,19 +414,21 @@ function recordHead(body: string): string | undefined {
   return typeof head === "string" && RECORD_HEAD.test(head) ? head : undefined;
 }
 
-/** The head of `legion/<issue>@origin`, as `ready_for_update` reports it: the commit the pane's
- * jj reads for the issue branch at the remote, and `""` when the branch is not on the remote at
- * all — a planner step that runs before the branch's first push has none, which is no error. */
+/** The head of the step's branch at origin (`legion/<issue>@origin` where no step names another),
+ * as `ready_for_update` reports it: the commit the pane's jj reads for that branch at the remote,
+ * and `""` when the branch is not on the remote at all — a planner step that runs before the
+ * branch's first push has none, which is no error. */
 export async function findPushedBranchHead(input: {
   readonly env: NodeJS.ProcessEnv;
+  readonly step?: StepCopy;
   readonly jj?: JjRunner;
 }): Promise<string> {
   const { env } = input;
   const jj = input.jj ?? pathJj;
   const purpose = "ready_for_update cannot find the branch head to report";
-  const workspace = requiredVariable(env, "LEGION_WORKSPACE", purpose);
-  const { bookmark } = issueBranch(env, purpose);
-  return jj(["log", "-r", pushedBranch(bookmark), "--no-graph", "-T", "commit_id"], workspace);
+  const workspace = stepWorkspace(env, input.step, purpose);
+  const bookmark = input.step?.bookmark ?? issueBranch(env, purpose).bookmark;
+  return readPushedBranch(jj, bookmark, workspace);
 }
 
 /**
@@ -275,11 +439,13 @@ export async function findPushedBranchHead(input: {
  * (`packages/daemon/internal/phase/phase.go`,
  * `packages/daemon/internal/api/handoff.go`): the planner, the tester, the reviewer and the
  * merger each work one phase, which is the answer wherever the issue stands; the implementer
- * works implementing and retro, and has left retro once the issue stands past it in the
- * workflow's order (`phase.MovesBack(at, retro)`, which merging alone answers) and implementing
- * anywhere else; the architect leaves no phase, so its answer is the issue's; and a role of the
- * deployment works `step` (`phase.LeftBy`), which ends with no handoff record, so its completion
- * reports the commit the workspace stands on.
+ * works implementing and retro, and has left retro once the issue stands past it: in merging
+ * (`phase.MovesBack(at, retro)`) and in verifying, where a merged issue's close waits, which
+ * `phase.LeftBy` names beside it since verifying is outside `phase.Order`; and implementing
+ * anywhere else; the architect leaves no phase, so its answer is the issue's; and every other
+ * role, a role the deployment defines, works step alone, so step is its answer wherever the issue
+ * stands (`phase.LeftBy`). Step ends with no handoff (`FILE_BACKED` holds none), so such a role's
+ * completion goes with the commit the workspace stands on.
  */
 function completedPhase(role: LegionStepRole, at: LegionPhase): LegionPhase {
   switch (role) {
@@ -293,7 +459,7 @@ function completedPhase(role: LegionStepRole, at: LegionPhase): LegionPhase {
       return "merging";
     case "implementer":
       if (at === "implementing" || at === "retro") return at;
-      return at === "merging" ? "retro" : "implementing";
+      return at === "merging" || at === "verifying" ? "retro" : "implementing";
     case "architect":
       return at;
     default:
@@ -301,43 +467,42 @@ function completedPhase(role: LegionStepRole, at: LegionPhase): LegionPhase {
   }
 }
 
-/** The report of a completion that names no record: the commit the workspace stands on, `@-`. */
-async function standingReport(env: NodeJS.ProcessEnv, jj: JjRunner): Promise<HandoffReport> {
-  return { commit: await jj(STANDING, requiredVariable(env, "LEGION_WORKSPACE", FOR_HANDOFF)) };
+/** The commit a completion reports when it names no record. */
+async function standingReport(input: HandoffReportInput, jj: JjRunner): Promise<HandoffReport> {
+  return { commit: await jj(STANDING, stepWorkspace(input.env, input.step, FOR_HANDOFF)) };
 }
 
-/** What a completion by `role` reports while the issue stands at `phase`: the report of the phase
- * the completion is of (`completedPhase`). */
+/** What a completion by `role` reports while its step stands at its phase (`step.phase`, else
+ * `phase`): the report of the phase the completion is of (`completedPhase`). */
 export async function findHandoffReport(input: HandoffReportInput): Promise<HandoffReport> {
   const { role, env } = input;
   const jj = input.jj ?? pathJj;
-  const of = completedPhase(role, input.phase);
+  const at = input.step?.phase ?? input.phase;
+  const of = completedPhase(role, at);
   const handoff = FILE_BACKED[of];
-  if (handoff === undefined || handoff.role !== role) return standingReport(env, jj);
-  // Whether the role works the issue's phase; a phase it left is the module doc's left-phase rule.
-  const works = of === input.phase;
-  const { issue, bookmark } = issueBranch(env, FOR_HANDOFF);
-  let record: LatestHandoffRecord;
+  if (handoff === undefined || handoff.role !== role) return standingReport(input, jj);
+  const works = of === at;
+  const own = issueBranch(env, FOR_HANDOFF);
+  const { issue } = own;
+  const bookmark = input.step?.bookmark ?? own.bookmark;
+  let record: LatestHandoffRecord | undefined;
   try {
     record = await input.latestHandoff(issue, handoff.word);
   } catch (error) {
-    if (
-      error instanceof DispatchServiceError &&
-      error.fromDispatch &&
-      error.code === "HANDOFF_NOT_FOUND"
-    ) {
-      // A left phase with no record sends `@-` alone (the module doc's left-phase rule).
-      if (!works) return standingReport(env, jj);
-      throw new Error(
-        `${issue} has no ${handoff.word} handoff in Dispatch: write it with \`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`, then complete again`
-      );
-    }
     const answer =
       error instanceof DispatchServiceError && error.fromDispatch
         ? `${error.status} ${error.code}: ${error.message}`
         : messageFor(error);
     throw new Error(
       `handoff_complete could not read ${issue}'s newest ${handoff.word} handoff from Dispatch: ${answer}; complete again once Dispatch answers`
+    );
+  }
+  if (record === undefined) {
+    // A left phase with no record of this session's sends `@-` alone (the module doc's left-phase
+    // rule).
+    if (!works) return standingReport(input, jj);
+    throw new Error(
+      `${issue} has no ${handoff.word} handoff in Dispatch that this session wrote: write it with \`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`, then complete again`
     );
   }
   const report = { handoffId: record.id, handoffVersion: record.version };
@@ -348,19 +513,21 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   if (role !== "implementer" || !works) {
     if (head !== undefined) return { commit: head, ...report };
     if (role !== "implementer") return report;
-    return standingReport(env, jj);
+    return standingReport(input, jj);
   }
 
-  // In implementing, the implementer's round is the commit its workspace stands on, `@-`:
-  // `legion/<issue>@origin` must carry that commit, at the branch's tip or behind it, and the
+  // In implementing, the implementer's round is the commit its working copy stands on, `@-`: its
+  // step's branch at origin must carry that commit, at the branch's tip or behind it, and the
   // record must name it. A record that names no readable head is refused before the workspace is
   // read, since the record is what has to change.
+  const copyArg =
+    bookmark === own.bookmark ? "" : ` -R '${input.step?.workspace.replaceAll("'", "'\\''")}'`;
   if (head === undefined) {
     throw new Error(
-      `the newest ${handoff.word} handoff of ${issue} (version ${record.version}) names no head: write the handoff again with \`head\` set to the 40-character lower-case commit you pushed as \`@-\`, as \`jj -R "$LEGION_WORKSPACE" log -r @- --no-graph -T commit_id\` prints it once the push succeeded (\`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`), then complete again`
+      `the newest ${handoff.word} handoff of ${issue} (version ${record.version}) names no head: write the handoff again with \`head\` set to the 40-character lower-case commit you pushed as \`@-\`, as \`jj${copyArg || ' -R "$LEGION_WORKSPACE"'} log -r @- --no-graph -T commit_id\` prints it once the push succeeded (\`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`), then complete again`
     );
   }
-  const workspace = requiredVariable(env, "LEGION_WORKSPACE", FOR_HANDOFF);
+  const workspace = stepWorkspace(env, input.step, FOR_HANDOFF);
   const stands = await jj(STANDING, workspace);
   // The branch's tip at origin when `@-` is on it, and nothing when it is not. A round that forgot
   // its push and wrote its record against the branch's tip at origin is refused here, and told of
@@ -371,8 +538,45 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
     workspace
   );
   if (tip === "") {
+    // The module doc's deleted-branch exception.
+    const pullRequest = (input.step ?? input).pullRequest;
+    const merged =
+      pullRequest?.state === "merged" &&
+      pullRequest.head !== undefined &&
+      RECORD_HEAD.test(pullRequest.head)
+        ? pullRequest.head
+        : undefined;
+    const mergedHead =
+      merged !== undefined && (await readPushedBranch(jj, bookmark, workspace)) === ""
+        ? merged
+        : undefined;
+    if (mergedHead !== undefined) {
+      if (stands !== mergedHead) {
+        const copy = copyArg === "" ? '"$LEGION_WORKSPACE"' : copyArg.slice(" -R ".length);
+        // The merged head is fetched into a local tag because a workspace built after GitHub
+        // deleted the branch does not hold it and jj imports no fetch to FETCH_HEAD alone, and
+        // because the daemon's release and update-round read of the workspace (`WorkRevset`,
+        // `packages/daemon/internal/workspace/work.go`) subtracts `::tags()`, so a pod standing on
+        // the tagged head holds no unpushed work. The refspec is forced because a clone can hold
+        // that tag at an earlier merged head. Every change of the workspace goes on a bookmark
+        // first: once `jj new` moves the workspace, the old working copy and the commits under it
+        // are reached by no working copy and no bookmark, and `WorkRevset` keeps no pod for such a
+        // side head. A bookmark on `@` reaches `@-` too, and on a clean `@` it rests on an empty
+        // commit that `WorkRevset` leaves out.
+        throw new Error(
+          `the pull request on ${bookmark} merged at ${mergedHead}, as the daemon's record of ${issue} holds it, and ${bookmark} is not on origin, so this round's commit is ${mergedHead}, not the commit this workspace stands on, ${stands}. Work beyond ${mergedHead} does not reach the default branch through this pull request: first keep every change of this workspace on a bookmark of its own with \`jj -R ${copy} bookmark create <name> -r @\`, which holds the working copy and every commit under it, and carry any work of yours there in a new pull request from the default branch. Then stand on ${mergedHead} with no push of ${bookmark}: fetch it into a local tag with \`git -C ${copy} fetch origin +${mergedHead}:refs/tags/legion-merged/${bookmark.slice("legion/".length)}\` and run \`jj -R ${copy} new ${mergedHead}\`; write the handoff again with \`head\` set to ${mergedHead} where it names another commit (\`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`), then complete again`
+        );
+      }
+      // No push: it would make again the branch GitHub deleted, so the record alone changes.
+      if (head !== mergedHead) {
+        throw new Error(
+          `the newest ${handoff.word} handoff of ${issue} (version ${record.version}) names ${head} as its head, not the merged head this workspace stands on, ${mergedHead}, at which the pull request on ${bookmark} merged, as the daemon's record of ${issue} holds it: write the handoff again with \`head\` set to ${mergedHead} (\`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`), then complete again`
+        );
+      }
+      return { commit: mergedHead, ...report };
+    }
     throw new Error(
-      `the commit this workspace stands on, ${stands}, is not on ${bookmark}@origin: push it with \`jj bookmark set ${bookmark} -r @- && jj git push --bookmark ${bookmark}\`; the handoff's \`head\` must name that pushed commit, and the newest ${handoff.word} handoff of ${issue} (version ${record.version}) names ${head}, so when that is another commit, write the handoff again with \`head\` set to ${stands} (\`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`); then complete again`
+      `the commit this workspace stands on, ${stands}, is not on ${bookmark}@origin: push it with \`jj${copyArg} bookmark set ${bookmark} -r @- && jj${copyArg} git push --bookmark ${bookmark}\`; the handoff's \`head\` must name that pushed commit, and the newest ${handoff.word} handoff of ${issue} (version ${record.version}) names ${head}, so when that is another commit, write the handoff again with \`head\` set to ${stands} (\`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`); then complete again`
     );
   }
   // `@-` is pushed, so the record must name it: any other head, on the branch or not, is not the

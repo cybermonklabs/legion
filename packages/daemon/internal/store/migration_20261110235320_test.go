@@ -51,11 +51,11 @@ func TestTheOutboxTakesTheDesignGatesPublishKindWith20261110235320(t *testing.T)
 		}
 	}
 	t.Logf("after the migration the outbox takes every kind, design_gates_publish among them")
-	if err := queue("quiesce", "LEGION-208"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
-		t.Fatalf("queueing a row of a kind that is none = %v, want the constraint to refuse it", err)
+	if err := queue("quiesce", "LEGION-208"); !refusedForItsKind(err) {
+		t.Fatalf("queueing a row of a kind that is none = %v, want the outbox kinds' foreign key to refuse it (23503)", err)
 	}
-	if err := queue("ready_merge", "LEGION-208"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
-		t.Fatalf("queueing a ready_merge row = %v, want the constraint to refuse it: the merge lane's kinds went with the merge the daemon no longer submits", err)
+	if err := queue("ready_merge", "LEGION-208"); !refusedForItsKind(err) {
+		t.Fatalf("queueing a ready_merge row = %v, want the outbox kinds' foreign key to refuse it (23503): the merge lane's kinds went with the merge the daemon no longer submits", err)
 	}
 
 	err = queue("design_gates_publish", "LEGION-208")

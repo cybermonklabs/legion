@@ -91,8 +91,9 @@ func mergingEngine() *Engine {
 }
 
 // mergingEngineAt is mergingEngine with its clock at now. Its deployment defines the roles these
-// tests' plans name (deploymentRoles), as the settings of a deployment that defines them give the
-// engine, so a step of one of them is no role the deployment lost.
+// tests' plans name (deploymentRoles), as a Config that sets them gives an engine, so a step of one
+// of them is no role the deployment lost (Config.Deployment says what the daemon gives its
+// engine).
 func mergingEngineAt(now time.Time) *Engine {
 	return New(record.NewStore(), Config{
 		Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
@@ -104,14 +105,29 @@ func mergingEngineAt(now time.Time) *Engine {
 	}, nil)
 }
 
-// applyFacts applies each fact to pool through engine, failing the test on an error, and returns
-// the fact's result. The boot's open of each run no start counted comes before each fact
+// applyFacts is applyFactsRaw that then ends the join of each task whose step waits for one
+// (joinsEndAll), as the outbox's row of that join ends it: a task that starts on a branch of its
+// own starts its step when its join ends, so a test whose fact starts such a task reads the plan
+// as the start left it once the join ended. A test of the wait itself applies its facts raw.
+func applyFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string, fact intake.Fact) intake.Result {
+	raw := applyFactsRaw(t, pool, engine)
+	return func(id string, fact intake.Fact) intake.Result {
+		t.Helper()
+		result := raw(id, fact)
+		joinsEndAll(t, pool, engine)
+		return result
+	}
+}
+
+// applyFactsRaw applies each fact to pool through engine, failing the test on an error, and
+// returns the fact's result. The boot's open of each run no start counted comes before each fact
 // (bootBefore), as it comes before any fact the daemon applies, and what the fact left is kept
 // for the next pass's check (factLeft).
-func applyFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string, fact intake.Fact) intake.Result {
+func applyFactsRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string, fact intake.Fact) intake.Result {
 	return func(id string, fact intake.Fact) intake.Result {
 		t.Helper()
 		bootBefore(t, pool, engine)
+		fact = namedReport(t, pool, fact)
 		result, err := intake.ApplyFact(context.Background(), pool, "api", id, fact, engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("ApplyFact %s: %v", id, err)
@@ -119,6 +135,23 @@ func applyFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string
 		factLeft(t, pool)
 		return result
 	}
+}
+
+// namedReport is fact with the check instance a report names, as the route sends it: the route
+// refuses a report without check_opened_at and gives the fact the OpenedAt of the open check it
+// matched (api's checkReport). A test's report that names no instance is given the OpenedAt of the
+// issue's check as it stands, so it names that check; one that names an instance keeps it, and an
+// issue with no check keeps a report as it is.
+func namedReport(t *testing.T, pool *pgxpool.Pool, fact intake.Fact) intake.Fact {
+	t.Helper()
+	report, ok := fact.(intake.CheckReport)
+	if !ok || !report.OpenedAt.IsZero() {
+		return fact
+	}
+	if check := productionCheck(t, pool, report.Issue); check != nil {
+		report.OpenedAt = check.OpenedAt
+	}
+	return report
 }
 
 // messageBodies is every Dispatch message the outbox holds, in order.

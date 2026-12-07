@@ -13,9 +13,9 @@ import (
 // no OK line, and boot's own sentence naming the hook, with the operator's path where the file
 // writes prompt_file in a path's shape (`missing.md`, resolved beside the file) and with the key
 // and why alone where it does not (a temporary directory's path, of capitals and a token's run of
-// digits), as a token pasted there would be. The loader reads no hook's file, so this check is the
-// one proof that a hook's words can come from a file; without the read, a deployment would start
-// on a hook whose prompt says nothing.
+// digits), as a token pasted there would be. The loader reads no file it names, so this check is
+// the one proof that a hook's words can come from a file; without the read, a deployment would
+// start on a hook whose prompt says nothing.
 func TestConfigCheckReadsAHooksPromptFile(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)

@@ -293,7 +293,7 @@ func TestEntryGivenRaisesTheGivenEntryAndNeverLowersIt(t *testing.T) {
 	h.reach(StateReady)
 	writes := len(h.store.history())
 
-	if err := h.m.EntryGiven(h.ctx, 4); err != nil {
+	if err := h.m.EntryGiven(h.ctx, "", 4); err != nil {
 		t.Fatalf("record entry 4 as given: %v", err)
 	}
 	if c := h.claim(); c.GivenEntry != 4 {
@@ -308,7 +308,7 @@ func TestEntryGivenRaisesTheGivenEntryAndNeverLowersIt(t *testing.T) {
 	}
 
 	for _, entry := range []int64{4, 3} {
-		if err := h.m.EntryGiven(h.ctx, entry); err != nil {
+		if err := h.m.EntryGiven(h.ctx, "", entry); err != nil {
 			t.Fatalf("record entry %d as given: %v", entry, err)
 		}
 		if c := h.claim(); c.GivenEntry != 4 {

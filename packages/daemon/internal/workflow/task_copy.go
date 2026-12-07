@@ -3,10 +3,12 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -15,21 +17,21 @@ import (
 // first task of the generation to start, else the first give of the task's slug the generation gave
 // no task, and the issue's own branch again for the one task a later version of a plan of one gives
 // in place of its stopped task). A task whose branch is not the issue's own, or that needs other
-// tasks, gets one task_branch row (record.TaskBranch), which makes its branch on GitHub at the work
-// of its needs; no start waits for that row. The task that holds the issue's own branch and needs
-// none queues nothing: the issue_branch row its first step queues makes that branch (gateOpened).
-// So the one task of a plan of one takes legion/<KEY> and queues no row, as every task did before
-// tasks had branches of their own. Its callers are the two starts of a task at its first step: the
-// start of each ready task (startReady) and the start again of a stopped one (startAtFirstStep). A
-// task the plan does not hold is refused, naming it (AssignTaskBranch).
+// tasks, then waits for the join of its needs (joinsNeeds): the move that starts it writes the wait
+// (Engine.moveTask), and the start queues the task's task_branch row (Engine.start). The task that
+// holds the issue's own branch and needs none waits for nothing: the issue_branch row its first
+// step queues makes that branch (gateOpened). So the one task of a plan of one takes legion/<KEY>
+// and queues no row. Its callers are the two starts of a task at its first step: the start of each
+// ready task (startReady) and the start again of a stopped one (startAtFirstStep). A task the plan
+// does not hold is refused, naming it (AssignTaskBranch).
 //
 // The plan it reads after the give is s's plan from then on, and s's walk takes the branch the
 // plan's row of the task names (record.PlanTask.BranchOf), so the start's text names the task's
-// working copy (standingPart) with no read of its own.
+// working copy (standingPart) with no read of its own, and the move that follows reads the branch
+// the wait for a join is judged by.
 func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
 	issue, task := s.issue, s.walk.Task
-	branch, err := e.store.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, task)
-	if err != nil {
+	if _, err := e.store.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, task); err != nil {
 		return err
 	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
@@ -43,8 +45,123 @@ func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) err
 		return fmt.Errorf("start the copy of task %s of %s: its plan holds no such task", task, issue.Key)
 	}
 	s.plan, s.walk.Branch = stored, row.BranchOf(issue.Key)
-	if branch == claim.IssueBranch(issue.Key) && len(row.Needs) == 0 {
+	return nil
+}
+
+// taskJoined applies the end of a task's join (intake.TaskJoined) in the fact's transaction: where
+// the step of the task waits for this join (the task running at the fact's generation, its step
+// waiting for its join, on the branch and with the needs the join read), it writes the needs whose
+// merge GitHub refused as a conflict and whether the join branch merged into the task's branch, in
+// one write (record.Store.SetJoinResult), ends the wait, and starts the step at the task's place
+// through Engine.start, the one place a step starts, with what the start that waited kept
+// (record.PlanTask.WaitedStart): so at no commit does the step wait for nothing with nothing of it
+// started, and its start raises its entry, or writes that the step waits for its agent where that
+// agent runs a step of another task. The task is read as its own scope, never as the task the
+// issue's phase derives. Any other end of a join changes nothing: one of a generation the issue
+// has left, of a task its plan no longer holds or whose step waits for no join, one onto another
+// branch or from other needs, and one of an attempt that is not the task's current one, a row that
+// a stop and a later version of the task left behind, whose start again queued a join of its own,
+// on the same branch with the same needs or not; and one whose start at its task's place is held
+// by its issue's wait on open Dispatch children (record.StartHeldByChildren), whose join and start
+// wait for ReturnFromChildren.
+func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoined) (intake.Result, error) {
+	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil || issue == nil || issue.Generation != fact.Generation {
+		return intake.Result{}, err
+	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil {
+		return intake.Result{}, err
+	}
+	joined, ok := stored.TaskOf(fact.Task)
+	if !ok {
+		return intake.Result{}, nil
+	}
+	if joined.State != record.TaskRunning || joined.StepWait != record.StepWaitJoin || joined.JoinAttempt != fact.Attempt ||
+		joined.BranchOf(issue.Key) != fact.Branch || !slices.Equal(joined.Needs, fact.Needs) {
+		e.logOnCommit(ctx, "workflow: the end of a join the task's step does not wait for changes nothing", "issue", issue.Key, "task", fact.Task,
+			"state", joined.State, "wait", joined.StepWait, "branch", joined.BranchOf(issue.Key), "needs", joined.Needs,
+			"joined_branch", fact.Branch, "joined_needs", fact.Needs, "attempt", joined.JoinAttempt, "joined_attempt", fact.Attempt)
+		return intake.Result{}, nil
+	}
+	merging, _ := stored.MergingTask()
+	before := scopeOfRow(*issue, stored, joined, merging)
+	if record.StartHeldByChildren(*issue, stored, fact.Task, before.walk.placePhase()) {
+		e.logOnCommit(ctx, "workflow: the end of a join whose start waits on open children changes nothing", "issue", issue.Key, "task", fact.Task,
+			"place", placeWords(before.walk.Place), "attempt", fact.Attempt)
+		return intake.Result{}, nil
+	}
+	if err := e.store.SetJoinResult(ctx, tx, issue.Key, issue.Generation, fact.Task, fact.Conflicts, fact.Unmerged); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.store.SetStepWait(ctx, tx, issue.Key, issue.Generation, fact.Task, record.StepWaitNone, nil); err != nil {
+		return intake.Result{}, err
+	}
+	// The task is read again on the issue as it stands now, so that its running steps hold the
+	// step whose wait just ended.
+	s, err := e.scopeAgain(ctx, tx, before)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	w := s.walk
+	role := w.endingRole(w.placePhase())
+	e.logOnCommit(ctx, "workflow: a task's join ended, and its step starts", "issue", issue.Key, "tree", issue.Tree, "task", fact.Task,
+		"place", placeWords(w.Place), "role", role, "branch", fact.Branch, "needs", fact.Needs, "conflicts", fact.Conflicts, "unmerged", fact.Unmerged)
+	return intake.Result{}, e.start(ctx, tx, s, role, joined.WaitedStart, taskPull{})
+}
+
+// nameStartBranch names start's branch (record.SuperviseRequest.Branch) where the task its step is
+// of works on a branch of its own, reading that task from stored, the plan of the start's run, or
+// from the plan it reads itself where the caller passed none; a run with no plan rows, and a plan
+// none of whose tasks holds a branch other than the issue's own, name none. The task is the plan
+// task the start names; for a start that names none (a news-only start among them), it is the task
+// of its worker's running step (record.Issue.StepOfClaimAgent) where that step is of the start's
+// role and phase. The worker is the agent of the claim the start names, and for a start that names
+// no claim the agent of the claim the role's phases row names (record.ReadWorkerClaim). A claim
+// that names no agent (claim.Token.Cut), a worker that runs no such step, and an issue the record
+// does not hold select no task; the start is then refused, as is a start whose task the plan does
+// not hold: its branch is unknown.
+func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key string, start *record.SuperviseRequest, stored *record.StoredPlan) error {
+	if stored == nil {
+		var err error
+		stored, err = store.Plan(ctx, tx, key, start.Generation)
+		if err != nil || stored == nil {
+			return err
+		}
+	}
+	own := claim.IssueBranch(key)
+	if !slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.BranchOf(key) != own }) {
 		return nil
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.TaskBranch{Generation: issue.Generation, Task: task})
+	id := start.PlanTask
+	token := start.Claim
+	if id == "" {
+		issue, err := store.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if issue != nil {
+			if token == "" {
+				project, err := claim.ProjectToken(issue.Project)
+				if err != nil {
+					return err
+				}
+				if token, err = record.ReadWorkerClaim(ctx, store, tx, project, key, start.Role); err != nil {
+					return err
+				}
+			}
+			if step, ok := issue.StepOfClaimAgent(tokenAgent(token)); ok && step.Role == start.Role && step.Phase == start.Phase {
+				id = step.Task
+			}
+		}
+	}
+	task, ok := stored.TaskOf(id)
+	if !ok {
+		return fmt.Errorf("the start of the %s of %s in %s: claim %s runs no step of the plan (task %q); its branch is unknown",
+			start.Role, key, start.Phase, token, id)
+	}
+	if branch := task.BranchOf(key); branch != own {
+		start.Branch = branch
+	}
+	return nil
 }

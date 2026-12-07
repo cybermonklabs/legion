@@ -20,10 +20,11 @@ unrun because its package is only ever listed under a `-run` that leaves it out 
 case this prints.
 
 It exits 1 when either verdict holds a pair nothing accounts for, and 0 when every pair two
-steps run is declared with the requirement that makes it run twice (EXCEPTIONS below) and no
-pair is unrun. EXCEPTIONS covers the first verdict alone: an entry is keyed on exactly the steps
-that run the pair, and its requirement answers what makes it run twice, so neither field has an
-answer to give about a pair no step runs. An unrun pair is a hole to close where it is - give
+steps run is declared with the requirement that makes it run twice (EXCEPTIONS, in
+go_test_step_exceptions.py beside it) and no pair is unrun. EXCEPTIONS covers the first verdict
+alone: an entry is keyed on exactly the steps that run the pair, and its requirement answers what
+makes it run twice, so neither field has an answer to give about a pair no step runs. An unrun
+pair is a hole to close where it is - give
 the function to some step's `-run`, or take its package off the step that only builds it - and
 the tree held none of them when this verdict was written.
 
@@ -66,7 +67,7 @@ merge base in a clone under a temporary directory:
     python3 .github/scripts/go-test-step-expansion.py > "$TMPDIR/head.txt"; echo "head: $?"
     git clone --no-local "$(cd "$store" && realpath "$(cat git_target)")" "$TMPDIR/base"
     git -C "$TMPDIR/base" checkout <merge base>
-    cp .github/scripts/go-test-step-expansion.py .github/scripts/audited_scripts.py "$TMPDIR/base/.github/scripts/"
+    cp .github/scripts/go-test-step-expansion.py .github/scripts/audited_scripts.py .github/scripts/go_test_step_exceptions.py "$TMPDIR/base/.github/scripts/"
     (cd "$TMPDIR/base" && python3 .github/scripts/go-test-step-expansion.py) > "$TMPDIR/base.txt"
     echo "base: $?"
     grep '^PAIR' "$TMPDIR/head.txt" > "$TMPDIR/head.pairs"
@@ -79,6 +80,8 @@ comment-free lines with `ci_filter_coverage`'s own helpers, which sit beside it 
 Which steps run an audited script, and what they then run, it reads from `audited_scripts.py`,
 which it imports; a merge base older than that module does not hold it, so the recipe copies it
 beside the tool, with this head's AUDITED_SCRIPTS and the base's scripts, whose digests it checks.
+It imports the declared exceptions from `go_test_step_exceptions.py`, which the recipe copies too,
+for a merge base older than that module: the `PAIR` lines the diff compares do not read them.
 Each job of ci.yaml holds its steps in a `ci-job-<id>.yaml` of its own, so the set of documents
 it reads is ci.yaml and every workflow a job of it calls, which it derives with that module's
 `called_workflows` (`documents()` below says why it loads them itself).
@@ -112,6 +115,12 @@ How it reads a step:
   * the CI gotestsum form, `gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/<name>.jsonl"
     --format standard-quiet|standard-verbose --raw-command -- go test -json …`, is read as
     `go test …` by `ci_filter_coverage.as_go_test`, also after assignments or in an xargs tail;
+  * a line that queues its command through the harness pool, `<path>harness-pool.sh start
+    [--minutes <n>] <name> <command>` (text-checks', envoy-go-build's and
+    envoy-go-race-impossible's steps write it), is the command it queues, read as any other line
+    is: the pool runs it in the step's own directory and environment, and neither the entry's
+    name nor its bound changes which test functions run. The pool's `wait`, with or without
+    `exec` and with its `--` options alone, is passed over, since it runs no test;
   * a step of a matrix job that writes `${{ matrix.<key> }}` in its run: is one step per row of
     the job's matrix, each with the row's value written in, since each row is a job of its own:
     a legs job's go test step (`go_legs.py … ${{ matrix.leg }} ${{ strategy.job-total }} |
@@ -166,11 +175,13 @@ from pathlib import Path
 
 import yaml
 from audited_scripts import Unreadable, names_audited, reading_of
-from ci_filter_coverage import as_go_test, called_workflows, script_lines, step_workdir
+from ci_filter_coverage import as_go_test, called_workflows, model_test_specs, script_lines, step_workdir
+from go_test_step_exceptions import EXCEPTIONS, MODELS_STEP, MODELS_WORKFLOW, Exception_
 
 ROOT = Path(__file__).resolve().parents[2]
 # Repository-relative, as the documents below are keyed and as every message names them.
 WORKFLOW = ".github/workflows/ci.yaml"
+MODELS_MANIFEST = "tests/models/manifest.json"
 # The three Go modules this check covers. packages/daemon joined them with the first pair of
 # steps in this repository that share a package through a `-run` and a `-skip` naming the same
 # three tests (ci-job-plugin-pack.yaml and ci-job-daemon-go.yaml's race step): the pairing is
@@ -178,196 +189,6 @@ WORKFLOW = ".github/workflows/ci.yaml"
 # see it.
 MODULE_DIRS = ("packages/envoy", "packages/envoy/infra", "packages/daemon")
 
-
-@dataclass(frozen=True)
-class Exception_:
-    """A pair two steps may run, and the requirement that makes it run twice.
-
-    `steps` must be exactly the steps that run it, each named as `Step.key` names it - the
-    repository-relative workflow file that holds the step, and the step's `name:` - `package` its
-    import path, `functions` the function names (None: every function of that package those steps
-    share). An entry whose `requirement` is empty is refused: a duplicate with no requirement
-    written beside it is a duplicate, not an exception.
-
-    Nothing here declares an unrun pair. Both fields above ask after the steps that run the
-    pair, and no step runs that one; the answer to a function a step compiles and none runs is a
-    change to the step, not a line here.
-    """
-
-    steps: frozenset[tuple[str, str]]
-    package: str
-    functions: tuple[str, ...] | None
-    requirement: str
-
-
-ENVOY_GO = ".github/workflows/ci-job-envoy-go.yaml"
-ENVOY_GO_RACE = ".github/workflows/ci-job-envoy-go-race.yaml"
-ENVOY_UNIT_STEP = "Unit test envoy Go package"
-ENVOY_RACE_STEP = ("Race-test delivery, the store, the bus, the listener, the registry store, the session cache, "
-                   "kvwatch, the NATS credentials, the NATS auth service and the sign-in code flow")
-
-
-EXCEPTIONS = (
-    Exception_(
-        steps=frozenset({
-            (".github/workflows/ci-job-envoy-smoke.yaml", "Live tests of envoy-infra's host:Listener"),
-            (".github/workflows/ci-job-envoy-infra-go.yaml", "Unit test envoy-infra"),
-        }),
-        package="github.com/sjawhar/envoy/infra/host",
-        functions=None,
-        requirement=(
-            "R3 (dispatch://INFRA-1408/spec): envoy-smoke's pulumilive step over infra/host keeps "
-            "running the whole package, untagged tests included, because envoy-smoke runs on a "
-            "Dispatch-only change where envoy-infra-build does not, and in such a run those untagged "
-            "tests would otherwise run nowhere. A -run of the tagged tests alone would make "
-            "check-ci-filters.sh's rule 15 hold envoy_infra_build's filter to every file envoy-smoke "
-            "reads, the listener image's inputs among them, and so start envoy-infra-build on each "
-            "change to the image to spare the twenty untagged tests' 0.17 s in envoy-smoke (job "
-            "137289139653)."
-        ),
-    ),
-    Exception_(
-        steps=frozenset({
-            (".github/workflows/ci-job-envoy-go.yaml", "Test what the race build cannot run at all or at full size"),
-            (".github/workflows/ci-job-envoy-go-race-docs.yaml", "Race-test the document service"),
-        }),
-        package="github.com/sjawhar/envoy/internal/dispatch/docs",
-        functions=(
-            "TestRenderReuseARandomisedEditStorm",
-            "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
-        ),
-        requirement=(
-            "R2 (dispatch://INFRA-1408/spec): the two render-reuse storms run fewer seeds and "
-            "fewer edits under the race detector (raceEnabled), so envoy-go's plain step is their "
-            "full-size run and envoy-go-race-docs is the detector's run of the shrunk one."
-        ),
-    ),
-    Exception_(
-        steps=frozenset({
-            (".github/workflows/ci-job-envoy-go.yaml",
-             "Test the xid window rows, the API's issue-list bound and the auth service's storm, alone"),
-            (ENVOY_GO_RACE, ENVOY_RACE_STEP),
-            (ENVOY_GO, ENVOY_UNIT_STEP),
-        }),
-        package="github.com/sjawhar/envoy/internal/cipher/natscallout",
-        functions=("TestACalloutStormAfterAServerRestartAdmitsEveryConnection",),
-        requirement=(
-            "c-callout-available (the NATS auth service's verification): five hundred "
-            "connections reconnect at once after a server restart and every one is admitted. The "
-            "restart storm opens two hundred under the race detector (raceEnabled), whose cost per "
-            "in-process connect fails the setup at five hundred on a loaded runner, so envoy-go-alone's "
-            "plain step is its full-size run, on a runner nothing else loads, and envoy-go-race the "
-            "detector's run of the smaller one. The unit legs run the package whole, for the reason the "
-            "next entry gives."
-        ),
-    ),
-    Exception_(
-        steps=frozenset({
-            (ENVOY_GO_RACE, ENVOY_RACE_STEP),
-            (ENVOY_GO, ENVOY_UNIT_STEP),
-        }),
-        package="github.com/sjawhar/envoy/internal/cipher/natscallout",
-        functions=None,
-        requirement=(
-            "The writer hold's rows of the NATS auth service read the broker's hold row from "
-            "Postgres and skip without BROKER_TEST_DATABASE_URL, and envoy-go-race's step runs "
-            "without -v, where a skip prints nothing. envoy-go's step \"Unit test envoy Go package\" "
-            "runs the package through packages/envoy/scripts/database-skips.sh, "
-            "which counts that run's skips and fails on any, so a hold row that stopped running "
-            "fails the pull request; envoy-go-race keeps the package's race run. The count takes "
-            "the package whole, since go test -json of a -run would leave a skip it did not select "
-            "uncounted."
-        ),
-    ),
-    Exception_(
-        steps=frozenset({
-            (".github/workflows/ci-job-dispatch-two-builds.yaml", "Two-build tests of the Dispatch server"),
-            (".github/workflows/ci-job-dispatch-two-builds.yaml", "Two-build tests of the Dispatch server against its own build"),
-        }),
-        package="github.com/sjawhar/envoy/cmd/dispatch",
-        functions=None,
-        requirement=(
-            "R1 (dispatch://INFRA-4330/spec): in a merge-group run, the twobuild suite runs twice "
-            "on purpose, against the newest release's build (dispatch-two-builds) and against the "
-            "tree's own build (dispatch-two-builds-same), so a row whose assertion holds only "
-            "across a version boundary fails in the merge group of the change that breaks it. The "
-            "two runs answer different questions, and the second runs in no pull-request or "
-            "dispatched run."
-        ),
-    ),
-    Exception_(
-        steps=frozenset({
-            (".github/workflows/ci-job-airlock-lean.yaml", "Compare the Go airlock with the model over the seed corpus"),
-            (".github/workflows/ci-job-airlock-lean.yaml", "Fuzz the Go airlock against the model"),
-            (ENVOY_GO, ENVOY_UNIT_STEP),
-        }),
-        package="github.com/sjawhar/envoy/internal/cipher/proxyrules",
-        functions=("FuzzAirlock",),
-        requirement=(
-            "R3 (dispatch://INFRA-1408/spec): airlock-lean holds the Go airlock to its Lean model, "
-            "and its filter takes files envoy_go's does not - its own job file, "
-            ".github/actions/install-elan/** and packages/envoy/scripts/airlock-lean-axioms.sh - "
-            "so on such a change envoy-go does not run and the seed corpus would run nowhere. Its "
-            "own two steps are the corpus comparison and the 120-second fuzz, which seeds from "
-            "that same corpus, so both name the function. envoy-go's step \"Unit test envoy Go "
-            "package\" runs every broker package through "
-            "packages/envoy/scripts/database-skips.sh, so a listing counts the function run there "
-            "too, but it skips there for want of AIRLOCK_MODEL, as that script's EXPECTED_SKIPS "
-            "records, so the corpus runs only in airlock-lean."
-        ),
-    ),
-    Exception_(
-        steps=frozenset({
-            (".github/workflows/ci-job-airlock-lean.yaml", "Compare the Go airlock with the model over the seed corpus"),
-            (ENVOY_GO, ENVOY_UNIT_STEP),
-        }),
-        package="github.com/sjawhar/envoy/internal/cipher/proxyrules",
-        functions=("TestModelAgreesOnHostShapes",),
-        requirement=(
-            "The same reason as FuzzAirlock above: airlock-lean's corpus comparison runs the host "
-            "shapes a rules file may hold through both the Go validation and the Lean model's, "
-            "with AIRLOCK_MODEL set, and runs on changes that do not start envoy-go. envoy-go's "
-            "step \"Unit test envoy Go package\" runs every broker package through "
-            "packages/envoy/scripts/database-skips.sh, so a listing counts "
-            "the function run there too, but it skips there for want of AIRLOCK_MODEL, as that "
-            "script's EXPECTED_SKIPS records, so the comparison runs only in airlock-lean. The fuzz "
-            "step runs FuzzAirlock alone and does not name it."
-        ),
-    ),
-    Exception_(
-        steps=frozenset({
-            (".github/workflows/ci-job-airlock-lean.yaml", "Compare the Go airlock with the model over the seed corpus"),
-            (ENVOY_GO, ENVOY_UNIT_STEP),
-        }),
-        package="github.com/sjawhar/envoy/internal/cipher/proxyrules",
-        functions=("TestTheModelRefusesAHostlessEntry",),
-        requirement=(
-            "The same reason as TestModelAgreesOnHostShapes above: airlock-lean's corpus "
-            "comparison runs a host-less entry carrying guidance, a field the generator never "
-            "writes, through both the Go validation and the Lean model's, which each refuse it, "
-            "with AIRLOCK_MODEL set. envoy-go's step \"Unit test envoy Go package\" "
-            "lists it too, and it skips there for want of AIRLOCK_MODEL, as that script's "
-            "EXPECTED_SKIPS records, so the comparison runs only in airlock-lean."
-        ),
-    ),
-    Exception_(
-        steps=frozenset({
-            (ENVOY_GO, ENVOY_UNIT_STEP),
-            (".github/workflows/ci-job-envoy-go-build.yaml", "Test pmdoc's tables in a build without inlining"),
-        }),
-        package="github.com/sjawhar/envoy/internal/dispatch/pmdoc",
-        functions=None,
-        requirement=(
-            "pmdoc's readers must read a table in every build, whatever its inlining. "
-            "envoy-go-build runs pmdoc's table tests and its display fixture test in a build made "
-            "with -gcflags=all=-l, a mode no other step builds pmdoc in: goldmark builds pmdoc's "
-            "readers through an interface Go's initialization order does not look through, so a "
-            "reader that copied a variable of pmdoc was handed nil in that build alone, and each "
-            "table failed to read there while it passed in envoy-go's unit step. The two runs "
-            "answer different questions."
-        ),
-    ),
-)
 
 # `go test -list` prints one name per line, then a status line per package.
 NAME = re.compile(r"^(Test|Fuzz|Example|Benchmark)[A-Za-z0-9_]*$")
@@ -517,6 +338,25 @@ def documents() -> dict:
     return found
 
 
+def model_steps(path: str, job: str, name: str, script: str) -> list[Step]:
+    """List the manifest's Go tests across all legs of each model."""
+    if not re.search(r'(?m)^\s*"\$RUNNER_TEMP/models" run "\$MODEL" \$\{MODEL_LEG:\+--leg "\$MODEL_LEG"\}'
+                     r' --depth "\$MODELS_DEPTH" --enforce-limit(?:\s|$)', script):
+        raise Refused(f"{path}'s {job} / {name}: expected the command to run the selected model "
+                      "with optional --leg and required --enforce-limit")
+    try:
+        steps = []
+        for model, module, package, pattern, tags in model_test_specs(ROOT):
+            if module not in MODULE_DIRS:
+                continue
+            argv = ["go", "test", *(["-tags", ",".join(tags)] if tags else []),
+                    "-trimpath", "-count=1", "-json", "-run", pattern, package]
+            steps.append(Step(path, job, name, module, shlex.join(argv), row=model))
+        return steps
+    except (KeyError, OSError, ValueError, TypeError, AttributeError, RecursionError) as exc:
+        raise Refused(f"{path}'s {job} / {name}: cannot read {MODELS_MANIFEST}: {exc}") from exc
+
+
 def steps_of(found: dict) -> list[Step]:
     """Every step of those documents whose run: holds a `go test`, or names an AUDITED_SCRIPTS
     script, and whose directory is one of the three modules. A step of a matrix job that writes a
@@ -533,6 +373,9 @@ def steps_of(found: dict) -> list[Step]:
                     continue
                 workdir = step_workdir(document, body, step)
                 name = step.get("name") or f"step {index + 1}"
+                if (path, name) == (MODELS_WORKFLOW, MODELS_STEP):
+                    steps.extend(model_steps(path, job, name, script))
+                    continue
                 # The one test of whether a run: names an audited script, which reading_of starts
                 # from too, so a step that reaches it here is one that test names.
                 audited = bool(names_audited(as_go_test(script)))
@@ -626,6 +469,8 @@ def read_block(step: Step, lines: list[str], variables: dict[str, str],
         index += 1
         if not line or line.startswith("#") or line.startswith("set "):
             continue
+        if re.fullmatch(r"(?:exec\s+)?\S*\.github/scripts/harness-pool\.sh\s+wait(?:\s+--[\w-]+)*", line):
+            continue
 
         loop = FOR_LINE.match(line)
         if loop:
@@ -670,15 +515,17 @@ def read_block(step: Step, lines: list[str], variables: dict[str, str],
 
 
 def go_command(line: str) -> tuple[list[str], str]:
-    """The command a line runs, with the variables it sets before it and the wrapper it runs it
-    under dropped: its words, and its text with those words removed.
+    """The command a line runs, with the variables it sets before it, the pool it queues it through
+    and the wrapper it runs it under dropped: its words, and its text with those words removed.
 
-    A step writes `GODEBUG=checkfinalizers=1 go test …` and
-    `RACE_MEM_LIMIT_KB=8388608 ../../.github/scripts/race_memory.py go test …`. Neither the
-    variables nor the wrapper changes which test functions the command runs, which is all this
-    script reads, so both are dropped. The CI gotestsum form likewise reads as its go test.
-    A value holding `$` and an unknown wrapper are left for the caller to refuse. The text is
-    cut word by word off the line itself, so the quoting of the arguments is the line's own.
+    A step writes `GODEBUG=checkfinalizers=1 go test …`,
+    `RACE_MEM_LIMIT_KB=8388608 ../../.github/scripts/race_memory.py go test …` and
+    `../../.github/scripts/harness-pool.sh start [--minutes <n>] <name> go test …`. None of the
+    variables, the pool and the wrapper changes which test functions the command runs, which is
+    all this script reads, so all three are dropped. The CI gotestsum form likewise reads as its go
+    test. A value holding `$`, an unknown wrapper and a pool line that queues nothing (a `wait`)
+    are left for the caller, which passes over the wait and refuses the rest. The text is cut word
+    by word off the line itself, so the quoting of the arguments is the line's own.
     """
     rest = line.strip()
     # `xargs env NAME=value … <command>`: xargs runs a program, not a shell, so a step that must
@@ -692,6 +539,20 @@ def go_command(line: str) -> tuple[list[str], str]:
             rest = head[1]
             continue
         break
+    # `<path>harness-pool.sh start [--minutes <n>] <name> <command>`: the pool runs the command
+    # in the step's own directory and environment, so the command it queues is read in its place.
+    head = rest.split(None, 2)
+    if len(head) == 3 and head[0].endswith(".github/scripts/harness-pool.sh") and head[1] == "start":
+        args = head[2]
+        if args.split(None, 1)[0] == "--minutes":
+            minutes = re.fullmatch(r"--minutes\s+[0-9]+\s+(.+)", args)
+            if not minutes:
+                return rest.split(), rest
+            args = minutes[1]
+        # Drop one shell word for the name, leaving the queued command's own quoting intact.
+        queued = re.fullmatch(r"""(?:[^\s'"\\;&|<>()]|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+\s+(.+)""", args)
+        if queued:
+            return go_command(queued[1])
     rest = as_go_test(rest)
     head = rest.split(None, 1)
     if len(head) == 2 and head[0].endswith(GO_WRAPPERS) and head[1].split(None, 1)[0] == "go":
@@ -771,7 +632,6 @@ def build_flags(command: GoTest) -> list[str]:
 
 
 def resolve(command: GoTest) -> None:
-    """The import path of each package argument, with ./... expanded under the step's flags."""
     out = go(["go", "list", "-f", "{{.ImportPath}}", *build_flags(command), *command.packages],
              command.step.directory, f"{command.step.label}: go list of `{command.text}`")
     command.resolved = out.split()
@@ -780,8 +640,6 @@ def resolve(command: GoTest) -> None:
 
 
 def listing(command: GoTest, pattern: str) -> dict[str, list[str]]:
-    """The names each package of one command prints for one `go test -list` pattern, under the
-    command's own build flags."""
     out = go(["go", "test", "-count=1", "-list", pattern, *build_flags(command), *command.resolved],
              command.step.directory,
              f"{command.step.label}: go test -list {pattern} of `{command.text}`")

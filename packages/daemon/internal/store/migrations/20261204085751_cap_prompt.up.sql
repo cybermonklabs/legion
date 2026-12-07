@@ -1,0 +1,45 @@
+-- 20261204085751_cap_prompt.up.sql — the outbox kind cap_prompt, the review round cap's prompt to
+-- one agent of a task (record.CapPrompt), which the outbox publishes with keep to that agent's role
+-- topic, as it publishes a hook prompt (the daemon's capPrompt, through publishKeptToRole).
+--
+-- It inserts the kind's one row into outbox_kinds, the table 20261203030347_outbox_kinds holds the
+-- outbox's kinds in, and rewrites no list. An earlier release leaves a cap_prompt row unrun: none
+-- of its outbox lanes lists the kind (record.LaneKinds), so a lane that starts for another row of
+-- the issue claims none of it, and its sweep starts no lane for a kind in no lane
+-- (record.Store.UnfinishedLanes). A later roll forward would then run those prompts late, at a
+-- round that has moved on, so the way back deletes them.
+--
+-- There is no down file. This directory keeps none, so the way back is the transaction that ends
+-- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
+-- database stopped and before the earlier image is pinned, in a rollback to a release that does
+-- not hold this migration. Which ways back run depends on the release the rollback goes to:
+-- git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
+-- release's tag, lists the migrations it holds, to compare with the versions the store recorded
+-- (select version from schema_version order by version desc). A rollback runs the way back of
+-- each migration that the store recorded and that release does not hold, newest shipped first,
+-- with the blocks of 20261201223437_done_by_checks where that migration's header runs them.
+-- Newest means the newest to reach main, not the largest migration stamp. First run
+-- 20261205170634_claim_role_entries, 20261204223521_plan_added,
+-- 20261204140411_claim_start_plan_task, 20261204104442_task_pull_request_kinds,
+-- 20261204062900_join_wait, 20261128145838_idle_decline_claim,
+-- 20261128145835_pod_wake_backstop_claim, 20261203182606_release_suspends_claims,
+-- 20261203182604_pod_resume_claim and 20261203131223_step_suspension_and_delivery_agent, in that
+-- order where the rollback runs them. Next come 20261205224500_pod_releases_issue_suspending,
+-- 20261205212853_claim_launch_failure_times and 20261201154351_admission_rank, then
+-- 20261205154717_claim_starting_since, then this cap-prompt way back, then
+-- 20261205174728_release_cyber_policy_holds, where the rollback runs them. The pod-releases index
+-- and admission-rank table have no way back and remain in place.
+-- Run this one before 20261204000500_stacked_merge_snapshots and every migration from an
+-- older shipped release that the rollback runs, and so before the way back of
+-- 20261203030347_outbox_kinds, which drops outbox_kinds. It deletes the queued cap_prompt rows
+-- first, since the foreign key from outbox.kind refuses the delete of a kind a row still carries,
+-- then the kind's row of outbox_kinds, and this migration's schema_version row, so the roll
+-- forward inserts the kind again. A prompt deleted so reaches no agent; the cap's message on the
+-- issue names each agent it was for. Each statement runs again with no error.
+--
+-- begin;
+-- delete from outbox where kind = 'cap_prompt';
+-- delete from outbox_kinds where kind = 'cap_prompt';
+-- delete from schema_version where version = 20261204085751;
+-- commit;
+insert into outbox_kinds (kind) values ('cap_prompt') on conflict do nothing;
