@@ -27,18 +27,19 @@ import (
 // read their own events through events_comment_state and events_message_state; the documents read
 // their renames through events_artifact_renamed, an issue's document its artifact.created through
 // events_artifact_created, and the role of one retired after the cut and its retirement at the cut
-// from its owner's events, by the owner's key; the projects read their
-// settings through events_project_setting. An issue's children and the issues it blocks take
-// their candidates at the cut through events_issue_parent and events_issue_blocked_by
-// (asof.IssuesNamingParent, asof.IssuesNamingBlocker). The bound of an event log's page reads the
-// ids at the cut through events_created_at. A partial index applies only when the planner can
-// prove that the read's condition implies the index's predicate. If a shadow's type list or
-// expression drifts from its index, the shadow still answers right, but reads each event of each
-// issue or ask again. On the copy, the issue listing took 1,215 ms without events_issue_state and
-// 33 ms with it, and an issue's asks with their threads 19 s without events_comment_state. A bound
-// written as `order by id desc limit 1` reads each event after the cut. The plan of each read,
-// bound to a cut amid the seeded events, is what this test holds, and so is how many rows of
-// events the role read and the kind read take where their owner holds many events.
+// from its owner's events, by the owner's key; the projects and their delivery-rank settings
+// (project_rank_orders) read their settings through events_project_setting.
+// An issue's children and the issues it blocks take their candidates at the cut through
+// events_issue_parent and events_issue_blocked_by (asof.IssuesNamingParent,
+// asof.IssuesNamingBlocker). The bound of an event log's page reads the ids at the cut through
+// events_created_at. A partial index applies only when the planner can prove that the read's
+// condition implies the index's predicate. If a shadow's type list or expression drifts from its
+// index, the shadow still answers right, but reads each event of each issue or ask again. On the
+// copy, the issue listing took 1,215 ms without events_issue_state and 33 ms with it, and an
+// issue's asks with their threads 19 s without events_comment_state. A bound written as `order by
+// id desc limit 1` reads each event after the cut. The plan of each read, bound to a cut amid the
+// seeded events, is what this test holds, and so is how many rows of events the role read and the
+// kind read take where their owner holds many events.
 func TestTheShadowsUseTheirIndexes(t *testing.T) {
 	w := newWorld(t)
 	seedIndexedReads(t, w)
@@ -118,6 +119,12 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 		{
 			name:      "the default assignee of each project",
 			statement: `select p.key, p.default_assignee, p.gated_steps from projects p order by p.key`,
+			index:     "events_project_setting",
+			whole:     true,
+		},
+		{
+			name:      "the delivery-rank setting of each project",
+			statement: `select r.project_key, r.rank_order from project_rank_orders r order by r.project_key`,
 			index:     "events_project_setting",
 			whole:     true,
 		},
