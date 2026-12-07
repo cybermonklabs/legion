@@ -61,26 +61,28 @@
 // semantics and are not the complete ordered identity.
 //
 // Each decision and release commits only under the latest committed policy revision. Every
-// person's, judge's and automatic decision, every reuse of a live grant and every release (Values,
-// ValuesNarrowed, AirlockValues) captures one policy set at its start and decides under it alone,
-// and each of its transactions that decides or writes reads the policy head for share and
-// compares the head's revision, profile generation, profile-file digest and configuration digest
-// with that set's (fence) before it decides, holding the lock until its writes commit, so no
-// revision commits under them. A policy-driven grant end commits its grant.revoked row only in
-// such a transaction (endGrant takes it), and a stale-policy refusal commits neither the end nor
-// its row. A release commits its fenced preflight before it reads or mints a value, reads and
-// mints with no transaction open, and fences again in the transaction that writes its grant.used
-// row. The approval chain and the reads of Dispatch run on their own connections before a fenced
+// person's, judge's and automatic decision, the sweep's denial on a broker with BROKER_SIGNIN=off
+// (denyUndecidable), every reuse of a live grant and every release (Values, ValuesNarrowed,
+// AirlockValues) captures one policy set at its start and decides under it alone, and each of its
+// transactions that decides or writes reads the policy head for share and compares the head's
+// revision, profile generation, profile-file digest and configuration digest with that set's
+// (fence) before it decides, holding the lock until its writes commit, so no revision commits
+// under them. A policy-driven grant end commits its grant.revoked row only in such a transaction
+// (endGrant takes it), and a stale-policy refusal commits neither the end nor its row. A release
+// commits its fenced preflight before it reads or mints a value, reads and mints with no
+// transaction open, and fences again in the transaction that writes its grant.used row. The
+// approval chain and the reads of Dispatch run on their own connections before a fenced
 // transaction, deciding nothing until its head compare passes. A process behind the head rolls
 // back, loads the policy once outside any transaction (policy.Current.CatchUp) and runs the
 // operation again under the set that publishes; one still behind, or whose profile generation,
 // file or configuration cannot reach the head, answers policy.ErrPolicyStale, which the broker
-// answers 503 POLICY_STALE, having committed nothing. One operation runs at most one catch-up load
-// in all, a miss-path reread's included (policy.OneCatchUp). Approvals and releases also need the
-// head's shared full-validation observation to be of its revision and younger than
-// PolicyAgeLimit, 600 seconds by Machine.Clock: an absent one takes the one catch-up load, and an
-// old one refuses POLICY_STALE without a load. Create, reuse and denials are exempt from that age
-// bound alone.
+// answers 503 POLICY_STALE, having committed nothing. The sweep's denial takes no such load: a
+// process behind the head, or one that cannot reach it, rolls back and denies nothing in that
+// sweep, leaving the requests pending. One operation runs at most one catch-up load in all, a
+// miss-path reread's included (policy.OneCatchUp). Approvals and releases also need the head's
+// shared full-validation observation to be of its revision and younger than PolicyAgeLimit, 600
+// seconds by Machine.Clock: an absent one takes the one catch-up load, and an old one refuses
+// POLICY_STALE without a load. Create, reuse and denials are exempt from that age bound alone.
 //
 // The committed head orders complete observed policy snapshots, not secret-store writes. An
 // eventually consistent List or Describe can still observe an older view and commit it as a new
@@ -2042,9 +2044,14 @@ func (m *Machine) ExpirePending(ctx context.Context, now time.Time) (int, error)
 
 // expirePending is ExpirePending's shared implementation: it returns the rows it moved to
 // 'expired' so Sweeper (this package's own Tick) can wake each one's owner once the transaction
-// has actually committed.
+// has actually committed. An expiry is no decision of the policy's, so its transaction, of the
+// pool's default, takes no fence.
 func (m *Machine) expirePending(ctx context.Context, now time.Time) ([]endedRequest, error) {
-	return m.endPending(ctx, requestsPastDeadline, now, requestEnd{
+	tx, err := m.Store.Pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return m.endPending(ctx, tx, requestsPastDeadline, now, requestEnd{
 		State: "expired", Actor: "broker", DecidedAt: &now, Detail: "no answer before the request expired",
 	})
 }
@@ -2054,20 +2061,41 @@ func (m *Machine) expirePending(ctx context.Context, now time.Time) ([]endedRequ
 // audit row's actor, since no person decided it and nobody could have.
 const SignInOffActor = "broker:signin-off"
 
+// SignInOffSweepBehindMessage is logged, at INFO, once for each sweep of a broker with
+// BROKER_SIGNIN=off whose denial (denyUndecidable) found the pod's published set behind the
+// committed policy head, or of a profile generation or configuration that cannot reach it,
+// followed by requests=, how many pending requests it would have denied, and detail=, the fence's
+// answer. That sweep denied nothing, took no policy load and counts no failure: the requests stay
+// pending, left to the pods at the head.
+const SignInOffSweepBehindMessage = "broker sweeper: denied no pending request, since this pod is behind the committed policy head; they are left to the pods at the head"
+
 // denyUndecidable is the sweep's half of SignInOff: Create writes no request pending on a broker
 // that signs nobody in, but the database can hold ones a broker with sign-in on wrote, before a
-// restart with sign-in off or from a pod with sign-in on that runs beside this one in a roll
-// between the two settings. Each one this broker would list for its approver
-// (PendingForApprover: its signed request verifies for this broker's own audience) is denied
-// here, policy.ReasonSignInOff, with its record's denied event and its request.denied audit row
-// in one statement, rather than left on the approver's list behind a page that is gone until its
-// deadline. The sweep runs expirePending first, so an overdue request is normally expired, not
-// denied; if that expiry fails, this still denies it. No time bounds the selection: while this
-// pod runs it denies what a pod with sign-in on queues too, so a roll between the two settings
-// denies each request of its overlap that such a pod, by a person or its model judge, did not
-// approve first, each one's session told why, and a session asks
-// again once the roll is done. A bound taken per process cannot do better, since a later or
-// restarted pod with sign-in off takes a later one.
+// restart with sign-in off or in a roll between the two settings. Each one this broker would list
+// for its approver (PendingForApprover: its signed request verifies for this broker's own
+// audience) is denied here, policy.ReasonSignInOff, with its record's denied event and its
+// request.denied audit row in one statement, rather than left on the approver's list behind a page
+// that is gone until its deadline. The sweep runs expirePending first, so an overdue request is
+// normally expired, not denied; if that expiry fails, this still denies it. No time bounds the
+// selection: the database's clock hides no request from it, and one written after this pod
+// started is denied as one written before, since a bound taken per process cannot tell the two
+// apart: a later or restarted pod with sign-in off takes a later one.
+//
+// The denial is a decision of the policy's, and BROKER_SIGNIN is one of the configuration inputs
+// the committed head certifies (policy.Configuration), so it runs under the fence: it captures this
+// pod's published set once, before it reads the pending requests, and the transaction that ends
+// them first takes the head for share and holds it to that set (beginFenced, fence), exempt from
+// PolicyAgeLimit as every denial is. Each request row it ends, each request.denied audit row and
+// each grant-log line records that set's revision (requestEnd.PolicyRevision). Where the fence
+// finds this pod behind the head (errPolicyBehind), or of a profile generation or configuration
+// that cannot reach it (policy.ErrPolicyStale), as a pod with sign-in off is once a roll has
+// turned sign-in back on at a greater generation, the transaction has rolled back with nothing
+// written: the sweep denies nothing, takes no catch-up load (it does not run through fenced),
+// answers no ended request and no error, so it counts no failure, and logs
+// SignInOffSweepBehindMessage. The requests stay pending, left to the pods at the head: one with
+// sign-in off denies them at its own sweep, and one with sign-in on lists them for their
+// approvers.
+//
 // A request signed for another BROKER_PUBLIC_URL is left alone: it belongs to another broker
 // sharing this database, whose page may still be served, and this broker lists it for nobody
 // anyway. Create ends such a request on its session's next ask of this broker for one of its
@@ -2081,6 +2109,7 @@ func (m *Machine) denyUndecidable(ctx context.Context, now time.Time) ([]endedRe
 	if !m.SignInOff {
 		return nil, nil
 	}
+	set := m.Policy.Get()
 	rows, err := m.Store.Pool.Query(ctx, pendingRecordsQuery)
 	if err != nil {
 		return nil, err
@@ -2099,9 +2128,18 @@ func (m *Machine) denyUndecidable(ctx context.Context, now time.Time) ([]endedRe
 	if len(undecidable) == 0 {
 		return nil, nil
 	}
+	tx, err := m.beginFenced(ctx, set, false)
+	if errors.Is(err, errPolicyBehind) || errors.Is(err, policy.ErrPolicyStale) {
+		m.logger().Info(SignInOffSweepBehindMessage, "requests", len(undecidable), "detail", err.Error())
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	actor := SignInOffActor
-	return m.endPending(ctx, requestsByIDs, undecidable, requestEnd{
+	return m.endPending(ctx, tx.Tx, requestsByIDs, undecidable, requestEnd{
 		State: "denied", Actor: actor, DecidedBy: &actor, DecidedAt: &now, Detail: policy.ReasonSignInOff,
+		PolicyRevision: set.Head.Revision,
 	})
 }
 
@@ -2110,16 +2148,13 @@ func (m *Machine) denyUndecidable(ctx context.Context, now time.Time) ([]endedRe
 const pendingRecordsQuery = `select r.id::text, cr.body, cr.created_at from requests r
 	join credential_requests cr on cr.id = r.record_id where r.state = 'pending'`
 
-// endPending ends, as end says, every request scope and arg select that is still pending, in a
-// transaction of its own, and logs one grant-log line per request once that transaction has
-// committed, since one audit row was written per request. It answers the requests it ended, so
-// the sweep wakes each one's owner after the commit too. expirePending and denyUndecidable are
-// its callers.
-func (m *Machine) endPending(ctx context.Context, scope pendingScope, arg any, end requestEnd) ([]endedRequest, error) {
-	tx, err := m.Store.Pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
+// endPending ends, as end says, every request scope and arg select that is still pending, in tx, a
+// transaction its caller has just begun for this alone and hands over: it commits tx, or rolls it
+// back where the end failed, and logs one grant-log line per request once tx has committed, since
+// one audit row was written per request. It answers the requests it ended, so the sweep wakes each
+// one's owner after the commit too. Its callers are expirePending, whose transaction takes no
+// fence, and denyUndecidable, whose transaction beginFenced began.
+func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope, arg any, end requestEnd) ([]endedRequest, error) {
 	defer tx.Rollback(ctx)
 	ended, err := endPendingRequests(ctx, tx, scope, arg, end)
 	if err != nil {
@@ -3647,17 +3682,15 @@ func (m *Machine) logGrantRow(kind, actor string, enr enrollmentRow, requestID, 
 // expiry the broker made) and the detail it gave the request, which is also what the route reads
 // back off the request row. It takes the very requestEnd its caller handed that statement,
 // so the line and the row it stands for cannot drift. Its Raw is the audit row's detail as the
-// statement wrote it: end.AuditDetail, and {}, the column's default, when that is nil, never null.
+// statement wrote it (requestEnd.auditRow), {} where the end gives none, never null, and its
+// PolicyRevision the revision a decision of the policy's ended the request under, the sweep's
+// denial on a broker with BROKER_SIGNIN=off, and none for every other end.
 // Cancel, expirePending, denyUndecidable and Create's end of a request signed for another broker
 // address (brokerMovedEnd, whose detail names its reason) all end requests through it.
 func endedRequestLogEvent(end requestEnd, enrollmentID, requestID string) store.GrantLogEvent {
 	ev := grantLogEvent("request."+end.State, end.Actor, enrollmentRow{ID: enrollmentID})
 	ev.RequestID, ev.State, ev.DecidedBy, ev.Detail = requestID, end.State, deref(end.DecidedBy), end.Detail
-	detail := auditDetail(end.AuditDetail)
-	if detail == nil {
-		detail = auditDetail{}
-	}
-	ev.Raw = rawJSON(detail)
+	ev.PolicyRevision, ev.Raw = revisionText(end.PolicyRevision), rawJSON(end.auditRow())
 	return ev
 }
 

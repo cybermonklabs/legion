@@ -1517,7 +1517,11 @@ Such a broker:
   still on sign-in queues during a roll — is denied by the next sweep, within
   `BROKER_SWEEP_SECONDS`, and leaves the approver's Inbox: the session reads `was denied: a person
   must approve it, and this broker signs nobody in (BROKER_SIGNIN=off)`, and the request records
-  `broker:signin-off` as having decided it. The sweep expires overdue requests first, as on any
+  `broker:signin-off` as having decided it. That denial is a decision of the policy's, made under
+  the committed policy head ([The revision fence](#the-revision-fence)) and recording its
+  `policy_revision`: a pod behind the head, or whose profile generation or configuration cannot
+  reach it, denies nothing at that sweep and takes no policy load for it, and the request is left
+  to the pods at the head. The sweep expires overdue requests first, as on any
   broker, so one whose deadline has passed is normally expired instead; if that expiry fails,
   the same sweep denies it. No clock bounds the selection, so the database's `created_at` cannot
   hide a request from it. A grant approved before stays until it ends as any grant does, and a
@@ -1542,7 +1546,12 @@ share the database, a request a person would decide is refused unless it is appr
 with sign-in on, by a person or by that pod's model judge, before the sweep reaches it. A grant
 approved that way stays when the switch is made, as any grant does. An `off` pod denies at once
 each such request it serves, and its sweep, within `BROKER_SWEEP_SECONDS`, denies each one a pod
-with sign-in on queued that is still pending. A pod cannot tell a request queued in the overlap
+with sign-in on queued that is still pending. `BROKER_SIGNIN` is part of the policy
+configuration, so the new setting comes at a greater profile generation
+([Ordering a profiles change](#ordering-a-profiles-change)), and once the first pod of the new
+setting has committed its head, a pod of the old setting answers `503 POLICY_STALE` to every
+operation the fence covers and its sweep denies nothing: in a roll to sign-in on, no `off` pod
+denies a request a pod with sign-in on queues. A pod cannot tell a request queued in the overlap
 from one an earlier run left, so a cutover that denies nothing queued during it has no overlap:
 stop every pod of the old setting before the first pod of the new one starts.
 
@@ -2392,11 +2401,13 @@ or by `result` and `differs`, and defines no digest or canonicalizer of its own.
 ### The revision fence
 
 Each pod serves the policy of the revision it last adopted, and every person, judge and automatic
-decision, every reuse of a live grant and every release (`Values`, `ValuesNarrowed` and the
-airlock's) runs only under the committed head. Its transaction reads the policy head for share
-before it decides or writes, compares its revision, profile generation, file digest and
-configuration digest with the set the operation captured when it started, and holds that lock
-through its writes, so a revision commit waits for it and it never decides under a policy the head
+decision, the sweep's denial on a broker with `BROKER_SIGNIN=off`
+([A broker that signs nobody in](#a-broker-that-signs-nobody-in)), every reuse of a live grant and
+every release (`Values`, `ValuesNarrowed` and the airlock's) runs only under the committed head.
+Its transaction reads the policy head for share before it decides or writes, compares its
+revision, profile generation, file digest and configuration digest with the set the operation
+captured when it started, and holds that lock through its writes, so a revision commit waits for
+it and it never decides under a policy the head
 has moved past. A grant end that the
 policy calls for, such as a judge tag that no longer admits the judge's approval, commits under the
 same lock or not at all. The approval-chain check and the Dispatch reads run before that
@@ -2417,10 +2428,14 @@ A pod that finds the head moved loads the policy once and runs the operation aga
 set. A pod still behind after that load, or whose profile generation or configuration cannot reach
 the head, answers `503 POLICY_STALE` and commits nothing: on the API, on the approval page (which
 names the records it decided and the ones it did not), at the airlock's proxy and on
-`POST /v1/secrets/{name}/reread`. A proxy call served from a value the proxy already holds is no
-release, reads no head and keeps every check it made before. Each request's creation, decision,
-`grant.used` row and `broker: released a grant` line carries `policy_revision`, the revision it ran
-under; a reuse keeps the revision of the grant's own decision.
+`POST /v1/secrets/{name}/reread`. The sweep's denial takes no load and answers no caller: a pod
+behind the head, or one that cannot reach it, denies nothing at that sweep, logs
+`broker sweeper: denied no pending request, since this pod is behind the committed policy head; they are left to the pods at the head`
+at INFO, and leaves the requests pending for the pods at the head. A proxy call served from a value
+the proxy already holds is no release, reads no head and keeps every check it made before. Each
+request's creation, decision (the sweep's denial among them), `grant.used` row and
+`broker: released a grant` line carries `policy_revision`, the revision it ran under; a reuse keeps
+the revision of the grant's own decision.
 
 Approvals, by a person or the judge, and the three releases also need a current shared full
 validation of the head. When this pod holds the head's revision and the head's last full
@@ -2649,6 +2664,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker sweeper: ended an enrollment whose lease lapsed enrollment_id=… kind=… runtime_id=… slot=… lease_expired_at=… grants_revoked=… requests_cancelled=… left_dormant=… handed_to=…` | A session stopped renewing (a pod that is gone, a box whose `agent-secrets renew` stopped) while a broker was serving; the sweep ended it, revoking its grants and cancelling its pending requests. `left_dormant=true` says it left them for the session's next enrollment instead, and a non-empty `handed_to` that it handed them to that enrollment, a running pod of the same Legion claim ([Concepts](/legion/broker/concepts/#requests-and-grants)). A lease that ran out while no broker was serving is not ended ([when no broker is serving](/legion/broker/concepts/#when-no-broker-is-serving)). |
 | `broker sweeper: end lapsed enrollments sweep=lapsed-enrollments error=…`, and the failure lines of the six other sweeps | At WARN, when one of the seven sweeps the sweeper runs every `BROKER_SWEEP_SECONDS` fails after its run before did not. That sweep logs nothing more until it succeeds, which writes `broker sweeper: a sweep that failed succeeded again`, so a database that stays away for an hour is two lines for each sweep and not one for each run. Each sweep's line has its own message and `sweep`: `broker sweeper: end lapsed enrollments` (`lapsed-enrollments`), `broker sweeper: end dormant enrollments` (`dormant-enrollments`), `broker sweeper: expire or deny pending requests` (`pending-requests`: the expiry of overdue requests and, with `BROKER_SIGNIN=off`, the denial of the rest), `broker sweeper: expire pending machine logins` (`pending-machine-logins`), `broker sweeper: delete spent OAuth state` (`spent-oauth-state`), `broker sweeper: delete expired browser sessions` (`expired-browser-sessions`) and `broker sweeper: delete the placeholders of grants that have ended` (`ended-grant-placeholders`). A sweep the broker's shutdown cuts short logs nothing. |
 | `broker sweeper: a sweep that failed succeeded again sweep=<sweep>` | At INFO: the first run of that sweep that succeeds after its failure line. `sweep` names it as that line did. |
+| `broker sweeper: denied no pending request, since this pod is behind the committed policy head; they are left to the pods at the head requests=<n> detail=…` | At INFO, from a pod with `BROKER_SIGNIN=off`, once for each sweep that found `requests` pending requests to deny while this pod's policy is behind the committed head, or of a profile generation or configuration that cannot reach it ([The revision fence](#the-revision-fence)); `detail` is the head check's answer. That sweep wrote nothing, took no policy load and counts as no failure of `pending-requests`. The requests stay pending: a pod at the head with `BROKER_SIGNIN=off` denies them at its sweep, and one with sign-in on lists them for their approvers. Through a roll to sign-in on, a pod of the old setting logs it at each sweep that finds a pending request to deny, until it stops ([A broker that signs nobody in](#a-broker-that-signs-nobody-in)). |
 | `broker: gave back the time no broker was serving to every lease still running when the last broker served gap=… last_serving_at=… enrollments=…` | At INFO, on the first beat after more than three sweeps in which no broker beat: every broker process was down, or none could reach the database. Each enrollment not revoked whose lease was still running at `last_serving_at` had its lease moved on by `gap`, but no further than `BROKER_LEASE_SECONDS` from now; `enrollments` counts them. Their sessions renew as before. |
 | `broker: the serving clock could not beat; it retries every interval and logs again once it beats error=… timed_out=…` | At WARN: this process could not record its beat, usually because the database is out of reach. A beat may take at most one `BROKER_SWEEP_SECONDS`; `timed_out=true` says it ran out of that (its deadline, or a lock or statement past it), as when another transaction holds this process's row, while the other brokers go on beating. It retries every `BROKER_SWEEP_SECONDS` and logs `broker: the serving clock beats again` once it does. |
 | `broker reread rate replicas=<n> every=<interval> burst=10` | At INFO, at this pod's first beat of the serving clock and then each time the number of pods it counts changes: the limits it now serves `POST /v1/secrets/{name}/reread` at. `every` is how often the broker-wide bucket takes one reread back, and an address's own bucket takes one back every twice that. A pod that has not beaten yet serves at the two-pod rate ([Running more than one pod](#running-more-than-one-pod)). |

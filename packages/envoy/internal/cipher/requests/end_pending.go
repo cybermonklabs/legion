@@ -3,6 +3,7 @@ package requests
 import (
 	"context"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -46,8 +47,34 @@ type requestEnd struct {
 	DecidedAt *time.Time
 	// Detail is the request's decision_detail and its record event's detail.
 	Detail string
-	// AuditDetail is the audit row's detail; nil leaves the column's default, {}.
+	// AuditDetail is the audit row's detail, with policy_revision beside it where PolicyRevision
+	// names one (auditRow); nil and no revision write {}, the column's default.
 	AuditDetail map[string]any
+	// PolicyRevision is the committed policy revision a decision of the policy's ended the request
+	// under, the revision of the set its fence held to the head (denyUndecidable): the request's
+	// policy_revision, and the policy_revision of its audit row's detail and of its grant-log line.
+	// 0, for every end that is no such decision, leaves the request's policy_revision as it was
+	// and writes the field nowhere.
+	PolicyRevision int64
+}
+
+// auditRow is the detail of the audit row endPendingRequests writes for each request end ends:
+// AuditDetail, with PolicyRevision beside it as policy_revision, the exact decimal string every
+// decision's row carries (revisionText), where end names a revision, and {}, the column's default,
+// where neither holds anything. endedRequestLogEvent logs the same object as the row's grant-log
+// line's raw.
+func (end requestEnd) auditRow() auditDetail {
+	revision := revisionText(end.PolicyRevision)
+	switch {
+	case revision == "" && end.AuditDetail == nil:
+		return auditDetail{}
+	case revision == "":
+		return end.AuditDetail
+	}
+	row := make(auditDetail, len(end.AuditDetail)+1)
+	maps.Copy(row, end.AuditDetail)
+	row["policy_revision"] = revision
+	return row
 }
 
 // endedRequest is one request endPendingRequests ended.
@@ -58,14 +85,16 @@ type endedRequest struct {
 }
 
 // endPendingRequestsStatement is one statement: the request rows, their audit rows, and their
-// records' events are written together or not at all.
+// records' events are written together or not at all. A request's policy_revision moves only for
+// an end that names one ($8, requestEnd.PolicyRevision).
 const endPendingRequestsStatement = `with ended as (
-	update requests set state=$2::text, decided_at=coalesce($3::timestamptz, now()), decided_by=$4::text, decision_detail=$5::text
+	update requests set state=$2::text, decided_at=coalesce($3::timestamptz, now()), decided_by=$4::text, decision_detail=$5::text,
+		policy_revision=coalesce($8::bigint, policy_revision)
 	where state='pending' and %s
 	returning id, enrollment_id, record_id
 ), audited as (
 	insert into audit (kind, enrollment_id, request_id, actor, detail)
-	select 'request.' || $2::text, enrollment_id, id, $6::text, coalesce($7::jsonb, '{}'::jsonb) from ended
+	select 'request.' || $2::text, enrollment_id, id, $6::text, $7::jsonb from ended
 ), recorded as (
 	insert into credential_request_events (record_id, event, actor, detail)
 	select record_id, $2::text, $6::text, $5::text from ended where record_id is not null
@@ -75,22 +104,19 @@ select id, enrollment_id, record_id from ended`
 // endPendingRequests moves the requests scope selects that are still pending to end.State inside
 // tx, writing in the same statement each one's audit row and, for a request with a
 // credential-request record, the record's terminal event. A request no longer pending is left as
-// it is. It is how every writer but a decision (Machine.ApplyPageDecision and ApplyJudgeDecision,
-// which write their own event) ends a pending request: the requesting session's cancel (Cancel),
-// the sweep's expiry and its denial of what a broker with BROKER_SIGNIN=off can never put to a
-// person (expirePending, denyUndecidable), Create's end of a request signed for another broker
+// it is. It is how every writer but a decision of a person's or the judge's
+// (Machine.ApplyPageDecision and ApplyJudgeDecision, which write their own event) ends a pending
+// request: the requesting session's cancel (Cancel), the sweep's expiry and its denial of what a
+// broker with BROKER_SIGNIN=off can never put to a person (expirePending, and denyUndecidable in a
+// fenced transaction, naming its revision), Create's end of a request signed for another broker
 // address (endSignedForAnotherBroker), and an enrollment's end (PendingEnder). Each writes the
 // record's event with the request's transition, but no reader relies on that event being there,
 // since a database can hold requests an older broker cancelled without one:
 // Machine.PendingForApprover and ReadRecord take an agent_secret record's state from its request
 // row, and record.ChainVerifier releases only on the approved event a decision writes.
 func endPendingRequests(ctx context.Context, tx pgx.Tx, scope pendingScope, arg any, end requestEnd) ([]endedRequest, error) {
-	var auditDetail any
-	if end.AuditDetail != nil {
-		auditDetail = end.AuditDetail
-	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(endPendingRequestsStatement, pendingScopeWhere[scope]),
-		arg, end.State, end.DecidedAt, end.DecidedBy, end.Detail, end.Actor, auditDetail)
+		arg, end.State, end.DecidedAt, end.DecidedBy, end.Detail, end.Actor, end.auditRow(), nullable(end.PolicyRevision))
 	if err != nil {
 		return nil, err
 	}

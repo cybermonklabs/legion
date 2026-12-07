@@ -30,18 +30,24 @@ func (m *Machine) factsHeld(facts projectFacts) error {
 // (policyrev.Head.ValidatedAt, by Machine.Clock, the clock source Current's loads stamp it from
 // in cmd/cipherd) before approvals and releases refuse POLICY_STALE: 600 seconds, two of the
 // broker's five-minute refresh periods. Create, reuse and denials are exempt from it, and from it
-// alone: every revision, generation, configuration and scope check still holds for them.
+// alone: every revision, generation, configuration and scope check still holds for them. The
+// sweep's denial on a broker with BROKER_SIGNIN=off (denyUndecidable), which compares no scope, is
+// exempt as a denial and holds to the revision, generation and configuration checks.
 const PolicyAgeLimit = 600 * time.Second
 
 // errPolicyBehind is a fenced operation's head read finding the committed head ahead of the set
 // the operation captured at its start, or, for an approval or a release, holding no full
 // validation of that head. The operation has rolled its transaction back and committed nothing;
-// fenced takes its one catch-up load and runs it again. It never leaves this package: fenced turns
-// it into policy.ErrPolicyStale where the operation is still behind.
+// fenced takes its one catch-up load and runs it again, except for the sweep's denial on a broker
+// with BROKER_SIGNIN=off (denyUndecidable), which does not run through fenced, takes no load and
+// denies nothing in that sweep. It never leaves this package: fenced turns it into
+// policy.ErrPolicyStale where the operation is still behind, and denyUndecidable answers no error
+// for it.
 var errPolicyBehind = errors.New("the committed policy head is ahead of the set this operation captured")
 
 // fence reads the policy head for share in tx (store.SharePolicyHead): the first read of Create's
-// transaction and of each one beginFenced begins, and in a decision's transaction the read between
+// transaction and of each one beginFenced begins, the sweep's denial on a broker with
+// BROKER_SIGNIN=off (denyUndecidable) among them, and in a decision's transaction the read between
 // its state read and its scope compare. It holds the operation to set, the one set it captured at
 // its start: the head's revision, profile generation, profile-file digest and configuration digest
 // must be the set's (Set.Head). The share lock holds until tx ends, so no revision commits under
