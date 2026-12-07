@@ -125,9 +125,7 @@ func (b *brokerBuild) place() onceTaskPlace {
 }
 
 func (b *brokerBuild) logGroup(part, group string, days int, service string) (*cloudwatch.LogGroup, error) {
-	return cloudwatch.NewLogGroup(b.ctx, b.s.logical(part), &cloudwatch.LogGroupArgs{
-		Name: pulumi.String("/ecs/" + group), RetentionInDays: pulumi.Int(days), Tags: b.tags(service),
-	}, b.child...)
+	return newEcsLogGroup(b.ctx, b.s.logical(part), group, days, b.tags(service), b.child)
 }
 
 // alarmOn registers logical, paging and clearing on the alarm topic, tagged service tagService
@@ -151,10 +149,7 @@ func (b *brokerBuild) alarmOn(logical, tagService string, args *cloudwatch.Metri
 
 // keptPolicies orders a child after the operator's secretPolicies.
 func (b *brokerBuild) keptPolicies() pulumi.ResourceOption {
-	if b.args.SecretPolicies == nil {
-		return pulumi.DependsOn(nil)
-	}
-	return pulumi.DependsOnInputs(b.args.SecretPolicies.ToStringArrayOutput().ApplyT(func([]string) []pulumi.Resource { return nil }).(pulumi.ResourceArrayOutput))
+	return afterPolicies(b.args.SecretPolicies)
 }
 
 // build registers every child, in the order each needs the ones before it.
@@ -164,6 +159,8 @@ func (b *brokerBuild) build() error {
 	var err error
 	if b.args.SubnetIds != nil {
 		b.vpcId, b.subnetIds = b.args.VpcId.ToStringOutput(), b.args.SubnetIds.ToStringArrayOutput()
+		// A named VPC's CIDR is read through the provider only when the load balancer needs it.
+		b.network = taskNetwork{vpcId: b.vpcId}
 	} else {
 		if b.network, err = resolveTaskNetwork(b.ctx, b.s.name, nil, nil, b.tags(""), b.child, b.invoke); err != nil {
 			return err
@@ -189,7 +186,7 @@ func (b *brokerBuild) build() error {
 	if err := b.resolveDatabase(); err != nil {
 		return err
 	}
-	if err := b.rules("database", b.db.securityGroup, 5432, ""); err != nil {
+	if err := newPeerRules(b.ctx, b.s.name, b.taskGroup, "database", b.db.securityGroup, 5432, "", b.child); err != nil {
 		return err
 	}
 	if err := b.newBootstrap(); err != nil {
@@ -207,27 +204,9 @@ func (b *brokerBuild) build() error {
 	return b.newPrivateDns()
 }
 
+// groupRule registers logical, a TCP rule on group for port, to or from source.
 func (b *brokerBuild) groupRule(logical, direction string, group, source pulumi.StringInput, port int) error {
-	_, err := ec2.NewSecurityGroupRule(b.ctx, logical, &ec2.SecurityGroupRuleArgs{
-		Type: pulumi.String(direction), SecurityGroupId: group, SourceSecurityGroupId: source,
-		FromPort: pulumi.Int(port), ToPort: pulumi.Int(port), Protocol: pulumi.String("tcp"),
-	}, b.child...)
-	return err
-}
-
-// rules registers ingressName (unset: <name>-<key>-ingress-task) on peer from the task's group and
-// <name>-task-egress-<key> to it, except on 443, which the task's own egress already allows.
-func (b *brokerBuild) rules(key string, peer pulumi.StringInput, port int, ingressName string) error {
-	if ingressName == "" {
-		ingressName = b.s.logical(key + "-ingress-task")
-	}
-	if err := b.groupRule(ingressName, "ingress", peer, b.taskGroup, port); err != nil {
-		return err
-	}
-	if port == 443 {
-		return nil
-	}
-	return b.groupRule(b.s.logical("task-egress-"+key), "egress", b.taskGroup, peer, port)
+	return newGroupRule(b.ctx, logical, direction, group, source, port, b.child)
 }
 
 // newNetwork registers the task's group <name>-task-sg with its egress to HTTPS anywhere and each
@@ -237,7 +216,7 @@ func (b *brokerBuild) rules(key string, peer pulumi.StringInput, port int, ingre
 func (b *brokerBuild) newNetwork() error {
 	s := b.s
 	group, err := ec2.NewSecurityGroup(b.ctx, s.logical("task-sg"), &ec2.SecurityGroupArgs{
-		VpcId: b.vpcId, Description: pulumi.String(s.name + " broker Fargate task"), Tags: b.tags(""),
+		VpcId: b.vpcId, Description: pulumi.String(s.taskGroupDescription), Tags: b.tags(""),
 	}, b.child...)
 	if err != nil {
 		return err
@@ -249,7 +228,7 @@ func (b *brokerBuild) newNetwork() error {
 		}
 	}
 	for _, p := range b.args.Peers {
-		if err := b.rules(p.Key, p.SecurityGroupId.ToStringOutput(), p.Port, p.IngressLogicalName); err != nil {
+		if err := newPeerRules(b.ctx, s.name, b.taskGroup, p.Key, p.SecurityGroupId.ToStringOutput(), p.Port, p.IngressLogicalName, b.child); err != nil {
 			return err
 		}
 	}
@@ -268,6 +247,8 @@ func (b *brokerBuild) newLoadBalancer() error {
 	if err != nil {
 		return err
 	}
+	// The load balancer admits 443 from the VPC: vpcCidr, or the CIDR of the VPC the component
+	// made, or of the one vpcId names, read through the component's aws provider.
 	cidr := b.args.VpcCidr
 	if cidr == nil {
 		cidr = b.network.cidrOf(b.ctx, b.invoke)
@@ -676,7 +657,7 @@ func (b *brokerBuild) newBackup() error {
 	boundary := args.PermissionsBoundaryArn
 	if s.scheduleBoundary {
 		policy, err := iam.NewPolicy(b.ctx, s.logical("backup-schedule-boundary"), &iam.PolicyArgs{
-			Description: pulumi.String("Dedicated boundary for the " + s.name + " backup schedule role (RunTask + PassRole only); rationale in components/agent_secrets/backup.py."),
+			Description: pulumi.String(s.scheduleBoundaryDescription),
 			Policy:      document, Tags: b.tags("-backup"),
 		}, b.child...)
 		if err != nil {

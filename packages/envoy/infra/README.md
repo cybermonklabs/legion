@@ -10,6 +10,7 @@ Pulumi language needs only the Pulumi CLI:
 | `envoy-infra:aws:NatsService` | A NATS server with JetStream on ECS Fargate, reachable in the VPC through Cloud Map and on a tailnet through a Tailscale sidecar: see [The AWS components](#the-aws-components). |
 | `envoy-infra:aws:WebhookListener` | Envoy's webhook listener on ECS Fargate, behind your load balancer's target group, with an alarm on each log line that says a delivery or a start went wrong. |
 | `envoy-infra:aws:Dispatch` | Dispatch on ECS Fargate with its PostgreSQL database, its buckets, a pre-deploy census, a nightly backup and its alarms, served behind your load balancer's listener or on a tailnet; it makes the network, cluster, Aurora database, roles, secrets and alarm topic you do not name: see [aws:Dispatch](#awsdispatch). |
+| `envoy-infra:aws:SecretsBroker` | The secrets broker on ECS Fargate with its own Aurora PostgreSQL store, the key agent secrets are encrypted under, a nightly dump and its alarms, served behind an internal load balancer of its own or on a tailnet; it makes the network, cluster, store, keys, roles and alarm topic you do not name: see [aws:SecretsBroker](#awssecretsbroker). |
 | `envoy-infra:gcp:NatsHub` | A NATS server with JetStream on one Google Cloud VM that joins a tailnet, where its clients reach it: see [docs/nats-hub.md](docs/nats-hub.md), which says what it deploys, its inputs and how it is updated, with an example. |
 | `envoy-infra:gcp:ClusteredNatsHub` | NATS with JetStream as three servers on a GKE cluster, one per zone, through the `nats` Helm chart, with an optional session listener, which the hub runs as a workload of its own, and an optional tailnet entry whose hosts forward the tailnet's connections to NATS and to that listener; without the tailnet entry the listener is reached inside the cluster alone: see [gcp:ClusteredNatsHub](#gcpclusterednatshub). |
 | `envoy-infra:gcp:Dispatch` | Dispatch on GKE Autopilot, with Cloud SQL, served over a tailnet and, only to the namespaces `allowedNamespaces` names, inside its cluster; at `publicOrigin`, an address an entrance of the deployment's own serves, with Google sign-in, beside the tailnet name or alone, or behind Identity-Aware Proxy with the tailnet inputs unset; at the other addresses `servedOrigins` lists, and no more at the ones `formerOrigins` lists; inside that cluster alone with the tailnet inputs and `publicOrigin` unset, or the cluster alone with `clusterOnly`. It makes its own cluster and its own Cloud SQL instance, or uses a GKE cluster (`existingCluster`), a Cloud SQL instance (`existingDatabaseInstance`), or both, that another program makes: see [gcp:Dispatch](#gcpdispatch). |
@@ -4154,7 +4155,7 @@ roles and alarm topic, with sign-in off and no Kubernetes callers.
 | `secretsPrefix` | `<namePrefix><N>/` | The Secrets Manager name prefix of the agent secrets the broker serves (`BROKER_SECRETS_PREFIX`). |
 | `environment` | `<namePrefix><N>` | Named in the key's description; the backup metric's `Environment` dimension. |
 | `metricNamespace`, `backupMetricNamespace` | `SecretsBroker/<N>`, `SecretsBroker/<N>-backup` | Where the refusal and dump-size metrics go. |
-| `deletionProtection`, `disposable` | `true`, `false` | Protection of the store, both keys and their aliases, and the backup bucket; `disposable` skips the store's final snapshot, lets a destroy empty the bucket, and gives the agent secrets' key a 7-day window instead of keeping it on removal. |
+| `deletionProtection`, `disposable` | `true`, `false` | Protection of the store, both keys and their aliases, and the backup bucket (`<namePrefix><N>-pg-backups`, with `-<account id>-<region>` when `namePrefix` is unset); `disposable` skips the store's final snapshot, lets a destroy empty the bucket, and gives the agent secrets' key a 7-day window instead of keeping it on removal. |
 | `permissionsBoundaryArn`, `scheduleRoleBoundary`, `retainRolesOnDelete` | none, `true`, `false` | The boundary of every role but the schedule's, which takes a boundary the component makes; `retainRolesOnDelete` keeps the broker's roles on removal, so nobody re-creates one under its name and is trusted as the broker. |
 | `administrators` | the identity applying the stack | `aws:PrincipalArn` patterns holding `kms:*` on both keys and the only ones who may change the backup bucket and the master secret. |
 | `metadataReaders`, `kmsMetadataReadsSid` | none, `MetadataReads` | Patterns that may describe both keys and nothing else, and that statement's id. |
@@ -4162,8 +4163,10 @@ roles and alarm topic, with sign-in off and no Kubernetes callers.
 | `secretPolicies` | none | Resource policies you keep on secrets you pass by ARN; the broker's task definition waits for them. |
 | `vpcId` + `subnetIds`, `peers` | own VPC; none | As `aws:Dispatch`. |
 | `clusterArn`, `alarmTopicArn` | own cluster; own topic | |
-| `existingDatabase` | own Aurora | `{endpoint, masterSecretArn, masterUsername, securityGroupId, clusterResourceId}`: a server holding the `agent_secrets` database; the bootstrap runs in it. Unset, the component makes `<N>-aurora` (Postgres 17, 0.5 to `databaseMaxCapacity` (2) ACUs, encrypted, IAM sign-in, RDS-managed master secret under the agent secrets' key, 7-day backups, final snapshot, deletion-protected). |
+| `existingDatabase` | own Aurora | `{endpoint, masterSecretArn, masterUsername, securityGroupId, clusterResourceId}`: a server holding the `agent_secrets` database; the bootstrap runs in it. Unset, the component makes `<N>-aurora` (Postgres 17, 0.5 to `databaseMaxCapacity` (2) ACUs, storage encrypted under the agent secrets' key, IAM sign-in, RDS-managed master secret under that key, 7-day backups, final snapshot, deletion-protected). |
+| `databaseStorageAwsManagedKey` | `false` | Keep the store's storage under the AWS-managed `aws/rds` key instead: the path for adopting a store already encrypted under it, since a change of a cluster's key replaces it. |
 | `bootstrapSql` | the component's | The whole SQL the bootstrap runs as the master, one transaction; its SHA-256 is a trigger, so a change reruns it. |
+| `taskSecurityGroupDescription`, `databaseSecurityGroupDescription`, `backupScheduleBoundaryDescription` | the component's words | The descriptions of the task's and the store's security groups and of the backup schedule's boundary policy; a change replaces each. |
 | `apiAccounts`, `services`, `serviceLogins`, `eksOidcIssuerUrl`, `podTokenAudience` | none, `agent-secrets` | `BROKER_API_ACCOUNTS` (caller → subject), `BROKER_SERVICES` (service → subject), `BROKER_SERVICE_LOGINS` (subject → service), and the issuer of their tokens. |
 | `machineLoginUrl` | none | `BROKER_MACHINE_LOGIN_URL`. |
 | `signInClientId`, `signInClientSecretArn`, `signInDomain`, `signInIssuer` | sign-in off; Google | The OAuth client people approve requests through, all three or none. |
@@ -4187,7 +4190,8 @@ yours does the same and checks it against `executionRoleArn` or `taskRoleArn`: `
 ### What it refuses
 
 Before it registers anything, each naming its input: `certificateArn` and `tailnet` together, or
-neither; `certificateArn` without a `hostname`, or a load balancer input on a tailnet; an `image`
+neither; an `existingDatabase` field left out, or `existingDatabase` beside
+`databaseStorageAwsManagedKey`; `certificateArn` without a `hostname`, or a load balancer input on a tailnet; an `image`
 not by digest; `vpcId` or `subnetIds` alone; `existingDatabase` beside `databaseMaxCapacity`, or a
 master user that is not a PostgreSQL role; the sign-in trio incomplete; `apiAccounts`, `services`,
 `serviceLogins` or `podTokenAudience` without `eksOidcIssuerUrl`, or an entry that is not a
@@ -4199,8 +4203,11 @@ load balancer or a role; and every input the other AWS components refuse for rol
 
 With `adopt: true` each child takes over the root-level resource of its own name and type. Name the
 component as your program named its resources' stem (`agent-secrets`) and set every input to what
-the stack holds today, the three spelled in your own words included: `bootstrapSql`,
-`albSecurityGroupDescription` (a change replaces the group) and `kmsMetadataReadsSid`. Keep in your
+the stack holds today, those spelled in your own words included: `bootstrapSql`,
+`kmsMetadataReadsSid` and the four descriptions (`albSecurityGroupDescription`,
+`taskSecurityGroupDescription`, `databaseSecurityGroupDescription`,
+`backupScheduleBoundaryDescription`), each of which replaces its resource when it changes; a store
+already under the `aws/rds` key sets `databaseStorageAwsManagedKey`. Keep in your
 program what is tied to your accounts: the certificate and its validation, which you pass in
 `certificateArn`; the policy that lets your people manage agent secrets, whose roles you pass in
 `keyUserRoleArns`; and the resource policies on secrets you hold, built from the role names above.

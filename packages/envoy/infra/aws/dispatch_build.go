@@ -71,10 +71,7 @@ func (b *dispatchBuild) subnets() pulumi.StringArrayOutput {
 
 // keptPolicies orders a child after the operator's secretPolicies.
 func (b *dispatchBuild) keptPolicies() pulumi.ResourceOption {
-	if b.args.SecretPolicies == nil {
-		return pulumi.DependsOn(nil)
-	}
-	return pulumi.DependsOnInputs(b.args.SecretPolicies.ToStringArrayOutput().ApplyT(func([]string) []pulumi.Resource { return nil }).(pulumi.ResourceArrayOutput))
+	return afterPolicies(b.args.SecretPolicies)
 }
 
 // build registers every child, in the order each needs the ones before it.
@@ -193,28 +190,11 @@ func (b *dispatchBuild) newTaskGroup() error {
 // peerRules registers ingressName (unset: <name>-<key>-ingress-task) on peer from the task's group,
 // and <name>-task-egress-<key> to peer, except on 443, which the task's own egress already allows.
 func (b *dispatchBuild) peerRules(key string, peer pulumi.StringInput, port int, ingressName string) error {
-	if ingressName == "" {
-		ingressName = b.s.logical(key + "-ingress-task")
-	}
-	if _, err := ec2.NewSecurityGroupRule(b.ctx, ingressName, b.ruleArgs("ingress", peer, b.taskGroup, port), b.child...); err != nil {
-		return err
-	}
-	if port == 443 {
-		return nil
-	}
-	return b.groupRule("task-egress-"+key, "egress", b.taskGroup, peer, port)
+	return newPeerRules(b.ctx, b.s.name, b.taskGroup, key, peer, port, ingressName, b.child)
 }
 
 func (b *dispatchBuild) groupRule(part, direction string, group, source pulumi.StringInput, port int) error {
-	_, err := ec2.NewSecurityGroupRule(b.ctx, b.s.logical(part), b.ruleArgs(direction, group, source, port), b.child...)
-	return err
-}
-
-func (b *dispatchBuild) ruleArgs(direction string, group, source pulumi.StringInput, port int) *ec2.SecurityGroupRuleArgs {
-	return &ec2.SecurityGroupRuleArgs{
-		Type: pulumi.String(direction), SecurityGroupId: group, SourceSecurityGroupId: source,
-		FromPort: pulumi.Int(port), ToPort: pulumi.Int(port), Protocol: pulumi.String("tcp"),
-	}
+	return newGroupRule(b.ctx, b.s.logical(part), direction, group, source, port, b.child)
 }
 
 // newRoles registers the execution roles whose secrets' policies name them before anything that

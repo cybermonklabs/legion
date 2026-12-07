@@ -93,11 +93,20 @@ type SecretsBrokerArgs struct {
 
 	// Database: a PostgreSQL server the operator runs, holding the agent_secrets database, in which
 	// the bootstrap makes the broker's roles; unset, the component makes <name>-aurora, an Aurora
-	// PostgreSQL Serverless v2 cluster of databaseMaxCapacity ACUs (unset: 2).
-	ExistingDatabase    *SecretsBrokerDatabaseArgs `pulumi:"existingDatabase,optional"`
-	DatabaseMaxCapacity *float64                   `pulumi:"databaseMaxCapacity,optional"`
+	// PostgreSQL Serverless v2 cluster of databaseMaxCapacity ACUs (unset: 2), its storage encrypted
+	// under the agent secrets' key unless databaseStorageAwsManagedKey: the adopt path for a store
+	// already encrypted under the AWS-managed aws/rds key, since changing a cluster's key replaces it.
+	ExistingDatabase             *SecretsBrokerDatabaseArgs `pulumi:"existingDatabase,optional"`
+	DatabaseMaxCapacity          *float64                   `pulumi:"databaseMaxCapacity,optional"`
+	DatabaseStorageAwsManagedKey bool                       `pulumi:"databaseStorageAwsManagedKey,optional"`
 	// The whole SQL the bootstrap runs as the master; a change to it reruns the bootstrap.
 	BootstrapSql string `pulumi:"bootstrapSql,optional"`
+	// The descriptions of the task's and the database's security groups and of the backup
+	// schedule's boundary policy, each of which replaces its resource when it changes; unset, the
+	// component's own words.
+	TaskSecurityGroupDescription      string `pulumi:"taskSecurityGroupDescription,optional"`
+	DatabaseSecurityGroupDescription  string `pulumi:"databaseSecurityGroupDescription,optional"`
+	BackupScheduleBoundaryDescription string `pulumi:"backupScheduleBoundaryDescription,optional"`
 
 	// The way in, exactly one: certificateArn, a certificate for hostname, on which the component's
 	// own internal load balancer serves the broker under the listener rule of rulePriority (unset:
@@ -220,6 +229,9 @@ type brokerSettings struct {
 	name, iamPath, base, secretsPrefix, environment  string
 	metricNamespace, backupMetricNamespace, schedule string
 	metadataSid, bootstrapSQL, albDescription        string
+	taskGroupDescription, dbGroupDescription         string
+	scheduleBoundaryDescription                      string
+	storageAwsManagedKey                             bool
 	publicURL, hostname                              string
 	rulePriority                                     int
 	maxCapacity                                      float64
@@ -308,8 +320,24 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 		}
 	}
 	if e := args.ExistingDatabase; e != nil {
-		if args.DatabaseMaxCapacity != nil {
-			return fail("databaseMaxCapacity", "databaseMaxCapacity configures the database the component makes, which existingDatabase replaces: unset it, or unset existingDatabase")
+		for _, in := range []struct {
+			input string
+			set   bool
+		}{
+			{"existingDatabase.endpoint", e.Endpoint != nil}, {"existingDatabase.masterSecretArn", e.MasterSecretArn != nil},
+			{"existingDatabase.securityGroupId", e.SecurityGroupId != nil}, {"existingDatabase.clusterResourceId", e.ClusterResourceId != nil},
+		} {
+			if !in.set {
+				return fail(in.input, "%s is missing: existingDatabase names a server by its endpoint, master secret, security group and cluster resource id", in.input)
+			}
+		}
+		for _, in := range []struct {
+			input string
+			set   bool
+		}{{"databaseMaxCapacity", args.DatabaseMaxCapacity != nil}, {"databaseStorageAwsManagedKey", args.DatabaseStorageAwsManagedKey}} {
+			if in.set {
+				return fail(in.input, "%s configures the database the component makes, which existingDatabase replaces: unset it, or unset existingDatabase", in.input)
+			}
 		}
 		if !identifierRe.MatchString(e.MasterUsername) {
 			return fail("existingDatabase.masterUsername", "existingDatabase.masterUsername %q is not a PostgreSQL role name", e.MasterUsername)
@@ -388,13 +416,18 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 		metadataSid:           or(args.KmsMetadataReadsSid, "MetadataReads"),
 		bootstrapSQL:          or(args.BootstrapSql, defaultBrokerBootstrapSQL),
 		albDescription:        or(args.AlbSecurityGroupDescription, "Internal load balancer of the secrets broker "+base),
-		rulePriority:          args.RulePriority,
-		maxCapacity:           2,
-		protect:               args.DeletionProtection == nil || *args.DeletionProtection,
-		scheduleBoundary:      args.ScheduleRoleBoundary == nil || *args.ScheduleRoleBoundary,
-		disposable:            args.Disposable,
-		retain:                args.RetainRolesOnDelete,
-		accessTag:             SecretsBrokerAccessTagArgs{Key: "AgentSecretsAccess", Value: "manage"},
+		taskGroupDescription:  or(args.TaskSecurityGroupDescription, "The task of the secrets broker "+base),
+		dbGroupDescription:    or(args.DatabaseSecurityGroupDescription, "The database of the secrets broker "+base+": admits its task alone"),
+		scheduleBoundaryDescription: or(args.BackupScheduleBoundaryDescription,
+			"The boundary of the backup schedule role of the secrets broker "+base+": RunTask of its backup task and PassRole of its two roles only"),
+		storageAwsManagedKey: args.DatabaseStorageAwsManagedKey,
+		rulePriority:         args.RulePriority,
+		maxCapacity:          2,
+		protect:              args.DeletionProtection == nil || *args.DeletionProtection,
+		scheduleBoundary:     args.ScheduleRoleBoundary == nil || *args.ScheduleRoleBoundary,
+		disposable:           args.Disposable,
+		retain:               args.RetainRolesOnDelete,
+		accessTag:            SecretsBrokerAccessTagArgs{Key: "AgentSecretsAccess", Value: "manage"},
 	}
 	if args.KeyUserAccessTag != nil {
 		s.accessTag = *args.KeyUserAccessTag

@@ -91,26 +91,17 @@ func (b *brokerBuild) patterns(id brokerIDs, role string) []string {
 // newBrokerRole registers <name>-<logical>, the role <namePrefix><name>-<role> under path that
 // service assumes, with boundary (none when nil), kept on removal with retainRolesOnDelete.
 func (b *brokerBuild) newBrokerRole(logical, role, path, service, tagService string, boundary pulumi.StringInput, retain bool) (*iam.Role, error) {
-	args := &iam.RoleArgs{
-		Name: pulumi.String(b.s.physical(role)), AssumeRolePolicy: pulumi.String(trustPolicy(service)), Tags: b.tags(tagService),
-	}
-	if path != "" {
-		args.Path = pulumi.String(path)
-	}
-	if boundary != nil {
-		args.PermissionsBoundary = boundary
-	}
-	return iam.NewRole(b.ctx, b.s.logical(logical), args, withOpts(b.child, pulumi.RetainOnDelete(retain && b.s.retain))...)
+	return newNamedRole(b.ctx, b.s.logical(logical), namedRole{
+		physical: b.s.physical(role), path: path, service: service, tags: b.tags(tagService), boundary: boundary,
+	}, withOpts(b.child, pulumi.RetainOnDelete(retain && b.s.retain)))
 }
 
 func (b *brokerBuild) attachExecutionPolicy(logical string, role *iam.Role) (*iam.RolePolicyAttachment, error) {
-	return iam.NewRolePolicyAttachment(b.ctx, b.s.logical(logical), &iam.RolePolicyAttachmentArgs{
-		Role: role.Name, PolicyArn: pulumi.String(ecsTaskExecutionPolicy),
-	}, b.child...)
+	return attachTaskExecutionPolicy(b.ctx, b.s.logical(logical), role, b.child)
 }
 
 func (b *brokerBuild) inlinePolicy(logical string, role *iam.Role, document pulumi.StringInput) (*iam.RolePolicy, error) {
-	return iam.NewRolePolicy(b.ctx, b.s.logical(logical), &iam.RolePolicyArgs{Role: role.ID(), Policy: document}, b.child...)
+	return newInlinePolicy(b.ctx, b.s.logical(logical), role.ID(), document, b.child)
 }
 
 // connectPolicy lets a task role sign in to the database by IAM token as user alone.
@@ -276,8 +267,8 @@ func (b *brokerBuild) masterSecretPolicy(id brokerIDs) string {
 
 // backupBucketPolicy grants nothing: it refuses plain HTTP, every action but reads and PutObject to
 // everyone but the administrators, and PutObject to everyone but them and the dump task's role.
-func (b *brokerBuild) backupBucketPolicy(id brokerIDs) string {
-	arn := "arn:aws:s3:::" + b.s.physical("pg-backups")
+func (b *brokerBuild) backupBucketPolicy(id brokerIDs, bucket string) string {
+	arn := "arn:aws:s3:::" + bucket
 	resources := []string{arn, arn + "/*"}
 	deny := func(sid string, action core.Field, exempt []string) core.Object {
 		return core.Object{

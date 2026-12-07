@@ -45,7 +45,7 @@ func runDefaultBroker(t *testing.T, args *envoyaws.SecretsBrokerArgs) (map[strin
 	}
 	call := m.CallResult
 	m.CallResult = func(a pulumi.MockCallArgs) (resource.PropertyMap, error) {
-		if a.Token == "aws:index/getAvailabilityZones:getAvailabilityZones" {
+		if a.Token == "aws:index/getAvailabilityZones:getAvailabilityZones" || a.Token == "aws:ec2/getVpc:getVpc" {
 			return mockAnswer(a)
 		}
 		return call(a)
@@ -85,6 +85,7 @@ func TestSecretsBrokerDefaultsMakeWhatItRunsOn(t *testing.T) {
 	require.True(t, db["deletionProtection"].BoolValue())
 	require.True(t, db["storageEncrypted"].BoolValue())
 	require.Equal(t, "arn:aws:test::agent-secrets-kms-key", db["masterUserSecretKmsKeyId"].StringValue())
+	require.Equal(t, "arn:aws:test::agent-secrets-kms-key", db["kmsKeyId"].StringValue(), "storage under the component's key")
 	require.Equal(t, "agent-secrets-final", db["finalSnapshotIdentifier"].StringValue())
 	require.Equal(t, 2.0, db["serverlessv2ScalingConfiguration"].ObjectValue()["maxCapacity"].NumberValue())
 	for _, name := range []string{"agent-secrets-broker-alb", "agent-secrets-broker-listener-rule", "agent-secrets-internal-cloudmap"} {
@@ -164,6 +165,33 @@ func TestSecretsBrokerOnAnExistingDatabase(t *testing.T) {
 	require.Equal(t, "sg-db", children["agent-secrets-database-ingress-task"].Inputs["securityGroupId"].StringValue())
 }
 
+// databaseStorageAwsManagedKey leaves the store's storage under the AWS-managed aws/rds key: no kmsKeyId.
+func TestSecretsBrokerStorageUnderTheAwsManagedKey(t *testing.T) {
+	args := minimalBrokerArgs()
+	args.DatabaseStorageAwsManagedKey = true
+	children, err := runDefaultBroker(t, args)
+	require.NoError(t, err)
+	db := children["agent-secrets-aurora"].Inputs
+	require.True(t, db["storageEncrypted"].BoolValue())
+	require.NotContains(t, db, resource.PropertyKey("kmsKeyId"))
+	require.Equal(t, "arn:aws:test::agent-secrets-kms-key", db["masterUserSecretKmsKeyId"].StringValue())
+}
+
+// A named VPC with a certificate and no vpcCidr: the load balancer admits the named VPC's CIDR,
+// read through the component's provider.
+func TestSecretsBrokerCertificateOnANamedVpcReadsItsCidr(t *testing.T) {
+	args := minimalBrokerArgs()
+	args.Tailnet = nil
+	args.CertificateArn, args.Hostname = pulumi.String("arn:aws:acm:us-west-2:000000000000:certificate/example"), "secrets.internal.example"
+	args.VpcId, args.SubnetIds = pulumi.String("vpc-named"), pulumi.ToStringArray([]string{"subnet-a", "subnet-b"})
+	children, err := runDefaultBroker(t, args)
+	require.NoError(t, err)
+	rule := children["agent-secrets-alb-ingress-https"].Inputs
+	require.Equal(t, []resource.PropertyValue{resource.NewProperty(namedVpcCidr)}, rule["cidrBlocks"].ArrayValue())
+	require.Contains(t, children, "agent-secrets-broker-listener-rule")
+	require.NotContains(t, children, "agent-secrets-vpc")
+}
+
 // What the resolver refuses, each naming its input.
 func TestSecretsBrokerRefusals(t *testing.T) {
 	capacity := 4.0
@@ -200,6 +228,25 @@ func TestSecretsBrokerRefusals(t *testing.T) {
 			a.EksOidcIssuerUrl, a.Services = pulumi.String("oidc.example"), map[string]string{"svc": "worker"}
 		}},
 		{"a bootstrap that is not one transaction", "bootstrapSql", func(a *envoyaws.SecretsBrokerArgs) { a.BootstrapSql = "SELECT 1;" }},
+		{"an existing database without its endpoint", "existingDatabase.endpoint", func(a *envoyaws.SecretsBrokerArgs) {
+			a.ExistingDatabase = &envoyaws.SecretsBrokerDatabaseArgs{
+				MasterSecretArn: pulumi.String("arn:s"), MasterUsername: "admin",
+				SecurityGroupId: pulumi.String("sg"), ClusterResourceId: pulumi.String("cluster-x"),
+			}
+		}},
+		{"an existing database without its resource id", "existingDatabase.clusterResourceId", func(a *envoyaws.SecretsBrokerArgs) {
+			a.ExistingDatabase = &envoyaws.SecretsBrokerDatabaseArgs{
+				Endpoint: pulumi.String("db"), MasterSecretArn: pulumi.String("arn:s"), MasterUsername: "admin",
+				SecurityGroupId: pulumi.String("sg"),
+			}
+		}},
+		{"an existing database beside the AWS-managed key", "databaseStorageAwsManagedKey", func(a *envoyaws.SecretsBrokerArgs) {
+			a.DatabaseStorageAwsManagedKey = true
+			a.ExistingDatabase = &envoyaws.SecretsBrokerDatabaseArgs{
+				Endpoint: pulumi.String("db"), MasterSecretArn: pulumi.String("arn:s"), MasterUsername: "admin",
+				SecurityGroupId: pulumi.String("sg"), ClusterResourceId: pulumi.String("cluster-x"),
+			}
+		}},
 		{"a tag without roles", "keyUserAccessTag", func(a *envoyaws.SecretsBrokerArgs) {
 			a.KeyUserAccessTag = &envoyaws.SecretsBrokerAccessTagArgs{Key: "k", Value: "v"}
 		}},

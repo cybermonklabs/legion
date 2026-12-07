@@ -101,23 +101,29 @@ func (b *brokerBuild) newKeys() error {
 		return err
 	}
 	_, err = kms.NewAlias(b.ctx, s.logical("backup-kms-key-alias"), &kms.AliasArgs{
-		Name: pulumi.String("alias/" + s.physical("pg-backups")), TargetKeyId: b.backupKey.KeyId,
+		Name: pulumi.Sprintf("alias/%s", b.backupBucketName()), TargetKeyId: b.backupKey.KeyId,
 	}, withOpts(b.child, protect)...)
 	return err
 }
 
-// newBackupBucket registers <name>-backup-bucket, <namePrefix><name>-pg-backups: private,
-// versioned, encrypted under the dumps' key, current dumps kept 365 days and noncurrent ones 90,
-// written only by the dump task and changed only by the administrators, protected under
-// deletionProtection.
+// backupBucketName is the dump bucket's name, <namePrefix><name>-pg-backups, with the account and
+// region after it when namePrefix is unset (uniqueBucketName).
+func (b *brokerBuild) backupBucketName() pulumi.StringOutput {
+	return uniqueBucketName(b.s.physical("pg-backups"), b.args.NamePrefix != "", b.account, b.region)
+}
+
+// newBackupBucket registers <name>-backup-bucket (backupBucketName): private, versioned, encrypted
+// under the dumps' key, current dumps kept 365 days and noncurrent ones 90, written only by the
+// dump task and changed only by the administrators, protected under deletionProtection.
 func (b *brokerBuild) newBackupBucket() error {
 	s := b.s
 	p := s.logical("backup")
 	var err error
 	b.backupBucket, err = newPrivateBucket(b.ctx, p+"-bucket", p, privateBucket{
-		physical: pulumi.String(s.physical("pg-backups")).ToStringOutput(), forceDestroy: s.disposable, tags: b.tags("-backup"),
+		physical: b.backupBucketName(), forceDestroy: s.disposable, tags: b.tags("-backup"),
 		bucketOpts: []pulumi.ResourceOption{pulumi.Protect(s.protect)},
-		policy:     b.policy(func(id brokerIDs, _ []string) string { return b.backupBucketPolicy(id) }),
+		policy: b.policy(func(id brokerIDs, v []string) string { return b.backupBucketPolicy(id, v[0]) },
+			b.backupBucketName()),
 	}, true, &s3.BucketServerSideEncryptionConfigurationRuleArgs{
 		ApplyServerSideEncryptionByDefault: s3.BucketServerSideEncryptionConfigurationRuleApplyServerSideEncryptionByDefaultArgs{
 			KmsMasterKeyId: b.backupKey.Arn, SseAlgorithm: pulumi.String("aws:kms"),
@@ -173,7 +179,7 @@ func (b *brokerBuild) newAurora() error {
 	s := b.s
 	tags := b.tags("-db")
 	group, err := ec2.NewSecurityGroup(b.ctx, s.logical("db-sg"), &ec2.SecurityGroupArgs{
-		VpcId: b.vpcId, Description: pulumi.String(s.name + " broker Aurora: admits the broker task security group only"), Tags: tags,
+		VpcId: b.vpcId, Description: pulumi.String(s.dbGroupDescription), Tags: tags,
 	}, b.child...)
 	if err != nil {
 		return err
@@ -211,6 +217,9 @@ func (b *brokerBuild) newAurora() error {
 	}
 	if !s.disposable {
 		args.FinalSnapshotIdentifier = pulumi.String(s.physical("final"))
+	}
+	if !s.storageAwsManagedKey {
+		args.KmsKeyId = b.key.Arn
 	}
 	cluster, err := rds.NewCluster(b.ctx, s.logical("aurora"), args, withOpts(b.child, pulumi.Protect(s.protect))...)
 	if err != nil {
