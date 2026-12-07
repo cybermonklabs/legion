@@ -1653,12 +1653,12 @@ describe("owner-cases-run.ts", () => {
 
   // Catches: a case of split run in its world as captured, not the world its one fact makes of it
   // (an earlier sibling still served as an issue, no task of it in the owner's plan); a case.json
-  // that does not name the fact and each issue turned into a task with its status at the turn's
-  // start; a captured-reads.json of the world as captured, which the judge's input would quote; a
-  // bundle that cannot hold the fact run anyway rather than refused before the session starts;
-  // and a turn before the first deploy record, whose entry and bundle name no served commit,
-  // refused for that.
-  test("a run of a case of split runs in the world its fact makes, names the issues turned into tasks in case.json, and refuses a bundle that cannot hold the fact", () => {
+  // that does not name the fact, each issue turned into a task with its status at the turn's
+  // start, and each end the turn filed; a captured-reads.json of the world as captured, which the
+  // judge's input would quote; a bundle that cannot hold the fact run anyway rather than refused
+  // before the session starts; and a turn before the first deploy record, whose entry and bundle
+  // name no served commit, refused for that.
+  test("a run of a case of split runs in the world its fact makes, names the issues turned into tasks and the ends the turn filed in case.json, and refuses a bundle that cannot hold the fact", () => {
     if (CHILD === undefined) throw new Error("the tests' case list holds no infra6680");
     const origin = repository({ "README.md": "the case's commit\n" });
     const program = parserProgramFor(fresh("parser"), origin.commit);
@@ -1762,6 +1762,7 @@ describe("owner-cases-run.ts", () => {
       parser: origin.commit,
       fact: "The children become tasks of one plan, INFRA-5535's: of the ends of the turn's own blocked_by links (INFRA-7001 ← INFRA-7000), INFRA-7000, which stood as its children at the turn's start, is a task of its plan as served then (infra-7000), each with its issue's spec and plan as its text, and INFRA-7001, which the turn filed, stands nowhere at the turn's start.",
       tasks: [{ issue: "INFRA-7000", status: "todo", task: "infra-7000" }],
+      filed: ["INFRA-7001"],
     });
     const quoted = JSON.parse(readFileSync(path.join(R, "captured-reads.json"), "utf8")) as {
       path: string;

@@ -1660,3 +1660,40 @@ test("a case.json of a case of B3 names the deployment's roles and its fact, and
     })
   ).toEqual([]);
 });
+
+// Catches: a case.json of a case of split that does not name the issues its fact turned into
+// tasks, the ends its turn filed or its fact, so a case that turned no issue into a task would not
+// say why, or a case.json of another set that names the ends a turn filed.
+test("a case.json of a case of split names the issues turned into tasks, the ends its turn filed and its fact, and one of another set names none of them", () => {
+  const record = {
+    ...RUN_FEATURES_FIXTURE,
+    id: "infra5473",
+    issue: "INFRA-5473",
+    kind: "root",
+    set: "split",
+    arm: "h",
+    family: "claude",
+    at: AT,
+    commit: OWNER_CASES_ROW.commit,
+    parser: OWNER_CASES_ROW.parser,
+    glue: OWNER_CASES_ROW.glue,
+    docsGlue: OWNER_CASES_ROW.docsGlue,
+    declares: OWNER_CASES_ROW.declares,
+    fact: "The children become tasks of one plan, INFRA-5473's: of the ends of the turn's own blocked_by links (INFRA-5849 ← INFRA-5848), INFRA-5849 and INFRA-5848, which the turn filed, stand nowhere at the turn's start.",
+    tasks: [],
+    filed: ["INFRA-5849", "INFRA-5848"],
+  };
+  expect(parsing({ split: [OwnerCasesRun, record] })).toEqual(["split"]);
+  expect(
+    parsing({
+      "split without the issues turned into tasks": [OwnerCasesRun, without(record, "tasks")],
+      "split without the ends its turn filed": [OwnerCasesRun, without(record, "filed")],
+      "split without its fact": [OwnerCasesRun, { ...record, fact: null }],
+      "split with a filed end that is no key": [OwnerCasesRun, { ...record, filed: ["infra5849"] }],
+      "twelve with the ends its turn filed": [
+        OwnerCasesRun,
+        { ...without(record, "tasks"), id: "infra5690", set: "twelve", fact: null },
+      ],
+    })
+  ).toEqual([]);
+});

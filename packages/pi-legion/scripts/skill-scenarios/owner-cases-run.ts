@@ -31,7 +31,8 @@
 //     version a sub-owner's own register_plan took names, each task once. A sub-owner whose
 //     session fails, one that does not start among them, fails the run, a rig error.
 //     Once the sessions end it writes <run dir>/case.json (caseRecord), which names a case of
-//     split's fact and each issue it turned into a task, and the sub-owners it started, and
+//     split's fact, each issue it turned into a task and each end of the turn's own links that the
+//     turn filed, and the sub-owners it started, and
 //     <run dir>/captured-reads.json (planning-capture.ts capturedReads) of the world the run ran
 //     in, which the run's agent so never sees. A fault of the replay's Dispatch stand-in, a call
 //     of its parser that fails among them, ends the session at once and fails the run naming the
@@ -75,12 +76,12 @@ import {
   rolesAndFactFaults,
   SUB_OWNER_START,
   SubOwnerStart,
-  type TurnedTask,
 } from "./owner-cases-contracts";
 import { planVersion } from "./plan-version";
 import type { Environment } from "./rebuild";
 import type { StagedCase } from "./rebuild-case";
 import { type ParserBuilt, type PlanRequest, StandinLogLine } from "./scored-runs-contracts";
+import type { SplitWorld } from "./split-world";
 import { modelFailure, session } from "./transcript";
 
 /** A refusal of this tool's own, printed with the rig's prefix (the header). */
@@ -111,9 +112,10 @@ const REPLAY_VARIABLES = {
  * and model packages declare, ParserDeclarations), the run's label's feature record and the
  * original source head's (label-features-contracts.ts RunFeatures), the one fact the rebuilt
  * case changed, as the world the run ran in names it, null for a case that changed none, the roles
- * of its deployment, for a case of B3, each issue the fact turned into a task, for a case of
- * split (split-world.ts), and, where the original source head holds sub-owners, the sub-owners the
- * run started (subOwnerSessions) with the one way they start otherwise than Legion's. */
+ * of its deployment, for a case of B3, each issue the fact turned into a task and each end of the
+ * turn's own links that the turn filed, for a case of split (split-world.ts), and, where the
+ * original source head holds sub-owners, the sub-owners the run started (subOwnerSessions) with
+ * the one way they start otherwise than Legion's. */
 function caseRecord(
   kase: OwnerCase,
   world: StagedCase,
@@ -123,7 +125,7 @@ function caseRecord(
   label: LabelFeatures,
   sourceFeatures: LabelFeatures,
   roles: readonly DeploymentRole[] | undefined,
-  tasks: readonly TurnedTask[] | undefined,
+  split: SplitWorld | undefined,
   started: readonly SubOwnerStart[] | undefined
 ): OwnerCasesRun {
   return OwnerCasesRun.parse({
@@ -140,7 +142,7 @@ function caseRecord(
     sourceFeatures,
     fact: world.world.fact ?? null,
     ...(roles === undefined ? {} : { roles }),
-    ...(tasks === undefined ? {} : { tasks }),
+    ...(split === undefined ? {} : { tasks: split.tasks, filed: split.filed }),
     ...(started === undefined ? {} : { subOwners: { start: SUB_OWNER_START, started } }),
   });
 }
@@ -531,7 +533,7 @@ async function runCase(
         label,
         sourceFeatures,
         roles,
-        split?.tasks,
+        split,
         started
       )
     )

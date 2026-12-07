@@ -20,7 +20,9 @@
  * made is made after the cut, so it is the owner's to make. An end the turn filed stood at no time
  * the capture reads, so the world holds nothing of it already, and the owner's plan must hold it.
  * No other record changes. The world names the fact as `world.fact`, for the judge's input, and the
- * run's case.json names each issue turned into a task with its status at the turn's start (TurnedTask).
+ * run's case.json names each issue turned into a task with its status at the turn's start
+ * (TurnedTask) and each end the turn filed, so a case whose turn filed every end, which turns no
+ * issue into a task, says why.
  *
  * A staged case that cannot hold the fact is refused, naming why: one whose block schema declares
  * no `plan_task`, so no plan of the run can hold a task; one that holds no read of an end that stood
@@ -54,10 +56,12 @@ type IssueRead = z.infer<typeof IssueRead>;
 const DocumentList = z.array(z.looseObject({ id: z.string() }));
 const DocumentText = z.looseObject({ markdown: z.string() });
 
-/** The world a case of split runs in, and the issues its fact turned into tasks. */
+/** The world a case of split runs in, the issues its fact turned into tasks, and the ends of the
+ * turn's own links that the turn filed, each by its key, in the order of its first link. */
 export interface SplitWorld {
   staged: StagedCase;
   tasks: TurnedTask[];
+  filed: string[];
 }
 
 /** Whether `path` is `route` or a path under it, with any query. */
@@ -66,9 +70,9 @@ const under = (path: string, route: string) =>
 
 /**
  * The world of the case of split `kase` (its entry of the case list, which names the turn's own
- * links) built from its staged case `staged`, and the issues its fact turned into tasks, in the
- * order of their first link (the header). Throws, naming why, where the staged case cannot hold
- * the fact.
+ * links) built from its staged case `staged`, the issues its fact turned into tasks and the ends
+ * the turn filed, each in the order of its first link (the header). Throws, naming why, where the
+ * staged case cannot hold the fact.
  */
 export function splitWorld(kase: OwnerCase, staged: StagedCase): SplitWorld {
   const links = kase.links ?? [];
@@ -123,7 +127,7 @@ export function splitWorld(kase: OwnerCase, staged: StagedCase): SplitWorld {
   ];
   const sentence = `${fact[0]}, ${fact.slice(1).join(", and ")}.`;
   if (turned.length === 0)
-    return { staged: { ...staged, world: { ...staged.world, fact: sentence } }, tasks: [] };
+    return { staged: { ...staged, world: { ...staged.world, fact: sentence } }, tasks: [], filed };
 
   const planId = owner.plan_artifact_id ?? "";
   if (planId === "")
@@ -229,5 +233,6 @@ export function splitWorld(kase: OwnerCase, staged: StagedCase): SplitWorld {
   return {
     staged: { ...staged, dispatch, world: { ...staged.world, fact: sentence } },
     tasks,
+    filed,
   };
 }

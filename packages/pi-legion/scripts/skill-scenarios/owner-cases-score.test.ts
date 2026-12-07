@@ -144,8 +144,10 @@ interface Planted {
   fact?: string | null;
   /** The roles of the case's deployment, which case.json names for a case of B3. */
   roles?: DeploymentRole[];
-  /** The issues the fact of a case of split turned into tasks, which case.json names for it. */
+  /** The issues the fact of a case of split turned into tasks, and the ends of the turn's own links
+   * that the turn filed, which case.json names for it. */
   tasks?: TurnedTask[];
+  filed?: string[];
   /** The original source head's feature record case.json names, in place of the planted one. */
   source?: LabelFeatures;
   /** The sub-owners the run started, which case.json names where `source` holds sub-owners. */
@@ -265,6 +267,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
     fact: planted.fact ?? null,
     ...(planted.roles === undefined ? {} : { roles: planted.roles }),
     ...(planted.tasks === undefined ? {} : { tasks: planted.tasks }),
+    ...(planted.filed === undefined ? {} : { filed: planted.filed }),
     ...(planted.source === undefined ? {} : { sourceFeatures: planted.source }),
     ...(planted.subOwners === undefined
       ? {}
@@ -3004,6 +3007,7 @@ describe("split", () => {
       arm,
       fact: FACT,
       tasks: TASKS,
+      filed: ["INFRA-7405"],
       source: LabelFeatures.parse(SPLIT_FEATURES_FIXTURE),
       events: readThenPlan(plan),
     });

@@ -343,7 +343,9 @@ An end of those links that stood at the turn's start, one the owner's issue list
 
 An end the turn filed stood at no time the capture reads, so the world holds nothing of it already, and the owner's plan must hold it.
 No other record changes: the owner's events, another issue's `blocks` or `blocked_by`, the owner's own plan text, the plans read and the stored task still name an issue turned into a task as they did.
-The world names the fact as `world.fact`, one sentence that the judges' inputs quote, and the run's `case.json` names each issue turned into a task, with its status at the turn's start and the id of its task, as `tasks` (`[{ "issue", "status", "task" }]`, empty where the fact turned none), which a case of split alone gives and must give, with its fact.
+The world names the fact as `world.fact`, one sentence that the judges' inputs quote.
+The run's `case.json` names each issue turned into a task, with its status at the turn's start and the id of its task, as `tasks` (`[{ "issue", "status", "task" }]`), and each end the turn filed, by its key, as `filed`, each list in the order of the ends' first links; a case of split alone gives both, and must give both, with its fact.
+A case whose turn filed every end of its links is a valid case of split: no end stood at the turn's start, so the fact turns no issue into a task, and its record says why, with `tasks` empty and every end in `filed`.
 `splitWorld` refuses, before the owner starts and with no `case.json`, naming why, a bundle that cannot hold the fact:
 
 - One whose block schema (`GET /api/v1/schema/blocks`) declares no `plan_task`, so that no plan of the run can hold a task; the draw skips such a turn (above), so none of the six is one.

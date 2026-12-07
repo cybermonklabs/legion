@@ -213,8 +213,10 @@ export type SubOwners = z.infer<typeof SubOwners>;
  * (`world.fact`), null for a case that changed none, the roles the deployment defines beyond
  * Legion's own (`world.roles`), which a case of B3 alone gives and must give, with its fact,
  * each issue the fact of a case of split turned into a task (`tasks`, TurnedTask, empty where it
- * turned none), which a case of split alone gives and must give, with its fact, and the run's
- * sub-owners (SubOwners), which a run names exactly where the original source head holds
+ * turned none) and each end of the turn's own links that the turn filed (`filed`, its key, empty
+ * where every end stood at the turn's start), which a case of split alone gives and must give, with
+ * its fact, so a case that turned no issue into a task says why: its turn filed every end; and the
+ * run's sub-owners (SubOwners), which a run names exactly where the original source head holds
  * sub-owners. */
 export const OwnerCasesRun = z
   .strictObject({
@@ -231,6 +233,7 @@ export const OwnerCasesRun = z
     fact: nonEmpty.nullable(),
     roles: DeploymentRoles.optional(),
     tasks: z.array(TurnedTask).optional(),
+    filed: z.array(issueKey).optional(),
     subOwners: SubOwners.optional(),
   })
   .superRefine((run, context) => {
@@ -251,15 +254,17 @@ export const OwnerCasesRun = z
         message: `a run of a case of ${run.set} names no role of the deployment`,
       });
     if (
-      run.set === "split" ? run.tasks === undefined || run.fact === null : run.tasks !== undefined
+      run.set === "split"
+        ? run.tasks === undefined || run.filed === undefined || run.fact === null
+        : run.tasks !== undefined || run.filed !== undefined
     )
       context.addIssue({
         code: "custom",
         path: ["tasks"],
         message:
           run.set === "split"
-            ? "a run of a case of split names the issues its fact turned into tasks and the fact"
-            : `a run of a case of ${run.set} names no issue turned into a task`,
+            ? "a run of a case of split names the issues its fact turned into tasks, the ends its turn filed and the fact"
+            : `a run of a case of ${run.set} names no issue turned into a task and no end its turn filed`,
       });
     if ((run.subOwners !== undefined) !== run.sourceFeatures.features.subOwners.present)
       context.addIssue({

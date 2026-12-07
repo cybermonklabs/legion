@@ -183,16 +183,18 @@ describe("the fact of a case of split", () => {
   // spec and plan as the task's text; a typed block of its spec or plan, a task among them, taken
   // into the owner's plan; a `needs` the turn's own link made in place of one that stood at the
   // turn's start; an end the turn filed given a place in the world; the staged case itself
-  // changed; and a case.json that does not name each issue turned into a task with its status.
+  // changed; and a case.json that does not name each issue turned into a task with its status, or
+  // each end the turn filed.
   test("an end that stood at the turn's start becomes a task of the owner's plan as served then, and an end the turn filed is nowhere in the world", () => {
     const staged = stagedOf();
     const before = structuredClone(staged);
-    const { staged: world, tasks } = splitWorld(KASE, staged);
+    const { staged: world, tasks, filed } = splitWorld(KASE, staged);
     expect(staged).toEqual(before);
     expect(tasks).toEqual([
       { issue: "INFRA-6424", status: "in_progress", task: "infra-6424" },
       { issue: "INFRA-6429", status: "todo", task: "infra-6429" },
     ]);
+    expect(filed).toEqual(["INFRA-6571"]);
     expect(world.dispatch.map((read) => read.path)).toEqual([
       "/api/v1/issues/INFRA-6073",
       "/api/v1/issues/INFRA-6073/comments",
@@ -238,18 +240,38 @@ describe("the fact of a case of split", () => {
     );
   });
 
-  // Catches: a case whose every end the turn filed given a change of the world beyond its fact.
-  test("a case whose ends the turn filed, each of them, changes no read of the world and names its fact", () => {
+  // Catches: a case whose every end the turn filed given a change of the world beyond its fact, or
+  // one that does not name those ends as filed, so a case that turned no issue into a task would
+  // not say why.
+  test("a case whose ends the turn filed, each of them, changes no read of the world, names its fact and names each end as filed", () => {
     const filed = OwnerCase.parse({
       ...KASE,
       links: [{ child: "INFRA-6572", blocker: "INFRA-6571" }],
     });
     const staged = stagedOf(undefined, { filed: ["INFRA-6571", "INFRA-6572"] });
-    const { staged: world, tasks } = splitWorld(filed, staged);
-    expect({ tasks, dispatch: world.dispatch }).toEqual({ tasks: [], dispatch: staged.dispatch });
+    const { staged: world, tasks, filed: ends } = splitWorld(filed, staged);
+    expect({ tasks, filed: ends, dispatch: world.dispatch }).toEqual({
+      tasks: [],
+      filed: ["INFRA-6572", "INFRA-6571"],
+      dispatch: staged.dispatch,
+    });
     expect(world.world.fact).toBe(
       "The children become tasks of one plan, INFRA-6073's: of the ends of the turn's own blocked_by links (INFRA-6572 ← INFRA-6571), INFRA-6572 and INFRA-6571, which the turn filed, stand nowhere at the turn's start."
     );
+  });
+
+  // Catches: an end the turn filed left unnamed beside the end turned into a task, or an end that
+  // stood at the turn's start named as filed.
+  test("a case of one end that stood at the turn's start and one the turn filed names the one as a task and the other as filed", () => {
+    const one = OwnerCase.parse({
+      ...KASE,
+      links: [{ child: "INFRA-6571", blocker: "INFRA-6424" }],
+    });
+    const { tasks, filed } = splitWorld(one, stagedOf());
+    expect({ tasks, filed }).toEqual({
+      tasks: [{ issue: "INFRA-6424", status: "in_progress", task: "infra-6424" }],
+      filed: ["INFRA-6571"],
+    });
   });
 
   // Catches: a world built where the staged case cannot hold the fact, with no word of why: a
