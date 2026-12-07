@@ -221,19 +221,10 @@ export function projectedReadQuery<L extends LiveListName, R>(list: LiveList<L, 
   return queryOptions({
     meta: { live: true },
     queryKey: list.readQuery.queryKey,
-    // The hold an answer began in, so that one a let-go view's landing or route read finishes
-    // after the view went answers no later hold.
-    queryFn: async (context) => {
-      const projection = projectionOf(context.client, list);
-      const holds = projection.holds;
-      try {
-        return await (list.answering === undefined
-          ? answer(context, list)
-          : list.answering(context.client, () => answer(context, list)));
-      } finally {
-        projection.answeredAt = holds;
-      }
-    },
+    queryFn: (context) =>
+      list.answering === undefined
+        ? answer(context, list)
+        : list.answering(context.client, () => answer(context, list)),
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,
     staleTime: Number.POSITIVE_INFINITY,
@@ -241,7 +232,10 @@ export function projectedReadQuery<L extends LiveListName, R>(list: LiveList<L, 
 }
 
 /** The read's answer: the view's body as the read, each local patch a frame has not carried kept,
- *  or the route's, where a refusal has made it due, or the view's failure while one stands. */
+ *  or the route's, where a refusal has made it due, or the view's failure while one stands. Each
+ *  notes the hold it is of (`answeredAt`) as it takes what it answers from: a landing or a failure
+ *  then, and a route read as it is sent, so one a let-go view's refusal sent answers no later
+ *  hold. */
 async function answer<L extends LiveListName, R>(
   context: QueryFunctionContext,
   list: LiveList<L, R>
@@ -250,20 +244,25 @@ async function answer<L extends LiveListName, R>(
   const projection = projectionOf(client, list);
   if (projection.failure !== undefined) {
     projection.landed = projection.frames;
+    projection.answeredAt = projection.holds;
     throw projection.failure;
   }
   let body = client.getQueryData<ListBodies[L]>(list.bodyQuery.queryKey);
   if (body === undefined && !projection.fallbackDue) {
     // The view's first answer, which also subscribes it where nothing holds it yet, unless a
-    // process refuses it first.
+    // process refuses it first. A refusal of that first load is the hold's answer too.
     const first = await Promise.race([
       client.fetchQuery(listViewQuery(list)),
       projection.refusal.promise,
-    ]);
+    ]).catch((error: unknown) => {
+      projection.answeredAt = projection.holds;
+      throw error;
+    });
     // A delta may have followed the snapshot before this turn. A view nothing holds may be
     // collected (`gcTime` 0) before this turn, and its first answer is then the read's still.
     body = client.getQueryData<ListBodies[L]>(list.bodyQuery.queryKey) ?? first ?? undefined;
   }
+  projection.answeredAt = projection.holds;
   if (projection.fallbackDue || body === undefined) {
     projection.fallbackDue = false;
     return list.fallback();
@@ -403,9 +402,12 @@ function projectionOf<L extends LiveListName, R>(
 
 /** One change of the query that holds `list`'s view. Its removal lets the view go: the read's
  *  last answer is no answer of a later hold, and nothing this hold left due - a refusal's route
- *  read, a failure - reaches one. A view that has answered and then fails - Dispatch refused it,
- *  and the socket sends it again, keeping its body - fails the read with that refusal until its
- *  next frame (`answer`). */
+ *  read, a failure - reaches one. The cache also reports the removal of a query it no longer
+ *  holds, one a render built and `gcTime` 0 collected before its observer took the query built
+ *  in its place (`LiveSocket`'s cache watch says so too): while the cache holds a body under the
+ *  key, the view is held, and that removal lets nothing go. A view that has answered and then
+ *  fails - Dispatch refused it, and the socket sends it again, keeping its body - fails the read
+ *  with that refusal until its next frame (`answer`). */
 function viewChanged<L extends LiveListName, R>(
   client: QueryClient,
   list: LiveList<L, R>,
@@ -414,6 +416,7 @@ function viewChanged<L extends LiveListName, R>(
   event: QueryCacheNotifyEvent
 ): void {
   if (event.type === "removed") {
+    if (client.getQueryCache().get(event.query.queryHash) !== undefined) return;
     projection.holds += 1;
     projection.fallbackDue = false;
     projection.failure = undefined;
@@ -456,7 +459,8 @@ function heard<L extends LiveListName, R>(
     projection.patches.clear();
     projection.served = new Map();
     projection.shown = undefined;
-    answeredOf(client).set(readHash, false);
+    // A removal of a query the cache no longer holds leaves the read it holds as it answered.
+    if (client.getQueryCache().get(readHash) === undefined) answeredOf(client).set(readHash, false);
     return;
   }
   if (event.type !== "updated") return;

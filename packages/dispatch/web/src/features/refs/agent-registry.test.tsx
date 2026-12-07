@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Query, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
@@ -501,6 +501,32 @@ test("a sign-out's removal of every query drops a kept cursor, so the next view 
     expect(view.views.agents.subscribes()[1]).not.toHaveProperty("resume");
     await waitFor(() => expect(reading().states).toEqual(["running"]));
     expect(view.statesRoute).not.toHaveBeenCalled();
+  } finally {
+    view.end();
+  }
+});
+
+// The cache also reports the removal of a query it no longer holds, as when `gcTime` 0 collects
+// the body query a render built before its observer took the one built in its place. While the
+// cache holds a body under the key, the view is held, and its list stays answered.
+test("a removal the cache reports for a view's query it no longer holds leaves the list answered", async () => {
+  const view = page([session("s-1")]);
+  try {
+    await view.show(<FullReader />);
+    await waitFor(() => expect(reading("full")).toMatchObject({ current: true, isPending: false }));
+    const cache = view.client.getQueryCache();
+    const held = cache.find({ exact: true, queryKey: ["live", "agents", "all", "seen"] });
+    if (held === undefined) throw new Error("the view of every session holds no body");
+    const replaced = new Query({
+      client: view.client,
+      options: { ...held.options, gcTime: 0 },
+      queryHash: held.queryHash,
+      queryKey: held.queryKey,
+    });
+    act(() => cache.remove(replaced));
+    expect(cache.find({ exact: true, queryKey: held.queryKey })).toBe(held);
+    expect(reading("full")).toMatchObject({ current: true, isPending: false });
+    expect(view.views.sockets.latest().unsubscribes()).toEqual([]);
   } finally {
     view.end();
   }
