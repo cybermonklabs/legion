@@ -1,5 +1,6 @@
 # check: c-maintenance-prerequisite
 # must fail: old-boot-during-index
+# must fail: old-boot-lock-observations
 --- a/packages/envoy/internal/cipher/store/migrate.go
 +++ b/packages/envoy/internal/cipher/store/migrate.go
 @@ -197,6 +197,11 @@

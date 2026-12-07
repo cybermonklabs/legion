@@ -22,19 +22,38 @@ The full build, cross-release rows, two-command proof, long build and control ru
 `broker-multiprocess` CI, not an issue pod.
 `build --broker-only` builds the broker and agent-secrets without a driver or controls.
 
-`maintenance` proves preserved migration history and bigint/timestamp order, a real concurrent
-build active beyond 300 seconds while the previous serving broker serves within its unchanged
-startup bound, interruption/INVALID-index repair, real grant-log work-pool saturation and
-connection hooks, two explicit runners with idle context-aware retries, and uncertain-unlock
-backend disposal.
+`maintenance` proves preserved migration history and bigint/timestamp order, a serving boot
+that leaves a pending concurrent-index file unexecuted and unrecorded, a failed or interrupted
+build left unrecorded, a real concurrent build active beyond 300 seconds while the previous
+serving broker serves within its unchanged startup bound, interruption/INVALID-index repair,
+real grant-log work-pool saturation and connection hooks, work redial after a
+password-authenticated role's token changes (the first token refused with 28P01 on the work
+pool's route, each of two held new work backends minting and signing in with the changed one),
+two explicit runners with idle context-aware retries, and uncertain-unlock backend disposal.
+The previous serving broker starts once the builder's `pg_stat_progress_create_index` row shows
+the scan phase; one 300-second bound covers its health 200 and an authenticated route, with the
+route's login and enrollment.
+Each of those requests runs under that bound, and a failed request is a recorded status or
+failure kind, so the scenario still reaches its final index, version, process and SQLSTATE checks.
+`old-boot-lock-observations` samples `pg_locks` and `pg_stat_activity` every 20 ms from the
+builder's start to its version record: a gap above 100 ms or a failed sample query is UNKNOWN.
+While the concurrent statement runs, a sample with the builder's granted key `8330001` or the old
+boot waiting on it fails, as do a change of `pg_stat_database.deadlocks`, a reported `40P01`, and
+a `55P03` other than a retried version-table step that later succeeds.
+A gap, a failed sample query or no sample of the concurrent statement makes both race properties
+UNKNOWN, even beside such a failure, so that run never catches a control.
 The disposal target is a compiled test executable of the actual command source.
 It holds the command's existing result writer before deferred `Store.Close`, so outer cleanup
 cannot hide a backend incorrectly returned to a pool.
+Runner A of the two-command proof is the same kind of target, compiled from the probe source.
+Its writer holds it after it reports every migration applied, which it does only after
+PostgreSQL acknowledged its unlock, so the proof reads A's builder backend still alive without
+the runner class before the connection closes.
 Every mutant gets its own compiled target from its retained source, never the head driver's Store.
 The previous serving broker is the one production runs during the roll: `build` extracts it from
 the image `testdata/audit-previous-broker-image` pins, records the image and digest in
 `previous/manifest.json`, and the scenario takes it as `--previous-broker`.
-Without it, `old-boot-during-index` is UNKNOWN, never a pass.
+Without it, `old-boot-during-index` and `old-boot-lock-observations` are UNKNOWN, never a pass.
 
 `locks` drives each release's actual flow for all eight legacy advisory classes and proves
 `TryHold` is nonblocking on real PostgreSQL.
@@ -51,7 +70,8 @@ The generic runner passes head `.broker.source_root` or the control's `.binary.s
 as `AUDIT_SOURCE_ROOT`; controls read their own retained source, not the driver's checkout.
 Local callers without supplied binaries share one fallback build until `cmdtest.Main` ends.
 Children inherit `AUDIT_BINARIES`, so generic fixtures reuse the supplied broker instead of building an unused head.
-Copied probe modules omit only `internal/cipher/proxyrules/lean/.lake`, as the control build does.
+Copied probe modules omit only `internal/cipher/proxyrules/lean/.lake`, as the control build does,
+and keep each symbolic link as a link.
 Head runs every required property of its mode.
 A control runs the same driver for its literal `must_fail` and `must_pass` properties, so an
 unrelated control does not repeat the 305-second observation.
@@ -60,6 +80,10 @@ have evidence; missing input, a skip or a package-only pass is unjudged.
 An unrelated failure or an unfinished scenario cannot count as a caught control.
 The uploaded evidence contains identities, counts, statuses and non-Output test2json events,
 not raw process logs, requests or credentials.
+The one Output line kept is the work-pool redial test's structured observation, and only its
+allowlisted fields: backend process ids, the SQLSTATE that refused the first token, and each new
+backend's fresh mints and sign-in method.
+A passing redial row without that line is UNKNOWN.
 
 Exit codes: 0 means all required observations passed and causal controls were caught;
 1 means failure; 2 means usage; 3 means unjudged work.

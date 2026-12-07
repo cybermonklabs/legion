@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -106,10 +108,20 @@ func TestWorkPoolKeepsTheURLIdleTransactionOverride(t *testing.T) {
 	}
 }
 
+// TestWorkPoolSignsEachNewConnectionWithItsOwnToken holds the pool's four work connections, each
+// signed in with a token minted for it (Open's and theirs make five mints), then makes them redial
+// after the token moves on, as an RDS token's expiry moves it: the role's password and the stand-in
+// minter's token change, and the first token is refused (28P01) over the work pool's own route.
+// After a reset, two replacement work connections, held together so one backend cannot serve both,
+// are new backends that each made a fresh mint and signed in by password, after the change, with
+// the changed token. A pass logs those facts as one structured line (workPoolRedial). Only a server
+// that asks for the password can refuse the first token: where pg_hba trusts the connection the
+// test skips at the redial, except on GitHub Actions, where it fails (testdb.SkipOutsideCI).
 func TestWorkPoolSignsEachNewConnectionWithItsOwnToken(t *testing.T) {
 	ctx := context.Background()
-	role, _, databaseURL := passwordRole(t, "work-pool-token")
-	minter := &fakeMinter{token: "work-pool-token"}
+	const firstToken = "work-pool-token"
+	role, adminURL, databaseURL := passwordRole(t, firstToken)
+	minter := &fakeMinter{token: firstToken}
 	s, err := Open(ctx, databaseURL, WithTokenMinter(minter.mint))
 	if err != nil {
 		t.Fatal(err)
@@ -146,6 +158,97 @@ func TestWorkPoolSignsEachNewConnectionWithItsOwnToken(t *testing.T) {
 			t.Fatalf("minted for %+v, want %+v", call, want)
 		}
 	}
+
+	const changedToken = "work-pool-token-2"
+	changedAt := changeRolePassword(t, adminURL, role, changedToken)
+	minter.set(changedToken)
+	// The work pool's own route, bringing the first token and minting none: its refusal is the
+	// password's, and every mint stays the pool's own.
+	route := work.Config().ConnConfig.Copy()
+	route.Password = firstToken
+	var redial workPoolRedial
+	if conn, err := pgx.ConnectConfig(ctx, route); err == nil {
+		conn.Close(ctx)
+		testdb.SkipOutsideCI(t, "the test server signed role %s in with the first token after its password changed (its pg_hba trusts the connection), so it cannot prove the work redial signed in with the changed token", role)
+	} else if !refusedPassword(err) {
+		t.Fatalf("the first token over the work pool's route after the password change = %v, want SQLSTATE 28P01", err)
+	} else {
+		var pgErr *pgconn.PgError
+		errors.As(err, &pgErr)
+		redial.OldTokenRefusal = pgErr.Code
+	}
+	first := map[uint32]bool{}
+	for _, conn := range held {
+		first[conn.Conn().PgConn().PID()] = true
+		redial.FirstBackends = append(redial.FirstBackends, conn.Conn().PgConn().PID())
+	}
+	// Reset closes every work connection, each held one as it is released, as the end of its
+	// lifetime or a lost server would: the acquisitions below must redial.
+	work.Reset()
+	for _, conn := range held {
+		conn.Release()
+	}
+	held = held[:0]
+	replacement := map[uint32]bool{}
+	for i := 1; i <= 2; i++ {
+		minted := len(minter.minted())
+		conn, err := work.Acquire(ctx)
+		if refusedPassword(err) {
+			t.Fatalf("replacement work connection %d: sign-in refused after the token change (SQLSTATE 28P01), want it signed in with the changed token: %v", i, err)
+		} else if err != nil {
+			t.Fatalf("replacement work connection %d: %v", i, err)
+		}
+		held = append(held, conn)
+		if calls := minter.minted(); len(calls) != minted+1 || calls[minted] != want {
+			t.Fatalf("replacement work connection %d minted %+v, want one fresh token for %+v", i, calls[minted:], want)
+		}
+		var pid uint32
+		var signedInAs, authenticated string
+		var startedAfter bool
+		if err := conn.QueryRow(ctx, "select pid, current_user, coalesce(system_user, ''), backend_start > $1 from pg_stat_activity where pid = pg_backend_pid()", changedAt).Scan(&pid, &signedInAs, &authenticated, &startedAfter); err != nil {
+			t.Fatalf("read replacement work connection %d's backend: %v", i, err)
+		}
+		method, identity, _ := strings.Cut(authenticated, ":")
+		switch {
+		case pid != conn.Conn().PgConn().PID() || first[pid] || replacement[pid]:
+			t.Fatalf("replacement work connection %d is backend %d; want a new one (first %v, replacements %v)", i, pid, first, replacement)
+		case !startedAfter:
+			t.Fatalf("replacement work connection %d is backend %d, which started before the password change", i, pid)
+		case signedInAs != role || identity != role || (method != "scram-sha-256" && method != "md5" && method != "password"):
+			t.Fatalf("replacement work connection %d signed in as %q, authenticated as %q; want %s by password", i, signedInAs, authenticated, role)
+		}
+		replacement[pid] = true
+		redial.Replacements = append(redial.Replacements, workPoolRedialReplacement{Backend: pid, StartedAfterChange: startedAfter, FreshMints: len(minter.minted()) - minted, SignIn: method})
+	}
+	if calls = minter.minted(); len(calls) != 7 {
+		t.Fatalf("minted %d tokens after the redial, want the first five and one for each replacement", len(calls))
+	}
+	observation, err := json.Marshal(redial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%s%s", workPoolRedialObservation, observation)
+}
+
+// workPoolRedialObservation starts the one line TestWorkPoolSignsEachNewConnectionWithItsOwnToken
+// logs once its redial passed. cmd/cipherd's maintenance audit finds that line by this text and
+// keeps it (readRedialObservation), and keeps no other output of the test.
+const workPoolRedialObservation = "work-pool redial observation: "
+
+// workPoolRedial is that line's JSON: the first work backends' process ids, the SQLSTATE that
+// refused the first token, and for each replacement its backend, whether it started after the
+// password change, its fresh mints and its sign-in method. It holds no token, password or role.
+type workPoolRedial struct {
+	FirstBackends   []uint32                    `json:"first_backends"`
+	OldTokenRefusal string                      `json:"old_token_refusal"`
+	Replacements    []workPoolRedialReplacement `json:"replacements"`
+}
+
+type workPoolRedialReplacement struct {
+	Backend            uint32 `json:"backend"`
+	StartedAfterChange bool   `json:"started_after_change"`
+	FreshMints         int    `json:"fresh_mints"`
+	SignIn             string `json:"sign_in"`
 }
 
 // Authentication needs a rejecting control. A trust-configured development
@@ -173,6 +276,39 @@ func TestWorkPoolCannotConnectWithoutItsMintedToken(t *testing.T) {
 	if err := pool.Ping(ctx); err != nil {
 		t.Fatalf("work connection with its minted password: %v", err)
 	}
+}
+
+// refusedPassword reports whether err is Postgres refusing the password a connection brought
+// (invalid_password, SQLSTATE 28P01).
+func refusedPassword(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "28P01"
+}
+
+// changeRolePassword sets role's password to password over a connection of the server's own login,
+// as a token's expiry moves on the token a sign-in needs, and returns the server's clock once the
+// change is committed. The role is quoted as an identifier, and the server quotes the password from
+// a bound value, so no statement or error this test prints holds the password.
+func changeRolePassword(t *testing.T, adminURL, role, password string) time.Time {
+	t.Helper()
+	ctx := context.Background()
+	admin, err := pgx.Connect(ctx, adminURL)
+	if err != nil {
+		t.Fatalf("connect to the test's database: %v", err)
+	}
+	defer admin.Close(ctx)
+	var statement string
+	if err := admin.QueryRow(ctx, "select format('alter role %s password %L', $1::text, $2::text)", pgx.Identifier{role}.Sanitize(), password).Scan(&statement); err != nil {
+		t.Fatalf("quote the password change of role %s: %v", role, err)
+	}
+	if _, err := admin.Exec(ctx, statement); err != nil {
+		t.Fatalf("change the password of role %s: %v", role, err)
+	}
+	var changedAt time.Time
+	if err := admin.QueryRow(ctx, "select clock_timestamp()").Scan(&changedAt); err != nil {
+		t.Fatalf("read the server's clock after the password change: %v", err)
+	}
+	return changedAt
 }
 
 func TestWorkPoolConnectionFailureNeverUsesTheRequestPool(t *testing.T) {

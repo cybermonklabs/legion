@@ -6,21 +6,28 @@ import (
 	"bufio"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
 // Maintenance and advisory-registry controls have a complete literal inventory,
-// with no placeholder or seeded no-op rows.
-var requiredMaintenanceControls = map[string]struct{ check, fail string }{
-	"maintenance-hold-old-boot-lock.patch":       {"c-maintenance-prerequisite", "old-boot-during-index"},
-	"maintenance-work-pool-hook.patch":           {"c-maintenance-prerequisite", "work-pool-capacity-auth"},
-	"maintenance-work-pool-fallback.patch":       {"c-maintenance-prerequisite", "work-pool-capacity-auth"},
-	"maintenance-proceed-without-class.patch":    {"c-maintenance-prerequisite", "migration-runner-exclusion"},
-	"maintenance-blocking-runner-hold.patch":     {"c-maintenance-prerequisite", "migration-runner-idle"},
-	"maintenance-return-uncertain-backend.patch": {"c-maintenance-prerequisite", "migration-runner-backend-disposal"},
-	"registry-change-serving-key.patch":          {"c-ci-multiprocess", "cross-release-lock-exclusion"},
-	"registry-blocking-try-hold.patch":           {"c-ci-multiprocess", "advisory-try-hold-bounded"},
+// with no placeholder or seeded no-op rows. Each lists every property it must fail.
+var requiredMaintenanceControls = map[string]struct {
+	check string
+	fail  []string
+}{
+	"maintenance-hold-old-boot-lock.patch":             {"c-maintenance-prerequisite", []string{"old-boot-during-index", "old-boot-lock-observations"}},
+	"maintenance-serving-boot-builds-concurrent.patch": {"c-maintenance-prerequisite", []string{"serving-boot-skips-concurrent"}},
+	"maintenance-record-before-concurrent-build.patch": {"c-maintenance-prerequisite", []string{"failed-concurrent-unrecorded"}},
+	"maintenance-work-pool-hook.patch":                 {"c-maintenance-prerequisite", []string{"work-pool-capacity-auth"}},
+	"maintenance-work-pool-fallback.patch":             {"c-maintenance-prerequisite", []string{"work-pool-capacity-auth"}},
+	"maintenance-work-pool-token-reuse.patch":          {"c-maintenance-prerequisite", []string{"work-pool-token-redial"}},
+	"maintenance-proceed-without-class.patch":          {"c-maintenance-prerequisite", []string{"migration-runner-exclusion"}},
+	"maintenance-blocking-runner-hold.patch":           {"c-maintenance-prerequisite", []string{"migration-runner-idle"}},
+	"maintenance-return-uncertain-backend.patch":       {"c-maintenance-prerequisite", []string{"migration-runner-backend-disposal"}},
+	"registry-change-serving-key.patch":                {"c-ci-multiprocess", []string{"cross-release-lock-exclusion"}},
+	"registry-blocking-try-hold.patch":                 {"c-ci-multiprocess", []string{"advisory-try-hold-bounded"}},
 }
 
 func TestEveryRequiredAuditControlIsDeclared(t *testing.T) {
@@ -61,8 +68,8 @@ func TestEveryRequiredAuditControlIsDeclared(t *testing.T) {
 			t.Error(err)
 		}
 		file.Close()
-		if len(checks) != 1 || checks[0] != want.check || len(fail) != 1 || fail[0] != want.fail || len(pass) != 0 || !diff {
-			t.Errorf("%s: check=%v must_fail=%v must_pass=%v real_diff=%t; want %s/%s", name, checks, fail, pass, diff, want.check, want.fail)
+		if len(checks) != 1 || checks[0] != want.check || !slices.Equal(fail, want.fail) || len(pass) != 0 || !diff {
+			t.Errorf("%s: check=%v must_fail=%v must_pass=%v real_diff=%t; want %s/%v", name, checks, fail, pass, diff, want.check, want.fail)
 		}
 		seen[name] = true
 	}

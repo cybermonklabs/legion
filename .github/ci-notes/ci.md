@@ -4447,6 +4447,10 @@ The maintenance rows run two actual `migrate` commands and keep a real concurren
 active for more than 300 seconds while the previous serving broker boots and serves authenticated
 requests within its unchanged startup bound. That broker is the one production runs during the
 roll, extracted from the pinned image by `audit-check.sh build`, not the merge-base build.
+It starts once the builder's progress row shows the scan phase, and a monitor samples the
+build's locks every 20 ms from the builder's start to its version record.
+The serving-boot and failed-build controls run real-PostgreSQL store tests and short real
+boots and builds, not the long race.
 These are CI-only runtime proofs, not results of the short local database tests.
 The merge-base identity proves lock/schema compatibility; it does not replace the audit
 harness's separately pinned previous-serving image.
@@ -4458,6 +4462,8 @@ The normal tagged discovery still chooses the tests.
 each mutant's own source and binary identity through `AUDIT_SOURCE_ROOT`.
 The result-writer target observes uncertain-unlock backend disposal before the command's
 deferred `Store.Close`; the relay suppresses rows without closing its transport.
+The same result writer holds two-command runner A after its acknowledged unlock, so the row reads
+A's builder backend still alive without the runner class before its connection closes.
 An always-run upload keeps safe evidence, and explicit named terminal-event checks refuse
 a missing or skipped runtime entry point.
 The job's bound is 60 minutes and the tagged step's `-timeout` is 45 minutes, raised from 30 and 20:

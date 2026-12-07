@@ -1,0 +1,13 @@
+# check: c-maintenance-prerequisite
+# must fail: failed-concurrent-unrecorded
+--- a/packages/envoy/internal/cipher/store/migrate.go
++++ b/packages/envoy/internal/cipher/store/migrate.go
+@@ -193,7 +193,7 @@
+ // across the build. A failed build records nothing; pgmigrate removes its INVALID
+ // index before the next attempt.
+ func (s *Store) applyNonTransactional(ctx context.Context, conn *pgx.Conn, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
+-	applied, err := s.recordNonTransactional(ctx, conn, migrations, migration, false)
++	applied, err := s.recordNonTransactional(ctx, conn, migrations, migration, true)
+ 	if err != nil || applied {
+ 		return err
+ 	}

@@ -10,10 +10,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -31,7 +36,17 @@ const (
 	runnerIndexVersion  = 20261206000001
 )
 
-var maintenanceBrokers sync.Map
+var maintenanceBuilds sync.Map
+
+// maintenanceBuild is one private probe source copy and what was compiled from it.
+type maintenanceBuild struct {
+	sync.Once
+	source, binary string
+	target         struct {
+		sync.Once
+		path string
+	}
+}
 
 // maintenanceBrokerFrom adds migrations to a private source copy. The executable's
 // migrate command, runner and pool are unmodified production code. The long
@@ -39,14 +54,13 @@ var maintenanceBrokers sync.Map
 // lock_timeout (whose 300-second bound would otherwise end the held build).
 func maintenanceBrokerFrom(t *testing.T, module string, long bool) string {
 	t.Helper()
-	entry, _ := maintenanceBrokers.LoadOrStore(fmt.Sprintf("%s:%t", module, long), &struct {
-		sync.Once
-		binary string
-	}{})
-	build := entry.(*struct {
-		sync.Once
-		binary string
-	})
+	return maintenanceBuildFrom(t, module, long).binary
+}
+
+func maintenanceBuildFrom(t *testing.T, module string, long bool) *maintenanceBuild {
+	t.Helper()
+	entry, _ := maintenanceBuilds.LoadOrStore(fmt.Sprintf("%s:%t", module, long), &maintenanceBuild{})
+	build := entry.(*maintenanceBuild)
 	build.Do(func() {
 		source := cmdtest.TempDir(t, "broker-maintenance-source-")
 		copyRuntimeModule(t, module, source)
@@ -81,11 +95,33 @@ create trigger maintenance_probe_record before insert on broker_schema_migration
 			}
 		}
 		build.binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: fmt.Sprintf("broker-maintenance-long-%t", long), Dir: source, Target: "./cmd/cipherd", Env: append(os.Environ(), "GOWORK=off"), Flags: []string{"-trimpath"}})
+		build.source = source
 	})
 	if build.binary == "" {
 		t.Fatal("maintenance broker build is incomplete")
 	}
-	return build.binary
+	return build
+}
+
+// maintenanceTargetFrom compiles the short probe source's cipherd test executable. In its
+// migration-disposal role (migrationDisposalRole) it runs that source's actual migrate command,
+// whose result writer holds the process at its first output, before deferred Store.Close.
+func maintenanceTargetFrom(t *testing.T, module string) string {
+	t.Helper()
+	build := maintenanceBuildFrom(t, module, false)
+	build.target.Do(func() {
+		path := filepath.Join(cmdtest.TempDir(t, "broker-maintenance-target-"), "cipherd-target.test")
+		cmd := exec.Command("go", "test", "-c", "-trimpath", "-o", path, "./cmd/cipherd")
+		cmd.Dir, cmd.Env = build.source, append(os.Environ(), "GOWORK=off")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("compile the probe source's migrate target from %s: %v\n%s", module, err, out)
+		}
+		build.target.path = path
+	})
+	if build.target.path == "" {
+		t.Fatal("maintenance migrate target build is incomplete")
+	}
+	return build.target.path
 }
 
 func runnerDSN(t *testing.T, dsn, app string) string {
@@ -97,20 +133,65 @@ func runnerDSN(t *testing.T, dsn, app string) string {
 	return testdb.DatabaseURL(*parsed, strings.TrimPrefix(parsed.Path, "/"), "application_name="+app)
 }
 
-func prepareMaintenance(t *testing.T, binary string) (string, approvalFixture, *pgx.Conn) {
+// servingBoot is what one serving boot of a probe build migrated, with its two probe files
+// pending: the transactional source file, and the concurrent-index file after it.
+type servingBoot struct {
+	Listened        bool `json:"listened"`
+	CleanStop       bool `json:"clean_stop"`
+	SourceRecords   int  `json:"source_version_records"`
+	IndexRecords    int  `json:"index_version_records"`
+	IndexExists     bool `json:"index_relation_exists"`
+	PendingWarnings int  `json:"pending_file_warnings"`
+}
+
+// skipped is the serving boot's contract: it serves after applying the transactional prefix, and
+// neither executes nor records the pending concurrent-index file.
+func (b servingBoot) skipped() bool {
+	return b.Listened && b.SourceRecords == 1 && b.IndexRecords == 0 && !b.IndexExists
+}
+
+// bootServingPrefix boots binary's serving process on a fresh database, stops it, and reads what
+// that boot migrated. A boot that exits without serving is part of the observation.
+func bootServingPrefix(t *testing.T, binary string) (string, approvalFixture, *pgx.Conn, servingBoot) {
 	t.Helper()
 	dsn := storetest.URL(t)
 	f := newApprovalFixture(t)
 	f.binary = binary
-	boot := f.start(t, dsn, "http://127.0.0.1:0", f.signInEnv()...)
-	boot.Terminate(t)
-	if err := boot.AwaitExit(t); err != nil {
-		t.Fatal(err)
+	boot := startBroker(t, brokerOptions{Binary: binary, NoWaitForListening: true, Env: append(f.baseEnv(dsn, "http://127.0.0.1:0"), f.signInEnv()...)})
+	var got servingBoot
+	got.Listened = testwait.Until(t, "the serving boot to listen or exit", func() (bool, bool) {
+		if _, _, ok := listeningIn(boot.Log()); ok {
+			return true, true
+		}
+		select {
+		case <-boot.Exited:
+			_, _, ok := listeningIn(boot.Log())
+			return ok, true
+		default:
+			return false, false
+		}
+	})
+	select {
+	case <-boot.Exited:
+	default:
+		boot.Terminate(t)
 	}
+	got.CleanStop = boot.AwaitExit(t) == nil
+	got.PendingWarnings = len(recordsWith(boot.Log(), "broker: pending migrations require envoy-broker migrate; boot leaves this file and every later pending file unapplied", nil))
 	db := connectToBroker(t, dsn)
-	var source, index int
-	if err := db.QueryRow(testwait.Context(t), "select count(*) filter(where version=$1),count(*) filter(where version=$2) from broker_schema_migrations", int64(runnerSourceVersion), int64(runnerIndexVersion)).Scan(&source, &index); err != nil || source != 1 || index != 0 {
-		t.Fatalf("serving prefix source=%d index=%d: %v", source, index, err)
+	if err := db.QueryRow(testwait.Context(t), `select count(*) filter(where version=$1), count(*) filter(where version=$2), to_regclass('maintenance_probe_index') is not null
+		from broker_schema_migrations`, int64(runnerSourceVersion), int64(runnerIndexVersion)).Scan(&got.SourceRecords, &got.IndexRecords, &got.IndexExists); err != nil {
+		t.Fatalf("read what the serving boot migrated: %v", err)
+	}
+	return dsn, f, db, got
+}
+
+// prepareMaintenance is the serving prefix every runner scenario starts from.
+func prepareMaintenance(t *testing.T, binary string) (string, approvalFixture, *pgx.Conn) {
+	t.Helper()
+	dsn, f, db, boot := bootServingPrefix(t, binary)
+	if !boot.skipped() || !boot.CleanStop {
+		t.Fatalf("serving prefix %+v", boot)
 	}
 	return dsn, f, db
 }
@@ -118,6 +199,24 @@ func prepareMaintenance(t *testing.T, binary string) (string, approvalFixture, *
 func startExplicitRunner(t *testing.T, binary, dsn, app string) *cmdtest.Process {
 	t.Helper()
 	return cmdtest.Start(t, app, migrationCommand(t, binary, runnerDSN(t, dsn, app), migrateCommand))
+}
+
+// startHeldRunner starts runner app from target (maintenanceTargetFrom) in its migration-disposal
+// role: the actual migrate command, held at its first output, before deferred Store.Close, until
+// the writer it answers gets a line.
+func startHeldRunner(t *testing.T, target, dsn, app string) (*cmdtest.Process, io.WriteCloser) {
+	t.Helper()
+	if err := migrationDisposalChildRefusal(); err != nil {
+		t.Fatal(err)
+	}
+	cmd := migrationCommand(t, target, runnerDSN(t, dsn, app))
+	cmd.Env = append(cmd.Env, migrationDisposalRoleEnv+"=1")
+	held, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	return cmdtest.Start(t, app, cmd), held
 }
 
 func awaitIndexBuilder(t *testing.T, db *pgx.Conn, app string) int32 {
@@ -199,7 +298,52 @@ func requireRunnerExit(t *testing.T, p *cmdtest.Process, want int) {
 	}
 }
 
-func runTwoMigrationCommands(t *testing.T, binary string, e *auditEvidence) {
+// unlockedRunner is runner A at its held result writer, and its backend once A's cleanup ran.
+// migrate reports every migration applied only after MigrateAll returned with PostgreSQL's
+// acknowledged unlock, and its deferred Store.Close closes the connection only after that report.
+type unlockedRunner struct {
+	AppliedReported bool `json:"applied_reported"`
+	BackendAlive    bool `json:"same_backend_alive_at_writer"`
+	RunnerClass     int  `json:"runner_class_locks_at_writer"`
+	ClosedAfter     bool `json:"backend_closed_after_cleanup"`
+}
+
+// explicit reports whether A released its class by the explicit unlock: its builder backend was
+// still alive without the class before A's connection closed, so the close did not release it.
+func (u unlockedRunner) explicit() bool {
+	return u.AppliedReported && u.BackendAlive && u.RunnerClass == 0 && u.ClosedAfter
+}
+
+// observeExplicitUnlock reads A's builder backend pid while A is held at its result writer, then
+// lets A run its cleanup and exit 0, and waits for that backend to end.
+func observeExplicitUnlock(t *testing.T, db *pgx.Conn, a *cmdtest.Process, held io.Writer, pid int32) unlockedRunner {
+	t.Helper()
+	ctx := testwait.Context(t)
+	a.WaitForOutput(t, migrationDisposalWriterReached)
+	got := unlockedRunner{AppliedReported: strings.Contains(a.Output.String(), "migrate: all migrations applied")}
+	if err := db.QueryRow(ctx, `select exists(select from pg_stat_activity where pid=$1),
+		(select count(*) from pg_locks where locktype='advisory' and pid=$1 and granted
+			and classid::bigint=((hashtextextended('cipher-migration-runner:',0)>>32)&4294967295)
+			and objid::bigint=(hashtextextended('cipher-migration-runner:',0)&4294967295))`, pid).Scan(&got.BackendAlive, &got.RunnerClass); err != nil {
+		t.Fatalf("read A's backend at its held result writer: %v", err)
+	}
+	if _, err := fmt.Fprintln(held, "finish outer cleanup"); err != nil {
+		t.Fatal(err)
+	}
+	requireRunnerExit(t, a, 0)
+	got.ClosedAfter = testwait.Until(t, "A's backend to end after its cleanup", func() (bool, bool) {
+		var alive bool
+		if err := db.QueryRow(ctx, "select exists(select from pg_stat_activity where pid=$1)", pid).Scan(&alive); err != nil {
+			t.Fatal(err)
+		}
+		return !alive, !alive
+	})
+	return got
+}
+
+// runTwoMigrationCommands runs runner A from target, held at its result writer after its unlock,
+// and runners B from binary, both compiled from one probe source.
+func runTwoMigrationCommands(t *testing.T, binary, target string, e *auditEvidence) {
 	t.Helper()
 	dsn, _, db := prepareMaintenance(t, binary)
 	ctx := testwait.Context(t)
@@ -216,7 +360,7 @@ func runTwoMigrationCommands(t *testing.T, binary string, e *auditEvidence) {
 	if _, err := tx.Exec(ctx, "update maintenance_probe_source set id=id"); err != nil {
 		t.Fatal(err)
 	}
-	a := startExplicitRunner(t, binary, dsn, "maintenance-runner-a")
+	a, held := startHeldRunner(t, target, dsn, "maintenance-runner-a")
 	pid := awaitIndexBuilder(t, db, "maintenance-runner-a")
 	testwait.Until(t, "A's in-progress INVALID index", func() (uint32, bool) {
 		var oid uint32
@@ -257,7 +401,7 @@ func runTwoMigrationCommands(t *testing.T, binary string, e *auditEvidence) {
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	requireRunnerExit(t, a, 0)
+	unlocked := observeExplicitUnlock(t, db, a, held, pid)
 	requireRunnerExit(t, b, 0)
 	var proofs int
 	if err := db.QueryRow(ctx, "select count(*) from maintenance_probe_lock_at_record where pid=$1", pid).Scan(&proofs); err != nil || proofs != 1 {
@@ -267,7 +411,7 @@ func runTwoMigrationCommands(t *testing.T, binary string, e *auditEvidence) {
 		t.Fatalf("concurrent version recorded %d times: %v", recorded, err)
 	}
 	runtimeAssertion(t, e, "migration-runner-idle", true, "two completed idle retries, no open transaction/snapshot/advisory waiter", map[string]any{"cancelled_waiter_pid": waitingPID})
-	runtimeAssertion(t, e, "migration-runner-exclusion", true, "A keeps its class through the build and version record; B starts only after release and cancellation writes nothing", map[string]any{"builder_pid": pid, "record_proofs": proofs, "version_records": recorded, "index_oid_unchanged": before == after})
+	runtimeAssertion(t, e, "migration-runner-exclusion", unlocked.explicit(), "A keeps its class through the build and version record, then releases it by its acknowledged unlock while the same backend is alive, before its connection closes; B starts only after release and cancellation writes nothing", map[string]any{"builder_pid": pid, "record_proofs": proofs, "version_records": recorded, "index_oid_unchanged": before == after, "unlock": unlocked})
 }
 
 // previousBrokerIdentity reads the image and digest the build recorded beside the previous
@@ -288,70 +432,468 @@ func previousBrokerIdentity(t *testing.T, broker string) map[string]any {
 	return map[string]any{"image": manifest.Image, "platform": manifest.Platform, "binary_sha256": manifest.Binary.Sha256}
 }
 
-// runLongConcurrentBuild starts the head's explicit migrate command on a concurrent build of more
-// than 300 seconds, then boots oldBroker, the previous serving binary, and requires it to serve
-// health and an authenticated route within its 300-second startup bound while the build runs.
-func runLongConcurrentBuild(t *testing.T, binary, oldBroker string, oldIdentity map[string]any, e *auditEvidence) {
-	t.Helper()
-	dsn, f, db := prepareMaintenance(t, binary)
-	a := startExplicitRunner(t, binary, dsn, "maintenance-long-runner")
-	pid := awaitIndexBuilder(t, db, "maintenance-long-runner")
-	started := time.Now()
-	if e == nil {
-		assertRunnerClass(t, db, pid)
-	}
-	f.binary = oldBroker
-	oldStarted := time.Now()
-	old := startBroker(t, brokerOptions{Binary: f.binary, NoWaitForListening: true, Env: append(f.baseEnv(dsn, "http://127.0.0.1:0"), f.signInEnv()...)})
-	listening := false
-	auditWait(300*time.Second, func() bool {
-		if len(recordsWith(old.Log(), "broker listening", nil)) > 0 {
-			listening = true
-			return true
-		}
-		select {
-		case <-old.Exited:
-			return true
-		default:
-			return false
-		}
-	})
-	bootDuration := time.Since(oldStarted)
-	if !listening || bootDuration >= 300*time.Second {
-		var active bool
-		if err := db.QueryRow(testwait.Context(t), "select exists(select from pg_stat_activity where pid=$1 and state='active' and query like '%create index concurrently%')", pid).Scan(&active); err != nil {
-			t.Fatal(err)
-		}
-		runtimeAssertion(t, e, "old-boot-during-index", false, "previous broker serves within 300 seconds while the real concurrent build stays active", map[string]any{"old_broker": oldIdentity, "old_listening": listening, "boot_seconds": bootDuration.Seconds(), "builder_active": active, "builder_pid": pid})
-		return
-	}
-	old.AwaitListening(t)
-	if status, body := mustRequest(t, old.Addr, "/healthz"); status != http.StatusOK {
-		t.Fatalf("old health during build=%d %s", status, body)
-	}
-	pods := podBroker{t: t, base: "http://" + old.Addr, issuer: f.issuer, key: f.podKey, audience: approvalPodAudience}
-	launcher := pods.logIn(approvalLauncherService, approvalLauncherAccount)
-	pod := pods.enroll(launcher, "old-serving-during-build", approvalPodAccount, "")
-	if reply := pods.ask(pod, approvalSecretName); reply.State != "pending" {
-		t.Fatalf("old authenticated request during build=%+v", reply)
-	}
-	if delay := 301*time.Second - time.Since(started); delay > 0 {
-		select {
-		case <-time.After(delay):
-		case <-a.Exited:
-			t.Fatalf("concurrent builder exited before >300-second observation: %v\n%s", a.Cmd.ProcessState, a.Output.String())
-		}
-	}
-	var active bool
-	if err := db.QueryRow(testwait.Context(t), "select exists(select from pg_stat_activity where pid=$1 and state='active' and query like '%create index concurrently%')", pid).Scan(&active); err != nil || !active {
-		t.Fatalf("actual concurrent build did not remain active beyond 300s: %t,%v", active, err)
-	}
-	assertRunnerClass(t, db, pid)
-	requireRunnerExit(t, a, 0)
-	runtimeAssertion(t, e, "old-boot-during-index", true, "previous broker health and authenticated routes work within 300 seconds while concurrent build remains active beyond 300 seconds", map[string]any{"old_broker": oldIdentity, "boot_seconds": bootDuration.Seconds(), "builder_pid": pid, "build_seconds": time.Since(started).Seconds(), "active_after_300s": active})
+// oldBootBound is the previous serving broker's unchanged startup bound.
+const oldBootBound = 300 * time.Second
+
+// buildProgress is the builder's pg_stat_progress_create_index row and the fixture version, read
+// when the old broker first answers health 200.
+type buildProgress struct {
+	Active         bool   `json:"active"`
+	Phase          string `json:"phase"`
+	Command        string `json:"command"`
+	VersionApplied bool   `json:"version_applied"`
 }
 
-func runInterruptedBuildRepair(t *testing.T, binary string) {
+// routeStep is one request of the authenticated route: the broker's status and, when the step did
+// not get the answer the route needs, why: "deadline" (its bound passed first), "transport" (no
+// whole answer), "status" (another status), "decode" (an answer that is not its JSON) or "answer"
+// (JSON without what the route needs). It holds no body, token or credential.
+type routeStep struct {
+	Status  int    `json:"status"`
+	Failure string `json:"failure,omitempty"`
+}
+
+// oldBootRoutes is one look at the old broker's real routes: GET /healthz, then the authenticated
+// route, a launcher's token login (absent when an earlier login is reused), its enrollment of a pod
+// and that pod's request for a secret, which must answer pending. The steps stop at a failure.
+type oldBootRoutes struct {
+	Health        int        `json:"health"`
+	Login         *routeStep `json:"login,omitempty"`
+	Enrolment     *routeStep `json:"enrolment,omitempty"`
+	Request       *routeStep `json:"request,omitempty"`
+	Authenticated bool       `json:"authenticated"`
+}
+
+// raceResult is everything runLongConcurrentBuild observed, in every run mode: counts, durations,
+// codes and booleans, never a raw log line.
+type raceResult struct {
+	oldIdentity          map[string]any
+	scanned              bool
+	listenSeconds        float64
+	healthSeconds        float64
+	authenticatedSeconds float64
+	servedWithinBound    bool
+	authenticatedAt      time.Time
+	progress             buildProgress
+	locks                raceLocks
+	migrateExit          int
+	finalValid           bool
+	finalRecords         int
+	during, after        oldBootRoutes
+	deadlocksBefore      int64
+	deadlocksAfter       int64
+	runner, old          reportedErrors
+}
+
+func (r raceResult) fields() map[string]any {
+	return map[string]any{
+		"old_broker": r.oldIdentity, "scan_phase_before_old_start": r.scanned,
+		"old_listen_seconds": r.listenSeconds, "old_health_seconds": r.healthSeconds, "old_authenticated_seconds": r.authenticatedSeconds,
+		"old_served_within_300s": r.servedWithinBound, "at_health": r.progress, "locks": r.locks,
+		"migrate_exit": r.migrateExit, "final_index_valid": r.finalValid, "final_version_records": r.finalRecords,
+		"old_during_build": r.during, "old_after_build": r.after,
+		"deadlocks_before": r.deadlocksBefore, "deadlocks_after": r.deadlocksAfter, "runner_errors": r.runner, "old_boot_errors": r.old,
+	}
+}
+
+// samplingGaps are why the monitor's samples cannot judge the race run: a failed sample query, two
+// samples more than 100 ms apart, or no sample of the concurrent statement. Each leaves both race
+// properties UNKNOWN, even beside a violation the samples show.
+func (r raceResult) samplingGaps() []string {
+	var unknown []string
+	if r.locks.QueryErrors > 0 {
+		unknown = append(unknown, "a lock monitor query failed")
+	}
+	if r.locks.MaxGapMS > milliseconds(raceSampleBound) {
+		unknown = append(unknown, "two samples were more than 100 ms apart")
+	}
+	if r.locks.StatementSamples == 0 {
+		unknown = append(unknown, "no sample saw the concurrent statement")
+	}
+	return unknown
+}
+
+// bootCauses are old-boot-during-index's failed and unjudged parts. A sample during the active
+// concurrent statement that shows the builder's 8330001 or the old boot waiting on it is a cause
+// of its own, beside the 300-second bound it would make the old boot miss.
+func (r raceResult) bootCauses() (failed, unknown []string) {
+	check := func(ok bool, cause string) {
+		if !ok {
+			failed = append(failed, cause)
+		}
+	}
+	check(r.scanned, "the builder ended before its scan phase, so the old boot never started")
+	if r.scanned {
+		check(r.servedWithinBound, "the old broker did not answer health 200 and an authenticated route within 300 s of its start")
+	}
+	if r.healthSeconds > 0 {
+		check(r.progress.Active, "no active builder progress row at health 200")
+		check(!r.progress.VersionApplied, "the fixture version was applied at health 200")
+	}
+	check(r.locks.BuilderBootKeyDuringStatement == 0, "a sample during the concurrent statement shows the builder's granted 8330001")
+	check(r.locks.OldBootWaitDuringStatement == 0, "a sample during the concurrent statement shows the old boot waiting on 8330001")
+	unknown = r.samplingGaps()
+	if len(unknown) == 0 {
+		check(r.locks.StatementSeconds > oldBootBound.Seconds(), "the concurrent statement was not active beyond 300 s")
+		if r.servedWithinBound {
+			check(r.authenticatedAt.Before(r.locks.lastStatement), "the authenticated route answered only after the concurrent statement ended")
+		}
+	}
+	check(r.migrateExit == 0, "migrate exited nonzero")
+	check(r.finalValid, "the index is not valid at the end")
+	check(r.finalRecords == 1, "the fixture version is not applied once at the end")
+	check(r.after.Health == http.StatusOK && r.after.Authenticated, "the old broker does not answer health 200 and an authenticated route after the build")
+	return failed, unknown
+}
+
+// lockCauses are old-boot-lock-observations' failed and unjudged parts. A violation a sample or a
+// process reported fails it; a missing, failed or gapped observation leaves it UNKNOWN.
+func (r raceResult) lockCauses() (failed, unknown []string) {
+	check := func(ok bool, cause string) {
+		if !ok {
+			failed = append(failed, cause)
+		}
+	}
+	unread := func(ok bool, cause string) {
+		if !ok {
+			unknown = append(unknown, cause)
+		}
+	}
+	check(r.locks.BuilderBootKeyDuringStatement == 0, "a sample during the concurrent statement shows the builder's granted 8330001")
+	check(r.locks.OldBootWaitDuringStatement == 0, "a sample during the concurrent statement shows the old boot waiting on 8330001")
+	check(r.locks.RunnerClassMissing == 0, "a sample during the concurrent statement shows the builder without the migration-runner class")
+	check(r.deadlocksAfter == r.deadlocksBefore, "pg_stat_database.deadlocks changed")
+	check(r.runner.Deadlocks == 0 && r.old.Deadlocks == 0, "a process reported SQLSTATE 40P01")
+	check(r.old.RetriedVersionTableTimeouts == 0 && r.old.OtherLockTimeouts == 0, "the old boot reported a lock timeout")
+	check(r.runner.OtherLockTimeouts == 0, "the runner reported a lock timeout outside a retried pre-build or version-record step")
+	check(r.runner.RetriedVersionTableTimeouts == 0 || r.migrateExit == 0 && r.finalRecords == 1, "a retried version-table lock timeout had no later successful attempt")
+	unknown = r.samplingGaps()
+	unread(r.locks.Ended == "version-record", "the monitor did not reach the version record")
+	unread(r.scanned && r.locks.OldBackendsSeen, "no sample saw the old boot's backends")
+	return failed, unknown
+}
+
+// raceVerdict is a race property's result from its causes: UNKNOWN for any unjudged part, even
+// beside a failed one, because a gapped, failed or missing observation disqualifies the run and
+// so can catch no control; else FAIL for any failed part; else PASS.
+func raceVerdict(failed, unknown []string) auditStatus {
+	switch {
+	case len(unknown) > 0:
+		return auditUnknown
+	case len(failed) > 0:
+		return auditFail
+	}
+	return auditPass
+}
+
+// judgeObservation records property's raceVerdict, with the failed and unjudged parts in the
+// observation.
+func judgeObservation(e *auditEvidence, property auditProperty, caseName, expected string, failed, unknown []string, observed map[string]any) {
+	observed["failed"], observed["unknown"] = failed, unknown
+	if raceVerdict(failed, unknown) == auditUnknown {
+		e.unknown(property, caseName, expected, fieldsOf(observed))
+		return
+	}
+	e.judge(property, caseName, len(failed) == 0, expected, observed)
+}
+
+// runLongConcurrentBuild runs the head's explicit migrate command on a concurrent build of more
+// than 300 seconds and samples its locks from before its start to its version record. Once the
+// builder's progress row shows the scan phase it boots oldBroker, the previous serving binary, and
+// requires health 200 and an authenticated route, its login and enrollment included, within one
+// 300-second bound of that start. At the end the index is valid, its version applied, migrate
+// exited 0 and the old broker still serves. Every outcome a mutant can cause is an observation,
+// so the scenario completes.
+func runLongConcurrentBuild(t *testing.T, binary, oldBroker string, oldIdentity map[string]any, e *auditEvidence, selected map[string]bool) {
+	t.Helper()
+	const app = "maintenance-long-runner"
+	dsn, f, db := prepareMaintenance(t, binary)
+	ctx := testwait.Context(t)
+	monitor := connectToBroker(t, dsn)
+	own := []int32{int32(db.PgConn().PID()), int32(monitor.PgConn().PID())}
+	awaitOnlyOwnBackends(t, db, own)
+	r := raceResult{oldIdentity: oldIdentity, deadlocksBefore: databaseDeadlocks(t, db)}
+	m := startRaceMonitor(t, monitor, app, own)
+	a := startExplicitRunner(t, binary, dsn, app)
+	m.follow(a.Exited)
+	r.scanned = testwait.Until(t, "the builder's scan phase or its exit", func() (bool, bool) {
+		select {
+		case <-m.scan:
+			return true, true
+		default:
+		}
+		select {
+		case <-a.Exited:
+			return false, true
+		default:
+			return false, false
+		}
+	})
+	var old *brokerProcess
+	var login *launcher
+	if r.scanned {
+		f.binary = oldBroker
+		started := time.Now()
+		old = startBroker(t, brokerOptions{Binary: oldBroker, NoWaitForListening: true, Env: append(f.baseEnv(dsn, "http://127.0.0.1:0"), f.signInEnv()...)})
+		bound, cancel := context.WithDeadline(ctx, started.Add(oldBootBound))
+		if listenedWithin(bound, old) {
+			r.listenSeconds = time.Since(started).Seconds()
+			if healthWithin(bound, old.Addr) {
+				r.healthSeconds = time.Since(started).Seconds()
+				r.progress = readBuildProgress(t, db, m.scanPID)
+				pods := podBroker{t: t, base: "http://" + old.Addr, issuer: f.issuer, key: f.podKey, audience: approvalPodAudience}
+				r.during, login = authenticatedRoute(bound, pods, nil, "old-serving-during-build")
+				r.during.Health = http.StatusOK
+				if r.during.Authenticated {
+					r.authenticatedAt = time.Now()
+					r.authenticatedSeconds = r.authenticatedAt.Sub(started).Seconds()
+				}
+			}
+		}
+		cancel()
+		r.servedWithinBound = !r.authenticatedAt.IsZero() && r.authenticatedAt.Before(started.Add(oldBootBound))
+	}
+	r.locks = testwait.Receive(t, "the lock monitor to reach the version record or the builder's exit", m.done)
+	r.migrateExit = runnerExit(t, a, "its concurrent build")
+	_, r.finalValid, r.finalRecords = readProbeIndex(t, db)
+	if old != nil {
+		r.after = oldRoutesAfterBuild(t, f, old, login)
+		select {
+		case <-old.Exited:
+		default:
+			old.Terminate(t)
+		}
+		old.WaitExit(t, "SIGTERM after the race")
+		r.old = reportedSQLStates(old.Log())
+	}
+	awaitOnlyOwnBackends(t, db, own)
+	r.deadlocksAfter = databaseDeadlocks(t, db)
+	r.runner = reportedSQLStates(a.Output.String())
+	if selected["old-boot-during-index"] {
+		failed, unknown := r.bootCauses()
+		judgeObservation(e, "old-boot-during-index", "long-concurrent-build", "the previous broker, started in the builder's scan phase, answers health 200 and an authenticated route within 300 s; at health the builder's progress row is active and the fixture version unapplied; the concurrent statement stays active beyond 300 s with no sample of the builder's 8330001 or an old-boot wait on it; then the index is valid, its version applied once, migrate exits 0 and the old broker still serves", failed, unknown, r.fields())
+	}
+	if selected["old-boot-lock-observations"] {
+		failed, unknown := r.lockCauses()
+		judgeObservation(e, "old-boot-lock-observations", "long-concurrent-build", "samples at most 100 ms apart from the builder's start to its version record; during the concurrent statement the builder holds the migration-runner class and no 8330001, and no old-boot backend waits on 8330001; pg_stat_database.deadlocks unchanged; no 40P01; a 55P03 only as a logged, retried version-table step with a later successful attempt", failed, unknown, r.fields())
+	}
+}
+
+// listenedWithin waits, within ctx's bound, for p's listening line, and records its address.
+func listenedWithin(ctx context.Context, p *brokerProcess) bool {
+	for {
+		if addr, boot, ok := listeningIn(p.Log()); ok {
+			p.Addr, p.Boot = addr, boot
+			return true
+		}
+		select {
+		case <-p.Exited:
+			addr, boot, ok := listeningIn(p.Log())
+			p.Addr, p.Boot = addr, boot
+			return ok
+		case <-ctx.Done():
+			return false
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+// healthWithin asks GET /healthz at addr until it answers 200 or ctx's bound passes.
+func healthWithin(ctx context.Context, addr string) bool {
+	for {
+		if healthStatus(ctx, addr) == http.StatusOK {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+// healthStatus is GET /healthz at addr over a connection of its own (as mustRequest sends), or 0
+// when no answer came.
+func healthStatus(ctx context.Context, addr string) int {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/healthz", nil)
+	if err != nil {
+		return 0
+	}
+	transport := &http.Transport{DisableKeepAlives: true}
+	defer transport.CloseIdleConnections()
+	response, err := (&http.Client{Transport: transport}).Do(request)
+	if err != nil {
+		return 0
+	}
+	defer response.Body.Close()
+	_, _ = io.Copy(io.Discard, response.Body)
+	return response.StatusCode
+}
+
+// authenticatedRoute has a launcher, login or else one it logs in now, enroll the pod runtimeID
+// and that pod ask for a secret, each request bounded by ctx. A step's failure is an observation,
+// never a fatal stop, so the scenario still reaches its final judgment. It answers the route and
+// the launcher, nil when no login succeeded.
+func authenticatedRoute(ctx context.Context, pods podBroker, login *launcher, runtimeID string) (oldBootRoutes, *launcher) {
+	var got oldBootRoutes
+	if login == nil {
+		key, body := pods.loginBody(approvalLauncherService, approvalLauncherAccount)
+		var answer struct {
+			CredentialID string `json:"credential_id"`
+		}
+		step := routeExchange(ctx, pods, "/v1/launcher-credentials/token", nil, body, http.StatusOK, &answer)
+		if step.Failure == "" && answer.CredentialID == "" {
+			step.Failure = "answer"
+		}
+		if got.Login = &step; step.Failure != "" {
+			return got, nil
+		}
+		login = &launcher{key: key, credentialID: answer.CredentialID}
+	}
+	key, auth, body := pods.podEnrolment(*login, runtimeID, approvalPodAccount, "")
+	var enrolled struct {
+		EnrollmentID string `json:"enrollment_id"`
+	}
+	step := routeExchange(ctx, pods, "/v1/enrollments", auth, body, http.StatusCreated, &enrolled)
+	if step.Failure == "" && enrolled.EnrollmentID == "" {
+		step.Failure = "answer"
+	}
+	if got.Enrolment = &step; step.Failure != "" {
+		return got, login
+	}
+	p := pod{runtimeID: runtimeID, key: key, enrollmentID: enrolled.EnrollmentID}
+	request := pods.secretRequest(p, approvalSecretName)
+	var reply requestReply
+	asked := routeExchange(ctx, pods, "/v1/requests", pods.enrolmentProof(p, "/v1/requests"), request, http.StatusOK, &reply)
+	if asked.Failure == "" && reply.State != "pending" {
+		asked.Failure = "answer"
+	}
+	got.Request, got.Authenticated = &asked, asked.Failure == ""
+	return got, login
+}
+
+// routeExchange POSTs body to path within ctx and decodes the answer into into when it has status
+// want. Its failure is the step's observation.
+func routeExchange(ctx context.Context, pods podBroker, path string, auth map[string]string, body any, want int, into any) routeStep {
+	status, answer, err := pods.send(ctx, path, auth, body)
+	step := routeStep{Status: status}
+	switch {
+	case err != nil && ctx.Err() != nil:
+		step.Failure = "deadline"
+	case err != nil:
+		step.Failure = "transport"
+	case status != want:
+		step.Failure = "status"
+	case json.Unmarshal(answer, into) != nil:
+		step.Failure = "decode"
+	}
+	return step
+}
+
+// oldRoutesAfterBuild asks the old broker's health and an authenticated route once the build has
+// ended, when it is still running and has logged its address, reusing login when one is given.
+func oldRoutesAfterBuild(t *testing.T, f approvalFixture, old *brokerProcess, login *launcher) oldBootRoutes {
+	t.Helper()
+	var got oldBootRoutes
+	select {
+	case <-old.Exited:
+		return got
+	default:
+	}
+	addr, boot, ok := listeningIn(old.Log())
+	if !ok {
+		return got
+	}
+	old.Addr, old.Boot = addr, boot
+	ctx := testwait.Context(t)
+	if got.Health = healthStatus(ctx, old.Addr); got.Health != http.StatusOK {
+		return got
+	}
+	pods := podBroker{t: t, base: "http://" + old.Addr, issuer: f.issuer, key: f.podKey, audience: approvalPodAudience}
+	got, _ = authenticatedRoute(ctx, pods, login, "old-serving-after-build")
+	got.Health = http.StatusOK
+	return got
+}
+
+// readBuildProgress reads the progress row of builder, the backend whose row showed the scan
+// phase before the old broker started, and whether the fixture version is applied.
+func readBuildProgress(t *testing.T, db *pgx.Conn, builder int32) buildProgress {
+	t.Helper()
+	var got buildProgress
+	var rows int
+	if err := db.QueryRow(testwait.Context(t), `select count(*), coalesce(max(phase), ''), coalesce(max(command), ''),
+		exists(select from broker_schema_migrations where version = $2)
+		from pg_stat_progress_create_index where pid = $1`, builder, int64(runnerIndexVersion)).Scan(&rows, &got.Phase, &got.Command, &got.VersionApplied); err != nil {
+		t.Fatalf("read the builder's progress at health 200: %v", err)
+	}
+	got.Active = rows == 1
+	return got
+}
+
+// readProbeIndex reads whether the probe index exists and is valid, and its version's records.
+func readProbeIndex(t *testing.T, db *pgx.Conn) (exists, valid bool, records int) {
+	t.Helper()
+	if err := db.QueryRow(testwait.Context(t), `select to_regclass('maintenance_probe_index') is not null,
+		coalesce((select indisvalid from pg_index where indexrelid = to_regclass('maintenance_probe_index')), false),
+		(select count(*) from broker_schema_migrations where version = $1)`, int64(runnerIndexVersion)).Scan(&exists, &valid, &records); err != nil {
+		t.Fatalf("read the probe index and its version: %v", err)
+	}
+	return exists, valid, records
+}
+
+// databaseDeadlocks is pg_stat_database.deadlocks of the test database.
+func databaseDeadlocks(t *testing.T, db *pgx.Conn) int64 {
+	t.Helper()
+	var deadlocks int64
+	if err := db.QueryRow(testwait.Context(t), "select deadlocks from pg_stat_database where datname = current_database()").Scan(&deadlocks); err != nil {
+		t.Fatalf("read the database's deadlock count: %v", err)
+	}
+	return deadlocks
+}
+
+// awaitOnlyOwnBackends waits until every client backend of the test database but own has ended,
+// so a process's counters are flushed and no earlier process's backend is read as the old boot's.
+func awaitOnlyOwnBackends(t *testing.T, db *pgx.Conn, own []int32) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	testwait.Until(t, "every backend but the test's own to end", func() (int, bool) {
+		var left int
+		if err := db.QueryRow(ctx, "select count(*) from pg_stat_activity where datname = current_database() and backend_type = 'client backend' and pid <> all($1::int4[])", own).Scan(&left); err != nil {
+			t.Fatalf("read the database's backends: %v", err)
+		}
+		return left, left == 0
+	})
+}
+
+// runnerExit waits for an explicit migrate command to exit and answers its code.
+func runnerExit(t *testing.T, p *cmdtest.Process, after string) int {
+	t.Helper()
+	p.WaitExit(t, after)
+	return p.Cmd.ProcessState.ExitCode()
+}
+
+// interruptedBuild is what an explicit migrate command interrupted in its real concurrent build
+// left, and what the next command's repair made of it.
+type interruptedBuild struct {
+	RecordsWhileBuilding int  `json:"version_records_while_building"`
+	InterruptedExit      int  `json:"interrupted_exit"`
+	IndexAfterFailure    bool `json:"index_after_failure"`
+	ValidAfterFailure    bool `json:"valid_after_failure"`
+	RecordsAfterFailure  int  `json:"version_records_after_failure"`
+	RepairExit           int  `json:"repair_exit"`
+	ValidAfterRepair     bool `json:"valid_after_repair"`
+	RecordsAfterRepair   int  `json:"version_records_after_repair"`
+}
+
+// failedBuild reports whether the first command's build really failed: it exited 1 and left its
+// INVALID index.
+func (b interruptedBuild) failedBuild() bool {
+	return b.InterruptedExit == 1 && b.IndexAfterFailure && !b.ValidAfterFailure
+}
+
+// runInterruptedBuildRepair interrupts a real build that waits behind a writer, then lets the next
+// real command repair it. Each record and validity is an observation, never a fatal stop.
+func runInterruptedBuildRepair(t *testing.T, binary string) interruptedBuild {
 	t.Helper()
 	dsn, _, db := prepareMaintenance(t, binary)
 	ctx := testwait.Context(t)
@@ -377,19 +919,139 @@ func runInterruptedBuildRepair(t *testing.T, binary string) {
 		}
 		return invalid, invalid
 	})
+	var got interruptedBuild
+	_, _, got.RecordsWhileBuilding = readProbeIndex(t, db)
 	first.Terminate(t)
-	requireRunnerExit(t, first, 1)
-	var recorded int
-	var valid bool
-	if err := db.QueryRow(ctx, "select (select count(*) from broker_schema_migrations where version=$1),indisvalid from pg_index where indexrelid='maintenance_probe_index'::regclass", int64(runnerIndexVersion)).Scan(&recorded, &valid); err != nil || recorded != 0 || valid {
-		t.Fatalf("interrupted build recorded=%d valid=%t: %v", recorded, valid, err)
-	}
+	got.InterruptedExit = runnerExit(t, first, "SIGTERM during its build")
+	got.IndexAfterFailure, got.ValidAfterFailure, got.RecordsAfterFailure = readProbeIndex(t, db)
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
 	second := startExplicitRunner(t, binary, dsn, "maintenance-repair")
-	requireRunnerExit(t, second, 0)
-	if err := db.QueryRow(ctx, "select (select count(*) from broker_schema_migrations where version=$1),indisvalid from pg_index where indexrelid='maintenance_probe_index'::regclass", int64(runnerIndexVersion)).Scan(&recorded, &valid); err != nil || recorded != 1 || !valid {
-		t.Fatalf("repaired build recorded=%d valid=%t: %v", recorded, valid, err)
+	got.RepairExit = runnerExit(t, second, "its repair")
+	_, got.ValidAfterRepair, got.RecordsAfterRepair = readProbeIndex(t, db)
+	return got
+}
+
+// A run whose samples catch the builder's 8330001 during the concurrent statement, as the held-key
+// control's do, fails both race properties. The same run with a gapped, failed or missing sample
+// is UNKNOWN and keeps that violation among its failed parts: a disqualified run catches no control.
+func TestASamplingGapLeavesTheRaceUnknownEvenBesideAViolation(t *testing.T) {
+	t.Parallel()
+	at := time.Now()
+	clean := raceResult{
+		scanned: true, healthSeconds: 40, servedWithinBound: true, authenticatedAt: at,
+		progress: buildProgress{Active: true, Phase: scanPhase},
+		locks: raceLocks{Samples: 15400, MaxGapMS: 25, StatementSamples: 15300, StatementSeconds: 305, ScanPhaseSeen: true,
+			OldBackendsSeen: true, Ended: "version-record", lastStatement: at.Add(time.Minute)},
+		finalValid: true, finalRecords: 1,
+		after: oldBootRoutes{Health: http.StatusOK, Authenticated: true},
+	}
+	violating := clean
+	violating.locks.BuilderBootKeyDuringStatement, violating.locks.OldBootWaitDuringStatement = 3, 3
+	gaps := map[string]func(*raceLocks){
+		"sample gap":          func(l *raceLocks) { l.MaxGapMS = 150 },
+		"failed sample query": func(l *raceLocks) { l.QueryErrors = 1 },
+		"no statement sample": func(l *raceLocks) { l.StatementSamples = 0 },
+	}
+	for property, causes := range map[auditProperty]func(raceResult) ([]string, []string){
+		"old-boot-during-index":      raceResult.bootCauses,
+		"old-boot-lock-observations": raceResult.lockCauses,
+	} {
+		if got := raceVerdict(causes(clean)); got != auditPass {
+			t.Errorf("%s of a clean run = %s, want PASS", property, got)
+		}
+		if got := raceVerdict(causes(violating)); got != auditFail {
+			t.Errorf("%s of a violating run = %s, want FAIL", property, got)
+		}
+		for gap, apply := range gaps {
+			for _, run := range []struct {
+				name     string
+				r        raceResult
+				violates bool
+			}{{"clean", clean, false}, {"violating", violating, true}} {
+				apply(&run.r.locks)
+				failed, unknown := causes(run.r)
+				if got := raceVerdict(failed, unknown); got != auditUnknown || (len(failed) > 0) != run.violates {
+					t.Errorf("%s of a %s run with a %s = %s with %d failed parts, want UNKNOWN keeping each violation", property, run.name, gap, got, len(failed))
+				}
+			}
+		}
+	}
+}
+
+// The old broker's authenticated route records each step's status or failure, a request held past
+// its bound included, and stops neither the test nor the steps' caller, so the race reaches its
+// final judgment.
+func TestTheOldBrokersRouteObservesEachFailureWithoutStopping(t *testing.T) {
+	t.Parallel()
+	issuer := oidctest.New(t)
+	key := issuer.PublishKey(t, "pod-key")
+	reply := func(status int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, body)
+		}
+	}
+	login, enrol := reply(http.StatusOK, `{"credential_id":"credential-1"}`), reply(http.StatusCreated, `{"enrollment_id":"enrollment-1"}`)
+	answered := func(status int) *routeStep { return &routeStep{Status: status} }
+	failed := func(status int, why string) *routeStep { return &routeStep{Status: status, Failure: why} }
+	for _, c := range []struct {
+		name              string
+		login, enrol, ask http.HandlerFunc
+		held, reuse       bool
+		want              oldBootRoutes
+	}{
+		{name: "served", login: login, enrol: enrol, ask: reply(http.StatusOK, `{"state":"pending"}`),
+			want: oldBootRoutes{Login: answered(http.StatusOK), Enrolment: answered(http.StatusCreated), Request: answered(http.StatusOK), Authenticated: true}},
+		{name: "login refused", login: reply(http.StatusServiceUnavailable, `{}`), want: oldBootRoutes{Login: failed(http.StatusServiceUnavailable, "status")}},
+		{name: "login not JSON", login: reply(http.StatusOK, "not json"), want: oldBootRoutes{Login: failed(http.StatusOK, "decode")}},
+		{name: "login without a credential", login: reply(http.StatusOK, `{}`), want: oldBootRoutes{Login: failed(http.StatusOK, "answer")}},
+		{name: "login held past the bound", held: true, want: oldBootRoutes{Login: failed(0, "deadline")}},
+		{name: "reused login's enrollment refused", reuse: true, enrol: reply(http.StatusForbidden, `{}`), want: oldBootRoutes{Enrolment: failed(http.StatusForbidden, "status")}},
+		{name: "request not pending", login: login, enrol: enrol, ask: reply(http.StatusOK, `{"state":"granted"}`),
+			want: oldBootRoutes{Login: answered(http.StatusOK), Enrolment: answered(http.StatusCreated), Request: failed(http.StatusOK, "answer")}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			release := make(chan struct{})
+			if c.held {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, 100*time.Millisecond)
+				defer cancel()
+				c.login = func(_ http.ResponseWriter, r *http.Request) {
+					select {
+					case <-r.Context().Done():
+					case <-release:
+					}
+				}
+			}
+			mux := http.NewServeMux()
+			for path, handler := range map[string]http.HandlerFunc{"/v1/launcher-credentials/token": c.login, "/v1/enrollments": c.enrol, "/v1/requests": c.ask} {
+				if handler != nil {
+					mux.Handle("POST "+path, handler)
+				}
+			}
+			// A connection of its own for each request: no request reuses an idle connection that
+			// another test's server, closing, closes under it.
+			server := httptest.NewUnstartedServer(mux)
+			server.Config.SetKeepAlivesEnabled(false)
+			server.Start()
+			t.Cleanup(server.Close)
+			t.Cleanup(func() { close(release) })
+			var by *launcher
+			if c.reuse {
+				by = &launcher{key: proofKey(t), credentialID: "credential-0"}
+			}
+			pods := podBroker{t: t, base: server.URL, issuer: issuer, key: key, audience: approvalPodAudience}
+			got, kept := authenticatedRoute(ctx, pods, by, "route-under-test")
+			if !reflect.DeepEqual(got, c.want) {
+				t.Errorf("route = %s, want %s", fieldsOf(map[string]any{"route": got}), fieldsOf(map[string]any{"route": c.want}))
+			}
+			if wantKept := c.reuse || c.want.Login != nil && c.want.Login.Failure == ""; (kept != nil) != wantKept {
+				t.Errorf("route kept launcher %v, want one: %t", kept, wantKept)
+			}
+		})
 	}
 }
