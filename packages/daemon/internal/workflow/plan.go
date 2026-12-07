@@ -490,8 +490,8 @@ func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 // (HANDOFF_NOT_CURRENT_PHASE); and one of a step other than the one the stop ended. The refusal
 // writes nothing itself: the caller answers it after the lingering tree's and keeps the report's
 // handoff record (spendLateHandoff). row is the role's row where s's task stands, as the caller
-// read it.
-func (e *Engine) lateReport(s TaskScope, row record.PhaseRow, fact intake.HandoffComplete, reported phase.Phase, past pastReport) *intake.Refusal {
+// read it, and entry the run of the role's entry there (entryRunIn).
+func (e *Engine) lateReport(s TaskScope, row record.PhaseRow, entry record.Run, fact intake.HandoffComplete, reported phase.Phase, past pastReport) *intake.Refusal {
 	issue, w := s.issue, s.walk
 	if past != stoppedStepReported || !w.Stored {
 		return nil
@@ -499,7 +499,7 @@ func (e *Engine) lateReport(s TaskScope, row record.PhaseRow, fact intake.Handof
 	// The report is of the role's own step, so of two steps that run as step, only the one the stop
 	// ended (the task keeps its place at its stop) is late.
 	at, ok := w.placeOfRole(fact.Role)
-	if !ok || at != w.Place || at.Kind != record.PlaceStep || !e.ranUnreported(issue, row, fact.Claim) {
+	if !ok || at != w.Place || at.Kind != record.PlaceStep || !e.ranUnreported(issue, row, entry, fact.Claim) {
 		return nil
 	}
 	return intake.LateReportOfStoppedTask(issue.Key, w.Task, w.StoppedReason, at.Position, w.Steps[at.Position-1].Role, fact.HandoffRecord != "")

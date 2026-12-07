@@ -24,10 +24,12 @@ import (
 // the head a completion names against it, and the owed route reads it in merging, where a merged
 // pull request is what finishes the phase (record.MergedInMerging), and for the merge forward that
 // holds the asking role (record.MergeForwardHolds) — the issue's open runs where that merge forward
-// is owed, which name the worker it holds (record.MergeForwardWorker), its production check, nil
+// is owed, which name the worker it holds (record.MergeForwardWorker), the issue's entry runs, whose
+// starts raised the entry each role stands on (record.Store.EntryRuns), its production check, nil
 // while none was ever opened, and the record of its newest run that holds a retro Legion opened
 // after the issue's close (record.RunRetro.AfterClose), open or ended, nil while no close opened
-// one. Each route reads a role's row where the task stands from these (roleRow).
+// one. Each route reads a role's row where the task stands from these (roleRow), and the run of
+// the role's entry there (roleEntry).
 //
 // Of a plan of any count of tasks, one among them, the position is the completing task's: task is
 // its id, the pass is that task's, its place, its steps and whether it merges are that task's, the
@@ -65,20 +67,31 @@ type completionPosition struct {
 	rows           []record.PhaseRow
 	pullRequest    *record.PullRequest
 	runs           []record.Run
+	entries        []record.Run
 	check          *record.ProductionCheck
 	retro          *record.RunRetro
 }
 
 // roleRow is role's row where the task stands (record.PhaseRowAt, on the task's place, its steps
-// and the phase the completing task stands in, by the rule of record.RoleRowAt). The routes
-// read from it the phase entry the role's current phase is on (record.PhaseRow.Entry, 0 on a row
-// no start has stamped) and whether the start that raised it moved the issue back
-// (record.PhaseRow.EntryMovedBack), whether the row records its completion of that phase
-// (record.PhaseRow.Completed, which the owed route reads and the completion route does not), and,
-// of the implementer's row, the handoff record it last named for a file-backed phase
-// (record.PhaseRow.LastHandoff). p holds an issue.
+// and the phase the completing task stands in, by the rule of record.RoleRowAt). The routes read
+// from it whether the row records its completion of that phase (record.PhaseRow.Completed, which
+// the owed route reads and the completion route does not), and, of the implementer's row, the
+// handoff record it last named for a file-backed phase (record.PhaseRow.LastHandoff). p holds an
+// issue.
 func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
 	return record.PhaseRowAt(p.rows, role, p.task, p.at, p.steps, p.merges, record.StandsAtOf(p.phase, p.hold))
+}
+
+// roleEntry is the run whose start raised the entry role stands on where the task stands: the run
+// of the place of role's row there (record.RunPlaceAt, by the rule of roleRow), among the issue's
+// entry runs (record.EntryRunAt), and for an issue with no plan rows and a role the task gives no
+// place the role's run of its highest entry. The routes read from it the phase entry the role's
+// current phase is on (record.RunEntry.Entry, 0 for a role that stands on none) and whether the
+// start that raised it moved the issue back (record.RunEntry.MovedBack). A phase worker's entry is
+// its run's, as the workflow reads it (entryRunIn). p holds an issue.
+func (p completionPosition) roleEntry(role claim.Role) record.Run {
+	place, placed := record.RunPlaceAt(role, p.task, p.at, p.steps, p.merges, record.StandsAtOf(p.phase, p.hold))
+	return record.EntryRunAt(p.entries, p.issue.Key, p.issue.Generation, role, place, placed)
 }
 
 // handoffPosition reads key's position (completionPosition) for the claim completing, the
@@ -106,12 +119,16 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 		if err != nil {
 			return err
 		}
+		entries, err := s.records.EntryRuns(ctx, tx, []string{key})
+		if err != nil {
+			return err
+		}
 		stored, err := s.records.Plan(ctx, tx, key, issue.Generation)
 		if err != nil {
 			return err
 		}
 		pos := completionPosition{issue: issue, phase: issue.Phase, hold: issue.Hold, treeGeneration: root.TreeRun(), lingers: root.Lingers(),
-			branch: claim.IssueBranch(key), rows: rows}
+			branch: claim.IssueBranch(key), rows: rows, entries: entries}
 		counts := record.ImplementerCounts(rows)
 		if stored != nil {
 			task, ok, err := s.completingTask(ctx, tx, *issue, stored, completing)

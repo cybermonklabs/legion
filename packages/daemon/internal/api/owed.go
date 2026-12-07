@@ -277,7 +277,7 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 	}
 	serving, entry, _ := claimServes(c, *issue, at)
 	row := position.roleRow(c.Role)
-	if !record.PhaseOwed(serving, issue.Generation, entry, row.Entry, row.Completed(),
+	if !record.PhaseOwed(serving, issue.Generation, entry, position.roleEntry(c.Role).Entry.Entry, row.Completed(),
 		record.MergeForwardHolds(position.pullRequest, *issue, position.runs, at, c.Role),
 		record.MergedInMerging(position.pullRequest, at)) {
 		return nothing

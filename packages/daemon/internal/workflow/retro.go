@@ -195,11 +195,11 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 		plan.kind = retroCloseQueued
 		return plan, nil
 	}
-	row, err := e.phaseRowOn(ctx, tx, issue, w, role)
+	entry, err := e.entryRunOn(ctx, tx, issue, w, role)
 	if err != nil {
 		return retroClosePlan{}, err
 	}
-	plan.kind, plan.entry = retroCloseRunning, row.Entry
+	plan.kind, plan.entry = retroCloseRunning, entry.Entry.Entry
 	return plan, nil
 }
 

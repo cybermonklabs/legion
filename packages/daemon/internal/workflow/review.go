@@ -1048,6 +1048,11 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	if err != nil {
 		return intake.Result{}, err
 	}
+	// The reviewer's entry is its run's, the run of its step where the task stands (entryRunOn).
+	entry, err := e.entryRunOn(ctx, tx, *issue, s.walk, claim.RoleReviewer)
+	if err != nil {
+		return intake.Result{}, err
+	}
 	// reviewerSession is the session of the reviewer's claim (reviewersClaim), "" when none is
 	// recorded, in which case a review-App review waits (RefusedWhileNoSession). It is read only for
 	// a review the review App submitted: no other author's review ever reaches the compare.
@@ -1073,14 +1078,14 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	// delivered before it, or an outsider's review, cannot make the decision look old.
 	state := strings.ToLower(fact.State)
 	decides := fact.Decides()
-	// A deciding review of an earlier round than the one the reviewer's row stands at decides
+	// A deciding review of an earlier round than the one the reviewer's run stands at decides
 	// nothing, and nothing of it is written: no refusal, no order (earlierRound). A review-App
 	// review that reaches the task while its step waits for its agent (s.walk.Wait) is one.
 	if decides {
-		if why := earlierRound(fact, reviewer, byApp, s.walk.Wait); why != "" {
+		if why := earlierRound(fact, entry, byApp, s.walk.Wait); why != "" {
 			e.logOnCommit(ctx, "workflow: a review of an earlier round decides nothing: "+why, "issue", issue.Key, "pull_request", pr.Number,
 				"author", fact.Author, "state", state, "submitted_at", fact.SubmittedAt, "footer_entry", fact.LegionEntry(),
-				"entry", reviewer.Entry, "entry_raised_at", reviewer.EntryRaisedAt)
+				"entry", entry.Entry.Entry, "entry_raised_at", entry.StartedAt)
 			return intake.Result{}, nil
 		}
 	}
@@ -1172,9 +1177,9 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	// gets here, since it waits (RefusedWhileNoSession). And the review must be of the entry that
 	// stands (reviewedCommitStays).
 	if e.byReviewer(fact, reviewerSession) {
-		if why := reviewedCommitStays(fact, reviewer); why != "" {
+		if why := reviewedCommitStays(fact, entry); why != "" {
 			e.logOnCommit(ctx, "workflow: the reviewer's own review moves no reviewed commit: "+why,
-				"issue", issue.Key, "pull_request", pr.Number, "head", reviewer.Decision.Head, "footer_entry", fact.LegionEntry(), "entry", reviewer.Entry)
+				"issue", issue.Key, "pull_request", pr.Number, "head", reviewer.Decision.Head, "footer_entry", fact.LegionEntry(), "entry", entry.Entry.Entry)
 		} else {
 			reviewer.ReviewedHead = reviewer.Decision.Head
 		}
@@ -1188,79 +1193,81 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 
 // reviewedCommitStays is why review, a deciding review of the reviewer's own session (byReviewer)
 // that its round has just taken, leaves the commit the reviewer read where it stands
-// (record.PhaseRow.ReviewedHead), reviewer being the reviewer's row, and "" where the review moves
-// it to the head its footer names. That head is never empty here: the round took the review, so
-// RefusesRound gave no reason for it, and it refuses a review-App review whose footer names no
-// head (refusesRound).
+// (record.PhaseRow.ReviewedHead), entry being the run of the reviewer's entry where the task stands
+// (entryRunOn), and "" where the review moves it to the head its footer names. That head is never
+// empty here: the round took the review, so RefusesRound gave no reason for it, and it refuses a
+// review-App review whose footer names no head (refusesRound).
 //
-// A review moves the commit only when it is of the entry that stands. The reviewer's row holds the
-// task of an entry, which a new generation's clear empties until the next entry is raised
-// (record.Store.ClearTreeGeneration, StartPromotedWorker), and the review's footer names that
-// entry (intake.PullRequestReview.LegionEntry), the number every task the reviewer is given in
-// reviewing ends with (reviewround.EntryLabel). The number is never reset and each entry raises it, so a
-// review of an earlier entry - submitted before a re-admission and applied after it, however
-// late, or before a carried hand-over's promotion and applied after it - names a number the row
-// has left and moves nothing, and the first review of a new generation reads the whole change. No
-// time is compared here: a review's submission time is GitHub's clock and an entry's is the
-// daemon's, so the entry the footer names is what says whether the review read the round that
-// stands. A row that the entry upgrade filled (20261111225552_phase_entry) can hold no task, and a
-// review of that round moves nothing. Where the commit stays, the cost is a next round that reads
-// more: from an older commit, or the whole change. Who decides the round is not changed by any of
-// this; a review of an earlier round decides nothing by a rule of its own (earlierRound), which
-// compares those two clocks within answerSkew, and which review applies before this.
-func reviewedCommitStays(review intake.PullRequestReview, reviewer record.PhaseRow) string {
+// A review moves the commit only when it is of the entry that stands. The reviewer's run holds the
+// task of an entry (record.RunEntry.Task), which a new generation's clear empties until the next
+// entry is raised (record.Store.ClearTreeGeneration, StartPromotedWorker), and the review's footer
+// names that entry (intake.PullRequestReview.LegionEntry), the number every task the reviewer is
+// given in reviewing ends with (reviewround.EntryLabel). The number is never reset and each entry
+// raises it, so a review of an earlier entry - submitted before a re-admission and applied after
+// it, however late, or before a carried hand-over's promotion and applied after it - names a number
+// the run has left and moves nothing, and the first review of a new generation reads the whole
+// change. No time is compared here: a review's submission time is GitHub's clock and an entry's is
+// the daemon's, so the entry the footer names is what says whether the review read the round that
+// stands. A run the store's upgrade filled from a row the entry upgrade filled
+// (20261111225552_phase_entry) can hold no task, and a review of that round moves nothing. Where
+// the commit stays, the cost is a next round that reads more: from an older commit, or the whole
+// change. Who decides the round is not changed by any of this; a review of an earlier round decides
+// nothing by a rule of its own (earlierRound), which compares those two clocks within answerSkew,
+// and which review applies before this.
+func reviewedCommitStays(review intake.PullRequestReview, entry record.Run) string {
 	switch named := review.LegionEntry(); {
-	case reviewer.EntryTask == "":
-		return "the reviewer's row holds no entry's task"
+	case entry.Entry.Task == "":
+		return "the reviewer's run holds no entry's task"
 	case named == 0:
 		return "its footer names no entry"
-	case named != reviewer.Entry:
-		return fmt.Sprintf("its footer names entry %d and the reviewer's row stands at entry %d", named, reviewer.Entry)
+	case named != entry.Entry.Entry:
+		return fmt.Sprintf("its footer names entry %d and the reviewer's run stands at entry %d", named, entry.Entry.Entry)
 	}
 	return ""
 }
 
-// earlierRound is why review, a deciding review, is of an earlier round than the one reviewer's
-// row stands at, and "" when it is not: the review App submitted it (byApp) while the step of its
-// task waits for its agent (wait, record.StepWaitAgent); or it was submitted more than answerSkew
-// before the row's entry was raised (record.PhaseRow.EntryRaisedAt) - by a person, on that time
-// alone; by the review App, only when its footer also names an entry, and not the row's
-// (LegionEntry). Such a review reaches the daemon after the round it decided ended - delivered
-// late, or replayed from a message the intake gave up on, however late - and taking it would
-// decide, or record a refusal in, a round nobody reviewed it for. review drops it before it writes
-// anything.
+// earlierRound is why review, a deciding review, is of an earlier round than the one the reviewer's
+// run stands at, entry being the run of the reviewer's entry where the task stands (entryRunOn),
+// and "" when it is not: the review App submitted it (byApp) while the step of its task waits for
+// its agent (wait, record.StepWaitAgent); or it was submitted more than answerSkew before the run's
+// entry was raised (record.Run.StartedAt) - by a person, on that time alone; by the review App,
+// only when its footer also names an entry, and not the run's (LegionEntry). Such a review reaches
+// the daemon after the round it decided ended - delivered late, or replayed from a message the
+// intake gave up on, however late - and taking it would decide, or record a refusal in, a round
+// nobody reviewed it for. review drops it before it writes anything.
 //
 // A step that waits for its agent has been sent no task of its next round: the start that left it
-// waiting raised no entry (Engine.start), so the row still stands at the entry of the round before,
+// waiting raised no entry (Engine.start), so the run still stands at the entry of the round before,
 // and neither the time nor the footer's entry tells a late review of that round from one of the
-// round to come, of which none can exist yet. The start after the wait keeps the row as it stands
-// (stepRunRow), so a refusal or a decision written during the wait would stand in the round that
-// start raises. A person's review decides as at any other time: a person may decide the round
-// while the step waits for its agent, and that start keeps the decision.
+// round to come, of which none can exist yet. The start after the wait keeps the reviewer's row as
+// it stands (stepRunRow), so a refusal or a decision written during the wait would stand in the
+// round that start raises. A person's review decides as at any other time: a person may decide the
+// round while the step waits for its agent, and that start keeps the decision.
 //
 // The times are GitHub's clock (the submission) and the daemon's (the raise), which answerSkew
 // already bounds for the reviewer's answer to its completion (reviewersAnswer), so a review
-// submitted within answerSkew of the raise is taken. A review with no submission time, and a row
+// submitted within answerSkew of the raise is taken. A review with no submission time, and a run
 // with no raise time, are never of an earlier round by this rule. A review-App review whose footer
-// names no entry, or names the row's, decides as before whatever its time, save while its task's
+// names no entry, or names the run's, decides as before whatever its time, save while its task's
 // step waits for its agent; and one that names an earlier entry but was submitted after the raise
 // decides too: that is the reviewer's review of the round that stands after a carried hand-over's
 // promotion raised the entry in the middle of it. A late review of an earlier round whose GitHub
 // time runs ahead of the daemon's clock is taken by the same rule, and decides only when its
 // footer names the pull request's current head (refusesRound).
-func earlierRound(review intake.PullRequestReview, reviewer record.PhaseRow, byApp bool, wait record.StepWait) string {
+func earlierRound(review intake.PullRequestReview, entry record.Run, byApp bool, wait record.StepWait) string {
 	if byApp && wait == record.StepWaitAgent {
-		return fmt.Sprintf("its task's step waits for its agent, so no task of the step's next round has been sent, and the reviewer's row stands at entry %d of the round before", reviewer.Entry)
+		return fmt.Sprintf("its task's step waits for its agent, so no task of the step's next round has been sent, and the reviewer's run stands at entry %d of the round before", entry.Entry.Entry)
 	}
-	if review.SubmittedAt.IsZero() || reviewer.EntryRaisedAt.IsZero() || !review.SubmittedAt.Before(reviewer.EntryRaisedAt.Add(-answerSkew)) {
+	raised := entry.StartedAt
+	if review.SubmittedAt.IsZero() || raised.IsZero() || !review.SubmittedAt.Before(raised.Add(-answerSkew)) {
 		return ""
 	}
 	if !byApp {
-		return fmt.Sprintf("it was submitted at %s, before entry %d was raised at %s", review.SubmittedAt, reviewer.Entry, reviewer.EntryRaisedAt)
+		return fmt.Sprintf("it was submitted at %s, before entry %d was raised at %s", review.SubmittedAt, entry.Entry.Entry, raised)
 	}
-	if named := review.LegionEntry(); named != 0 && named != reviewer.Entry {
+	if named := review.LegionEntry(); named != 0 && named != entry.Entry.Entry {
 		return fmt.Sprintf("its footer names entry %d and it was submitted at %s, before entry %d was raised at %s",
-			named, review.SubmittedAt, reviewer.Entry, reviewer.EntryRaisedAt)
+			named, review.SubmittedAt, entry.Entry.Entry, raised)
 	}
 	return ""
 }

@@ -72,7 +72,7 @@ func (e *Engine) workerSilent(ctx context.Context, tx pgx.Tx, fact intake.Worker
 	if fact.Waiting {
 		return intake.Result{}, e.workerSilentWaiting(ctx, tx, issue, fact, now)
 	}
-	return intake.Result{}, e.repairSilence(ctx, tx, read.scope, read.root, read.run, read.row, fact, now)
+	return intake.Result{}, e.repairSilence(ctx, tx, read.scope, read.root, read.run, read.entry, fact, now)
 }
 
 // workerSilentWaiting writes the wait notice of a silent worker whose issue the daemon records as
@@ -131,7 +131,7 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 		return nil, err
 	}
 	issue = &scope.issue
-	row, owed, err := PhaseWorkerOwedTurn(ctx, e.store, tx, *issue, role)
+	owed, err := PhaseWorkerOwedTurn(ctx, e.store, tx, *issue, role)
 	if err != nil || !owed {
 		return nil, err
 	}
@@ -150,7 +150,9 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	}
 	// The run is the run of the agent that works the role's step, the claim of the step's open run
 	// (StepWorker), and the role's own claim where its run is not open. A key that yields no claim
-	// token has no run, and is passed over as admission's resumeSlottedWorkers passes over one.
+	// token has no run, and is passed over as admission's resumeSlottedWorkers passes over one. The
+	// entry is the one that open run's start raised (record.RunOfStep, record.Run.Entry): a phase
+	// worker's entry is its run's.
 	runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return nil, err
@@ -163,28 +165,31 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	if err != nil {
 		return nil, err
 	}
-	return &phaseWorkerReading{scope: scope, root: *root, gate: record.TreeGate{Steps: e.cfg.Steps, Rows: rows}, run: run, row: row}, nil
+	entry, _ := record.RunOfStep(runs, issue.Key, step)
+	return &phaseWorkerReading{scope: scope, root: *root, gate: record.TreeGate{Steps: e.cfg.Steps, Rows: rows}, run: run, entry: entry}, nil
 }
 
 // phaseWorkerReading is what phaseWorkerRecord answers: scope is the scope of the worker's step's
-// task, whose copy of the issue is the issue every reader of the worker reads.
+// task, whose copy of the issue is the issue every reader of the worker reads, and entry the open
+// run of that step, whose entry the repair weighs the claim against.
 type phaseWorkerReading struct {
 	scope TaskScope
 	root  record.Issue
 	gate  record.TreeGate
 	run   record.RoleRun
-	row   record.PhaseRow
+	entry record.Run
 }
 
 // repairSilence writes the start row that sends the silent worker its work again and the
-// architect's notice, choosing that start by the entry the role's phases row names, as every
-// start path of a phase worker does (catch_up.go's readyWorkerTask, resume.go's booted). row is
-// that row, read once with the record the decision stands on (phaseWorkerRecord), below every
-// skip workerSilent makes, so the row the rule is weighed against is the row whose work is sent.
+// architect's notice, choosing that start by the entry the open run of the role's step stands on,
+// as every start path of a phase worker does (catch_up.go's readyWorkerTask, resume.go's booted).
+// entry is that run, read once with the record the decision stands on (phaseWorkerRecord), below
+// every skip workerSilent makes, so the run the rule is weighed against is the run whose work is
+// sent.
 //
-// A claim behind that entry — the entry it was given is under the row's, and no queued start
+// A claim behind that entry — the entry it was given is under the run's, and no queued start
 // carries it (OwedEntry) — is sent the work of that entry at that entry (sendOwedEntry), the
-// task the transition wrote when it raised the number. It carries no mark (startMarks{}), as
+// task the transition wrote on the run when it raised the number. It carries no mark (startMarks{}), as
 // admission's send of the same work does (SendOwedEntry): not resend, because the claim is
 // behind the entry and the machine's entry test passes the task on its own; not resumeTask,
 // because the task is that entry's own work rather than the phase's resume; and not ruleResume,
@@ -194,7 +199,7 @@ type phaseWorkerReading struct {
 //
 // A claim level with that entry is sent the phase's resume task (ResumeTask) at entry 0,
 // marked resumeTask, as readyWorkerTask's and the boot's level branches send it: entry 0 hands
-// the role no number the record does not already name and moves no phases row, and resumeTask
+// the role no number the record does not already name and moves no run's entry, and resumeTask
 // is what keeps the outbox from delivering a second prompt to a claim that holds its phase's
 // task by the time the start runs (record.SuperviseRequest.ResumeTask). It is built through
 // Engine.started, so it waits for the issue's admission slot as the boot's level start does.
@@ -209,14 +214,14 @@ type phaseWorkerReading struct {
 // (record.QuietTrees), which is where a recovery is read.
 //
 // The log line goes through warnOnCommit, so a fact that rolls back logs no repair.
-func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, s TaskScope, root record.Issue, run record.RoleRun, row record.PhaseRow,
+func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, s TaskScope, root record.Issue, run record.RoleRun, entry record.Run,
 	fact intake.WorkerSilent, now time.Time,
 ) error {
 	issue := s.issue
 	given := run.Claim.GivenEntry
-	behind := OwedEntry(run, root, row.Entry)
+	behind := OwedEntry(run, root, entry.Entry.Entry)
 	if behind {
-		if err := e.sendOwedEntry(ctx, tx, s, fact.Role, row, nil, startMarks{}); err != nil {
+		if err := e.sendOwedEntry(ctx, tx, s, fact.Role, entry, nil, startMarks{}); err != nil {
 			return err
 		}
 	} else {
@@ -233,12 +238,12 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, s TaskScope, root
 	if err := e.holdSentWorker(ctx, tx, issue, s.plan, fact.Role, nil); err != nil {
 		return err
 	}
-	found := workerSilentRecord(issue, fact.Role, fact.LastStep, now.Sub(fact.LastStep), configuredSilence, workerSilentDid(behind, row.Entry, given))
+	found := workerSilentRecord(issue, fact.Role, fact.LastStep, now.Sub(fact.LastStep), configuredSilence, workerSilentDid(behind, entry.Entry.Entry, given))
 	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: workerSilentNotice, Role: fact.Role, Phase: issue.Phase, Reason: found}); err != nil {
 		return err
 	}
 	e.warnOnCommit(ctx, "workflow: a phase worker nothing will prompt was found silent; its architect is told",
-		"issue", issue.Key, "role", fact.Role, "phase", issue.Phase, "entry", row.Entry, "given", given, "behind", behind, "record", found)
+		"issue", issue.Key, "role", fact.Role, "phase", issue.Phase, "entry", entry.Entry.Entry, "given", given, "behind", behind, "record", found)
 	return nil
 }
 

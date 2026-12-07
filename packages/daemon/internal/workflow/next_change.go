@@ -510,7 +510,7 @@ func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue
 // entering verifying: the change it merged ended (changeMerged), at GitHub's merged_at where the
 // snapshot holds it and at now otherwise, and whether the merger's completion of the generation
 // that merged is still owed (Issue.MergerCompletionOwed): the merger was started on its step, the
-// merge of s's task (an entry's task stands on its phases row, read on s's walk), and its
+// merge of s's task (an entry's task stands on its run, read on s's walk, entryRunOn), and its
 // completion has not landed, and with the check an earlier run of the issue left open closed,
 // replaced by this merge (closeEarlierCheck). Both entries into verifying from a merge take it, the
 // table's (enterVerifying) and a lingering tree's (closeMerged). It answers the change's end
@@ -532,7 +532,11 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 	if err != nil {
 		return nil, err
 	}
-	issue.MergerCompletionOwed = merger.EntryTask != "" && !merger.Completed()
+	entry, err := e.entryRunOn(ctx, tx, issue, s.walk, claim.RoleMerger)
+	if err != nil {
+		return nil, err
+	}
+	issue.MergerCompletionOwed = entry.Entry.Task != "" && !merger.Completed()
 	s.issue = issue
 	return ended, nil
 }

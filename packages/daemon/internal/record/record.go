@@ -2,7 +2,6 @@
 package record
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -1639,15 +1638,16 @@ type PhaseRow struct {
 	// no entry into a phase clears it (workflow's clearHandoff, whose list of fields does not hold
 	// it), so the task of the reviewer's next round names it (workflow's namingTheReviewRound) and
 	// the reviewer reads the difference from it to the head. Only a review of the entry that stands
-	// moves it: the row holds the task of an entry (EntryTask), and the review's footer names that
-	// entry (Entry, intake.PullRequestReview.LegionEntry). No time is compared. A review that names
-	// no entry, or another one, decides its round and leaves the commit where it stands, so the
-	// next round reads more: from an older commit, or the whole change. A new generation clears it
-	// (Store.ClearGeneration), and the clear empties the entry's task until the next start raises
-	// an entry, so the first review of a re-admitted root, of a child run again and of an adopted
-	// member reads the whole change, and a review of an entry before the clear moves nothing,
-	// however late it is applied; a carried hand-over keeps its rows, and the commit with them.
-	// Empty until such a review, and on every row the release before the column wrote.
+	// moves it: the reviewer's run holds the task of an entry (RunEntry.Task), and the review's
+	// footer names that entry (RunEntry.Entry, intake.PullRequestReview.LegionEntry). No time is
+	// compared. A review that names no entry, or another one, decides its round and leaves the
+	// commit where it stands, so the next round reads more: from an older commit, or the whole
+	// change. A new generation clears it (Store.ClearGeneration), and the clear empties the entry's
+	// task on the runs until the next start raises an entry, so the first review of a re-admitted
+	// root, of a child run again and of an adopted member reads the whole change, and a review of an
+	// entry before the clear moves nothing, however late it is applied; a carried hand-over keeps its
+	// rows, and the commit with them. Empty until such a review, and on every row the release before
+	// the column wrote.
 	ReviewedHead string
 	// CompletedAt is when the workflow applied the role's completion of its current phase, zero until
 	// then. The reviewer's orders the reviews its round receives against the completion (workflow's
@@ -1657,167 +1657,68 @@ type PhaseRow struct {
 	// a stale time at worst makes a review read as the reviewer's answer: one extra review-stuck
 	// notice.
 	CompletedAt time.Time
-	// Entry is the number of the phase entry this role's row is on: a transition's start of the
-	// phase the issue has moved into, the start of a mid-phase worker a re-admitted tree's first run
-	// brings back, and a root architect's start of work it was not on raise it by one and
-	// write the three fields below beside it, in their own transaction (workflow's start,
-	// StartPromotedWorker, StartArchitect and ResumeAwaitedRoot). It is the finer of the
-	// two numbers a completion is held to: the issue's generation is the same for every entry of
-	// one run, where the entry is new at each one, which is what tells one testing phase from the
-	// testing phase after a move back (intake.EntryFence). A start that hands
-	// the role no work it was not already on leaves it where it stands — the send of this entry's
-	// own work to a claim behind it, the held phase's retry, and every start of no entry
-	// (SuperviseRequest.Entry, which lists them) — and unlike HandoffCommit it is never reset:
-	// Store.ClearGeneration leaves the entry and clears the task below. Zero on a row no
-	// entry has been raised on: a role the issue's phases have not reached, and every row of a
-	// daemon upgraded in place that the upgrade found with no work handed out, which the
-	// completion route reads as nothing to compare. The reviewer's row has a second reader: each
-	// task the reviewer is given in reviewing ends naming this number (reviewround.EntryLabel),
-	// its review's footer names it back, and only a review that names the number the row holds
-	// moves ReviewedHead. Because the number is never reset and each entry raises it, a review
-	// of an earlier entry can never name the entry that stands.
-	Entry int64
-	// EntryTask is the work of that entry, the task text the role is told, written beside the
-	// number in the same transaction. It is what makes the work a durable fact of the record
-	// rather than of the one outbox row that carried it: a claim behind the entry is sent this
-	// task again, however that row ended, except where a resume raised the entry, whose work is
-	// rendered again at its send from the wait it answered (EntryAwaiting). Empty on a row no
-	// entry has been raised on, and on one a new generation reset (Store.ClearGeneration),
-	// whose re-admitted tree's promotion writes the task again. A retry of the entry leaves it as
-	// it stands and writes its own task beside it (Given).
+	// Entry is the number of the phase entry the architect's row is on: the architect runs no step,
+	// so its entry stays on its own row (spec R17 of dispatch://INFRA-4113), and a root architect's
+	// start of work it was not on raises it by one and writes the fields below beside it, in its
+	// own transaction (workflow's EnterArchitect, through StartArchitect and ResumeAwaitedRoot).
+	// The claim's given entry is compared with it (workflow's resumeOwed, admit's architect stall).
+	// Zero on a row no entry has been raised on: a root's architect a release before this one never
+	// handed work, which the admission pass raises an entry for (admit's raiseArchitectEntry).
 	//
-	// The resume writes the text it rendered here all the same, though this release never sends
-	// it for an entry that holds a wait: its one reader is a rollback to the release before this
-	// change's entry, 20261125181104. The rollback block in docs/kubernetes.md (contract entry
-	// 20261125181104) marks each entry that holds a wait (phases.entry_verbatim), and that release
-	// sends a marked entry's task as this field holds it, as it did before this release. So the
-	// write is no dead code: it goes only when that rollback block goes.
+	// A phase worker's entry is its run's (RunEntry, Run.Entry): each start of the worker's step
+	// raises it one above the highest the role holds and writes it on the run alone (workflow's
+	// enter), and every reader of a worker's entry reads the run of the step it means. A worker's
+	// row keeps the number a release before this one raised there, which only the raise reads
+	// (PhaseRowsEntry), and no write of this release changes it (Store.PutPhase). The number is
+	// never reset: Store.ClearGeneration leaves it and clears the entry's task.
+	Entry int64
+	// EntryTask is the work of the architect's entry, the task text it is told, written beside the
+	// number in the same transaction. The resume writes the text it rendered here all the same,
+	// though this release never sends it for an entry that holds a wait: its one reader is a
+	// rollback to the release before this change's entry, 20261125181104. The rollback block in
+	// docs/kubernetes.md (contract entry 20261125181104) marks each entry that holds a wait
+	// (phases.entry_verbatim), and that release sends a marked entry's task as this field holds
+	// it, as it did before this release. So the write is no dead code: it goes only when that
+	// rollback block goes. Empty on a row no entry has been raised on, and on one a new generation
+	// reset (Store.ClearGeneration). A worker's row keeps what a release before wrote.
 	EntryTask string
-	// EntryAwaiting is the wait a person answered, as the resume of a root raised this entry on it
-	// (workflow's ResumeAwaitedRoot), and nil on every entry anything else raised. It is what the
-	// resume's start was built from, and the record keeps it rather than the text that start was
-	// rendered into: the text names the person's review as the gate stood at the raise, and a
-	// person can approve or review again before the work is sent. So the sweep's send of the entry
-	// again (workflow's SendArchitectStart) builds the resume's own start from it, which the send
-	// renders from the record as it stands then (workflow.ResumeAwaitedRootTask, through the
+	// EntryAwaiting is the wait a person answered, as the resume of a root raised the architect's
+	// entry on it (workflow's ResumeAwaitedRoot), and nil on every entry anything else raised. It is
+	// what the resume's start was built from, and the record keeps it rather than the text that
+	// start was rendered into: the text names the person's review as the gate stood at the raise,
+	// and a person can approve or review again before the work is sent. So the sweep's send of the
+	// entry again (workflow's SendArchitectStart) builds the resume's own start from it, which the
+	// send renders from the record as it stands then (workflow.ResumeAwaitedRootTask, through the
 	// daemon's rootTask), and it never sends EntryTask for such an entry.
 	//
-	// Every other raise clears it (workflow's enter), and Store.ClearGeneration resets it with
-	// the task. Nil is a task the derivation of a root architect's first task wrote, or no task at
-	// all, which that send derives again from the record as it stands: a kept decision is claimed
-	// by the outbox row that names it, so a text composed once and sent again could name one
-	// another telling has claimed since. A phase worker's row carries nil and nothing reads it
-	// there, since the send of a phase worker's entry sends its task as written in every case
-	// (workflow's SendOwedEntry). An entry a release before this one raised by a resume holds the
-	// empty wait (store migration 20261118073048_phase_entry_awaiting), since that release kept
-	// only the text, and the resume renders it as a person's act on the root with no detail.
+	// Every other raise of the architect's entry clears it (workflow's enter), and
+	// Store.ClearGeneration resets it with the task. Nil is a task the derivation of a root
+	// architect's first task wrote, or no task at all, which that send derives again from the
+	// record as it stands: a kept decision is claimed by the outbox row that names it, so a text
+	// composed once and sent again could name one another telling has claimed since. An entry a
+	// release before this one raised by a resume holds the empty wait (store migration
+	// 20261118073048_phase_entry_awaiting), since that release kept only the text, and the resume
+	// renders it as a person's act on the root with no detail.
 	EntryAwaiting *Awaiting
-	// EntryRaisedAt is when the entry was raised, read from the transition's own clock. It is
-	// what tells how long a role has been owed the work its entry names, for a reader weighing a
-	// difference that has stood. Zero on a row no entry has been raised on.
+	// EntryRaisedAt is when the architect's entry was raised, read from the transition's own clock.
+	// It is what tells how long the architect has been owed the work its entry names (admit's
+	// architect stall). Zero on a row no entry has been raised on. A worker's entry was raised when
+	// its run started (Run.StartedAt).
 	EntryRaisedAt time.Time
-	// EntryMovedBack is whether the start that raised that entry was a move back to an earlier
-	// phase, written beside the three fields above in the same transaction from the move the
-	// transition already reads for its pass (workflow's transition, start and enter). True on
-	// every row a daemon upgraded in place found, a row no entry has been raised on among them:
-	// no row before the column said which move raised its entry, and true refuses a behind
-	// completion as the release before did (store migration
-	// 20261113090512_phase_entry_moved_back.up.sql), until the role's next entry writes what its
-	// own move was. A row PutPhase writes reads what it was given: false on one this release
-	// inserted before raising any entry on it, and after the start of a mid-phase worker a
-	// re-admitted tree's first run brings back, which moves no phase back.
-	//
-	// One rule of the daemon reads it and no other: the entry fence (intake.EntryFence), which
-	// the completion route judges and the workflow's handoff judges again under the fact's lock. It
-	// takes a completion of an earlier entry when the commit it names is the head the record holds,
-	// and refuses it however the heads read when the entry standing now was raised by a move back
-	// (intake.BehindEntryClause). Such an entry asks for the phase's work to be done again, which
-	// is what the earlier entry's verdict must not stand in for, and the heads cannot say so: the
-	// move back that sends work back at a head that did not move leaves the two heads equal. The
-	// counts beside it cannot say so either — Pass rises on every move back and a phase is never
-	// re-entered without one, so a fence on the count would refuse the case the fence exists to
-	// take.
-	EntryMovedBack bool
-	// EntryFrom is the phase the start that raised that entry moved the issue from, written beside
-	// the four fields above in the same transaction (workflow's start and enter): the phase a
-	// transition left, awaiting_children for the return from a wait on the children, and held for
-	// the release of a hold that raises one (workflow's startAtFirstStep and StartHeldRetro). It is
-	// "" where no move raised the entry: the promotion's start of a mid-phase worker a re-admitted
-	// tree brings back, which hands the role the phase it already stands in, and every row a
-	// daemon upgraded in place found. Like the entry it is never reset: ClearGeneration leaves it
-	// with the number it belongs to.
-	//
-	// The admission pass and the release of a hold read it (workflow's acceptedEntry, through
-	// StopForChildren and retryPhase): an entry raised by a move out of retro or merging — a role's
-	// move back after the daemon accepted the issue — is no start the rule on a parent's open
-	// children holds, since that rule holds only the starts each from a phase before retro
-	// (dispatch://INFRA-3320 R9), so the pass leaves a parent standing on such an entry where it
-	// stands, and a retry restarts the held phase on it. The role's next entry, raised by a move
-	// from a phase before retro, ends that.
-	EntryFrom phase.Phase
-	// Given is the last task a phase worker was given for an entry, with that entry and the
-	// issue's generation it was given in (GivenTask); its one reader reads it through GivenFor.
-	Given GivenTask
 	// StepTask and StepPlace are the step this row runs, for an issue with plan rows: the plan's
 	// task (PlanTask.Task) and the step's place in it, from 1 for a step and 0 for the retro on the
 	// implementer's row and for the merge on the merger's row, written by the start that raises the
 	// entry (workflow's enter). With the issue and the role they are the row's key, so the run of
 	// each step a role runs keeps a row of its own, the implementer's retro one beside its step's,
-	// and each row's handoff, completion, entry and decision above are the facts of its step's run
-	// (PhaseRowAt reads the row of a step). An issue with no plan rows keeps "" and 0, one row for
-	// each role, and so does every row the release before the column wrote. A new generation folds
-	// the rows of each role into the one PhaseRowOf picks and clears both fields with the entry's
-	// task (ClearGeneration), since the task ids belong to one generation's plan; a carried
-	// hand-over keeps its rows, and the step with them.
+	// and each row's handoff, completion and decision above are the facts of its step's runs, whose
+	// entry the runs hold (PhaseRowAt reads the row of a step). An issue with no plan rows keeps ""
+	// and 0, one row for each role, and so does every row the release before the column wrote, and
+	// the architect's, which runs no step. A new generation folds the rows of each role into its
+	// row now (RoleRowNow) and clears both fields with the entry's task (ClearGeneration), since the
+	// task ids belong to one generation's plan; a carried hand-over keeps its rows, and the step with
+	// them.
 	StepTask  string
 	StepPlace int
-}
-
-// GivenTask is the last task a phase worker was given for an entry, as it was composed, with that
-// entry and the issue's generation it was given in (PhaseRow.Given). The raise of a phase
-// worker's entry writes the work it raises the entry with (workflow's enter), and a retry of the
-// entry writes its own task, which names the retry's reason (workflow's restart): the architect's
-// retry of a held phase, a todo on a held root and the operator's restart each hand the role the
-// entry its row already names, and leave PhaseRow.EntryTask as the entry was raised with it, or
-// empty where a generation's clear emptied it. Each writes the whole value, which the columns
-// entry_given_task, entry_given_entry and entry_given_generation store (Store.PutPhase). They are
-// written for phase workers alone: the architect's row keeps them at their defaults, since the one
-// reader holds accepting, the architect's phase, with a task of its own.
-type GivenTask struct {
-	// Task is that task as it was composed, before the daemon decorated its send with the
-	// base-merge sentence a testing task of a parent ends with and the reviewer's two sentences of
-	// its review round, which PhaseRow.EntryTask carries (workflow's enter and
-	// namingTheReviewRound).
-	Task string
-	// Entry is the entry Task was given for. It is 0, beside an empty task, on every row a daemon
-	// upgraded in place found and on every row a generation's clear reset (ClearGeneration). An
-	// earlier release names none of the three columns, so an entry it raises leaves this at an
-	// entry before, which GivenFor passes over.
-	Entry int64
-	// Generation is the issue's generation (Issue.Generation) Task was given in, and 0 where no task
-	// was given, beside an empty Task. A restart of a row that stands at entry 0 gives a task for
-	// entry 0 (workflow's restart), so Entry 0 is written there beside the issue's generation. An
-	// earlier release's generation clear empties PhaseRow.EntryTask and leaves the given task beside
-	// the entry it keeps; where that clear gives the issue a generation of its own (its rerun, its
-	// adoption, its re-admission as a root), the issue's generation passes this one, and GivenFor
-	// passes the task over. A member of a tree whose root such a release re-admits keeps its own
-	// generation, so its given task outlives that clear (docs/kubernetes.md, the rollback of the
-	// release that holds a parent's start, says what that costs).
-	Generation uint64
-}
-
-// GivenFor is the task p's worker was given for the entry p stands on, in the issue's generation
-// generation, as it was composed, and false where p keeps none: where its given task is empty, or
-// of another entry, or of another generation. Its one reader is the admission pass's stop of a
-// parent whose start is written and not delivered or whose worker is in the middle of its phase
-// (workflow's entryWork, StopForChildren): the hold keeps the task, after the turn that took it
-// has ended too, and the return decorates it once (dispatch://INFRA-3320 R9 and R12). So what the
-// hold keeps is a fact of the record and never a reading of the task's text.
-func (p PhaseRow) GivenFor(generation uint64) (string, bool) {
-	if p.Given.Task == "" || p.Given.Entry != p.Entry || p.Given.Generation != generation {
-		return "", false
-	}
-	return p.Given.Task, true
 }
 
 // Completed says whether the role completed the phase of this row's run: its completion reported a
@@ -1828,19 +1729,11 @@ func (p PhaseRow) Completed() bool {
 	return p.HandoffCommit != "" || p.HandoffRecord != ""
 }
 
-// PhaseRole names one role of an issue in the phases record: the row a batched read of many
-// issues' rows answers for it (Store.PhaseEntries) is the role's row now, the one PhaseRowOf
-// picks, since the run of each step a role runs keeps a row of its own.
-type PhaseRole struct {
-	Issue string
-	Role  claim.Role
-}
-
-// PhaseEntry is what a batched read of many issues' phases rows answers for one of them
-// (Store.PhaseEntries): the entry the row names, the moment the transition raised it and whether
-// the resume of a root a person answered raised it, which are the three facts of PhaseRow a pass
-// over every slot holder reads. RaisedAt is zero on a row no entry has been raised on, where Entry
-// is zero too.
+// PhaseEntry is what a batched read of many issues' architect rows answers for one of them
+// (Store.ArchitectEntries): the entry the architect's row names, the moment its raise wrote and
+// whether the resume of a root a person answered raised it, which are the three facts of PhaseRow a
+// pass over every slot holder reads of a root's architect. RaisedAt is zero on a row no entry has
+// been raised on, where Entry is zero too. A phase worker's entry is its run's (Run.Entry).
 type PhaseEntry struct {
 	Entry    int64
 	RaisedAt time.Time
@@ -3526,7 +3419,7 @@ type Store interface {
 	// branch (PullRequest.MergedIntoIssueBase) is no merge of the issue and waits as no record does
 	// (LetsImplementationMove). For a run with no plan rows and a plan of one task, the issue stands
 	// in implementing and is listed once, with no task, at the commit of the implementer's row now, as
-	// PhaseRowOf picks it (the highest entry, then the later step), with every pull request of the
+	// RoleRowNow picks it (the row of the step of its run of the highest entry), with every pull request of the
 	// issue. For a plan of several tasks, each task that runs unheld at its implementer's step, which
 	// waits for no agent, while the issue stands at a step (standsAtStep: an issue in
 	// awaiting_children has no running step), is listed with its id, at the commit of that step's row
@@ -3597,8 +3490,8 @@ type Store interface {
 	DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key string) (int64, error)
 	Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error)
 	// DeferredReviewRows lists, of this project's reviewing issues, each reviewer's row now
-	// (PhaseRowOf) that holds an outstanding notice and a completion no later than completedBy, by
-	// issue. A notice outstanding on another row of the reviewer is not read.
+	// (RoleRowNow, rowNowOrder) that holds an outstanding notice and a completion no later than
+	// completedBy, by issue. A notice outstanding on another row of the reviewer is not read.
 	DeferredReviewRows(ctx context.Context, tx pgx.Tx, project string, completedBy time.Time) ([]PhaseRow, error)
 	// HasDeferredReviewRows checks the same deadline on the same rows, each reviewer's row now,
 	// without returning them.
@@ -3610,19 +3503,22 @@ type Store interface {
 	// reads it in place of a Phases read for each issue it lists (projection.Project,
 	// projection.Observe).
 	AllPhases(ctx context.Context, tx pgx.Tx, project string) (map[string][]PhaseRow, error)
-	// PhaseEntries is the entry each role's phases row now of issues names (PhaseRowOf), the moment
-	// that entry was raised and whether a resume raised it (PhaseRow.Entry, PhaseRow.EntryRaisedAt,
-	// whether PhaseRow.EntryAwaiting is set), by issue and role, read in one statement. Admission's
-	// sweep weighs every role it holds against that number (admit's owedEntryRoles), reads whether
-	// a resume raised it to tell which roots past admitted its architect reach keeps
-	// (workflow.ArchitectAtWork), and reads the moment beside them to tell how long a role has
-	// been owed the work the number names (admit's architectStalls), and a read an issue would
-	// cost one round trip a slot on every pass of the project (the pass rule on admit's
-	// Admission.Apply), which a project running hundreds of trees pays hundreds of times over. A
-	// row the record does not hold is absent from the answer, which reads as the zero entry: a
-	// role no transition has ever handed work on.
-	PhaseEntries(ctx context.Context, tx pgx.Tx, issues []string) (map[PhaseRole]PhaseEntry, error)
+	// ArchitectEntries is the entry the architect's phases row of each of issues names
+	// (ArchitectRow), the moment that entry was raised and whether a resume raised it
+	// (PhaseRow.Entry, PhaseRow.EntryRaisedAt, whether PhaseRow.EntryAwaiting is set), by issue, read
+	// in one statement. The architect runs no step, and its entry stays on its row; every other
+	// role's entry is its run's, which the open runs of the same issues answer (OpenRuns,
+	// Run.Entry). Admission's sweep weighs a root's architect against that number (admit's
+	// owedEntryRoles), reads whether a resume raised it to tell which roots past admitted its
+	// architect reach keeps (workflow.ArchitectAtWork), and reads the moment beside them to tell how
+	// long the architect has been owed the work the number names (admit's architectStalls), and a
+	// read an issue would cost one round trip a slot on every pass of the project (the pass rule on
+	// admit's Admission.Apply). An issue whose architect has no row is absent from the answer,
+	// which reads as the zero entry.
+	ArchitectEntries(ctx context.Context, tx pgx.Tx, issues []string) (map[string]PhaseEntry, error)
 	// PutPhase writes phase as the row of its issue, its role and its step (StepTask, StepPlace).
+	// The entry facts it writes on the architect's row alone: a phase worker's entry is its run's,
+	// and a worker's row keeps the entry columns as they stand (Postgres.PutPhase).
 	PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) error
 	// MovePhaseToStep writes the step task and place on role's row of no step on issue (StepTask
 	// ""), the row a new generation cleared or the release before wrote, so the step's entry raises
@@ -3959,8 +3855,10 @@ type Store interface {
 	// same branch and pull request), its design gates with what their holders took of them
 	// (DesignTold), each role's handoff, review rounds, verdict and summary, and the step each of
 	// its phases rows ran, a step of the last generation's plan, the rows of a role folded first
-	// into its row now (PhaseRowOf). Each role keeps its claim and the handoff it last named, so a
-	// commit an earlier generation reported is never new again. It answers each issue whose gate
+	// into its row now (RoleRowNow, rowNowOrder). Each role keeps its claim and the handoff it last
+	// named, so a commit an earlier generation reported is never new again; each run keeps its
+	// entry, and the task of that entry goes with the generation (RunEntry.Task, RunEntry.Given).
+	// It answers each issue whose gate
 	// rows it deleted, once, in key order, and queues nothing: the set Dispatch holds for such an
 	// issue is the one those rows recorded, so the caller queues the empty set's publication for
 	// each, in tx, through its own store, which is the one that wakes the issue's board lane on
@@ -3995,7 +3893,7 @@ type Store interface {
 	// statements but the gate's and what its holders took of it. The merged pull request goes,
 	// with its clock kept in cleared_pull_requests and its merge saved as the issue's snapshot, and
 	// each role's handoff, review rounds, verdict and summary go, with the step each of its phases
-	// rows ran, the rows of a role folded first into its row now (PhaseRowOf), as ClearGeneration
+	// rows ran, the rows of a role folded first into its row now (RoleRowNow), as ClearGeneration
 	// folds them. For a tree root the tree's architect's phases rows stay whole as well, each with
 	// its step, since the tree's architect runs on the tree's generation, which a next change does
 	// not raise. No other issue's row is touched, nothing of the gate is published, and no forget
@@ -4096,6 +3994,15 @@ type Store interface {
 	// LatestRun is the latest run of place on issue, whatever its mark, and true; false where the
 	// place has none (Postgres.LatestRun).
 	LatestRun(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (Run, bool, error)
+	// EntryRuns is, of each of issues, each run whose start raised the highest entry its role
+	// raised at its place, whatever its mark and its generation, in one read: the runs every
+	// reader of a phase worker's entry reads it from (Postgres.EntryRuns, RoleEntryRun,
+	// EntryRunAt).
+	EntryRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)
+	// GiveRunTask writes task as the task the role of the run ref names was given for that run's
+	// entry (RunEntry.Given), for a retry of the entry (workflow's restart); a run the store does
+	// not hold is refused (Postgres.GiveRunTask).
+	GiveRunTask(ctx context.Context, tx pgx.Tx, ref StepRef, task string) error
 	// OpenStep is the open run of a step of issue whose start wrote the latest moment, of the
 	// several an issue can have open (Postgres.OpenStep), and the zero StepEntry where none is open.
 	OpenStep(ctx context.Context, tx pgx.Tx, issue string) (StepEntry, error)
@@ -5077,48 +4984,10 @@ func ArchitectAbove(ctx context.Context, store Store, tx pgx.Tx, architect claim
 	}
 }
 
-// PhaseRowOf is role's row now among rows, read with no walk: the row with the highest entry, and
-// the zero row where the record holds no row of that role: a role no transition has ever handed
-// work on, which stands on no entry, names no handoff and holds no claim. The phases table keys a
-// row by its issue, its role and its step (PhaseRow.StepTask, StepPlace), so a role has a row for
-// each step it ran and the implementer one for its retro beside them, and a step's start raises
-// its entry above every row of its role: the row with the highest entry is the row of the step the
-// role works now or worked last. That is the row PhaseRowAt gives where the task stands while the
-// role works there, and need not be after the task moves on: a move back out of the retro to a
-// step of another role leaves PhaseRowAt the implementer's row of its step before it, and this the
-// retro's row. Rows level on one entry, which only a release before that rule wrote, are told
-// apart by their step, the later first, by task and then place (rowAbove). The statements that
-// pick a role's row among many issues' rows, and the fold of a new generation, state the same
-// order (phaseRowNowOrder), so a change of the rule changes rowAbove and phaseRowNowOrder together.
-func PhaseRowOf(rows []PhaseRow, role claim.Role) PhaseRow {
-	if i := PhaseRowIndex(rows, role); i >= 0 {
-		return rows[i]
-	}
-	return PhaseRow{}
-}
-
-// PhaseRowIndex is the index in rows of role's row now (PhaseRowOf), and -1 where rows hold no row
-// of role. Of rows that stand level by rowAbove, the first is the row now.
-func PhaseRowIndex(rows []PhaseRow, role claim.Role) int {
-	now := -1
-	for i := range rows {
-		if rows[i].Role == role && (now < 0 || rowAbove(&rows[i], &rows[now])) {
-			now = i
-		}
-	}
-	return now
-}
-
-// rowAbove says whether row stands above than among one role's rows: a higher entry, or the same
-// entry and a later step, by step task and then step place. It is the order phaseRowNowOrder
-// states for the statements that pick a role's row now (PhaseRowOf).
-func rowAbove(row, than *PhaseRow) bool {
-	return cmp.Or(cmp.Compare(row.Entry, than.Entry), cmp.Compare(row.StepTask, than.StepTask), cmp.Compare(row.StepPlace, than.StepPlace)) > 0
-}
-
 // EntriesDiffer is whether entry, the one a claim serves (supervise.Claim.ServingAt, which api's
-// claimServes reads), and rowEntry, the one its role's phases row stands on
-// (PhaseRow.Entry), are both set and differ. Either one 0 is nothing to compare, for the reasons
+// claimServes reads), and rowEntry, the one its role stands on (a phase worker's run's entry,
+// RunEntry.Entry, as its reader names the run; the architect's row's, PhaseRow.Entry), are both
+// set and differ. Either one 0 is nothing to compare, for the reasons
 // the completion route's entry fence gives (intake.EntryFence, which the route and the workflow
 // both run). That fence and the owed answer (api's owedBy, through PhaseOwed) make the one
 // comparison, so the two routes read one rule.
@@ -5129,9 +4998,9 @@ func EntriesDiffer(entry, rowEntry int64) bool {
 // PhaseOwed is whether a claim that works its issue's phase owes that phase's completion, from
 // the facts the record holds of it: serving, the run the claim serves, and generation, the
 // issue's; entry, the phase entry the claim serves (serving and entry as
-// supervise.Claim.ServingAt reads them), and rowEntry, the one its role's phases row stands on
-// (PhaseRow.Entry); completed, whether that row records the role's completion
-// (PhaseRow.Completed); mergeForwardHeld, whether a merge forward holds the role
+// supervise.Claim.ServingAt reads them), and rowEntry, the one its role stands on (the entry of
+// the role's run, RunEntry.Entry); completed, whether the row of that run's step records the role's
+// completion (PhaseRow.Completed); mergeForwardHeld, whether a merge forward holds the role
 // (MergeForwardHolds, which the caller reads of the issue's pull request at the phase the issue
 // stands in); and merged, whether the issue stands in merging with its pull request merged
 // (MergedInMerging). It answers false for a claim that serves no run or a run the issue has left,
@@ -5173,21 +5042,23 @@ func MergedInMerging(pr *PullRequest, at phase.Phase) bool {
 // FillIdleClaims gives each of claims, the claims of the pod of the issue keyed key as the idle
 // view reads them (pods.IdleView), what the record holds of its role while the issue stands where
 // standing says (the read of its pod, pods.StepStanding, whose phase is the copy the workflow's one
-// writer keeps), with the running steps that read gives (IssueStanding): the entry its role's
-// phases row stands on and whether that row records a completion (PhaseRowOf, PhaseRow.Entry,
-// PhaseRow.Completed), zero and false where the role has no row, whether a merge forward of the
-// pull request of the issue's task that merges holds the role (MergeForwardHolds, whose worker at
-// step is the role of the open run of the pull request's task there), and whether that pull
-// request is merged while the issue stands in merging (MergedInMerging): the merge of an issue is
-// the work of the task that merges, and a merged pull request of another of its tasks finishes no
-// merging. Those are the facts the idle release's reminder hold reads beside each claim
-// (workflow's IdleRelease, through PhaseOwed), and the ones a backstop's writer reads of the one
-// claim it would arm a backstop for (internal/daemon's getsBackstop). It reads them through tx, the
-// caller's own transaction, in two statements whatever the number of claims: the issue's phases
-// rows, and the row of the pull request of its task that merges alone, read with the tasks of its
-// plan (Store.MergePullRequestRow), since it writes nothing back and reads none of what that pull
+// writer keeps), with the running steps that read gives (IssueStanding): the entry its role stands
+// on and whether the row of that entry's step records a completion, for a phase worker the entry
+// of its run now and that run's step's row (RoleEntryRun, RoleRowNow, over Store.EntryRuns) and
+// for the architect its own row (ArchitectRow), zero and false where the role holds none; whether
+// a merge forward of the pull request of the issue's task that merges holds the role
+// (MergeForwardHolds, whose worker at step is the role of the open run of the pull request's task
+// there); and whether that pull request is merged while the issue stands in merging
+// (MergedInMerging): the merge of an issue is the work of the task that merges, and a merged pull
+// request of another of its tasks finishes no merging. Those are the facts the idle release's
+// reminder hold reads beside each claim (workflow's IdleRelease, through PhaseOwed), and the ones
+// a backstop's writer reads of the one claim it would arm a backstop for (internal/daemon's
+// getsBackstop). It reads them through tx, the caller's own transaction, in three statements
+// whatever the number of claims: the issue's phases rows, its entry runs, and the row of the pull
+// request of its task that merges alone, read with the tasks of its plan
+// (Store.MergePullRequestRow), since it writes nothing back and reads none of what that pull
 // request remembers of its settled heads, as the completion route's position reads them (api's
-// handoffPosition); and a third, the issue's open runs (Store.OpenRuns), only where a merge forward
+// handoffPosition); and a fourth, the issue's open runs (Store.OpenRuns), only where a merge forward
 // of that pull request is owed, the one case whose hold names the worker of a run. The store's idle
 // view calls it through the reader the daemon hands it (store.IdleRecords), since that package
 // cannot import this one.
@@ -5205,6 +5076,10 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 	if err != nil {
 		return err
 	}
+	entries, err := store.EntryRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return err
+	}
 	pr, err := store.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
 		return err
@@ -5219,8 +5094,13 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 	}
 	merged := MergedInMerging(pr, at)
 	for i := range claims {
-		row := PhaseRowOf(rows, claims[i].Role)
-		claims[i].RowEntry, claims[i].RowCompleted = row.Entry, row.Completed()
+		row := RoleRowNow(rows, entries, issue.Key, claims[i].Role)
+		run, _ := RoleEntryRun(entries, issue.Key, claims[i].Role)
+		claims[i].RowEntry, claims[i].RowCompleted = run.Entry.Entry, row.Completed()
+		if claims[i].Role == claim.RoleArchitect {
+			row = ArchitectRow(rows)
+			claims[i].RowEntry, claims[i].RowCompleted = row.Entry, row.Completed()
+		}
 		claims[i].MergeForwardHeld = MergeForwardHolds(pr, issue, runs, at, claims[i].Role)
 		claims[i].MergedInMerging = merged
 	}

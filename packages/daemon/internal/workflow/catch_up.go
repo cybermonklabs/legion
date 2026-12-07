@@ -305,23 +305,23 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // holding only an ended look's task, which its send drops, and the phase's task takes that task's
 // place (supervise's queue).
 //
-// What such a claim is sent is decided by the entry its role's phases row names
-// (record.PhaseRow.Entry), as admission reads it for the same decision (admit's
-// owedEntryRoles): the whole row, from the ready's one read of the issue's rows (rows), so the
-// row the rule is weighed against is the row whose work is sent. A claim
-// behind that entry — the entry it was given is under the row's and no queued start carries that
+// What such a claim is sent is decided by the entry its role stands on where the step's task
+// stands, the entry of the run of that step (entryRunOn, record.RunEntry), as admission reads the
+// entry of the step's open run for the same decision (admit's owedEntryRoles), so the run the rule
+// is weighed against is the run whose work is sent. A claim
+// behind that entry — the entry it was given is under the run's and no queued start carries that
 // entry (OwedEntry) — is sent the work of that entry at that entry (sendOwedEntry, unmarked as
 // SendOwedEntry sends it; claimReady holds the worker itself), which is the
-// task the transition wrote when it raised the number. It is sent that rather than the phase's
+// task the transition wrote on the run when it raised the number. It is sent that rather than the phase's
 // resume task because the resume says to carry the existing phase work on, and the work of an
 // entry this claim was never given is work it does not have; the resume would also spend the turn
 // on the wrong prompt, since the completion it answers with is refused as behind that entry and
 // the entry's own task follows from the next admission pass or the entry sweep anyway.
 //
-// A claim level with its row is sent the phase's resume task, enqueued here and marked as a
+// A claim level with its run is sent the phase's resume task, enqueued here and marked as a
 // resume task, so the one rule about already-delivered work stays the outbox's: it does not
 // deliver a resume task to a claim that by then holds its phase's task for this run. That row
-// reads no slot and carries no entry, the claim being on the entry its row names already; the
+// reads no slot and carries no entry, the claim being on the entry its run names already; the
 // owed entry's start takes the slot mark the slot rule gives its phase, as every start
 // Engine.started builds does (StartOrOwe), so it waits for the issue's admission slot in a phase
 // that keeps a slot and for none in accepting, retro or merging (record.KeepsSlot). Most often such an issue
@@ -380,13 +380,16 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if queuedRowCovers(run, *root, at) {
 		return nil
 	}
-	row := phaseRowIn(rows, issue, scope.walk, role)
-	if OwedEntry(run, *root, row.Entry) {
-		if err := e.sendOwedEntry(ctx, tx, scope, role, row, rows, startMarks{}); err != nil {
+	entry, err := e.entryRunOn(ctx, tx, issue, scope.walk, role)
+	if err != nil {
+		return err
+	}
+	if OwedEntry(run, *root, entry.Entry.Entry) {
+		if err := e.sendOwedEntry(ctx, tx, scope, role, entry, rows, startMarks{}); err != nil {
 			return err
 		}
-		e.logOnCommit(ctx, "workflow: a ready worker behind the entry its phases row names is sent that entry's work",
-			"issue", issue.Key, "role", role, "phase", at, "entry", row.Entry, "launch", fact.Launch)
+		e.logOnCommit(ctx, "workflow: a ready worker behind the entry its run names is sent that entry's work",
+			"issue", issue.Key, "role", role, "phase", at, "entry", entry.Entry.Entry, "launch", fact.Launch)
 		return nil
 	}
 	// The resume task writes the reports of the steps before from the ready's read of the rows
@@ -397,10 +400,11 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	// A reviewer's task names its round from the ready's read of the rows, as the queue would name
 	// it from a read of its own (queuedRow, ReviewerTask): the phase the issue stands in, as the
-	// record holds it, and the reviewer's row.
+	// record holds it, the reviewer's row and the entry of its run.
 	named := role == claim.RoleReviewer
 	if named {
-		resume = namingTheReviewRound(resume, claim.RoleReviewer, stood, row)
+		row := phaseRowIn(rows, issue, scope.walk, role)
+		resume = namingTheReviewRound(resume, claim.RoleReviewer, stood, row.ReviewedHead, roundEntry(entry))
 	}
 	// The level claim's resume is enqueued directly (StartOrOwe says why), built by the one builder
 	// of a phase worker's start (startRequest), so it names the plan task of its step and the

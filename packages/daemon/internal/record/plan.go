@@ -281,8 +281,8 @@ type PlanTask struct {
 // 20261204000201_waited_starts), so that the start after the wait, once the agent is free (the
 // workflow's hand-on), raises the entry and tells the task that start would have, had the step
 // waited for nothing. StepWaitFrom is the phase the start moved the issue from, which its entry
-// names (PhaseRow.EntryFrom), and StartMovedBack whether that move was a move back
-// (PhaseRow.EntryMovedBack). StartReport is what the start tells between where the work stands and
+// names (RunEntry.From), and StartMovedBack whether that move was a move back
+// (RunEntry.MovedBack). StartReport is what the start tells between where the work stands and
 // its reason: the report of the step before it and the task's pull request, as the move read them;
 // StartReason is the start's reason, a move back's or a restart's (store migration
 // 20261204000200_step_wait); and StartTask is a task the start tells as written in place of one
@@ -1211,10 +1211,11 @@ func (s *Postgres) ReturnCounts(ctx context.Context, tx pgx.Tx, issue string, ge
 }
 
 // ImplementerCounts is the counts of returns of an issue with no plan rows, on its implementer's
-// phases row among rows, where they lived before plans; the zero counts where rows hold no such
-// row. An issue with plan rows keeps them on its task instead (PlanTask.Counts).
+// phases row among rows, where they lived before plans: the row of no step, the one row such an
+// issue keeps for each role (StepRowOf, RoleRowAt's RowNow); the zero counts where rows hold no
+// such row. An issue with plan rows keeps them on its task instead (PlanTask.Counts).
 func ImplementerCounts(rows []PhaseRow) ReturnCounts {
-	row := PhaseRowOf(rows, claim.RoleImplementer)
+	row, _ := StepRowOf(rows, claim.RoleImplementer, "", 0)
 	return ReturnCounts{Pass: row.Pass, Rounds: row.Rounds, ConflictRounds: row.ConflictRounds, BackwardMoves: row.BackwardMoves, CapTold: row.CapTold}
 }
 
@@ -1233,7 +1234,7 @@ func (s *Postgres) PutReturnCounts(ctx context.Context, tx pgx.Tx, issue string,
 		if err != nil {
 			return fmt.Errorf("%s: %w", describe, err)
 		}
-		row := PhaseRowOf(rows, claim.RoleImplementer)
+		row, _ := StepRowOf(rows, claim.RoleImplementer, "", 0)
 		row.Issue, row.Role = issue, claim.RoleImplementer
 		row.Pass, row.Rounds, row.ConflictRounds, row.BackwardMoves, row.CapTold = c.Pass, c.Rounds, c.ConflictRounds, c.BackwardMoves, c.CapTold
 		return s.PutPhase(ctx, tx, row)

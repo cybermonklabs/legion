@@ -369,42 +369,51 @@ func (e *Engine) reportEndedStep(ctx context.Context, tx pgx.Tx, s TaskScope, at
 // as the promotion's own walk passes over them (admit's startMidPhaseMembers).
 func recordsSteps(issue record.Issue) bool { return claim.IsIssueKey(issue.Key) }
 
-// upgradedStart is the claim and the moment of the start of a step at that no start of this
-// release counted, which ran under the release before: the claim its start would have named
-// (startAgent, so accepting's is the issue's own architect, record.OwnerClaim), and the
-// moment its phase worker's entry was raised. Accepting's architect raises no entry, and so the
-// moment is unknown there. A merge whose merger's entry this visit to merging did not raise is one
-// no merger of this visit started: an entry never raised, or one raised before the retro's
-// completion that brought the issue there, the one move into merging (the table's retro row),
-// which is an earlier visit's. Its moment is unknown too. Where GitHub had already made that merge
-// it answers "" (startAgent), for a merge that runs no step and starts no run (startNamedStep), so
-// the boot opens none there (OpenUncountedRuns); otherwise its run names the merger's own claim,
-// the role that works the merge, since every run names a claim. The worker is the role of the step
-// at s's task's place (Walk.endingRole), so at step, where every role of the deployment runs, it is
-// never another task's role, and the rows of both roles are read once.
-func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, at phase.Phase) (claim.Token, time.Time, error) {
-	issue, w := s.issue, s.walk
+// upgradedStart is the claim and the moment of the start of step, the step s's task stands at, no
+// start of this release counted, which ran under the release before: the claim its start would
+// have named (startAgent, so accepting's is the issue's own architect, record.OwnerClaim), and the
+// moment its phase worker's entry was raised, which is when the run the boot opens for it began:
+// the start of the place's latest run, which an earlier release marked uncounted
+// (record.RunUncounted) and the run the boot opens stands for, and the zero moment, unknown, for a
+// place with no run. Accepting's architect raises no entry, and so the moment is unknown there. A
+// merge whose merger's run began before the retro's completion that brought the issue there, the
+// one move into merging (the table's retro row), is one no merger of this visit started: its run
+// is an earlier visit's. Its moment is unknown too. Where GitHub had already made that merge it
+// answers "" (startAgent), for a merge that runs no step and starts no run (startNamedStep), so the
+// boot opens none there (OpenUncountedRuns); otherwise its run names the merger's own claim, the
+// role that works the merge, since every run names a claim. The worker is the role of the step at
+// s's task's place (Walk.endingRole), so at step, where every role of the deployment runs, it is
+// never another task's role.
+func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, step standing) (claim.Token, time.Time, error) {
+	issue, w, at := s.issue, s.walk, step.at
 	worker := w.endingRole(at)
 	if worker == claim.RoleArchitect {
 		agent, err := e.startAgent(ctx, tx, s, at)
 		return agent, time.Time{}, err
 	}
-	rows, err := e.store.Phases(ctx, tx, issue.Key)
+	latest, ran, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	row := phaseRowIn(rows, issue, w, worker)
+	var raised time.Time
+	if ran && latest.Mark == record.RunUncounted {
+		raised = latest.StartedAt
+	}
 	if at == phase.Merging {
 		// The retro's completion is recorded on the row of the role that works the retro, its row
 		// at the retro.
+		rows, err := e.store.Phases(ctx, tx, issue.Key)
+		if err != nil {
+			return "", time.Time{}, err
+		}
 		retro := phaseRowIn(rows, issue, w, record.PlaceRole(record.PlaceRetro, record.PlanStep{}))
-		if row.EntryRaisedAt.IsZero() || row.EntryRaisedAt.Before(retro.CompletedAt) {
+		if raised.IsZero() || raised.Before(retro.CompletedAt) {
 			agent, err := e.startAgent(ctx, tx, s, at)
 			return agent, time.Time{}, err
 		}
 	}
 	agent, err := stepClaim(issue, issue.Key, worker)
-	return agent, row.EntryRaisedAt.UTC(), err
+	return agent, raised.UTC(), err
 }
 
 // startAgent is the agent a start of the step s's task stands in at names: for accepting, the

@@ -221,9 +221,10 @@ func (w *workflowRuntime) applyMergeability(ctx context.Context, github githubre
 // an active round or the merger's merge needs no extra GitHub call. It reads, in one read-only
 // transaction, the issue as it stands for pr's task and that task's line
 // (workflow.StandingOfPullRequest), the scope the workflow decides the conflict on (workflow's
-// mergeability), and in reviewing the reviewer's row now (record.PhaseRowOf), since a
-// confirmation can find a reviewer already done; an issue with no reviewer's row reads the zero
-// row, which reviewed no head. A pull request whose issue the record does not hold reads nothing.
+// mergeability), and in reviewing the reviewer's row now (record.RoleRowNow: the row of the step of
+// its run of the highest entry), since a confirmation can find a reviewer already done; an issue
+// with no reviewer's row reads the zero row, which reviewed no head. A pull request whose issue the
+// record does not hold reads nothing.
 func (w *workflowRuntime) conflictReadsHeadChecks(ctx context.Context, pr record.PullRequest) (bool, error) {
 	var reads bool
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -237,7 +238,11 @@ func (w *workflowRuntime) conflictReadsHeadChecks(ctx context.Context, pr record
 			if err != nil {
 				return err
 			}
-			row := record.PhaseRowOf(rows, claim.RoleReviewer)
+			entries, err := w.records.EntryRuns(ctx, tx, []string{pr.Issue})
+			if err != nil {
+				return err
+			}
+			row := record.RoleRowNow(rows, entries, pr.Issue, claim.RoleReviewer)
 			reviewer = &row
 		}
 		reads = classify.ConflictReadsHeadChecks(issue, line, reviewer, pr)

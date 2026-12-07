@@ -312,9 +312,10 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	// The entry fence holds the completion to the phase entry its claim serves (intake.EntryFence),
 	// on this route's read, before the fact's lock: the refusal here is the early one, and the
-	// workflow judges the same rule again on the row its own transaction reads.
-	completing := position.roleRow(grant.Role)
-	if refusal := intake.EntryFence(*issue, stands, grant.Role, entry, completing.Entry, completing.EntryMovedBack, req.Commit, position.pullRequest, c.Pending); refusal != nil {
+	// workflow judges the same rule again on the run its own transaction reads. The entry the role
+	// stands on is its run's, the run of its step where the task stands (roleEntry).
+	completing := position.roleEntry(grant.Role)
+	if refusal := intake.EntryFence(*issue, stands, grant.Role, entry, completing.Entry.Entry, completing.Entry.MovedBack, req.Commit, position.pullRequest, c.Pending); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}

@@ -1260,7 +1260,7 @@ func (e *Engine) leftItsPhase(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		at = s.standsAt()
 	}
 	if role == claim.RoleMerger && at == phase.Verifying && issue.MergerCompletionOwed {
-		return e.ranUnreported(issue, row, token), nil
+		return e.ranUnreportedOn(ctx, tx, s, row, role, token)
 	}
 	if at == phase.Admitted || !leavesAPhase(role) {
 		return false, nil
@@ -1271,7 +1271,7 @@ func (e *Engine) leftItsPhase(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 	if err != nil || len(works) == 0 || slices.Contains(works, role) {
 		return false, err
 	}
-	return e.ranUnreported(issue, row, token), nil
+	return e.ranUnreportedOn(ctx, tx, s, row, role, token)
 }
 
 // leavesAPhase says whether role works a step of a task's line and so can leave one: Legion's own
@@ -1302,21 +1302,31 @@ func (e *Engine) reportedPhase(ctx context.Context, tx pgx.Tx, s TaskScope, fact
 	return s.at(), nil
 }
 
+// ranUnreportedOn is ranUnreported of role on s, with the run of role's entry where s's task stands
+// (entryRunOn) read in tx.
+func (e *Engine) ranUnreportedOn(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, role claim.Role, token claim.Token) (bool, error) {
+	entry, err := e.entryRunOn(ctx, tx, s.issue, s.walk, role)
+	if err != nil {
+		return false, err
+	}
+	return e.ranUnreported(s.issue, row, entry, token), nil
+}
+
 // ranUnreported says whether the role of row, its row where issue's task stands, started its step
-// in this run and has not reported it.
-// EntryTask is the durable start: enter writes it with the entry, generation clears remove it,
-// and a carried run keeps it. Entry alone survives a clear, and a claim can exist only for a
-// production check's look. Neither proves a started step. A completion without a token reports
-// no run. The first late report is recorded by leftItsPhase, or refused and spent by lateReport
-// when the task's stop ended that started step.
-func (e *Engine) ranUnreported(issue record.Issue, row record.PhaseRow, token claim.Token) bool {
+// in this run and has not reported it, entry being the run of the role's entry there (entryRunIn).
+// The entry's task is the durable start: enter writes it on the run with the entry, generation
+// clears remove it, and a carried run keeps it (record.RunEntry.Task). The entry alone survives a
+// clear, and a claim can exist only for a production check's look. Neither proves a started step.
+// A completion without a token reports no run. The first late report is recorded by leftItsPhase,
+// or refused and spent by lateReport when the task's stop ended that started step.
+func (e *Engine) ranUnreported(issue record.Issue, row record.PhaseRow, entry record.Run, token claim.Token) bool {
 	if token == "" || row.Completed() {
 		return false
 	}
-	if issue.ChildrenWaitedAt != nil && row.EntryRaisedAt.Before(*issue.ChildrenWaitedAt) {
+	if issue.ChildrenWaitedAt != nil && entry.StartedAt.Before(*issue.ChildrenWaitedAt) {
 		return false
 	}
-	return row.EntryTask != ""
+	return entry.Entry.Task != ""
 }
 
 // pastCompletion answers role's completion of reported, a phase issue no longer stands in, in one
@@ -1333,7 +1343,11 @@ func (e *Engine) pastCompletion(ctx context.Context, tx pgx.Tx, s TaskScope, row
 	if err != nil {
 		return nil, nil, err
 	}
-	late = e.lateReport(s, row, fact, reported, past)
+	entry, err := e.entryRunOn(ctx, tx, issue, s.walk, fact.Role)
+	if err != nil {
+		return nil, nil, err
+	}
+	late = e.lateReport(s, row, entry, fact, reported, past)
 	if past != leftPhaseReported && late == nil {
 		return intake.NotCurrentPhase(fact.Role, s.at(), issue.Key), nil, nil
 	}
@@ -1422,11 +1436,15 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	if err != nil {
 		return intake.Result{}, err
 	}
+	entry, err := e.entryRunOn(ctx, tx, *issue, s.walk, fact.Role)
+	if err != nil {
+		return intake.Result{}, err
+	}
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if refusal := intake.EntryFence(*issue, at, fact.Role, fact.Entry, row.Entry, row.EntryMovedBack, fact.Commit, pr, nil); refusal != nil {
+	if refusal := intake.EntryFence(*issue, at, fact.Role, fact.Entry, entry.Entry.Entry, entry.Entry.MovedBack, fact.Commit, pr, nil); refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: true}, nil
 	}
 	// A role can still be mid-turn in a phase the issue has left: the review event moves reviewing
@@ -3155,16 +3173,20 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	if err != nil {
 		return intake.Result{}, err
 	}
+	entry, err := e.entryRunOn(ctx, tx, *issue, w, fact.Requester)
+	if err != nil {
+		return intake.Result{}, err
+	}
 	// A phase worker's move is the decision of a turn on the task of the entry its claim serves
 	// (PhaseEntry, which its route read). An entry raised since — the phase handed to the role
 	// again after the work went back, while that turn still ran — is work that turn never saw, and
 	// the move would send it back on a reason written about the work before it. So the move is
-	// judged here, on the row this transaction reads, before anything is written, and refused
-	// where the row stands on a later entry. The refusal is spent: each request of `phase/backward`
-	// is a fact of its own id (api's requestFactID), so no later call is answered under the refused
-	// one's.
-	if fact.PhaseEntry != 0 && fact.PhaseEntry < row.Entry {
-		return intake.Result{Refusal: staleBackwardMove(issue.Key, fact.Requester, at, row.Entry, fact.PhaseEntry)}, nil
+	// judged here, on the run of the role's entry this transaction reads, before anything is
+	// written, and refused where that run stands on a later entry. The refusal is spent: each
+	// request of `phase/backward` is a fact of its own id (api's requestFactID), so no later call is
+	// answered under the refused one's.
+	if fact.PhaseEntry != 0 && fact.PhaseEntry < entry.Entry.Entry {
+		return intake.Result{Refusal: staleBackwardMove(issue.Key, fact.Requester, at, entry.Entry.Entry, fact.PhaseEntry)}, nil
 	}
 	return intake.Result{}, e.transition(ctx, tx, s, TriggerBackward, target, row, pr, fact.Reason)
 }
@@ -3683,8 +3705,14 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		return e.stopLostRole(ctx, tx, s, lost, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
 	}
 	if trigger == TriggerReviewApproved && pr != nil && handoff.Decision != nil && e.cfg.SlotRule.OrMain().BindsPastReview {
+		// The entry the approval was of is the one the reviewer's run stands on where the task
+		// stands (entryRunOn): the reviewer's entry is its run's.
+		reviewed, err := e.entryRunOn(ctx, tx, issue, w, claim.RoleReviewer)
+		if err != nil {
+			return err
+		}
 		binding := record.SlotBinding{Tree: issue.Tree, Generation: issue.Generation, Task: w.Task,
-			PullRequest: pr.Number, ReviewEntry: handoff.Entry, Head: handoff.Decision.Head, ApprovedAt: e.now()}
+			PullRequest: pr.Number, ReviewEntry: reviewed.Entry.Entry, Head: handoff.Decision.Head, ApprovedAt: e.now()}
 		if err := e.oweSlot(ctx, tx, &s.issue, binding); err != nil {
 			return err
 		}
@@ -3708,7 +3736,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// The same reading goes onto the entry the start below raises, in this transaction, because
 	// it is the one thing the entry fence cannot read from anywhere else: a phase re-entered by a
 	// move back asks for its work to be done again, and the completion of the entry before it
-	// does not answer for that however its commit reads (record.PhaseRow.EntryMovedBack,
+	// does not answer for that however its commit reads (record.RunEntry.MovedBack,
 	// intake.EntryFence, which the completion route and the workflow's handoff both judge). It is
 	// read above (movedBack), where a move back out of merging also ends the retro beside the
 	// merge, and not below, because the task is moved onto row.To a few lines down, which would
@@ -4563,16 +4591,47 @@ func (e *Engine) claimTargets(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return targets, nil
 }
 
-// phaseRowNow is role's row now among issue's phases rows (record.PhaseRowOf), read with no walk and
-// stamped with the issue and the role, also where the record holds none.
-func phaseRowNow(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, role claim.Role) (record.PhaseRow, error) {
+// roleRowNow is role's row now among issue's phases rows (record.RoleRowNow: the row of the step of
+// the run whose start raised the role's highest entry, over the issue's entry runs), read with no
+// walk and stamped with the issue and the role, also where the record holds none.
+func roleRowNow(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, role claim.Role) (record.PhaseRow, error) {
 	rows, err := store.Phases(ctx, tx, issue.Key)
 	if err != nil {
 		return record.PhaseRow{}, err
 	}
-	row := record.PhaseRowOf(rows, role)
+	entries, err := store.EntryRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return record.PhaseRow{}, err
+	}
+	row := record.RoleRowNow(rows, entries, issue.Key, role)
 	row.Issue, row.Role = issue.Key, role
 	return row, nil
+}
+
+// entryRunOn is the run whose start raised the entry role stands on where the task of w, the walk
+// of issue's run, stands (entryRunIn), read in tx: a phase worker's entry is its run's, and this is
+// the run every reader of the entry on a walk reads, beside the row it reads there (phaseRowOn).
+func (e *Engine) entryRunOn(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, role claim.Role) (record.Run, error) {
+	runs, err := e.store.EntryRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return record.Run{}, err
+	}
+	return entryRunIn(runs, issue, w, role), nil
+}
+
+// entryRunIn is entryRunOn on runs, issue's entry runs as the caller read them in tx
+// (record.Store.EntryRuns): the run of role's place where w's task stands, by the rule of the row
+// there (record.RunPlaceAt, the place roleRowIn's row runs), whose start raised that place's latest
+// entry at issue's generation (record.EntryRunAt); for a walk with no plan rows, and a role the task
+// gives no place, the role's run of its highest entry. The zero Run is a role that stands on no
+// entry there.
+func entryRunIn(runs []record.Run, issue record.Issue, w Walk, role claim.Role) record.Run {
+	var task string
+	if w.Stored {
+		task = w.Task
+	}
+	place, placed := record.RunPlaceAt(role, task, w.Place, w.Steps, w.Merges, w.placePhase())
+	return record.EntryRunAt(runs, issue.Key, issue.Generation, role, place, placed)
 }
 
 // phaseRow is role's phases row of issue where its task stands (roleRowIn, record.RoleRowAt),
@@ -4610,7 +4669,7 @@ func phaseRowIn(rows []record.PhaseRow, issue record.Issue, w Walk, role claim.R
 // row every read and write of a role on a walk reads and every entry of a role raises. The task
 // stands in the phase its place derives (Walk.placePhase), read from its walk and never from the
 // issue's copy of its phase. A walk with no plan rows reads no task, so each role reads its one row
-// (record.RowNow).
+// of no step (record.RowNow).
 func roleRowIn(rows []record.PhaseRow, w Walk, role claim.Role) (record.PhaseRow, int, record.RowFound) {
 	var task string
 	if w.Stored {

@@ -267,11 +267,12 @@ func (c *NewsClaims) RootArchitect() (NewsHolder, bool) {
 }
 
 // OwedHolder is the holder of one told row news owes (NewsHolder), with what the record holds of
-// its claim: the entry its role's phases row names, 0 where the row names none, the plan task
-// that row runs (PhaseRow.StepTask, empty for a run with no plan rows and for an architect), and
-// its run (RoleRun: its queued starts and its claim). An architect's entry is read as a phase
-// worker's is: a root's architect holds a phases row that states the work it is owed, and a
-// child's own architect, which no start hands an entry, holds none.
+// its claim: the entry its role stands on, 0 where it stands on none, the plan task of that entry
+// (empty for an architect and where the role ran no step), and its run (RoleRun: its queued starts
+// and its claim). A phase worker's entry is its run's now, the run whose start raised the role's
+// highest entry (RoleEntryRun), and its plan task that run's task. An architect's entry is read off
+// its own row (ArchitectRow): a root's architect holds a phases row that states the work it is
+// owed, and a child's own architect, which no start hands an entry, holds none.
 type OwedHolder struct {
 	NewsHolder
 	Entry    int64
@@ -308,15 +309,25 @@ func ReadOwedHolders(ctx context.Context, tx pgx.Tx, records Store, claims *News
 		}
 	}
 	runKeys := make([]RoleRunKey, 0, len(holders))
-	for key, holder := range holders {
-		rows, err := records.Phases(ctx, tx, holder.Issue.Key)
-		if err != nil {
-			return nil, err
+	issues := make([]string, 0, len(holders))
+	for _, holder := range holders {
+		if !slices.Contains(issues, holder.Issue.Key) {
+			issues = append(issues, holder.Issue.Key)
 		}
-		row := PhaseRowOf(rows, holder.Role)
-		holder.Entry = row.Entry
-		if holder.Role != claim.RoleArchitect {
-			holder.PlanTask = row.StepTask
+	}
+	entries, err := records.EntryRuns(ctx, tx, issues)
+	if err != nil {
+		return nil, err
+	}
+	for key, holder := range holders {
+		if holder.Role == claim.RoleArchitect {
+			rows, err := records.Phases(ctx, tx, holder.Issue.Key)
+			if err != nil {
+				return nil, err
+			}
+			holder.Entry = ArchitectRow(rows).Entry
+		} else if run, ran := RoleEntryRun(entries, holder.Issue.Key, holder.Role); ran {
+			holder.Entry, holder.PlanTask = run.Entry.Entry, run.Ref.Task().String()
 		}
 		holders[key] = holder
 		runKeys = append(runKeys, RunKey(holder.Token, holder.Issue, holder.Role))

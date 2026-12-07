@@ -63,7 +63,7 @@ import (
 //
 // Whether that architect can hear what the rule would send is a question of its own
 // (ArchitectHears), and whether a start is already on its way is a third (ArchitectStartPending).
-// entry and run are what the caller read for the whole pass (record.Store.PhaseEntries,
+// entry and run are what the caller read for the whole pass (record.Store.ArchitectEntries,
 // record.Store.RoleRuns). The store read is made for a slotted tree root past phase.Admitted that
 // no resume's entry keeps alone: a child, a root at phase.Admitted and a root owed a resume are
 // answered from the record in hand.

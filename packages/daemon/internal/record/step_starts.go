@@ -91,13 +91,16 @@ const (
 	RunUncounted StepRun = "uncounted"
 )
 
-// RunEntry is the phase entry a run's start raised (workflow's enter), as the run's row keeps it:
-// the number, which stays one count for each issue and role (PhaseRow.Entry); the text sent
-// (PhaseRow.EntryTask); the task composed (PhaseRow.Given); the phase the start moved the issue
-// from (PhaseRow.EntryFrom); and whether that move was a move back (PhaseRow.EntryMovedBack). The
-// zero RunEntry is a start that raised no entry: the owner's acceptance, the boot's open of an
-// uncounted run, a promotion's start of a step whose worker it does not start, a retro opened
-// after a close.
+// RunEntry is the phase entry a run's start raised (workflow's enter), as the run's row keeps it,
+// the one record of a phase worker's entry (run_entries.go): the number, which stays one count for
+// each issue and role, one above the highest the role held (RoleEntryRun); the text sent, the
+// task with the daemon's decorations of its send; the task composed, or the one a retry of the
+// entry gave (GiveRunTask); the phase the start moved the issue from; and whether that move was a
+// move back. The run's start moment (Run.StartedAt) is when the entry was raised. A new
+// generation's clear empties the two texts and keeps the rest (Store.ClearGeneration). The zero
+// RunEntry is a start that raised no entry: the owner's acceptance, the boot's open of an
+// uncounted run whose run before it raised none, a promotion's start of a step whose worker it does
+// not start, a retro opened after a close.
 type RunEntry struct {
 	Entry     int64
 	Task      string
@@ -659,12 +662,15 @@ func (s *Postgres) EndRun(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, boo
 // place with no run, a step that started under the release before this one deployed, and at the
 // count after the latest run's where that run reads RunUncounted, a step an earlier release started
 // after a rollback, which it marks ended first, so the record of the run that row counted keeps its
-// own id. No start read the run's agent, so the run keeps no start totals, and no owner-step of it
-// has reached anybody. The run's end is then the end of an open run (EndRun), under the id of that
-// count, and the next start of the place counts one more. It queues nothing. It answers false, and
-// writes nothing, where the place's latest run is open or ended: a start of this release counted
-// that run, or a boot before this one opened it. A start that names no claim is refused, as
-// StartRun refuses it.
+// own id. The run it opens stands for that one, so it keeps the entry that run holds, which the
+// store's upgrade filled from the phases row of its step (store migration 20261207052831), where
+// start names none: the entry the earlier release raised is the one its worker stands on. No start
+// read the run's agent, so the run keeps no start totals, and no owner-step of it has reached
+// anybody. The run's end is then the end of an open run (EndRun), under the id of that count, and
+// the next start of the place counts one more. It queues nothing. It answers false, and writes
+// nothing, where the place's latest run is open or ended: a start of this release counted that
+// run, or a boot before this one opened it. A start that names no claim is refused, as StartRun
+// refuses it.
 func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, start RunStart) (bool, error) {
 	describe := fmt.Sprintf("open the uncounted step of %s %s/%s/%d", issue, place.Task, place.Kind, place.Place)
 	if start.Claim == "" {
@@ -673,9 +679,12 @@ func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, issue strin
 	var latest StepRef
 	var mark StepRun
 	var generation int64
-	err := tx.QueryRow(ctx, `select issue, generation, task, kind, place, starts, run from step_starts
-		where issue = $1 and task = $2 and kind = $3 and place = $4 order by starts desc limit 1 for update`,
-		issue, place.Task, place.Kind, place.Place).Scan(&latest.issue, &generation, &latest.task.id, &latest.kind, &latest.place, &latest.starts, &mark)
+	var kept RunEntry
+	var from string
+	err := tx.QueryRow(ctx, `select issue, generation, task, kind, place, starts, run, entry, entry_task, given_task, entry_from, entry_moved_back
+		from step_starts where issue = $1 and task = $2 and kind = $3 and place = $4 order by starts desc limit 1 for update`,
+		issue, place.Task, place.Kind, place.Place).Scan(&latest.issue, &generation, &latest.task.id, &latest.kind, &latest.place, &latest.starts, &mark,
+		&kept.Entry, &kept.Task, &kept.Given, &from, &kept.MovedBack)
 	starts := int64(0)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -689,6 +698,10 @@ func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, issue strin
 			return false, fmt.Errorf("%s: end %s: %w", describe, latest.describe(), err)
 		}
 		starts = latest.starts + 1
+		kept.From = phase.Phase(from)
+		if start.Entry == (RunEntry{}) {
+			start.Entry = kept
+		}
 	}
 	if _, err := insertRun(ctx, tx, describe, issue, place, starts, start); err != nil {
 		return false, err

@@ -342,17 +342,17 @@ func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, s
 
 // samePhaseExempt says whether R9 leaves alone a start of the step s's task stands in that open
 // children would hold, because the role of that step stands on an entry a move out of retro or
-// merging raised (acceptedEntry), and answers that role's phases row, read on s's walk
-// (phaseRowOn). The role is that of the step of s's own task (Walk.endingRole: the step at the
+// merging raised (record.Run.AcceptedEntry), and answers the run of that role's entry, read on s's
+// walk (entryRunOn). The role is that of the step of s's own task (Walk.endingRole: the step at the
 // task's place on a task with plan rows, the phase's role on an issue with none), not the role of
 // the first step that runs at the phase s's task stands in, which at step, where every role of the
 // deployment runs, can be another task's.
-func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, s TaskScope) (record.PhaseRow, bool, error) {
-	entry, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, s.walk.endingRole(s.at()))
+func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, s TaskScope) (record.Run, bool, error) {
+	entry, err := e.entryRunOn(ctx, tx, s.issue, s.walk, s.walk.endingRole(s.at()))
 	if err != nil {
-		return record.PhaseRow{}, false, err
+		return record.Run{}, false, err
 	}
-	return entry, acceptedEntry(entry), nil
+	return entry, entry.AcceptedEntry(), nil
 }
 
 // holdForChildren moves the task of s to awaiting_children in place of the start of to that
@@ -478,11 +478,11 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold) 
 //     ended (childrenHold.Ended, record.PhaseEnded), which wakes a pod the idle rule released.
 //
 // Each of those tasks is held as it was composed, before the daemon decorated its send with the
-// base-merge sentence of a testing task of a parent and the reviewer's round sentences: the row
-// keeps the task that way (record.PhaseRow.Given), a fact of the record rather than a reading of
-// the task's text, and the return's start decorates the task it gives once (start). A row that
-// keeps no such task for its entry in the issue's generation, as on an entry a release before this
-// one raised, has entryWork say what is held for it.
+// base-merge sentence of a testing task of a parent and the reviewer's round sentences: the run of
+// the entry keeps the task that way (record.RunEntry.Given), a fact of the record rather than a
+// reading of the task's text, and the return's start decorates the task it gives once (start). A
+// run that keeps no such task of the issue's generation, as a run the store's upgrade filled, has
+// entryWork say what is held for it.
 //
 // Every start the parent owes is finished in the same transaction (Store.FinishOutbox), so none
 // delivers later: the wait keeps its start on the record (record.ChildrenWait), and the return
@@ -501,7 +501,7 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold) 
 // parent, which stops it as an unmerged parent is stopped.
 //
 // So is a parent whose phase's role stands on an entry a move out of retro or merging raised
-// (record.PhaseRow.EntryFrom, acceptedEntry): a role's move back after the daemon accepted the
+// (record.RunEntry.From, record.Run.AcceptedEntry): a role's move back after the daemon accepted the
 // issue, the implementer's out of retro or the merger's out of merging. R9 holds only the starts
 // each from a phase before retro, and the transition's guard leaves that move's start alone
 // (childrenHolding), so the pass leaves it too, whether that start is still written and not
@@ -577,7 +577,7 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		} else {
 			hold.Cause, hold.Ended = fmt.Sprintf("the admission pass stopped the %s's %s phase", role, stands), role
 			if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "retire_task", Tree: issue.Tree, Role: role,
-				Generation: issue.Generation, Phase: stands, Entry: entry.Entry}); err != nil {
+				Generation: issue.Generation, Phase: stands, Entry: entry.Entry.Entry}); err != nil {
 				return false, err
 			}
 		}
@@ -665,14 +665,6 @@ func undeliveredStart(issue record.Issue, at phase.Phase, role claim.Role, owed 
 	return false
 }
 
-// acceptedEntry says whether row's entry was raised by a move out of retro or merging, the phases
-// past the daemon's acceptance of the issue (record.PhaseRow.EntryFrom): a role's move back out of
-// one of them, whose start R9 does not hold. samePhaseExempt reads it, for StopForChildren,
-// retryPhase and holdPromotedStart.
-func acceptedEntry(row record.PhaseRow) bool {
-	return record.AcceptedPhase(row.EntryFrom)
-}
-
 // ReturnFromChildren takes issue back from awaiting_children (dispatch://INFRA-3320 R12), with
 // nobody acting: issue is a parent in awaiting_children under which no open Dispatch child stands
 // any longer. An issue in any other phase, or one that holds no start, is left as it stands.
@@ -721,7 +713,7 @@ func acceptedEntry(row record.PhaseRow) bool {
 //     did, and is told the same way.
 //   - The start raises a new phase entry (enter, through start), not a resend of the entry the
 //     wait stopped (restart), and marks it as a move back's out of awaiting_children
-//     (record.PhaseRow.EntryMovedBack, record.PhaseRow.EntryFrom): the return asks for the
+//     (record.RunEntry.MovedBack, record.RunEntry.From): the return asks for the
 //     phase's work to be done again now that the children's work is in, so the entry fence
 //     (intake.EntryFence, which the completion route judges and the workflow's handoff again)
 //     refuses a completion of an entry from before the wait whatever head it names, the head the

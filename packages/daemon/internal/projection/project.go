@@ -186,15 +186,16 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	for _, check := range openChecks {
 		checks[check.Issue] = check
 	}
-	// The four facts each issue's view reads of its own rows — its phase rows, its open runs, its
-	// pull request and its design gates — are each read once for every issue the state lists, before
-	// the loop below, which looks each issue up in the answers and makes no statement of its own.
-	// Each bulk read answers an issue what its read by key answers it of what this state reads
-	// (record.Store.AllPhases beside Phases, OpenRuns of every issue at once, PullRequestsOf beside
-	// PullRequestOnBranch, Gates beside GatesOf), and leaves the rest out: the phase rows are read
-	// for the issues of project alone, as the assignments above are, with only the columns this
-	// state reads of them (record.Store.AllPhases); the open runs name the role that works each
-	// issue's phase and the worker on each role's step (the claim of the run the role works, below);
+	// The five facts each issue's view reads of its own rows — its phase rows, its open runs, its
+	// entry runs, its pull request and its design gates — are each read once for every issue the
+	// state lists, before the loop below, which looks each issue up in the answers and makes no
+	// statement of its own. Each bulk read answers an issue what its read by key answers it of what
+	// this state reads (record.Store.AllPhases beside Phases, OpenRuns and EntryRuns of every issue
+	// at once, PullRequestsOf beside PullRequestOnBranch, Gates beside GatesOf), and leaves the rest
+	// out: the phase rows are read for the issues of project alone, as the assignments above are,
+	// with only the columns this state reads of them (record.Store.AllPhases); the open runs name the
+	// role that works each issue's phase and the worker on each role's step (the claim of the run the
+	// role works, below), and the entry runs each role's row now;
 	// and PullRequestsOf loads none of what each pull request remembers of its settled heads, since
 	// the state shows none of it and writes no record back. An issue holding no row has no entry,
 	// which reads as the empty list, the nil pull request and the empty gates.
@@ -207,6 +208,12 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		return api.State{}, err
 	}
 	runs, err := in.Store.OpenRuns(ctx, in.Tx, keys)
+	if err != nil {
+		return api.State{}, err
+	}
+	// The entry runs of every issue at once, the runs whose starts raised the entry each role
+	// stands on (record.Store.EntryRuns), which pick each role's row now (record.RoleRowNow).
+	entryRuns, err := in.Store.EntryRuns(ctx, in.Tx, keys)
 	if err != nil {
 		return api.State{}, err
 	}
@@ -275,7 +282,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// and for the observed view of the state (Observe) alike, by the one definition both read
 	// (listIssues), and put on both views' issues by one function (putListed): the two views cannot
 	// disagree about what Dispatch observes.
-	listed, unrecorded := listIssues(issues, phases, slots, in.Claims)
+	listed, unrecorded := listIssues(issues, phases, entryRuns, slots, in.Claims)
 
 	// The wakes the pacing holds, as the state names them beside the claim views that name
 	// their own: one list, set here, so the two readings come from one place.
@@ -372,10 +379,11 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		}
 
 		rows := phases[issue.Key]
-		// The reviewer's row now (record.PhaseRowOf), the row of the step the reviewer works now or
-		// worked last: the round's decision is read from it, and so is what the round waits on from
-		// GitHub (mergeWaitView). The zero row is an issue whose reviewer has never had one.
-		reviewer := record.PhaseRowOf(rows, claim.RoleReviewer)
+		// The reviewer's row now (record.RoleRowNow), the row of the step of the reviewer's run of
+		// its highest entry, the step it works now or worked last: the round's decision is read
+		// from it, and so is what the round waits on from GitHub (mergeWaitView). The zero row is
+		// an issue whose reviewer has never had one.
+		reviewer := record.RoleRowNow(rows, entryRuns, issue.Key, claim.RoleReviewer)
 		// The entry the role of this issue's current phase stands on and the entry that role was
 		// given: what a reader tells a role holding the work its run names from one the daemon has
 		// still to send that work to (api.Issue.PhaseEntry and GivenEntry). The role is the one of
@@ -408,7 +416,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			return entries[token]
 		}
 		if role == claim.RoleArchitect {
-			view.PhaseEntry, view.GivenEntry = record.PhaseRowOf(rows, role).Entry, workerEntry(role).given
+			view.PhaseEntry, view.GivenEntry = record.ArchitectRow(rows).Entry, workerEntry(role).given
 		} else if role != "" {
 			run, _ := record.RunOfRole(runs, issue.Key, role)
 			view.PhaseEntry, view.GivenEntry = run.Entry.Entry, workerEntry(role).given
@@ -720,6 +728,14 @@ func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
+	keys := make([]string, 0, len(issues))
+	for _, issue := range issues {
+		keys = append(keys, issue.Key)
+	}
+	entryRuns, err := in.Store.EntryRuns(ctx, in.Tx, keys)
+	if err != nil {
+		return api.State{}, err
+	}
 	slots, err := in.Store.Slots(ctx, in.Tx)
 	if err != nil {
 		return api.State{}, err
@@ -728,7 +744,7 @@ func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	listed, _ := listIssues(issues, phases, slots, in.Claims)
+	listed, _ := listIssues(issues, phases, entryRuns, slots, in.Claims)
 	views := make(map[claim.Token]api.ClaimView, len(in.Claims))
 	for _, current := range in.Claims {
 		views[current.Token] = api.ClaimViewOf(current)
@@ -771,20 +787,21 @@ type shownWorker struct {
 // listIssues is the one definition of what both views of the state show of each issue Dispatch
 // observes (Project, Observe): every issue of issues, by key, and every issue a claim names that
 // issues does not hold, whose keys unrecorded lists in the order of their first claim. phases is
-// each issue's phases rows (record.Store.AllPhases), slots every slot the store holds and claims the
-// project's claims, all read in the caller's one snapshot.
+// each issue's phases rows (record.Store.AllPhases), entryRuns their entry runs
+// (record.Store.EntryRuns), slots every slot the store holds and claims the project's claims, all
+// read in the caller's one snapshot.
 //
 // The rule, in the order it is applied:
 //
 //   - an issue's own record decides its phase, its tree and its wait (record.ObservationOf);
 //   - an issue the record holds shows the slot it holds, and a slot of a key the record does not
 //     hold is shown nowhere;
-//   - each role's phases row now (record.PhaseRowOf), whose claim token names a claim of claims,
-//     shows that claim: the architect's row as the issue's `architect`, which is no worker of its
-//     `workers`, and every other role's row as that role's entry of `workers`. Rows that hold
-//     several of one role show the claim of its row now alone, the row the admission pass weighs
-//     it against. A row whose claim is not among claims shows nothing, so a worker's view, and the
-//     counts its row carries, exist only while its claim does;
+//   - each role's phases row now, whose claim token names a claim of claims, shows that claim: the
+//     architect's own row (record.ArchitectRow) as the issue's `architect`, which is no worker of
+//     its `workers`, and every other role's row now (record.RoleRowNow, the row of the step of its
+//     run of the highest entry) as that role's entry of `workers`. Rows that hold several of one
+//     role show the claim of its row now alone. A row whose claim is not among claims shows
+//     nothing, so a worker's view, and the counts its row carries, exist only while its claim does;
 //   - then each claim, in claims' order, that no row showed: on its issue's `architect` where that
 //     is empty, and on its role's entry of `workers` where that is empty. The daemon's own
 //     controller (`controller: daemon`) holds a claim on no issue and is skipped: the state shows it
@@ -792,7 +809,7 @@ type shownWorker struct {
 //     whole document at every client;
 //   - a claim on an issue the record does not hold lists that issue at api.Unrecorded, with no
 //     tree, no slot and no wait.
-func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, slots []record.Slot, claims []supervise.Claim) (map[string]listedIssue, []string) {
+func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entryRuns []record.Run, slots []record.Slot, claims []supervise.Claim) (map[string]listedIssue, []string) {
 	byToken := make(map[claim.Token]*supervise.Claim, len(claims))
 	for i := range claims {
 		byToken[claims[i].Token] = &claims[i]
@@ -801,17 +818,27 @@ func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, slot
 	for _, issue := range issues {
 		entry := listedIssue{observed: record.ObservationOf(issue), boardRank: issue.Rank}
 		rows := phases[issue.Key]
-		for i := range rows {
-			row := &rows[i]
-			shown, live := byToken[row.Claim]
-			if !live || record.PhaseRowIndex(rows, row.Role) != i {
+		for _, role := range record.IssueRoles(rows) {
+			now := record.RoleRowNow(rows, entryRuns, issue.Key, role)
+			if role == claim.RoleArchitect {
+				now = record.ArchitectRow(rows)
+			}
+			at := slices.IndexFunc(rows, func(row record.PhaseRow) bool {
+				return row.Role == role && row.StepTask == now.StepTask && row.StepPlace == now.StepPlace
+			})
+			if at < 0 {
 				continue
 			}
-			if row.Role == claim.RoleArchitect {
+			row := &rows[at]
+			shown, live := byToken[row.Claim]
+			if !live {
+				continue
+			}
+			if role == claim.RoleArchitect {
 				entry.architect = shown
 				continue
 			}
-			entry.showWorker(row.Role, shownWorker{claim: shown, row: row})
+			entry.showWorker(role, shownWorker{claim: shown, row: row})
 		}
 		listed[issue.Key] = entry
 	}

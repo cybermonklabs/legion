@@ -32,12 +32,15 @@
 -- generation.
 --
 -- Each run stores the entry its start raised (workflow's enter): entry, the number, which stays
--- one count for each issue and role; entry_task, the text sent (record.PhaseRow.EntryTask);
--- given_task, the task composed (record.PhaseRow.Given); entry_from, the phase the start moved the
--- issue from; and entry_moved_back, whether that move was a move back. A start that raised no
--- entry (the owner's acceptance, the boot's open of an uncounted run, a promotion's start of a step
--- whose worker it does not start, a retro opened after a close) stores 0 and empty texts. phases
--- keeps its own entry columns, which every reader of an entry still reads.
+-- one count for each issue and role, one above the highest the role held; entry_task, the text
+-- sent; given_task, the task composed, or the one a retry of the entry gave; entry_from, the phase
+-- the start moved the issue from; and entry_moved_back, whether that move was a move back
+-- (record.RunEntry). A start that raised no entry (the owner's acceptance, a promotion's start of a
+-- step whose worker it does not start, a retro opened after a close) stores 0 and empty texts. A
+-- phase worker's entry is its run's: every reader of it reads the run, and no write of this
+-- release changes the entry columns of a worker's phases row, which keep what the release before
+-- wrote there, and which the raise reads only where the role's runs hold no entry above them. The
+-- architect runs no step, and its entry stays on its phases row.
 --
 -- Each run stores the role its step runs as, role, which its start writes in the statement that
 -- inserts the run, from the plan rows in force at that start, and which no write changes after
@@ -140,11 +143,19 @@
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack), run with every project's daemon on the
 -- database stopped, before the release before starts, through psql '<postgres_dsn>' -X -v
--- ON_ERROR_STOP=1. It folds step_starts back to one row for each place, keeping the latest run of
--- each (the highest starts), drops the index of the open runs, renames claim back to agent and its
--- index back to step_starts_running_agent, writes the key (issue, task, kind, place) again, drops
--- every column this file adds to step_starts, the role of each run among them, and to issues
--- (issue_state), drops the function step_run_role, writes claim_agent_from_steps back as
+-- ON_ERROR_STOP=1. It first copies the entry each place's runs raised back onto the phases rows the
+-- release before reads it from, while step_starts still holds them: onto the row of the run's step
+-- (its role, task and place), the facts of the place's latest run that raised an entry, the one of
+-- its highest entry, where that row's own entry is not above it; and onto the row now of each role
+-- whose rows hold no entry as high as its runs' highest (the row the release before picks, the
+-- highest entry, then the later step), as a role whose rows a new generation folded holds them,
+-- that run's facts, so the release before's next raise rises above every entry this release
+-- raised. The given task goes with the entry it was given for, and the moment the run started is
+-- when its entry was raised. Then it folds step_starts back to one row for each place, keeping the
+-- latest run of each (the highest starts), drops the index of the open runs, renames claim back to
+-- agent and its index back to step_starts_running_agent, writes the key (issue, task, kind, place)
+-- again, drops every column this file adds to step_starts, the role of each run among them, and to
+-- issues (issue_state), drops the function step_run_role, writes claim_agent_from_steps back as
 -- 20261203110224_claim_session_agent wrote it, adds again the seven columns of plan_tasks this
 -- file drops, with the checks 20261204000100_task_held wrote, empty on every task ('' and, for
 -- children_wait_readmission, null), as the release before writes a task that holds no start, and
@@ -152,7 +163,8 @@
 -- 20261117064152_step_starts_roll_forward, which a later rollback's way back re-arms, then reads
 -- the table it was written for. What the fold costs is the earlier runs of each place, which the
 -- release before keeps no row of: Dispatch keeps their step records, and the roll forward writes
--- one row for each place again. What the role costs is the role a run ran as where a later version
+-- one row for each place again, taking each run's entry from the phases row of its step again.
+-- What the role costs is the role a run ran as where a later version
 -- of the plan changed it: the release before reads the role of a run from the plan rows in force,
 -- and the roll forward fills it from those again. What the columns of plan_tasks cost is the
 -- parent each task's block names, which the way back does not restore, since no row of this
@@ -163,11 +175,39 @@
 -- version again; a waiting or stopped task takes it as any change. The part and the owner's role
 -- were '' on every row, and so was each task's held start, which the migration refused to drop. Each
 -- statement runs again with no error, so a second rollback before any roll forward leaves the
--- store as the first left it: the rename runs only while the column is claim, a column is added
--- only where it is missing and a check after its drop, and every other statement names what it
--- drops with if exists, or writes what stands already.
+-- store as the first left it: the copy of the entries runs only while step_starts holds them, the
+-- rename runs only while the column is claim, a column is added only where it is missing and a
+-- check after its drop, and every other statement names what it drops with if exists, or writes
+-- what stands already.
 --
 -- begin;
+-- do $$ begin
+--   if exists (select 1 from information_schema.columns where table_schema = current_schema() and table_name = 'step_starts'
+--       and column_name = 'role') then
+--     update phases p set entry = e.entry, entry_task = e.entry_task, entry_given_task = e.given_task,
+--         entry_given_entry = case when e.given_task = '' then 0 else e.entry end,
+--         entry_given_generation = case when e.given_task = '' then 0 else e.generation end,
+--         entry_from = nullif(e.entry_from, ''), entry_moved_back = e.entry_moved_back,
+--         entry_raised_at = coalesce(e.started_at, p.entry_raised_at)
+--       from (select distinct on (issue, role, task, place) issue, role, task, place, generation, entry, entry_task, given_task,
+--           entry_from, entry_moved_back, started_at
+--         from step_starts where entry > 0 and role <> '' order by issue, role, task, place, entry desc) e
+--       where p.issue = e.issue and p.role = e.role and p.step_task = e.task and p.step_place = e.place and p.entry <= e.entry;
+--     update phases p set entry = e.entry, entry_task = e.entry_task, entry_given_task = e.given_task,
+--         entry_given_entry = case when e.given_task = '' then 0 else e.entry end,
+--         entry_given_generation = case when e.given_task = '' then 0 else e.generation end,
+--         entry_from = nullif(e.entry_from, ''), entry_moved_back = e.entry_moved_back,
+--         entry_raised_at = coalesce(e.started_at, p.entry_raised_at)
+--       from (select distinct on (issue, role) issue, role, generation, entry, entry_task, given_task, entry_from,
+--           entry_moved_back, started_at
+--         from step_starts where entry > 0 and role <> '' order by issue, role, entry desc) e
+--       where p.issue = e.issue and p.role = e.role
+--         and not exists (select 1 from phases held where held.issue = p.issue and held.role = p.role and held.entry >= e.entry)
+--         and (p.step_task, p.step_place) = (select now_row.step_task, now_row.step_place from phases now_row
+--           where now_row.issue = p.issue and now_row.role = p.role
+--           order by now_row.entry desc, now_row.step_task collate "C" desc, now_row.step_place desc limit 1);
+--   end if;
+-- end $$;
 -- delete from step_starts s using step_starts later
 --   where later.issue = s.issue and later.task = s.task and later.kind = s.kind and later.place = s.place and later.starts > s.starts;
 -- drop index if exists step_starts_open_run;
