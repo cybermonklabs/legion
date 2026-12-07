@@ -214,7 +214,8 @@ begin
 end `
 
 // reviewedQuestionRevisions is graph_nodes_question_revisions' source as
-// 20261203165018_question_map_revisions created it, the body the question map's three triggers run.
+// 20261203165018_question_map_revisions created it, the body the question map's three graph_nodes
+// triggers run, which 20261203165024_question_revisions_graph_nodes_triggers creates.
 // For each side of the written node (one, or two where an update of the primary key changes the
 // kind or the id) that is an artifact, ask, comment or message node it reads at most one row by a
 // unique key (artifacts_ref_key_key by ref_key, or asks_id_text, comments_id_text,
@@ -353,8 +354,10 @@ end `
 var reviewedTriggerTables = []string{"graph_nodes", "graph_tuples"}
 
 // The triggers on pgmigrate's reviewed list, over a store this tree's runner migrated, are the
-// triggers the list's entries reviewed: graph_nodes holds exactly its reviewed triggers, and
-// graph_tuples holds exactly its reviewed triggers and its three recorded unreviewed ones.
+// triggers the list's entries reviewed: graph_nodes holds exactly its reviewed triggers (the two
+// of the block schema, the three of the question map's revisions, 20261203165024, and the four of
+// the backlink count's marks), and graph_tuples holds exactly its reviewed triggers and its three
+// recorded unreviewed ones.
 // Each reviewed trigger's definition and function are the reviewed text, and that function and
 // each function it calls hold the reviewed arguments, source and settings. Each callee is the one
 // function of its name. The census still refuses an above-limit bounded write of graph_tuples
