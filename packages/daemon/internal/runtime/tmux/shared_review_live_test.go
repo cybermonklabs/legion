@@ -104,7 +104,7 @@ func TestSharedReviewerInTmuxLive(t *testing.T) {
 		}
 		return f.Run(ws.Dir, git, "rev-parse", "HEAD") + "\n" + string(data)
 	}
-	startDir, err := reviewerStartDir(r.stateDir, issue)
+	startDir, err := ReviewerStartDir(r.stateDir, issue)
 	if err != nil {
 		t.Fatal(err)
 	}

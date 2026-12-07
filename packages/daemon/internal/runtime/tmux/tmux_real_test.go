@@ -983,7 +983,7 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	r := newRig(t)
 	ctx := testwait.Context(t)
 	spec := r.spec("LEGION-1", "LEGION-1", claim.RoleReviewer)
-	reviewerDir, err := reviewerStartDir(r.stateDir, spec.Issue)
+	reviewerDir, err := ReviewerStartDir(r.stateDir, spec.Issue)
 	if err != nil {
 		t.Fatal(err)
 	}

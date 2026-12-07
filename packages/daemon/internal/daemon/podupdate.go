@@ -772,7 +772,12 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 			// claim's process or the pod its launch waits on (groupDrift, podLocator), so a round only
 			// that wait opened ends here when this reading comes before the claim's next try records
 			// the pod again (launchUnfinished, its minute's retry); the sweep after that try reads the
-			// wait and opens the round again. The readings by issue (podlessBootReading,
+			// wait and opens the round again. A review's wait on its pod's image is in memory only
+			// too (reviewerPods' held delivery, a refused launch's AwaitsPod), and the pod has drift
+			// of runtime.DriftReviewerImage only while a review waits (waitingReviewDrift), so a round
+			// over a reviewer's image alone ends here where no review waits at this reading, whoever
+			// holds a claim of the reviewer, and the sweep after the review's next held delivery
+			// opens a round again. The readings by issue (podlessBootReading,
 			// bootReadingAtLaunch) read the pod for the role of every claim of the issue that has not
 			// retired (bootIssuePodDrift, groupRoles) and the slots its plan names (planSlotsDrift), so
 			// they keep such a round going while any claim of a role the pod lacks remains, or the plan
@@ -801,7 +806,8 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		// pod, so the round's read keeps a pod whose workspace holds work that origin does not hold
 		// (roundKeeps), and a decline of the pod may hold the round back (podKeepStands). A decline
 		// that cannot be read opens nothing at this sweep, since nobody has read whether it stands.
-		// The image-only path below also checks that the reviewer still has work to do.
+		// A round only a waiting review's image opens (waitingReviewDrift) is held back by the
+		// workspace check's decision below instead (reviewerImageKeepStands).
 		stands, err := s.podKeepStands(ctx, issue, pod, group, waitBegan(s.runtime, issue, pod, group, waiting), clock.now)
 		if err != nil {
 			if ctx.Err() == nil {
@@ -876,7 +882,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		s.log.Info(keptForWaitingLaunchLine, "issue", issue, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
 		return nil
 	}
-	if imageOnly && s.reviewerImageWaitHolds(ctx, issue, group, pod, round, clock.now) {
+	if imageOnly && s.reviewerImageKeepStands(ctx, issue, group, pod, clock.now) {
 		return nil
 	}
 	// A reviewer that waits on a pod below the contract floor opens it outside both limits
@@ -893,8 +899,39 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	return nil
 }
 
-// reviewerImageAloneOpensRound leaves another role's missing capability or breaking drift to
-// the ordinary sweep, even when the pod also runs an old reviewer image.
+// waitingReviewDrift is the reason a review that waits on pod, issue's pod, gives it: where the
+// runtime still says the issue's live pod is pod, at or above the contract floor and on another
+// worker image than the configured one (reviewerPods.pods, sandbox.PodContract.ReviewImage), and a
+// review waits on it (reviewerImageWaits), that pod's one reason of runtime.DriftReviewerImage. It
+// is the one statement of when the reviewer's image is drift of a pod: the runtime's read of a
+// pod's drift gives no reason of that kind, so the sweep's reading (groupDrift) and each reading of
+// a round found open at a boot (bootIssuePodDrift) hold one only while a review waits, as they
+// hold a waiting start's (waitingStartDrift), and runtime.DriftReasons.OpensRound needs no gate of
+// its own for it. A pod below the floor gets the floor's reason from the runtime in its place
+// (runtime.DriftFloor), as a reviewer's launch into it is refused for the floor first. A runtime
+// that runs no issue pods, another live pod or none, a pod on the configured image and a pod no
+// review waits on add none; the image is read first, from the runtime's stores, so only a pod on
+// another image costs the record reads of whether a review waits.
+func (s *supervision) waitingReviewDrift(ctx context.Context, issue string, group []supervise.Claim, pod string) runtime.DriftReasons {
+	if s.reviewerPods == nil || s.reviewerPods.pods == nil {
+		return nil
+	}
+	live, ok := s.reviewerPods.pods(issue)
+	if !ok || live.Pod != pod || live.ReviewImage.Kind == "" {
+		return nil
+	}
+	if _, below := s.reviewerPods.contracts.Below(live); below {
+		return nil
+	}
+	if !s.reviewerImageWaits(ctx, issue, group, pod, supervise.PodRound(pod)) {
+		return nil
+	}
+	return runtime.DriftReasons{live.ReviewImage}
+}
+
+// reviewerImageAloneOpensRound is whether a waiting review's reason (waitingReviewDrift) is the
+// one reason of reasons that opens a round. Another role's missing capability or breaking drift is
+// left to the ordinary sweep, even when the pod also runs an old reviewer image.
 func reviewerImageAloneOpensRound(reasons runtime.DriftReasons) bool {
 	found := false
 	for _, reason := range reasons {
@@ -907,12 +944,13 @@ func reviewerImageAloneOpensRound(reasons runtime.DriftReasons) bool {
 	return found
 }
 
-// reviewerImageWaitHolds keeps ordinary image maintenance behind a reviewer that still needs the
-// old pod. The workflow decides whether a pending task, a held message, or a launch is current.
-func (s *supervision) reviewerImageWaitHolds(ctx context.Context, issue string, group []supervise.Claim, pod, round string, now time.Time) bool {
-	if !s.reviewerImageWaits(ctx, issue, group, pod, round) {
-		return true
-	}
+// reviewerImageKeepStands is whether a workspace check's decision to keep pod, the issue's pod,
+// holds back at now the round that only a waiting review's reason would open
+// (reviewerImageAloneOpensRound): the decline still stands for pod (pods.IdleDecline.Stands), so a
+// round opened now would ask every role again and its read would find the same work. A later start
+// or turn of a claim ends the decline, and the next sweep opens the round. A decline that cannot be
+// read holds the round back, since nobody has read whether it stands.
+func (s *supervision) reviewerImageKeepStands(ctx context.Context, issue string, group []supervise.Claim, pod string, now time.Time) bool {
 	decline, err := s.supervisor.store.IdleDeclineOf(ctx, s.plan.project, issue)
 	if err != nil {
 		s.log.Warn("supervise: cannot read the decision to keep the old reviewer pod; no review round opens", "issue", issue, "pod", pod, "error", err)
@@ -921,10 +959,10 @@ func (s *supervision) reviewerImageWaitHolds(ctx context.Context, issue string, 
 	return decline.Stands(declineView(issue, pod, group), now)
 }
 
-// reviewerImageWaits is whether the image round has a live reviewer to serve. The remembered
-// delivery supplies the phase and run of a held message; a current pending task supplies its own.
-// Each is accepted only through the workflow's phase predicate. A launch already refused for this
-// pod is current until its start says otherwise.
+// reviewerImageWaits is whether a review waits on pod, whose round is round, with work its issue
+// still records. The remembered delivery supplies the phase and run of a held message; a current
+// pending task supplies its own. Each is accepted only through the workflow's phase predicate. A
+// launch already refused for this pod is current until its start says otherwise.
 func (s *supervision) reviewerImageWaits(ctx context.Context, issue string, group []supervise.Claim, pod, round string) bool {
 	for _, c := range group {
 		if c.Role == claim.RoleReviewer && awaitsRoundPod(c, round) && s.reviewerImageStartHolds(ctx, c) {
@@ -970,7 +1008,7 @@ func (s *supervision) reviewerImageTaskHolds(ctx context.Context, c supervise.Cl
 	}
 	holds, err := s.plan.phaseHolds(ctx, c, task)
 	if err != nil {
-		s.log.Warn("supervise: cannot read whether the reviewer's task still holds; no review round opens", "issue", c.Issue, "claim", c.Token, "error", err)
+		s.log.Warn("supervise: cannot read whether the reviewer's task still holds; no round opens or goes on for the reviewer's image", "issue", c.Issue, "claim", c.Token, "error", err)
 		return false
 	}
 	return holds
@@ -3101,7 +3139,9 @@ func (s *supervision) bootReadingAtLaunch(ctx context.Context, issue string, gro
 // (runtime.IssuePodDriftReader), with the drift the daemon decides itself, as the by-claim reading
 // adds it (groupDrift): a reason for each start of waiting, the starts that wait for the pod, of a
 // role the pod lacks or on a task's branch it cannot adopt (waitingStartDrift, of
-// runtime.DriftRoles, which a start waits on), a pod made below the workspace-merged-heads entry
+// runtime.DriftRoles, which a start waits on), a reason for a review that waits on the pod on
+// another image than the configured one (waitingReviewDrift, of runtime.DriftReviewerImage, which
+// the runtime's read never gives), a pod made below the workspace-merged-heads entry
 // whose issue's record names a merged head (mergedHeadsDrift, of runtime.DriftMergedHeads, which
 // breaks; a read of the heads that fails is the reading's error), and
 // the repository the pod was built from read against the repository the issue's record holds now
@@ -3123,6 +3163,7 @@ func (s *supervision) bootIssuePodDrift(ctx context.Context, reader runtime.Issu
 	}
 	reasons = reasons.Union(slotReasons...)
 	reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting)...)
+	reasons = reasons.Union(s.waitingReviewDrift(ctx, issue, group, pod)...)
 	merged, err := s.mergedHeadsDrift(ctx, issue, pod)
 	if err != nil {
 		return nil, err
@@ -4442,7 +4483,9 @@ type podDrift struct {
 // each reason with its kind, in the claims' own order and without repeats
 // (runtime.DriftReasons.Union), then a reason for each start of waiting, the starts that wait for
 // the issue's pod, of a role that pod lacks or on a task's branch it cannot adopt
-// (waitingStartDrift, a reason of runtime.DriftRoles), a reason for a pod made below the
+// (waitingStartDrift, a reason of runtime.DriftRoles), a reason for a review that waits on the pod
+// on another image than the configured one (waitingReviewDrift, a reason of
+// runtime.DriftReviewerImage, which PodDrift never gives), a reason for a pod made below the
 // workspace-merged-heads entry whose issue's record names a merged head (mergedHeadsDrift, a
 // reason of runtime.DriftMergedHeads, which breaks; a read of the heads that fails reads
 // podUnread),
@@ -4516,6 +4559,7 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 	}
 	reasons = reasons.Union(slotReasons...)
 	reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting)...)
+	reasons = reasons.Union(s.waitingReviewDrift(ctx, issue, group, pod)...)
 	merged, err := s.mergedHeadsDrift(ctx, issue, pod)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -4577,8 +4621,8 @@ func (s *supervision) startsWaitingForPod(ctx context.Context) (map[string][]rec
 
 // waitingStartDrift is every reason the starts of waiting, the starts that wait for issue's pod
 // (startsWaitingForPod), wait on pod (waitReasons), each of runtime.DriftRoles, the kind a start
-// waits on. It is one of the reasons the daemon decides itself (repositoryDrift and
-// mergedHeadsDrift are the others): such a start makes no claim, so no PodDrift of a claim reads
+// waits on. It is one of the reasons the daemon decides itself (waitingReviewDrift, repositoryDrift
+// and mergedHeadsDrift are the others): such a start makes no claim, so no PodDrift of a claim reads
 // the pod for its slot, its role or its task branch (the runtime reads a pod against the roles it
 // is read for, rolesDrift).
 // Its kind drains, since every role the pod was built with keeps working in it, and opens a round
@@ -4706,12 +4750,13 @@ func mergedHeadsReason(pod string, heads int) string {
 		pod, api.DaemonAPIWorkspaceMergedHeads(), heads)
 }
 
-// repositoryDrift is one of the reasons the runtime cannot state itself (waitingStartDrift and
-// mergedHeadsDrift are the others): the pod was built from one repository, and the issue's record
-// names another now, because Dispatch moved the issue and the daemon's record followed it
-// (record.Store.CorrectIssueRepository). The pod clones its repository into the issue's workspace
-// once, at its creation, and holds the gh directories and the token of that repository's owner for
-// its whole life, so the issue works the repository it has left until the pod is replaced.
+// repositoryDrift is one of the reasons the runtime cannot state itself (waitingStartDrift,
+// waitingReviewDrift and mergedHeadsDrift are the others): the pod was built from one repository,
+// and the issue's record names another now, because Dispatch moved the issue and the daemon's
+// record followed it (record.Store.CorrectIssueRepository). The pod clones its repository into the
+// issue's workspace once, at its creation, and holds the gh directories and the token of that
+// repository's owner for its whole life, so the issue works the repository it has left until the
+// pod is replaced.
 //
 // The two names are read by the one rule the daemon decides whether an issue has left a
 // repository by (repositories.left, ghrepo.Renames.Same): without regard to case, as GitHub

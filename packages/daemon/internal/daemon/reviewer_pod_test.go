@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -233,12 +234,37 @@ func TestAReviewerBelowTheFloorIsToldItsTaskAndItsHeldMessageOnlyInThePodThatRep
 	checkReviewWaitsForReplacement(t, contracts, below, reason, true)
 }
 
+// A reviewer on an old worker image waits for a paced round before its task and its held message.
+// The runtime's read of the pod gives its image, which drains (runtime.DriftImage), and nothing of
+// the reviewer's: the pod's contract carries the reviewer's reason (sandbox.PodContract.ReviewImage),
+// which the daemon gives the pod only while a review waits on it (waitingReviewDrift).
 func TestAReviewerOnAnOldImageWaitsForAPacedRoundBeforeItsTaskAndMessage(t *testing.T) {
 	t.Parallel()
 	contracts := sandboxContracts()
 	reason := runtime.DriftReason{Kind: runtime.DriftReviewerImage, Text: "reviewer needs the configured test image"}
 	pod := sandbox.PodContract{Pod: podUpdatePod, Recorded: strconv.Itoa(contracts.Floor), Present: true, ReviewImage: reason}
-	checkReviewWaitsForReplacement(t, contracts, pod, reason, false)
+	checkReviewWaitsForReplacement(t, contracts, pod, driftOf(runtime.DriftImage), false)
+}
+
+// holdReviewerLanding has the outbox's lane deliver a merge-forward landing of the issue's review
+// to its reviewer, whose pod runs another image than the configured one: the lane holds it,
+// routinely (reviewerPods.waits), and records it as the review that waits on the pod.
+func holdReviewerLanding(t *testing.T, rig *podUpdateRig) {
+	t.Helper()
+	reviewer := claim.RoleReviewer
+	message := record.MergeForwardMessage{Role: reviewer, Step: record.MergeForwardLanded, Head: "c0de", Landed: "d00d",
+		Base: "main", Phase: phase.Reviewing, PullRequest: 42, Why: record.ConflictCheckNotGreen}
+	row := mustOutboxRow(t, podUpdateIssue, message, rig.clock.Now())
+	held := heldMessage{issue: record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Repo: podUpdateRepo, Phase: phase.Reviewing},
+		phase: message.Phase, token: rig.tokens[reviewer], role: reviewer,
+		what: "the merge-forward landing of " + podUpdateIssue, message: message.Message(podUpdateIssue, podUpdateRepo),
+		attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered"}
+	if err := rig.lane.deliverHeld(rig.ctx, row, held); !errors.Is(err, wait.ErrWaiting) || !routineWait(err) {
+		t.Fatalf("the current merge-forward landing in the old-image pod = %v, want a routine wait", err)
+	}
+	if c := rig.claimOf(reviewer); c.Pending != nil {
+		t.Fatalf("the reviewer after the held landing has pending %+v, want no task", c.Pending)
+	}
 }
 
 // An image-only replacement is ordinary paced maintenance. It starts only for reviewer work the
@@ -255,7 +281,9 @@ func TestAnOldReviewerImageOpensOnlyForCurrentReviewerWork(t *testing.T) {
 			return scriptedPodContracts(oldPod, true)
 		}}, roles...)
 		rig.s.cfg.PodUpdateMaxOpenRounds, rig.s.cfg.PodUpdateRoundsPerMinute = new(1), new(1)
-		rig.driftsBy(reason)
+		// The runtime's read gives the pod's image alone, which drains; the reviewer's reason is
+		// the pod contract's, which the daemon gives only while a review waits (waitingReviewDrift).
+		rig.driftsBy(driftOf(runtime.DriftImage))
 		return rig
 	}
 	startReview := func(t *testing.T, rig *podUpdateRig) {
@@ -265,22 +293,6 @@ func TestAnOldReviewerImageOpensOnlyForCurrentReviewerWork(t *testing.T) {
 			Claim: rig.tokens[reviewer], Task: "Review the pull request at its head.", Phase: phase.Reviewing, Generation: 1,
 		})
 		rig.settle(reviewer)
-	}
-	holdMergeForwardLanding := func(t *testing.T, rig *podUpdateRig) {
-		t.Helper()
-		message := record.MergeForwardMessage{Role: reviewer, Step: record.MergeForwardLanded, Head: "c0de", Landed: "d00d",
-			Base: "main", Phase: phase.Reviewing, PullRequest: 42, Why: record.ConflictCheckNotGreen}
-		row := mustOutboxRow(t, podUpdateIssue, message, rig.clock.Now())
-		held := heldMessage{issue: record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Repo: podUpdateRepo, Phase: phase.Reviewing},
-			phase: message.Phase, token: rig.tokens[reviewer], role: reviewer,
-			what: "the merge-forward landing of " + podUpdateIssue, message: message.Message(podUpdateIssue, podUpdateRepo),
-			attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered"}
-		if err := rig.lane.deliverHeld(rig.ctx, row, held); !errors.Is(err, wait.ErrWaiting) || !routineWait(err) {
-			t.Fatalf("the current merge-forward landing in the old-image pod = %v, want a routine wait", err)
-		}
-		if c := rig.claimOf(reviewer); c.Pending != nil {
-			t.Fatalf("the reviewer after the held landing has pending %+v, want no task", c.Pending)
-		}
 	}
 
 	t.Run("a current review", func(t *testing.T) {
@@ -328,7 +340,7 @@ func TestAnOldReviewerImageOpensOnlyForCurrentReviewerWork(t *testing.T) {
 	t.Run("a current merge-forward landing without a pending task", func(t *testing.T) {
 		rig := imageRig(t, readyWorker(reviewer))
 		setPodUpdatePhase(t, rig, phase.Reviewing)
-		holdMergeForwardLanding(t, rig)
+		holdReviewerLanding(t, rig)
 		rig.tick()
 		rig.awaitPosted(reviewer)
 		if c := rig.claimOf(reviewer); c.UpdateRound != podUpdateRound {
@@ -338,7 +350,7 @@ func TestAnOldReviewerImageOpensOnlyForCurrentReviewerWork(t *testing.T) {
 	t.Run("a merge-forward landing the issue left", func(t *testing.T) {
 		rig := imageRig(t, readyWorker(reviewer))
 		setPodUpdatePhase(t, rig, phase.Reviewing)
-		holdMergeForwardLanding(t, rig)
+		holdReviewerLanding(t, rig)
 		setPodUpdatePhase(t, rig, phase.Implementing)
 		rig.tick()
 		rig.awaitPosted(reviewer)
@@ -385,7 +397,10 @@ func TestAnOldReviewerImageOpensOnlyForCurrentReviewerWork(t *testing.T) {
 	})
 }
 
-func checkReviewWaitsForReplacement(t *testing.T, contracts sandbox.Contracts, oldPod sandbox.PodContract, reason runtime.DriftReason, unpaced bool) {
+// checkReviewWaitsForReplacement holds a reviewer's task and held message in oldPod until the
+// pod's round replaces it, where drift is the reason the runtime's read gives oldPod: the floor's
+// for a pod below the floor, the image's, which drains, for a pod on another image.
+func checkReviewWaitsForReplacement(t *testing.T, contracts sandbox.Contracts, oldPod sandbox.PodContract, drift runtime.DriftReason, unpaced bool) {
 	t.Helper()
 	reviewer := claim.RoleReviewer
 	rig := newPodUpdateRigWith(t, podUpdateRigOptions{reviewerPods: func(rt *fake.Runtime) func(string) (sandbox.PodContract, bool) {
@@ -399,7 +414,7 @@ func checkReviewWaitsForReplacement(t *testing.T, contracts sandbox.Contracts, o
 	token := rig.tokens[reviewer]
 	setPodUpdatePhase(t, rig, phase.Reviewing)
 	rig.s.cfg.PodUpdateMaxOpenRounds, rig.s.cfg.PodUpdateRoundsPerMinute = new(0), new(0)
-	rig.driftsBy(reason)
+	rig.driftsBy(drift)
 	old := rig.workers[reviewer]
 	// The reviewer's process ends with its pod, as the Sandbox runtime's ReplacePod returns only
 	// once the pod is gone: its shim's connection goes with it.
@@ -493,5 +508,117 @@ func checkReviewWaitsForReplacement(t *testing.T, contracts sandbox.Contracts, o
 	}
 	if c := rig.claimOf(reviewer); podOf(c.Locator) != podUpdateReplacementPod {
 		t.Fatalf("the reviewer was told in pod %s, want the pod that replaced the old one, %s", podOf(c.Locator), podUpdateReplacementPod)
+	}
+}
+
+// A round found open at the boot over a reviewer's image alone ends at its first reading with no
+// replacement where no review waits on the pod, though a claim of the reviewer remains: the pod's
+// other roles keep working on its image, the runtime's read of the pod gives that image, which
+// drains, and the reviewer's reason is the daemon's (waitingReviewDrift), given only while a review
+// waits. So it ends at each of the three places such a round is first read: by claim
+// (reconcileIssuePodUpdate), by the issue where no claim records the pod (podlessBootReading), and
+// at a launch into the round's pod before the first sweep, which keeps the pod for that drift
+// (bootReadingAtLaunch) and leaves the round to that sweep to end. The control is the same boot
+// with a review that waits on the pod, a merge-forward landing the outbox's lane holds for the
+// reviewer (holdReviewerLanding): the round goes on, its reasons written again with the
+// reviewer's and with no mark of a drift that breaks.
+//
+// What the rig's runtime answers is the real Sandbox runtime's: its read, for the reviewer's claim,
+// of a pod an earlier release built on another worker image (issuePodDriftOf), and its reading of
+// that pod's contract (IssuePodContract). Before the daemon gave the reviewer's reason itself, that
+// read gave it for every pod whose roles read included the reviewer, and each place carried the
+// round on to its bound with no review waiting.
+func TestARoundOpenAtBootOverAnOldReviewerImageGoesOnOnlyWhileAReviewWaits(t *testing.T) {
+	t.Parallel()
+	reviewer := claim.RoleReviewer
+	olderImage := func(o *sandbox.Options) { o.Image = "ghcr.io/example/worker@sha256:" + strings.Repeat("b", 64) }
+	read, reader := issuePodDriftOf(t, olderImage, func(*sandbox.Options) {}, func(map[string]any) {}, reviewer)
+	live, ok := reader.IssuePodContract(podUpdateIssue)
+	if !ok || live.ReviewImage.Kind != runtime.DriftReviewerImage {
+		t.Fatalf("IssuePodContract(%s) = %+v, live %t; want the reviewer's reason for the pod on the older image, or the case proves nothing",
+			podUpdateIssue, live, ok)
+	}
+	// Without the reviewer's reason, which the read gave before the daemon gave it itself, the read
+	// must hold the pod's image and nothing that opens a round of its own.
+	others := slices.DeleteFunc(slices.Clone(read), func(r runtime.DriftReason) bool { return r.Kind == runtime.DriftReviewerImage })
+	if !slices.Contains(others.Kinds(), runtime.DriftImage) || others.OpensRound() {
+		t.Fatalf("PodDrift of the reviewer's claim in the pod on the older image = %+v, want the pod's image and nothing else that opens a round, or the case proves nothing", read)
+	}
+	t.Logf("PodDrift of the reviewer's claim: %+v", read)
+	// The terms of a round an earlier run of the daemon opened over the pod for a review that waited
+	// then, which records no mark of a drift that breaks, so its first reading since the boot
+	// decides it (keepsItsTermsAtBoot).
+	terms := others.Union(live.ReviewImage).String()
+	contract := sandbox.PodContract{Pod: podUpdatePod, Recorded: live.Recorded, Present: live.Present, ReviewImage: live.ReviewImage}
+	for _, place := range []struct {
+		name   string
+		member podUpdateRole
+		// read makes the round's first reading since the boot.
+		read func(*podUpdateRig)
+	}{
+		{name: "by claim", member: readyWorker(reviewer), read: func(r *podUpdateRig) { r.tick() }},
+		// The operator's suspension holds the pod (roundPodEnds), so no sweep replaces the pod by
+		// issue in the tick that reads the round.
+		{name: "by the issue", member: suspendedRole(reviewer, supervise.SuspendedByOperator), read: func(r *podUpdateRig) { r.tick() }},
+		{name: "at a launch", member: suspendedRole(reviewer, supervise.SuspendedByOperator), read: func(r *podUpdateRig) {
+			if _, err := r.s.roundPodEndsAtLaunch(r.ctx, r.tokens[reviewer], podUpdatePod); err != nil {
+				r.t.Fatalf("the launch's reading of the round: %v", err)
+			}
+		}},
+	} {
+		for _, waits := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, a review waits %t", place.name, waits), func(t *testing.T) {
+				t.Parallel()
+				member := place.member
+				member.round, member.reasons = podUpdateRound, terms
+				rig := newPodUpdateRigWith(t, podUpdateRigOptions{reviewerPods: func(*fake.Runtime) func(string) (sandbox.PodContract, bool) {
+					return scriptedPodContracts(contract, true)
+				}}, member)
+				rig.driftsBy(read...)
+				rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+				rig.rt.ScriptIssuePodDrift(podUpdateIssue, read...)
+				setPodUpdatePhase(t, rig, phase.Reviewing)
+				if waits {
+					holdReviewerLanding(t, rig)
+				}
+				place.read(rig)
+				rig.awaitPosted(reviewer)
+
+				kept := slices.ContainsFunc(rig.launchKeptBecause(reviewer), func(why string) bool { return strings.Contains(why, "keep working under") })
+				if waits {
+					if ended := loggedMessages(t, rig.logs.String(), roundEndsOverDrainingDriftLine); len(ended) > 0 || kept {
+						t.Errorf("the reading ended the round as one over drift that drains (%v) or kept the pod for it at the launch (%t), want the round to go on: a review waits",
+							ended, kept)
+					}
+					if c := rig.claimOf(reviewer); c.UpdateRound != podUpdateRound || c.UpdateReasons != terms || runtime.Breaks(c.UpdateReasons) {
+						t.Errorf("the reviewer records round %q for %q, want the open round %s kept, its reasons written again as %q, with no mark of a drift that breaks",
+							c.UpdateRound, c.UpdateReasons, podUpdateRound, terms)
+					}
+					if restated := loggedMessages(t, rig.logs.String(), restateRoundLine); len(restated) != 1 || restated[0]["reasons"] != terms {
+						t.Errorf("the reading wrote %v of the round's reasons, want them written again once as %q", restated, terms)
+					}
+					return
+				}
+				if place.name == "at a launch" {
+					if !kept {
+						t.Errorf("the launch kept the pod because %q, want it kept for drift its roles keep working under: no review waits",
+							rig.launchKeptBecause(reviewer))
+					}
+					// The launch leaves the round to the first sweep, which ends it.
+					rig.tick()
+					rig.awaitPosted(reviewer)
+				}
+				if c := rig.claimOf(reviewer); c.UpdateRound != "" {
+					t.Errorf("the reviewer records round %q for %q after the round's first reading since the boot, want it ended: no review waits on the pod",
+						c.UpdateRound, c.UpdateReasons)
+				}
+				if ended := loggedMessages(t, rig.logs.String(), roundEndsOverDrainingDriftLine); len(ended) != 1 {
+					t.Errorf("the sweeps wrote %d lines that end the round over drift that drains, want one", len(ended))
+				}
+				if replaced, byIssue := rig.replacements(), rig.issueReplacements(); len(replaced) != 0 || len(byIssue) != 0 {
+					t.Errorf("the pod was replaced %+v through a process and %+v by issue, want never: no review waits on it", replaced, byIssue)
+				}
+			})
+		}
 	}
 }

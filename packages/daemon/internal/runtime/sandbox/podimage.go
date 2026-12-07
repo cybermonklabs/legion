@@ -126,8 +126,10 @@ func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {
 // reviewerImageDrift is the reviewer's reason to wait for pod's replacement where a container of
 // pod runs an image other than the configured one (imageDrift), and none where every container
 // runs it. The configured image is the one image known to carry the verified review reader: the
-// paired worker-image pin is what proves it. Only the reviewer waits on this drift. The round
-// opens under the project's ordinary limits and keeps a pod that holds work.
+// paired worker-image pin is what proves it. Only the reviewer waits on this drift: a reviewer's
+// launch into a kept pod is refused with it (reviewerAwaitsReplacement), and the daemon reads it
+// (IssuePodContract) as drift of the pod only while a review waits on it (internal/daemon's
+// waitingReviewDrift), which PodDrift's read never gives.
 func (r *Runtime) reviewerImageDrift(pod *corev1.Pod) runtime.DriftReason {
 	image, other := imageDrift(pod, r.image)
 	if !other {

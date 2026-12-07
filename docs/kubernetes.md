@@ -6495,6 +6495,8 @@ For a pod at or above the floor on another image the line is `supervise: the iss
 A reviewer waiting below the floor exempts its round from the opening limits, not from a project pause.
 A changed worker image alone does not open a round until a review waits for it.
 That wait uses the ordinary opening limits.
+The daemon's restart forgets which reviews wait, until each held task or message is tried again.
+So the first reading after a restart ends an image-only round found open, with no replacement, where no review waits on the pod at that reading; the next held task or message opens a round again.
 A workspace check can keep the pod because it has unpushed work or because the check could not read the disk.
 The daemon opens no further image-only round while that decision stands, even if it has no recorded pod UID.
 A later role start, a live role's later turn or a due retry after an unread workspace lets the daemon check the workspace again.

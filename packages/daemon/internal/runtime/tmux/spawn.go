@@ -205,7 +205,7 @@ func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 
 // startDir is the directory spec's pane starts its agent in: issueDir, the directory its caller
 // found for every role but the reviewer, and for the reviewer its own directory under the state
-// directory (reviewerStartDir), made here, mode 0700. That directory holds no repository, so the
+// directory (ReviewerStartDir), made here, mode 0700. That directory holds no repository, so the
 // reviewer's Oh My Pi or Claude Code loads no project configuration, extension, hook, command or
 // MCP server of the issue workspace; the pane is still told the workspace as LEGION_WORKSPACE,
 // which its verified reader and its tools read by that path. A link or a file at that path is
@@ -214,7 +214,7 @@ func (r *Runtime) startDir(spec runtime.SpawnSpec, issueDir string) (string, err
 	if spec.Role != claim.RoleReviewer {
 		return issueDir, nil
 	}
-	dir, err := reviewerStartDir(r.stateDir, spec.Issue)
+	dir, err := ReviewerStartDir(r.stateDir, spec.Issue)
 	if err != nil {
 		return "", err
 	}
@@ -227,9 +227,12 @@ func (r *Runtime) startDir(spec runtime.SpawnSpec, issueDir string) (string, err
 	return dir, nil
 }
 
-// reviewerStartDir is the directory a reviewer's pane of issue starts in under the state directory
-// stateDir: `<state_dir>/reviewer/<issue>`. It reads and makes nothing.
-func reviewerStartDir(stateDir, issue string) (string, error) {
+// ReviewerStartDir is the directory a reviewer's pane of issue starts in under the state directory
+// stateDir: `<state_dir>/reviewer/<issue>`. It reads and makes nothing. It is the one place that
+// names the directory: startDir makes it for each reviewer's pane, and the daemon's removal of the
+// issue's workspace removes it with what the reviewer's agent wrote there (internal/daemon's
+// removeWorkspace, workspace.RemoveReviewerStartDir).
+func ReviewerStartDir(stateDir, issue string) (string, error) {
 	if issue == "" || issue != filepath.Base(issue) || issue == "." || issue == ".." {
 		return "", fmt.Errorf("the reviewer's start directory: issue %q is not one path element", issue)
 	}

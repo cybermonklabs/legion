@@ -1468,6 +1468,7 @@ Boot rewrites every store's credential helper to `legion git-credential`.
 
 The reviewer's pane starts in a directory of its own, `<state_dir>/reviewer/<issue>`, outside the issue workspace, so its agent loads no project configuration, extension, hook, command or MCP server of the workspace.
 `LEGION_WORKSPACE` still names the existing workspace. The reader uses its object store without making another clone or moving the checkout.
+The daemon removes the reviewer's start directory, with whatever the reviewer's agent wrote in it, when it removes the issue's workspace at the end of the tree's linger; it removes a link there as a link and never what the link names.
 A reviewer resumed through Oh My Pi uses `--resume-in-cwd`, first present in `v18.18.6-sami.20261203-024609`.
 This flag keeps the launch directory instead of the directory from the saved session.
 Before tmux opens such a pane, the daemon reads the configured Oh My Pi invocation's `--help` in the pane's environment and start directory.

@@ -547,18 +547,11 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 			drifted = drifted.Union(runtime.DriftReason{Kind: facet.kind, Text: facet.moved.String()})
 		}
 	}
-	// A reviewer's own facet: the verified reader only the configured worker image is known to
-	// carry (reviewerImageDrift), read where the roles read include the reviewer, so a pod that no
-	// reviewer works in is not replaced for it. A pod below the floor gives the floor's reason in its
-	// place, as a reviewer's launch into it is refused for the floor first
-	// (reviewerAwaitsReplacement).
-	floor, below := r.floorDrift(annotations)
-	if !below && slices.Contains(roles, claim.RoleReviewer) {
-		if reason := r.reviewerImageDrift(pod); reason.Kind != "" {
-			drifted = append(drifted, reason)
-		}
-	}
-	if below {
+	// A reviewer's own need, the configured worker image (reviewerImageDrift), is no facet of this
+	// read: the daemon gives a pod that reason only while a review waits on it (internal/daemon's
+	// waitingReviewDrift, from IssuePodContract), so no reading of a pod a reviewer merely holds a
+	// claim in opens or carries on a round for it.
+	if floor, below := r.floorDrift(annotations); below {
 		drifted = append(drifted, floor)
 	}
 	return drifted, nil
