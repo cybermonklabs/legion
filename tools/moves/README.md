@@ -83,7 +83,7 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
   Without `symbols_scope`, a key is rewritten at every match at a path boundary in every target, whichever module the text is about.
   With `"symbols_scope": "module"`, a key is rewritten only in text relative to the sources' module: the directory of the nearest `go.mod` at or above the sources.
   Source paths and import paths are rewritten everywhere as before; only the `symbols` keys are scoped.
-  A `.yaml` or `.yml` target is module-keyed when one of its top-level keys names a module directory, the root module's being `.`.
+  A `.yaml` or `.yml` target is module-keyed when one of its top-level keys names a module directory, the root module's being `.`; a top-level key is the text before the first `:` of a line that starts with no space, tab, `#` or line end, trimmed of spaces and of one pair of matching quotes.
   In a module-keyed file a key is rewritten only in the section of the sources' module, from its top-level key to the next top-level line; every other top-level section, whether its key names a module or not, and the lines above the first top-level key are left alone.
   A `#` comment line at column 0 ends no section: it stays in the section above it.
   In this legs file, a scoped map that moves `packages/envoy/internal/redact` to `packages/envoy/redact`, with `"symbols": {"internal/redact": "redact"}`, rewrites only the last line, the envoy section's, to `- redact`, and leaves the daemon section's line as it is:
@@ -99,12 +99,13 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
         - internal/redact
   ```
 
-  In every target, the module that owns a match decides whether the key is rewritten.
+  In every target, and in a module-keyed file only inside the sources' section, the module that owns a match decides whether the key is rewritten.
+  The path before the key is the run of ASCII letters, digits, `_`, `-`, `.` and `/` right before it; where that run is empty or does not end with `/`, no module owns the match, and otherwise its last `/` is dropped.
   Of the module directories and module paths (the path each `go.mod` names) that the path before the key passes through as whole segments, the longest owns the match, the sources' own module included; at equal lengths, whichever comes first in the tree's order owns it.
   The root's `.` never counts as a directory, but the root's module path counts.
-  The key is rewritten where the sources' module owns the match and left alone where another module owns it, and a key whose path passes through none of them stays in scope.
-  So a scoped envoy map leaves `internal/redact` alone in `'packages/daemon/internal/redact/**'`, in `packages/daemon/cmd/internal/redact` and in `github.com/sjawhar/legion/daemon/internal/redact`, and rewrites it in `packages/envoy/cmd/tools/internal/redact`, where `packages/envoy` is longer than `tools`, the `tools` module's directory.
-  With a root `go.mod` that names `github.com/org/repo`, which is longer than `packages/daemon`, a root-module map rewrites the key in `https://github.com/org/repo/blob/main/packages/daemon/internal/redact`; with a root module path shorter than `packages/daemon`, the daemon owns that match and the key there is left alone.
+  The key is left alone where another module owns the match, and rewritten where the sources' module owns it or no module does.
+  So in this repository, a scoped envoy map leaves `internal/redact` alone in `'packages/daemon/internal/redact/**'`, in `packages/daemon/cmd/internal/redact` and in `github.com/sjawhar/legion/daemon/internal/redact`, and rewrites it in `packages/envoy/cmd/tools/internal/redact`: of the module texts that path passes through, `packages/envoy` and `tools`, `packages/envoy` is the longer.
+  In a tree whose only `go.mod` files are a root one that names `github.com/org/repo` and `packages/daemon/go.mod` that names `github.com/org/repo/daemon`, a root-module map rewrites the key in `https://github.com/org/repo/blob/main/packages/daemon/internal/redact`, since `github.com/org/repo` is longer than `packages/daemon`; with a root module path shorter than `packages/daemon` there, the daemon owns that match and the key is left alone.
   A scoped map is refused (`symbols-scope`) where a source sits in no module, where its sources sit in two or more modules, and where a source is a module's root or its `go.mod`, since the map would move that `go.mod`.
   A `symbols_scope` other than `module`, or one on a map with no `symbols`, is refused.
   A build older than the field refuses a map that has it as an unknown field: build `legion-carry` from `main` ("Build `legion-carry`", above).

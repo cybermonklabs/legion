@@ -634,12 +634,13 @@ func (s *symbolScope) sections(content []byte) (sections [][2]int, keyed bool) {
 }
 
 // owner is the directory of the module whose text holds offset i of content, or "" where no
-// module's does. The path before the key is the run of name bytes, '/' and '.' right before i;
-// where that run is empty or does not end with '/', no module owns i, and otherwise its last '/'
-// is dropped. Of the module directories and module paths that the path before the key passes
-// through as whole segments, the longest owns the match, the sources' own module included; at
-// equal lengths, whichever comes first in the tree's order owns it. The root's "." never counts
-// as a directory, but the root's module path counts.
+// module's does. The path before the key is the run of ASCII letters, digits, '_', '-', '.' and
+// '/' right before it; where that run is empty or does not end with '/', no module owns the match,
+// and otherwise its last '/' is dropped. Of the module directories and module paths (the path each
+// go.mod names) that the path before the key passes through as whole segments, the longest owns
+// the match, the sources' own module included; at equal lengths, whichever comes first in the
+// tree's order owns it. The root's "." never counts as a directory, but the root's module path
+// counts.
 func (s *symbolScope) owner(content []byte, i int) string {
 	start := i
 	for start > 0 && (nameByte(content[start-1]) || content[start-1] == '/' || content[start-1] == '.') {

@@ -60,12 +60,14 @@ type Manifest struct {
 	// key in every one of its NonGoTargets wherever it starts and ends at a path boundary, as it
 	// rewrites a source path. With "symbols_scope": "module" it rewrites a key only in text
 	// relative to the module of the sources. A .yaml or .yml file is module-keyed where one of
-	// its top-level keys names a module directory ("." for the root module); in a module-keyed
-	// file a key is rewritten only in the section of the sources' module, and every other
-	// top-level section, whether its key names a module or not, and the lines above the first
-	// top-level key are left alone; a '#' comment line at column 0 ends no section and stays in
-	// the section above it. In any file, a key is rewritten only where the sources' module owns
-	// the match, as tools/moves/README.md, "The map", states the rule.
+	// its top-level keys (the text before the first ':' of a line that starts with no space, tab,
+	// '#' or line end, trimmed of spaces and of one pair of matching quotes) names a module
+	// directory ("." for the root module); in a module-keyed file a key is rewritten only in the
+	// section of the sources' module, and every other top-level section, whether its key names a
+	// module or not, and the lines above the first top-level key are left alone; a '#' comment
+	// line at column 0 ends no section and stays in the section above it. In any file, a key is
+	// left alone where another module owns the match, as tools/moves/README.md, "The map", states
+	// the rule.
 	Symbols map[string]string `json:"symbols,omitempty"`
 	// SymbolsScope is unset or "module" (ScopeModule), and set only beside Symbols. A build that
 	// predates the field refuses a map holding it as an unknown field.

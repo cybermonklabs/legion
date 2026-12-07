@@ -115,12 +115,13 @@ func envoyScopedMap() manifest.Manifest {
 // A map whose symbols are scoped to its module rewrites a symbols key only in that module's text:
 // in the legs file's envoy section and nowhere in its daemon section or header, under
 // packages/envoy and not under packages/daemon in a workflow's paths, and in a script where no
-// module's directory comes before it. A key whose path passes through the daemon's directory or
-// its module path as whole segments, and through no longer directory or module path of envoy's,
-// is the daemon's, wherever in the path they stand. In a file keyed by module directory, only the
-// envoy section is rewritten, its column-0 comment included, and neither a section whose key names
-// no module nor the lines above the first key. Its second application changes nothing. A
-// TypeScript file that the specifier pass reads is scoped the same way.
+// module's directory or module path comes before it. In this two-module tree, a key whose path
+// passes through the daemon's directory or its module path as whole segments, and through no
+// directory or module path of envoy's, is the daemon's, wherever in the path they stand. In a file
+// keyed by module directory, only the envoy section is rewritten, its column-0 comment included,
+// and neither a section whose key names no module nor the lines above the first key. Its second
+// application changes nothing. A TypeScript file that the specifier pass reads is scoped the same
+// way.
 func TestRenameScopesSymbolsToTheMovesModule(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
