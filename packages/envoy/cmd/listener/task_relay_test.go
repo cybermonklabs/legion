@@ -123,7 +123,7 @@ func createTaskBucket(t *testing.T, url string) (jetstream.JetStream, jetstream.
 	t.Helper()
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	js, err := jetstream.New(conn)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatalf("open JetStream as the daemon: %v", err)
 	}
@@ -814,7 +814,7 @@ func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 		session := startTaskStandInOn(t, conn, sessionID)
 		postListener(t, listener.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
 		postListener(t, listener.port, "/v1/roles/set", `{"session_id":"`+sessionID+`","role":"legion-infra-infra-2811-1-implementer"}`)
-		js, err := conn.JetStream()
+		js, err := conn.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatalf("open JetStream as the session's sender: %v", err)
 		}
@@ -936,7 +936,7 @@ func TestTaskRelayRelaysUnderTheListenersOwnGrant(t *testing.T) {
 	// The writer creates the bucket and writes the burst before the listener starts, so the relay's
 	// first read, and each read after it, delivers the whole burst. Each value of the burst is its
 	// task's encoding padded with JSON whitespace, which legiontasks.Decode reads as that task.
-	js, err := jetstream.New(connect("writer", writerSeed))
+	js, err := jetstream.New(connect("writer", writerSeed), testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatalf("open JetStream as the writer: %v", err)
 	}

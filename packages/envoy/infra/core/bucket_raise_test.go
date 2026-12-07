@@ -64,6 +64,8 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	refused, err := bus.Connect(cluster.URLs())
 	require.NoError(t, err)
 	t.Cleanup(refused.Close)
+	// Each send of the refused client's start waits 2 s: on the cluster the start sends again a
+	// request the members leave unanswered (bus.EnsureKeyValue), and the raise must end within 3 s.
 	refusedJS, err := refused.Conn.JetStream(natsgo.MaxWait(2 * time.Second))
 	require.NoError(t, err)
 	started := time.Now()
@@ -90,7 +92,9 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 
 // connectGranted connects to uri as the nkey user whose seed is seed, with JetStream requests that
 // wait up to maxWait, and returns the connection, its JetStream context, and the asynchronous
-// errors the server sends it, a permissions violation among them.
+// errors the server sends it, a permissions violation among them. maxWait bounds one send, as the
+// ten seconds of every production caller's context do: on a cluster a start sends again a request
+// the members leave unanswered (bus.EnsureKeyValue), which never draws an answer later.
 func connectGranted(t *testing.T, uri, seed string, maxWait time.Duration) (*natsgo.Conn, natsgo.JetStreamContext, <-chan error) {
 	t.Helper()
 	errs := make(chan error, 16)

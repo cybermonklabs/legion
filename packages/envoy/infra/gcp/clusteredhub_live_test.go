@@ -1239,6 +1239,8 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	// (b) A stream at three copies across a SIGKILL of its leader.
 	const r3, messages = "LIVE_R3", 1000
 	operator := connectHub(t, urls, r.keys.operatorSeed)
+	// Each create and read of the polls below (within) waits 2 s and is sent again: on the cluster
+	// whose stream leader this phase kills, a request the killed member held draws no answer.
 	js, err := operator.JetStream(natsgo.MaxWait(2 * time.Second))
 	require.NoError(t, err)
 	within(t, 30*time.Second, "the R3 stream is created", func() error {

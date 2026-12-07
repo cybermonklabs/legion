@@ -54,7 +54,7 @@ func rollWindowRig(t *testing.T, url, dial string) (*sessionConsumerRig, natsgo.
 	rig := newSessionConsumerRigOn(t, client, url)
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
@@ -422,7 +422,7 @@ func TestAFollowedTopicWhoseSecondFormOnlyANewerSubjectCapturesKeepsBothFormsInT
 	url := testnats.URL(t)
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}

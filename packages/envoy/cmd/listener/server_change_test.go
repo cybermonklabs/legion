@@ -230,6 +230,9 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 		t.Fatalf("connect the test's own client to the cluster: %v", err)
 	}
 	t.Cleanup(checks.Close)
+	// Each read waits 2 s for its answer: the soak stops and restarts the cluster's members, a
+	// request a stopped member held is never answered, and awaitConsumerDrained sends its read
+	// again every 500 ms until serverChangeRecovery rather than wait one out to the test's deadline.
 	js, err := checks.JetStream(natsgo.MaxWait(2 * time.Second))
 	if err != nil {
 		t.Fatalf("open JetStream on the test's own client: %v", err)

@@ -250,7 +250,7 @@ func TestAPrivateRenderAdmitsIntoEnvoy(t *testing.T) {
 				nc, err := connectWithServiceToken(t, url, "dispatch-token")
 				require.NoError(t, err, "the auth service did not admit Dispatch's service")
 				require.Equal(t, row.setting, testnats.ConnAccount(t, nc), "the hub placed the service in another account")
-				js, err := nc.JetStream(nats.MaxWait(5 * time.Second))
+				js, err := nc.JetStream(testnats.MaxWait(t))
 				require.NoError(t, err)
 
 				_, err = js.Publish("$KV."+bucket+"."+key, value)

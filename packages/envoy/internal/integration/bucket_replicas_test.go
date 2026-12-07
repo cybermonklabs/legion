@@ -26,6 +26,10 @@ func TestEveryBucketIsCreatedAtThreeCopiesOnAThreeCopyDeployment(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	conn := testnats.Connect(t, cluster.URL())
 	t.Cleanup(conn.Close)
+	// The wait is the ten seconds every production caller opens its context with
+	// (bus.RequestTimeout), a bound of one send: on the three-member cluster the redelivery state's
+	// start sends again a request the members leave unanswered (bus.EnsureKeyValue), which never
+	// draws an answer later, so a send that waited for the test's deadline would hold it that long.
 	js, err := conn.JetStream(natsgo.MaxWait(10 * time.Second))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)

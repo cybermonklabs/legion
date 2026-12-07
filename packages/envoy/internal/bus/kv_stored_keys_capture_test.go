@@ -61,6 +61,8 @@ func TestCaptureStreamInfoAnswers(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
+	// The start's wait is the deployment's (RequestTimeout), a bound of one send: on the cluster a
+	// request the members leave unanswered is sent again (EnsureKeyValue) and never answered later.
 	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)

@@ -51,7 +51,7 @@ func TestAnInterestWriteOverACopiedMarkerLandsOnOneRetryFromTheLeader(t *testing
 	t.Cleanup(cleanup)
 	reg := openRegistry(t, conn)
 	ctx := context.Background()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}

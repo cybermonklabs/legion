@@ -22,6 +22,10 @@ func TestALostConditionalWriteOnAReplicatedBucketIsTheStoresAnswer(t *testing.T)
 	cluster := testnats.StartCluster(t, 3)
 	conn := testnats.Connect(t, cluster.Servers[0].URL())
 	t.Cleanup(conn.Close)
+	// The wait is the ten seconds every production caller opens its context with
+	// (bus.RequestTimeout), a bound of one send: on the three-member cluster EnsureKeyValue sends
+	// again a lookup or a create the members leave unanswered, which never draws an answer later,
+	// so a send that waited for the test's deadline would hold the start that long.
 	js, err := conn.JetStream(nats.MaxWait(bus.RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)

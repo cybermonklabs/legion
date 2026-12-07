@@ -52,7 +52,7 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 	fake := clocktest.New(start)
 	client, hold := heldHandshakeClient(t, WithClock(fake))
 	conn := client.Connection()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}

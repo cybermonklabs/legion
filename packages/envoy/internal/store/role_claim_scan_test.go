@@ -535,7 +535,7 @@ func startRoleScanServer(t *testing.T, entries []roleEntry) roleScanServer {
 	_, uri := testnats.Start(t)
 	conn := testnats.Connect(t, uri)
 	defer conn.Close()
-	js, err := conn.JetStream(natsgo.PublishAsyncMaxPending(1024))
+	js, err := conn.JetStream(natsgo.PublishAsyncMaxPending(1024), testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

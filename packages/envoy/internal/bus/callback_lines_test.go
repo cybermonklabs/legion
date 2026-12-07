@@ -85,7 +85,7 @@ func TestALostRequestFailsAtTheReconnectWhileEveryConnectionLineIsHeld(t *testin
 		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream through the relay: %v", err)
 	}

@@ -21,7 +21,9 @@ const catchupBucket = "envoy_catchup_test"
 
 // memberJetStream is a JetStream context on member i of cluster alone, as a program of the
 // deployment that connected to that member holds: every request a start makes goes to that one
-// member, so a member that has not applied a create answers for it.
+// member, so a member that has not applied a create answers for it. Its wait is the deployment's
+// (RequestTimeout), a bound of one send: a start sends again a request the member leaves
+// unanswered (EnsureKeyValue), which never draws an answer later.
 func memberJetStream(t *testing.T, cluster *testnats.Cluster, i int) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	conn := testnats.Connect(t, cluster.Servers[i].URL())
