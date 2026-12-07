@@ -10,7 +10,9 @@
 //	bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file>
 //	                  --base <commit> --registry-mode <head|merged-range>
 //	                  [--event-name <event>] [--event-path <payload>]
-//	                  [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]
+//	                  [--dispatch-mode <mode>] [--requested-job <job>] [--replaces-plan <file>]
+//	                  [--two-builds-previous <commit or tag>] [--github-output <file>]
+//	                  [--root <checkout>] [--bazel <command>]
 //	bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir>
 //	                  --results <dir> --cache <dir> [--disk-cache <dir>] [--audit]
 //	                  [--root <checkout>] [--bazel <command>]
@@ -21,21 +23,62 @@
 //
 // # plan
 //
-// plan reads the configuration file (.github/ci/configurations.json), applies its held-back suite
-// policy, queries each nonempty configuration and writes the shard plan and each query's timing.
-// Each configuration's query is tests() of its targets for a test configuration, and its targets
-// themselves for a build configuration. A target tagged manual is left out unless a pattern of its
+// plan reads the configuration file (.github/ci/configurations.json), applies the run's policy,
+// queries each configuration that keeps a pattern set and writes the shard plan and each query's
+// timing. Each configuration's query is tests() of its targets for a test configuration, and its
+// targets themselves for a build configuration, of the pattern sets the run plans, each set whole
+// with its own subtractions. A target tagged manual is left out unless a pattern of its
 // configuration names it, as bazel test and bazel build leave out a manual target a wildcard
 // matches and run one a pattern names: so the compile-only targets, which `bazel build //...` and
 // `bazel test //...` leave out, compile in the build configuration that names them, and a manual
 // check runs in the configuration that names it and in none whose wildcard alone matches it. A
-// configuration whose query gives no target fails the run.
-// With --event-name=pull_request, the payload's lane:<suffix> labels enable only their suites;
-// the other held-back pattern sets are omitted before querying. A pull_request_review must be a
-// trusted approval of a non-draft large-pr (the existing large-pr-lanes.yaml gate); it requests
-// all targets. Merge groups, schedules, dispatches and local plans with no event name request all
-// targets. The event and payload are explicit flags: no changed path selects a target. Run policy
-// changes membership alone, never the flags or tagged filter of a target that remains requested.
+// configuration whose query gives no target fails the run, but in a request and the release
+// comparison (below). The log names each configuration's planned pattern sets by their from.
+//
+// Run policy changes membership alone, never the flags or tagged filter of a target that remains
+// requested: a tag's filter is read from all of its configuration's patterns, whichever sets the
+// run plans. With --event-name=pull_request each pattern set of a source job held_back_suites
+// names is omitted before querying, whatever labels the payload carries: no lane:<suffix>, full-ci
+// or large-pr label enables one, and the log names for each omitted set the request of its source
+// at the pull request's head that plans it. A pull_request_review must be a trusted approval of a
+// non-draft large-pr (the existing large-pr-lanes.yaml gate); it requests all targets. Merge
+// groups, schedules and local plans with no event name request all targets and read no label. The
+// event and payload are explicit flags: no changed path selects a target.
+//
+// A workflow_dispatch requires --dispatch-mode, the normalized mode the changes job's admission
+// (.github/scripts/ci-request.sh) or replacement selector (.github/scripts/ci-replacement.sh)
+// published, in lower case. Any other event, and a local plan with no event, refuse it,
+// --requested-job and --replaces-plan, so a local plan reads no GitHub variable and keeps its full
+// plan. Each refusal of a flag is before any query and writes no plan.
+//
+//	all          every target (a dispatch of main); --requested-job is refused.
+//	request      only the pattern sets of the source job --requested-job names, a held-back one
+//	             too, in each configuration that holds one; a job no pattern set's from names and
+//	             --two-builds-previous are refused.
+//	release      the release comparison: only the pattern sets of dispatch-two-builds and lint,
+//	             with the previous build --two-builds-previous names, which it requires;
+//	             --requested-job is refused.
+//	replacement  the lost unit --requested-job names of the run whose plan --replaces-plan names,
+//	             with its label files beside it as the shard-plan artifact holds them: for
+//	             shard:<entry>, browser:<entry> or lint:<entry>, that plan with that entry alone,
+//	             exactly as it was, and no query; for browser-report and priority-conflicts, that
+//	             plan with no entry; for changes, which takes no --replaces-plan, every target. The
+//	             replaced plan must be of this run's head, base and registry mode and hold the
+//	             entry, or the replacement is refused (exit 1, no plan). --two-builds-previous is
+//	             refused.
+//	deep         no query and no entry: the empty plan of the head, base and registry mode,
+//	             whatever job the dispatch names.
+//	refused      the same.
+//
+// In a request and the release comparison, a configuration whose planned sets give no target to
+// run plans no entry and fails nothing: a full run's query of the whole configuration is the one
+// that must give a target. A request whose queries all succeed and give no target to run (only
+// manual targets no pattern names, or none) is the planner's refusal, not a failure: the run
+// writes the empty plan of its head, base and registry mode, publishes the refusal (below),
+// naming them and the job, and exits 0. A query that fails, and a tagged filter that cannot be
+// read, still fail the run. A release comparison that gives no target fails. The Dispatch
+// compatibility evidence (dispatch_admission, below) is complete in each run that queries,
+// whatever the run plans.
 //
 // The shard configurations' labels of one architecture, as (label, configuration) pairs sorted by
 // label, are split over that architecture's shard entries (--shards-x64 x86-64 ones, --shards-arm64
@@ -43,6 +86,27 @@
 // bazel/bazel-select.sh's leg verb splits a unit's labels over its legs; an entry with no label is
 // left out. Each browser configuration goes whole to its browser job (alone, multiprocess,
 // embedder, visual), and each lint configuration to the lint job.
+//
+// A request's entries are request_<source job>_<configuration>_<n>, each the one group of one
+// configuration: a shard configuration's own labels, sorted, each once, split over its
+// architecture's shard entries in contiguous runs as above, n counting the runs from 1 in decimal
+// with no padding, an empty run left out; a browser or lint configuration whole, as n 1. So no
+// other configuration, source, head or run changes a requested entry's name or labels. Requested
+// shard entries are in the order of their architectures, then of their configurations' names, and
+// requested browser entries in their browser jobs' order, then of their configurations' names.
+//
+// With --github-output, plan appends to that file ($GITHUB_OUTPUT), in GitHub's file-command
+// format, the scheduling outputs of the plan it wrote, each once and all read from that plan:
+// shard, browser and lint, each the JSON array of its matrix's entries' entry, architecture and
+// runs_on in the plan's order, [] for none; the six _planned outputs, true or false, each the
+// start of one job of ci.yaml, which shard, browser and lint are exactly where their matrix holds
+// an entry, browser_report where the plan holds a browser entry or a shard group of a
+// configuration report-skips counts and for a replacement of browser-report, and
+// priority_conflicts and pr_title on every event but a workflow_dispatch and on a dispatch of
+// all, priority_conflicts also for the release comparison and a replacement of
+// priority-conflicts or changes; and, as delimited text, dispatch_mode, requested_job and
+// refusal, which is empty but for a request's refusal. A run that fails writes none of them.
+// They are not in the shard plan, whose shape is below.
 //
 // The base commit of a base-reading check is the commit --base names: the one
 // .github/scripts/edited-migrations-base.sh printed in the changes job, whose header gives the rule
@@ -67,7 +131,9 @@
 // # The configuration file
 //
 // One JSON object, {"about": "<text>", "held_back_suites": {"<source job>": "<lane suffix>"},
-// "configurations": [<configuration>, ...]}, each configuration:
+// "configurations": [<configuration>, ...]}. held_back_suites names the source jobs an ordinary
+// pull request holds back (above); each value is the source's old lane label suffix, which the
+// file keeps and no label enables. Each configuration:
 //
 //	{
 //	  "name": "arm64-race-1800",   lower-case letters, digits and dashes, unique
@@ -115,11 +181,14 @@
 // source-file and build-file dependency closure, including the module definition and lock that
 // define external repositories. It selects no CI work and proves no test passed. In these plans,
 // two_builds_previous records the effective previous build, from the dispatch input or the
-// checkout's pin. Older plans omit it unless --two-builds-previous was given. Each entry is one
-// job of a matrix:
+// checkout's pin. Older plans omit it unless --two-builds-previous was given. The plan of a
+// replacement of a unit but changes keeps both as the replaced plan has them, and the empty plan
+// of a deep or refused dispatch or of a request's refusal holds neither. Each entry is one job of
+// a matrix:
 //
 //	{
-//	  "entry": "x86-64-1",         x86-64-<n> or arm64-<n> for a shard, the browser job's name, or lint
+//	  "entry": "x86-64-1",         x86-64-<n> or arm64-<n> for a shard, the browser job's name, or
+//	                               lint; request_<job>_<configuration>_<n> in a request
 //	  "architecture": "x86-64",
 //	  "runs_on": "ubuntu-24.04",   the runner label: ubuntu-24.04 for x86-64, ubuntu-24.04-arm for arm64
 //	  "groups": [{
@@ -220,9 +289,10 @@
 // `bazel run`, the go of the Go SDK Bazel fetched. The counter's jq is the runner's, which
 // setup-bazel's LEGION_RUNNER_TOOLS fingerprints.
 //
-// Exit codes: 0 done; 1 a refusal, a failure of git, the query, the download or a write, a group's
-// Bazel command that failed, or a report-skips report that failed; 2 a usage or configuration file
-// error.
+// Exit codes: 0 done, a request's refusal for no target to run among them; 1 a refusal (a refused
+// replacement among them), a failure of git, the query, the download or a write, a group's Bazel
+// command that failed, or a report-skips report that failed; 2 a usage or configuration file
+// error, a dispatch flag its event or mode refuses and a request of no source job among them.
 package main
 
 import (
@@ -252,7 +322,7 @@ type deps struct {
 	retryWait time.Duration
 }
 
-const usage = "usage: bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file> --base <commit> --registry-mode <head|merged-range> [--event-name <event>] [--event-path <payload>] [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
+const usage = "usage: bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file> --base <commit> --registry-mode <head|merged-range> [--event-name <event>] [--event-path <payload>] [--dispatch-mode <all|request|release|replacement|deep|refused>] [--requested-job <job>] [--replaces-plan <file>] [--two-builds-previous <commit or tag>] [--github-output <file>] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> --results <dir> --cache <dir> [--disk-cache <dir>] [--audit] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards tagged-tests --tag <tag> [--root <checkout>] <target or directory>...\n" +
 	"       bazel-shards report-skips --plan <file> --configurations <file> --results <dir> [--root <checkout>]\n"

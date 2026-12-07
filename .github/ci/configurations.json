@@ -1,8 +1,9 @@
 {
-  "about": "The configurations of ci.yaml's build and test jobs: each target keeps its flags and runner architecture in every run that requests it. held_back_suites maps the sixteen slow suites' source job names to their lane label suffixes; ordinary pull requests omit their pattern sets unless that lane is enabled. tools/bazelci/cmd/bazel-shards's package doc defines the fields.",
+  "about": "The configurations of ci.yaml's build and test jobs: each target keeps its flags and runner architecture in every run that requests it. held_back_suites names the held-back sources by source job: the slow suites and the embedder preview (dispatch-browser-pr). An ordinary pull request omits their pattern sets whatever labels it carries, and a request of one source at the pull request's head plans that source's sets. Each value is the source's old lane label suffix, which no label enables. tools/bazelci/cmd/bazel-shards's package doc defines the fields.",
   "held_back_suites": {
     "daemon-go": "daemon_go_tests",
     "dispatch-browser": "dispatch_browser",
+    "dispatch-browser-pr": "dispatch_browser_pr",
     "dispatch-memory": "dispatch_memory",
     "dispatch-multiprocess": "dispatch_multiprocess",
     "dispatch-two-builds": "dispatch_two_builds",

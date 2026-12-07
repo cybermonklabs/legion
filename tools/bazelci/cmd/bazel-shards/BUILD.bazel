@@ -7,6 +7,7 @@ go_library(
         "config.go",
         "git.go",
         "main.go",
+        "outputs.go",
         "plan.go",
         "policy.go",
         "query.go",
