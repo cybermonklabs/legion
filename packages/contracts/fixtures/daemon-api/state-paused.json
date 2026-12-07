@@ -103,7 +103,8 @@
       "cap": 7,
       "p0": 1,
       "working": {
-        "count": 3
+        "count": 3,
+        "oldest": "2126-09-22T09:12:00Z"
       },
       "stopped": {
         "count": 3,
@@ -129,7 +130,7 @@
         "count": 6,
         "first": "LEGION-211"
       },
-      "line": "slots: 8 of 7 in use (1 P0): 3 working, 3 stopped (oldest 2126-09-22T08:40Z), 0 person, 0 issue, 2 idle (oldest 2126-09-22T07:58Z). Started work without a slot: 0 wait only for a slot, 0 in all. 6 holders rank below LEGION-211, which waits for a slot."
+      "line": "slots: 8 of 7 in use (1 P0): 3 working (oldest 2126-09-22T09:12Z), 3 stopped (oldest 2126-09-22T08:40Z), 0 person, 0 issue, 2 idle (oldest 2126-09-22T07:58Z). Started work without a slot: 0 wait only for a slot, 0 in all. 6 holders rank below LEGION-211, which waits for a slot."
     }
   },
   "issues": {
@@ -991,7 +992,8 @@
       "slot": {
         "index": 4,
         "admittedAt": "2126-09-19T10:27:44Z",
-        "state": "working"
+        "state": "working",
+        "since": "2126-09-22T09:12:00Z"
       },
       "why": {
         "state": "claim_stopped",
