@@ -5,9 +5,10 @@ another tag included, since it runs in some lane), calls `t.Parallel()` as its f
 says on its first line, in a `// Not parallel:` comment, why it cannot:
 
 - in `packages/envoy`: `internal/dispatch/api`, `internal/dispatch/docs`, `internal/bus`,
-  `cmd/listener`, the broker's `internal/cipher/requests`, `internal/cipher/api`, `cmd/cipherd`
-  and `internal/cipher/natscallout`, the agent-secrets client's `internal/cipherclient`, the
-  agent-secrets helper's `internal/cipher/helper`, and the 20 smaller packages of "[A test in
+  `cmd/listener`, the broker's `internal/cipher/requests`, `internal/cipher/api`,
+  `internal/cipher/oauth`, `cmd/cipherd` and `internal/cipher/natscallout`, the agent-secrets
+  client's `internal/cipherclient`, the agent-secrets helper's `internal/cipher/helper`, and the
+  20 smaller packages of "[A test in
   Dispatch's smaller packages runs beside the others](a-test-in-dispatchs-smaller-packages-runs-beside-the-others.md#a-test-in-dispatchs-smaller-packages-runs-beside-the-others)" below, with `internal/dispatch/refs` and
   `internal/dispatch/store`;
 
