@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -382,7 +383,7 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 func TestConcurrentSendsUnderOneKeyMakeOneMessage(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
+	_, database, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
 	served.requestKeyLease = pastTheRun
 	ctx := context.Background()
 	holder, err := database.Pool.Begin(ctx)
@@ -395,15 +396,25 @@ func TestConcurrentSendsUnderOneKeyMakeOneMessage(t *testing.T) {
 	}
 
 	const senders = 16
+	// Each sender runs on a server of its own whose store is one connection (oneConnectionServer),
+	// with the key's lease past the run as the test server's, so every one of them reaches the
+	// key's insert, and the wait below watches those sixteen backends alone
+	// (storetest.WaitForEachQueuedBehind): no other session queued behind the holder is taken for
+	// a sender.
+	handlers := make([]http.Handler, senders)
+	senderPIDs := make([]uint32, senders)
+	for index := range senders {
+		var sender *server
+		handlers[index], sender, senderPIDs[index] = oneConnectionServer(t, deps)
+		sender.requestKeyLease = served.requestKeyLease
+	}
 	responses := make(chan *httptest.ResponseRecorder, senders)
-	for range senders {
+	for _, handler := range handlers {
 		go func() {
 			responses <- postAgentMessageKeyed(t, handler, "s1", map[string]any{"body": "Status?", "delivery": "btw"}, "alice", "race")
 		}()
 	}
-	// Sixteen connections, less the holder's: every request that got one waits at the insert, and
-	// the last waits for a connection.
-	waitForDatabaseLocks(t, holder, senders-1)
+	storetest.WaitForEachQueuedBehind(t, holder, senderPIDs...)
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("release the key table: %v", err)
 	}

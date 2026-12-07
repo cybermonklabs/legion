@@ -102,7 +102,16 @@ func splitSearchStatementsAtACut(t *testing.T, meaning, keyword time.Duration) {
 // neither those writes nor the server's own shutdown queue behind it.
 func holdMeaningStatements(t *testing.T, database *store.Store) (release func()) {
 	t.Helper()
-	return holdLock(t, database, "lock table embeddings in access exclusive mode")
+	_, release = heldMeaningStatements(t, database)
+	return release
+}
+
+// heldMeaningStatements is holdMeaningStatements answering also the transaction that holds the
+// lock, so a test watches the meaning statement's own backend queue behind it
+// (storetest.WaitForQueuedBehind) rather than count every session waiting on embeddings.
+func heldMeaningStatements(t *testing.T, database *store.Store) (pgx.Tx, func()) {
+	t.Helper()
+	return holdLockTx(t, database, "lock table embeddings in access exclusive mode")
 }
 
 // holdKeywordStatements is holdMeaningStatements for the keyword statement: it locks messages,
@@ -115,7 +124,16 @@ func holdMeaningStatements(t *testing.T, database *store.Store) (release func())
 // it.
 func holdKeywordStatements(t *testing.T, database *store.Store) (release func()) {
 	t.Helper()
-	return holdLock(t, database, "lock table messages in access exclusive mode")
+	_, release = heldKeywordStatements(t, database)
+	return release
+}
+
+// heldKeywordStatements is holdKeywordStatements answering also the transaction that holds the
+// lock, so a test watches the keyword statement's own backend queue behind it
+// (storetest.WaitForQueuedBehind) rather than count every session waiting on messages.
+func heldKeywordStatements(t *testing.T, database *store.Store) (pgx.Tx, func()) {
+	t.Helper()
+	return holdLockTx(t, database, "lock table messages in access exclusive mode")
 }
 
 // A meaning query's transaction carries the server's own bound, read from the transaction itself

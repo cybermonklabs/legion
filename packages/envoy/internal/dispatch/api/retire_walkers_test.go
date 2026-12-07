@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // Test round 6 of this change: no writer that walks an issue's documents writes into a retired one.
@@ -213,7 +214,9 @@ func TestACommentsMarkOnARetiredDecisionsDocumentIsRefusedAsDecisionsAreNodes(t 
 // RunIssueAskRepair), so no retirement commits between the two on a route; here the write runs in
 // a transaction that took no lock before it. The retirement of notes.md holds the issue's owner
 // lock, uncommitted, while the write reads its list, which finds notes.md standing, and commits
-// once the write waits on that lock. The write answers no error and gives notes.md no version.
+// once the write waits on that lock. The write answers no error and gives notes.md no version. The
+// write runs on a connection of its own, so the wait watches its backend alone queue behind the
+// retirement (storetest.WaitForQueuedBehind).
 func TestAnAskStateWriteSkipsADocumentRetiredAfterItsListWasRead(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -234,10 +237,11 @@ func TestAnAskStateWriteSkipsADocumentRetiredAfterItsListWasRead(t *testing.T) {
 	if _, err := docs.RetireDocument(ctx, retirement, notes.ID, alice, "The test retires it."); err != nil {
 		t.Fatalf("retire %s: %v", notes.ID, err)
 	}
+	writing, writePID := oneConnectionOf(t, database)
 	written := make(chan error, 1)
 	go func() {
 		written <- func() error {
-			tx, err := database.Pool.Begin(ctx)
+			tx, err := writing.Pool.Begin(ctx)
 			if err != nil {
 				return err
 			}
@@ -250,7 +254,9 @@ func TestAnAskStateWriteSkipsADocumentRetiredAfterItsListWasRead(t *testing.T) {
 			return ledger.Commit(ctx)
 		}()
 	}()
-	waitForDatabaseLocks(t, retirement, 1)
+	if err, early := storetest.WaitForQueuedBehind(t, retirement, writePID, written); early {
+		t.Fatalf("the ask-state write answered (%v) before it queued behind the retirement's owner lock", err)
+	}
 	if err := retirement.Commit(ctx); err != nil {
 		t.Fatalf("commit the retirement: %v", err)
 	}

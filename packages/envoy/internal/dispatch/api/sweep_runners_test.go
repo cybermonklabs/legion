@@ -94,14 +94,18 @@ func runSweep(t *testing.T, run func(ctx context.Context)) {
 // own to see both arrive. Once it lets go, one pass judges the page and advances the cursor, and
 // the other, which was waiting on the row, reads the cursor that pass advanced and finds its page
 // empty: one judging pass across the two, and both make progress rather than one giving its pass
-// up to the other's.
+// up to the other's. Each runner's pool names its connections (application_name), so the wait
+// for the two passes counts each runner's own backends queued behind the held cursor
+// (storetest.LockWaitersFrom), and no other session queued there is taken for a runner's pass.
 func TestTwoSuggestionSweepRunnersNeverJudgeOnePageTwiceAndBothPass(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	second := storetest.SecondProcess(t, database)
-	firstPool, firstStatements := recordedPool(t, database)
-	secondPool, secondStatements := recordedPool(t, second)
+	const firstRunner, secondRunner = "first suggestion sweep runner", "second suggestion sweep runner"
+	firstStatements, secondStatements := &storetest.StatementRecorder{}, &storetest.StatementRecorder{}
+	firstPool := storetest.Traced(t, database.Pool, firstStatements, map[string]string{"application_name": firstRunner})
+	secondPool := storetest.Traced(t, second.Pool, secondStatements, map[string]string{"application_name": secondRunner})
 	recorded := func() []string {
 		return append(firstStatements.Statements(), secondStatements.Statements()...)
 	}
@@ -121,7 +125,17 @@ func TestTwoSuggestionSweepRunnersNeverJudgeOnePageTwiceAndBothPass(t *testing.T
 	runSweep(t, func(ctx context.Context) {
 		runSuggestionOutcomeSweep(ctx, secondPool, sweepHorizon(secondPool), nil, sweepRunnerSchedule)
 	})
-	storetest.WaitForLockWaiters(t, gate, 2)
+	testwait.Until(t, "each runner's pass to queue behind the held cursor (the backends of each runner queued)", func() ([2]int, bool) {
+		var queued [2]int
+		for index, runner := range []string{firstRunner, secondRunner} {
+			count, err := storetest.LockWaitersFrom(ctx, gate, runner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			queued[index] = count
+		}
+		return queued, queued[0] > 0 && queued[1] > 0
+	})
 	if err := gate.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the cursor: %v", err)
 	}

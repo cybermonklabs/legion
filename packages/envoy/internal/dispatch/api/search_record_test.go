@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1620,7 +1621,7 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 // answered keeps in its record what runSearch answered, though its own answer, a 500, is no page.
 func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 	// Not parallel: it shortens the package variable searchStatementBound (endSearchStatementsAt).
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
 	createInteractionIssue(t, handler, "STATUS", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	requireRecord := func(t *testing.T, words, status string, httpStatus int) storedSearchRecord {
 		t.Helper()
@@ -1737,18 +1738,26 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 
 	t.Run("a client that went away", func(t *testing.T) {
 		const agent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15"
-		release := holdKeywordStatements(t, database)
+		// The search runs on a server of its own whose store is one connection, opened before the
+		// lock so that its pool closes after the lock's release, and the wait watches that backend
+		// alone queue behind the lock on messages (storetest.WaitForQueuedBehind): no other session
+		// waiting on a lock is taken for it.
+		searchHandler, searching, searchPID := oneConnectionServer(t, deps)
+		holder, release := heldKeywordStatements(t, database)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		answered := make(chan *httptest.ResponseRecorder, 1)
 		request := searchAs(keywords("lighthouse dawn"), "alice", agent).WithContext(ctx)
 		before := time.Now()
-		go func() { answered <- serveSearch(handler, request) }()
-		awaitLockWaiters(t, database, 1)
+		go func() { answered <- serveSearch(searchHandler, request) }()
+		if early, answeredEarly := storetest.WaitForQueuedBehind(t, holder, searchPID, answered); answeredEarly {
+			t.Fatalf("the search answered %d %s before its statement queued behind the lock on messages", early.Code, early.Body.String())
+		}
 		cancel()
 		awaitAnswer(t, answered, "the search whose client went away")
 		after := time.Now()
 		release()
+		searching.detached.wait()
 		record := requireRecord(t, "lighthouse dawn", searchOutcomeCanceled, accesslog.StatusClientClosed)
 		// Its client went away while its statement waited inside runSearch, so it answered no page
 		// and its record holds no result.
@@ -1919,19 +1928,23 @@ func TestASearchAnswersWhenItsRecordCannotBeStored(t *testing.T) {
 
 // The store adds nothing to the caller's wait: while a transaction holds search_records locked,
 // the search answers, its record's insert then waits on the lock, and once the lock is released
-// the record is stored. The order of those events is the proof; no time is read.
+// the record is stored. The order of those events is the proof; no time is read. The search runs
+// on a server of its own whose store is one connection (oneConnectionServer), the connection its
+// record's insert runs on too, so the wait watches that backend alone queue behind the lock
+// (storetest.WaitForQueuedBehind).
 func TestASearchAnswersBeforeItsRecordIsStored(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, database, deps := newTestServer(t, testServerOptions{})
 	createInteractionIssue(t, handler, "ORDER", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
-	release := holdLock(t, database, "lock table search_records in access exclusive mode")
+	searchHandler, searching, searchPID := oneConnectionServer(t, deps)
+	holder, release := holdLockTx(t, database, "lock table search_records in access exclusive mode")
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	request := searchAs("/api/v1/search?q=lighthouse", "alice", "")
-	go func() { answered <- serveSearch(handler, request) }()
+	go func() { answered <- serveSearch(searchHandler, request) }()
 	id := searchIDOf(t, "the search while its record's table is held", awaitAnswer(t, answered, "the search while its record's table is held"))
-	awaitLockWaiters(t, database, 1)
+	storetest.WaitForQueuedBehind(t, holder, searchPID, make(chan struct{}))
 	release()
-	served.detached.wait()
+	searching.detached.wait()
 	oneSearchRecord(t, database, "id = $1::uuid", id)
 }
 

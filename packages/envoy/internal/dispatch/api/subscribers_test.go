@@ -180,6 +180,15 @@ func (f *fakeListener) unsubscribeCalls() []unsubscribeCall {
 // creating it.
 func newSubscribersHandler(t *testing.T, database *store.Store, envoyURL string) http.Handler {
 	t.Helper()
+	handler, _ := newSubscribersServer(t, database, envoyURL)
+	return handler
+}
+
+// newSubscribersServer is newSubscribersHandler answering also the dependencies its mux runs on,
+// so a test serves one call from a connection of its own (oneConnectionHandler) with the same
+// listener, broker and document service, and watches that call's backend.
+func newSubscribersServer(t *testing.T, database *store.Store, envoyURL string) (http.Handler, Deps) {
+	t.Helper()
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond,
@@ -203,7 +212,7 @@ func newSubscribersHandler(t *testing.T, database *store.Store, envoyURL string)
 	}
 	mux := http.NewServeMux()
 	t.Cleanup(Register(mux, t.Context(), deps).Wait)
-	return mux
+	return mux, deps
 }
 
 func createTestIssue(t *testing.T, handler http.Handler, project, title string) string {
@@ -672,10 +681,13 @@ func TestUnsubscribeArtifactSessionRejectsIssueLinkedArtifacts(t *testing.T) {
 // (completeSubscriptionRemoval). The test holds the issue's owner lock as another completion of the
 // same request does, lets this completion queue behind it, and commits that other completion's
 // subscription.removed: read under the lock, the request is answered and nothing more is appended;
-// read before it, the request would be answered twice.
+// read before it, the request would be answered twice. The completion runs on a connection of its
+// own, so the wait watches its backend alone (storetest.WaitForQueuedBehind) and the transaction id
+// read is that backend's (storetest.HoldsTransactionID): no other backend queued on the issue's
+// owner lock, the server's own among them, is taken for it.
 func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
 	issue := createInteractionIssue(t, handler, "TEST", "Removed once", "A spec")
 	ctx := context.Background()
 	own := issueOwner(issue.Key)
@@ -708,15 +720,22 @@ func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval
 		event *model.Event
 		err   error
 	}
+	completeStore, completePID := oneConnectionStore(t, deps)
+	completeDeps := deps
+	completeDeps.Store = completeStore
+	completer := directServer(completeDeps)
 	completed := make(chan completion, 1)
 	go func() {
-		event, err := served.completeSubscriptionRemoval(ctx, own, session, request.ID, actor)
+		event, err := completer.completeSubscriptionRemoval(ctx, own, session, request.ID, actor)
 		completed <- completion{event: event, err: err}
 	}()
-	if early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the removal's completion", completed); answered {
+	if early, answered := storetest.WaitForQueuedBehind(t, holder, completePID, completed); answered {
 		t.Fatalf("the completion answered (%v, %v) while this test held the issue's owner lock", early.event, early.err)
-	} else if holdingXid != 0 {
-		t.Fatalf("%d backends wait on the owner lock holding a transaction id, want none", holdingXid)
+	}
+	if holdingXid, err := storetest.HoldsTransactionID(ctx, database, completePID); err != nil {
+		t.Fatal(err)
+	} else if holdingXid {
+		t.Fatal("the completion waits on the issue's owner lock holding a transaction id, want none")
 	}
 	if _, err := served.appendEvent(ctx, holder, own.event("subscription.removed", actor,
 		subscriptionRemovedPayload{SessionID: session, By: actor, Topics: topics, RequestEventID: request.ID})); err != nil {
@@ -745,7 +764,11 @@ func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval
 // (unsubscribeSession, pendingSubscriptionRemoval). The test holds the issue's owner lock as a
 // second unsubscribe of the same session does, lets this one queue behind it, and commits that
 // other unsubscribe's request: read under the lock, this one takes the pending request as its own
-// and the issue holds one request; read before it, the issue would hold two.
+// and the issue holds one request; read before it, the issue would hold two. The unsubscribe is
+// served from a connection of its own (oneConnectionHandler) over the dependencies of the
+// listener's handler, so the wait watches its backend alone (storetest.WaitForQueuedBehind) and the
+// transaction id read is that backend's (storetest.HoldsTransactionID): no other backend queued on
+// the issue's owner lock is taken for it.
 func TestAnUnsubscribeQueuedBehindAnotherTakesItsPendingRequest(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -753,7 +776,8 @@ func TestAnUnsubscribeQueuedBehindAnotherTakesItsPendingRequest(t *testing.T) {
 	key := createTestIssue(t, bootstrap, "TEST", "Issue")
 	topic := "notifications.dispatch.issue." + key + ".>"
 	envoyURL, _ := newFakeListener(t, map[string][]string{"planner": {topic}}, nil)
-	handler := newSubscribersHandler(t, database, envoyURL)
+	_, deps := newSubscribersServer(t, database, envoyURL)
+	handler, unsubscribePID := oneConnectionHandler(t, deps)
 	ctx := context.Background()
 
 	holder, err := database.Pool.Begin(ctx)
@@ -768,10 +792,13 @@ func TestAnUnsubscribeQueuedBehindAnotherTakesItsPendingRequest(t *testing.T) {
 	go func() {
 		answered <- dispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, "alice")
 	}()
-	if early, answeredEarly, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the unsubscribe", answered); answeredEarly {
+	if early, answeredEarly := storetest.WaitForQueuedBehind(t, holder, unsubscribePID, answered); answeredEarly {
 		t.Fatalf("the unsubscribe answered %d %s while this test held the issue's owner lock", early.Code, early.Body.String())
-	} else if holdingXid != 0 {
-		t.Fatalf("%d backends wait on the owner lock holding a transaction id, want none", holdingXid)
+	}
+	if holdingXid, err := storetest.HoldsTransactionID(ctx, database, unsubscribePID); err != nil {
+		t.Fatal(err)
+	} else if holdingXid {
+		t.Fatal("the unsubscribe waits on the issue's owner lock holding a transaction id, want none")
 	}
 	actor := model.Actor{Kind: "user", ID: "alice"}
 	if _, err := events.NewBroker().Append(ctx, holder, issueOwner(key).event("subscription.remove_requested", actor,

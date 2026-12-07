@@ -81,6 +81,25 @@ func newKeyedRigAt(t *testing.T, pattern string, answer func(run int32, w http.R
 func newKeyedRigWith(t *testing.T, options testServerOptions, pattern string, answer func(run int32, w http.ResponseWriter, r *http.Request)) *keyedRig {
 	t.Helper()
 	_, database, _, served := newRegisteredTestServer(t, options)
+	return mountKeyedRig(database, served, pattern, answer)
+}
+
+// newKeyedRigOnOneConnection is newKeyedRig whose keyed layer runs on a server of its own whose
+// store is one connection (oneConnectionServer), and answers that connection's backend: every
+// statement the layer makes, its claim of the key among them, runs on that backend, so a test
+// watches the claim's own queue (storetest.WaitForQueuedBehind) rather than count every session
+// queued behind what it holds. The rig's database is the test server's, on which the test holds
+// what the claim queues behind.
+func newKeyedRigOnOneConnection(t *testing.T, answer func(run int32, w http.ResponseWriter, r *http.Request)) (*keyedRig, uint32) {
+	t.Helper()
+	_, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
+	_, served, pid := oneConnectionServer(t, deps)
+	return mountKeyedRig(database, served, keyedRigPattern, answer), pid
+}
+
+// mountKeyedRig mounts served's keyed layer over answer at pattern, as register mounts every route
+// it keys, on a rig whose database is database.
+func mountKeyedRig(database *store.Store, served *server, pattern string, answer func(run int32, w http.ResponseWriter, r *http.Request)) *keyedRig {
 	rig := &keyedRig{database: database, server: served}
 	mux := http.NewServeMux()
 	mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(served.keyedWrites(

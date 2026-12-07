@@ -301,12 +301,32 @@ func TestCommentTurnRequiresAnAskReply(t *testing.T) {
 // that is not a route runs on directly; this is that store with deps' routes registered over it.
 func oneConnectionHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
 	t.Helper()
+	handler, _, pid := oneConnectionServer(t, deps)
+	return handler, pid
+}
+
+// oneConnectionServer is oneConnectionHandler answering also the server it registers, for a test
+// that sets one of that server's own fields - a key's lease (server.requestKeyLease) - as it sets
+// it on its test server.
+func oneConnectionServer(t *testing.T, deps Deps) (http.Handler, *server, uint32) {
+	t.Helper()
 	callStore, pid := oneConnectionStore(t, deps)
+	handler, served := serverOn(t, deps, callStore)
+	return handler, served, pid
+}
+
+// serverOn registers deps' routes over callStore, a store the test opened for its calls under test
+// (oneConnectionStore, or a pool it named), and answers the handler and the server: every statement
+// they send on deps.Store runs on callStore, while their listener, broker and document service are
+// deps's.
+func serverOn(t *testing.T, deps Deps, callStore *store.Store) (http.Handler, *server) {
+	t.Helper()
 	callDeps := deps
 	callDeps.Store = callStore
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), callDeps).Wait)
-	return mux, pid
+	served := register(mux, t.Context(), callDeps)
+	t.Cleanup(served.waitBackground)
+	return mux, served
 }
 
 // A comment's created_at is when its insert ran (migration 0065's default), after the reply took

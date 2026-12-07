@@ -186,10 +186,11 @@ func TestADocumentALaterReleaseMarkedWhileItStandsIsComplete(t *testing.T) {
 // Its document service runs on a fake clock nobody moves, a clocktest.New one, since no moment the
 // service reads off its clock reaches the database in this test: the settlements the issue's and
 // the first document's creates armed never run, so none of them queues on the issue's owner lock
-// the test holds, and the lock wait the test waits for is the create's alone.
+// the test holds. The create runs on a connection of its own, so the wait watches its backend
+// alone queue behind the removal (storetest.WaitForQueuedBehind).
 func TestACreateThatWaitedOnARemovalDatesItsDocumentAfterIt(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
+	handler, database, deps := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "CLK", "A document made while its namesake is removed", "The spec.\n")
 	first := emptyDocument(t, handler, issue.Key, "Scratch.md")
@@ -202,15 +203,18 @@ func TestACreateThatWaitedOnARemovalDatesItsDocumentAfterIt(t *testing.T) {
 	if err := store.LockOwners(ctx, removal, store.IssueOwner(issue.Key)); err != nil {
 		t.Fatalf("take the issue's owner lock as the removal does: %v", err)
 	}
+	createHandler, createPID := oneConnectionHandler(t, deps)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+		answered <- dispatchRequest(t, createHandler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
 			map[string]any{"name": "Scratch.md"}, "alice")
 	}()
 	// The create's own owner lock, which every upload takes before its owner check (issueStatus
-	// under lockIssue): a document settlement queues on the issue's owner lock too, and is never
-	// taken for the create, since no settlement runs on the document service's unmoved clock.
-	waitForLockWait(t, database, `%public.owner_lock(%`, answered)
+	// under lockIssue), is where it queues behind the removal.
+	if response, early := storetest.WaitForQueuedBehind(t, removal, createPID, answered); early {
+		t.Fatalf("the create answered %d before it queued behind the removal's owner lock, so this test proves nothing: %s",
+			response.Code, response.Body.String())
+	}
 	// The create's transaction has begun. The removal states the node gone at its own time and
 	// deletes the row, as removeArtifact does, then commits.
 	goneAt, err := graphstore.StatementTime(ctx, removal, graphstore.KindArtifact, first.RefKey)
@@ -444,25 +448,4 @@ func requireProjectsComplete(t *testing.T, database *store.Store) {
 	if len(incomplete) != 0 {
 		t.Errorf("the project census names %q, want nothing", incomplete)
 	}
-}
-
-// waitForLockWait waits until a session of database waits on a lock at a statement matching the
-// LIKE pattern like, which the call whose answer answered carries must queue at, and fails the
-// test at once should that call answer first: it then took no lock there, and the row proves
-// nothing. Its one bound is the test binary's deadline (testwait.Until), whose failure prints the
-// count of waiting sessions last read.
-func waitForLockWait(t *testing.T, database *store.Store, like string, answered <-chan *httptest.ResponseRecorder) {
-	t.Helper()
-	testwait.Until(t, fmt.Sprintf("a session to wait on a lock at %q (the sessions waiting there)", like), func() (int, bool) {
-		select {
-		case response := <-answered:
-			t.Fatalf("the call answered %d before any session waited on a lock at %q, so this test proves nothing: %s", response.Code, like, response.Body.String())
-		default:
-		}
-		waiting, err := storetest.CountLockWaits(context.Background(), database, like)
-		if err != nil {
-			t.Fatalf("read the lock waits: %v", err)
-		}
-		return waiting, waiting > 0
-	})
 }

@@ -33,8 +33,22 @@ func pooledDocumentHandlerWith(
 	wrap func(*docs.Service) docs.API,
 ) (http.Handler, *docs.Service, *store.Store) {
 	t.Helper()
+	handler, service, database, _ := pooledDocumentServer(t, maxConns, settle, wrap)
+	return handler, service, database
+}
+
+// pooledDocumentServer is pooledDocumentHandlerWith answering also the dependencies its server
+// runs on, so a test serves one call from a connection of its own (oneConnectionHandler) through
+// the same wrapped document service, and watches that call's backend.
+func pooledDocumentServer(
+	t *testing.T,
+	maxConns int32,
+	settle time.Duration,
+	wrap func(*docs.Service) docs.API,
+) (http.Handler, *docs.Service, *store.Store, Deps) {
+	t.Helper()
 	var service *docs.Service
-	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, database, deps := newInteractionDeps(t, func(database *store.Store) docs.API {
 		config := database.Pool.Config().Copy()
 		config.MaxConns = maxConns
 		database.Pool.Close()
@@ -57,7 +71,7 @@ func pooledDocumentHandlerWith(
 		}
 		return service
 	})
-	return handler, service, database
+	return handler, service, database, deps
 }
 
 func TestConditionalEditFloodDoesNotStarveSmallPool(t *testing.T) {

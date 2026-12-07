@@ -749,10 +749,15 @@ func TestDismissedPagesFromItsCursor(t *testing.T) {
 // them - which is the lock order markInboxReadThreads writes down, taken by this route too. The
 // crossing is made rather than waited for, exactly as TestInboxReadRacingAnotherMarkAll makes it:
 // the two dismisses run on servers whose plans are forced apart (markAllOnPlan), so they reach the
-// caller's rows in two orders, and both queue behind a row the test holds (raceBehindGate).
+// caller's rows in two orders, and both queue behind a row the test holds (raceBehindGate). The
+// issue's spec never settles during the run (settle: pastTheRun), since a settlement's exclusive
+// take of the issue's owner lock, queued between the two dismisses' shared takes, would keep the
+// second from the gate row and release the round without its crossing; and the wait for the queue
+// counts the dismisses' own backends alone (raceBehindGate), so no other backend ends it or
+// changes its count.
 func TestDismissRacingAnotherDismissAndAMarkAll(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
 	issue := createInteractionIssue(t, handler, "TEST", "Two dismisses", "A spec")
 	comments := "/api/v1/issues/" + issue.Key + "/comments"
 	threads := make([]string, 0, inboxReadRaceThreads)
@@ -783,7 +788,7 @@ func TestDismissRacingAnotherDismissAndAMarkAll(t *testing.T) {
 				return postInboxDismiss(t, byHeap, "alice", dismissing)
 			})
 		if queued != 2 {
-			t.Fatalf("round %d: %d dismisses queued on the gate row, want both of them", round, queued)
+			t.Fatalf("round %d: %d of the two dismisses queued behind the gate row, want both of them", round, queued)
 		}
 		if first.Code != http.StatusOK || second.Code != http.StatusOK {
 			t.Fatalf("round %d: the dismiss in thread_id order %d %s, the dismiss in heap order %d %s",

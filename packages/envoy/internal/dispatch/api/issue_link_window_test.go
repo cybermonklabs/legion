@@ -193,6 +193,9 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 
 // PATCH owns the destination issue, and the moving head holds its head row while it waits for
 // that owner. PATCH still needs the parked debt row. If the head takes the debt first, both wait.
+// The PATCH and the move each run on a connection of their own, so the wait watches the move's
+// backend queue behind the PATCH's (storetest.WaitForQueuedBehindBackend), and no other backend
+// waiting on an owner lock is taken for the move.
 func TestALinkPatchAndAnAttributionMoveDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	const repo = mergewindowtest.Repo
@@ -200,13 +203,7 @@ func TestALinkPatchAndAnAttributionMoveDoNotDeadlock(t *testing.T) {
 	held, release := make(chan struct{}), make(chan struct{})
 	resume := sync.OnceFunc(func() { close(release) })
 	defer resume()
-	handler, database, _ := newTestServer(t, testServerOptions{
-		mergeWindowRepos: []string{repo},
-		afterIssueLoad: func(context.Context, string) {
-			close(held)
-			<-release
-		},
-	})
+	handler, database, deps := newTestServer(t, testServerOptions{mergeWindowRepos: []string{repo}})
 	from := createTestIssue(t, handler, "FROM", "Old attribution")
 	to := createTestIssue(t, handler, "MOVE", "New attribution")
 	pool := database.Pool
@@ -223,17 +220,25 @@ func TestALinkPatchAndAnAttributionMoveDoNotDeadlock(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The PATCH's server holds it once it has read the destination issue under its owner lock
+	// (server.afterIssueLoad), until the test resumes it.
+	patchHandler, patching, patchPID := oneConnectionServer(t, deps)
+	patching.afterIssueLoad = func(context.Context, string) {
+		close(held)
+		<-release
+	}
 	patched := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		patched <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+to, map[string]any{
+		patched <- dispatchRequest(t, patchHandler, http.MethodPatch, "/api/v1/issues/"+to, map[string]any{
 			"external_links": []map[string]string{{"url": "https://github.com/" + repo + "/pull/401"}},
 		}, "alice")
 	}()
 	testwait.Receive(t, "PATCH to take the destination issue's owner lock", held)
+	moving, movePID := oneConnectionOf(t, database)
 	moved := make(chan error, 1)
 	head.IssueKey = &to
-	go func() { moved <- delivery.UpsertPullRequestHead(ctx, pool, broker, head) }()
-	if err, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the attribution move", moved); early {
+	go func() { moved <- delivery.UpsertPullRequestHead(ctx, moving.Pool, broker, head) }()
+	if err, early := storetest.WaitForQueuedBehindBackend(t, database, patchPID, movePID, moved); early {
 		t.Fatalf("head write answered before waiting on PATCH: %v", err)
 	}
 	resume()

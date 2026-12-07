@@ -529,19 +529,14 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	}
 	// The stream's second poll, on that one connection: its batch runs the frames read, which
 	// answers nothing past frame 2 while the ending is uncommitted, and then binds the state read,
-	// whose lock on going_requests waits on the ending's. The row reads pg_locks on base, so its
-	// wait never asks for the connection the stream holds.
+	// whose lock on going_requests waits on the ending's. The wait watches the stream's backend
+	// queue behind the ending (storetest.WaitForQueuedBehind), read through the ending's own
+	// connection, so no other session waiting on going_requests is taken for it and the wait
+	// never asks for the connection the stream holds.
 	polls.Advance(goingStreamPoll)
-	testwait.Until(t, "the stream's state read waiting on going_requests (the waiters pg_locks holds)", func() (int, bool) {
-		var waiting int
-		if err := base.Pool.QueryRow(ctx, `
-			select count(*) from pg_locks where relation = 'going_requests'::regclass and not granted
-			  and database = (select oid from pg_database where datname = current_database())
-		`).Scan(&waiting); err != nil {
-			t.Fatalf("read what is waiting on going_requests: %v", err)
-		}
-		return waiting, waiting > 0
-	})
+	if _, early := storetest.WaitForQueuedBehind(t, ending, backend, served); early {
+		t.Fatal("the stream ended before its second poll's state read queued behind the lock on going_requests")
+	}
 	// The waiter is the stream's backend, at its state read: pg_stat_activity names the statement
 	// a backend waits at.
 	var waitingAt string

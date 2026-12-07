@@ -150,11 +150,14 @@ const holdVersionEvents = `
 // The step's pass of the issue stops at the first version it writes, holding the issue's row,
 // behind a transaction of the test's own (holdVersionEvents). The Keep, posted with the sum the
 // heading's section read at before the pass, queues behind the pass, and the test's transaction
-// then lets the pass go on and commit.
+// then lets the pass go on and commit. The pass and the Keep each run on a connection of their own,
+// so each wait watches that call's backend alone queue behind the test's transaction, the Keep's
+// behind the pass (storetest.WaitForQueuedBehind), and no other session waiting on a lock is taken
+// for either.
 func TestAHeadingKeepThatWaitsBehindTheStepsConversionOfItsSectionIsNotFound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	handler, database, service := settlingCarryDocuments(t, 20*time.Millisecond)
+	handler, database, deps, service := settlingCarryServer(t, 20*time.Millisecond)
 	createReferenceAPIProject(t, handler, "KEPT")
 	issue := createSpecIssue(t, handler, "KEPT", "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
 	const heading = "## The census runs first"
@@ -171,6 +174,9 @@ func TestAHeadingKeepThatWaitsBehindTheStepsConversionOfItsSectionIsNotFound(t *
 	if _, err := database.Pool.Exec(ctx, holdVersionEvents); err != nil {
 		t.Fatalf("install the trigger that holds the step's first version: %v", err)
 	}
+	// Opened before the holding transaction, so their pools close after it rolls back.
+	stepStore, stepPID := oneConnectionOf(t, database)
+	keepHandler, keepPID := oneConnectionHandler(t, deps)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the step: %v", err)
@@ -179,7 +185,7 @@ func TestAHeadingKeepThatWaitsBehindTheStepsConversionOfItsSectionIsNotFound(t *
 	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(1150005)`); err != nil {
 		t.Fatalf("take the key the step's version waits on: %v", err)
 	}
-	step := docs.NewDecisionStep(database, "", nil)
+	step := docs.NewDecisionStep(stepStore, "", nil)
 	step.UseDocuments(service)
 	type pass struct {
 		done   []docs.DecisionIssue
@@ -191,13 +197,17 @@ func TestAHeadingKeepThatWaitsBehindTheStepsConversionOfItsSectionIsNotFound(t *
 		answered, err := step.RestoreAndConvert(ctx, "KEPT", true, false)
 		passed <- pass{answered.Done, answered.Failed, err}
 	}()
-	awaitLockWaiters(t, database, 1)
+	if result, early := storetest.WaitForQueuedBehind(t, holder, stepPID, passed); early {
+		t.Fatalf("the step's pass answered %+v, %+v, %v before it queued behind the key its first version waits on", result.done, result.failed, result.err)
+	}
 	kept := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		kept <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+decisions+"/blocks/"+headingID+"/keep",
+		kept <- dispatchRequest(t, keepHandler, http.MethodPost, "/api/v1/artifacts/"+decisions+"/blocks/"+headingID+"/keep",
 			map[string]any{"text_sha256": section.TextSHA256}, "alice")
 	}()
-	awaitLockWaiters(t, database, 2)
+	if response, early := storetest.WaitForQueuedBehind(t, holder, keepPID, kept); early {
+		t.Fatalf("the Keep answered %d %s before it queued behind the step's pass", response.Code, response.Body.String())
+	}
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("let the step's pass go on: %v", err)
 	}

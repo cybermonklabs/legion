@@ -86,11 +86,13 @@ var uploadOwners = []uploadOwner{
 	},
 }
 
-// fileUpload is one case of the file token tests: a server of its own, the file, the owner it is
-// uploaded to, and the file store beside the server (nil where the bytes stay in the row).
+// fileUpload is one case of the file token tests: a server of its own and the dependencies it
+// runs on, the file, the owner it is uploaded to, and the file store beside the server (nil where
+// the bytes stay in the row).
 type fileUpload struct {
 	handler  http.Handler
 	database *store.Store
+	deps     Deps
 	file     uploadedFile
 	owner    uploadOwner
 	issue    model.Issue
@@ -101,11 +103,18 @@ type fileUpload struct {
 // token as the version it replaces, or naming none when token is empty.
 func (c fileUpload) upload(t *testing.T, content []byte, token string) *httptest.ResponseRecorder {
 	t.Helper()
+	return c.uploadThrough(t, c.handler, content, token)
+}
+
+// uploadThrough is upload sent through handler: a handler of the case's server whose store is one
+// connection of its own (oneConnectionHandler), whose backend a test watches.
+func (c fileUpload) uploadThrough(t *testing.T, handler http.Handler, content []byte, token string) *httptest.ResponseRecorder {
+	t.Helper()
 	fields := map[string]string{"name": c.file.name}
 	if token != "" {
 		fields["precondition"] = encodeUploadBase(t, map[string]string{"document": token})
 	}
-	return multipartRequest(t, c.handler, c.owner.path(c.issue), fields, c.file.name, c.file.contentType, content, "alice")
+	return multipartRequest(t, handler, c.owner.path(c.issue), fields, c.file.name, c.file.contentType, content, "alice")
 }
 
 // create uploads the file's first version naming no token, and answers the artifact's id and
@@ -155,9 +164,9 @@ func forEachFileUpload(t *testing.T, check func(t *testing.T, c fileUpload)) {
 						memory = filestest.NewMemory()
 						options.files = memory
 					}
-					handler, database, _ := newTestServer(t, options)
+					handler, database, deps := newTestServer(t, options)
 					issue := createArtifactIssue(t, handler)
-					check(t, fileUpload{handler, database, file, owner, issue, memory})
+					check(t, fileUpload{handler, database, deps, file, owner, issue, memory})
 				})
 			}
 		}
@@ -245,7 +254,9 @@ func TestFileUploadNamesTheTokenOfTheVersionItReplaces(t *testing.T) {
 // after the other under the owner's lock: the first is taken and the second, which reads the
 // version the first wrote, is refused. The test holds that lock while both arrive and wait for it,
 // so each has passed every check made before the lock, the file store's included, by the time
-// either reads the version it replaces.
+// either reads the version it replaces. Each upload runs on a connection of its own, and the wait
+// watches those two backends (storetest.WaitForEachQueuedBehind), so no other session queued
+// behind the lock is taken for either.
 func TestTwoFileUploadsNamingOneTokenTakeOne(t *testing.T) {
 	t.Parallel()
 	forEachFileUpload(t, func(t *testing.T, c fileUpload) {
@@ -260,10 +271,13 @@ func TestTwoFileUploadsNamingOneTokenTakeOne(t *testing.T) {
 			t.Fatalf("hold the %s's upload lock: %v", c.owner.name, err)
 		}
 		answers := make(chan *httptest.ResponseRecorder, 2)
+		var uploaders []uint32
 		for _, content := range [][]byte{c.file.second, c.file.third} {
-			go func() { answers <- c.upload(t, content, firstToken) }()
+			uploader, pid := oneConnectionHandler(t, c.deps)
+			uploaders = append(uploaders, pid)
+			go func() { answers <- c.uploadThrough(t, uploader, content, firstToken) }()
 		}
-		storetest.WaitForLockWaiters(t, holder, 2)
+		storetest.WaitForEachQueuedBehind(t, holder, uploaders...)
 		if err := holder.Rollback(ctx); err != nil {
 			t.Fatalf("release the lock: %v", err)
 		}

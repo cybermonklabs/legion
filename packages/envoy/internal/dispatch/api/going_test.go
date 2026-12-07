@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -436,21 +437,15 @@ func TestAGoingTerminalWriteForAMissingRunFailsNoSweep(t *testing.T) {
 	if _, err := deleting.Exec(ctx, `delete from going_requests where id = $1::uuid`, deleted.ID); err != nil {
 		t.Fatalf("delete the run under the sweep: %v", err)
 	}
-	var holder uint32
-	if err := deleting.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holder); err != nil {
-		t.Fatalf("read the deleting backend: %v", err)
-	}
+	// The sweep runs on a store of one connection of its own, so the wait watches its backend
+	// queue behind the delete (storetest.WaitForQueuedBehind), read through the delete's own
+	// connection, and no other session the delete blocks is taken for the sweep's write.
+	sweepStore, sweepPID := oneConnectionStore(t, rig.server.deps)
 	swept := make(chan error, 1)
-	go func() { swept <- sweepGoingRequests(ctx, rig.database.Pool, nil) }()
-	waitUntil(t, "the sweep's write of the deleted run waiting on its row", func() bool {
-		var waiting bool
-		if err := rig.database.Pool.QueryRow(ctx, `
-			select exists (select 1 from pg_stat_activity where datname = current_database() and $1::integer = any(pg_blocking_pids(pid)))
-		`, int64(holder)).Scan(&waiting); err != nil {
-			t.Fatalf("read what waits on the delete: %v", err)
-		}
-		return waiting
-	})
+	go func() { swept <- sweepGoingRequests(ctx, sweepStore.Pool, nil) }()
+	if err, early := storetest.WaitForQueuedBehind(t, deleting, sweepPID, swept); early {
+		t.Fatalf("the sweep answered (%v) before its write of the deleted run queued behind the delete", err)
+	}
 	if err := deleting.Commit(ctx); err != nil {
 		t.Fatalf("commit the delete: %v", err)
 	}

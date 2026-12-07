@@ -14,7 +14,6 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,12 +24,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestPriorityPatchExpected(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, deps := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
 	const id = "ship-the-daemon"
 	made := createTestPriority(t, handler, map[string]any{
@@ -336,6 +334,19 @@ func TestPriorityPatchExpected(t *testing.T) {
 		// takes it and writes, and the other compares against what that one wrote.
 		from := readTestPriority(t, handler, id).Title
 		acts, events := len(readPriorityHistory(t, handler, id)), priorityUpdates(t)
+		titles := []string{"Ship it from Alice", "Ship it from Bob"}
+		logins := []string{"alice", "bob"}
+		// Each write runs on a connection of its own, so the wait below watches those writes'
+		// backends alone (storetest.WaitForEachQueuedBehind): each is waiting when its backend
+		// queues behind the row, directly or behind the other write, and no other session queued on
+		// the row is taken for one of them. The connections are opened before the release below is
+		// registered, so a test that fails while the writes wait lets them go before their pools
+		// close.
+		writeHandlers := make([]http.Handler, len(titles))
+		writers := make([]uint32, len(titles))
+		for index := range titles {
+			writeHandlers[index], writers[index] = oneConnectionHandler(t, deps)
+		}
 		holder, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the transaction that holds the row: %v", err)
@@ -346,8 +357,6 @@ func TestPriorityPatchExpected(t *testing.T) {
 			release()
 			t.Fatalf("hold the priority's row: %v", err)
 		}
-		titles := []string{"Ship it from Alice", "Ship it from Bob"}
-		logins := []string{"alice", "bob"}
 		responses := make([]*httptest.ResponseRecorder, len(titles))
 		var writes sync.WaitGroup
 		t.Cleanup(func() {
@@ -356,19 +365,11 @@ func TestPriorityPatchExpected(t *testing.T) {
 		})
 		for index, title := range titles {
 			writes.Go(func() {
-				responses[index] = dispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/"+id,
+				responses[index] = dispatchRequest(t, writeHandlers[index], http.MethodPatch, "/api/v1/priorities/"+id,
 					map[string]any{"title": title, "expected": map[string]any{"title": from}}, logins[index])
 			})
 		}
-		// Each write is waiting when the backend running it waits on a lock with a statement
-		// of the priority's row in hand, whichever of the row's statements that is.
-		testwait.Until(t, fmt.Sprintf("the %d writes to wait on the priority's row (the count of backends waiting on a lock with a statement of priority_nodes)", len(titles)), func() (int, bool) {
-			waiting, err := storetest.CountLockWaits(ctx, database, "%priority_nodes%")
-			if err != nil {
-				t.Fatalf("read the writes waiting on the row: %v", err)
-			}
-			return waiting, waiting == len(titles)
-		})
+		storetest.WaitForEachQueuedBehind(t, holder, writers...)
 		release()
 		writes.Wait()
 

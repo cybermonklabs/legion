@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // A Keep acts on the decision's own node: it is two appends on the
@@ -278,7 +279,7 @@ const holdAgentVersionEvents = `
 // the write go on and commit.
 func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 	t.Parallel()
-	handler, database, _, s := newRegisteredTestServer(t, testServerOptions{})
+	handler, database, deps, s := newRegisteredTestServer(t, testServerOptions{})
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", "A spec.\n")
@@ -339,6 +340,12 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 			t.Fatalf("before %s d1 reads replaced; this case needs a decision a Keep acts on", race.what)
 		}
 		path, body := race.request()
+		// The write and the Keep each run on a connection of their own, so each wait below watches
+		// that call's backend alone queue behind the held key, the Keep's behind the write
+		// (storetest.WaitForQueuedBehind), and no other session waiting on a lock is taken for
+		// either. Opened before the holding transaction, so their pools close after it rolls back.
+		writeHandler, writePID := oneConnectionHandler(t, deps)
+		keepHandler, keepPID := oneConnectionHandler(t, deps)
 		holder, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the transaction that holds %s: %v", race.what, err)
@@ -348,15 +355,18 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 			t.Fatalf("take the key %s waits on: %v", race.what, err)
 		}
 		written := make(chan *httptest.ResponseRecorder, 1)
-		go func() { written <- sessionRequest(t, handler, http.MethodPost, path, body) }()
-		awaitLockWaiters(t, database, 1)
-		waiting := lockWaiters(t, database)
+		go func() { written <- sessionRequest(t, writeHandler, http.MethodPost, path, body) }()
+		if write, early := storetest.WaitForQueuedBehind(t, holder, writePID, written); early {
+			t.Fatalf("%s answered %d %s before it queued behind the held key", race.what, write.Code, write.Body.String())
+		}
 		kept := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
-			kept <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+choices.id+"/blocks/d1/keep",
+			kept <- dispatchRequest(t, keepHandler, http.MethodPost, "/api/v1/artifacts/"+choices.id+"/blocks/d1/keep",
 				map[string]any{"text_sha256": before.TextSHA256}, "alice")
 		}()
-		awaitLockWaiters(t, database, waiting+1)
+		if keep, early := storetest.WaitForQueuedBehind(t, holder, keepPID, kept); early {
+			t.Fatalf("the Keep answered %d %s before it queued behind %s", keep.Code, keep.Body.String(), race.what)
+		}
 		if err := holder.Commit(ctx); err != nil {
 			t.Fatalf("let %s go on: %v", race.what, err)
 		}

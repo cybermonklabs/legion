@@ -423,10 +423,11 @@ func TestIssueReferencesRejectUnauthenticatedRequest(t *testing.T) {
 // and the read ends on Postgres's statement timeout (57014), which that budget set. A read that
 // read the bound on another clock gives nearly the whole bound; one given more than one budget, or
 // ended by its context, fails. The read gives its connection back, and Postgres frees its
-// backend: the pool then holds no more than the connections it held before the request, and no
-// backend of the test's database waits on a lock. The control is the first read, before the lock:
-// the same request answers 200. No document settles during the test (pastTheRun), so no write of
-// the server's own waits on refs beside the read.
+// backend: the pool then holds no more than the connections it held before the request, and the
+// read's own backend, the connection the trace saw it run on, no longer queues behind the lock on
+// refs. The control is the first read, before the lock: the same request answers 200. No document
+// settles during the test (pastTheRun), so no write of the server's own waits on refs beside the
+// read, holding a connection of the pool.
 //
 // The lock on refs, not the bound's length, ends the statement: it holds the statement until the
 // statement_timeout the read set, which Postgres keeps on its own clock in another process, so how
@@ -443,7 +444,7 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	if response := issueReferencesRequest(t, handler, issue.Key, ""); response.Code != http.StatusOK {
 		t.Fatalf("references before the lock: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
-	holdLock(t, database, "lock table refs in access exclusive mode")
+	holder, _ := holdLockTx(t, database, "lock table refs in access exclusive mode")
 	acquired := database.Pool.Stat().AcquiredConns()
 	held, release := trace.holdBegin(t)
 	answered := startRead(t, handler, "/api/v1/issues/"+issue.Key+"/references")
@@ -461,13 +462,21 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	if budgets := requireReadEndedAtItsBudget(t, trace, "references past the bound"); !slices.Equal(budgets, []string{left}) {
 		t.Errorf("references past the bound gave its read the budgets %v, want the one %s its first statement, waiting on refs, was given: what the server's clock left of the bound once its transaction began", budgets, left)
 	}
+	reading := trace.readPID()
+	if reading == 0 {
+		t.Fatal("the trace saw no connection the read ran on, so no backend of the read can be watched")
+	}
 	type freed struct {
 		AcquiredConns int32
-		LockWaiters   int
+		ReadQueued    bool
 	}
-	testwait.Until(t, fmt.Sprintf("the read to give its connection back and its backend to stop waiting: the pool's acquired connections down to the %d it held before the request, and no backend of the test's database waiting on a lock", acquired), func() (freed, bool) {
-		reading := freed{AcquiredConns: database.Pool.Stat().AcquiredConns(), LockWaiters: lockWaiters(t, database)}
-		return reading, reading.AcquiredConns <= acquired && reading.LockWaiters == 0
+	testwait.Until(t, fmt.Sprintf("the read to give its connection back and its backend to stop waiting: the pool's acquired connections down to the %d it held before the request, and the read's backend %d no longer queued behind the lock on refs", acquired, reading), func() (freed, bool) {
+		queued, err := storetest.QueuedBehind(context.Background(), holder, reading)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := freed{AcquiredConns: database.Pool.Stat().AcquiredConns(), ReadQueued: queued}
+		return state, state.AcquiredConns <= acquired && !state.ReadQueued
 	})
 }
 
@@ -619,6 +628,16 @@ func (s *closureReadTrace) read() closureReading {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return closureReading{budgets: slices.Clone(s.budgets), rolledBack: s.rolledBack, err: s.err}
+}
+
+// readPID is the backend of the read's connection, or 0 where the trace saw none.
+func (s *closureReadTrace) readPID() uint32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.conn == nil {
+		return 0
+	}
+	return s.conn.PgConn().PID()
 }
 
 // requireReadEndedAtItsBudget requires the bounded closure read trace read, which what names, to

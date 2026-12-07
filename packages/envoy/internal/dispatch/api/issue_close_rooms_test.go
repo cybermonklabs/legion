@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -168,7 +170,7 @@ func TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored(t *testing.T) {
 	// keystroke its append was holding has landed after the close's commit.
 	settles := clocktest.New(time.Now())
 	var documentService *docs.Service
-	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, database, deps := newInteractionDeps(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Clock: settles})
 		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		wrapper.API = documentService
@@ -180,21 +182,30 @@ func TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored(t *testing.T) {
 	settleNow(t, documentService, database, issue.PrimaryArtifactID, settles)
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
 
-	// The browser's room is on another process, which hears the close from its commit.
-	second := storetest.SecondProcess(t, database)
+	// The browser's room is on another process, which hears the close from its commit. A room
+	// stores a browser's updates on a pool of its own (store.Pool.RoomAppends), opened from the
+	// process's pool configuration, so that process's pool carries a tracer that names the backend
+	// of each of its connections that takes a document's lock (statementBackends,
+	// roomLockStatement). The close runs on a connection of its own (oneConnectionHandler), and the
+	// wait for the keystroke's append watches those backends behind the close's
+	// (waitForBackendBehind): no other session waiting on the document's lock - a room of the first
+	// process - is taken for it.
+	appends := &statementBackends{statement: roomLockStatement}
+	second := &store.Store{Pool: storetest.Traced(t, database.Pool, appends, nil)}
 	other := docs.New(docs.Deps{Store: second, Identity: headerIdentity(second), Settle: pastTheRun, CloseMargin: margin})
 	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), other) })
 	runDocumentRoomSync(t, second, other)
 	peer := connectBrowserPeer(t, other, issue.PrimaryArtifactID)
+	closeHandler, closePID := oneConnectionHandler(t, deps)
 	wrapper.insert = func() {
 		// The close's transaction stamped closed_at with the moment it began (now()), before its
 		// withdrawal wrote the block and so before this hold, so the keystroke is typed more than
 		// margin after that stamp.
 		waitPastOnTheDatabasesClock(t, database, margin)
 		peer.appendToFirstParagraph(t, " typed during the close")
-		waitForDocumentLockWaiter(t, database)
+		waitForBackendBehind(t, database, closePID, appends, "a room writer of the other process")
 	}
-	closed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice")
+	closed := dispatchRequest(t, closeHandler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice")
 	if closed.Code != http.StatusOK {
 		t.Fatalf("close: status=%d body=%s", closed.Code, closed.Body.String())
 	}
@@ -226,16 +237,79 @@ func waitPastOnTheDatabasesClock(t *testing.T, database *store.Store, span time.
 	}
 }
 
-// waitForDocumentLockWaiter returns once a session of database waits on a document's advisory lock
-// (a room's append, lockRoom). Its one bound is the test binary's deadline (testwait.Until).
-func waitForDocumentLockWaiter(t *testing.T, database *store.Store) {
+// statementBackends is a tracer (storetest.Traced) that records the backend of each connection
+// that sends a statement holding statement, alone or in a batch. A pool opened from the traced
+// configuration carries it - a process's room-appends pool among them (store.Pool.RoomAppends) -
+// so it names the backends of the calls that send that statement on that process's pools, whose
+// pids no test can know before they connect. With marked set, it records only a statement sent
+// under a context that holds marked as a key: the statements of the one call under test the test
+// sent under that context, on whatever connection of the pool they run.
+type statementBackends struct {
+	statement string
+	marked    any
+	mu        sync.Mutex
+	pids      []uint32
+}
+
+// roomLockStatement is the lock of a document's room: a room's append opens with it, in a batch
+// (docs' room_appends.go), and a room's other writers send it alone (docs' persistence.go).
+const roomLockStatement = `select pg_advisory_lock(hashtext($1))`
+
+func (r *statementBackends) note(ctx context.Context, conn *pgx.Conn, sql string) {
+	if !strings.Contains(sql, r.statement) || (r.marked != nil && ctx.Value(r.marked) == nil) {
+		return
+	}
+	pid := conn.PgConn().PID()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !slices.Contains(r.pids, pid) {
+		r.pids = append(r.pids, pid)
+	}
+}
+
+// backends is every backend recorded so far.
+func (r *statementBackends) backends() []uint32 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.pids)
+}
+
+func (r *statementBackends) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	r.note(ctx, conn, data.SQL)
+	return ctx
+}
+
+func (r *statementBackends) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (r *statementBackends) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, queued := range data.Batch.QueuedQueries {
+		r.note(ctx, conn, queued.SQL)
+	}
+	return ctx
+}
+
+func (r *statementBackends) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (r *statementBackends) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+// waitForBackendBehind returns once one of the backends recorded waits behind a lock the backend
+// holderPID owns, directly or behind an earlier waiter (storetest.QueuedBehindBackend). what names
+// the call those backends run, for the failure. Its one bound is the test binary's deadline
+// (testwait.Until).
+func waitForBackendBehind(t *testing.T, database *store.Store, holderPID uint32, recorded *statementBackends, what string) {
 	t.Helper()
-	testwait.Until(t, "an append to wait on the document's lock (the sessions waiting)", func() (int, bool) {
-		waiting, err := storetest.CountLockWaits(context.Background(), database, "%pg_advisory%lock(hashtext($1))%")
-		if err != nil {
-			t.Fatal(err)
+	testwait.Until(t, fmt.Sprintf("%s to wait behind backend %d (the backends recorded)", what, holderPID), func() ([]uint32, bool) {
+		backends := recorded.backends()
+		for _, pid := range backends {
+			queued, err := storetest.QueuedBehindBackend(context.Background(), database, holderPID, pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if queued {
+				return backends, true
+			}
 		}
-		return waiting, waiting > 0
+		return backends, false
 	})
 }
 

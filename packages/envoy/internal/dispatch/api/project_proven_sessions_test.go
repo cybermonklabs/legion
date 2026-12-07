@@ -243,7 +243,9 @@ func TestSpecWriteAGatedStepsEventCarriesTheStoredSetting(t *testing.T) {
 // row holds it when the write commits: the write reads the row under the project's owner lock,
 // which every writer of the row takes first. Each write here waits on that lock, which the test
 // holds while it sets the default repository; once the lock is released, the write's event names
-// the repository set while it waited.
+// the repository set while it waited. The write runs on a connection of its own, so the wait
+// watches its backend alone (storetest.WaitForQueuedBehind), and no other backend queued on the
+// project's owner lock is taken for it.
 func TestAProjectUpdateCarriesTheDefaultRepositoryItsWriteLeft(t *testing.T) {
 	t.Parallel()
 	for _, write := range []struct {
@@ -258,7 +260,7 @@ func TestAProjectUpdateCarriesTheDefaultRepositoryItsWriteLeft(t *testing.T) {
 			// Each write builds a server and a database of its own, so the two run side by side.
 			t.Parallel()
 			ctx := context.Background()
-			handler, database := newTestHandlerWithStore(t)
+			handler, database, deps := newTestServer(t, testServerOptions{})
 			const project = "REPO"
 			createAdviceProject(t, handler, project)
 
@@ -270,11 +272,12 @@ func TestAProjectUpdateCarriesTheDefaultRepositoryItsWriteLeft(t *testing.T) {
 			if err := store.LockOwner(ctx, holder, store.ProjectOwner(project)); err != nil {
 				t.Fatalf("hold %s's owner lock: %v", project, err)
 			}
+			writeHandler, writePID := oneConnectionHandler(t, deps)
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
-				answered <- agentRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+write.path, write.body, "agent-token")
+				answered <- agentRequest(t, writeHandler, http.MethodPut, "/api/v1/projects/"+project+write.path, write.body, "agent-token")
 			}()
-			if early, answeredEarly, _ := storetest.AwaitOwnerLockWaiter(t, database, write.name, answered); answeredEarly {
+			if early, answeredEarly := storetest.WaitForQueuedBehind(t, holder, writePID, answered); answeredEarly {
 				t.Fatalf("%s answered %d %s while this test held %s's owner lock", write.name, early.Code, early.Body.String(), project)
 			}
 			// The default repository changes while the write waits on the project's owner lock.

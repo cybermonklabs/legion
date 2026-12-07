@@ -875,6 +875,10 @@ func TestPriorityNewestEventIsEarlierOnlyInsideItsBound(t *testing.T) {
 			err   error
 		}
 		waited, done := make(chan appended, 1), make(chan struct{})
+		// A's append runs on A's own connection, read here before it starts, so the wait below
+		// watches that backend alone queue behind B's transaction (storetest.WaitForQueuedBehind),
+		// and no other session waiting on a lock is taken for it.
+		appending := a.tx.Conn().PgConn().PID()
 		go func() {
 			defer close(done)
 			event, err := broker.Append(ctx, a.tx, overlapEvent(waits))
@@ -886,7 +890,9 @@ func TestPriorityNewestEventIsEarlierOnlyInsideItsBound(t *testing.T) {
 			_ = b.tx.Rollback(context.Background())
 			<-done
 		})
-		awaitLockWaiters(t, database, 1)
+		if result, early := storetest.WaitForQueuedBehind(t, b.tx, appending, waited); early {
+			t.Fatalf("A's append answered (%+v, %v) before it queued behind B's lock on the issue", result.event, result.err)
+		}
 		b.commit(t)
 		committed := serverClock(t, database)
 		result := testwait.Receive(t, "A's append once B committed", waited)

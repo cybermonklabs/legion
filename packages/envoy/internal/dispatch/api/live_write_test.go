@@ -24,8 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // These tests hold an API transaction open between its live document write and a forced
@@ -59,7 +59,7 @@ func TestEditArtifactRollbackNeverReachesTheRoom(t *testing.T) {
 	// The document's settlement, armed on the fixture's clock, runs as the row moves the clock to
 	// it, and queues behind the held edit's transaction for the issue's owner lock.
 	joinSettlement := f.startArmedSettlement(t)
-	f.waitForLockWaiter(t)
+	f.waitForSettlementBehindTheEdit(t)
 	f.assertArtifactKeyShareLockAvailable(t)
 	// A settlement pending when the transactional write starts must not version it either
 	// before or after the rollback.
@@ -145,13 +145,19 @@ func TestCommentQueuedBehindAHeldEditAnchorsOnlyCommittedText(t *testing.T) {
 	responses := f.startFailingEdit(t)
 	closeTestGate(f.failure.releaseBeforeApply)
 	waitForPostApply(t, f.failure)
+	// The comment runs on a connection of its own, so the wait watches its backend queue behind
+	// the held edit's (storetest.WaitForQueuedBehindBackend), and no other session queued behind
+	// that edit is taken for it.
+	commentHandler, commentPID := oneConnectionHandler(t, f.deps)
 	comments := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		comments <- sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue.Key+"/comments", map[string]any{
+		comments <- sessionRequest(t, commentHandler, http.MethodPost, "/api/v1/issues/"+f.issue.Key+"/comments", map[string]any{
 			"body": "on the edit", "anchor": map[string]any{"artifact": "spec", "quote": "after"}, "actor": sessionActor(),
 		})
 	}()
-	f.waitForLockWaiter(t)
+	if response, early := storetest.WaitForQueuedBehindBackend(t, f.database, f.editPID, commentPID, comments); early {
+		t.Fatalf("the comment answered %d %s before it queued behind the held edit", response.Code, response.Body.String())
+	}
 	closeTestGate(f.failure.release)
 	f.expectFailedResponse(t, responses)
 	comment := awaitResponse(t, comments)
@@ -289,15 +295,22 @@ type heldWriteFixture struct {
 	// room arms runs once one of them moves the clock to it.
 	settles     *clocktest.Fake
 	handler     http.Handler
+	deps        Deps
 	docs        *docs.Service
 	failure     *postApplyFailureDocs
 	persistence *recordingVersionedStore
 	database    *store.Store
-	probe       *pgx.Conn
-	wsURL       string
-	sockets     *servedSockets
-	headers     http.Header
-	issue       struct {
+	// settlements names each backend of the document service's own pool that takes an owner lock
+	// (store.OwnerLockStatement and its kin, public.owner_lock): a settlement, which takes its
+	// issue's owner lock before it writes.
+	settlements *statementBackends
+	// editPID is the backend of the one connection the failing edit runs on (startFailingEdit).
+	editPID uint32
+	probe   *pgx.Conn
+	wsURL   string
+	sockets *servedSockets
+	headers http.Header
+	issue   struct {
 		Key               string `json:"key"`
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}
@@ -306,13 +319,17 @@ type heldWriteFixture struct {
 func newHeldWriteFixture(t *testing.T, settle time.Duration, configure ...func(*postApplyFailureDocs)) *heldWriteFixture {
 	t.Helper()
 	f := &heldWriteFixture{settles: clocktest.New(time.Now()), headers: http.Header{"X-Dispatch-User": []string{"alice"}}}
-	f.handler, f.database = newInteractionHandler(t, func(database *store.Store) docs.API {
+	f.handler, f.database, f.deps = newInteractionDeps(t, func(database *store.Store) docs.API {
+		// The document service runs on a pool of its own, traced so that each of its backends
+		// that takes an owner lock is named (f.settlements).
+		f.settlements = &statementBackends{statement: "public.owner_lock("}
+		documents := &store.Store{Pool: storetest.Traced(t, database.Pool, f.settlements, nil)}
 		f.persistence = &recordingVersionedStore{
-			PgVersioned: docs.NewPgVersioned(database),
+			PgVersioned: docs.NewPgVersioned(documents),
 			updates:     make(chan struct{}, 8),
 		}
 		f.docs = docs.New(docs.Deps{
-			Store:       database,
+			Store:       documents,
 			Persistence: f.persistence,
 			Identity:    headerIdentity(database),
 			Settle:      settle,
@@ -381,15 +398,18 @@ func (f *heldWriteFixture) connectPeer(t *testing.T) *syncedPeer {
 }
 
 // startFailingEdit posts an edit replacing "before" with "after" that fails after its live
-// write. Cleanup opens every gate and waits for the request, so a failed assertion cannot leave
-// its transaction open; that wait's one bound is the test binary's deadline (testwait.Receive).
+// write, on a connection of its own (oneConnectionHandler) whose backend is f.editPID. Cleanup
+// opens every gate and waits for the request, so a failed assertion cannot leave its transaction
+// open; that wait's one bound is the test binary's deadline (testwait.Receive).
 func (f *heldWriteFixture) startFailingEdit(t *testing.T) <-chan *httptest.ResponseRecorder {
 	t.Helper()
+	var editHandler http.Handler
+	editHandler, f.editPID = oneConnectionHandler(t, f.deps)
 	responses := make(chan *httptest.ResponseRecorder, 1)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		responses <- sessionRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+f.issue.PrimaryArtifactID+"/edits", map[string]any{
+		responses <- sessionRequest(t, editHandler, http.MethodPost, "/api/v1/artifacts/"+f.issue.PrimaryArtifactID+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "replace", "find": "before", "with": "after"}}, "actor": sessionActor(),
 		})
 	}()
@@ -612,20 +632,13 @@ func (f *heldWriteFixture) durableText(t *testing.T) string {
 	return renderDocument(t, document)
 }
 
-// waitForLockWaiter returns once a session of this database waits on a lock: a request queued
-// behind the held transaction. Its one bound is the test binary's deadline (testwait.Until).
-func (f *heldWriteFixture) waitForLockWaiter(t *testing.T) {
+// waitForSettlementBehindTheEdit returns once a settlement of the document service - one of its
+// backends that takes an owner lock (f.settlements) - waits behind the held edit's backend
+// (f.editPID), directly or behind an earlier waiter (waitForBackendBehind). Its one bound is the
+// test binary's deadline.
+func (f *heldWriteFixture) waitForSettlementBehindTheEdit(t *testing.T) {
 	t.Helper()
-	testwait.Until(t, "a request queued behind the held transaction (the sessions of this database last read waiting on a lock)", func() (int, bool) {
-		var waiting int
-		if err := f.probe.QueryRow(context.Background(), `
-			select count(*) from pg_stat_activity
-			where datname = current_database() and `+lockwaittest.Waiting+`
-		`).Scan(&waiting); err != nil {
-			t.Fatalf("inspect database locks: %v", err)
-		}
-		return waiting, waiting > 0
-	})
+	waitForBackendBehind(t, f.database, f.editPID, f.settlements, "the document's settlement")
 }
 
 func (f *heldWriteFixture) assertArtifactKeyShareLockAvailable(t *testing.T) {

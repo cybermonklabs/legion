@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -777,27 +778,13 @@ func TestAWriteOverALargeSubtreeAppendsOneEventEachInOneTransaction(t *testing.T
 	}
 }
 
-// secondWrite is what TestTwoPriorityWritesOnOneTreeEndWithRightEvents last read of its second
-// write while the first is held: the write's answer, once it has one, or whether a backend of the
-// test's own database waits on a lock it has not been granted.
-type secondWrite struct {
-	answer  *httptest.ResponseRecorder
-	waiting bool
-}
-
-func (s secondWrite) String() string {
-	if s.answer != nil {
-		return fmt.Sprintf("answered %d", s.answer.Code)
-	}
-	return fmt.Sprintf("no answer, a lock waiter: %t", s.waiting)
-}
-
 // TestTwoPriorityWritesOnOneTreeEndWithRightEvents (E6): a middle M, at its own P2, under a root
 // R at P1, with a child Mc (none). A person's clear of M's own priority is held once it has read M
 // under M's owner lock (server.afterIssueLoad), and a person's write of R's priority to 0 is sent
 // beside it: it must not answer until the clear is released, since every write of a priority or a
 // parent takes one lock (the plan's decision 9). The wait for it ends on the first of its answer,
-// which fails the row, or a lock of the test's own database it waits on, which releases the clear;
+// which fails the row, or its backend's queue behind the clear's, which releases the clear: the two
+// writes run on a connection each, so no other backend waiting on a lock is taken for the raise;
 // no clock bounds it. Once both answer, each of R, M and Mc reads as the two writes in that order
 // leave it, R 0 its own and M and Mc 0 from R, and its newest event says the priority its read
 // answers. Two writes that each read the tree as it was before the other leave Mc's newest event
@@ -808,24 +795,27 @@ func TestTwoPriorityWritesOnOneTreeEndWithRightEvents(t *testing.T) {
 	var holding atomic.Pointer[string]
 	reached := make(chan struct{})
 	reach := sync.OnceFunc(func() { close(reached) })
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
-		afterIssueLoad: func(ctx context.Context, key string) {
-			held := holding.Load()
-			if held == nil || *held != key || !holding.CompareAndSwap(held, nil) {
-				return
-			}
-			reach()
-			select {
-			case <-release:
-			case <-ctx.Done():
-			}
-		},
-	})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
 	createTestProject(t, handler, "ACME")
 	names := issueNames{}
 	r := fileNamed(t, handler, names, "R", "ACME", "", new(1))
 	m := fileNamed(t, handler, names, "M", "ACME", r, new(2))
 	mc := fileNamed(t, handler, names, "Mc", "ACME", m, nil)
+	// The clear's server holds it once it has read M under M's owner lock (server.afterIssueLoad),
+	// until the test lets it go; the raise runs on a connection of its own beside it.
+	clearHandler, clearing, clearPID := oneConnectionServer(t, deps)
+	clearing.afterIssueLoad = func(ctx context.Context, key string) {
+		held := holding.Load()
+		if held == nil || *held != key || !holding.CompareAndSwap(held, nil) {
+			return
+		}
+		reach()
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	raiseHandler, raisePID := oneConnectionHandler(t, deps)
 	// Both writes run on goroutines of their own. The cleanup lets the held one go and waits for
 	// both, before the server's cleanups close its database under them.
 	var running sync.WaitGroup
@@ -836,30 +826,22 @@ func TestTwoPriorityWritesOnOneTreeEndWithRightEvents(t *testing.T) {
 	holding.Store(&m)
 	cleared := make(chan *httptest.ResponseRecorder, 1)
 	running.Go(func() {
-		cleared <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+m, map[string]any{"priority": nil}, "alice")
+		cleared <- dispatchRequest(t, clearHandler, http.MethodPatch, "/api/v1/issues/"+m, map[string]any{"priority": nil}, "alice")
 	})
 	testwait.Receive(t, "the clear of M's own priority to reach its hold, once it has read M under M's owner lock", reached)
 	raised := make(chan *httptest.ResponseRecorder, 1)
 	running.Go(func() {
-		raised <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+r, map[string]any{"priority": 0}, "alice")
+		raised <- dispatchRequest(t, raiseHandler, http.MethodPatch, "/api/v1/issues/"+r, map[string]any{"priority": 0}, "alice")
 	})
-	first := testwait.UntilPolling(t, 5*time.Millisecond, "the write of R's priority to 0 to wait on a lock of the test's database, or to answer (what was last read)", func() (secondWrite, bool) {
-		select {
-		case answer := <-raised:
-			return secondWrite{answer: answer}, true
-		default:
-		}
-		waiting := lockWaiters(t, database) > 0
-		return secondWrite{waiting: waiting}, waiting
-	})
-	if first.answer != nil {
+	early, answered := storetest.WaitForQueuedBehindBackend(t, database, clearPID, raisePID, raised)
+	if answered {
 		t.Errorf("the write of R's priority to 0 answered %d while the clear of M's own priority was held under M's owner lock: it did not wait for the clear, so each write read the tree as it stood before the other",
-			first.answer.Code)
+			early.Code)
 	}
 	let()
 	requireTaken(t, "the clear of M's own priority", testwait.Receive(t, "the clear of M's own priority to answer once released", cleared), http.StatusOK)
-	second := first.answer
-	if second == nil {
+	second := early
+	if !answered {
 		second = testwait.Receive(t, "the write of R's priority to 0 to answer once the clear is released", raised)
 	}
 	requireTaken(t, "the write of R's priority to 0", second, http.StatusOK)

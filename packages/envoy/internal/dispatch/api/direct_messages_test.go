@@ -39,12 +39,21 @@ func directConversationFrom(t *testing.T, login string) (http.Handler, *store.St
 // test passes the store and the clock the server runs on.
 func directConversationOn(t *testing.T, login string, options testServerOptions) (http.Handler, *store.Store, model.Message, func(body string) *httptest.ResponseRecorder, *[]map[string]any) {
 	t.Helper()
+	handler, database, _, root, reply, sent := directConversationServing(t, login, options)
+	return handler, database, root, reply, sent
+}
+
+// directConversationServing is directConversationOn answering also the dependencies its server
+// runs on, so a test serves a call from a connection of its own (oneConnectionHandler) and watches
+// that call's backend.
+func directConversationServing(t *testing.T, login string, options testServerOptions) (http.Handler, *store.Store, Deps, model.Message, func(body string) *httptest.ResponseRecorder, *[]map[string]any) {
+	t.Helper()
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
 	t.Cleanup(listener.Close)
 	options.envoyURL = listener.URL
-	handler, database, _ := newTestServer(t, options)
+	handler, database, deps := newTestServer(t, options)
 	created := postAgentMessage(t, handler, "s1", map[string]any{
 		"body": "Where is the dashboard?", "delivery": "aside",
 	}, login)
@@ -55,7 +64,7 @@ func directConversationOn(t *testing.T, login string, options testServerOptions)
 	reply := func(body string) *httptest.ResponseRecorder {
 		return replyTo(t, handler, root.ID, body)
 	}
-	return handler, database, root, reply, &sent
+	return handler, database, deps, root, reply, &sent
 }
 
 // replyTo is s1 answering the first delivery attempt of rootID the way `dispatch message` does,

@@ -16,15 +16,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // A project document upload and another write to the same document, started together, both
 // finish. The upload is held inside its transactional append, holding whatever it took before
 // it, until the second request has either entered its document operation (it holds the owner
-// row by then) or queued behind a lock. A write that waits for the in-memory writer slot while
-// holding a lock the slot's holder needs is a cycle Postgres cannot see, so both would hang.
+// row by then) or queued behind the upload. A write that waits for the in-memory writer slot while
+// holding a lock the slot's holder needs is a cycle Postgres cannot see, so both would hang. The
+// upload and the write each run on a connection of their own, so the wait watches the write's
+// backend queue behind the upload's (storetest.QueuedBehindBackend), and no other session waiting
+// on a lock is taken for it.
 func TestProjectDocumentUploadAndAConcurrentWriteBothFinish(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -69,10 +72,14 @@ func TestProjectDocumentUploadAndAConcurrentWriteBothFinish(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
 
+			uploading, writing := *f, *f
+			var uploadPID, writePID uint32
+			uploading.handler, uploadPID = oneConnectionHandler(t, f.deps)
+			writing.handler, writePID = oneConnectionHandler(t, f.deps)
 			f.persistence.holdNextAppend()
 			uploads := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
-				uploads <- f.request(ctx, http.MethodPost, "/api/v1/projects/TEST/artifacts", map[string]any{
+				uploads <- uploading.request(ctx, http.MethodPost, "/api/v1/projects/TEST/artifacts", map[string]any{
 					"name": f.document.Name, "content": "before\n\nuploaded",
 					"precondition": map[string]string{"document": token},
 				})
@@ -80,8 +87,8 @@ func TestProjectDocumentUploadAndAConcurrentWriteBothFinish(t *testing.T) {
 			f.persistence.waitHeld(t)
 			f.docs.arm()
 			writes := make(chan *httptest.ResponseRecorder, 1)
-			go func() { writes <- test.write(f, ctx, token) }()
-			f.waitForWriteToEngage(t)
+			go func() { writes <- test.write(&writing, ctx, token) }()
+			f.waitForWriteToEngage(t, uploadPID, writePID)
 			f.persistence.release()
 
 			upload := awaitWithin(t, uploads, cancel, "project document upload")
@@ -99,6 +106,7 @@ func TestProjectDocumentUploadAndAConcurrentWriteBothFinish(t *testing.T) {
 type uploadRaceFixture struct {
 	handler     http.Handler
 	database    *store.Store
+	deps        Deps
 	docs        *engagingDocs
 	persistence *heldAppendStore
 	probe       *pgx.Conn
@@ -108,7 +116,7 @@ type uploadRaceFixture struct {
 func newUploadRaceFixture(t *testing.T) *uploadRaceFixture {
 	t.Helper()
 	f := &uploadRaceFixture{}
-	f.handler, f.database = newInteractionHandler(t, func(database *store.Store) docs.API {
+	f.handler, f.database, f.deps = newInteractionDeps(t, func(database *store.Store) docs.API {
 		f.persistence = &heldAppendStore{PgVersioned: docs.NewPgVersioned(database)}
 		service := docs.New(docs.Deps{
 			Store:       database,
@@ -151,24 +159,23 @@ func (f *uploadRaceFixture) request(ctx context.Context, method, target string, 
 	return response
 }
 
-// waitForWriteToEngage returns once the second request has entered its document operation or
-// waits on a database lock. Its one bound is the test binary's deadline (testwait.UntilPolling).
-func (f *uploadRaceFixture) waitForWriteToEngage(t *testing.T) {
+// waitForWriteToEngage returns once the second request has entered its document operation or its
+// backend, writer, waits behind the upload's, uploader, directly or behind an earlier waiter
+// (storetest.QueuedBehindBackend). Its one bound is the test binary's deadline
+// (testwait.UntilPolling).
+func (f *uploadRaceFixture) waitForWriteToEngage(t *testing.T, uploader, writer uint32) {
 	t.Helper()
-	testwait.UntilPolling(t, 5*time.Millisecond, "the second write to enter its document operation or wait on a database lock (the backends waiting on a lock)", func() (int, bool) {
+	testwait.UntilPolling(t, 5*time.Millisecond, "the second write to enter its document operation or queue behind the upload (whether its backend has queued)", func() (bool, bool) {
 		select {
 		case <-f.docs.engaged:
-			return 0, true
+			return false, true
 		default:
 		}
-		var waiting int
-		if err := f.probe.QueryRow(context.Background(), `
-			select count(*) from pg_stat_activity
-			where datname = current_database() and `+lockwaittest.Waiting+`
-		`).Scan(&waiting); err != nil {
-			t.Fatalf("inspect database locks: %v", err)
+		queued, err := storetest.QueuedBehindBackend(context.Background(), f.database, uploader, writer)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return waiting, waiting > 0
+		return queued, queued
 	})
 }
 

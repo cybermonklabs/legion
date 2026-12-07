@@ -235,8 +235,11 @@ func failedByProbe(t *testing.T, database *store.Store, table, moment string, wr
 }
 
 // heldOpen runs write with the probe planned to hold its transaction open after the table's insert,
-// and, once it waits there, calls read; then it lets the write commit and answers its error.
-func heldOpen(t *testing.T, database *store.Store, table string, write func() error, read func()) error {
+// on a store of one connection of its own (oneConnectionOf), and, once that connection's backend
+// waits there behind the hold (storetest.WaitForQueuedBehind), calls read with that backend; then
+// it lets the write commit and answers its error. The wait watches the write's own backend, so no
+// other session queued on the hold is taken for it.
+func heldOpen(t *testing.T, database *store.Store, table string, write func(on *store.Store) error, read func(writer uint32)) error {
 	t.Helper()
 	ctx := context.Background()
 	holder, err := database.Pool.Begin(ctx)
@@ -247,11 +250,14 @@ func heldOpen(t *testing.T, database *store.Store, table string, write func() er
 	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(`+interactionWriteHold+`)`); err != nil {
 		t.Fatalf("take the lock that holds the write open: %v", err)
 	}
+	on, writer := oneConnectionOf(t, database)
 	planInteractionWrite(t, database, table, "after", "hold")
 	done := make(chan error, 1)
-	go func() { done <- write() }()
-	storetest.WaitForLockWaiters(t, holder, 1)
-	read()
+	go func() { done <- write(on) }()
+	if err, early := storetest.WaitForQueuedBehind(t, holder, writer, done); early {
+		t.Fatalf("the write to be held open after its %s row ended (%v) before it queued behind the hold", table, err)
+	}
+	read(writer)
 	planInteractionWrite(t, database, table, "after", "")
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("let the write commit: %v", err)
@@ -355,11 +361,11 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *se
 	heldOlder := older()
 	_, mark = statementsOfRun(t, database, "", 0)
 	var sequence int
-	err = heldOpen(t, database, "going_events", func() error {
+	err = heldOpen(t, database, "going_events", func(on *store.Store) error {
 		var err error
-		sequence, err = appendGoingEvent(ctx, pool, heldOlder, going.Text("A frame held open."))
+		sequence, err = appendGoingEvent(ctx, on.Pool, heldOlder, going.Text("A frame held open."))
 		return err
-	}, func() {
+	}, func(uint32) {
 		second, err := pool.Acquire(ctx)
 		if err != nil {
 			t.Fatalf("acquire a second connection: %v", err)
@@ -401,11 +407,13 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *se
 	}
 	before := count(pool)
 	var recorded goingRequest
-	err = heldOpen(t, database, "going_requests", func() error {
+	err = heldOpen(t, database, "going_requests", func(on *store.Store) error {
+		recorder := server.deps
+		recorder.Store = on
 		var err error
-		recorded, err = record("Which run is held open?")
+		recorded, err = directServer(recorder).recordGoingRequest(ctx, asker, "TEST", "Which run is held open?")
 		return err
-	}, func() {
+	}, func(uint32) {
 		second, err := pool.Acquire(ctx)
 		if err != nil {
 			t.Fatalf("acquire a second connection: %v", err)
@@ -430,7 +438,9 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *se
 // once: the first is held open after its row, and the second, started while it is, waits on the
 // run's interaction row, which every frame's transaction locks first (graphstore.NodeRowLockSQL).
 // Once the first commits the second takes the next sequence, so the two read 1 and 2, one after
-// the other, with no gap, each held as a frame value.
+// the other, with no gap, each held as a frame value. Each writer runs on a connection of its own,
+// so the wait watches the second's backend queue behind the first's
+// (storetest.WaitForQueuedBehindBackend), and no other session waiting on the row is taken for it.
 func requireTwoFrameWritersQueueAtTheRunsNode(t *testing.T, server *server, database *store.Store) {
 	ctx := context.Background()
 	run, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "alice"}, "TEST", "Which writer takes which frame?")
@@ -439,23 +449,20 @@ func requireTwoFrameWritersQueueAtTheRunsNode(t *testing.T, server *server, data
 	}
 	var first, second int
 	secondDone := make(chan error, 1)
-	err = heldOpen(t, database, "going_events", func() error {
+	err = heldOpen(t, database, "going_events", func(on *store.Store) error {
 		var err error
-		first, err = appendGoingEvent(ctx, database.Pool, run.ID, going.Text("The first writer's frame. "))
+		first, err = appendGoingEvent(ctx, on.Pool, run.ID, going.Text("The first writer's frame. "))
 		return err
-	}, func() {
+	}, func(firstWriter uint32) {
+		secondStore, secondWriter := oneConnectionOf(t, database)
 		go func() {
 			var err error
-			second, err = appendGoingEvent(ctx, database.Pool, run.ID, going.Text("The second writer's frame."))
+			second, err = appendGoingEvent(ctx, secondStore.Pool, run.ID, going.Text("The second writer's frame."))
 			secondDone <- err
 		}()
-		waitUntil(t, "the second writer waiting on the run's interaction row while the first held it", func() bool {
-			waiting, err := storetest.CountLockWaits(ctx, database, graphstore.NodeRowLockSQL)
-			if err != nil {
-				t.Fatalf("count the writers waiting on the run's node: %v", err)
-			}
-			return waiting == 1
-		})
+		if err, early := storetest.WaitForQueuedBehindBackend(t, database, firstWriter, secondWriter, secondDone); early {
+			t.Fatalf("the second writer ended (%v) before it queued on the run's interaction row behind the first", err)
+		}
 		t.Logf("the second writer waits on the run's interaction row: %s", graphstore.NodeRowLockSQL)
 	})
 	if err != nil {

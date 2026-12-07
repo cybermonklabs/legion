@@ -1063,7 +1063,14 @@ func (f itemRowFixture) anchorBlockID(t *testing.T, commentID string) string {
 // it.
 func oneConnectionStore(t *testing.T, deps Deps) (*store.Store, uint32) {
 	t.Helper()
-	config := deps.Store.Pool.Config()
+	return oneConnectionOf(t, deps.Store)
+}
+
+// oneConnectionOf is oneConnectionStore onto database itself, for a call under test that runs on
+// a store or a pool rather than on a server's dependencies: a sweep, a fill, a frame's append.
+func oneConnectionOf(t *testing.T, database *store.Store) (*store.Store, uint32) {
+	t.Helper()
+	config := database.Pool.Config()
 	config.MaxConns = 1
 	config.MinConns = 0
 	config.MinIdleConns = 0

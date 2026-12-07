@@ -51,11 +51,13 @@ func (g *gatedProjectMark) ProjectMark(ctx context.Context, artifactID, markID s
 // own statement, the issue would be the row as it stood before the wait, and the write would land
 // on a closed issue. The write is an ask, one of the writes a closed issue refuses
 // (refuseClosed, refusedWhenClosed): a comment and a message it takes, so neither would say
-// whether the close was seen.
+// whether the close was seen. The ask runs on a connection of its own, and the wait watches its
+// backend (storetest.WaitForQueuedBehind), so the close commits only once the ask has queued
+// behind the issue's owner lock, and no other session queued there is taken for it.
 func TestACloseCommittedWhileAWriterWaitsOnTheOwnerLockIsRefused(t *testing.T) {
 	t.Parallel()
 	// The seeded spec's settlement takes the owner lock this test holds; keep it out of the queue.
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
 	issue := createInteractionIssue(t, handler, "TEST", "Closed while waiting", "A spec")
 	// Creating the issue starts the project's term-statistics refresh, which commits its rows
 	// whenever it finishes: waited out here, it cannot read as a write of the refused ask.
@@ -76,12 +78,15 @@ func TestACloseCommittedWhileAWriterWaitsOnTheOwnerLockIsRefused(t *testing.T) {
 	`, issue.Key); err != nil {
 		t.Fatalf("close the issue: %v", err)
 	}
+	askHandler, askPID := oneConnectionHandler(t, deps)
 	responses := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		responses <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks",
+		responses <- dispatchRequest(t, askHandler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks",
 			map[string]any{"question": "Opened while the issue closed?"}, "alice")
 	}()
-	waitForDatabaseLocks(t, closer, 1)
+	if response, early := storetest.WaitForQueuedBehind(t, closer, askPID, responses); early {
+		t.Fatalf("the ask answered %d %s before it queued behind the issue's owner lock", response.Code, response.Body.String())
+	}
 	if err := closer.Commit(context.Background()); err != nil {
 		t.Fatalf("commit the close: %v", err)
 	}
@@ -101,15 +106,22 @@ func TestACloseCommittedWhileAWriterWaitsOnTheOwnerLockIsRefused(t *testing.T) {
 // A person marking a thread read while a session's reply to it is in its read phase waits for that
 // reply: the mark takes the thread owner's lock, which the reply holds from before its first read
 // to its commit. Both succeed, neither is refused as a deadlock, and the mark, made after the
-// reply was written, leaves the thread read.
+// reply was written, leaves the thread read. The reply and the mark each run on a connection of
+// their own, so the wait watches the mark's backend queue behind the reply's
+// (storetest.WaitForQueuedBehindBackend): no other backend queued on the thread owner's lock is
+// taken for the mark.
 func TestAThreadReadWaitsForAWritersReadPhase(t *testing.T) {
 	t.Parallel()
 	gate := &gatedProjectMark{entered: make(chan struct{}), release: make(chan struct{})}
-	handler, _, database := pooledDocumentHandlerWith(t, 8, time.Hour, func(service *docs.Service) docs.API {
+	handler, _, database, deps := pooledDocumentServer(t, 8, time.Hour, func(service *docs.Service) docs.API {
 		gate.API = service
 		return gate
 	})
 	handler = withDeadline(t, handler)
+	replyHandler, replyPID := oneConnectionHandler(t, deps)
+	replyHandler = withDeadline(t, replyHandler)
+	markHandler, markPID := oneConnectionHandler(t, deps)
+	markHandler = withDeadline(t, markHandler)
 	var released sync.Once
 	release := func() { released.Do(func() { close(gate.release) }) }
 	defer release()
@@ -123,7 +135,7 @@ func TestAThreadReadWaitsForAWritersReadPhase(t *testing.T) {
 	gate.armed.Store(true)
 	replies := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		replies <- sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+		replies <- sessionRequest(t, replyHandler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 			"body": "Yes.", "reply_to": root.ID, "actor": sessionActor(),
 		})
 	}()
@@ -140,8 +152,8 @@ func TestAThreadReadWaitsForAWritersReadPhase(t *testing.T) {
 
 	mark := time.Now()
 	marks := make(chan *httptest.ResponseRecorder, 1)
-	go func() { marks <- markThreadRead(t, handler, "alice", root.ID, mark) }()
-	if response, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the thread read", marks); early {
+	go func() { marks <- markThreadRead(t, markHandler, "alice", root.ID, mark) }()
+	if response, early := storetest.WaitForQueuedBehindBackend(t, database, replyPID, markPID, marks); early {
 		t.Fatalf("the thread read answered %d %s without waiting for the owner lock its writer holds", response.Code, response.Body.String())
 	}
 	release()
@@ -212,11 +224,14 @@ func awaitNoTransactionIDHolder(t *testing.T, database *store.Store) {
 // Two anchored comments on one spec still run one at a time, and the second waits for the first
 // holding no transaction id, so a transaction waiting its turn holds back no live update capped by
 // the event horizon. Both land, their events in the order they arrived and the issue's sequence
-// without a gap.
+// without a gap. Each comment runs on a connection of its own, so the wait watches the second's
+// backend queue behind the first's (storetest.WaitForQueuedBehindBackend) and the transaction id
+// read is the second's own (storetest.HoldsTransactionID): no other backend queued on the owner
+// lock is taken for it.
 func TestTwoWritersOfOneOwnerSerializeWithoutATransactionID(t *testing.T) {
 	t.Parallel()
 	gate := &gatedMarkQuote{entered: make(chan struct{}), release: make(chan struct{})}
-	handler, _, database := pooledDocumentHandlerWith(t, 8, time.Hour, func(service *docs.Service) docs.API {
+	handler, _, database, deps := pooledDocumentServer(t, 8, time.Hour, func(service *docs.Service) docs.API {
 		gate.API = service
 		return gate
 	})
@@ -227,13 +242,18 @@ func TestTwoWritersOfOneOwnerSerializeWithoutATransactionID(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "TEST", "Serialized writers", "alpha bravo charlie delta")
 	awaitNoTransactionIDHolder(t, database)
 
-	comment := func(quote, body string) *httptest.ResponseRecorder {
-		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
-			"anchor": map[string]string{"artifact": "spec", "quote": quote}, "body": body,
-		}, "alice")
+	comment := func(quote, body string) (uint32, chan *httptest.ResponseRecorder) {
+		commentHandler, pid := oneConnectionHandler(t, deps)
+		commentHandler = withDeadline(t, commentHandler)
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			answered <- dispatchRequest(t, commentHandler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+				"anchor": map[string]string{"artifact": "spec", "quote": quote}, "body": body,
+			}, "alice")
+		}()
+		return pid, answered
 	}
-	firsts := make(chan *httptest.ResponseRecorder, 1)
-	go func() { firsts <- comment("alpha", "first") }()
+	firstPID, firsts := comment("alpha", "first")
 	testwait.Until(t, "the first comment to reach its quote's mark", func() (bool, bool) {
 		select {
 		case <-gate.entered:
@@ -249,14 +269,14 @@ func TestTwoWritersOfOneOwnerSerializeWithoutATransactionID(t *testing.T) {
 		t.Fatalf("%d backends hold a transaction id while the first comment is in its read phase, want none: %s", holders, running)
 	}
 
-	seconds := make(chan *httptest.ResponseRecorder, 1)
-	go func() { seconds <- comment("bravo", "second") }()
-	response, early, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the second comment", seconds)
-	if early {
+	secondPID, seconds := comment("bravo", "second")
+	if response, early := storetest.WaitForQueuedBehindBackend(t, database, firstPID, secondPID, seconds); early {
 		t.Fatalf("the second comment answered %d %s without waiting for the owner lock its writer holds", response.Code, response.Body.String())
 	}
-	if holdingXid != 0 {
-		t.Fatalf("the second comment waits on the owner lock holding a transaction id")
+	if holdingXid, err := storetest.HoldsTransactionID(context.Background(), database, secondPID); err != nil {
+		t.Fatal(err)
+	} else if holdingXid {
+		t.Fatal("the second comment waits on the owner lock holding a transaction id")
 	}
 	release()
 
@@ -310,10 +330,14 @@ func TestTwoWritersOfOneOwnerSerializeWithoutATransactionID(t *testing.T) {
 // that replaced the issue row's `for no key update` in their read phase. Adding a label reads the
 // issue's labels and writes the union back, so two PATCHes that read the same labels would drop
 // one another's label. Both wait for the lock's holder with no transaction id, then each reads
-// what the one before it committed: both labels land, and the issue's sequence has no gap.
+// what the one before it committed: both labels land, and the issue's sequence has no gap. Each
+// PATCH runs on a connection of its own, so the wait watches each one's backend
+// (storetest.WaitForQueuedBehind) and the transaction id read is that backend's
+// (storetest.HoldsTransactionID): no other backend queued on the issue's owner lock is taken for a
+// PATCH.
 func TestTwoPatchesOfOneIssueSerializeOnItsOwnerLockAndLoseNoUpdate(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	issue := createInteractionIssue(t, handler, "TEST", "Two patches", "A spec")
 	awaitNoTransactionIDHolder(t, database)
 
@@ -326,25 +350,32 @@ func TestTwoPatchesOfOneIssueSerializeOnItsOwnerLockAndLoseNoUpdate(t *testing.T
 		t.Fatalf("take the issue's owner lock: %v", err)
 	}
 
-	addLabel := func(label string, answered chan<- *httptest.ResponseRecorder) {
-		answered <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key,
-			map[string]any{"labels_add": []string{label}}, "alice")
+	type labelPatch struct {
+		label    string
+		pid      uint32
+		answered chan *httptest.ResponseRecorder
 	}
-	answers := make(chan *httptest.ResponseRecorder, 2)
-	go addLabel("alpha", answers)
-	go addLabel("bravo", answers)
-	testwait.UntilPolling(t, 5*time.Millisecond, "two PATCHes to wait on the issue's owner lock (the waiters)", func() (int, bool) {
-		select {
-		case response := <-answers:
-			t.Fatalf("a PATCH answered %d %s while another transaction held the issue's owner lock", response.Code, response.Body.String())
-		default:
+	var patches []labelPatch
+	for _, label := range []string{"alpha", "bravo"} {
+		patchHandler, pid := oneConnectionHandler(t, deps)
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			answered <- dispatchRequest(t, patchHandler, http.MethodPatch, "/api/v1/issues/"+issue.Key,
+				map[string]any{"labels_add": []string{label}}, "alice")
+		}()
+		patches = append(patches, labelPatch{label: label, pid: pid, answered: answered})
+	}
+	for _, patch := range patches {
+		if response, early := storetest.WaitForQueuedBehind(t, holder, patch.pid, patch.answered); early {
+			t.Fatalf("the %s PATCH answered %d %s while another transaction held the issue's owner lock",
+				patch.label, response.Code, response.Body.String())
 		}
-		waiting, holdingXid := storetest.OwnerLockWaiters(t, database)
-		if holdingXid != 0 {
-			t.Fatalf("%d of %d PATCHes wait on the issue's owner lock holding a transaction id, want none", holdingXid, waiting)
+		if holdingXid, err := storetest.HoldsTransactionID(context.Background(), database, patch.pid); err != nil {
+			t.Fatal(err)
+		} else if holdingXid {
+			t.Fatalf("the %s PATCH waits on the issue's owner lock holding a transaction id, want none", patch.label)
 		}
-		return waiting, waiting >= 2
-	})
+	}
 	var lastSeqBefore int
 	if err := database.Pool.QueryRow(context.Background(), `select last_seq from issues where key = $1`, issue.Key).Scan(&lastSeqBefore); err != nil {
 		t.Fatalf("read the issue's sequence: %v", err)
@@ -352,9 +383,9 @@ func TestTwoPatchesOfOneIssueSerializeOnItsOwnerLockAndLoseNoUpdate(t *testing.T
 	if err := holder.Commit(context.Background()); err != nil {
 		t.Fatalf("release the issue's owner lock: %v", err)
 	}
-	for range 2 {
-		if response := awaitResponse(t, answers); response.Code != http.StatusOK {
-			t.Fatalf("PATCH answered %d %s, want 200", response.Code, response.Body.String())
+	for _, patch := range patches {
+		if response := awaitResponse(t, patch.answered); response.Code != http.StatusOK {
+			t.Fatalf("the %s PATCH answered %d %s, want 200", patch.label, response.Code, response.Body.String())
 		}
 	}
 

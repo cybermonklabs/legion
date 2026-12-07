@@ -58,14 +58,22 @@ func approvalCarryHandler(t *testing.T) http.Handler {
 // (docs.SettleNow) wherever it needs no window, rather than waiting each window out.
 func settlingCarryDocuments(t *testing.T, settle time.Duration) (http.Handler, *store.Store, *docs.Service) {
 	t.Helper()
+	handler, database, _, documentService := settlingCarryServer(t, settle)
+	return handler, database, documentService
+}
+
+// settlingCarryServer is settlingCarryDocuments answering also the Deps its server runs on, for a
+// test that runs one request on a connection of its own (oneConnectionHandler).
+func settlingCarryServer(t *testing.T, settle time.Duration) (http.Handler, *store.Store, Deps, *docs.Service) {
+	t.Helper()
 	var documentService *docs.Service
-	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, database, deps := newInteractionDeps(t, func(database *store.Store) docs.API {
 		service := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle})
 		t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
 		documentService = service
 		return service
 	})
-	return handler, database, documentService
+	return handler, database, deps, documentService
 }
 
 // reviewDocument reviews the document's latest settled version from its header as login and

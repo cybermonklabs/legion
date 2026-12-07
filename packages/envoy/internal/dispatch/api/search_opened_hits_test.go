@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // The opened-hit route (search_opened_hits.go): POST /api/v1/search-records/{id}/opened-hits and
@@ -177,14 +178,18 @@ func TestAnOpenedHitIsStoredOnlyForTheCallersOwnSearchAtItsRank(t *testing.T) {
 // retry sends it, is 201 and stores one row; sent again under that key it is replayed and stores
 // none, and the same body under the first key replays the first answer's 404, since the keyed
 // layer keeps a 4xx under its key. Share mode keeps every insert out and lets the route's read of
-// the record through. The order of those events is the proof; no time is read.
+// the record through. The order of those events is the proof; no time is read. The search runs on
+// a server of its own whose store is one connection (oneConnectionServer), the connection its
+// record's insert runs on too, so the wait watches that backend alone queue behind the lock
+// (storetest.WaitForQueuedBehind).
 func TestAnOpenedHitBeforeItsSearchIsStoredIsStoredOnTheRetry(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
 	createSixIssuesNaming(t, handler, "EARLY", "Lanternwick")
-	release := holdLock(t, database, "lock table search_records in share mode")
-	search, hits := searchPage(t, handler, "/api/v1/search?q=lanternwick&limit=3", 1)
-	awaitLockWaiters(t, database, 1)
+	searchHandler, searching, searchPID := oneConnectionServer(t, deps)
+	holder, release := holdLockTx(t, database, "lock table search_records in share mode")
+	search, hits := searchPage(t, searchHandler, "/api/v1/search?q=lanternwick&limit=3", 1)
+	storetest.WaitForQueuedBehind(t, holder, searchPID, make(chan struct{}))
 	body := openedHitOf(hits[0], 1)
 
 	first := uuid.NewString()
@@ -192,6 +197,7 @@ func TestAnOpenedHitBeforeItsSearchIsStoredIsStoredOnTheRetry(t *testing.T) {
 	requireOpenedHits(t, database, "the hit opened while the record waits", search)
 
 	release()
+	searching.detached.wait()
 	served.detached.wait()
 	oneSearchRecord(t, database, "id = $1::uuid", search)
 

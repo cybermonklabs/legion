@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -408,8 +408,13 @@ func TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight(t *testing.T) 
 	release := make(chan struct{})
 	var releaseOnce sync.Once
 	releaseSettlement := func() { releaseOnce.Do(func() { close(release) }) }
+	// closes records the backend of each connection of the document service's pool that sends an
+	// owner lock under the close's context (closeOfTheTest). The close settles the issue's
+	// documents before its transaction (settleIssueBeforeClose), on its own context and on that
+	// pool, and that settlement is what waits for the issue's owner lock the held settlement holds.
+	closes := &statementBackends{statement: "owner_lock(", marked: closeOfTheTest{}}
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documents = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
+		documents = docs.New(docs.Deps{Store: &store.Store{Pool: storetest.Traced(t, database.Pool, closes, nil)}, Settle: 20 * time.Millisecond})
 		documents.AfterSettleLockForTest(func(room string) {
 			if target := hold.Load(); target != nil && *target == room && hold.CompareAndSwap(target, nil) {
 				close(held)
@@ -443,18 +448,43 @@ func TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight(t *testing.T) 
 		t.Fatalf("the ask block is ask %s while its settlement is held", id)
 	}
 
+	// The close is sent under a context of its own mark, which every statement of its settlement
+	// carries to the tracer.
+	closeRequest := newDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice")
+	closeRequest = closeRequest.WithContext(context.WithValue(closeRequest.Context(), closeOfTheTest{}, true))
 	var closed *httptest.ResponseRecorder
 	closing := make(chan struct{})
 	go func() {
 		defer close(closing)
-		closed = dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, closeRequest)
+		closed = response
 	}()
-	// The close waits for the issue's owner lock, which the held settlement holds. lockWaiters
-	// counts any backend of this database that waits on a lock, not the close's alone, and that is
-	// enough here: in 15 runs that logged the waiter, the one waiter ran owner_lock('exclusive', …),
-	// and with the close never sent no backend waited in 20 of 20 runs. A close that does not wait
-	// fails the test anyway, at the select below or at the end-state checks after it.
-	awaitLockWaiters(t, database, 1)
+	// The close waits for the issue's owner lock, which the held settlement holds. The wait reads
+	// the backends that the close's own statements took an owner lock on (closes) and ends once one
+	// of them waits on it (lockwaittest.WaitingOn("advisory"), an owner lock's lock), so no other
+	// session waiting on a lock is taken for the close. A close that does not wait fails the test
+	// anyway, here or at the select below or at the end-state checks.
+	testwait.Until(t, "the close to wait on the issue's owner lock behind the held settlement (the backends its owner locks ran on)", func() ([]uint32, bool) {
+		select {
+		case <-closing:
+			t.Fatalf("the close answered %d before it waited on the issue's owner lock the settlement held: body=%s", closed.Code, closed.Body.String())
+		default:
+		}
+		backends := closes.backends()
+		for _, pid := range backends {
+			var waiting bool
+			if err := database.Pool.QueryRow(context.Background(), `
+				select exists (select 1 from pg_stat_activity where pid = $1 and `+lockwaittest.WaitingOn("advisory")+`)
+			`, pid).Scan(&waiting); err != nil {
+				t.Fatalf("read whether backend %d of the close waits on an owner lock: %v", pid, err)
+			}
+			if waiting {
+				return backends, true
+			}
+		}
+		return backends, false
+	})
 	select {
 	case <-closing:
 		t.Fatalf("the close answered %d while the settlement held the issue's owner lock: body=%s", closed.Code, closed.Body.String())
@@ -490,6 +520,12 @@ func TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight(t *testing.T) 
 	}
 	requireNoAnswerAttributes(t, "the edit's version", written[0])
 }
+
+// closeOfTheTest marks the context of the close that
+// TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight sends, so its tracer
+// (statementBackends) tells the close's statements on the document service's pool from every
+// other statement there, the held settlement's among them.
+type closeOfTheTest struct{}
 
 // versionMarkdowns is the markdown of every stored version of document, oldest first.
 func versionMarkdowns(t *testing.T, database *store.Store, document string) []string {
@@ -584,6 +620,15 @@ func awaitRequests(t *testing.T, requests *sync.WaitGroup, start chan struct{}, 
 // test can stop requests at a known point and let them through together.
 func holdLock(t *testing.T, database *store.Store, lock string, args ...any) (release func()) {
 	t.Helper()
+	_, release = holdLockTx(t, database, lock, args...)
+	return release
+}
+
+// holdLockTx is holdLock answering also the holding transaction, so a test waits for the backend
+// of its call under test to queue behind it (storetest.WaitForQueuedBehind) rather than count
+// every session that waits on a lock. The transaction is the holder's until release runs.
+func holdLockTx(t *testing.T, database *store.Store, lock string, args ...any) (holder pgx.Tx, release func()) {
+	t.Helper()
 	tx, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin the holding transaction: %v", err)
@@ -600,32 +645,7 @@ func holdLock(t *testing.T, database *store.Store, lock string, args ...any) (re
 		}
 	}
 	t.Cleanup(release)
-	return release
-}
-
-// lockWaiters counts the backends of this test's own database that wait on a lock. Scoped to
-// current_database() because one Postgres serves every test in the package.
-func lockWaiters(t *testing.T, database *store.Store) int {
-	t.Helper()
-	var waiting int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from pg_stat_activity
-		where datname = current_database() and `+lockwaittest.Waiting+` and pid <> pg_backend_pid()
-	`).Scan(&waiting); err != nil {
-		t.Fatalf("read pg_stat_activity and pg_locks: %v", err)
-	}
-	return waiting
-}
-
-// awaitLockWaiters waits until at least count backends of this test's own database wait on a lock.
-// Its one bound is the test binary's deadline (testwait.UntilPolling): a request a loaded machine
-// runs late still ends the wait, and its failure prints the count last read.
-func awaitLockWaiters(t *testing.T, database *store.Store, count int) {
-	t.Helper()
-	testwait.UntilPolling(t, 5*time.Millisecond, fmt.Sprintf("%d request(s) to wait on a lock (the count waiting)", count), func() (int, bool) {
-		waiting := lockWaiters(t, database)
-		return waiting, waiting >= count
-	})
+	return tx, release
 }
 
 // awaitAnswer waits for the answer of the request what names on answered. Its one bound is the

@@ -79,8 +79,10 @@ func routeLines(t *testing.T, logged *logBuffer, method, route string) []string 
 // writes one debug line and no level=ERROR line, and it is still answered the 500 it met, which a
 // client still reading takes for the failure it is. The line names the search's key and shape,
 // noted before the statement ran. The statement waits on embeddings, which the test holds
-// (holdMeaningStatements), so the close lands while the statement runs, which is when the bar's
-// did.
+// (heldMeaningStatements), so the close lands while the statement runs, which is when the bar's
+// did. The search runs on a connection of its own, so the wait watches its backend queue behind
+// the hold (storetest.WaitForQueuedBehind), and no other session waiting on embeddings is taken
+// for its meaning statement.
 func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
@@ -88,7 +90,7 @@ func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 		issueEmbeddingText(title, spec): angledVector(0.9, 2),
 		"wibbleflorp":                   queryVector(),
 	}}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "CLOSED", title, spec)
 	processAllPending(t, database, embedder)
 	// The query shares no word with the issue, so the hit came from the meaning statement: that is
@@ -98,22 +100,20 @@ func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 	}
 
 	logged := captureDebugLog(t)
-	release := holdMeaningStatements(t, database)
+	holder, release := heldMeaningStatements(t, database)
+	searchHandler, searchPID := oneConnectionHandler(t, deps)
 	ctx, closeClient := context.WithCancel(context.Background())
 	defer closeClient()
 	response := httptest.NewRecorder()
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
-		handler.ServeHTTP(response, aliceSearch(ctx, "/api/v1/search", "q=wibbleflorp"))
+		searchHandler.ServeHTTP(response, aliceSearch(ctx, "/api/v1/search", "q=wibbleflorp"))
 	}()
-	testwait.Until(t, "the search's meaning statement to wait on embeddings", func() (int, bool) {
-		waiting, err := storetest.CountLockWaits(context.Background(), database, "%embeddings%")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return waiting, waiting == 1
-	})
+	if _, early := storetest.WaitForQueuedBehind(t, holder, searchPID, served); early {
+		t.Fatalf("the search answered %d %s before its meaning statement queued behind the lock on embeddings",
+			response.Code, response.Body.String())
+	}
 	closeClient()
 	testwait.Receive(t, "the closed search's handler to return", served)
 	release()
@@ -207,10 +207,13 @@ func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 // to finish: the write commits, its key stores the answer, which a repeat under the key is
 // replayed, and the request line keeps the 201 the write answered, with no level=ERROR line from
 // the close. The insert waits on a lock this test holds on projects, so the close lands while the
-// write runs.
+// write runs. The write runs on a connection of its own, so the wait watches its backend queue
+// behind the lock (storetest.WaitForQueuedBehind): the insert is the first statement of the write
+// that reads projects, and no other session waiting on projects is taken for it.
 func TestAKeyedWriteItsClientClosedFinishesWithNoErrorLine(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	writeHandler, writePID := oneConnectionHandler(t, deps)
 	logged := captureDebugLog(t)
 	lock, err := database.Pool.Begin(t.Context())
 	if err != nil {
@@ -235,15 +238,12 @@ func TestAKeyedWriteItsClientClosedFinishesWithNoErrorLine(t *testing.T) {
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
-		handler.ServeHTTP(response, keyedCreate(ctx))
+		writeHandler.ServeHTTP(response, keyedCreate(ctx))
 	}()
-	testwait.Until(t, "the keyed write's insert to wait on the lock", func() (int, bool) {
-		waiting, err := storetest.CountLockWaits(context.Background(), database, "%insert into projects%")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return waiting, waiting == 1
-	})
+	if _, early := storetest.WaitForQueuedBehind(t, lock, writePID, served); early {
+		t.Fatalf("the keyed write answered %d %s before its insert queued behind the lock on projects",
+			response.Code, response.Body.String())
+	}
 	closeClient()
 	if err := lock.Rollback(t.Context()); err != nil {
 		t.Fatalf("release the lock: %v", err)

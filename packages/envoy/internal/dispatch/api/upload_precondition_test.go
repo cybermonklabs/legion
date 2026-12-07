@@ -779,23 +779,30 @@ func TestConcurrentUploadsOfOneBaseLandTheFirstAndRefuseTheSecond(t *testing.T) 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
+	// Each upload runs on a connection of its own, so the wait below watches the second's backend
+	// queue behind the first's (waitForWriteToEngage), and no other session waiting on a lock is
+	// taken for it.
+	firstUpload, secondUpload := *f, *f
+	var firstPID, secondPID uint32
+	firstUpload.handler, firstPID = oneConnectionHandler(t, f.deps)
+	secondUpload.handler, secondPID = oneConnectionHandler(t, f.deps)
 	f.persistence.holdNextAppend()
 	firsts := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		firsts <- f.request(ctx, http.MethodPost, "/api/v1/projects/TEST/artifacts", map[string]any{
+		firsts <- firstUpload.request(ctx, http.MethodPost, "/api/v1/projects/TEST/artifacts", map[string]any{
 			"name": f.document.Name, "content": "before\n\nfirst", "precondition": base,
 		})
 	}()
 	f.persistence.waitHeld(t)
 	seconds := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		seconds <- f.request(ctx, http.MethodPost, "/api/v1/projects/TEST/artifacts", map[string]any{
+		seconds <- secondUpload.request(ctx, http.MethodPost, "/api/v1/projects/TEST/artifacts", map[string]any{
 			"name": f.document.Name, "content": "before\n\nsecond", "precondition": base,
 		})
 	}()
 	// The second upload holds no document operation of its own yet: it waits on the lock the
 	// first took, which is what this reads.
-	f.waitForWriteToEngage(t)
+	f.waitForWriteToEngage(t, firstPID, secondPID)
 	f.persistence.release()
 
 	first := awaitWithin(t, firsts, cancel, "the first upload of the base")

@@ -314,18 +314,23 @@ func TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWrit
 //
 // The crossing is made rather than waited for, as in TestV2BulkMarksOfTwoPeopleAtOnceBothLand. A
 // transaction of the test's own holds the ask's project; the mark queues behind it, watched by the
-// backend holding the person's marks lock (awaitMarksWrite), then the snooze; and the hold ends at
-// once, so the mark is given the project first and goes on to the row. Where the snooze wrote the
-// row before it queued, Postgres breaks the cycle with a 40P01 that its caller answers 500.
+// backend holding the person's marks lock (awaitMarksWrite), then the snooze, watched by the one
+// connection it is served from (oneConnectionServer, storetest.WaitForQueuedBehind); and the hold
+// ends at once, so the mark is given the project first and goes on to the row. Where the snooze
+// wrote the row before it queued, Postgres breaks the cycle with a 40P01 that its caller answers
+// 500.
 func TestAV1SnoozeAndAV2AskMarkOfOnePersonAtOnceBothLand(t *testing.T) {
 	t.Parallel()
 	// As in TestV2BulkMarksOfTwoPeopleAtOnceBothLand:
 	// the mark's statements are bounded past any run.
-	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, inboxStatementBound: pastTheRun})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun, inboxStatementBound: pastTheRun})
 	issue := createInteractionIssue(t, handler, "LEFT", "Marks on the left", "A spec").Key
 	ask := createAnswerListAsk(t, handler, issue, "Which way?").ID
 	until := func() string { return time.Now().Add(time.Hour).UTC().Format(time.RFC3339) }
 	ctx := context.Background()
+	// The snooze is served from a connection of its own, with the test server's statement bound.
+	snoozeHandler, snoozeServer, snoozePID := oneConnectionServer(t, deps)
+	snoozeServer.inboxStatementBound = pastTheRun
 
 	hold := beginGateHold(t, database, "the ask's project")
 	if err := store.LockOwner(ctx, hold.tx, store.ProjectOwner("LEFT")); err != nil {
@@ -335,27 +340,9 @@ func TestAV1SnoozeAndAV2AskMarkOfOnePersonAtOnceBothLand(t *testing.T) {
 	if early := awaitMarksWrite(t, hold.tx, "alice", marked); early != nil {
 		t.Fatalf("alice's mark answered %d %s before it queued behind LEFT's owner lock", early.Code, early.Body.String())
 	}
-	snoozed := serveRequest(t, handler, http.MethodPut, "/api/v1/me/asks/"+ask+"/snooze", map[string]any{"snoozed_until": until()}, "alice")
-	// The snooze takes no marks lock to be watched by. It is the second backend to queue behind the
-	// hold.
-	type seen struct {
-		early   *httptest.ResponseRecorder
-		waiting int
-	}
-	queued := testwait.Until(t, "alice's snooze to queue behind LEFT's owner lock after her mark, or to answer (the backends queued there last read)", func() (seen, bool) {
-		select {
-		case early := <-snoozed:
-			return seen{early: early}, true
-		default:
-		}
-		waiting, err := storetest.LockWaiters(ctx, hold.tx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return seen{waiting: waiting}, waiting >= 2
-	})
-	if queued.early != nil {
-		t.Fatalf("alice's snooze answered %d %s before it queued behind LEFT's owner lock", queued.early.Code, queued.early.Body.String())
+	snoozed := serveRequest(t, snoozeHandler, http.MethodPut, "/api/v1/me/asks/"+ask+"/snooze", map[string]any{"snoozed_until": until()}, "alice")
+	if early, answered := storetest.WaitForQueuedBehind(t, hold.tx, snoozePID, snoozed); answered {
+		t.Fatalf("alice's snooze answered %d %s before it queued behind LEFT's owner lock", early.Code, early.Body.String())
 	}
 	hold.release()
 	for _, write := range []struct {

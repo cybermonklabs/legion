@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -203,10 +204,13 @@ func TestDecisionBlockChecksPastFiveAreNotMade(t *testing.T) {
 
 // A conditional edit's gate is released at its commit: a second conditional edit of the same
 // document completes while the first is still waiting on its ask block's check, here held
-// behind a lock on the term statistics every check reads.
+// behind a lock on the term statistics every check reads. The first edit runs on a connection of
+// its own, so the wait for its check watches that edit's backend behind the lock
+// (storetest.WaitForQueuedBehind), and no other session queued on the term statistics is taken
+// for it.
 func TestDecisionBlockCheckDoesNotHoldTheConditionalEditGate(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held(), settle: pastTheRun})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held(), settle: pastTheRun})
 	createSuggestionProject(t, handler, "GATE")
 	spec := "# Spec\n\nPlanning notes.\n"
 	issue := createAdviceIssue(t, handler, "GATE", "Gated edits", &spec)
@@ -227,8 +231,12 @@ func TestDecisionBlockCheckDoesNotHoldTheConditionalEditGate(t *testing.T) {
 	first["precondition"] = map[string]string{"document": readDocumentPrecondition(t, handler, issue.PrimaryArtifactID).Token}
 	ctx := testwait.Context(t)
 	target := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/edits"
-	firstDone := startJSONRequest(t, ctx, handler, http.MethodPost, target, first)
-	waitForDatabaseLocks(t, lockTx, 1)
+	firstHandler, firstPID := oneConnectionHandler(t, deps)
+	firstDone := startJSONRequest(t, ctx, firstHandler, http.MethodPost, target, first)
+	if response, early := storetest.WaitForQueuedBehind(t, lockTx, firstPID, firstDone); early {
+		t.Fatalf("the first edit answered %d %s before its check queued behind the lock on the term statistics",
+			response.Code, response.Body.String())
+	}
 	// The check runs after commit. The second edit guards only the paragraph it rewrites.
 	if got := readDocumentPrecondition(t, handler, issue.PrimaryArtifactID).Markdown; !strings.Contains(got, question) {
 		t.Fatalf("document while the first check is blocked = %q, want the committed question %q", got, question)

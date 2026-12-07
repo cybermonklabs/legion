@@ -397,7 +397,7 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 // the attempt as it stands then and answers 200.
 func TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, deps := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "TEST", "A send that moves under its delete", "before")
 	for _, kind := range []struct {
@@ -450,9 +450,13 @@ func TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended(t *testing.
 				t.Fatalf("move the pending attempt as its sender does: %v", err)
 			}
 
+			// The delete runs on a connection of its own, so the wait watches its backend alone
+			// (awaitQueuedBehind), and no other session queued behind the sender's write is taken
+			// for it.
+			deleteHandler, deleting := oneConnectionHandler(t, deps)
 			deleted := make(chan *httptest.ResponseRecorder, 1)
-			go func() { deleted <- dispatchRequest(t, handler, http.MethodDelete, kind.route+id, nil, "alice") }()
-			awaitWaitersBehind(t, holder, 1, "the delete to queue behind the sender's write", "the sender's write", func() {
+			go func() { deleted <- dispatchRequest(t, deleteHandler, http.MethodDelete, kind.route+id, nil, "alice") }()
+			awaitQueuedBehind(t, holder, []uint32{deleting}, "the delete to queue behind the sender's write", "the sender's write", func() {
 				select {
 				case early := <-deleted:
 					t.Fatalf("the delete answered %d %s before it queued behind the sender's write", early.Code, early.Body.String())

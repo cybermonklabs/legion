@@ -988,10 +988,13 @@ func TestTheSweepsKeyedSendReadUsesItsPartialIndex(t *testing.T) {
 // before the attempt's update (settleUndeliverableMention), so a writer of the comment that holds
 // that lock - an edit that puts the mention back - is waited for, and the settle waits for it
 // holding no transaction id. The test holds the lock and requires exactly that, then lets the
-// settle through and requires the attempt settled failed.
+// settle through and requires the attempt settled failed. The settle runs on a connection of its
+// own, so the wait watches its backend alone (storetest.WaitForQueuedBehind) and the transaction id
+// read is that backend's (storetest.HoldsTransactionID): no other backend queued on the comment's
+// owner lock, the server's own among them, is taken for it.
 func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransactionID(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
 	rig := sweepRig{t: t, database: database}
 	issue := createTestIssue(t, handler, "STUCK", "A mention that is gone")
 	gone := rig.strandMentions(issue, 1, "10 minutes", false)
@@ -1013,14 +1016,21 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 		settled bool
 		err     error
 	}
+	settleStore, settlePID := oneConnectionStore(t, deps)
+	settleDeps := deps
+	settleDeps.Store = settleStore
+	settler := directServer(settleDeps)
 	settled := make(chan settle, 1)
 	go func() {
-		ok, err := served.settleUndeliverableMention(ctx, owed[0])
+		ok, err := settler.settleUndeliverableMention(ctx, owed[0])
 		settled <- settle{settled: ok, err: err}
 	}()
-	if early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the sweep's settle", settled); answered {
+	if early, answered := storetest.WaitForQueuedBehind(t, holder, settlePID, settled); answered {
 		t.Fatalf("the settle answered (%v, %v) while this test held the comment's owner lock", early.settled, early.err)
-	} else if holdingXid != 0 {
+	}
+	if holdingXid, err := storetest.HoldsTransactionID(ctx, database, settlePID); err != nil {
+		t.Fatal(err)
+	} else if holdingXid {
 		t.Fatalf("the settle waits for the comment's owner lock with a transaction id already open: it failed the " +
 			"attempt before it took that lock, under a writer holding the comment's owner")
 	}

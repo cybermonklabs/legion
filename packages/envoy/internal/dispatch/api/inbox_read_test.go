@@ -137,10 +137,12 @@ func markAllProjects(t *testing.T, database *store.Store) []string {
 // project, one on a project document, which has no issue and so no priority - and one Agent
 // thread, every reply in before cutoff. The cutoff is read off the database's own clock, the one
 // that stamps every reply (databaseNow), so each reply is stamped before it, and a mark-all
-// through it, whose now() follows it on that clock, stores it as it was sent.
+// through it, whose now() follows it on that clock, stores it as it was sent. deps is what its
+// server runs on, so a test serves one call from a connection of its own (oneConnectionHandler).
 type inboxReadSeed struct {
 	handler                        http.Handler
 	database                       *store.Store
+	deps                           Deps
 	first, second, other, document string
 	firstIssue, secondIssue        string
 	agent, agentReply              string
@@ -174,8 +176,8 @@ func seedInboxReadOn(t *testing.T, options testServerOptions) inboxReadSeed {
 	listener := sessionListener(t, &live, &sent)
 	t.Cleanup(listener.Close)
 	options.envoyURL = listener.URL
-	handler, database, _ := newTestServer(t, options)
-	seed := inboxReadSeed{handler: handler, database: database}
+	handler, database, deps := newTestServer(t, options)
+	seed := inboxReadSeed{handler: handler, database: database, deps: deps}
 
 	first := createInteractionIssue(t, handler, "TEST", "Mark all", "A spec")
 	setIssuePriority(t, handler, first.Key, 0)
@@ -552,6 +554,15 @@ func markAllOnPlan(t *testing.T, deps Deps, plan storetest.Plan) http.Handler {
 	return mux
 }
 
+// racingPools names the backends of the two servers markAllOnPlan mounts, which serve the two
+// calls a race test sends and nothing else (storetest.PlannedApplication): the backends whose
+// queue on the gate row raceBehindGate waits for, and never the server's own, such as the seeded
+// issue's document settlement.
+var racingPools = []string{
+	storetest.PlannedApplication(storetest.IndexScan),
+	storetest.PlannedApplication(storetest.SequentialScan),
+}
+
 // unreadAgain puts Alice's rows back behind their newest reply, which is the state a press
 // marks, and lays them out in the heap in descending thread_id order, which is what gives the
 // two presses two scan orders to disagree about.
@@ -747,17 +758,21 @@ func holdGateThread(t *testing.T, database *store.Store, gate string) gateHold {
 
 // raceBehindGate starts first and second at once, each on a goroutine of its own (startRequest),
 // waits until both queue behind the row held holds, releases it, and answers what each answered,
-// with how many backends were queued behind the hold when it let them go. names says which request
-// each is, for the failures.
+// with how many of their backends were queued behind the hold when it let them go. first and
+// second are sent through the two servers markAllOnPlan mounts; names says which request each is,
+// for the failures.
 //
 // The wait runs on the test's goroutine (testwait.Until) and reads the backends queued behind the
-// hold through the hold's own transaction (storetest.LockWaiters, as storetest.WaitForLockWaiters
-// reads them). It ends once two have queued, or once either request has answered: a request that
-// answers while the gate is held never queued behind it, so the round cannot cross, and the test
-// fails at once with what that request answered rather than waiting out the binary's deadline for
-// a queue that never forms. Once the wait has ended, the gate is released and both answers are
-// taken (testwait.Receive) before the round fails or goes on, so no request outlives its round. A
-// wait that gives up fails the test before that: the gate is then released by the cleanup
+// hold through the hold's own transaction, counting the two servers' backends alone
+// (storetest.LockWaitersFrom, racingPools): a backend of the test server's own pool queued behind
+// the same row - the seeded issue's document settlement, which takes the issue's owner lock
+// exclusively while the requests hold it shared - neither ends the wait nor changes the count. It
+// ends once two have queued, or once either request has answered: a request that answers while
+// the gate is held never queued behind it, so the round cannot cross, and the test fails at once
+// with what that request answered rather than waiting out the binary's deadline for a queue that
+// never forms. Once the wait has ended, the gate is released and both answers are taken
+// (testwait.Receive) before the round fails or goes on, so no request outlives its round. A wait
+// that gives up fails the test before that: the gate is then released by the cleanup
 // beginGateHold registered, and the two requests answer after the round. The one bound of each
 // wait is the test binary's deadline less testwait's margin.
 func raceBehindGate(
@@ -780,7 +795,7 @@ func raceBehindGate(
 				return gateQueue{early: which}, true
 			}
 		}
-		waiting, err := storetest.LockWaiters(context.Background(), held.tx)
+		waiting, err := storetest.LockWaitersFrom(context.Background(), held.tx, racingPools...)
 		return gateQueue{waiting: waiting, err: err, early: -1}, err != nil || waiting >= 2
 	})
 	held.release()
@@ -816,9 +831,14 @@ func raceBehindGate(
 // The two presses carry marks a millisecond apart, so one of them moves every row whichever
 // order they commit in. The marks are read off the database's clock (databaseNow), the one each
 // press's now() reads, so the earlier is never later than the now() of either press.
+//
+// The issue's spec never settles during the run (settle: pastTheRun): a settlement takes the
+// issue's owner lock exclusively, and one that queued behind the first press's shared take and
+// ahead of the second's would keep the second from the gate row, so the round would release
+// without its crossing. The wait counts the presses' own backends alone (raceBehindGate).
 func TestInboxReadRacingAnotherMarkAll(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
 	issue := createInteractionIssue(t, handler, "TEST", "Two presses", "A spec")
 	comments := "/api/v1/issues/" + issue.Key + "/comments"
 	threads := make([]string, 0, inboxReadRaceThreads)
@@ -849,7 +869,7 @@ func TestInboxReadRacingAnotherMarkAll(t *testing.T) {
 				})
 			})
 		if queued != 2 {
-			t.Fatalf("round %d: %d presses queued on the gate row, want both of them", round, queued)
+			t.Fatalf("round %d: %d of the two presses queued behind the gate row, want both of them", round, queued)
 		}
 		if first.Code != http.StatusOK || second.Code != http.StatusOK {
 			t.Fatalf("round %d: the press in thread_id order %d %s, the press in heap order %d %s",
@@ -889,7 +909,7 @@ func TestInboxReadRacingAnotherMarkAll(t *testing.T) {
 // it waited for the first's, and Postgres would break the cycle as a deadlock.
 func TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	ctx := context.Background()
 	// Two project keys whose order by name, which the events follow, is the opposite of their
 	// order by lock key.
@@ -927,13 +947,17 @@ func TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder(t *testing.T) {
 		t.Fatalf("hold %s's owner lock: %v", sorted, err)
 	}
 	// The press's mark is read here, on the test's goroutine, off the clock that stamped both
-	// replies (databaseNow).
+	// replies (databaseNow). The press runs on a connection of its own, so the wait watches its
+	// backend alone (storetest.WaitForQueuedBehind): the other writer takes the second lock only
+	// once the press itself waits, and no other backend queued on the project's owner lock is taken
+	// for it.
 	through := databaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano)
+	pressHandler, pressPID := oneConnectionHandler(t, deps)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- postInboxRead(t, handler, "alice", map[string]any{"read_through": through})
+		answered <- postInboxRead(t, pressHandler, "alice", map[string]any{"read_through": through})
 	}()
-	if early, answeredEarly, _ := storetest.AwaitOwnerLockWaiter(t, database, "the Mark all read", answered); answeredEarly {
+	if early, answeredEarly := storetest.WaitForQueuedBehind(t, holder, pressPID, answered); answeredEarly {
 		t.Fatalf("the press answered %d %s while this test held %s's owner lock", early.Code, early.Body.String(), sorted)
 	}
 	if err := store.LockOwner(ctx, holder, store.ProjectOwner(named)); err != nil {

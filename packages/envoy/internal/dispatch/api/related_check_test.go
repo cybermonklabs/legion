@@ -600,7 +600,8 @@ func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t
 }
 
 // A keyword stage held for a second, beyond the old 300 ms bound, still answers once
-// its lock is released.
+// its lock is released. The check runs on a connection of its own, so the wait watches its
+// backend alone queue behind the lock (storetest.WaitForQueuedBehind).
 func TestRelatedCheckBoundsCompletesBehindAOneSecondLock(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -609,6 +610,8 @@ func TestRelatedCheckBoundsCompletesBehindAOneSecondLock(t *testing.T) {
 	refreshTermStats(t, database, "SLOW")
 	clk := clocktest.New(fakeClockEpoch)
 	deps.Clock = clk
+	var checkPID uint32
+	deps.Store, checkPID = oneConnectionStore(t, deps)
 	srv := directServer(deps)
 
 	lockTx, err := database.Pool.Begin(context.Background())
@@ -620,7 +623,9 @@ func TestRelatedCheckBoundsCompletesBehindAOneSecondLock(t *testing.T) {
 		t.Fatalf("lock search_term_stats: %v", err)
 	}
 	answered := checkOnTheSide(srv, t.Context(), relatedInput{project: "SLOW", text: "Zymurgy ledger totals drift"})
-	waitForDatabaseLocks(t, lockTx, 1)
+	if suggestions, early := storetest.WaitForQueuedBehind(t, lockTx, checkPID, answered); early {
+		t.Fatalf("the check answered %+v before its keyword stage queued behind the lock on the term statistics", suggestions)
+	}
 	checkEnd := fakeClockEpoch.Add(relatedCheckAllowance)
 	clk.AwaitArmedAt(t, "the related check's allowance", checkEnd)
 	clk.Set(fakeClockEpoch.Add(time.Second))
@@ -637,7 +642,8 @@ func TestRelatedCheckBoundsCompletesBehindAOneSecondLock(t *testing.T) {
 }
 
 // A keyword stage held past the allowance answers that the check was not made, for time, and the
-// check is recorded so.
+// check is recorded so. The check runs on a connection of its own, so the wait watches its backend
+// alone queue behind the lock (storetest.WaitForQueuedBehind).
 func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -648,6 +654,8 @@ func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 	// refresh them here, so the check below starts none behind the lock.
 	awaitTermStatsRefresh(t, served, "STUCK")
 	refreshTermStats(t, database, "STUCK")
+	var checkPID uint32
+	deps.Store, checkPID = oneConnectionStore(t, deps)
 	srv := directServer(deps)
 	srv.suggestionTimeout = 500 * time.Millisecond
 	clk := clocktest.New(fakeClockEpoch)
@@ -666,7 +674,9 @@ func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
 		record: true,
 	})
-	waitForDatabaseLocks(t, lockTx, 1)
+	if suggestions, early := storetest.WaitForQueuedBehind(t, lockTx, checkPID, answered); early {
+		t.Fatalf("the check answered %+v before its keyword stage queued behind the lock on the term statistics", suggestions)
+	}
 	moveToRelatedAllowance(t, clk, srv.suggestionTimeout)
 	suggestions := testwait.Receive(t, "the check's answer once its allowance ran out", answered)
 	if err := lockTx.Rollback(context.Background()); err != nil {
@@ -689,7 +699,9 @@ func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 
 // A check whose request goes away while its keyword stage is held, long before its allowance
 // ends, is not made because the request ended, and is recorded as cancelled: it did not run out of
-// time, so the records route must not count it as skipped for time.
+// time, so the records route must not count it as skipped for time. The check runs on a connection
+// of its own, so the wait watches its backend alone queue behind the lock
+// (storetest.WaitForQueuedBehind).
 func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -697,9 +709,11 @@ func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T
 	createSearchIssue(t, handler, "GONE", "Quarterly zymurgy ledger drifts", "")
 	source := createSearchIssue(t, handler, "GONE", "Zymurgy ledger totals drift", "")
 	// The creates' own checks may have started a refresh of the statistics; wait it out and
-	// refresh them here, so the check below starts none and its pick is the one waiter on the lock.
+	// refresh them here, so the check below starts none behind the lock.
 	awaitTermStatsRefresh(t, served, "GONE")
 	refreshTermStats(t, database, "GONE")
+	var checkPID uint32
+	deps.Store, checkPID = oneConnectionStore(t, deps)
 	srv := directServer(deps)
 
 	lockTx, err := database.Pool.Begin(context.Background())
@@ -717,7 +731,9 @@ func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T
 		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
 		record: true,
 	})
-	waitForDatabaseLocks(t, lockTx, 1)
+	if suggestions, early := storetest.WaitForQueuedBehind(t, lockTx, checkPID, answered); early {
+		t.Fatalf("the check answered %+v before its keyword stage queued behind the lock on the term statistics", suggestions)
+	}
 	endRequest()
 	suggestions := testwait.Receive(t, "the check's answer once its request ended", answered)
 	if err := lockTx.Rollback(context.Background()); err != nil {
@@ -740,7 +756,10 @@ func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T
 // context ends with the check's own cause (relatedBounds): a keyword stage held past it answers
 // every block that its check was not made for time, and records each as timeout. Were the cause
 // left off, each block's check would read its context's end as the request that ran it going away
-// and record cancelled, which the records route does not count as skipped for time.
+// and record cancelled, which the records route does not count as skipped for time. The checks
+// run side by side, each on a connection of its own, on a pool the test opens for them and names
+// (relatedChecksUnderTest), so the wait counts that pool's backends alone queued behind the lock
+// (storetest.LockWaitersFrom).
 func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -752,6 +771,9 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 	// refresh them here, so the blocks' checks start none behind the lock below.
 	awaitTermStatsRefresh(t, served, "DBTO")
 	refreshTermStats(t, database, "DBTO")
+	deps.Store = storetest.Reopened(t, deps.Store, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["application_name"] = relatedChecksUnderTest
+	})
 	srv := directServer(deps)
 	srv.suggestionTimeout = 500 * time.Millisecond
 	clk := clocktest.New(fakeClockEpoch)
@@ -774,7 +796,13 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 	go func() {
 		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"})
 	}()
-	waitForDatabaseLocks(t, lockTx, 1)
+	testwait.Until(t, "a block's check to queue behind the lock on the term statistics (the checks' backends queued)", func() (int, bool) {
+		queued, err := storetest.LockWaitersFrom(context.Background(), lockTx, relatedChecksUnderTest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return queued, queued > 0
+	})
 	moveToRelatedAllowance(t, clk, srv.suggestionTimeout)
 	checks := testwait.Receive(t, "the blocks' checks once the edit's allowance ran out", answered)
 	if err := lockTx.Rollback(context.Background()); err != nil {
@@ -814,10 +842,31 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 	}
 }
 
+// relatedChecksUnderTest is the application_name of the pool a test opens for the related-item
+// checks it runs, so its wait counts their backends alone (storetest.LockWaitersFrom).
+const relatedChecksUnderTest = "related checks under test"
+
+// relatedCheckStore opens the store a check under test and its record run on: one connection onto
+// deps' database, every connection of which names itself relatedChecksUnderTest, so each wait on
+// the check or its record reads that pool's backends alone. It reads them by that name rather than
+// by a pid: the check's statement ends with its allowance, and pgx closes a connection whose
+// statement's context ends (references_budget.go), so the pool opens another for the record's
+// insert, and another again for its retry once the first insert's second ends.
+func relatedCheckStore(t *testing.T, deps Deps) *store.Store {
+	t.Helper()
+	return storetest.Reopened(t, deps.Store, func(config *pgxpool.Config) {
+		config.MaxConns = 1
+		config.MinConns = 0
+		config.MinIdleConns = 0
+		config.ConnConfig.RuntimeParams["application_name"] = relatedChecksUnderTest
+	})
+}
+
 // A migration's lock on asks holds the check past its allowance and then holds its record too,
 // since related_checks' insert locks every table its foreign keys name even where the key is null.
 // When the record's second runs out, pgx cancels its statement, so the row is lost unless it is
-// tried again: it is written once the lock is released.
+// tried again: it is written once the lock is released. The check and its record run on a pool of
+// their own (relatedCheckStore), whose backends each wait reads (expireRelatedRecord).
 func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -825,6 +874,7 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 	keys := seedRelatedTitles(t, database, "MIGR", []string{"Quarterly zymurgy ledger drifts", "Zymurgy ledger totals drift"})
 	source := keys[1]
 	refreshTermStats(t, database, "MIGR")
+	deps.Store = relatedCheckStore(t, deps)
 	srv := directServer(deps)
 	srv.suggestionTimeout = 500 * time.Millisecond
 	clk := clocktest.New(fakeClockEpoch)
@@ -838,7 +888,7 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 	if _, err := lockTx.Exec(context.Background(), "lock table asks in access exclusive mode"); err != nil {
 		t.Fatalf("lock asks: %v", err)
 	}
-	suggestions := expireRelatedRecord(t, srv, clk, lockTx, relatedInput{
+	suggestions := expireRelatedRecord(t, database, srv, clk, lockTx, relatedInput{
 		project: "MIGR", text: "Zymurgy ledger totals drift",
 		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
 		record: true,
@@ -864,18 +914,35 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 
 // expireRelatedRecord drives the check and its first record attempt to their separate deadlines
 // on one clock. The caller holds ACCESS EXCLUSIVE on asks until this observes the retry blocked.
-func expireRelatedRecord(t *testing.T, srv *server, clk *clocktest.Fake, lockTx pgx.Tx, input relatedInput) *model.Suggestions {
+// srv runs the check and its record on relatedCheckStore's pool, so each wait reads that pool's
+// backends alone (storetest.LockWaitersFrom, and the record's inserts by the pool's
+// application_name), and no other session waiting on asks is taken for the check or its record;
+// database is the test's own store, which every read here goes through, never srv's one
+// connection, which the waiting check or insert holds.
+func expireRelatedRecord(t *testing.T, database *store.Store, srv *server, clk *clocktest.Fake, lockTx pgx.Tx, input relatedInput) *model.Suggestions {
 	t.Helper()
-	database := srv.deps.Store
 	answered := checkOnTheSide(srv, t.Context(), input)
-	waitForDatabaseLocks(t, lockTx, 1)
+	testwait.Until(t, "the check to queue behind the lock on asks, or to answer (the check's backends queued)", func() (int, bool) {
+		select {
+		case suggestions := <-answered:
+			t.Fatalf("the check answered %+v before it queued behind the lock on asks", suggestions)
+		default:
+		}
+		queued, err := storetest.LockWaitersFrom(context.Background(), lockTx, relatedChecksUnderTest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return queued, queued > 0
+	})
 	checkEnd := moveToRelatedAllowance(t, clk, srv.suggestionTimeout)
 	recordEnd := checkEnd.Add(relatedRecordTimeout)
 	clk.AwaitArmedAt(t, "the first record attempt's deadline", recordEnd)
 
 	ctx := testwait.Context(t)
 	// Read the database clock while the first insert is blocked. No retry can start before the
-	// clock move below, so this marks the attempts without measuring their elapsed times.
+	// clock move below, so this marks the attempts without measuring their elapsed times. Each
+	// attempt is a backend of the check's own pool, of this test's database, running the record's
+	// insert while it waits on asks.
 	type inserts struct {
 		first, retry int
 		observedAt   time.Time
@@ -883,14 +950,14 @@ func expireRelatedRecord(t *testing.T, srv *server, clk *clocktest.Fake, lockTx 
 	waiting := func(mark *time.Time) inserts {
 		var got inserts
 		if err := database.Pool.QueryRow(ctx, `
-			select count(*) filter (where $1::timestamptz is null or a.query_start <= $1),
-			       count(*) filter (where a.query_start > $1), clock_timestamp()
-			  from pg_locks l join pg_stat_activity a using (pid)
-			 where l.database = (select oid from pg_database where datname = current_database())
-			   and l.relation = 'asks'::regclass and not l.granted
+			select count(*) filter (where $2::timestamptz is null or a.query_start <= $2),
+			       count(*) filter (where a.query_start > $2), clock_timestamp()
+			  from pg_stat_activity a
+			 where a.datname = current_database() and a.application_name = $1
 			   and a.query like '%insert into related_checks%'
-		`, mark).Scan(&got.first, &got.retry, &got.observedAt); err != nil {
-			t.Fatalf("read related check inserts waiting on asks: %v", err)
+			   and exists (select 1 from pg_locks l where l.pid = a.pid and l.relation = 'asks'::regclass and not l.granted)
+		`, relatedChecksUnderTest, mark).Scan(&got.first, &got.retry, &got.observedAt); err != nil {
+			t.Fatalf("read whether the check's record insert waits on asks: %v", err)
 		}
 		return got
 	}
@@ -910,15 +977,18 @@ func expireRelatedRecord(t *testing.T, srv *server, clk *clocktest.Fake, lockTx 
 // Shutdown waits for background work while requests may still be running, so a check's record can
 // start its retry after the wait has begun - here while a keyed handler, still in flight, holds the
 // wait open. The retry is counted with that work: the wait neither returns while the retry still
-// holds its row nor panics, and the row is written once the lock holding it up is released.
+// holds its row nor panics, and the row is written once the lock holding it up is released. The
+// server whose shutdown is waited for runs on relatedCheckStore's pool (serverOn), whose backends
+// each wait on the check and its record reads (expireRelatedRecord).
 func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.T) {
 	t.Parallel()
 	clk := clocktest.New(fakeClockEpoch)
-	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{clock: clk})
+	handler, database, deps := newTestServer(t, testServerOptions{clock: clk})
 	createSuggestionProject(t, handler, "SHUT")
 	keys := seedRelatedTitles(t, database, "SHUT", []string{"Quarterly zymurgy ledger drifts", "Zymurgy ledger totals drift"})
 	source := keys[1]
 	refreshTermStats(t, database, "SHUT")
+	_, srv := serverOn(t, deps, relatedCheckStore(t, deps))
 	srv.suggestionTimeout = 500 * time.Millisecond
 
 	lockTx, err := database.Pool.Begin(context.Background())
@@ -940,7 +1010,7 @@ func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.
 		srv.waitBackground()
 	}()
 
-	expireRelatedRecord(t, srv, clk, lockTx, relatedInput{
+	expireRelatedRecord(t, database, srv, clk, lockTx, relatedInput{
 		project: "SHUT", text: "Zymurgy ledger totals drift",
 		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
 		record: true,

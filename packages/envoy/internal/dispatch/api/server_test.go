@@ -2150,9 +2150,10 @@ func TestArtifactSlugsDisambiguateNormalizedNameCollisions(t *testing.T) {
 
 func TestConcurrentStatusPatchesUseCommittedPreimage(t *testing.T) {
 	t.Parallel()
-	// The seeded specs' settlement would lock the child row this test holds; keep it
-	// out of the lock queue so only the two status patches are counted as waiters.
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	// The seeded specs' settlement takes the child's owner lock this test holds: the hour keeps its
+	// timer from firing during the race, and the row settles the child's documents itself before it
+	// takes the lock (below).
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -2174,6 +2175,16 @@ func TestConcurrentStatusPatchesUseCommittedPreimage(t *testing.T) {
 		t.Fatalf("create parent and child: parent=%d child=%d", parentResponse.Code, childResponse.Code)
 	}
 
+	// A close settles each document of its issue before it opens its transaction
+	// (settleIssueBeforeClose, issue_ask_lifecycle.go), through the server's document service, whose
+	// transaction takes the issue's owner lock on that service's own pool: with the child's
+	// documents still owing their settlement, the patch to done would queue behind this test's lock
+	// on that service's backend and not on its own. They are settled here, by the same call the
+	// close makes, so its settlement finds nothing owed and takes no lock, and the one wait the
+	// patch to done makes behind the lock is its own transaction's.
+	if err := deps.Docs.SettleIssueDocuments(context.Background(), child.Key); err != nil {
+		t.Fatalf("settle the child's documents before the patches: %v", err)
+	}
 	lock, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin status lock: %v", err)
@@ -2182,19 +2193,29 @@ func TestConcurrentStatusPatchesUseCommittedPreimage(t *testing.T) {
 	if err := store.LockOwner(context.Background(), lock, store.IssueOwner(child.Key)); err != nil {
 		t.Fatalf("take the child's owner lock: %v", err)
 	}
+	// Each patch runs on a connection of its own, and each wait below watches that patch's backend
+	// (storetest.WaitForQueuedBehind): the second patch is sent only once the first has queued
+	// behind the child's owner lock, so the first takes it first and the second reads what the
+	// first committed, and no other session queued there is taken for either.
+	firstHandler, firstPID := oneConnectionHandler(t, deps)
+	secondHandler, secondPID := oneConnectionHandler(t, deps)
 	responses := make(chan *httptest.ResponseRecorder, 2)
 	go func() {
-		responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]string{
+		responses <- dispatchRequest(t, firstHandler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]string{
 			"status": "in_progress",
 		}, "alice")
 	}()
-	waitForDatabaseLocks(t, lock, 1)
+	if response, early := storetest.WaitForQueuedBehind(t, lock, firstPID, responses); early {
+		t.Fatalf("the patch to in_progress answered %d %s before it queued behind the child's owner lock", response.Code, response.Body.String())
+	}
 	go func() {
-		responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]string{
+		responses <- dispatchRequest(t, secondHandler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]string{
 			"status": "done",
 		}, "alice")
 	}()
-	waitForDatabaseLocks(t, lock, 2)
+	if response, early := storetest.WaitForQueuedBehind(t, lock, secondPID, responses); early {
+		t.Fatalf("the patch to done answered %d %s before it queued behind the child's owner lock", response.Code, response.Body.String())
+	}
 	if err := lock.Commit(context.Background()); err != nil {
 		t.Fatalf("release child lock: %v", err)
 	}
@@ -2236,7 +2257,7 @@ func TestConcurrentStatusPatchesUseCommittedPreimage(t *testing.T) {
 
 func TestConcurrentPartialUserStateUpdatesPreserveFields(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, deps := newTestServer(t, testServerOptions{})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -2260,7 +2281,9 @@ func TestConcurrentPartialUserStateUpdatesPreserveFields(t *testing.T) {
 
 	// The project's owner lock, the one putUserState takes before it reads the row: both writes
 	// queue behind it, and each reads the row only once the write before it has committed, so the
-	// second keeps the field the first wrote.
+	// second keeps the field the first wrote. Each write runs on a connection of its own, and each
+	// wait below watches that write's backend (storetest.WaitForQueuedBehind), so no other session
+	// queued on the project's owner lock is taken for one of them.
 	lock, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin the project lock's holder: %v", err)
@@ -2269,19 +2292,25 @@ func TestConcurrentPartialUserStateUpdatesPreserveFields(t *testing.T) {
 	if err := store.LockOwner(context.Background(), lock, store.ProjectOwner("TEST")); err != nil {
 		t.Fatalf("hold the project's owner lock: %v", err)
 	}
+	pinHandler, pinPID := oneConnectionHandler(t, deps)
+	readHandler, readPID := oneConnectionHandler(t, deps)
 	responses := make(chan *httptest.ResponseRecorder, 2)
 	go func() {
-		responses <- dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/issues/"+issue.Key+"/state", map[string]any{
+		responses <- dispatchRequest(t, pinHandler, http.MethodPut, "/api/v1/me/issues/"+issue.Key+"/state", map[string]any{
 			"pinned": true,
 		}, "alice")
 	}()
-	waitForDatabaseLocks(t, lock, 1)
+	if response, early := storetest.WaitForQueuedBehind(t, lock, pinPID, responses); early {
+		t.Fatalf("the pin answered %d %s before it queued behind the project's owner lock", response.Code, response.Body.String())
+	}
 	go func() {
-		responses <- dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/issues/"+issue.Key+"/state", map[string]any{
+		responses <- dispatchRequest(t, readHandler, http.MethodPut, "/api/v1/me/issues/"+issue.Key+"/state", map[string]any{
 			"last_read_seq": 7,
 		}, "alice")
 	}()
-	waitForDatabaseLocks(t, lock, 2)
+	if response, early := storetest.WaitForQueuedBehind(t, lock, readPID, responses); early {
+		t.Fatalf("the read mark answered %d %s before it queued behind the project's owner lock", response.Code, response.Body.String())
+	}
 	if err := lock.Commit(context.Background()); err != nil {
 		t.Fatalf("release the project's owner lock: %v", err)
 	}

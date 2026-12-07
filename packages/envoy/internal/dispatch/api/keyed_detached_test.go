@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -525,9 +526,12 @@ func TestAnInFlightRepeatIsJudgedWithoutSpoolingItsBody(t *testing.T) {
 // made is never left in flight with no handler behind it, holding every repeat at KEY_IN_FLIGHT
 // for a lease. Here the claim waits behind another transaction's hold on the key, the client gives
 // up meanwhile, and once the hold goes the request is claimed, run once and answered under its key.
+// The keyed layer runs on a connection of its own (newKeyedRigOnOneConnection), so the wait below
+// watches the claim's backend alone (storetest.WaitForQueuedBehind): the client gives up only once
+// that claim has queued behind the hold, and no other session queued there is taken for it.
 func TestAKeyedClaimFinishesWhenItsClientGivesUpDuringIt(t *testing.T) {
 	t.Parallel()
-	rig := newKeyedRig(t, answerRun)
+	rig, claimPID := newKeyedRigOnOneConnection(t, answerRun)
 	ctx := context.Background()
 	hold, err := rig.database.Pool.Begin(ctx)
 	if err != nil {
@@ -552,7 +556,9 @@ func TestAKeyedClaimFinishesWhenItsClientGivesUpDuringIt(t *testing.T) {
 		defer close(served)
 		rig.handler.ServeHTTP(response, request)
 	}()
-	waitForDatabaseLocks(t, hold, 1)
+	if _, early := storetest.WaitForQueuedBehind(t, hold, claimPID, served); early {
+		t.Fatalf("the request finished (status=%d body=%s) before its claim queued behind the hold on its key", response.Code, response.Body.String())
+	}
 	giveUp()
 	testwait.Span(t, 300*time.Millisecond, "pgx delivers a context cancellation by setting the statement's connection deadline asynchronously. "+
 		"No state exposes that deadline, no later test action is ordered after it, and synctest cannot reach the PostgreSQL socket.")
@@ -702,12 +708,23 @@ func TestAKeyedCloseWhoseSettlementIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(
 		t.Fatalf("hold the issue's owner lock: %v", err)
 	}
 
+	// The close runs on a server of its own whose document service is one of a single connection
+	// (oneConnectionDocs), so the wait watches the backend of the close's settlement queue behind
+	// the holder (storetest.WaitForQueuedBehind), and no other backend queued on the issue's owner
+	// lock is taken for it.
+	settler, settlePID := oneConnectionDocs(t, deps)
+	closeDeps := deps
+	closeDeps.Docs = settler
+	closeHandler, _ := oneConnectionHandler(t, closeDeps)
 	closing := map[string]any{"status": "done"}
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- keyedRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, closing, "alice", "close-held")
+		answered <- keyedRequest(t, closeHandler, http.MethodPatch, "/api/v1/issues/"+issue.Key, closing, "alice", "close-held")
 	}()
-	waitForDatabaseLocks(t, holder, 1)
+	if response, early := storetest.WaitForQueuedBehind(t, holder, settlePID, answered); early {
+		t.Fatalf("the close answered status=%d body=%s before its settlement queued behind the issue's owner lock",
+			response.Code, response.Body.String())
+	}
 	bound := fakeClockEpoch.Add(keyedHandlerLimit)
 	fake.AwaitArmedAt(t, "the close's run bound", bound)
 	fake.Set(bound)
@@ -759,26 +776,31 @@ func (h *closeCommitHold) Join(ctx context.Context, tx pgx.Tx) (context.Context,
 // run's bound too, and answers the close it committed. The sweep takes that lock in a transaction
 // of its own (sweepClosedIssueAsksTx); on context.WithoutCancel of the keyed request's context it
 // waited for as long as another writer held the lock, past the bound, holding the keyed run's
-// background-work slot all the while.
+// background-work slot all the while. The close runs on a server of its own whose store is one
+// connection (oneConnectionHandler), so the wait watches the backend of its sweep queue behind the
+// holder (storetest.WaitForQueuedBehind), and no other backend queued on the issue's owner lock
+// is taken for it.
 func TestAKeyedCloseWhoseSweepIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(fakeClockEpoch)
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: fake, settle: pastTheRun})
+	handler, database, deps := newTestServer(t, testServerOptions{clock: fake, settle: pastTheRun})
 	issue := createInteractionIssue(t, handler, "TEST", "Swept while its row is held", "Context\n")
 	settleDocumentNow(t, deps.Docs.(*docs.Service), database, issue.PrimaryArtifactID)
 	ctx := context.Background()
 	// Installed once the issue is seeded and settled, so the close's own transaction is the first
 	// write to join the document service through the hold and its sweep the second.
 	hold := &closeCommitHold{API: deps.Docs, committed: make(chan struct{}), release: make(chan struct{})}
-	served.deps.Docs = hold
-	// Registered after the server's cleanups, so it runs before them: a failure below lets the held
-	// sweep go on.
+	closeDeps := deps
+	closeDeps.Docs = hold
+	closeHandler, closePID := oneConnectionHandler(t, closeDeps)
+	// Registered after the close server's cleanups, so it runs before them: a failure below lets
+	// the held sweep go on.
 	releaseHold := sync.OnceFunc(func() { close(hold.release) })
 	t.Cleanup(releaseHold)
 
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- keyedRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"status": "done"}, "alice", "close-swept")
+		answered <- keyedRequest(t, closeHandler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"status": "done"}, "alice", "close-swept")
 	}()
 	testwait.Receive(t, "the close to commit", hold.committed)
 	// Another writer takes the issue's owner lock between the close's commit and its sweep.
@@ -793,7 +815,10 @@ func TestAKeyedCloseWhoseSweepIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(t *te
 		t.Fatalf("hold the issue's owner lock: %v", err)
 	}
 	releaseHold()
-	waitForDatabaseLocks(t, holder, 1)
+	if response, early := storetest.WaitForQueuedBehind(t, holder, closePID, answered); early {
+		t.Fatalf("the close answered status=%d body=%s before its sweep queued behind the issue's owner lock",
+			response.Code, response.Body.String())
+	}
 	bound := fakeClockEpoch.Add(keyedHandlerLimit)
 	fake.AwaitArmedAt(t, "the close's run bound", bound)
 	fake.Set(bound)
