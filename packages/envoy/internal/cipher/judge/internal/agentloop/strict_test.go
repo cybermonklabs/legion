@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -422,5 +426,110 @@ func TestAFinalThatIsNoSchemaIsRefused(t *testing.T) {
 				t.Errorf("the error is %v, want %q in it", err, c.want)
 			}
 		})
+	}
+}
+
+// A member that names no keyword is refused by name at the JSON path of the node that holds it,
+// at the root and in a nested property alike, and a union keyword is refused in its own words,
+// which say what a node of a Final schema takes instead.
+func TestAnUnknownSchemaMemberIsRefusedWithItsPath(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		final string
+		want  string
+	}{{
+		name: "pattern at the root",
+		final: `{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],` +
+			`"additionalProperties":false,"pattern":"^a"}`,
+		want: `the root: unsupported keyword "pattern"`,
+	}, {
+		name: "minLength in a nested property",
+		final: `{"type":"object","properties":{"seen":{"type":"object",` +
+			`"properties":{"by":{"type":"string","minLength":1}},"required":["by"],"additionalProperties":false}},` +
+			`"required":["seen"],"additionalProperties":false}`,
+		want: `properties.seen.properties.by: unsupported keyword "minLength"`,
+	}, {
+		name: "oneOf",
+		final: `{"type":"object","properties":{"needs":{"oneOf":[{"type":"string"},{"type":"null"}]}},` +
+			`"required":["needs"],"additionalProperties":false}`,
+		want: "properties.needs: an oneOf union (a node of a Final schema takes one type)",
+	}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			err := strictFinal(json.RawMessage(c.final))
+			if err == nil || err.Error() != c.want {
+				t.Errorf("the error is %v, want %q", err, c.want)
+			}
+		})
+	}
+}
+
+// strict.go holds no part of a schema in a value of no type: no identifier any, no empty
+// interface and no map whose value is either, so each keyword is read into a field of the type it
+// takes or refused, and none is read as whatever JSON value it happens to be.
+func TestStrictGoHoldsNoUntypedSchemaNode(t *testing.T) {
+	t.Parallel()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "strict.go", nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	untyped := func(e ast.Expr) bool {
+		switch e := e.(type) {
+		case *ast.Ident:
+			return e.Name == "any"
+		case *ast.InterfaceType:
+			return e.Methods == nil || len(e.Methods.List) == 0
+		}
+		return false
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.MapType:
+			if untyped(n.Value) {
+				t.Errorf("%s: a map whose value is untyped", fset.Position(n.Pos()))
+				return false
+			}
+		case *ast.Ident:
+			if untyped(n) {
+				t.Errorf("%s: the identifier any", fset.Position(n.Pos()))
+			}
+		case *ast.InterfaceType:
+			if untyped(n) {
+				t.Errorf("%s: an empty interface", fset.Position(n.Pos()))
+			}
+		}
+		return true
+	})
+}
+
+// schemaNode has a field for each keyword of strictKeywords and for no other name, so the list
+// and the struct that reads a node say the same: a keyword with no field would be refused as
+// unknown, and a field with no keyword would read a member the list does not allow.
+func TestTheSchemaNodeHasAFieldForEachKeyword(t *testing.T) {
+	t.Parallel()
+	var names []string
+	node := reflect.TypeFor[schemaNode]()
+	for i := range node.NumField() {
+		field := node.Field(i)
+		if !field.IsExported() {
+			continue
+		}
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if name == "" {
+			name = field.Name
+		}
+		names = append(names, name)
+	}
+	for _, name := range names {
+		if !slices.Contains(strictKeywords, name) {
+			t.Errorf("schemaNode reads %q, which is no keyword of strictKeywords", name)
+		}
+	}
+	for _, keyword := range strictKeywords {
+		if !slices.Contains(names, keyword) {
+			t.Errorf("strictKeywords holds %q, which no field of schemaNode reads", keyword)
+		}
 	}
 }
