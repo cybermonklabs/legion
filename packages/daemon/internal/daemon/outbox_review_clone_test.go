@@ -57,12 +57,7 @@ func TestAWorkspaceRemovalRemovesTheReviewCloneWithIt(t *testing.T) {
 	if err := workspace.MakeReviewerStartDir(start); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(start, ".omp", "notes"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(start, ".omp", "notes", "review.md"), []byte("the agent's notes\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, filepath.Join(start, ".omp", "notes", "review.md"))
 	outside := filepath.Join(t.TempDir(), "kept.txt")
 	if err := os.WriteFile(outside, []byte("kept\n"), 0o600); err != nil {
 		t.Fatal(err)

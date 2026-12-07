@@ -103,6 +103,17 @@ func reviewReaderRunner(start procgroup.Starter, git string) (Runner, error) {
 	return NewRunnerIn(start, []string{"LC_ALL=C"}, CommandTimeout, map[string]string{"git": git}), nil
 }
 
+// openReviewRead is the store a review read of the workspace dir reads through: Git is the
+// executable git, each command started with start (reviewReaderRunner), over the shared object
+// store of dir (openReviewObjectStore).
+func openReviewRead(ctx context.Context, start procgroup.Starter, git, dir string) (*reviewObjectStore, error) {
+	run, err := reviewReaderRunner(start, git)
+	if err != nil {
+		return nil, err
+	}
+	return openReviewObjectStore(ctx, run, dir)
+}
+
 // openReviewObjectStore is a store over the shared object store of the workspace dir, whose Git
 // metadata is made beneath the fixed trusted review staging root.
 func openReviewObjectStore(ctx context.Context, run Runner, dir string) (*reviewObjectStore, error) {

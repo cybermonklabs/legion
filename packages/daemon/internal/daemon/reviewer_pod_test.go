@@ -525,9 +525,8 @@ func checkReviewWaitsForReplacement(t *testing.T, contracts sandbox.Contracts, o
 //
 // What the rig's runtime answers is the real Sandbox runtime's: its read, for the reviewer's claim,
 // of a pod an earlier release built on another worker image (issuePodDriftOf), and its reading of
-// that pod's contract (IssuePodContract). Before the daemon gave the reviewer's reason itself, that
-// read gave it for every pod whose roles read included the reviewer, and each place carried the
-// round on to its bound with no review waiting.
+// that pod's contract (IssuePodContract). That read gives no reason of the reviewer's image; the
+// daemon adds it while a review waits (waitingReviewDrift).
 func TestARoundOpenAtBootOverAnOldReviewerImageGoesOnOnlyWhileAReviewWaits(t *testing.T) {
 	t.Parallel()
 	reviewer := claim.RoleReviewer
@@ -538,29 +537,30 @@ func TestARoundOpenAtBootOverAnOldReviewerImageGoesOnOnlyWhileAReviewWaits(t *te
 		t.Fatalf("IssuePodContract(%s) = %+v, live %t; want the reviewer's reason for the pod on the older image, or the case proves nothing",
 			podUpdateIssue, live, ok)
 	}
-	// Without the reviewer's reason, which the read gave before the daemon gave it itself, the read
-	// must hold the pod's image and nothing that opens a round of its own.
-	others := slices.DeleteFunc(slices.Clone(read), func(r runtime.DriftReason) bool { return r.Kind == runtime.DriftReviewerImage })
-	if !slices.Contains(others.Kinds(), runtime.DriftImage) || others.OpensRound() {
-		t.Fatalf("PodDrift of the reviewer's claim in the pod on the older image = %+v, want the pod's image and nothing else that opens a round, or the case proves nothing", read)
+	// The runtime's read gives no reason of the reviewer's image, which the daemon adds while a
+	// review waits: it must hold the pod's image and nothing that opens a round of its own.
+	if kinds := read.Kinds(); !slices.Contains(kinds, runtime.DriftImage) || slices.Contains(kinds, runtime.DriftReviewerImage) || read.OpensRound() {
+		t.Fatalf("PodDrift of the reviewer's claim in the pod on the older image = %+v, want the pod's image, no reason of the reviewer's image and nothing that opens a round, or the case proves nothing", read)
 	}
 	t.Logf("PodDrift of the reviewer's claim: %+v", read)
 	// The terms of a round an earlier run of the daemon opened over the pod for a review that waited
 	// then, which records no mark of a drift that breaks, so its first reading since the boot
 	// decides it (keepsItsTermsAtBoot).
-	terms := others.Union(live.ReviewImage).String()
+	terms := read.Union(live.ReviewImage).String()
 	contract := sandbox.PodContract{Pod: podUpdatePod, Recorded: live.Recorded, Present: live.Present, ReviewImage: live.ReviewImage}
 	for _, place := range []struct {
 		name   string
 		member podUpdateRole
 		// read makes the round's first reading since the boot.
 		read func(*podUpdateRig)
+		// launch is a reading at a launch, which keeps the pod and leaves the round to the sweep.
+		launch bool
 	}{
 		{name: "by claim", member: readyWorker(reviewer), read: func(r *podUpdateRig) { r.tick() }},
 		// The operator's suspension holds the pod (roundPodEnds), so no sweep replaces the pod by
 		// issue in the tick that reads the round.
 		{name: "by the issue", member: suspendedRole(reviewer, supervise.SuspendedByOperator), read: func(r *podUpdateRig) { r.tick() }},
-		{name: "at a launch", member: suspendedRole(reviewer, supervise.SuspendedByOperator), read: func(r *podUpdateRig) {
+		{name: "at a launch", member: suspendedRole(reviewer, supervise.SuspendedByOperator), launch: true, read: func(r *podUpdateRig) {
 			if _, err := r.s.roundPodEndsAtLaunch(r.ctx, r.tokens[reviewer], podUpdatePod); err != nil {
 				r.t.Fatalf("the launch's reading of the round: %v", err)
 			}
@@ -599,7 +599,7 @@ func TestARoundOpenAtBootOverAnOldReviewerImageGoesOnOnlyWhileAReviewWaits(t *te
 					}
 					return
 				}
-				if place.name == "at a launch" {
+				if place.launch {
 					if !kept {
 						t.Errorf("the launch kept the pod because %q, want it kept for drift its roles keep working under: no review waits",
 							rig.launchKeptBecause(reviewer))

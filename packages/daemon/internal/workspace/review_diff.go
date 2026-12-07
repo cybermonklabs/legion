@@ -41,11 +41,7 @@ func ReadReviewPullDiff(ctx context.Context, start procgroup.Starter, git, dir, 
 	if previous != "" && !reviewround.IsHead(previous) {
 		return ReviewDiff{}, fmt.Errorf("review needs a full previous commit ID, got %q", previous)
 	}
-	run, err := reviewReaderRunner(start, git)
-	if err != nil {
-		return ReviewDiff{}, err
-	}
-	store, err := openReviewObjectStore(ctx, run, dir)
+	store, err := openReviewRead(ctx, start, git, dir)
 	if err != nil {
 		return ReviewDiff{}, err
 	}
@@ -223,13 +219,14 @@ func (store *reviewObjectStore) parseTree(oid string, tree []byte) (map[string]r
 // render has Git write the diff of the trees before and after from the read's own object store,
 // which holds only the objects importChanges verified, to a private stdout buffer that stops the
 // process at reviewLimits.patchBytes. Git reads no workspace configuration or attributes there,
-// runs no external diff or text conversion, detects no renames, and prints a file larger than
-// reviewLimits.textBytes as binary.
+// runs no external diff or text conversion, detects no renames, names a path with a byte outside
+// ASCII by its own bytes (core.quotePath off), as ReadReviewPaths lists it, and prints a file
+// larger than reviewLimits.textBytes as binary.
 func (store *reviewObjectStore) render(ctx context.Context, before, after string) ([]byte, error) {
 	if before == after {
 		return nil, nil
 	}
-	result, err := store.gitOKBounded(ctx, store.own(), "", reviewLimits.patchBytes, "-c", "core.bigFileThreshold="+strconv.FormatInt(reviewLimits.textBytes, 10),
+	result, err := store.gitOKBounded(ctx, store.own(), "", reviewLimits.patchBytes, "-c", "core.quotePath=false", "-c", "core.bigFileThreshold="+strconv.FormatInt(reviewLimits.textBytes, 10),
 		"diff-tree", "-r", "-p", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", before, after, "--")
 	if errors.Is(err, errCommandStdoutTooLarge) {
 		return nil, reviewTooLarge("the rendered diff's bytes", reviewLimits.patchBytes, "bytes")

@@ -105,18 +105,23 @@ func TestReviewReadBaseReadsTheLaunchBaseTip(t *testing.T) {
 		t.Fatalf("review read of %s, which only the head holds, at the base = %v:\n%s\nwant a refusal naming the base tip and the missing file", headOnly, err, out)
 	}
 
+	var headListing string
 	for _, tc := range []struct {
 		name   string
 		args   []string
 		commit string
 	}{{"head", nil, f.head}, {"base", []string{"--base"}, f.base}} {
 		want := f.runner.Out(f.ws.Clone, f.git, "ls-tree", "-r", "--name-only", tc.commit)
-		if got := f.read(append([]string{"ls"}, tc.args...)...); got != want {
+		got := f.read(append([]string{"ls"}, tc.args...)...)
+		if got != want {
 			t.Errorf("review listing of the %s = %q, want Git's listing of %s %q", tc.name, got, tc.commit, want)
 		}
+		if tc.commit == f.head {
+			headListing = got
+		}
 	}
-	if got := f.read("ls"); got != "docs/AGENTS.md\n"+reviewReadName+"\n" {
-		t.Errorf("review listing of the head = %q, want its two files and nothing of the checkout's untracked docs/untracked.md", got)
+	if headListing != "docs/AGENTS.md\n"+reviewReadName+"\n" {
+		t.Errorf("review listing of the head = %q, want its two files and nothing of the checkout's untracked docs/untracked.md", headListing)
 	}
 
 	// A base read needs the base tip, and is refused with the variable's launch message where it

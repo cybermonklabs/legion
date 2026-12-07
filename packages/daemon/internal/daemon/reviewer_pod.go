@@ -55,10 +55,20 @@ func newReviewerPods(rt runtime.Runtime, contracts sandbox.Contracts, log *slog.
 
 // replacement reads the role's live pod. A launch without one makes a fresh pod.
 func (p *reviewerPods) replacement(c supervise.Claim) (sandbox.PodContract, runtime.DriftReason, bool) {
-	if p == nil || p.pods == nil || c.Role != claim.RoleReviewer || c.Issue == "" {
+	if c.Role != claim.RoleReviewer {
 		return sandbox.PodContract{}, runtime.DriftReason{}, false
 	}
-	pod, live := p.pods(c.Issue)
+	return p.issueReplacement(c.Issue)
+}
+
+// issueReplacement reads issue's live pod and the reason a reviewer's launch into it waits for its
+// replacement: the floor's first, where the pod is below it (sandbox.Contracts.Below), else the
+// configured worker image's (sandbox.PodContract.ReviewImage).
+func (p *reviewerPods) issueReplacement(issue string) (sandbox.PodContract, runtime.DriftReason, bool) {
+	if p == nil || p.pods == nil || issue == "" {
+		return sandbox.PodContract{}, runtime.DriftReason{}, false
+	}
+	pod, live := p.pods(issue)
 	if !live {
 		return sandbox.PodContract{}, runtime.DriftReason{}, false
 	}

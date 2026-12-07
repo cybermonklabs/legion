@@ -71,16 +71,27 @@ func (f *reviewFixture) ordinaryDiff(from, to string) string {
 	return f.fixture.Out(f.ws.Clone, f.git, "diff", "--no-renames", from, to)
 }
 
-// corrupt overwrites the loose object oid in the shared store with bytes that are no Git object.
-func (f *reviewFixture) corrupt(oid string) {
+// loose is the path of the loose object oid in the shared store.
+func (f *reviewFixture) loose(oid string) string {
+	return filepath.Join(f.ws.Clone, ".git", "objects", oid[:2], oid[2:])
+}
+
+// overwrite puts data in place of the loose object oid's bytes in the shared store.
+func (f *reviewFixture) overwrite(oid string, data []byte) {
 	f.t.Helper()
-	path := filepath.Join(f.ws.Clone, ".git", "objects", oid[:2], oid[2:])
+	path := f.loose(oid)
 	if err := os.Chmod(path, 0o600); err != nil {
 		f.t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte("not a Git object"), 0o600); err != nil {
+	if err := os.WriteFile(path, data, 0o600); err != nil {
 		f.t.Fatal(err)
 	}
+}
+
+// corrupt overwrites the loose object oid in the shared store with bytes that are no Git object.
+func (f *reviewFixture) corrupt(oid string) {
+	f.t.Helper()
+	f.overwrite(oid, []byte("not a Git object"))
 }
 
 func setReviewStagingRoot(t *testing.T, root string) {
@@ -206,23 +217,49 @@ func TestReviewPathsListTheVerifiedTreeNotTheWorkingCopy(t *testing.T) {
 
 	// The object of the head's .github tree now holds the bytes of its a tree: ordinary Git lists
 	// the forged tree's file, and the reader refuses the tree, whose bytes are not its ID's.
-	loose := func(oid string) string { return filepath.Join(f.ws.Clone, ".git", "objects", oid[:2], oid[2:]) }
 	forged := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", head+":.github")
-	other, err := os.ReadFile(loose(f.fixture.Run(f.ws.Clone, f.git, "rev-parse", head+":a")))
+	other, err := os.ReadFile(f.loose(f.fixture.Run(f.ws.Clone, f.git, "rev-parse", head+":a")))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(loose(forged), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(loose(forged), other, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	f.overwrite(forged, other)
 	if ordinary := f.fixture.Out(f.ws.Clone, f.git, "ls-tree", "-r", "--name-only", head); !strings.Contains(ordinary, ".github/b.txt\n") {
 		t.Fatalf("control: Git's listing over the forged tree is %q, want the forged .github/b.txt", ordinary)
 	}
 	if got, err := ReadReviewPaths(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, head); err == nil || !strings.Contains(err.Error(), forged) || !strings.Contains(err.Error(), "do not match its object ID") {
 		t.Fatalf("review listing over the forged tree %s = %q, %v; want a refusal naming it", forged, got, err)
+	}
+}
+
+// A path that holds a byte outside ASCII is listed, and named on its diff's `diff --git` line, as
+// its own bytes, so a reviewer passes the listed path back to a read as it is. Ordinary Git quotes
+// such a path (core.quotePath), and a read of the quoted text names no file of the tree.
+func TestReviewReadsNameANonASCIIPathAsItsBytes(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	const name = "café/AGENTS.md"
+	base := f.commit("base", map[string]string{"README.md": "readme\n"})
+	head := f.commit("rules", map[string]string{name: "rules\n"})
+	f.checkout(head)
+	if ordinary := f.fixture.Out(f.ws.Clone, f.git, "ls-tree", "-r", "--name-only", head); !strings.Contains(ordinary, `"caf\303\251/AGENTS.md"`) {
+		t.Fatalf("control: Git's listing of the head is %q, want %s quoted, or the case proves nothing", ordinary, name)
+	}
+	paths, err := ReadReviewPaths(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, head)
+	lines := strings.Split(string(paths), "\n")
+	i := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "AGENTS.md") })
+	if err != nil || i < 0 {
+		t.Fatalf("review listing = %q, %v; want a line for %s", paths, err, name)
+	}
+	listed := lines[i]
+	if listed != name {
+		t.Errorf("review listing names %s as %q, want its own bytes %q", name, listed, name)
+	}
+	if data, err := ReadReviewFile(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, head, listed); err != nil || string(data) != "rules\n" {
+		t.Errorf("review read of the listed path %q = %q, %v; want the file's bytes", listed, data, err)
+	}
+	diff, err := ReadReviewPullDiff(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, base, head, "")
+	if err != nil || !strings.Contains(string(diff.Patch), "diff --git a/"+name+" b/"+name+"\n") {
+		t.Errorf("verified diff = %q, %v; want its diff --git line to name %q", diff.Patch, err, name)
 	}
 }
 

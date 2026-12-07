@@ -899,34 +899,23 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	return nil
 }
 
-// waitingReviewDrift is the reason a review that waits on pod, issue's pod, gives it: where the
-// runtime still says the issue's live pod is pod, at or above the contract floor and on another
-// worker image than the configured one (reviewerPods.pods, sandbox.PodContract.ReviewImage), and a
-// review waits on it (reviewerImageWaits), that pod's one reason of runtime.DriftReviewerImage. It
-// is the one statement of when the reviewer's image is drift of a pod: the runtime's read of a
-// pod's drift gives no reason of that kind, so the sweep's reading (groupDrift) and each reading of
-// a round found open at a boot (bootIssuePodDrift) hold one only while a review waits, as they
-// hold a waiting start's (waitingStartDrift), and runtime.DriftReasons.OpensRound needs no gate of
-// its own for it. A pod below the floor gets the floor's reason from the runtime in its place
-// (runtime.DriftFloor), as a reviewer's launch into it is refused for the floor first. A runtime
-// that runs no issue pods, another live pod or none, a pod on the configured image and a pod no
-// review waits on add none; the image is read first, from the runtime's stores, so only a pod on
-// another image costs the record reads of whether a review waits.
+// waitingReviewDrift is the reason a review that waits on pod, issue's pod, gives it: the reason of
+// runtime.DriftReviewerImage a reviewer's launch into the issue's live pod waits on
+// (reviewerPods.issueReplacement), where that pod is still pod and a review waits on it
+// (reviewerImageWaits). It is the one statement of when the reviewer's image is drift of a pod: the
+// runtime's read of a pod's drift gives no reason of that kind, so the sweep's reading (groupDrift)
+// and each reading of a round found open at a boot (bootIssuePodDrift) hold one only while a review
+// waits, as they hold a waiting start's (waitingStartDrift), and runtime.DriftReasons.OpensRound
+// needs no gate of its own for it. A pod below the floor gets the floor's reason from the runtime
+// in its place (runtime.DriftFloor), as a reviewer's launch into it is refused for the floor first.
+// The image is read first, from the runtime's stores, so only a pod on another image costs the
+// record reads of whether a review waits.
 func (s *supervision) waitingReviewDrift(ctx context.Context, issue string, group []supervise.Claim, pod string) runtime.DriftReasons {
-	if s.reviewerPods == nil || s.reviewerPods.pods == nil {
+	live, reason, blocked := s.reviewerPods.issueReplacement(issue)
+	if !blocked || reason.Kind != runtime.DriftReviewerImage || live.Pod != pod || !s.reviewerImageWaits(ctx, issue, group, pod) {
 		return nil
 	}
-	live, ok := s.reviewerPods.pods(issue)
-	if !ok || live.Pod != pod || live.ReviewImage.Kind == "" {
-		return nil
-	}
-	if _, below := s.reviewerPods.contracts.Below(live); below {
-		return nil
-	}
-	if !s.reviewerImageWaits(ctx, issue, group, pod, supervise.PodRound(pod)) {
-		return nil
-	}
-	return runtime.DriftReasons{live.ReviewImage}
+	return runtime.DriftReasons{reason}
 }
 
 // reviewerImageAloneOpensRound is whether a waiting review's reason (waitingReviewDrift) is the
@@ -959,11 +948,13 @@ func (s *supervision) reviewerImageKeepStands(ctx context.Context, issue string,
 	return decline.Stands(declineView(issue, pod, group), now)
 }
 
-// reviewerImageWaits is whether a review waits on pod, whose round is round, with work its issue
-// still records. The remembered delivery supplies the phase and run of a held message; a current
-// pending task supplies its own. Each is accepted only through the workflow's phase predicate. A
-// launch already refused for this pod is current until its start says otherwise.
-func (s *supervision) reviewerImageWaits(ctx context.Context, issue string, group []supervise.Claim, pod, round string) bool {
+// reviewerImageWaits is whether a review waits on pod with work its issue still records, a launch
+// refused for the pod read by the pod's own round (supervise.PodRound, awaitsRoundPod). The
+// remembered delivery supplies the phase and run of a held message; a current pending task
+// supplies its own. Each is accepted only through the workflow's phase predicate. A launch already
+// refused for this pod is current until its start says otherwise.
+func (s *supervision) reviewerImageWaits(ctx context.Context, issue string, group []supervise.Claim, pod string) bool {
+	round := supervise.PodRound(pod)
 	for _, c := range group {
 		if c.Role == claim.RoleReviewer && awaitsRoundPod(c, round) && s.reviewerImageStartHolds(ctx, c) {
 			return true

@@ -23,11 +23,7 @@ func ReadReviewFile(ctx context.Context, start procgroup.Starter, git, dir, comm
 	if name == "." || !fs.ValidPath(name) || strings.ContainsRune(name, 0) {
 		return nil, fmt.Errorf("invalid review file path %q: name a file by its slash-separated path from the repository root, with no empty, \".\" or \"..\" element", name)
 	}
-	run, err := reviewReaderRunner(start, git)
-	if err != nil {
-		return nil, err
-	}
-	store, err := openReviewObjectStore(ctx, run, dir)
+	store, err := openReviewRead(ctx, start, git, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -61,19 +57,17 @@ func ReadReviewFile(ctx context.Context, start procgroup.Starter, git, dir, comm
 }
 
 // ReadReviewPaths lists every path of the tree of commit, the recorded review head or its base tip,
-// one a line, as `git ls-tree -r --name-only` prints them: each file, and each submodule by its
-// path. Each tree is verified into the read's own object store (importTree), and Git lists them from
-// there, its output stopped at reviewLimits.patchBytes. It reads the shared object store of the
-// workspace dir with the Git executable git, each Git started with start (reviewReaderRunner).
+// one a line, as `git ls-tree -r --name-only` prints them with core.quotePath off: each file, and
+// each submodule by its path, a path with a byte outside ASCII as its own bytes, which `legion
+// review-read file` takes back as it is (Git still quotes one that holds a control character, `"`
+// or `\`). Each tree is verified into the read's own object store (importTree), and Git lists them
+// from there, its output stopped at reviewLimits.patchBytes. It reads the shared object store of
+// the workspace dir with the Git executable git, each Git started with start (reviewReaderRunner).
 func ReadReviewPaths(ctx context.Context, start procgroup.Starter, git, dir, commit string) ([]byte, error) {
 	if !reviewround.IsHead(commit) {
 		return nil, fmt.Errorf("review requires a full recorded commit ID, got %q", commit)
 	}
-	run, err := reviewReaderRunner(start, git)
-	if err != nil {
-		return nil, err
-	}
-	store, err := openReviewObjectStore(ctx, run, dir)
+	store, err := openReviewRead(ctx, start, git, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +80,7 @@ func ReadReviewPaths(ctx context.Context, start procgroup.Starter, git, dir, com
 	if err := store.importTree(ctx, root); err != nil {
 		return nil, err
 	}
-	result, err := store.gitOKBounded(ctx, store.own(), "", reviewLimits.patchBytes, "ls-tree", "-r", "--name-only", root)
+	result, err := store.gitOKBounded(ctx, store.own(), "", reviewLimits.patchBytes, "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", root)
 	if errors.Is(err, errCommandStdoutTooLarge) {
 		return nil, reviewTooLarge("the rendered listing's bytes", reviewLimits.patchBytes, "bytes")
 	}
