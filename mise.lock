@@ -89,6 +89,64 @@ url = "https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/c
 url_api = "https://api.github.com/repos/open-policy-agent/conftest/releases/assets/614476639"
 provenance = "github-attestations"
 
+[[tools."aqua:oras-project/oras"]]
+version = "1.4.0"
+backend = "aqua:oras-project/oras"
+specifiers = ["1.4.0"]
+
+[tools."aqua:oras-project/oras"."platforms.linux-arm64"]
+checksum = "sha256:0791fc200831563e498638d30e8ee8aac20ad1da2610760120fe3f770e12a8a4"
+url = "https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/oras-project/oras/releases/assets/759440604"
+provenance = "github-attestations"
+
+[tools."aqua:oras-project/oras"."platforms.linux-x64"]
+checksum = "sha256:d8e1dce2fd8ce996f1d901845b688eb0cf505a6082897606f053825bb47935d1"
+url = "https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/oras-project/oras/releases/assets/759440697"
+provenance = "github-attestations"
+
+[tools."aqua:oras-project/oras"."platforms.macos-arm64"]
+checksum = "sha256:0a7f499bb28793a97bd0939de8654607e753ff6082fd72697a700868b9cdab53"
+url = "https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_darwin_arm64.tar.gz"
+url_api = "https://api.github.com/repos/oras-project/oras/releases/assets/759440609"
+provenance = "github-attestations"
+
+[tools."aqua:oras-project/oras"."platforms.macos-x64"]
+checksum = "sha256:17d5c1b435023fe86c3a36bfbf048ac352c61484350c5250ce31131f104a2802"
+url = "https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_darwin_amd64.tar.gz"
+url_api = "https://api.github.com/repos/oras-project/oras/releases/assets/759440601"
+provenance = "github-attestations"
+
+[[tools."aqua:santhosh-tekuri/jsonschema"]]
+version = "6.0.3"
+backend = "aqua:santhosh-tekuri/jsonschema"
+specifiers = ["6.0.3"]
+
+[tools."aqua:santhosh-tekuri/jsonschema"."platforms.linux-arm64"]
+checksum = "sha256:a9b06c4d73bf3cbe9b3224aacef5329d96267c27febac1152db1ff1659550122"
+checksum_source = "mise-versions"
+url = "https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/santhosh-tekuri/jsonschema/releases/assets/503737564"
+
+[tools."aqua:santhosh-tekuri/jsonschema"."platforms.linux-x64"]
+checksum = "sha256:36e9ab8481cc8e2cb27c8336decc9abdcbd606b05792ca88d6188e01ec28766b"
+checksum_source = "mise-versions"
+url = "https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-linux-amd64.tar.gz"
+url_api = "https://api.github.com/repos/santhosh-tekuri/jsonschema/releases/assets/503737628"
+
+[tools."aqua:santhosh-tekuri/jsonschema"."platforms.macos-arm64"]
+checksum = "sha256:d5962c5a7abe0c82be6b69bbed6bd5c9883462f13e0353ddca9878c46ec6ed6f"
+checksum_source = "mise-versions"
+url = "https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-darwin-arm64.tar.gz"
+url_api = "https://api.github.com/repos/santhosh-tekuri/jsonschema/releases/assets/503737743"
+
+[tools."aqua:santhosh-tekuri/jsonschema"."platforms.macos-x64"]
+checksum = "sha256:f41e3541d0ba2b5f628d1a04701db3acefcf6aa1feb5c28e10f446dfc584952d"
+checksum_source = "mise-versions"
+url = "https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-darwin-amd64.tar.gz"
+url_api = "https://api.github.com/repos/santhosh-tekuri/jsonschema/releases/assets/503737560"
+
 [[tools."go:github.com/rhysd/actionlint/cmd/actionlint"]]
 version = "1.7.12"
 backend = "go:github.com/rhysd/actionlint/cmd/actionlint"

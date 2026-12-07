@@ -1054,11 +1054,12 @@ source every tool install reads when the first source does not serve the bytes:
 the manifest that names both sources of each row, the fetch helper every install
 goes through, the filler and the gate beside it, the rig and the fault proxy it
 drives, the eleven actions it installs through (install-jj installs mise through
-install-mise, which the jobs also run themselves for golangci-lint and ShellCheck),
-the four files a row's version is pinned in that the job itself reads (.bun-version
-for the bun rows, the worker image's Dockerfile for mise, jj and uv, and mise.toml
-and mise.lock, which install-mise's `mise install --locked` reads, for golangci-lint
-and ShellCheck).
+install-mise, which the jobs also run themselves for golangci-lint, ShellCheck,
+Conftest, ORAS and jv), the four files a row's version is pinned in that the job
+itself reads (.bun-version for the bun rows, the worker image's Dockerfile for
+mise, jj and uv, and mise.toml and mise.lock, which install-mise's
+`mise install --locked` reads, for golangci-lint, ShellCheck, Conftest, ORAS and
+jv).
 packages/envoy/infra/internal/pulumitest/pulumitest.go, whose
 `const DockerPluginVersion` the gate holds the pulumi-docker row's version to,
 and packages/envoy/loadtest/cluster/render-nats.sh, whose `HELM=` line the gate
@@ -2987,8 +2988,8 @@ and checks: write are the ci-ok-report step's.
 ## The tool fallback proof: what it drives, what it only reasons about, and how to read it when it is red
 
 The live proof of the second source every tool install of this repository now has: it faults
-the host the first source is on, installs all twelve tools through the source
-.github/ci-tools.yaml names for each, and then serves twenty-four corrupted payloads and reads
+the host the first source is on, installs all sixteen tools through the source
+.github/ci-tools.yaml names for each, and then serves thirty corrupted payloads and reads
 the refusal of every one of them.
 It is permanent rather than a scaffold. A second source nothing exercises rots — a copy
 nothing fills, a seam a refactor dropped, a digest nobody reads — and the hour of 504s this
@@ -3109,8 +3110,9 @@ action over the same manifest through the same helper, so one filter decides bot
 neither can drift from the other. ci-ok reads this job as selected by that filter, and
 .github/scripts/ci_job_reads.py holds a gate of its own on it for what this job reads.
 After the Bun halves it proves the other arm64 rows the same way: crane-aarch64,
-changie-aarch64, gotestsum-aarch64, mise-aarch64, jj-aarch64, elan-aarch64, golangci-lint-aarch64
-and shellcheck-aarch64, the last two through .github/actions/install-mise, each installed once from its
+changie-aarch64, gotestsum-aarch64, mise-aarch64, jj-aarch64, elan-aarch64, golangci-lint-aarch64,
+shellcheck-aarch64, conftest-aarch64, oras-aarch64 and jv-aarch64, the last five through
+.github/actions/install-mise, each installed once from its
 release asset and once under the fault, where each must read its ghcr copy and each install's
 own 504 is read after a probe of its own (the called file's comments say how). Those faulted
 installs read the copies the ci-images job fills, so this job needs that job for order and

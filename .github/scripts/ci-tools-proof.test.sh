@@ -241,6 +241,10 @@ for tuple in \
   "row=shellcheck-aarch64 arch=aarch64 caller=$mise_rows" \
   "row=conftest arch=x86_64 caller=$mise_rows" \
   "row=conftest-aarch64 arch=aarch64 caller=$mise_rows" \
+  "row=oras arch=x86_64 caller=$mise_rows" \
+  "row=oras-aarch64 arch=aarch64 caller=$mise_rows" \
+  "row=jv arch=x86_64 caller=$mise_rows" \
+  "row=jv-aarch64 arch=aarch64 caller=$mise_rows" \
   "row=no_second_source:gitleaks arch=x86_64 caller=.github/scripts/release-push.sh" \
   "row=no_second_source:omp arch=x86_64 caller=.github/actions/install-omp"; do
   check "holds $tuple" "$(contains "$inventory" "^$tuple\$")"
@@ -338,43 +342,44 @@ check "the matrix names that tuple alone unproved" \
   "$(is "$(marked unproved "$out")" "row=unplaced-tool arch=unknown caller=unknown")"
 
 echo "case: a tool locked in mise.lock joins the inventory with its rows, and a matrix without them is refused"
-# Two new tools on the two backends mise locks them with: aqua, as the dependency's rows are, and
-# http, which pins an archive by its URL. The addresses and checksums are this fixture's own.
+# Two tools the manifest does not hold, on the two backends mise locks a tool with: aqua, as the
+# manifest's mise-backed rows are, and http, which pins an archive by its URL. The names, addresses
+# and checksums are this fixture's own.
 new_rows='[
-  {"name": "oras", "version": "1.4.0", "digest": "", "primary_source": "github-release", "primary": "https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_amd64.tar.gz", "second_source": "ghcr-mirror", "max_time": 60},
-  {"name": "oras-aarch64", "version": "1.4.0", "digest": "", "primary_source": "github-release", "primary": "https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_arm64.tar.gz", "second_source": "ghcr-mirror", "max_time": 60},
-  {"name": "jv", "version": "6.0.3", "digest": "", "primary_source": "github-release", "primary": "https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-linux-amd64.tar.gz", "second_source": "ghcr-mirror", "max_time": 60},
-  {"name": "jv-aarch64", "version": "6.0.3", "digest": "", "primary_source": "github-release", "primary": "https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-linux-arm64.tar.gz", "second_source": "ghcr-mirror", "max_time": 60}
+  {"name": "probe-tool-a", "version": "1.0.0", "digest": "", "primary_source": "github-release", "primary": "https://github.com/example/probe-tool-a/releases/download/v1.0.0/probe-tool-a_1.0.0_linux_amd64.tar.gz", "second_source": "ghcr-mirror", "max_time": 60},
+  {"name": "probe-tool-a-aarch64", "version": "1.0.0", "digest": "", "primary_source": "github-release", "primary": "https://github.com/example/probe-tool-a/releases/download/v1.0.0/probe-tool-a_1.0.0_linux_arm64.tar.gz", "second_source": "ghcr-mirror", "max_time": 60},
+  {"name": "probe-tool-b", "version": "2.0.0", "digest": "", "primary_source": "github-release", "primary": "https://github.com/example/probe-tool-b/releases/download/v2.0.0/probe-tool-b-v2.0.0-linux-amd64.tar.gz", "second_source": "ghcr-mirror", "max_time": 60},
+  {"name": "probe-tool-b-aarch64", "version": "2.0.0", "digest": "", "primary_source": "github-release", "primary": "https://github.com/example/probe-tool-b/releases/download/v2.0.0/probe-tool-b-v2.0.0-linux-arm64.tar.gz", "second_source": "ghcr-mirror", "max_time": 60}
 ]'
 new_lock='
-[[tools."aqua:oras-project/oras"]]
-version = "1.4.0"
-backend = "aqua:oras-project/oras"
+[[tools."aqua:example/probe-tool-a"]]
+version = "1.0.0"
+backend = "aqua:example/probe-tool-a"
 
-[tools."aqua:oras-project/oras"."platforms.linux-arm64"]
+[tools."aqua:example/probe-tool-a"."platforms.linux-arm64"]
 checksum = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-url = "https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_arm64.tar.gz"
+url = "https://github.com/example/probe-tool-a/releases/download/v1.0.0/probe-tool-a_1.0.0_linux_arm64.tar.gz"
 
-[tools."aqua:oras-project/oras"."platforms.linux-x64"]
+[tools."aqua:example/probe-tool-a"."platforms.linux-x64"]
 checksum = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-url = "https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_amd64.tar.gz"
+url = "https://github.com/example/probe-tool-a/releases/download/v1.0.0/probe-tool-a_1.0.0_linux_amd64.tar.gz"
 
-[[tools."http:jv"]]
-version = "6.0.3"
-backend = "http:jv"
+[[tools."http:probe-tool-b"]]
+version = "2.0.0"
+backend = "http:probe-tool-b"
 
-[tools."http:jv"."platforms.linux-arm64"]
+[tools."http:probe-tool-b"."platforms.linux-arm64"]
 checksum = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
-url = "https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-linux-arm64.tar.gz"
+url = "https://github.com/example/probe-tool-b/releases/download/v2.0.0/probe-tool-b-v2.0.0-linux-arm64.tar.gz"
 
-[tools."http:jv"."platforms.linux-x64"]
+[tools."http:probe-tool-b"."platforms.linux-x64"]
 checksum = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
-url = "https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-linux-amd64.tar.gz"'
+url = "https://github.com/example/probe-tool-b/releases/download/v2.0.0/probe-tool-b-v2.0.0-linux-amd64.tar.gz"'
 manifest=$(disposable_tree new-tools "$new_rows" "$new_lock")
-new_tuples="row=oras arch=x86_64 caller=$mise_rows
-row=oras-aarch64 arch=aarch64 caller=$mise_rows
-row=jv arch=x86_64 caller=$mise_rows
-row=jv-aarch64 arch=aarch64 caller=$mise_rows"
+new_tuples="row=probe-tool-a arch=x86_64 caller=$mise_rows
+row=probe-tool-a-aarch64 arch=aarch64 caller=$mise_rows
+row=probe-tool-b arch=x86_64 caller=$mise_rows
+row=probe-tool-b-aarch64 arch=aarch64 caller=$mise_rows"
 run_rig "$manifest" inventory
 check "the inventory exits 0" "$(is "$status" 0)"
 check "the inventory is the actual one and the four new tuples" \
@@ -382,8 +387,8 @@ check "the inventory is the actual one and the four new tuples" \
 run_rig "$manifest" matrix-report "$(records_file new-tools "$all_records
 $(records_of "$new_tuples")")"
 check "the matrix with a record of each new tuple exits 0" "$(is "$status" 0)"
-omitted="row=oras arch=x86_64 caller=$mise_rows
-row=jv-aarch64 arch=aarch64 caller=$mise_rows"
+omitted="row=probe-tool-a arch=x86_64 caller=$mise_rows
+row=probe-tool-b-aarch64 arch=aarch64 caller=$mise_rows"
 mapfile -t omitted_tuples <<<"$omitted"
 run_rig "$manifest" matrix-report "$(records_file no-new-tool "$(drop "$all_records
 $(records_of "$new_tuples")" "${omitted_tuples[@]}")")"
@@ -394,4 +399,152 @@ $(records_of "$new_tuples")")"
 check "against the actual manifest, the new tools' records are rows it does not hold" \
   "$(is "$(marked "rejected unknown-row" "$out")" "$(sorted "$(records_of "$new_tuples")")")"
 
-summary "ci-tools-proof.sh ladder-report, inventory and matrix-report"
+# ---------------------------------------------------------------- hide-oci-clients and restore-oci-clients
+#
+# The clients these cases hide are stand-ins this file writes into two directories of its own.
+# The rig runs with a PATH of those two and of one that links the commands the rig itself runs,
+# so no client of the machine that runs this harness is ever found, moved or handed to sudo.
+
+clients="$work/clients"
+sysbin="$work/sysbin"
+mkdir -p "$sysbin"
+for tool in bash env python3 dirname basename mkdir mv rm cat cp ln sed awk grep sort wc date mktemp tr head tail sha256sum cmp tar gzip readlink uname touch chmod; do
+  if found=$(command -v "$tool"); then
+    ln -s "$found" "$sysbin/$tool"
+  fi
+done
+clients_path="$clients/first:$clients/second:$sysbin"
+
+# stand_ins: oras in the first directory, crane in both, so PATH finds two copies of one name,
+# and skopeo in the second; regctl in neither. Each prints its own path.
+stand_ins() {
+  local directory_name directory name
+  rm -rf "$clients"
+  mkdir -p "$clients/first" "$clients/second"
+  for directory_name in first/oras first/crane second/crane second/skopeo; do
+    directory="$clients/${directory_name%/*}"
+    name=${directory_name#*/}
+    printf '#!/bin/sh\necho "%s/%s"\n' "$directory" "$name" > "$directory/$name"
+    chmod 0755 "$directory/$name"
+  done
+}
+
+# back <directory/name>: whether that stand-in is where stand_ins wrote it, with the bytes it wrote.
+back() {
+  local file="$clients/$1"
+  [ -x "$file" ] && [ "$(cat "$file")" = "$(printf '#!/bin/sh\necho "%s"' "$file")" ] && echo true || echo false
+}
+
+# resolved: every name the rig hides that the stand-ins' PATH still resolves, one path a line.
+resolved() {
+  PATH="$clients_path" bash -c 'for name in oras crane regctl skopeo; do command -v "$name" || true; done'
+}
+
+# run_clients <case directory> <verb> [argument…]: one verb of the rig on the stand-ins' PATH,
+# under that case's RUNNER_TEMP, so hide-oci-clients and restore-oci-clients read one record.
+run_clients() {
+  local case_dir=$1
+  shift
+  set +e
+  out=$(PATH="$clients_path" RUNNER_TEMP="$case_dir" "$rig" "$@" 2>&1)
+  status=$?
+  set -e
+}
+
+echo "case: hide-oci-clients takes every client off PATH, both copies of one name too, and restore-oci-clients puts each back"
+stand_ins
+case_dir=$(mktemp -d "$work/case.XXXXXX")
+run_clients "$case_dir" hide-oci-clients
+check "hide exits 0" "$(is "$status" 0)"
+check "no client resolves on that PATH" "$(is "$(resolved)" "")"
+run_clients "$case_dir" restore-oci-clients
+check "restore exits 0" "$(is "$status" 0)"
+for stand_in in first/oras first/crane second/crane second/skopeo; do
+  check "$stand_in is back where it was" "$(back "$stand_in")"
+done
+
+echo "case: restore-oci-clients with nothing hidden does nothing"
+case_dir=$(mktemp -d "$work/case.XXXXXX")
+run_clients "$case_dir" restore-oci-clients
+check "exits 0" "$(is "$status" 0)"
+check "leaves every stand-in where it is" "$(is "$(resolved | wc -l)" 3)"
+
+echo "case: a second hide before a restore is refused, and loses no hidden client"
+stand_ins
+case_dir=$(mktemp -d "$work/case.XXXXXX")
+run_clients "$case_dir" hide-oci-clients
+run_clients "$case_dir" hide-oci-clients
+check "the second hide exits 1" "$(is "$status" 1)"
+check "names the record it would overwrite" "$(contains "$out" "$case_dir/ci-tools-proof/hidden-oci-clients/moved")"
+run_clients "$case_dir" restore-oci-clients
+check "the restore after it exits 0" "$(is "$status" 0)"
+for stand_in in first/oras first/crane second/crane second/skopeo; do
+  check "$stand_in is back where it was" "$(back "$stand_in")"
+done
+
+echo "case: restore-oci-clients overwrites nothing at a client's old path, and puts every other one back"
+stand_ins
+case_dir=$(mktemp -d "$work/case.XXXXXX")
+run_clients "$case_dir" hide-oci-clients
+printf 'installed since\n' > "$clients/first/oras"
+run_clients "$case_dir" restore-oci-clients
+check "exits 1" "$(is "$status" 1)"
+check "names the occupied path" "$(contains "$out" "$clients/first/oras")"
+check "leaves what is there now" "$(is "$(cat "$clients/first/oras")" "installed since")"
+for stand_in in first/crane second/crane second/skopeo; do
+  check "$stand_in is back where it was" "$(back "$stand_in")"
+done
+rm -f "$clients/first/oras"
+run_clients "$case_dir" restore-oci-clients
+check "a restore once the path is free exits 0" "$(is "$status" 0)"
+check "and puts the kept client back" "$(back first/oras)"
+
+echo "case: hide-oci-clients takes no argument"
+stand_ins
+case_dir=$(mktemp -d "$work/case.XXXXXX")
+run_clients "$case_dir" hide-oci-clients oras
+check "exits 1" "$(is "$status" 1)"
+check "moves nothing" "$(is "$(resolved | wc -l)" 3)"
+
+# ---------------------------------------------------------------- held-member
+#
+# A row of this file's own whose digest is of an archive it packs, with the member an install
+# would put on PATH, as the ORAS and jv rows' digests are of their release tarballs.
+held="$work/held"
+mkdir -p "$held/tree"
+printf 'the probe binary\n' > "$held/tree/probe"
+printf 'the license\n' > "$held/tree/LICENSE"
+tar -czf "$held/probe.tar.gz" -C "$held/tree" LICENSE probe
+held_digest=$(sha256sum "$held/probe.tar.gz")
+held_digest=${held_digest%% *}
+manifest=$(disposable_tree held "[{\"name\": \"probe-tool-c\", \"version\": \"3.0.0\", \"digest\": \"$held_digest\", \"digest_of\": \"this file's probe archive, whole\", \"primary_source\": \"github-release\", \"primary\": \"https://github.com/example/probe-tool-c/releases/download/v3.0.0/probe-tool-c_3.0.0_linux_amd64.tar.gz\", \"second_source\": \"ghcr-mirror\", \"max_time\": 60}]")
+cp "$held/tree/probe" "$held/installed"
+printf 'another binary\n' > "$held/other"
+printf 'not the probe archive\n' > "$held/tree/probe"
+tar -czf "$held/not-the-row.tar.gz" -C "$held/tree" LICENSE probe
+
+echo "case: held-member passes the member of the archive the row pins"
+run_rig "$manifest" held-member probe-tool-c "$held/probe.tar.gz" probe "$held/installed"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: held-member refuses a file that is not that member"
+run_rig "$manifest" held-member probe-tool-c "$held/probe.tar.gz" probe "$held/other"
+check "exits 1" "$(is "$status" 1)"
+check "names the file" "$(contains "$out" "$held/other")"
+
+echo "case: held-member refuses an archive the row does not pin, even with the right file"
+run_rig "$manifest" held-member probe-tool-c "$held/not-the-row.tar.gz" probe "$held/installed"
+check "exits 1" "$(is "$status" 1)"
+check "names the archive" "$(contains "$out" "$held/not-the-row.tar.gz")"
+
+echo "case: held-member refuses a member the archive does not hold"
+run_rig "$manifest" held-member probe-tool-c "$held/probe.tar.gz" no-such-member "$held/installed"
+check "exits 1" "$(is "$status" 1)"
+check "names the member" "$(contains "$out" "no-such-member")"
+
+echo "case: held-member refuses an installed file that is not there"
+run_rig "$manifest" held-member probe-tool-c "$held/probe.tar.gz" probe "$held/absent"
+check "exits 1" "$(is "$status" 1)"
+check "names the file" "$(contains "$out" "$held/absent")"
+
+summary "ci-tools-proof.sh ladder-report, inventory, matrix-report, hide-oci-clients, restore-oci-clients and held-member"

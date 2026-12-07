@@ -33,8 +33,14 @@ named_refusal(result, name, platform) if {
 	contains(message, platform)
 }
 
-test_pass_all_six_rows if {
-	{r.row | some r in required} == {"golangci-lint", "golangci-lint-aarch64", "shellcheck", "shellcheck-aarch64", "conftest", "conftest-aarch64"}
+test_pass_all_ten_rows if {
+	{r.row | some r in required} == {
+		"golangci-lint", "golangci-lint-aarch64",
+		"shellcheck", "shellcheck-aarch64",
+		"conftest", "conftest-aarch64",
+		"oras", "oras-aarch64",
+		"jv", "jv-aarch64",
+	}
 	count(evaluate(fixture, fixture_rows)) == 0
 }
 
@@ -47,7 +53,7 @@ test_each_row_field_mismatch if {
 }
 
 # Keep each field as a separate test: every row and malformed value is still exercised,
-# without putting all 144 policy evaluations under one Conftest test deadline.
+# without putting all 240 policy evaluations under one Conftest test deadline.
 malformed_row_field_refused(field) if {
 	every r in required {
 		every value in [null, "", 123, [], {}] {

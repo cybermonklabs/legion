@@ -1,14 +1,18 @@
-# The one pin of each lint tool CI installs with mise (dispatch://INFRA-8352/spec, its R4).
+# The one pin of each tool CI installs with mise (dispatch://INFRA-8352/spec, its R4).
 # mise.lock holds what `mise install --locked` installs of them on linux-x64, linux-arm64,
-# macos-x64 and macos-arm64: golangci-lint's, ShellCheck's and Conftest's release tarballs with
-# their checksums, and actionlint's version alone, since mise builds it from its Go module.
-# Each release tarball has a second source in .github/ci-tools.yaml. check:tool-pins holds those
-# rows to these versions and the lock's URLs and checksums; install-mise installs all four tools.
+# macos-x64 and macos-arm64: the release tarballs of golangci-lint, ShellCheck, Conftest, ORAS and
+# jv with their checksums, and actionlint's version alone, since mise builds it from its Go module.
+# jv is the validator santhosh-tekuri/jsonschema releases, so its pin names that repository.
+# Each of those five release tarballs has a second source in .github/ci-tools.yaml, one row per
+# linux platform. check:tool-pins holds those rows to these versions and the lock's URLs and
+# checksums; install-mise installs all six tools.
 [tools]
 "aqua:golangci/golangci-lint" = "2.15.0"
 "aqua:koalaman/shellcheck" = "0.11.0"
 "go:github.com/rhysd/actionlint/cmd/actionlint" = "1.7.12"
 "aqua:open-policy-agent/conftest" = "0.71.1"
+"aqua:oras-project/oras" = "1.4.0"
+"aqua:santhosh-tekuri/jsonschema" = "6.0.3"
 
 # The repository's one list of checks (dispatch://INFRA-8352/spec, R2 and R3): each check task runs
 # its tool's own command with its configuration file in the repository. ci:lint is the lint job's
@@ -33,7 +37,7 @@ run = ".github/scripts/census-input.sh"
 # Both inputs are TOML, including mise.lock despite its suffix. The manifest is native YAML
 # data (data.tools), not a third combined input forced through the TOML parser.
 [tasks."check:tool-pins"]
-description = "The six row-backed tool assets equal mise.toml's pins and mise.lock's versions, checksums and URLs"
+description = "The ten row-backed tool assets equal mise.toml's pins and mise.lock's versions, checksums and URLs"
 shell = "bash -c"
 run = '''
 set -euo pipefail

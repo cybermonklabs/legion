@@ -9,8 +9,8 @@ description: >-
   no tool. Needs the repository checked out, and an x86_64 or an aarch64 runner.
 
   `tools` says what is installed beside mise: `none` (the default) installs mise alone; `rows`
-  adds the three tools whose second source is a row of .github/ci-tools.yaml (golangci-lint,
-  ShellCheck and Conftest), which need no Go; `locked` installs every pin of mise.lock.
+  adds the five tools whose second source is a row of .github/ci-tools.yaml (golangci-lint,
+  ShellCheck, Conftest, ORAS and jv), which need no Go; `locked` installs every pin of mise.lock.
 
   The version and the digest are read from the row, so this action writes no version, digest or
   URL of its own: .github/scripts/check-ci-tools.sh holds the `mise` row to the worker image's
@@ -25,13 +25,14 @@ description: >-
   mismatch, and since the rig's CI_TOOLS_GITHUB_BASE seam must reach mise's own downloads. The
   two steps after the action: the action sets up mise only; the mise fallback runs only when the
   action's step failed, and calls `ci_tools_fetch` of the mise row when no mise binary is in
-  place; the step runs each tool's first `mise install --locked` itself, refuses on its
-  `Checksum mismatch`, and calls `ci_tools_fetch` of the tool's row on any other failure; it
-  reads no other step's log and adds no fetch or digest code. The action has no second source
-  and does not tell a checksum failure from a transport failure, and
-  .github/scripts/ci-tools.sh's one rule does. The tool step's unpack of the archive that
-  `ci_tools_fetch` verified and its `mise link` of it, which neither the action nor
-  `mise install` does. Its `mise install --locked` of the rest for `locked`, since the tools it
+  place; the step runs each tool's first `mise install --locked` itself, refuses where mise's own
+  words name a `Checksum mismatch`, an archive it failed to extract or a local filesystem fault,
+  and calls `ci_tools_fetch` of the tool's row on any other failure; it reads no other step's log
+  and adds no fetch or digest code. The action has no second source and does not tell a checksum
+  failure from a transport failure, and .github/scripts/ci-tools.sh's one rule does. The tool
+  step's unpack of the archive that `ci_tools_fetch` verified, by the layout of each tool's
+  archive, and its `mise link` of it, which neither the action nor `mise install` does. Its
+  `mise install --locked` of the rest for `locked`, since the tools it
   installed one by one are not all of mise.lock. And the fallback's $GITHUB_PATH write, since the
   action adds mise's directory only where it installed mise itself.
 
@@ -63,10 +64,18 @@ runs:
             ;;
         esac
         machine=$(uname -m)
-        # The tool rows beside the mise row are the ones `tools: rows` installs, for this machine.
+        # The tool rows beside the mise row are the ones `tools: rows` installs, for this machine,
+        # in the order the tool step installs them. Each is written out as a `<tool>_row=`, which
+        # is how .github/scripts/tool-fallback-row-call-sites.sh finds this action reading it.
         case "$machine" in
-          x86_64) row=mise golangci_row=golangci-lint shellcheck_row=shellcheck conftest_row=conftest ;;
-          aarch64 | arm64) row=mise-aarch64 golangci_row=golangci-lint-aarch64 shellcheck_row=shellcheck-aarch64 conftest_row=conftest-aarch64 ;;
+          x86_64)
+            row=mise golangci_row=golangci-lint shellcheck_row=shellcheck conftest_row=conftest
+            oras_row=oras jv_row=jv
+            ;;
+          aarch64 | arm64)
+            row=mise-aarch64 golangci_row=golangci-lint-aarch64 shellcheck_row=shellcheck-aarch64
+            conftest_row=conftest-aarch64 oras_row=oras-aarch64 jv_row=jv-aarch64
+            ;;
           *)
             echo "this action installs the x86_64 and aarch64 builds alone, and .github/ci-tools.yaml holds no row for a $machine runner" >&2
             exit 1
@@ -94,7 +103,7 @@ runs:
           printf 'row=%s\n' "$row"
           printf 'version=%s\n' "$version"
           printf 'digest=%s\n' "$digest"
-          printf 'tool_rows=%s\n' "$golangci_row $shellcheck_row $conftest_row"
+          printf 'tool_rows=%s\n' "$golangci_row $shellcheck_row $conftest_row $oras_row $jv_row"
           printf 'url_replacements=%s\n' "$replacements"
         } >> "$GITHUB_OUTPUT"
 
@@ -209,8 +218,8 @@ runs:
           fi
           # The tool's first install is this step's own, so its exit and its words are this
           # command's and no other step's: mise fetches the lock's url and holds it to the
-          # lock's checksum. Its words are kept beside the job's log for the one failure this
-          # step tells apart by them.
+          # lock's checksum. Its words are kept beside the job's log for the failures this step
+          # tells apart by them.
           words="$scratch/install-mise-$row.log"
           status=0
           mise install --locked "$spec" 2>&1 | tee "$words" || status=$?
@@ -219,35 +228,70 @@ runs:
             rm -f -- "$words"
             continue
           fi
-          # mise's own words for bytes that arrived and are not the lock's (captured at the pin,
-          # dispatch://INFRA-8352/comment/5426b0f7-f5d8-4286-8448-39d631e3b7e9). A digest
-          # mismatch is never a reason to try another source (.github/scripts/ci-tools.sh, its
-          # header), so no copy is read.
+          # mise's own words decide before any other source is read, for the failures another
+          # source cannot mend: each of the three below stops here and reads no copy. The words
+          # are mise 2026.12.4's, captured with real `mise install --locked` runs, and mise exits 1
+          # for each of them as it does for a failed download, so its exit tells none apart.
+          # Bytes that arrived and are not the lock's
+          # (dispatch://INFRA-8352/comment/5426b0f7-f5d8-4286-8448-39d631e3b7e9): a digest mismatch
+          # is never a reason to try another source (.github/scripts/ci-tools.sh, its header).
           if grep -q 'Checksum mismatch' "$words"; then
             rm -f -- "$words"
             echo "::error::install-mise: $row: mise refused the bytes $primary served for $spec, which are not the tarball mise.lock pins (its words above), so this step reads no copy" >&2
             exit 1
           fi
+          # An archive mise downloaded and could not extract (`failed to extract tar: … invalid
+          # gzip header`, captured with an archive whose checksum matched the lock). The bytes
+          # arrived, and the copy is the same tarball, so another source cannot mend it; the
+          # sentence below quotes mise rather than name a cause of its own: the last line that
+          # names the failure, which is mise's ERROR line and the one that carries its reason.
+          if said=$(grep -F 'failed to extract' "$words" | tail -n 1); then
+            rm -f -- "$words"
+            echo "::error::install-mise: $row: mise could not extract the archive it downloaded for $spec, in its words: $said; this step reads no copy" >&2
+            exit 1
+          fi
+          # A local filesystem error, in the words mise prints for it: `failed create_dir_all`
+          # (captured with a file where mise's download directory goes), and the system's own
+          # words for a full disk, a read-only file system and a denied permission. Another
+          # source cannot mend this runner's own filesystem, as ci_tools_fetch stops on curl's
+          # exit 23 for the same reason.
+          if said=$(grep -E 'failed create_dir_all|No space left on device|Read-only file system|Permission denied' "$words" | tail -n 1); then
+            rm -f -- "$words"
+            echo "::error::install-mise: $row: mise stopped on a local filesystem error while it installed $spec, in its words: $said; this step reads no copy" >&2
+            exit 1
+          fi
           rm -f -- "$words"
+          # Each tool's archive, written out rather than read off the repository's name: the
+          # directory components to strip so that the executable lands at the install root, which
+          # is where mise reads a linked version's binary from, and that executable's name.
+          # golangci-lint and ShellCheck wrap their files in one directory; Conftest's tarball
+          # holds LICENSE, README.md and conftest at its root, and ORAS's and jv's hold LICENSE and
+          # the executable there. jv's release repository is santhosh-tekuri/jsonschema and its
+          # executable is jv.
+          case "$repo" in
+            golangci/golangci-lint) strip=1 binary=golangci-lint ;;
+            koalaman/shellcheck) strip=1 binary=shellcheck ;;
+            open-policy-agent/conftest) strip=0 binary=conftest ;;
+            oras-project/oras) strip=0 binary=oras ;;
+            santhosh-tekuri/jsonschema) strip=0 binary=jv ;;
+            *)
+              echo "::error::install-mise: $row: this step holds no archive layout for $repo, so it cannot tell where that tarball keeps its executable, and reads none of the row's sources" >&2
+              exit 1
+              ;;
+          esac
           # Any other failure, a refused connection or a 504 among them, goes to the row:
           # ci_tools_fetch decides by .github/scripts/ci-tools.sh's one rule. curl's exit 23, a
           # digest mismatch and damage the bytes raise each stop here and read no copy; every
           # other failure of the primary reads the second source, held to the row's digest,
           # which is the lock's checksum. The verified tarball is unpacked into a directory of
-          # its own with the binary at its top, which is where mise reads a linked version's
-          # binary from, and `mise link` registers it as the spec's install.
+          # its own with the binary at its top, and `mise link` registers it as the spec's
+          # install.
           echo "install-mise: $row: mise did not install $spec (exit $status), so this step reads the row's sources"
           dir=$(mktemp -d "$scratch/install-mise-$row.XXXXXX")
           archive="$dir/${address##*/}"
           ci_tools_fetch "$row" "$archive"
           install_dir="$dir/install"
           mkdir "$install_dir"
-          # Conftest's release tarball holds LICENSE, README.md and conftest at the tar root;
-          # golangci-lint and ShellCheck each wrap their files in one directory.
-          case "$repo" in
-            open-policy-agent/conftest) strip=0 ;;
-            *) strip=1 ;;
-          esac
           case "$archive" in
             *.tar.gz) tar -xzf "$archive" -C "$install_dir" --strip-components="$strip" ;;
             *.tar.xz) tar -xJf "$archive" -C "$install_dir" --strip-components="$strip" ;;
@@ -257,7 +301,6 @@ runs:
               ;;
           esac
           rm -f -- "$archive"
-          binary=${repo##*/}
           if [ ! -x "$install_dir/$binary" ]; then
             echo "::error::install-mise: $row: the verified tarball holds no executable $binary at the expected install root after stripping $strip directory components, so mise would find no binary to run" >&2
             exit 1

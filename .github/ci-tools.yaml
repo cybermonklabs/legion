@@ -22,17 +22,17 @@
 # docker provider plugin the envoy-infra live tests install,
 # the `packages/envoy/loadtest/cluster/render-nats.sh#HELM=` line for helm, whose render runs
 # an installed helm only where that helm answers the version the line names,
-# mise.toml and mise.lock for the golangci-lint, shellcheck and conftest rows: a row's `version` is the
-# version both files hold for that tool, its `digest` the lock's checksum for linux-x64 (for
-# linux-arm64 on an `-aarch64` row) without the `sha256:`, and its `primary` and `mirror_from`
-# the lock's `url` for that platform,
+# mise.toml and mise.lock for the golangci-lint, shellcheck, conftest, oras and jv rows: a row's
+# `version` is the version both files hold for that tool, its `digest` the lock's checksum for
+# linux-x64 (for linux-arm64 on an `-aarch64` row) without the `sha256:`, and its `primary` and
+# `mirror_from` the lock's `url` for that platform,
 # and .bun-version for the three bun rows.
 # A row named `<tool>-aarch64` is the arm64 build of the `<tool>` row beside it, for the jobs that
 # run on ubuntu-24.04-arm: its `version` is that row's, so it answers to the same pin, and the
 # install action picks one of the two from `uname -m`. The bun rows name their builds the way
 # Bun's own assets do, and answer to .bun-version each.
 # .github/scripts/check-ci-tools.sh holds each row to this file's shape and the older pins above;
-# check:tool-pins in mise.toml holds the six mise-backed tool rows to their pins, URLs and checksums.
+# check:tool-pins in mise.toml holds the ten mise-backed tool rows to their pins, URLs and checksums.
 # .github/scripts/mirror-ci-tools.sh fills each ghcr-mirror copy from the ci-images job.
 #
 # Raising a tool is one commit: the row, its `-aarch64` row where it has one, and the pin they
@@ -63,10 +63,11 @@
 # crane, changie, gotestsum, mise and jj publish the exact bytes nowhere but GitHub release
 # assets, so their second source is a copy in ghcr.io/cybermonklabs/legion/ci. This repository
 # already publishes that package and reads it with no login for its container images.
-# golangci-lint, ShellCheck and Conftest take a copy too, of the release tarball mise.lock pins: the lint
-# job is needed for every merge, and both addresses mise.lock holds for that tarball, its `url`
-# and its `url_api`, are GitHub's, one of them the API whose budget no install may spend
-# (dispatch://INFRA-8352/spec, its Decision 1 and R5).
+# golangci-lint, ShellCheck, Conftest, ORAS and jv take a copy too, of the release tarball
+# mise.lock pins: the lint job, which is needed for every merge, installs all five, and both
+# addresses mise.lock holds for that tarball, its `url` and its `url_api`, are GitHub's, one of
+# them the API whose budget no install may spend (dispatch://INFRA-8352/spec, its Decision 1 and
+# R5).
 # Bun publishes the same binary to npm, one package per platform, so a bun row's second source is
 # the npm registry: a different service, one every job already reaches for `bun install`, and one
 # that needs no copy, so it serves the bytes on the day a copy would still be cold.
@@ -98,7 +99,7 @@
 # get.helm.sh, and `helm-releases` is the word that host is read with.
 #
 # WHY THE BUN, jj AND mise ROWS PIN THE INSTALLED BINARY AND NOT AN ARCHIVE, AND WHY THE
-# golangci-lint, shellcheck AND conftest ROWS PIN THE ARCHIVE.
+# golangci-lint, shellcheck, conftest, oras AND jv ROWS PIN THE ARCHIVE.
 # `oven-sh/setup-bun` at the commit .github/actions/setup-bun pins verifies no checksum at all,
 # and mise, which .github/actions/install-jj installs jj with, verifies nothing of the jj binary
 # it builds or downloads.
@@ -113,10 +114,11 @@
 # (dispatch://INFRA-8352/comment/fbc5676f-f6cd-43d0-a819-456f19d94ba8), so the binary is the one
 # literal that action's input, the copy and the worker image's `ARG MISE_SHA256` can each be held
 # to.
-# The golangci-lint, shellcheck and conftest rows pin the release tarball, whole, and not the binary inside
-# it: mise, which .github/actions/install-mise installs them with, holds the tarball it
-# downloads to the checksum mise.lock carries for it, so the tarball is the literal the primary
-# is checked against, and the copy, which is that tarball whole, is held to the same literal.
+# The golangci-lint, shellcheck, conftest, oras and jv rows pin the release tarball, whole, and not
+# the binary inside it: mise, which .github/actions/install-mise installs them with, holds the
+# tarball it downloads to the checksum mise.lock carries for it, so the tarball is the literal the
+# primary is checked against, and the copy, which is that tarball whole, is held to the same
+# literal.
 
 # WHY A DECLINE IS AN ENTRY UNDER `no_second_source:` AND NOT A ROW.
 # Some bytes CI installs are published in one place and nowhere else, and the manifest must be
@@ -314,8 +316,9 @@ tools:
   # `primary` and `mirror_from` are that lock entry's linux-x64 checksum and `url`, which
   # check:tool-pins holds equal. mise fetches the primary itself and holds it to that
   # checksum; install-mise reads `primary` through ci_tools_fetch only where mise's own install
-  # of the tool failed and named no checksum mismatch, so a primary that serves the pinned bytes
-  # there is what installs it, and only a primary that fails sends the install to the copy. The
+  # of the tool failed and its words named no checksum mismatch, no archive it could not extract
+  # and no local filesystem fault, so a primary that serves the pinned bytes there is what
+  # installs it, and only a primary that fails sends the install to the copy. The
   # copy is the tarball whole: .github/scripts/mirror-ci-tools.sh pushes it under the label it
   # gives every whole file, a gzip tarball's, and an install fetches the copy by its digest and
   # holds it to that digest, so the label decides nothing.
@@ -414,6 +417,73 @@ tools:
     second_source: ghcr-mirror
     max_time: 60
     mirror_from: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Linux_arm64.tar.gz
+    mirror_member: ""
+
+  # ORAS, the OCI registry client, which .github/actions/install-mise installs through mise like
+  # the three tools above; check:tool-pins holds these two rows to mise.toml and the corresponding
+  # linux platform of mise.lock. Its release tarball holds the oras binary and LICENSE at the tar
+  # root, with no directory around them.
+  - name: oras
+    version: 1.4.0
+    digest: d8e1dce2fd8ce996f1d901845b688eb0cf505a6082897606f053825bb47935d1
+    digest_of: the release tarball oras_1.4.0_linux_amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_amd64.tar.gz
+    mirror_member: ""
+
+  # ORAS for an arm64 runner: the same release, held to mise.lock's linux-arm64 entry.
+  - name: oras-aarch64
+    version: 1.4.0
+    digest: 0791fc200831563e498638d30e8ee8aac20ad1da2610760120fe3f770e12a8a4
+    digest_of: the release tarball oras_1.4.0_linux_arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_arm64.tar.gz
+    mirror_member: ""
+
+  # jv, the JSON Schema validator the santhosh-tekuri/jsonschema release publishes, installed
+  # through mise like ORAS. mise names the tool after that repository, and the executable is jv,
+  # which the release tarball holds at its root beside LICENSE. jv prints no release version:
+  # `jv --version` prints its Go module's build information. So the row's version is the release
+  # tag mise.toml pins, and the tarball's digest is what tells this release from any other.
+  - name: jv
+    version: 6.0.3
+    digest: 36e9ab8481cc8e2cb27c8336decc9abdcbd606b05792ca88d6188e01ec28766b
+    digest_of: the release tarball jv-v6.0.3-linux-amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-linux-amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-linux-amd64.tar.gz
+    mirror_member: ""
+
+  # jv for an arm64 runner: the same release, held to mise.lock's linux-arm64 entry.
+  - name: jv-aarch64
+    version: 6.0.3
+    digest: a9b06c4d73bf3cbe9b3224aacef5329d96267c27febac1152db1ff1659550122
+    digest_of: the release tarball jv-v6.0.3-linux-arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-linux-arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-linux-arm64.tar.gz
     mirror_member: ""
 
   # jj, the fork the worker image ships, pinned by `ARG JJ_TOOL`. The version is the part of it in

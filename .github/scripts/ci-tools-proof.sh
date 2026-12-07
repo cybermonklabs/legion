@@ -14,7 +14,9 @@
 # THE VERBS, in the order the `tool-fallback` job runs them; `tool-fallback-arm` runs
 # `installed-bun`, `version-answers` and `mise-spec` before the fault, then `start-fault`,
 # `probe`, `installed-bun`, `shorten-ladder`, and one `probe`, `version-answers` and `refusals`
-# per faulted install, with `mise-spec` for the tools mise installs, then `stop-fault`.
+# per faulted install, with `mise-spec` for the tools mise installs, and `take-mise-install`,
+# `hide-oci-clients`, `restore-oci-clients` and `held-member` around its cold bootstrap of ORAS,
+# then `stop-fault`.
 #
 #   origin-start
 #       Writes a small python3 HTTP origin to $RUNNER_TEMP/ci-tools-proof/origin.py, starts it on
@@ -213,12 +215,38 @@
 #       every install between the two calls refused, so one that left the tool installed
 #       installed bytes it refused.
 #
+#   hide-oci-clients
+#       Moves every OCI client that resolves on this job's PATH, each name OCI_CLIENTS below
+#       holds and every copy of it PATH finds, into $RUNNER_TEMP/ci-tools-proof/hidden-oci-clients/,
+#       records where each one was, and prints that none of those names resolves any more. Both
+#       jobs run it before their cold bootstrap of ORAS and `restore-oci-clients` after it, so
+#       that install finds no client of a registry to reach for. A client in a directory this
+#       job cannot write, as a runner image's are, is moved with sudo.
+#       It takes no argument. It refuses the job where the record of an earlier call is still
+#       there, since `restore-oci-clients` has not put those clients back and a second record
+#       would lose where they were, and where a client still resolves after it was moved.
+#
+#   restore-oci-clients
+#       Puts every client `hide-oci-clients` moved back where it was. Where that verb moved none,
+#       it says so and does nothing, since both jobs run it whether or not the steps before it
+#       passed. It takes no argument, and it refuses the job where something is at a path a
+#       client was taken from: that client stays hidden and recorded, and every other one is
+#       put back first.
+#
+#   held-member <row> <archive> <member> <file>
+#       Holds an installed file to the row it came from where the row's `digest` is of an archive
+#       and the file is one member of it, as the ORAS and jv rows' are: the archive is held to the
+#       row's digest with ci_tools_verify, the member is taken out with the helper's own
+#       ci_tools_extract, and the two are compared byte for byte. It refuses the job where the
+#       file is not there, where the archive is not the row's, where the member does not come
+#       out of it, and where the file is not that member.
+#
 #   install-bound
 #       The seconds no timed install may reach, printed and nothing else.
 #       INSTALL_BOUND below is the one place that number is written, and the `tool-fallback`
-#       job's two control steps over its twelve installs with nowhere to go read it through this
-#       verb, so the bound the rig holds the twenty-six corrupted cases to and the bound those
-#       steps hold those twelve installs to cannot drift apart.
+#       job's two control steps over its fourteen installs with nowhere to go read it through this
+#       verb, so the bound the rig holds the thirty corrupted cases to and the bound those
+#       steps hold those fourteen installs to cannot drift apart.
 #
 #   report <case> --outcome <the step's outcome> --row <row>
 #          [--expect-source <name>] [--expect-once <name>] [--expect-untried <name>]
@@ -362,12 +390,21 @@ curl_log="$work/curl.log"
 stand_in_bin="$work/bin"
 stand_in="$stand_in_bin/curl"
 installs_log="$work/installs.log"
+hidden="$work/hidden-oci-clients"
+hidden_record="$hidden/moved"
 
 # The rows a case installs, which are the rows `stage` fetches the correct bytes of.
 # The two other bun rows are the same binary for another runner (.github/ci-tools.yaml says so),
 # and no case installs them, so nothing would serve their payload. The -aarch64 rows are the
 # `tool-fallback-arm` job's, whose installs read their real sources and no origin of this rig's.
-STAGED_ROWS="crane changie gotestsum mise jj bun-linux-x64 elan uv pulumi-docker pulumi-cli helm golangci-lint shellcheck conftest"
+STAGED_ROWS="crane changie gotestsum mise jj bun-linux-x64 elan uv pulumi-docker pulumi-cli helm golangci-lint shellcheck conftest oras jv"
+
+# The OCI clients `hide-oci-clients` takes off PATH before the cold bootstrap of ORAS: ORAS
+# itself, crane, which .github/actions/install-crane puts on both jobs' PATH, and regctl and
+# skopeo, which a runner image may carry. That bootstrap must install ORAS through
+# .github/scripts/ci-tools.sh's own curl read of the copy, so an install that reached for any
+# client of a registry would find none there.
+OCI_CLIENTS="oras crane regctl skopeo"
 
 # The hosts both jobs fault, written here and in no step of .github/workflows/ci.yaml:
 # github.com, where a release download starts, the two githubusercontent.com hosts it ends at,
@@ -454,8 +491,8 @@ RESERVED_SUFFIX=".invalid"
 PROBE_BOUND=15
 
 # The seconds no timed install may reach, read by `report` over the mark `corrupt` wrote. The
-# thirty-eight installs whose control accepts a failure are the timed ones; the head's own eleven,
-# which no control lets fail, are not checked against it.
+# forty-four installs whose control accepts a failure are the timed ones; the head's own eleven
+# and the cold bootstrap of ORAS, which no control lets fail, are not checked against it.
 # Every install of a case carries `continue-on-error: true` and `timeout-minutes: 11`, and a
 # step the runner ends at that bound leaves `outcome=failure` behind it, which is the outcome
 # `report` holds a case to, so a hung install would otherwise pass as a refusal.
@@ -477,7 +514,7 @@ PROBE_BOUND=15
 # It is the one wall-clock bound `report` and the control steps judge an install by, and this
 # line is the one place it is written. Two other bounds are not it: `timeout-minutes: 11`, which
 # the runner enforces on the step rather than reading after it, and `PROBE_BOUND` above, which
-# bounds the probe's two requests. The `tool-fallback` job holds its twelve installs with nowhere
+# bounds the probe's two requests. The `tool-fallback` job holds its fourteen installs with nowhere
 # to go to the same seconds, and its two control steps read them from here through the
 # `install-bound` verb rather than writing a second number that nothing keeps equal to this one.
 INSTALL_BOUND=600
@@ -1719,8 +1756,101 @@ return_mise_install() {
   note "mise's install of $spec is back at $tool_dir, as the head's own install-mise left it, and no install since left one of its own"
 }
 
+# move_as_owner <from> <to>: mv, under sudo where this job cannot write the directory <from> is in
+# or <to> is going to. A client the runner image ships lives in a directory only root may write,
+# and the cold bootstrap of ORAS must find that one off PATH as well.
+move_as_owner() {
+  local from=$1 to=$2
+  if [ -w "$(dirname -- "$from")" ] && [ -w "$(dirname -- "$to")" ]; then
+    mv -- "$from" "$to"
+  else
+    sudo mv -- "$from" "$to"
+  fi
+}
+
+# hide_oci_clients: every OCI_CLIENTS command PATH finds, each copy of a name until none
+# resolves, moved under this rig's directory, with one `<where it is now>\t<where it was>` line
+# per move in hidden_record, which is what restore_oci_clients reads.
+hide_oci_clients() {
+  [ "$#" -eq 0 ] || die "hide-oci-clients takes no argument, and this call gave $#"
+  [ ! -s "$hidden_record" ] ||
+    die "hide-oci-clients: $hidden_record still lists the clients an earlier call hid, which restore-oci-clients has not put back, and a second record would lose where they were"
+  mkdir -p "$hidden"
+  : > "$hidden_record"
+  local client found previous count kept
+  for client in $OCI_CLIENTS; do
+    count=0
+    previous=""
+    hash -r
+    while found=$(command -v "$client"); do
+      [ "$found" != "$previous" ] ||
+        die "hide-oci-clients: $found still resolves after it was moved, so $client cannot be taken off this job's PATH"
+      count=$((count + 1))
+      kept="$hidden/$client.$count"
+      move_as_owner "$found" "$kept"
+      printf '%s\t%s\n' "$kept" "$found" >> "$hidden_record"
+      note "$found is hidden at $kept"
+      previous=$found
+      hash -r
+    done
+    note "no $client resolves on this job's PATH"
+  done
+}
+
+# restore_oci_clients: each client hide_oci_clients moved, back where it was. A path something
+# else holds again is not overwritten: that client stays hidden, its line stays in the record, and
+# the verb refuses once it has put the others back.
+restore_oci_clients() {
+  [ "$#" -eq 0 ] || die "restore-oci-clients takes no argument, and this call gave $#"
+  if [ ! -s "$hidden_record" ]; then
+    note "hide-oci-clients hid no client, so there is none to put back"
+    return 0
+  fi
+  local kept found left="" occupied=""
+  while IFS=$'\t' read -r kept found; do
+    if [ -e "$found" ] || [ -L "$found" ]; then
+      occupied="$occupied $found"
+      left+="$kept"$'\t'"$found"$'\n'
+      continue
+    fi
+    move_as_owner "$kept" "$found"
+    note "$found is back"
+  done < "$hidden_record"
+  if [ -n "$occupied" ]; then
+    printf '%s' "$left" > "$hidden_record"
+    die "restore-oci-clients: something is at$occupied again, where hide-oci-clients took a client from, so this verb overwrote nothing there and left that client under $hidden; every other client is back"
+  fi
+  rm -f -- "$hidden_record"
+}
+
+# held_member <row> <archive> <member> <file>: that installed file held to the row it came from,
+# where the row's digest is of an archive and the file is one member of it. The member is taken
+# out with the helper's own ci_tools_extract, as stage_member takes one, so this rig reads an
+# archive the one way an install does.
+held_member() {
+  [ "$#" -eq 4 ] ||
+    die "held-member takes a row, an archive, the member of it and an installed file, and this call gave $#"
+  local row=$1 archive=$2 member=$3 file=$4 taken report status=0
+  [ -f "$file" ] || die "held-member: there is no installed file at '$file' to hold to the $row row"
+  ci_tools_verify "$row" "$archive" "the archive held-member was handed" ||
+    die "held-member: $archive is not the archive the $row row pins, so no member of it says what $file must be"
+  mkdir -p "$work"
+  taken="$work/held-member-$row"
+  report=$(ci_tools_extract "$archive" "$member" "$taken" "$(ci_tools_field "$row" primary)") || status=$?
+  if [ "$status" -ne 0 ]; then
+    rm -f -- "$taken"
+    die "held-member: $row: $report"
+  fi
+  if ! cmp -s -- "$taken" "$file"; then
+    rm -f -- "$taken"
+    die "held-member: $file is not the $member of the archive the $row row pins"
+  fi
+  rm -f -- "$taken"
+  note "$file is the $member of the archive the $row row pins, byte for byte"
+}
+
 # install_bound: the bound above, printed and nothing else, for the one reader outside this
-# script: the two steps of the `tool-fallback` job that hold its twelve installs with nowhere to
+# script: the two steps of the `tool-fallback` job that hold its fourteen installs with nowhere to
 # go to the same seconds `report` holds a case's install to.
 install_bound() {
   printf '%s\n' "$INSTALL_BOUND"
@@ -2198,7 +2328,7 @@ matrix_report() {
 
 verb=${1:-}
 [ "$#" -ge 1 ] ||
-  die "usage: $(basename "$0") <origin-start|stage|shorten-ladder|start-fault|stop-fault|probe|version-answers|refusals|installed-bun|installed-bunx|corrupt|flip-last-byte|payload-path|seed-mise-jj|mise-spec|take-mise-install|return-mise-install|install-bound|report|ladder-report|inventory|matrix-report> [argument…]"
+  die "usage: $(basename "$0") <origin-start|stage|shorten-ladder|start-fault|stop-fault|probe|version-answers|refusals|installed-bun|installed-bunx|corrupt|flip-last-byte|payload-path|seed-mise-jj|mise-spec|take-mise-install|return-mise-install|hide-oci-clients|restore-oci-clients|held-member|install-bound|report|ladder-report|inventory|matrix-report> [argument…]"
 shift
 case $verb in
   origin-start) origin_start "$@" ;;
@@ -2218,10 +2348,13 @@ case $verb in
   mise-spec) mise_spec_verb "$@" ;;
   take-mise-install) take_mise_install "$@" ;;
   return-mise-install) return_mise_install "$@" ;;
+  hide-oci-clients) hide_oci_clients "$@" ;;
+  restore-oci-clients) restore_oci_clients "$@" ;;
+  held-member) held_member "$@" ;;
   install-bound) install_bound "$@" ;;
   report) report "$@" ;;
   ladder-report) ladder_report "$@" ;;
   inventory) inventory "$@" ;;
   matrix-report) matrix_report "$@" ;;
-  *) die "'$verb' is no verb of this rig (origin-start, stage, shorten-ladder, start-fault, stop-fault, probe, version-answers, refusals, installed-bun, installed-bunx, corrupt, flip-last-byte, payload-path, seed-mise-jj, mise-spec, take-mise-install, return-mise-install, install-bound, report, ladder-report, inventory, matrix-report)" ;;
+  *) die "'$verb' is no verb of this rig (origin-start, stage, shorten-ladder, start-fault, stop-fault, probe, version-answers, refusals, installed-bun, installed-bunx, corrupt, flip-last-byte, payload-path, seed-mise-jj, mise-spec, take-mise-install, return-mise-install, hide-oci-clients, restore-oci-clients, held-member, install-bound, report, ladder-report, inventory, matrix-report)" ;;
 esac

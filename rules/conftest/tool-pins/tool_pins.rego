@@ -29,12 +29,14 @@ deny contains sprintf("%s: expected a parsed TOML/YAML object, got %v", [name, f
 	not is_object(found[0].contents)
 }
 
-# These identities are the six consumers, not another list of versions or digests.
+# These identities are the ten consumers, not another list of versions or digests.
 required contains {"row": sprintf("%s%s", [name, suffix]), "tool": tool, "platform": platform} if {
 	some name, tool in {
 		"golangci-lint": "aqua:golangci/golangci-lint",
 		"shellcheck": "aqua:koalaman/shellcheck",
 		"conftest": "aqua:open-policy-agent/conftest",
+		"oras": "aqua:oras-project/oras",
+		"jv": "aqua:santhosh-tekuri/jsonschema",
 	}
 	some suffix, platform in {"": "linux-x64", "-aarch64": "linux-arm64"}
 }

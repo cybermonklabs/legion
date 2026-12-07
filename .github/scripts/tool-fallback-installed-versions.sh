@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # What the head's own installs under the fault left on this runner: every tool is held to the
-# version its row pins, the docker provider plugin's tarball to its row's digest, the Bun install
-# to the bunx beside it, and the fault proxy is asked how many requests to github.com and to
-# get.helm.sh it refused since the probe, which is the half a version and a digest cannot say.
+# version its row pins, jv, which prints no release version, to a schema it must apply, the docker
+# provider plugin's tarball to its row's digest, the Bun install to the bunx beside it, and the
+# fault proxy is asked how many requests to github.com and to get.helm.sh it refused since the
+# probe, which is the half a version and a digest cannot say.
 #
 # Who runs it: the step "Check every tool is the version its row pins" of
 # .github/workflows/ci-job-tool-fallback.yaml's tool-fallback job; the comments below say what each of
@@ -36,7 +37,7 @@ wrong=""
 # The runner image carries a helm of its own at another version, so this reading is also what
 # tells the helm install-helm put first on PATH from the image's.
 "$proof" version-answers helm "$(helm version --short)" || wrong="$wrong helm"
-# golangci-lint, ShellCheck and Conftest are mise's installs, which install-mise made from
+# golangci-lint, ShellCheck, Conftest, ORAS and jv are mise's installs, which install-mise made from
 # their copies, so each is run through mise with the spec the rig builds from its row as that
 # action does: a bare `mise x -- <tool>` inside this checkout would first install every missing
 # tool of the root mise.toml, actionlint among them, and this job sets up no Go to build it.
@@ -49,6 +50,27 @@ shellcheck=$("$proof" mise-spec shellcheck)
 conftest=$("$proof" mise-spec conftest)
 "$proof" version-answers conftest "$(mise x "$conftest" -- conftest --version | sed -n 's/^Conftest: //p')" ||
   wrong="$wrong conftest"
+oras=$("$proof" mise-spec oras)
+"$proof" version-answers oras "$(mise x "$oras" -- oras version | sed -n 's/^Version: *//p')" ||
+  wrong="$wrong oras"
+# jv prints no release version: `jv --version` prints its Go module's build information, so
+# there is no version to hold it to, and which release it is, is the tarball's digest, which its
+# install held. Its reading is what it does instead: through mise with its row's spec, it passes an
+# instance a schema allows and refuses one that schema does not. It keeps its own word, as the
+# bunx reading below does, since the list's sentence is about versions.
+jv='read'
+jv_spec=$("$proof" mise-spec jv)
+smoke=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/jv-smoke.XXXXXX")
+printf '{"required":["name"]}\n' > "$smoke/schema.json"
+printf '{"name":"jv"}\n' > "$smoke/allowed.json"
+printf '{}\n' > "$smoke/refused.json"
+mise x "$jv_spec" -- jv "$smoke/schema.json" "$smoke/allowed.json" || jv=refused
+if mise x "$jv_spec" -- jv "$smoke/schema.json" "$smoke/refused.json"; then
+  jv=refused
+fi
+rm -rf -- "$smoke"
+[ "$jv" = read ] ||
+  echo "::error::jv, run through mise with its row's spec, did not both pass an instance its schema allows and refuse one it does not; jv's own lines above say what it answered" >&2
 # The docker provider plugin prints no version of its own: nothing is installed, and
 # what the action hands back is the tarball the live tests are given. Its reading is
 # therefore the row's own digest, read by the one digest reader of this repository.
@@ -84,6 +106,6 @@ refusals='read'
 if [ -n "$wrong" ]; then
   echo "::error::$wrong answered a version its row does not pin, so the source that served it served something else" >&2
 fi
-if [ -n "$wrong" ] || [ "$plugin" = refused ] || [ "$bunx" = refused ] || [ "$refusals" = refused ]; then
+if [ -n "$wrong" ] || [ "$jv" = refused ] || [ "$plugin" = refused ] || [ "$bunx" = refused ] || [ "$refusals" = refused ]; then
   exit 1
 fi
