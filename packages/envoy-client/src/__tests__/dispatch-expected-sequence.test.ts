@@ -38,8 +38,9 @@ const STATUS_CHANGE_ROUTE = "POST /api/v1/issues/{key}/status-change";
 const FENCE_RULE = "expected_sequence goes without reason and without status done";
 
 /** ACME-1's own members, which a PATCH answers with the sent fields applied; every other member
- *  is the route's least answer. Its last_seq is not the 7 the calls send, so a sequence taken
- *  from the command's own read shows. */
+ *  is the route's least answer. Its last_seq is not the 7 the calls send, except the midway
+ *  call, which must pass the route's first check, so a sequence taken from the command's own
+ *  read shows. */
 const ISSUE = {
   key: "ACME-1",
   project: "ACME",
@@ -92,10 +93,12 @@ function staleRefusal(): { readonly code: string; readonly error: string } {
   return { ...body, code: body.code, error: body.error };
 }
 
-/** That refusal of a call stopped between two steps, with the entry of the step that committed
- *  before it laid over its `changed`, as `writeStatusChangeRefusal` (status_change.go) writes it.
- *  A status in work moves the issue the call names before its children, so a call stopped
- *  between those steps committed ACME-1's alone. */
+/** That refusal of a call that moves ACME-1 and its children into work, stopped between two
+ *  steps, with the entry of the step that committed before it laid over its `changed`, as
+ *  `writeStatusChangeRefusal` (status_change.go) writes it. The call's sequence matched ACME-1's
+ *  last_seq when it arrived, so its plan passed; a status in work moves the issue the call names
+ *  before its children, so ACME-1's own step committed first; another writer's event on ACME-1
+ *  then stopped the call before ACME-2's step. */
 const STOPPED_MIDWAY = {
   ...staleRefusal(),
   changed: [
@@ -350,7 +353,7 @@ describe("issue-update --expected-sequence", () => {
       "in_progress",
       "--include-children",
       "--expected-sequence",
-      "7",
+      String(ISSUE.last_seq),
     ]);
 
     expect(code, stdout).toBe(1);
