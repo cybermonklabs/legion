@@ -411,6 +411,26 @@
         {
           "name": "measureDecreases",
           "kind": "hold"
+        },
+        {
+          "name": "attestedMerge",
+          "kind": "hold"
+        },
+        {
+          "name": "onlyAllowedStarts",
+          "kind": "hold"
+        },
+        {
+          "name": "oneRetroPerMerge",
+          "kind": "hold"
+        },
+        {
+          "name": "completion",
+          "kind": "hold"
+        },
+        {
+          "name": "noSilentStuck",
+          "kind": "hold"
         }
       ],
       "faults": [],
