@@ -32,8 +32,8 @@ func TestEveryClusterMemberTakesTheConfigItIsGiven(t *testing.T) {
 	}
 }
 
-// A three-copy stream takes a publish once its first leader serves, takes another after that
-// member stops, and catches the member up when it restarts on its own store and URLs.
+// A three-copy stream takes a publish once every member routes its subjects, takes another after
+// its first leader stops, and catches that member up when it restarts on its own store and URLs.
 func TestAThreeCopyStreamKeepsALeaderAndTakesAPublishWithOneMemberStopped(t *testing.T) {
 	t.Parallel()
 	cluster := StartCluster(t, 3)
