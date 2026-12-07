@@ -103,8 +103,9 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 	// client sends makes, so the context ends during the acknowledgement wait, after the send, however
 	// long the send took to go out. A deadline of the row's own could pass before the send on a loaded
 	// machine, and the error would then be the context's alone. The acknowledgement wait ends on the
-	// cancel, or on the publish's own bound (publishBound) should that come first; either is the
-	// context's end.
+	// cancel: the publish's own bound (publishBound) runs on the acknowledgement clock bus.Answered
+	// gives the client, which nothing moves before the test's give-up, where the context's deadline
+	// ends a wait the cancel did not; either is the context's end.
 	t.Run("a publish whose acknowledgement is lost after its send is ErrUnacknowledged and is stored", func(t *testing.T) {
 		topic := contracts.LegacyAgentSubject("ses_unacknowledged_lost")
 		thaw := server.FreezeReplies(t)

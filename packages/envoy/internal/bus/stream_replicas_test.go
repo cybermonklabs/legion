@@ -323,9 +323,11 @@ func TestAStartGivesItsByteLimitToAStreamWithNone(t *testing.T) {
 	}
 }
 
-// A full stream refuses a publish with ErrStreamFull, which is no ErrRefused, through Publish and
-// through a window's send, and keeps every message it stored before it filled: the same count,
-// first and last sequence, bytes and contents (single server, small limit).
+// A full stream refuses a publish with ErrStreamFull, which is no ErrRefused, through PublishWithin
+// and through a window's send, and keeps every message it stored before it filled: the same count,
+// first and last sequence, bytes and contents (single server, small limit). Each publish waits to
+// the test's give-up (testwait.Context), and its own bound (publishBound) runs on the
+// acknowledgement clock answered gives the client, so no 5 s bound of the bus's ends one.
 func TestAFullStreamRefusesAPublishAndKeepsEveryStoredMessage(t *testing.T) {
 	t.Parallel()
 	const limit = 16 << 10
@@ -344,11 +346,12 @@ func TestAFullStreamRefusesAPublishAndKeepsEveryStoredMessage(t *testing.T) {
 			PayloadSummary: strings.Repeat("x", 1<<10),
 		}
 	}
+	ctx := testwait.Context(t)
 	const most = 64
 	stored := 0
 	var full error
 	for ; stored < most; stored++ {
-		if full = client.Publish(envelope(stored)); full != nil {
+		if full = client.PublishWithin(ctx, envelope(stored)); full != nil {
 			break
 		}
 	}
@@ -371,7 +374,7 @@ func TestAFullStreamRefusesAPublishAndKeepsEveryStoredMessage(t *testing.T) {
 	if err := testwait.Receive(t, "the answer to a window's send into the full stream", client.WindowUntil(nil).PublishAsync(envelope(stored))); !errors.Is(err, ErrStreamFull) || errors.Is(err, ErrRefused) {
 		t.Fatalf("a window's send into the full stream = %v, want ErrStreamFull and no ErrRefused", err)
 	}
-	if err := client.Publish(envelope(stored + 1)); !errors.Is(err, ErrStreamFull) {
+	if err := client.PublishWithin(ctx, envelope(stored+1)); !errors.Is(err, ErrStreamFull) {
 		t.Fatalf("a second publish into the full stream = %v, want ErrStreamFull", err)
 	}
 	after, err := js.StreamInfo(Stream)
@@ -699,7 +702,7 @@ func TestOneServerStoppedACreateAtThreeCopiesLandsAndTheStoppedMemberCatchesUp(t
 	if info.Config.Replicas != 3 || testnats.Copies(info.Cluster) != 3 {
 		t.Fatalf("stream replicas = %d with %d copies assigned, want 3 and 3", info.Config.Replicas, testnats.Copies(info.Cluster))
 	}
-	if err := client.Publish(contracts.Envelope{
+	if err := client.PublishWithin(testwait.Context(t), contracts.Envelope{
 		EventID: "event-stopped", Source: "dispatch",
 		Topic: "notifications.agent.ses_stopped", DedupeKey: "dispatch.event.stopped",
 	}); err != nil {

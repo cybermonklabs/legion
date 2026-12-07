@@ -1292,10 +1292,11 @@ func TestJetStreamPublishDeduplicatesAStableEnvelopeDestination(t *testing.T) {
 		PayloadSummary: "TEST-1 ask answered",
 		TraceID:        "dispatch-42",
 	}
-	if err := client.Publish(item); err != nil {
+	ctx := testwait.Context(t)
+	if err := client.PublishWithin(ctx, item); err != nil {
 		t.Fatalf("first publish: %v", err)
 	}
-	if err := client.Publish(item); err != nil {
+	if err := client.PublishWithin(ctx, item); err != nil {
 		t.Fatalf("retry publish: %v", err)
 	}
 
@@ -1335,7 +1336,7 @@ func TestJetStreamPublishRetainsLegionIssueNotices(t *testing.T) {
 		PayloadSummary: "pr-blocked on LEGION-208",
 		TraceID:        "notice-42",
 	}
-	if err := client.Publish(item); err != nil {
+	if err := client.PublishWithin(testwait.Context(t), item); err != nil {
 		t.Fatalf("publish Legion notice: %v", err)
 	}
 	retained, err := client.JS().GetLastMsg(bus.Stream, item.Topic)

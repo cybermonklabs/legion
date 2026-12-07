@@ -14,12 +14,14 @@ import (
 
 // On a three-copy stream with a byte limit (in-process three-server cluster), a GitHub delivery,
 // built as the webhook builds it and so published under its Nats-Msg-Id, that the full stream
-// refused through Publish, and one refused through a window's send, are stored once the stream
-// has room, with no change of the stream's leader. While the stream is still full, the retry is
-// refused again with ErrStreamFull and no ErrRefused, so its caller retries it, and the stream
+// refused through PublishWithin, and one refused through a window's send, are stored once the
+// stream has room, with no change of the stream's leader. While the stream is still full, the retry
+// is refused again with ErrStreamFull and no ErrRefused, so its caller retries it, and the stream
 // holds nothing of it. After a purge each is stored, at a sequence of its own and under its id,
 // exactly once: sent again under that id, each is answered from the copy the stream holds and no
-// second copy is stored.
+// second copy is stored. Each PublishWithin waits to the test's give-up (testwait.Context), and its
+// own bound (publishBound) runs on the acknowledgement clock answered gives the client
+// (startOnCluster), so no 5 s bound of the bus's ends a publish the row needs answered.
 func TestARetryOfAGitHubDeliveryTheFullClusterStreamRefusedIsStoredOnceTheStreamHasRoom(t *testing.T) {
 	t.Parallel()
 	const limit = 16 << 10
@@ -53,7 +55,7 @@ func TestARetryOfAGitHubDeliveryTheFullClusterStreamRefusedIsStoredOnceTheStream
 	}
 
 	testnats.FillStream(t, client.JS(), Stream, "notifications.github.fill")
-	if err := client.Publish(published); !errors.Is(err, ErrStreamFull) {
+	if err := client.PublishWithin(testwait.Context(t), published); !errors.Is(err, ErrStreamFull) {
 		t.Fatalf("a publish of the delivery into the full stream = %v, want ErrStreamFull", err)
 	}
 	if err := testwait.Receive(t, "a window's send of the delivery into the full stream to be answered", client.WindowUntil(nil).PublishAsync(sent)); !errors.Is(err, ErrStreamFull) {
@@ -81,18 +83,18 @@ func TestARetryOfAGitHubDeliveryTheFullClusterStreamRefusedIsStoredOnceTheStream
 		}
 		return info.State.Subjects[item.Topic]
 	}
-	// retry publishes the refused delivery again through Publish and the sent one through a new
-	// window, as GitHub's redeliveries and Dispatch's outbox retries do, and returns each answer,
+	// retry publishes the refused delivery again through PublishWithin and the sent one through a
+	// new window, as GitHub's redeliveries and Dispatch's outbox retries do, and returns each answer,
 	// failing the test on a success the stream does not hold and on a refusal.
 	retry := func(when string) (publishErr, sendErr error) {
 		t.Helper()
-		publishErr = client.Publish(published)
+		publishErr = client.PublishWithin(testwait.Context(t), published)
 		sendErr = testwait.Receive(t, when+": a window's retry of the sent delivery to be answered", client.WindowUntil(nil).PublishAsync(sent))
 		for _, answer := range []struct {
 			how  string
 			item contracts.Envelope
 			err  error
-		}{{"Publish", published, publishErr}, {"a window's send", sent, sendErr}} {
+		}{{"PublishWithin", published, publishErr}, {"a window's send", sent, sendErr}} {
 			t.Logf("%s, a retry through %s: %v", when, answer.how, answer.err)
 			switch {
 			case answer.err == nil && held(answer.item) == nil:

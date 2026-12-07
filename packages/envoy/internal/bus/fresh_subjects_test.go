@@ -374,9 +374,10 @@ func TestAPublishJudgesItsTransportOnAFreshReadOfTheSubjects(t *testing.T) {
 	}
 	publish := func() bool {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), publishBound)
-		defer cancel()
-		duplicate, err := client.PublishReportingDuplicateWithin(ctx, envelope)
+		// The publish, its read of the subjects among it, waits to the test's give-up, not a span of
+		// the row's own, and its own bound (publishBound) runs on the acknowledgement clock answered
+		// gives the client: an answer can come late on a loaded machine with nothing wrong.
+		duplicate, err := client.PublishReportingDuplicateWithin(testwait.Context(t), envelope)
 		if err != nil {
 			t.Fatalf("publish on %s: %v", topic, err)
 		}

@@ -89,10 +89,12 @@ func CallOnDialClock[T any](t *testing.T, dialClock *clocktest.Fake, what string
 
 // Answered is answered, for a test outside the package: the row's options with a request wait
 // (WithRequestWait) and a start's hang guard (WithStartHangGuard), each of the time left to the
-// test's give-up, put first, for a client whose JetStream requests and start the row needs
-// answered, since the bus's ten seconds and its 36 s guard are margins a loaded runner can pass,
-// and neither under -timeout 0. An option the row names after it, a WithRequestWait or a
-// WithStartHangGuard of its own among them, wins.
+// test's give-up, and an acknowledgement clock (WithPublishAcknowledgementClock) that nothing moves
+// before that give-up (MovedAtTheGiveUp), put first, for a client whose JetStream requests, start
+// and stored writes the row needs answered, since the bus's ten seconds, its 36 s guard and a
+// stored write's 5 s bound on the wall clock (publishBound) are margins a loaded runner can pass,
+// and none of them under -timeout 0. An option the row names after it, a WithRequestWait, a
+// WithStartHangGuard or a WithPublishAcknowledgementClock of its own among them, wins.
 func Answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	return answered(t, options...)
 }

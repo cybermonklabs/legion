@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // NATS takes a message only whole, and two limits decide what whole can be: nats.go refuses a
@@ -16,7 +17,10 @@ import (
 // whitespace or an empty token (which no stream's subjects match, so a JetStream publish waits out
 // its deadline for an answer that never comes), is ErrInvalidSubject. Each is an ErrRefused, which
 // a caller answers as a refusal rather than a failure to retry, and none may close the connection
-// every subscription and watcher of the client runs on.
+// every subscription and watcher of the client runs on. Each refusal is Publish's, which refuses
+// before it sends anything; each control publish, which the stream must answer, waits to the
+// test's give-up (PublishWithin on testwait.Context), and its own bound (publishBound) runs on the
+// acknowledgement clock answered gives the client, so no 5 s bound of the bus's ends it.
 func TestPublishRefusesAnEnvelopeNATSCannotTakeWhole(t *testing.T) {
 	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
@@ -66,13 +70,13 @@ func TestPublishRefusesAnEnvelopeNATSCannotTakeWhole(t *testing.T) {
 				t.Fatalf("the refusal left the connection %v, want it connected", client.Conn.Status())
 			}
 			// The control: the same connection still publishes an envelope that fits.
-			if err := client.Publish(envelope(push+"main", "{}")); err != nil {
+			if err := client.PublishWithin(testwait.Context(t), envelope(push+"main", "{}")); err != nil {
 				t.Fatalf("publish after the refusal: %v", err)
 			}
 		})
 	}
 	// The bound itself publishes: its line, reply inbox and sizes included, is within the server's.
-	if err := client.Publish(envelope(push+strings.Repeat("r", maxSubjectBytes-len(push)), "{}")); err != nil {
+	if err := client.PublishWithin(testwait.Context(t), envelope(push+strings.Repeat("r", maxSubjectBytes-len(push)), "{}")); err != nil {
 		t.Fatalf("publish on a subject of %d bytes: %v", maxSubjectBytes, err)
 	}
 	if !client.Conn.IsConnected() {

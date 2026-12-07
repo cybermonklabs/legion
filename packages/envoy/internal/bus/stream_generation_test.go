@@ -250,7 +250,7 @@ func TestATopicOnlyTheDeployedStreamCapturesIsPublishedThroughJetStream(t *testi
 				TraceID:        "trace-newer-subject",
 			}
 			for attempt, want := range []bool{false, true} {
-				duplicate, err := client.PublishReportingDuplicate(envelope)
+				duplicate, err := client.PublishReportingDuplicateWithin(testwait.Context(t), envelope)
 				if err != nil {
 					t.Fatalf("publish %d: %v", attempt+1, err)
 				}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -186,11 +187,15 @@ func TestEveryStreamSubjectIsALiteralPrefixAndWildcard(t *testing.T) {
 // answers with no error and no reply inbox, a subscriber receives the envelope, and the stream
 // retains nothing for it. Before the fix the publish went to JetStream, which never answers it
 // while a core subscriber holds the subject, so it failed at its five-second acknowledgement
-// deadline.
+// deadline. Each publish is answered by the server alone: the bound a publish takes on the
+// client's clock (publishBound, which also bounds a core publish's wait for its flush,
+// PublishCoreContext) runs on a fake (WithClock) that nothing moves before the test's give-up
+// (movedAtTheGiveUp), and the stored control's own bound on the acknowledgement clock answered
+// gives the client, so no bound ends a publish however long the server takes.
 func TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -249,13 +254,17 @@ func TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber(t *testing.T
 }
 
 // A publish to an ad-hoc topic the server denies the publisher is a refusal naming the subject, not
-// a five-second wait: a listener whose grant leaves the topic out reports that at once.
+// a five-second wait: a listener whose grant leaves the topic out reports that at once. The
+// publish's bound (publishBound) runs on the client's clock (WithClock), a fake that nothing moves
+// before the test's give-up (movedAtTheGiveUp), so a denial that waited for that bound would not
+// return before the give-up, and the granted publish after it, which the server must confirm, is
+// ended by the server's answer alone.
 func TestAnAdHocPublishNATSDeniesReturnsTheDenial(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyGranted(t, public, grantedTopic, "_INBOX.>").URL
 	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := Connect([]string{uri}, answered(t)...)
+	client, err := Connect([]string{uri}, answered(t, WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

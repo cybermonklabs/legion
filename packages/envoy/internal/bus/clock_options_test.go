@@ -770,47 +770,71 @@ func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 }
 
 // answered is options with a request wait (WithRequestWait) and a start's hang guard
-// (WithStartHangGuard), each of the time left to the test's give-up (testwait.GiveUpAt), put
-// first, for a client whose JetStream requests and start the row needs answered. The bus's own
-// wait, RequestTimeout's ten seconds, which a client that sets none takes (jetStreamWait), is a
-// margin a loaded runner can pass: a request answered after it would end as one nobody answered
-// and fail the row on a timeout of no one's making. The bus's own guard, startHangGuard's 36 s,
-// which a client that sets none takes (ownStartGuard), is such a margin too: a step of a start
-// that waits on the cluster and is answered after it would fail the row the same way. The time left
-// to the give-up is past every guard of the row, so a request left unanswered ends at the shared
-// give-up, where the row's own wait fails naming what it waited for, and a start whose server never
-// answers ends there too, with the guard's error naming what it waited for, on the real clock or on
-// a fake that movedAtTheGiveUp wraps: on a fake or held client clock (WithClock) the guard fires
-// only when that clock moves, so such a client also takes movedAtTheGiveUp. A row of the package
-// that passes a raw fake still runs such a start to the binary's -timeout when the start's context
-// does not end with the row; a start on t.Context() that the row waits for through testwait ends
-// at the give-up, where that wait fails the row and t.Context() ends with it. The span is read
-// once, here: nats.go gives it to every request of the client, and each step a start makes on the
-// client's connection, or its keeper's passes make, arms it on the client's clock (WithClock) as
-// the step begins, so a request or a step made later can run past the give-up by that much, where
-// the test binary's -timeout still ends it. Under -timeout 0, whose waits have no end, it puts
-// neither first and the client keeps the bus's wait and guard. An option the row names in options
-// wins over it, a WithRequestWait of its own among them, such as the short wait of a client whose
-// requests the row expects to go unanswered, or the WithStartHangGuard(startHangGuard) of a row
-// that asserts the bus's own guard: parseConnectOptions applies the options in order, each over
-// what the ones before it set.
+// (WithStartHangGuard), each of the time left to the test's give-up (testwait.GiveUpAt), and an
+// acknowledgement clock (WithPublishAcknowledgementClock) that nothing moves before that give-up
+// (movedAtTheGiveUp), put first, for a client whose JetStream requests, start and stored writes
+// the row needs answered. The bus's own wait, RequestTimeout's ten seconds, which a client that
+// sets none takes (jetStreamWait), is a margin a loaded runner can pass: a request answered after
+// it would end as one nobody answered and fail the row on a timeout of no one's making. The bus's
+// own guard, startHangGuard's 36 s, which a client that sets none takes (ownStartGuard), is such a
+// margin too: a step of a start that waits on the cluster and is answered after it would fail the
+// row the same way. So is the bound of a stored write, publishBound's 5 s, which a client that sets
+// no acknowledgement clock arms on the wall clock (publishStoredEnvelope, publishStoredRaw), and a
+// publish window's wait for the stream's acknowledgement, which such a client also runs on the
+// wall clock (window.acknowledged, window.requestTimeout): a stored write the server answers after
+// it would end as one nobody answered (ErrUnacknowledged) and fail the row the same way. The time
+// left to the give-up is past every guard of the row, so a request left unanswered ends at the
+// shared give-up, where the row's own wait fails naming what it waited for, and a start whose
+// server never answers ends there too, with the guard's error naming what it waited for, on the
+// real clock or on a fake that movedAtTheGiveUp wraps: on a fake or held client clock (WithClock)
+// the guard fires only when that clock moves, so such a client also takes movedAtTheGiveUp. A row
+// of the package that passes a raw fake still runs such a start to the binary's -timeout when the
+// start's context does not end with the row; a start on t.Context() that the row waits for through
+// testwait ends at the give-up, where that wait fails the row and t.Context() ends with it. The
+// span is read once, here: nats.go gives it to every request of the client, and each step a start
+// makes on the client's connection, or its keeper's passes make, arms it on the client's clock
+// (WithClock) as the step begins, so a request or a step made later can run past the give-up by
+// that much, where the test binary's -timeout still ends it. The acknowledgement clock is a fake
+// whose Now stands still (clocktest.New), so a stored write the server never answers ends at the
+// give-up too: movedAtTheGiveUp first fails the row, naming the move, and then fires the write's
+// bound, which ends the write with its error rather than at the binary's -timeout. A write's other
+// bounds stay where they are: its own ctx's deadline, and the bound that Publish and
+// PublishReportingDuplicate arm before they write and that a core publish arms (PublishCoreContext),
+// both on the client's clock (WithClock), which answered leaves alone, since a start's read limits,
+// Drain, the life check and a recovery's back-off run there too and many rows need them on the
+// real clock. A row that needs a stored write answered calls PublishWithin or
+// PublishReportingDuplicateWithin on testwait.Context instead, and a core row that needs its
+// publish confirmed gives the client a fake that movedAtTheGiveUp wraps (WithClock).
+// Under -timeout 0, whose waits have no end, it puts none of the three first and the client keeps
+// the bus's wait, guard and acknowledgement clock, the wall clock. An option the row names in
+// options wins over it, a WithRequestWait of its own among them, such as the short wait of a
+// client whose requests the row expects to go unanswered, the WithStartHangGuard(startHangGuard)
+// of a row that asserts the bus's own guard, or the WithPublishAcknowledgementClock of a row that
+// expects a stored write or a window's acknowledgement to end at its bound:
+// parseConnectOptions applies the options in order, each over what the ones before it set.
 func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
 		return options
 	}
 	left := time.Until(end)
-	return append([]ConnectOption{WithStartHangGuard(left), WithRequestWait(left)}, options...)
+	return append([]ConnectOption{
+		WithStartHangGuard(left),
+		WithRequestWait(left),
+		WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
+	}, options...)
 }
 
 // movedAtTheGiveUp is fake, for a client whose own clock (WithClock) a row holds or moves itself,
-// moved once the test's give-up (testwait.GiveUpAt) has come. A function on the real clock runs
+// or whose acknowledgement clock (WithPublishAcknowledgementClock) answered gives it, moved once
+// the test's give-up (testwait.GiveUpAt) has come. A function on the real clock runs
 // then: it reads what is armed on fake, a reading that moves nothing, first fails the test, naming
 // the move and those deadlines, and only then moves fake, on a goroutine of its own (StartMove),
 // to the last of those deadlines, so every bound armed on it fires; with nothing armed it fails
 // the test all the same, saying so, and moves nothing. A fake fires no timer by itself, so without
 // the move a start's hang guard armed on it, the time left to the give-up that answered gives it,
-// would never fire. The clock stays exactly as the row holds it until the give-up, so the verdict
+// would never fire, nor would a stored write's bound (publishBound) armed on an acknowledgement
+// clock. The clock stays exactly as the row holds it until the give-up, so the verdict
 // of a row that ends before then does not change, and a row still running then fails. The failure
 // comes before the move so that nothing the move makes happen can turn into a pass: a row's own
 // waits (testwait) give up at the same moment and read their condition once more, and a bound that

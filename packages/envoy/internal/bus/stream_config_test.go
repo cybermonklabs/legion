@@ -628,7 +628,7 @@ func TestConnectOwningStreamKeepsTheSubjectsAnotherDeploymentOfTheStreamNeeds(t 
 		PayloadSummary: "notice published after the other deployment restarted",
 		TraceID:        "notice-skew",
 	}
-	if err := client.Publish(notice); err != nil {
+	if err := client.PublishWithin(testwait.Context(t), notice); err != nil {
 		t.Fatalf("publish a Legion notice after the other deployment restarted: %v", err)
 	}
 }

@@ -74,7 +74,7 @@ func TestAStartThatCreatesTheStreamAtThreeCopiesServesItsFirstPublish(t *testing
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	client := startOnCluster(t, cluster, WithReplicas(3))
-	if err := client.Publish(contracts.Envelope{
+	if err := client.PublishWithin(testwait.Context(t), contracts.Envelope{
 		EventID: "event-created", Source: "dispatch",
 		Topic: "notifications.agent.ses_created", DedupeKey: "dispatch.event.created",
 	}); err != nil {
@@ -98,7 +98,7 @@ func TestAStartThatRaisesTheStreamToThreeCopiesServesItsFirstPublish(t *testing.
 	cluster := testnats.StartCluster(t, 3)
 	startOnCluster(t, cluster, WithReplicas(1)).Close()
 	client := startOnCluster(t, cluster, WithReplicas(3))
-	if err := client.Publish(contracts.Envelope{
+	if err := client.PublishWithin(testwait.Context(t), contracts.Envelope{
 		EventID: "event-raised", Source: "dispatch",
 		Topic: "notifications.agent.ses_raised", DedupeKey: "dispatch.event.raised",
 	}); err != nil {
@@ -358,7 +358,7 @@ func TestAStartThatFindsAJustRaisedStreamAnswersOnceItHasALeader(t *testing.T) {
 	if !hasLeader(t, js, Stream) {
 		t.Fatal("the start answered while the raised stream had no leader")
 	}
-	if err := client.Publish(contracts.Envelope{
+	if err := client.PublishWithin(testwait.Context(t), contracts.Envelope{
 		EventID: "event-found-raised", Source: "dispatch",
 		Topic: "notifications.agent.ses_found_raised", DedupeKey: "dispatch.event.found_raised",
 	}); err != nil {
