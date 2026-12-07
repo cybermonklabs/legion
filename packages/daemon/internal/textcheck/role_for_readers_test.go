@@ -11,8 +11,6 @@ import (
 	"testing"
 )
 
-// Reads packages/daemon/**/*.go, including test files.
-
 // readerSite is one function of the daemon that a reader list of this package holds - a reader of
 // phase.RoleFor or one of its forwarders (readsRoleFor), or a reader of an issue's pull request
 // (pull_request_readers_test.go): the file it is in, relative to the module root, and its name, a

@@ -1,7 +1,5 @@
 package textcheck
 
-// Reads packages/daemon/**/*.go, including test files.
-
 import (
 	"go/ast"
 	"slices"

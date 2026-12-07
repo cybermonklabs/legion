@@ -46,10 +46,12 @@ and ci-ok reads the legs through ci.yaml's caller
 
 What is new here, beside the daemon's: each leg runs under `.github/actions/bazel-test` with
 `-test.v=test2json`, and the job `envoy-go-race-api-database-skips`, once every leg passed, feeds
-every leg's api `test.log` to `packages/envoy/scripts/database-skips.sh --report` over the package
-whole. The package's `EXPECTED_SKIPS` lines name tests of all three legs, and `--report` holds each
-line to a test the report holds, so no one leg's report could hold them, and a deleted or renamed
-test's line still reads `UNKNOWN`.
+each api target's `test.log` from the legs to `packages/envoy/scripts/database-skips.sh --report`
+with that target's own `-test.run` or `-test.skip`, which it reads with `bazel query`. The
+package's `EXPECTED_SKIPS` lines name tests of all three targets, and `--report` holds each line
+whose test the target's pattern takes to a test the report holds, so the job holds the lines of
+every target that ran and none of a target the change did not reach, and a deleted or renamed
+test's line still reads `UNKNOWN` in the report of the target that would take it.
 
 Every `packages/envoy` package lands in a Bazel unit: `envoy-go`'s `//packages/envoy/...` takes
 each package no other unit runs (it subtracts the packages of the others, such as `envoy-go-race`,

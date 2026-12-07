@@ -70,8 +70,7 @@ Usage: ci_router_outputs.py <workflow> --event <name> [--ref <ref>] [--sha <sha>
   [--concurrency | --step-env <step name> | --steps <job> [--changes-result <result>]
    | --jobs <job> [--changes-result <result>] | --ci-jobs [--changes-result <result>]]
        ci_router_outputs.py <workflow> --held-back
-       ci_router_outputs.py <workflow> --verdict-expression
-       ci_router_outputs.py --event <name> [--changes-outputs <JSON>] --verdict-event <expression>
+       ci_router_outputs.py <workflow> --event <name> [--changes-outputs <JSON>] --verdict-event
 Prints `<output>=<value>` for each output of the `changes` job, in the file's order. The answer
 is the `select` step's outputs: one for each output of the changes job that reads
 steps.select.outputs.<name>. --verdicts sets the tool's answer for every job and step gate
@@ -106,12 +105,10 @@ request that is no draft.
 suites'. It finds each by the
 label read in its expression's text rather than by evaluating it, so a broken term cannot drop one
 from that list.
---verdict-expression prints the EVENT that the verdict step (id `verdict`) of <workflow>'s ci-ok
-job hands ci-ok.sh, as the file writes it. --verdict-event prints what that expression, given as
-<expression>, evaluates to on a run of --event whose changes job succeeded and wrote the outputs
---changes-outputs gives (a JSON object, `{}` by default): it reads `github.event_name` and
-needs.changes alone, and no workflow. A harness reads the expression once and evaluates it for
-each run it checks.
+--verdict-event prints what the EVENT that the verdict step (id `verdict`) of <workflow>'s ci-ok
+job hands ci-ok.sh evaluates to, the expression read off the file as it writes it, on a run of
+--event whose changes job succeeded and wrote the outputs --changes-outputs gives (a JSON object,
+`{}` by default): it reads `github.event_name` and needs.changes alone.
 Run from anywhere; ci.yaml's test job runs its harness."""
 import argparse
 import json
@@ -635,17 +632,13 @@ def jobs_of(workflow, document, job_id, outputs, context, result):
     return out
 
 
-def verdict_expression(document):
-    """The EVENT the verdict step (id `verdict`) of the workflow's ci-ok job hands ci-ok.sh, as the
-    file writes it (--verdict-expression)."""
-    steps = document["jobs"]["ci-ok"]["steps"]
-    return str(next(step for step in steps if step.get("id") == "verdict")["env"]["EVENT"])
-
-
-def verdict_event(expression, event, outputs):
-    """What that EVENT expression evaluates to (--verdict-event), as the runner evaluates it on a run
-    of that event whose changes job succeeded and wrote those outputs: the context holds
+def verdict_event(document, event, outputs):
+    """What the EVENT the verdict step (id `verdict`) of the workflow's ci-ok job hands ci-ok.sh,
+    read off the file as it writes it, evaluates to (--verdict-event), as the runner evaluates it on
+    a run of that event whose changes job succeeded and wrote those outputs: the context holds
     `github.event_name` and needs.changes alone."""
+    steps = document["jobs"]["ci-ok"]["steps"]
+    expression = str(next(step for step in steps if step.get("id") == "verdict")["env"]["EVENT"])
     text = expression_of(expression)
     if text is None:
         raise Refused(f"the verdict step's EVENT is no expression: {str(expression).strip()}")
@@ -669,7 +662,7 @@ def held_back(document, read):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("workflow", nargs="?")
+    parser.add_argument("workflow")
     parser.add_argument("--event")
     parser.add_argument("--ref")
     parser.add_argument("--sha", default="1" * 40)
@@ -690,24 +683,18 @@ def main():
     parser.add_argument("--changes-result", default="success")
     parser.add_argument("--step-outputs", action="append", default=[])
     parser.add_argument("--step-env")
-    parser.add_argument("--verdict-expression", action="store_true")
-    parser.add_argument("--verdict-event")
+    parser.add_argument("--verdict-event", action="store_true")
     parser.add_argument("--changes-outputs", default="{}")
     args = parser.parse_args()
-    if args.verdict_event is not None:
+    document = yaml.safe_load(Path(args.workflow).read_text())
+    if args.verdict_event:
         if not args.event:
             parser.error("--event is required with --verdict-event")
         try:
-            print(verdict_event(args.verdict_event, args.event, json.loads(args.changes_outputs)))
+            print(verdict_event(document, args.event, json.loads(args.changes_outputs)))
         except Refused as refusal:
             print(f"ci_router_outputs: --verdict-event: {refusal}", file=sys.stderr)
             return 2
-        return 0
-    if not args.workflow:
-        parser.error("<workflow> is required unless --verdict-event is given")
-    document = yaml.safe_load(Path(args.workflow).read_text())
-    if args.verdict_expression:
-        print(verdict_expression(document))
         return 0
     outputs = document["jobs"]["changes"]["outputs"]
     if args.held_back:
@@ -715,7 +702,7 @@ def main():
             print(name)
         return 0
     if not args.event:
-        parser.error("--event is required unless --held-back or --verdict-expression is given")
+        parser.error("--event is required unless --held-back is given")
     # The select step's answer: one value for each output of the changes job that reads
     # steps.select.outputs.<name>, bazel_units and selector_failed among them.
     answered = []

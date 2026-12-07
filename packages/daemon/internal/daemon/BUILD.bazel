@@ -984,6 +984,7 @@ go_test_part(
 _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
     "//:bun.lock",
     "//:package.json",
+    "//packages/cipher-client:tree",
     "//packages/contracts:files_all",
     "//packages/envoy-client:tree",
     "//packages/pi-envoy:tree",

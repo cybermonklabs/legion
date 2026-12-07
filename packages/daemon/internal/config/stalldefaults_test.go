@@ -1,7 +1,5 @@
 package config
 
-// Reads packages/contracts/fixtures/daemon-api/stall-defaults.json.
-
 import (
 	"flag"
 	"path/filepath"

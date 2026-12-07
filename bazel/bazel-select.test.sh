@@ -954,6 +954,11 @@ jobs:
         with:
           job: daemon-go
           unit: legs
+          list-only: 'true'
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          unit: legs
           flags: --config=race --test_timeout=60
       - uses: ./.github/actions/bazel-test
         with:
@@ -968,7 +973,7 @@ check "a unit's legs and patterns are the answer's" \
   "$(is "$(jq -c '.["daemon-go"].legs | [.legs, .patterns]' <<<"$units_out")" '[3,["//packages/daemon/...","-//packages/daemon/internal/lookpath/..."]]')"
 check "  with the sub-job that writes it: its workflow, job id, runs-on and setup-bazel" \
   "$(is "$(jq -c '.["daemon-go"].legs.runs | map([.workflow, .job, .runs_on, .setup_bazel, .restore_cache])' <<<"$units_out")" '[[".github/workflows/ci-job-daemon-go.yaml","daemon-go-legs","ubuntu-24.04",true,true]]')"
-check "  and the bazel-test step that runs it, its flags as words" \
+check "  and the bazel-test step that runs it, its flags as words, and not the one that only lists the leg's targets (list-only)" \
   "$(is "$(jq -c '.["daemon-go"].legs.runs[0].steps' <<<"$units_out")" '[{"command":"test","flags":["--config=race","--test_timeout=60"]}]')"
 check "a second unit of the sub-job gets its own step, a build" \
   "$(is "$(jq -c '.["daemon-go"].services.runs[0].steps' <<<"$units_out")" '[{"command":"build","flags":[]}]')"
@@ -1055,21 +1060,25 @@ done
 STUB
 chmod +x "$action_bin/bazel"
 action_root=$(repo action-step)
-# run_action_step <run dir> <changes JSON> <leg>: the step for daemon-go/legs (three legs, in the
-# router above) on that leg, with RUNNER_TEMP at <run dir>; sets action_status, action_out (its
-# output) and ran (the targets bazel test was handed).
+# run_action_step <run dir> <changes JSON> <leg> [<list-only>]: the step for daemon-go/legs (three
+# legs, in the router above) on that leg, with RUNNER_TEMP at <run dir> and list-only 'false' unless
+# given; sets action_status, action_out (its output), ran (the targets bazel test was handed) and
+# labels (the labels output it wrote, empty if none).
 run_action_step() {
-  local run=$1 changes=$2 leg=$3
+  local run=$1 changes=$2 leg=$3 list_only=${4:-false}
   : > "$run/ran.log"
   : > "$run/ran.txt"
+  : > "$run/output"
   action_status=0
   action_out=$(cd "$action_root" &&
     env PATH="$action_bin:$PATH" BAZEL="$action_bin/bazel" STAND_IN="$work/bazel" STUB_LOG="$run/queries.log" \
       STUB_TESTS="$testdata/tests.txt" RAN_LOG="$run/ran.log" RAN_TARGETS="$run/ran.txt" RUNNER_TEMP="$run" \
       GITHUB_ACTION_PATH="$script_dir/../.github/actions/bazel-test" GITHUB_WORKSPACE="$action_root" \
-      JOB=daemon-go UNIT=legs LEG="$leg" FLAGS= STARTUP_FLAGS= COMMAND=test GO_CPU_EXEC= CHANGES="$changes" \
+      GITHUB_OUTPUT="$run/output" JOB=daemon-go UNIT=legs LEG="$leg" FLAGS= STARTUP_FLAGS= COMMAND=test \
+      GO_CPU_EXEC= LIST_ONLY="$list_only" CHANGES="$changes" \
       bash --noprofile --norc -eo pipefail "$action_step" 2>&1) || action_status=$?
   ran=$(cat "$run/ran.txt")
+  labels=$(sed -n 's/^labels=//p' "$run/output")
 }
 # whole_share <leg>: the targets that leg of daemon-go/legs takes when the answer runs it whole.
 whole_share() {
@@ -1108,6 +1117,16 @@ check "changes succeeded, with that artifact: the leg runs the file's one test" 
 run_action_step "$run" "" 1
 check "a step handed no changes reads the artifact alone: the leg runs the file's one test" \
   "$(is "$action_status/$ran" 0///packages/daemon/internal/lookpath:lookpath_test)"
+# list-only, as a step before the leg's run reads the targets that run takes (an install one
+# target needs): the same targets as its output, and no bazel test.
+run_action_step "$run" "$SUCCEEDED" 1 true
+check "list-only, changes succeeded, with that artifact: exits 0, its labels the file's one test" \
+  "$(is "$action_status/$labels" '0/["//packages/daemon/internal/lookpath:lookpath_test"]')"
+check "  and runs no bazel test" "$(is "$(cat "$run/ran.log")" "")"
+run_action_step "$run" "$FAILED" 2 true
+check "list-only, changes failed: its labels are the leg's share of the unit whole, as the run takes it" \
+  "$(is "$action_status/$labels" "0/$(whole_share 2 | jq -R . | jq -sc .)")"
+check "  and runs no bazel test" "$(is "$(cat "$run/ran.log")" "")"
 run_action_step "$run" "failure" 1
 check "a step handed changes that are no toJSON(needs.changes): exit 1" "$(is "$action_status" 1)"
 check "  naming the input, and running nothing" \

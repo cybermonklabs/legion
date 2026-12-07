@@ -18,6 +18,7 @@ go_test(
     ],  # keep
     tags = ["no-sandbox"],  # keep
     deps = [
+        "//tools/internal/testcheckout",
         "//tools/moves/internal/check",
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",

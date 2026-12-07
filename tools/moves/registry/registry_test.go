@@ -4,12 +4,11 @@ package registry_test
 
 import (
 	"context"
-	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/tools/internal/testcheckout"
 	"github.com/sjawhar/legion/tools/moves/internal/check"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
@@ -61,13 +60,5 @@ func registryReport(ctx context.Context) (check.Report, error) {
 // resolves to (the target runs outside the sandbox, so that is the checkout). A test that reads
 // another repository's history changes into it itself (report_test.go).
 func TestMain(m *testing.M) {
-	self, err := filepath.EvalSymlinks("registry_test.go")
-	if err == nil {
-		err = os.Chdir(filepath.Dir(self))
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "run in the checkout's directory of the package:", err)
-		os.Exit(1)
-	}
-	os.Exit(m.Run())
+	testcheckout.Main(m, "registry_test.go")
 }

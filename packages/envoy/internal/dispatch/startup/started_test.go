@@ -1,7 +1,5 @@
 package startup
 
-// Reads packages/daemon/internal/intake/testdata/dispatch/server-started.json.
-
 import (
 	"context"
 	"encoding/json"

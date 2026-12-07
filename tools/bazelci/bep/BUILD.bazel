@@ -16,6 +16,7 @@ go_test(
     deps = [
         ":bep",
         "//tools/bazelci/execlog",
+        "//tools/internal/testcheckout",
     ],
 )
 

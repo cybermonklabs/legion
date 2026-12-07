@@ -818,7 +818,8 @@ job_steps_test(
         ":pg_connection_ceiling",
         "//:bun_install_inputs",
         "//packages/contracts:api_documents",
-        # The PostgreSQL 18 client step of leg 2 reads ARG PGDG_KEY_SHA256 from it.
+        # The PostgreSQL 18 client step of the leg that runs api_group2_test reads ARG
+        # PGDG_KEY_SHA256 from it.
         "//packages/daemon:docker/worker.Dockerfile",
         "//packages/envoy:go.mod",
         "//packages/envoy/scripts:database-skips.sh",
@@ -1333,8 +1334,10 @@ job_steps_test(
 # dispatch-two-builds' Go step, "Two-build tests of the Dispatch server", which
 # dispatch_two_builds_go gates: its test target is //packages/envoy/cmd/dispatch:dispatch_test
 # (under --config=twobuild), and this target holds the files the step reads beside it:
-# the tagged-test lister, the two builds' script, the service checks, and the install the twobuild
-# CLI rows run bun from.
+# the tagged-test lister, the two builds' script, the service checks, the install the twobuild
+# CLI rows run bun from, and the contracts that install's postinstall generates the API types from
+# and this tree's dispatch command imports there, so a change to the contracts alone runs the
+# rows that pair the previous build's server with this tree's CLI.
 job_steps_test(
     name = "dispatch_two_builds_go_steps",
     data = [
@@ -1343,6 +1346,7 @@ job_steps_test(
         ":pg_connection_ceiling",
         "//:bun_install_inputs",
         "//.github/scripts:go-tagged-tests.sh",
+        "//packages/contracts:head_build_inputs",
         "//packages/envoy:go.mod",
         "//packages/envoy/scripts:build-dispatch-build.sh",
     ],

@@ -31,6 +31,7 @@ go_test(
         "//tools/bazelci/execlog",
         "//tools/bazelci/github",
         "//tools/bazelci/s3record",
+        "//tools/internal/testcheckout",
         "@com_github_klauspost_compress//zstd",
         "@org_golang_google_protobuf//encoding/protowire",
     ],

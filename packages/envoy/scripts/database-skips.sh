@@ -9,7 +9,7 @@
 # the job's artifact. Locally only the temporary report is written, and it is removed on exit.
 #
 #   database-skips.sh [--var NAME]... [--race] [--timeout D] [--skip PATTERN] [--count-table] [-run=PATTERN] [PACKAGE...]
-#   database-skips.sh --report FILE [PACKAGE...]
+#   database-skips.sh --report FILE [-run=PATTERN] [-skip=PATTERN] [PACKAGE...]
 #
 # PACKAGE is a pattern under packages/envoy: `./dir/`, that package alone, or `./dir/...`, it
 # and every package under it. With none it counts DEFAULT_PACKAGES below, the broker's packages,
@@ -44,8 +44,15 @@
 # a run; a failure of theirs fails go test and so this script. A run whose PACKAGEs hold no
 # package of the table counts nothing, and says so: it prints `database_skips=NONE` and passes or
 # fails on go test's result alone. It needs a PACKAGE.
-# `--report FILE` reads FILE instead: it runs no test and writes no events. The six options
-# that shape a run (--var, --race, --timeout, --skip, --count-table, -run) are refused beside it.
+# `--report FILE` reads FILE instead: it runs no test and writes no events. The five options
+# that shape a run of its own (--var, --race, --timeout, --skip, --count-table) are refused beside
+# it. Beside it, `-run=PATTERN` and `-skip=PATTERN`, each in the shape -run takes above, say which
+# tests the run that wrote FILE took: a Bazel target's -test.run or -test.skip, as the
+# envoy-go-race-api job hands in each of its targets' own. An EXPECTED_SKIPS line whose test the
+# pattern leaves out (-run does not name it, or -skip does) is another target's, and is not held
+# here; every other line is, whether or not the package still has its test, since nothing is
+# compiled to list them: a deleted or renamed test's line reads UNKNOWN in the report of the
+# target whose pattern takes it. `-skip=` is refused without --report.
 #
 # It prints each skipped test of a package the patterns name (as `go list` names them under the
 # run's own flags) as `SKIP PACKAGE TEST`, then `database_skips=N`, and for a run of its own
@@ -174,7 +181,7 @@ unknown() {
 }
 
 usage() {
-  echo "database-skips.sh: $1 (usage: database-skips.sh [--var NAME]... [--race] [--timeout D] [--skip PATTERN] [--count-table] [-run=PATTERN] [PACKAGE...], or --report FILE [PACKAGE...])" >&2
+  echo "database-skips.sh: $1 (usage: database-skips.sh [--var NAME]... [--race] [--timeout D] [--skip PATTERN] [--count-table] [-run=PATTERN] [PACKAGE...], or --report FILE [-run=PATTERN] [-skip=PATTERN] [PACKAGE...])" >&2
   exit 1
 }
 
@@ -184,12 +191,38 @@ while IFS= read -r line; do
   [ -n "$reason" ] || unknown "EXPECTED_SKIPS line \"$line\" gives no reason it skips"
 done <<<"$EXPECTED_SKIPS"
 
+# test_names FLAG PATTERN FILE: the names of PATTERN, which must be an anchored alternation of
+# whole test names, ^(Name|Name|...)$, one a line into FILE, sorted; any other shape is refused,
+# naming FLAG. Each alternative a whole test name, by the rule the test groups write them under:
+# Test, Fuzz or Example, then no whitespace and no regex metacharacter. `^(.*)$` or `^(A)|(B)$` is
+# no list of names, and a list this script read off it would not be what go test runs; a name
+# holding a non-ASCII letter is one (its bytes are none of those under LC_ALL=C), as a test group
+# lists it.
+test_names() {
+  local flag="$1" pattern="$2" file="$3" inner name
+  local test_name='^(Test|Fuzz|Example)[^][:space:].*+?(){}|^$\\[]*$'
+  case "$pattern" in
+    '^('*')$') ;;
+    *) usage "$flag takes an anchored alternation of test names, ^(Name|Name|...)\$, not \"$pattern\"" ;;
+  esac
+  inner="${pattern#^(}"
+  inner="${inner%)$}"
+  [ -n "$inner" ] || usage "$flag names no test"
+  printf '%s\n' "${inner//|/$'\n'}" | sort -u >"$file"
+  while IFS= read -r name; do
+    [[ "$name" =~ $test_name ]] ||
+      usage "$flag takes whole test names, ^(Name|Name|...)\$, and \"$name\" is none"
+  done <"$file"
+}
+
 vars=()
 race=()
 skip=()
 run=()
 timeout=""
 count_table=""
+from_report=""
+left_out=""
 packages=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -222,37 +255,28 @@ while [ $# -gt 0 ]; do
         /*) report="$2" ;;
         *) report="$caller/$2" ;;
       esac
+      from_report=yes
       shift 2
       ;;
     -run=*)
-      pattern="${1#-run=}"
-      case "$pattern" in
-        '^('*')$') ;;
-        *) usage "-run takes an anchored alternation of test names, ^(Name|Name|...)\$, not \"$pattern\"" ;;
-      esac
-      inner="${pattern#^(}"
-      inner="${inner%)$}"
-      [ -n "$inner" ] || usage "-run names no test"
-      printf '%s\n' "${inner//|/$'\n'}" | sort -u >"$work/selected"
-      # Each alternative a whole test name, by the rule the test groups write them under:
-      # Test, Fuzz or Example, then no whitespace and no regex metacharacter.
-      # `^(.*)$` or `^(A)|(B)$` is no list of names, and a list this script read off it would not
-      # be what go test runs; a name holding a non-ASCII letter is one (its bytes are none of those
-      # under LC_ALL=C), as a test group lists it.
-      test_name='^(Test|Fuzz|Example)[^][:space:].*+?(){}|^$\\[]*$'
-      while IFS= read -r name; do
-        [[ "$name" =~ $test_name ]] ||
-          usage "-run takes whole test names, ^(Name|Name|...)\$, and \"$name\" is none"
-      done <"$work/selected"
-      run=(-run "$pattern")
+      test_names -run "${1#-run=}" "$work/selected"
+      run=(-run "${1#-run=}")
+      shift
+      ;;
+    -skip=*)
+      test_names -skip "${1#-skip=}" "$work/left-out"
+      left_out=yes
       shift
       ;;
     ./*) packages+=("$1"); shift ;;
     *) usage "unknown argument $1: a package is a pattern under packages/envoy that starts with ./" ;;
   esac
 done
-if [ -n "$report" ] && { [ ${#vars[@]} -gt 0 ] || [ ${#race[@]} -gt 0 ] || [ -n "$timeout" ] || [ ${#skip[@]} -gt 0 ] || [ -n "$count_table" ] || [ ${#run[@]} -gt 0 ]; }; then
-  usage "--report reads a run made elsewhere, so --var, --race, --timeout, --skip, --count-table and -run, which shape a run of its own, are refused beside it"
+if [ -n "$from_report" ] && { [ ${#vars[@]} -gt 0 ] || [ ${#race[@]} -gt 0 ] || [ -n "$timeout" ] || [ ${#skip[@]} -gt 0 ] || [ -n "$count_table" ]; }; then
+  usage "--report reads a run made elsewhere, so --var, --race, --timeout, --skip and --count-table, which shape a run of its own, are refused beside it"
+fi
+if [ -z "$from_report" ] && [ -n "$left_out" ]; then
+  usage "-skip= says which tests the run that wrote a --report left out, and a run of its own leaves tests out with --skip"
 fi
 if [ -n "$count_table" ] && [ ${#packages[@]} -eq 0 ]; then
   usage "--count-table counts the table's packages among the packages it is given, so it needs a PACKAGE"
@@ -363,14 +387,28 @@ else
   awk 'NF == 3 && $1 == "skip" { print $2, $3 }' "$work/ended" | sort -u >"$work/skipped"
   awk 'NF == 3 { print $2, $3 }' "$work/ended" | sort -u >"$work/held"
   printf '%s\n' "$EXPECTED_SKIPS" | jq -R -r --argjson listed "$listed" "$under"' select(length > 0) | split(" ") | select(under(.[0])) | "\(.[0]) \(.[1])"' | sort -u >"$work/expected"
-  # A run under a -run holds only the tests that pattern selects, so a line whose test the
-  # package still has and the pattern leaves out is another leg's, and is dropped here. A line
+  # Beside --report, -run= and -skip= are what the run that wrote the report took (a Bazel
+  # target's -test.run or -test.skip), so a line whose test the pattern leaves out is another
+  # target's, and is dropped here; every other line is held, whether or not the package still has
+  # its test. No test is listed beside --report, which compiles nothing: a deleted or renamed
+  # test's line is held by the target whose pattern takes it, which reads it UNKNOWN.
+  if [ -n "$from_report" ]; then
+    if [ -s "$work/selected" ]; then
+      awk 'FILENAME == ARGV[1] { selected[$0]; next } ($2 in selected)' "$work/selected" "$work/expected" >"$work/expected.run"
+      mv "$work/expected.run" "$work/expected"
+    fi
+    if [ -n "$left_out" ]; then
+      awk 'FILENAME == ARGV[1] { left[$0]; next } !($2 in left)' "$work/left-out" "$work/expected" >"$work/expected.run"
+      mv "$work/expected.run" "$work/expected"
+    fi
+  # A run of its own under a -run holds only the tests that pattern selects, so a line whose test
+  # the package still has and the pattern leaves out is another leg's, and is dropped here. A line
   # whose test the package no longer has is kept: no pattern selects it, so dropping it in every
   # leg would let a deleted or renamed test's line go stale with nothing to say so. Kept, it is in
   # no report, and the check below names it in every leg, as it does in a run of the whole
   # package. The package's tests are what `go test -list .` prints under the run's own flags, the
   # build the run reuses.
-  if [ -s "${work}/selected" ]; then
+  elif [ -s "${work}/selected" ]; then
     go test -list . "${race[@]}" "${runs[@]}" >"$work/tests" 2>"$work/list" || {
       echo "database_skips=UNKNOWN"
       echo "database-skips.sh: go test -list . ${packages[*]} failed, so which EXPECTED_SKIPS lines this -run leaves to another leg is unknown:" >&2

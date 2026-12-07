@@ -1472,12 +1472,11 @@ import json, sys, yaml
 print(json.dumps(yaml.safe_load(open(sys.argv[1]))["jobs"]["ci-ok"]["needs"]))
 ' "$ci")
 # verdict_event <event> <outputs JSON>: the EVENT ci.yaml's verdict step hands ci-ok.sh on a run of
-# that event whose changes job wrote those outputs, its expression, read off ci.yaml once,
+# that event whose changes job wrote those outputs, its expression read off ci.yaml and
 # evaluated as the runner evaluates it (ci_router_outputs.py --verdict-event): pull_request where
 # the run selects as a pull request, the event's own name otherwise.
-verdict_expression=$("$script_dir/ci_router_outputs.py" "$ci" --verdict-expression)
 verdict_event() {
-  "$script_dir/ci_router_outputs.py" --event "$1" --changes-outputs "$2" --verdict-event "$verdict_expression"
+  "$script_dir/ci_router_outputs.py" "$ci" --event "$1" --changes-outputs "$2" --verdict-event
 }
 # The stand-in GitHub of the verdict runs: the head carries no check run, so a failure is read as
 # a failure and never as a runner shutdown (runner-shutdown.sh), and any other call is refused.

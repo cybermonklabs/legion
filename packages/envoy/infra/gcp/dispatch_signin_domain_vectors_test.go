@@ -1,7 +1,5 @@
 package gcp_test
 
-// Reads packages/envoy/cmd/dispatch/testdata/signin-domain-vectors.json.
-
 import (
 	"encoding/json"
 	"fmt"

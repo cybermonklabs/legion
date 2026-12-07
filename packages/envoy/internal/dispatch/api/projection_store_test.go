@@ -55,10 +55,7 @@ var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns))
 // column of a projected table the census compares, as graphcensus's
 // TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds requires) to the store writer's
 // call path; and no migration writes a projected table. TestAProjectionRowCommitsOnlyWithItsNode
-// holds the Postgres halves, which are the proof. The scan reads every Go source of the
-// repository and needs no database, so its target (api_repository_walk_test, whose data is
-// //:tree) runs on every change with no database, and the Postgres halves run with the package's
-// other database tests.
+// holds the Postgres halves, which are the proof.
 func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
 	t.Parallel()
 	sources := readProjectionWriters(t)

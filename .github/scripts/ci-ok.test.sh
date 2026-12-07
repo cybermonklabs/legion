@@ -730,12 +730,11 @@ done
 
 echo "case: a dispatch naming as-pull-request-labels is judged as a pull request is"
 # (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request.) The EVENT ci.yaml's verdict
-# step hands ci-ok.sh, its expression read off ci.yaml once and evaluated as the runner evaluates it
+# step hands ci-ok.sh, its expression read off ci.yaml and evaluated as the runner evaluates it
 # (ci_router_outputs.py --verdict-event) over the event and what changes wrote: pull_request where
 # the changes job's pull_request output says the run selects as one, the event's own name otherwise.
-verdict_expression=$("$script_dir/ci_router_outputs.py" "$script_dir/../workflows/ci.yaml" --verdict-expression)
 event_of() { # event_of <event> <changes outputs>
-  "$script_dir/ci_router_outputs.py" --event "$1" --changes-outputs "$2" --verdict-event "$verdict_expression"
+  "$script_dir/ci_router_outputs.py" "$script_dir/../workflows/ci.yaml" --event "$1" --changes-outputs "$2" --verdict-event
 }
 check "a dispatch whose changes says it selects as a pull request is handed pull_request" \
   "$(is "$(event_of workflow_dispatch '{"pull_request": "true"}')" pull_request)"

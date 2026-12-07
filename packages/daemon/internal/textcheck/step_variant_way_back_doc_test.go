@@ -1,8 +1,5 @@
 package textcheck
 
-// Reads packages/daemon/internal/store/step_variant_way_back_extract.txt,
-// docs/kubernetes.md and docs/rollbacks/*.md.
-
 import "testing"
 
 // The way back of the release that names the variant on each step record stands in the guide,
