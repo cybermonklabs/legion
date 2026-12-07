@@ -3,6 +3,8 @@
 import { z } from "zod";
 import { commitId, nonEmpty } from "./record-values";
 
+/** The name of a step role, as packages/daemon's plan.ParseSteps reads a role (its nameWord). */
+export const stepRole = z.string().regex(/^[a-z][a-z0-9-]*$/);
 const Feature = z.strictObject({ present: z.boolean(), evidence: nonEmpty });
 export const Features = z.strictObject({
   stepAgents: Feature,
@@ -19,7 +21,37 @@ export const Features = z.strictObject({
     launchable: z.literal("not probed"),
   }),
   roles: z.strictObject({ ...Feature.shape, launchable: z.boolean() }),
-  attestation: z.strictObject({ ...Feature.shape, sentences: z.array(nonEmpty) }),
+  // stepRoles: the step roles the head's daemon declares (its plan package's builtinRoles), the
+  // candidates of the attestation probe; steps: those of them, the implementer left out, whose
+  // step after an implementer's the head's plan-check takes as attesting the task, each found by a
+  // probe. Both are null where attestation is absent, which no probe ran for.
+  attestation: z
+    .strictObject({
+      ...Feature.shape,
+      sentences: z.array(nonEmpty),
+      stepRoles: z.array(stepRole).min(1).nullable(),
+      steps: z.array(stepRole).nullable(),
+    })
+    .superRefine((attestation, context) => {
+      if (
+        (attestation.stepRoles === null) !== !attestation.present ||
+        (attestation.steps === null) !== !attestation.present
+      )
+        context.addIssue({
+          code: "custom",
+          path: ["steps"],
+          message:
+            "attestation's step roles and steps are read where attestation is present, and only there",
+        });
+      const candidates = (attestation.stepRoles ?? []).filter((role) => role !== "implementer");
+      const outside = (attestation.steps ?? []).filter((step) => !candidates.includes(step));
+      if (outside.length > 0)
+        context.addIssue({
+          code: "custom",
+          path: ["steps"],
+          message: `the steps ${outside.join(", ")} are none of the head's step roles but the implementer (stepRoles)`,
+        });
+    }),
 });
 export type Features = z.infer<typeof Features>;
 

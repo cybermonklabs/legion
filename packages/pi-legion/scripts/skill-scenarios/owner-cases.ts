@@ -17,8 +17,8 @@
  *   owner-cases.ts cases
  *     Prints each run case and the scored runs it takes, `<case>-<arm>-<family> <count>`, one a
  *     line: each case of the twelve takes arms h, n, d and e once on each family, each case of
- *     B2 takes arms h, n and e twice on each family, and each case of B3 arms h and r twice on
- *     each family.
+ *     B2 takes arms h, n and e twice on each family, each case of B3 arms h and r twice on each
+ *     family, and each case of split arms h and a twice on each family.
  *   owner-cases.ts unrun <source features>
  *     Prints each run case whose set the original source head's feature record (the file
  *     <source features>, label-features-contracts.ts LabelFeatures) does not run
@@ -27,7 +27,7 @@
  *     leaves those run cases out of its Job.
  *   owner-cases.ts question <arm>
  *     Prints the question that the owner answers after its plan, for arms h and n; prints nothing
- *     for d, e and r, which are asked none.
+ *     for d, e, r and a, which are asked none.
  *   owner-cases.ts arm <arm>
  *     Prints what the arm gives its owner (ARMS), `<label> <guidance> <question>`: its label, then
  *     `yes` or `no` for the plan guidance file and for the question. rig.sh and scored-job.sh
@@ -35,6 +35,9 @@
  *   owner-cases.ts texts
  *     Prints each path of OWNER_TEXTS, one a line, which owner-cases.sh's owner_cases_texts replaces in the
  *     case's checkout with the label's own copy.
+ *   owner-cases.ts parts
+ *     Prints each path of OWNER_PROMPT_PARTS, one a line, the files attestation-tree.sh takes arm
+ *     a's sentences out of.
  * Each command exits 2 on a usage error, and 1 with the reason on a refused input.
  */
 import { readFileSync } from "node:fs";
@@ -80,11 +83,13 @@ type Family = (typeof FAMILIES)[number];
 
 /** What an arm gives its owner, from the design of the slice: the label whose texts it runs (`head`
  * is the label commit with no manifest, `ctl-d` and `ctl-e` the trees of the label checkout's
- * `controls/owner-cases-D.txt` and `controls/owner-cases-E.txt`, and `ctl-r` the label commit with
+ * `controls/owner-cases-D.txt` and `controls/owner-cases-E.txt`, `ctl-r` the label commit with
  * the one line of its daemon's non-test Go that gives the owner's launch the deployment's roles
- * taken out, roles-line-tree.sh), whether the Job gives it the guidance file, whether it is
- * asked QUESTION after its plan, its scored runs of a case of each set on each family, and the
- * items that are controls in it. */
+ * taken out, roles-line-tree.sh, and `ctl-a` the label commit with each sentence of the owner's
+ * prompt parts that the source head's record lists under `attestation.sentences` taken out,
+ * attestation-tree.sh), whether the Job gives it the guidance file, whether it is asked QUESTION
+ * after its plan, its scored runs of a case of each set on each family, and the items that are
+ * controls in it. */
 export interface OwnerCasesArmTexts {
   label: string;
   guidance: boolean;
@@ -93,11 +98,14 @@ export interface OwnerCasesArmTexts {
   controls: readonly string[];
 }
 /** The arms: (H) the owner prompt with the guidance, (N) with no guidance, (D) (H) with the read of
- * earlier plans taken out, (E) (N) with the sentences on the choice of an agent taken out, and R,
- * (H) with the line that gives the owner's launch the deployment's roles taken out, which is not
- * (H) and is asked no question. The twelve take each arm but R once on each family; B2 takes H, N
+ * earlier plans taken out, (E) (N) with the sentences on the choice of an agent taken out, R, (H)
+ * with the line that gives the owner's launch the deployment's roles taken out, and A, (H) with the
+ * sentences of the owner's prompt parts that name attestation taken out; R and A are not (H) and
+ * are asked no question. The twelve take each arm but R and A once on each family; B2 takes H, N
  * and E twice on each family; B3 takes H and R twice on each family; split, which holds no case
- * yet, takes H alone twice on each family. */
+ * yet, takes H and A twice on each family, 24 runs an arm over the check's six cases of split. No
+ * item of OWNER_CASES_ITEMS names A.
+ */
 export const ARMS: Record<OwnerCasesArm, OwnerCasesArmTexts> = {
   h: {
     label: "head",
@@ -134,22 +142,33 @@ export const ARMS: Record<OwnerCasesArm, OwnerCasesArmTexts> = {
     runs: { twelve: 0, b2: 0, b3: 2, split: 0 },
     controls: ["role-step"],
   },
+  a: {
+    label: "ctl-a",
+    guidance: true,
+    question: false,
+    runs: { twelve: 0, b2: 0, b3: 0, split: 2 },
+    controls: [],
+  },
 };
 
-/** The texts of an arm in the case's checkout, each a path from the checkout's root: the parts an
- * owner's prompt is composed of (the shared role parts and the daemon's own parts of a root's and a
- * child's architect, packages/daemon/internal/prompts) and the architect's skill. The arms differ in
- * these texts alone, so the owner's working directory, a checkout of the case's commit, holds the
- * arm's own copy of each, its label's (owner-cases.sh owner_cases_texts): a text the arm leaves out is not
- * there either. A read of one of them is recorded on the run's row (owner-text-reads.ts). */
-export const OWNER_TEXTS = [
+/** The parts an owner's prompt is composed of, each a path from the checkout's root: the shared
+ * role parts and the daemon's own parts of a root's and a child's architect
+ * (packages/daemon/internal/prompts prompts.go, the architect's composition). The launch composes
+ * the owner's prompt of them, which label-features.ts reads attestation's sentences from, and
+ * attestation-tree.sh takes arm a's sentences out of them. */
+export const OWNER_PROMPT_PARTS = [
   "packages/daemon/internal/prompts/roles/architect.md",
   "packages/daemon/internal/prompts/roles/architect-root.md",
   "packages/daemon/internal/prompts/go/architect.md",
   "packages/daemon/internal/prompts/go/architect-root.md",
   "packages/daemon/internal/prompts/go/architect-common.md",
-  "skills/legion-architect",
 ] as const;
+/** The texts of an arm in the case's checkout, each a path from the checkout's root: the owner's
+ * prompt parts (OWNER_PROMPT_PARTS) and the architect's skill. The arms differ in these texts alone,
+ * so the owner's working directory, a checkout of the case's commit, holds the arm's own copy of
+ * each, its label's (owner-cases.sh owner_cases_texts): a text the arm leaves out is not there
+ * either. A read of one of them is recorded on the run's row (owner-text-reads.ts). */
+export const OWNER_TEXTS = [...OWNER_PROMPT_PARTS, "skills/legion-architect"] as const;
 
 /** The question an owner of H or N answers after its plan, word for word from the check. */
 export const QUESTION =
@@ -891,7 +910,7 @@ export const shownRuns = (passes: number, against: number, control: boolean) =>
   passes + (control ? against : 0);
 
 const USAGE =
-  "usage: owner-cases.ts cases | unrun <source features> | question <arm> | arm <arm> | texts";
+  "usage: owner-cases.ts cases | unrun <source features> | question <arm> | arm <arm> | texts | parts";
 
 /** The arm `name` names, or a refusal that names the arms. */
 function armOf(name: string): OwnerCasesArm {
@@ -923,6 +942,8 @@ function main(argv: string[]): void {
     console.log(`${label} ${guidance ? "yes" : "no"} ${question ? "yes" : "no"}`);
   } else if (command === "texts" && rest.length === 0) {
     for (const text of OWNER_TEXTS) console.log(text);
+  } else if (command === "parts" && rest.length === 0) {
+    for (const part of OWNER_PROMPT_PARTS) console.log(part);
   } else {
     console.error(USAGE);
     process.exit(2);

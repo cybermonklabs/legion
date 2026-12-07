@@ -1541,12 +1541,33 @@ test("feature records are strict and required in saved owner cases and scored ro
   expect(OwnerCasesRun.safeParse({ ...record, sets }).success).toBe(false);
   expect(RunRow.safeParse({ ...OWNER_CASES_ROW, sets }).success).toBe(false);
   const features = RUN_FEATURES_FIXTURE.features;
+  // A head whose prompts name attestation: its own step roles, and the one of them that attests.
+  const attested = {
+    ...features.attestation,
+    present: true,
+    sentences: ["Attest it."],
+    stepRoles: ["planner", "implementer", "tester", "reviewer", "acceptance"],
+    steps: ["tester"],
+  };
+  expect(
+    OwnerCasesRun.safeParse({ ...record, features: { ...features, attestation: attested } }).success
+  ).toBe(true);
   for (const changed of [
     { ...features, unknown: true },
     { ...features, stepAgents: { present: false, evidence: "" } },
     { ...features, roles: without(features.roles, "launchable") },
     { ...features, subOwners: without(features.subOwners, "composer") },
     { ...features, attestation: without(features.attestation, "sentences") },
+    // A record saved before attestation's step roles and steps; step roles or steps that do not
+    // follow its presence; and steps that the record's own step roles do not hold, or the
+    // implementer, which no step after it is.
+    { ...features, attestation: without(features.attestation, "stepRoles") },
+    { ...features, attestation: without(features.attestation, "steps") },
+    { ...features, attestation: { ...features.attestation, steps: [] } },
+    { ...features, attestation: { ...attested, stepRoles: null } },
+    { ...features, attestation: { ...attested, steps: null } },
+    { ...features, attestation: { ...attested, steps: ["security-reviewer"] } },
+    { ...features, attestation: { ...attested, steps: ["implementer"] } },
   ]) {
     expect(OwnerCasesRun.safeParse({ ...record, features: changed }).success).toBe(false);
     expect(RunRow.safeParse({ ...OWNER_CASES_ROW, features: changed }).success).toBe(false);

@@ -21,9 +21,9 @@ import {
   ParserBuilt,
 } from "./scored-runs-contracts";
 
-/** The arms of owner-cases, `h`, `n`, `d`, `e` and `r`: owner-cases.ts ARMS gives each its label
- * and its texts. */
-export const OWNER_CASES_ARMS = ["h", "n", "d", "e", "r"] as const;
+/** The arms of owner-cases, `h`, `n`, `d`, `e`, `r` and `a`: owner-cases.ts ARMS gives each its
+ * label and its texts. */
+export const OWNER_CASES_ARMS = ["h", "n", "d", "e", "r", "a"] as const;
 export type OwnerCasesArm = (typeof OWNER_CASES_ARMS)[number];
 /** The sets of owner-cases' cases: the twelve owners' planning turns, the five cases of B2, the
  * five cases of B3, and split, which holds no case yet. */

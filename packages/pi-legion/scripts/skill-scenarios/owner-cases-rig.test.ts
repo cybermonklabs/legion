@@ -35,6 +35,7 @@ import {
   OWNER_CASES_FIXTURE,
   ROLES_FEATURES_FIXTURE,
   RUN_FEATURES_FIXTURE,
+  SPLIT_FEATURES_FIXTURE,
   SUB_OWNERS_FEATURES_FIXTURE,
 } from "./owner-cases-fixture";
 import { OWNER_CASES } from "./run-names";
@@ -385,6 +386,214 @@ describe("roles-line-tree.sh", () => {
         error: `skill-scenarios: roles-line-tree.sh: arm r: ${refusal.startsWith("the call") ? "" : `the label at ${repo.commit} `}${refusal}`,
       });
       expect(existsSync(path.join(refused.work, "label-trees/ctl-r"))).toBe(false);
+    }
+  });
+});
+
+describe("attestation-tree.sh", () => {
+  const COMMON = "packages/daemon/internal/prompts/go/architect-common.md";
+  const ROOT = "packages/daemon/internal/prompts/roles/architect-root.md";
+  const FIRST = "Give each implementation task a step that attests it.";
+  const SECOND =
+    "A task that builds on another's work needs the task whose steps attest that work.";
+  /** A label whose owners' prompt parts hold COMMON and ROOT, and whose architect's skill and
+   * implementer's part, which compose no owner's prompt, hold FIRST as well. */
+  const label = (common: string, root: string) =>
+    repository({
+      [COMMON]: common,
+      [ROOT]: root,
+      "skills/legion-architect/SKILL.md": `${FIRST}\n`,
+      "packages/daemon/internal/prompts/roles/implementer.md": `${FIRST}\n`,
+    });
+  /** A file holding the source head's record of COMMIT, whose composed prompts hold SENTENCES. */
+  const recordOf = (commit: string, sentences: string[]) =>
+    featuresFile({
+      ...LABEL_FEATURES_FIXTURE,
+      labelCommit: commit,
+      labelTree: commit,
+      features: {
+        ...LABEL_FEATURES_FIXTURE.features,
+        attestation: {
+          present: sentences.length > 0,
+          sentences,
+          stepRoles:
+            sentences.length > 0
+              ? ["planner", "implementer", "tester", "reviewer", "acceptance"]
+              : null,
+          steps: sentences.length > 0 ? ["tester", "reviewer"] : null,
+          evidence: "planted launch and plan-check",
+        },
+      },
+    });
+  /** attestation-tree.sh ctl-a of REPO's commit, read in REPO itself with the record RECORD, with a
+   * rig.sh whose label-tree is rig.sh's own cmd_label_tree on REPO, followed by AFTER, shell run
+   * with the label-tree's arguments once the tree is made, and VARIABLES (by default a work
+   * directory of its own as SKILL_SCENARIOS_WORK); its result and that work directory. */
+  function attestationTree(
+    repo: { dir: string; commit: string },
+    record: string,
+    after = "",
+    variables: Record<string, string> = { SKILL_SCENARIOS_WORK: fresh("work") }
+  ) {
+    const work = variables.SKILL_SCENARIOS_WORK ?? "";
+    const rig = path.join(fresh("rig"), "rig.sh");
+    writeFileSync(
+      rig,
+      [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        defs("fail", "label_dir", "cmd_label_tree", "label_tree_apply", "label_tree_text"),
+        `root=${repo.dir} here=${scenarios} rig_files=${scenarios} work=$SKILL_SCENARIOS_WORK maps=$SKILL_SCENARIOS_WORK/maps`,
+        '[ "$1" = label-tree ] || fail "the planted rig has no command $1"',
+        "shift",
+        'cmd_label_tree "$@"',
+        after,
+        "",
+      ].join("\n")
+    );
+    const result = run(
+      { ...RIG_STEP, part: "attestation-tree.sh" },
+      ["bash", path.join(scenarios, "attestation-tree.sh"), "ctl-a", repo.commit, repo.dir, record],
+      { ...variables, SKILL_SCENARIOS_RIG: rig }
+    );
+    return { ...result, work };
+  }
+  const common = `# Owners\n\nPlan each task. ${FIRST} Keep the plan.\n`;
+  const root = `# Root\n\n${SECOND}\n`;
+
+  // Catches: a ctl-a tree made under a work directory of this script's own default, which agrees
+  // with rig.sh's only while both defaults agree: the script refuses by name where
+  // SKILL_SCENARIOS_WORK is unset, before it writes anything, here under TMPDIR, where that default
+  // would put it.
+  test("attestation-tree.sh refuses by name where SKILL_SCENARIOS_WORK is unset, and writes nothing", () => {
+    const repo = label(common, root);
+    const tmp = fresh("tmp");
+    const refused = attestationTree(repo, recordOf(repo.commit, [FIRST, SECOND]), "", {
+      TMPDIR: tmp,
+    });
+    expect({ code: refused.code, error: refused.stderr.trim() }).toEqual({
+      code: 1,
+      error:
+        "skill-scenarios: attestation-tree.sh: SKILL_SCENARIOS_WORK is unset: name the rig's work directory, as scored-job.sh does, for the label tree of arm a",
+    });
+    expect(readdirSync(tmp)).toEqual([]);
+  });
+
+  // Catches: a ctl-a tree that leaves a sentence of the record in, takes out more than the record's
+  // sentences, or takes them out of a file that composes no owner's prompt (the architect's skill,
+  // a worker's part), so that the arms would differ in more than those sentences.
+  test("the ctl-a tree is its commit with the record's two sentences taken out of the owner's prompt parts, and nothing else", () => {
+    const repo = label(common, root);
+    const made = attestationTree(repo, recordOf(repo.commit, [FIRST, SECOND]));
+    expect({ code: made.code, stderr: made.stderr }).toEqual({ code: 0, stderr: "" });
+    const files = path.join(made.work, "attestation-sentences/ctl-a");
+    expect(readFileSync(path.join(files, "owner-cases-A.txt"), "utf8")).toBe(
+      `drop ${COMMON} sentence-1.txt\ndrop ${ROOT} sentence-2.txt\n`
+    );
+    expect(readFileSync(path.join(files, "sentence-1.txt"), "utf8")).toBe(FIRST);
+    expect(made.stdout).toBe(
+      [
+        `commit ${repo.commit}`,
+        `manifest ${sha256(path.join(files, "owner-cases-A.txt"))}`,
+        `manifest-file sentence-1.txt ${sha256(path.join(files, "sentence-1.txt"))}`,
+        `manifest-file sentence-2.txt ${sha256(path.join(files, "sentence-2.txt"))}`,
+        `the label tree ctl-a differs from ${repo.commit} in the 2 sentences that name attestation alone: ${COMMON}: ${FIRST} | ${ROOT}: ${SECOND}`,
+        "",
+      ].join("\n")
+    );
+    const tree = path.join(made.work, "label-trees/ctl-a");
+    expect(readFileSync(path.join(tree, "diff.numstat"), "utf8")).toBe(
+      `1\t1\t${COMMON}\n1\t1\t${ROOT}\n`
+    );
+    expect(readFileSync(path.join(tree, "tree", COMMON), "utf8")).toBe(
+      "# Owners\n\nPlan each task.  Keep the plan.\n"
+    );
+    expect(readFileSync(path.join(tree, "tree", ROOT), "utf8")).toBe("# Root\n\n\n");
+    for (const kept of [
+      "skills/legion-architect/SKILL.md",
+      "packages/daemon/internal/prompts/roles/implementer.md",
+    ])
+      expect(readFileSync(path.join(tree, "tree", kept), "utf8")).toBe(`${FIRST}\n`);
+  });
+
+  // Catches: arm a made from a record that lists no sentence, so its control would be head itself;
+  // from a sentence the prompt parts hold twice, in one part or two, so that taking one out leaves
+  // the other; from one they do not hold; or from another commit's record. Each refused by arm a's
+  // name, with no tree.
+  test("a record with no sentence, a sentence found twice or not at all, or another commit's record refuses arm a by name and makes no tree", () => {
+    const twice = `${FIRST}\n`;
+    for (const [files, sentences, refusal] of [
+      [
+        [common, root],
+        [],
+        (commit: string) =>
+          `the source head's record of ${commit} lists no sentence of the owner's prompt that names attestation (attestation.sentences), so it has no control ctl-a`,
+      ],
+      [
+        [twice, twice],
+        [FIRST],
+        (commit: string) =>
+          `the owner's prompt parts at ${commit} hold the sentence '${FIRST}' 2 times (${ROOT} ${COMMON}), and its control takes out a sentence found once`,
+      ],
+      [
+        [`${twice}${twice}`, root],
+        [FIRST],
+        (commit: string) =>
+          `the owner's prompt parts at ${commit} hold the sentence '${FIRST}' 2 times (${COMMON}), and its control takes out a sentence found once`,
+      ],
+      [
+        ["# Owners\n", root],
+        [FIRST],
+        (commit: string) =>
+          `the owner's prompt parts at ${commit} hold the sentence '${FIRST}' 0 times, and its control takes out a sentence found once`,
+      ],
+    ] as const) {
+      const repo = label(files[0], files[1]);
+      const refused = attestationTree(repo, recordOf(repo.commit, [...sentences]));
+      expect({ code: refused.code, error: refused.stderr.trim() }).toEqual({
+        code: 1,
+        error: `skill-scenarios: attestation-tree.sh: arm a: ${refusal(repo.commit)}`,
+      });
+      expect(existsSync(path.join(refused.work, "label-trees/ctl-a"))).toBe(false);
+    }
+    const repo = label(common, root);
+    const record = recordOf("b".repeat(40), [FIRST]);
+    const other = attestationTree(repo, record);
+    expect({ code: other.code, error: other.stderr.trim() }).toEqual({
+      code: 1,
+      error: `skill-scenarios: attestation-tree.sh: arm a: the feature record ${record} is the record of ${"b".repeat(40)}, not of ${repo.commit}`,
+    });
+    expect(existsSync(path.join(other.work, "label-trees/ctl-a"))).toBe(false);
+  });
+
+  // Catches: a ctl-a tree accepted when it differs from its commit in more than the record's
+  // sentences: a file that holds none of them, or more text of a prompt part that holds one. The
+  // planted rig changes the tree after label-tree made it, and writes its numstat again.
+  test("a tree that differs from its commit in anything but the record's sentences refuses arm a by name", () => {
+    const tree = '"$work/label-trees/$1/tree"';
+    const numstat = `git -C ${tree} add -A && git -C ${tree} diff --cached --numstat "$2" >"$work/label-trees/$1/diff.numstat"`;
+    for (const [change, refusal] of [
+      [
+        `printf 'more\\n' >>${tree}/README.md`,
+        (commit: string) =>
+          `the label tree ctl-a differs from ${commit} in other files than the prompt parts that hold its sentences (${COMMON} ${ROOT}): its numstat reads '1 0 README.md 1 1 ${COMMON} 1 1 ${ROOT}'`,
+      ],
+      [
+        `printf 'more\\n' >>${tree}/${COMMON}`,
+        (commit: string) =>
+          `the label tree ctl-a's ${COMMON} differs from ${commit}'s in more than its sentences that name attestation`,
+      ],
+    ] as const) {
+      const repo = label(common, root);
+      const refused = attestationTree(
+        repo,
+        recordOf(repo.commit, [FIRST, SECOND]),
+        `${change}\n${numstat}`
+      );
+      expect({ code: refused.code, error: refused.stderr.trim() }).toEqual({
+        code: 1,
+        error: `skill-scenarios: attestation-tree.sh: arm a: ${refusal(repo.commit)}`,
+      });
     }
   });
 });
@@ -1430,16 +1639,17 @@ describe("owner-cases-run.ts", () => {
 });
 
 describe("scored-job.sh owner-cases", () => {
-  /** A repository holding a copy of scored-job.sh beside a planted rig.sh and a planted
-   * roles-line-tree.sh, a label checkout that holds the arms' manifests, and a planted bun on PATH
-   * that answers `install`, `owner-cases.ts cases` (infra5690 of the twelve, infra6161 of b2 and
-   * infra1476b3 of b3), `owner-cases.ts arm` and `owner-cases.ts unrun` (with this checkout's
-   * owner-cases.ts, on the case list the Job's environment names) and score.ts. The planted rig.sh
-   * and roles-line-tree.sh record each call, and the case variable, the source head's feature
-   * record and the label texts' directory each batch was handed; `source-features` writes the
-   * planted label record, or the file PLANTED_SOURCE_FEATURES names. A Job starts with no feature
-   * record of its own: both variables are empty. */
-  function plantedJob() {
+  /** A repository holding a copy of scored-job.sh beside a planted rig.sh, a planted
+   * roles-line-tree.sh and a planted attestation-tree.sh, a label checkout that holds the arms'
+   * manifests, and a planted bun on PATH that answers `install`, `owner-cases.ts cases` (infra5690
+   * of the twelve, infra6161 of b2 and infra1476b3 of b3, then the run cases of SPLIT),
+   * `owner-cases.ts arm` and `owner-cases.ts unrun` (with this checkout's owner-cases.ts, on the
+   * case list the Job's environment names) and score.ts. The planted rig.sh and the two tree
+   * scripts record each call, and the case variable, the source head's feature record and the
+   * label texts' directory each batch was handed; `source-features` writes the planted label
+   * record, or the file PLANTED_SOURCE_FEATURES names. A Job starts with no feature record of its
+   * own: both variables are empty. */
+  function plantedJob(split: readonly string[] = []) {
     const repo = fresh("job-repo");
     const here = path.join(repo, "packages/pi-legion/scripts/skill-scenarios");
     mkdirSync(here, { recursive: true });
@@ -1470,6 +1680,13 @@ printf 'roles-line-tree %s\n' "$*" >>"$SKILL_SCENARIOS_WORK/rig-calls"
 mkdir -p "$SKILL_SCENARIOS_WORK/label-trees/$1/tree"
 `
     );
+    writeFileSync(
+      path.join(here, "attestation-tree.sh"),
+      String.raw`#!/usr/bin/env bash
+printf 'attestation-tree %s\n' "$*" >>"$SKILL_SCENARIOS_WORK/rig-calls"
+mkdir -p "$SKILL_SCENARIOS_WORK/label-trees/$1/tree"
+`
+    );
     git(repo, "init", "-q");
     git(repo, "add", "-A");
     git(repo, "commit", "-qm", "the job");
@@ -1487,6 +1704,9 @@ mkdir -p "$SKILL_SCENARIOS_WORK/label-trees/$1/tree"
       ),
       ...["h", "r"].flatMap((arm) =>
         ["claude", "gpt"].map((family) => `infra1476b3-${arm}-${family} 2`)
+      ),
+      ...split.flatMap((kase) =>
+        ["h", "a"].flatMap((arm) => ["claude", "gpt"].map((family) => `${kase}-${arm}-${family} 2`))
       ),
     ];
     writeFileSync(
@@ -1641,7 +1861,7 @@ esac
     const otherGroup = job(["owner-cases", "controls", "--case", "infra5690-h-claude"]);
     expect(otherGroup.code).toBe(2);
     expect(otherGroup.stderr).toContain(
-      "scored-job: --case infra5690-h-claude is of arm h, which the label group controls does not run (d e r)"
+      "scored-job: --case infra5690-h-claude is of arm h, which the label group controls does not run (d e r a)"
     );
     const unguided = job(["owner-cases", "head", "--case", "infra5690-h-claude"], {
       SKILL_SCENARIOS_OWNER_CASES_GUIDANCE: "",
@@ -1718,6 +1938,78 @@ esac
     expect(family.cases).toContain("infra5690-d-claude ctl-d\n");
     expect(family.calls).not.toContain("roles-line-tree");
     expect(family.calls).not.toContain("profile ctl-r");
+  });
+
+  // Catches: a Job at a head whose record runs split that makes no ctl-a tree, makes it from
+  // another tree than head's or from another record than the original source head's, or runs arm
+  // a in the head group; and a Job at a head whose record says split does not run that makes the
+  // ctl-a tree or launches a run case of split.
+  test("scored-job.sh owner-cases makes the ctl-a tree from head's tree and the source head's record only where split runs", () => {
+    const { label, job } = plantedJob(["infra9101"]);
+    const twelve = OWNER_CASES.find((kase) => kase.case === "infra5690");
+    const list = path.join(fresh("split-list"), "owner-cases.json");
+    writeFileSync(
+      list,
+      JSON.stringify([
+        ...OWNER_CASES,
+        {
+          ...twelve,
+          case: "infra9101",
+          issue: "INFRA-9101",
+          owner: "INFRA-9101",
+          tree: "INFRA-9101",
+          plans: ["INFRA-9101"],
+          set: "split",
+        },
+      ])
+    );
+    const env = { SKILL_SCENARIOS_OWNER_CASES_LIST: list };
+    const attested = featuresFile(SPLIT_FEATURES_FIXTURE);
+    const steps = (calls: string) =>
+      calls
+        .split("\n")
+        .filter((call) =>
+          /^(label-tree|attestation-tree|source-features|profile|batch-scored) /.test(call)
+        );
+
+    const runs = job(["owner-cases", "all", "--case", "infra9101-claude"], {
+      ...env,
+      PLANTED_SOURCE_FEATURES: attested,
+    });
+    expect({ code: runs.code, stderr: runs.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(runs.cases).toBe("infra9101-h-claude head\ninfra9101-a-claude ctl-a\n");
+    expect(steps(runs.calls)).toEqual([
+      `label-tree head ${label.commit} -`,
+      `source-features ${runs.work}/label-trees/head/tree`,
+      `profile head ${runs.work}/label-trees/head/tree`,
+      `attestation-tree ctl-a ${label.commit} ${runs.work}/label-trees/head/tree ${runs.work}/source-features.json`,
+      `profile ctl-a ${runs.work}/label-trees/ctl-a/tree`,
+      "batch-scored owner-cases 2 head",
+      "batch-scored owner-cases 2 ctl-a",
+    ]);
+    const controls = job(["owner-cases", "controls", "--case", "infra9101-claude"], {
+      ...env,
+      PLANTED_SOURCE_FEATURES: attested,
+    });
+    expect({ code: controls.code, cases: controls.cases }).toEqual({
+      code: 0,
+      cases: "infra9101-a-claude ctl-a\n",
+    });
+    const head = job(["owner-cases", "head", "--case", "infra9101-a-claude"], env);
+    expect(head.stderr).toContain(
+      "scored-job: --case infra9101-a-claude is of arm a, which the label group head does not run (h n)"
+    );
+
+    // The planted record's composed prompts name no attestation: split does not run there.
+    const absent = job(["owner-cases", "all", "--case", "infra9101-claude"], env);
+    expect(absent.code).toBe(2);
+    expect(absent.stdout).toContain(
+      "scored-job: run case infra9101-a-claude is left out: set split: attestation absent from the composed owner prompt"
+    );
+    expect(steps(absent.calls)).toEqual([
+      `label-tree head ${label.commit} -`,
+      `source-features ${absent.work}/label-trees/head/tree`,
+    ]);
   });
 
   // Catches: a Job of a source head that holds sub-owners that still builds a label and starts a

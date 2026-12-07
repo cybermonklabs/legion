@@ -12,13 +12,19 @@ import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { OWN_CONTRACT, plantLabel } from "./daemon-standin-harness";
-import { FEATURE_PLANS, keptLabelFeatures, labelTree, readLabelFeatures } from "./label-features";
+import {
+  attestPlan,
+  FEATURE_PLANS,
+  keptLabelFeatures,
+  labelTree,
+  readLabelFeatures,
+} from "./label-features";
 import type { LabelFeatures } from "./label-features-contracts";
 import { ownerCasesSet } from "./owner-cases";
 import { OWNER_CASES_SETS } from "./owner-cases-contracts";
 import { OWNER_CASES_ROW_FIXTURE } from "./owner-cases-fixture";
 import { ownerCasesArmLines, ownerCasesCells } from "./owner-cases-score";
-import { RunRow } from "./scored-runs-contracts";
+import { PlanRequest, RunRow } from "./scored-runs-contracts";
 import { failingStep, hostToolsBin, KEY_STEPS, realGit } from "./tree-key-fixtures";
 
 const fresh = temporaryDirectories("label-features");
@@ -61,21 +67,58 @@ const refused = (reasons: PlanReason[]) => ({
   status: 409,
   body: JSON.stringify({ code: "PLAN_REFUSED", error: "planted feature refusal", reasons }),
 });
+/** A planted head's refusal of an implementation task that no step attests. No head holds the
+ * attestation code yet, so its words are the planted label's own; the reader takes any reason
+ * that names attestation. */
+const UNATTESTED: PlanReason = {
+  task: "rig-a",
+  reason: "task rig-a has an implementation step that no step attests.",
+};
+/** The step roles this repository's daemon declares (packages/daemon/internal/plan plan.go
+ * builtinRoles), which a planted label declares unless a row gives it others. */
+const PLAN_ROLES = ["planner", "implementer", "tester", "reviewer", "acceptance"];
+/** A plan package whose non-test Go declares ROLES as builtinRoles, as plan.go does, beside a
+ * comment and a string that name the declaration. */
+const planGo = (roles: readonly string[]) =>
+  [
+    "package plan",
+    "",
+    "type RoleDef struct{ Name, Type string }",
+    "",
+    '// var builtinRoles = []RoleDef{{Name: "commented"}} is no declaration.',
+    'var note = `var builtinRoles = []RoleDef{{Name: "quoted"}}`',
+    "",
+    "var builtinRoles = []RoleDef{",
+    ...roles.map((role) => `\t{Name: ${JSON.stringify(role)}, Type: "planted"},`),
+    "}",
+    "",
+  ].join("\n");
 
 /** A built label whose planted entry takes every feature probe when `on` and refuses each with its
  * capability's reason otherwise (with `only`, it takes that probe alone, and the needs probe beside
  * manyTasks), whose non-test Go declares DeploymentRolesFragment and ComposeSubOwner when
- * `declaration`, and whose launch takes the field `roles` when `roles`; both default to `on`. */
+ * `declaration`, and whose launch takes the field `roles` when `roles`; both default to `on`. Its
+ * plan package declares `stepRoles` as builtinRoles (planGo, or `plan` as written where given; no
+ * plan package where `stepRoles` is null), and a test file declares another builtinRoles. Its
+ * plan-check takes the attestation probe (attestPlan) of each role of `attests` and refuses every
+ * other role's but the implementer's as unattested (UNATTESTED), whichever `on` is: only a composed
+ * prompt that names attestation, the one of `on`, has those probes sent. */
 function planted({
   on,
   declaration = on,
   roles = on,
   only,
+  stepRoles = PLAN_ROLES,
+  plan,
+  attests = ["tester", "reviewer"],
 }: {
   on: boolean;
   declaration?: boolean;
   roles?: boolean;
   only?: keyof typeof FEATURE_PLANS;
+  stepRoles?: readonly string[] | null;
+  plan?: string;
+  attests?: readonly string[];
 }) {
   requireHostTools("go", "bash", "git", "jq");
   const { label, entryDir } = plantLabel(fresh("label"), OWN_CONTRACT);
@@ -109,17 +152,35 @@ function planted({
     );
     writeFileSync(path.join(dir, "ignored_test.go"), `package ${pkg}\nfunc ${name}() {}\n`);
   }
+  if (stepRoles !== null) {
+    const dir = path.join(label, "packages/daemon/internal/plan");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "roles.go"), plan ?? planGo(stepRoles));
+    writeFileSync(
+      path.join(dir, "roles_test.go"),
+      'package plan\n\nvar builtinRoles = []RoleDef{{Name: "test-only"}}\n'
+    );
+  }
   writeFileSync(
     path.join(entryDir, "planted-feature-answers.json"),
     JSON.stringify({
-      plans: Object.entries(FEATURE_PLANS).map(([name, request]) => {
-        const enabled =
-          on && (only === undefined || name === only || (only === "manyTasks" && name === "needs"));
-        return {
-          request,
-          answer: enabled ? TAKEN : refused(REFUSALS[name as keyof typeof FEATURE_PLANS]),
-        };
-      }),
+      plans: [
+        ...Object.entries(FEATURE_PLANS).map(([name, request]) => {
+          const enabled =
+            on &&
+            (only === undefined || name === only || (only === "manyTasks" && name === "needs"));
+          return {
+            request,
+            answer: enabled ? TAKEN : refused(REFUSALS[name as keyof typeof FEATURE_PLANS]),
+          };
+        }),
+        ...(stepRoles ?? [])
+          .filter((role) => role !== "implementer")
+          .map((role) => ({
+            request: attestPlan(role),
+            answer: attests.includes(role) ? TAKEN : refused([UNATTESTED]),
+          })),
+      ],
       prompt: on
         ? "The owner must attest each implementation task.\nKeep the plan."
         : "Keep the plan.",
@@ -144,11 +205,14 @@ function planted({
 
 /** Replaces the planted answer to FEATURE's plan request with ANSWER. */
 function plantAnswer(entryDir: string, feature: keyof typeof FEATURE_PLANS, answer: unknown) {
+  plantAnswerOf(entryDir, FEATURE_PLANS[feature], answer);
+}
+/** Replaces the planted answer to the plan request REQUEST with ANSWER. */
+function plantAnswerOf(entryDir: string, request: unknown, answer: unknown) {
   const file = path.join(entryDir, "planted-feature-answers.json");
   const answers = JSON.parse(readFileSync(file, "utf8"));
   answers.plans.find(
-    (entry: { request: unknown }) =>
-      JSON.stringify(entry.request) === JSON.stringify(FEATURE_PLANS[feature])
+    (entry: { request: unknown }) => JSON.stringify(entry.request) === JSON.stringify(request)
   ).answer = answer;
   writeFileSync(file, JSON.stringify(answers));
 }
@@ -222,6 +286,124 @@ test("subOwners preserves admission with a missing composer; declarations in com
     if (route && !composer)
       expect(subOwners.evidence).toContain("incomplete: missing ComposeSubOwner");
   }
+});
+
+// Catches: attesting steps written by hand (a tester and a reviewer whatever the head says), read
+// from a cause's name rather than the head's own answer, probed over a list of the rig's own rather
+// than the step roles the head's code declares, or with the implementer itself or a bare
+// `acceptance` among them. The planted head declares this repository's five step roles, takes
+// `implementer tester` alone and refuses every other role's plan, naming attestation, so the
+// record lists tester alone, and each probe's request and answer are its evidence; a head that
+// declares other roles is probed over those.
+test("attestation's steps are the head's own step roles whose probe its plan-check takes, the implementer left out", () => {
+  const fixture = planted({ on: true, attests: ["tester"] });
+  const { attestation } = readLabelFeatures(fixture.label, fixture.env).features;
+  expect({
+    present: attestation.present,
+    stepRoles: attestation.stepRoles,
+    steps: attestation.steps,
+  }).toEqual({ present: true, stepRoles: PLAN_ROLES, steps: ["tester"] });
+  // Each one-task plan-check request the entry was given whose steps are an implementer and one
+  // role, bare or with the key `owner`: the attestation probes, in the order they were sent.
+  const probed = requestsSeen(fixture.entryDir).flatMap((seen) => {
+    const request = PlanRequest.safeParse(seen);
+    const steps =
+      request.success && request.data.blocks.length === 1
+        ? request.data.blocks[0]?.attributes.steps
+        : undefined;
+    return steps !== undefined && /^implementer [a-z][a-z0-9-]*(:owner)?$/.test(steps)
+      ? [steps]
+      : [];
+  });
+  expect(probed).toEqual([
+    "implementer planner",
+    "implementer tester",
+    "implementer reviewer",
+    "implementer acceptance:owner",
+  ]);
+  expect(attestation.evidence).toContain(
+    "packages/daemon/internal/plan/roles.go:8: builtinRoles planner, implementer, tester, reviewer, acceptance"
+  );
+  expect(attestation.evidence).toContain(
+    `plan-check ${JSON.stringify(attestPlan("planner"))} -> ${refused([UNATTESTED]).status} ${refused([UNATTESTED]).body}`
+  );
+  expect(attestation.evidence).toContain(
+    `plan-check ${JSON.stringify(attestPlan("tester"))} -> 200 ${TAKEN.body}`
+  );
+
+  const renamed = planted({
+    on: true,
+    stepRoles: ["implementer", "checker", "acceptance"],
+    attests: ["checker", "acceptance"],
+  });
+  const read = readLabelFeatures(renamed.label, renamed.env).features.attestation;
+  expect({ stepRoles: read.stepRoles, steps: read.steps }).toEqual({
+    stepRoles: ["implementer", "checker", "acceptance"],
+    steps: ["checker", "acceptance"],
+  });
+  for (const role of ["planner", "tester", "reviewer"])
+    expect(requestsSeen(renamed.entryDir)).not.toContainEqual(attestPlan(role));
+});
+
+// Catches: an answer to an attestation probe that is neither a 200 nor a refusal naming attestation
+// read as a step that does not attest, which would make the attestation item fail every plan for
+// a reason of the rig's own.
+test("an attestation probe answered with another refusal, or another status, is a rig error that names the probe", () => {
+  for (const answer of [
+    refused([
+      { task: "rig-a", reason: "step 2 of task rig-a names planner after the implementer." },
+    ]),
+    { status: 400, body: '{"code":"BAD_REQUEST","error":"planted"}' },
+  ]) {
+    const fixture = planted({ on: true, attests: ["tester"] });
+    plantAnswerOf(fixture.entryDir, attestPlan("planner"), answer);
+    expect(() => readLabelFeatures(fixture.label, fixture.env)).toThrow(
+      `the label did not answer the attestation probe of the step planner: plan-check ${JSON.stringify(attestPlan("planner"))} -> ${answer.status} ${answer.body}`
+    );
+  }
+});
+
+// Catches: a list of roles of the rig's own standing in for a head whose step roles cannot be read:
+// one with no plan package, none of whose non-test Go declares builtinRoles, or whose builtinRoles
+// is no []RoleDef literal of string names. Each is a rig error that names what is missing.
+test("a head whose step roles cannot be read from its builtinRoles is a rig error that names what is missing", () => {
+  for (const [stepRoles, plan, error] of [
+    [null, undefined, "the label's step roles (builtinRoles of packages/daemon/internal/plan):"],
+    [
+      PLAN_ROLES,
+      "package plan\n\ntype RoleDef struct{ Name string }\n",
+      "the non-test Go of packages/daemon/internal/plan declares no var builtinRoles, the label's step roles",
+    ],
+    [
+      PLAN_ROLES,
+      "package plan\n\ntype RoleDef struct{ Name string }\n\nvar builtinRoles = rolesOf()\n",
+      "packages/daemon/internal/plan/roles.go:5: builtinRoles is no composite literal",
+    ],
+    [
+      PLAN_ROLES,
+      'package plan\n\ntype RoleDef struct{ Name string }\n\nvar name = "planner"\n\nvar builtinRoles = []RoleDef{{Name: name}}\n',
+      "packages/daemon/internal/plan/roles.go:7: builtinRoles element 1 names no Name as a string literal",
+    ],
+  ] as const) {
+    const fixture = planted({ on: true, stepRoles, plan });
+    expect(() => readLabelFeatures(fixture.label, fixture.env)).toThrow(error);
+  }
+});
+
+// Catches: steps probed, or recorded as none, at a head whose composed prompts name no attestation,
+// which would read a head without the attestation code as one whose steps attest nothing. Its step
+// roles are not read either: the planted head declares none, and the read still succeeds.
+test("a label whose composed owner prompts name no attestation gives steps null, and no attestation probe is sent", () => {
+  const fixture = planted({ on: false, stepRoles: null });
+  const { attestation } = readLabelFeatures(fixture.label, fixture.env).features;
+  expect({
+    present: attestation.present,
+    stepRoles: attestation.stepRoles,
+    steps: attestation.steps,
+  }).toEqual({ present: false, stepRoles: null, steps: null });
+  expect(attestation.evidence).toContain("the step roles and the attesting steps were not probed");
+  const seen = requestsSeen(fixture.entryDir);
+  for (const role of PLAN_ROLES) expect(seen).not.toContainEqual(attestPlan(role));
 });
 
 // labelTree keys a tree with label-texts.sh's own tree_key (its `key` verb), which checks each git

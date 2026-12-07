@@ -1,5 +1,8 @@
 #!/usr/bin/env bun
-/** Reads a built label through its own entry; only the two declaration questions use go/ast.
+/** Reads a built label through its own entry; only the declaration questions use go/ast.
+ * Where the composed owner prompts name attestation, it also reads the step roles the label's
+ * daemon declares (label-features.go -step-roles) and asks its plan-check which of them attest an
+ * implementation task as the step after it (attestPlan).
  * `label-features.ts <checkout> <cache>` prints the cached LabelFeatures file's absolute path.
  * The caller builds label-texts.sh first and supplies RIG_TEXTS_BIN. No case starts here. */
 import {
@@ -15,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { parsedJson } from "./json-text";
-import { LabelFeatures } from "./label-features-contracts";
+import { LabelFeatures, stepRole } from "./label-features-contracts";
 import type { Environment } from "./rebuild";
 import { LaunchAnswer, LaunchRequest, PlanAnswer, PlanRequest } from "./scored-runs-contracts";
 
@@ -54,6 +57,39 @@ export const FEATURE_PLANS = {
     blocks: [{ ...task("rig-a"), attributes: { owner: "architect" } }],
   }),
 };
+/** The key a step role takes in the attestation probe's step word: acceptance's, the one key this
+ * release carries out for that role (packages/daemon's plan/validate.go stepReasons refuses
+ * acceptance with no key, and plan.go's movesBack walks it as `acceptance:owner`), the word the
+ * project's default steps use. Every other role is probed by its bare name. */
+const ROLE_KEYS: Readonly<Record<string, string>> = { acceptance: "owner" };
+/** Where the composed owner prompts name attestation: for ROLE, a step role the head declares (not
+ * the implementer), a supported one-task plan whose steps are `implementer <role>`, with ROLE's key
+ * where ROLE_KEYS gives one, which differs from the others only in the step after the
+ * implementer's. The head's plan-check takes it where that step attests the implementation step,
+ * and refuses it, naming attestation, where it does not. */
+export function attestPlan(role: string): PlanRequest {
+  const key = ROLE_KEYS[role];
+  return PlanRequest.parse({
+    artifactId: ARTIFACT,
+    version: 2,
+    latestVersion: 2,
+    blocks: [
+      task("rig-a", { steps: `implementer ${key === undefined ? role : `${role}:${key}`}` }),
+    ],
+  });
+}
+/** The step roles the head's daemon declares, as label-features.go -step-roles reads them from its
+ * plan package's builtinRoles: where, and each role's name in their order. */
+const StepRoles = z.strictObject({
+  file: z.string(),
+  line: z.number().int().positive(),
+  names: z.array(stepRole).min(1),
+});
+/** A refusal of a plan by the head's plan-check: its 409's body. */
+const PlanRefusal = z.object({
+  code: z.literal("PLAN_REFUSED"),
+  reasons: z.array(z.object({ reason: z.string() })).min(1),
+});
 
 /** The reason with which plan.Supported refuses each probed capability, as packages/daemon's
  * plan/validate.go writes it (stepReasons' stepKey, Supported's manyTasks, taskReasons' taskNeeds
@@ -111,21 +147,24 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         answer,
       };
     };
-    const plan = (feature: keyof typeof FEATURE_PLANS) => {
-      const request = FEATURE_PLANS[feature];
+    /** The head's plan-check of REQUEST: whether it takes it, the reasons of its refusal (none
+     * where it answers anything but a 409 PLAN_REFUSED), and the evidence, the request and the
+     * answer. */
+    const planCheck = (request: PlanRequest) => {
       const got = entry("plan-check", request);
       if (got.status !== 0)
         throw new Error(`label-texts.sh plan-check exited ${got.status}: ${got.log}`);
       const answer = PlanAnswer.parse(JSON.parse(readFileSync(got.answer, "utf8")));
-      const evidence = `plan-check ${JSON.stringify(request)} -> ${answer.status} ${answer.body}`;
-      if (answer.status === 200) return { present: true, evidence };
-      const refusal = z
-        .object({
-          code: z.literal("PLAN_REFUSED"),
-          reasons: z.array(z.object({ reason: z.string() })).min(1),
-        })
-        .safeParse(answer.status === 409 ? parsedJson(answer.body) : null);
-      const reasons = refusal.success ? refusal.data.reasons.map(({ reason }) => reason) : [];
+      const refusal = PlanRefusal.safeParse(answer.status === 409 ? parsedJson(answer.body) : null);
+      return {
+        taken: answer.status === 200,
+        reasons: refusal.success ? refusal.data.reasons.map(({ reason }) => reason) : [],
+        evidence: `plan-check ${JSON.stringify(request)} -> ${answer.status} ${answer.body}`,
+      };
+    };
+    const plan = (feature: keyof typeof FEATURE_PLANS) => {
+      const { taken, reasons, evidence } = planCheck(FEATURE_PLANS[feature]);
+      if (taken) return { present: true, evidence };
       if (reasons.some((reason) => CAPABILITY_REFUSALS[feature].test(reason)))
         return { present: false, evidence };
       // Supported names every reason that applies, so an explicit task-count refusal ends above.
@@ -139,6 +178,18 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
           evidence: `${evidence}; the task count is taken: only the limits on independent tasks refuse this probe`,
         };
       throw new Error(`the label did not answer the ${feature} capability probe: ${evidence}`);
+    };
+    /** Whether the head's plan-check takes ROLE's step after an implementer's as attesting it
+     * (attestPlan): a 200 says it does, and a refusal one of whose reasons names attestation says
+     * it does not. */
+    const attests = (role: string) => {
+      const { taken, reasons, evidence } = planCheck(attestPlan(role));
+      if (taken) return { role, attests: true, evidence };
+      if (reasons.some((reason) => /\battest/i.test(reason)))
+        return { role, attests: false, evidence };
+      throw new Error(
+        `the label did not answer the attestation probe of the step ${role}: ${evidence}`
+      );
     };
     const declarations = z
       .record(
@@ -207,6 +258,28 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         )
       ),
     ];
+    // Which steps attest is probed only where the composed prompts name attestation at all, over
+    // the step roles the head's own code declares, the implementer itself left out. A head whose
+    // roles cannot be read fails the read, naming what is missing.
+    const stepRoles =
+      sentences.length === 0
+        ? undefined
+        : StepRoles.parse(
+            JSON.parse(
+              command(
+                label,
+                [
+                  "go",
+                  "run",
+                  path.join(import.meta.dir, "label-features.go"),
+                  "-step-roles",
+                  label,
+                ],
+                env
+              )
+            )
+          );
+    const attesting = stepRoles?.names.filter((role) => role !== "implementer").map(attests);
     const roles = declared("daemon", "DeploymentRolesFragment");
     const offered = entry("launch", { ...request, roles: [] });
     let launchable = false;
@@ -252,7 +325,13 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         attestation: {
           present: sentences.length > 0,
           sentences,
-          evidence: `launch root and child architect -> exit 0; ${sentences.length === 0 ? "no sentence matches /\\battest/i" : sentences.join(" | ")}`,
+          stepRoles: stepRoles?.names ?? null,
+          steps: attesting?.filter((probe) => probe.attests).map((probe) => probe.role) ?? null,
+          evidence: `launch root and child architect -> exit 0; ${
+            stepRoles === undefined || attesting === undefined
+              ? "no sentence matches /\\battest/i; the step roles and the attesting steps were not probed"
+              : `${sentences.join(" | ")}; ${stepRoles.file}:${stepRoles.line}: builtinRoles ${stepRoles.names.join(", ")}; ${attesting.map((probe) => probe.evidence).join("; ")}`
+          }`,
         },
       },
     });

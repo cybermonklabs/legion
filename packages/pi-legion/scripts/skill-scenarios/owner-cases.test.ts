@@ -160,7 +160,7 @@ describe("the cases", () => {
     }
     const unknown = run(["question", "x"]);
     expect(unknown.exitCode).toBe(1);
-    expect(unknown.stderr.toString()).toContain('"x" is no arm; the arms are h, n, d, e, r');
+    expect(unknown.stderr.toString()).toContain('"x" is no arm; the arms are h, n, d, e, r, a');
     expect(run(["arm", "r"]).stdout.toString()).toBe("ctl-r yes no\n");
   });
 
@@ -198,6 +198,58 @@ describe("the cases", () => {
     );
     expect(unrun(LABEL_FEATURES_FIXTURE, "absent.json").trim().split("\n")).toHaveLength(20);
     expect(unrun(ROLES_FEATURES_FIXTURE, "launched.json")).toBe("");
+  });
+
+  // Catches: arm a run on a case of a set other than split, or split run in another arm than H and
+  // A, or a number of runs other than the check's 24 an arm over its six cases; and A, a control
+  // that is not (H), asked the question or left without the guidance.
+  test("`cases` gives each case of split h and a twice on each family, 24 runs an arm over six cases, and a takes no other set", () => {
+    const twelve = OWNER_CASES.find((kase) => kase.case === "infra5690");
+    const split = [1, 2, 3, 4, 5, 6].map((n) =>
+      OwnerCase.parse({
+        ...twelve,
+        case: `infra910${n}`,
+        issue: `INFRA-910${n}`,
+        owner: `INFRA-910${n}`,
+        tree: `INFRA-910${n}`,
+        plans: [`INFRA-910${n}`],
+        kind: "root",
+        set: "split",
+      })
+    );
+    const list = path.join(fresh(), "owner-cases-split.json");
+    writeFileSync(list, JSON.stringify([...OWNER_CASES, ...split]));
+    const listed = run(["cases"], { SKILL_SCENARIOS_OWNER_CASES_LIST: list });
+    expect(listed.exitCode).toBe(0);
+    const lines = listed.stdout.toString().trim().split("\n");
+    const armOf = (line: string) => line.split(" ")[0]?.split("-")[1];
+    const ofSplit = lines.filter((line) => /^infra910\d-/.test(line));
+    expect(ofSplit.slice(0, 4)).toEqual([
+      "infra9101-h-claude 2",
+      "infra9101-h-gpt 2",
+      "infra9101-a-claude 2",
+      "infra9101-a-gpt 2",
+    ]);
+    const runs = (arm: string) =>
+      ofSplit
+        .filter((line) => armOf(line) === arm)
+        .reduce((sum, line) => sum + Number(line.split(" ")[1]), 0);
+    expect([runs("h"), runs("a"), ofSplit.length]).toEqual([24, 24, 24]);
+    expect(lines.filter((line) => armOf(line) === "a")).toEqual(
+      ofSplit.filter((line) => armOf(line) === "a")
+    );
+    expect(() => parseOwnerCasesCase("infra5690-a-claude")).toThrow(
+      "arm a takes no run of infra5690, a case of the set twelve"
+    );
+    expect(run(["arm", "a"]).stdout.toString()).toBe("ctl-a yes no\n");
+    expect(run(["question", "a"]).stdout.toString()).toBe("");
+    expect(ARMS.a).toEqual({
+      label: "ctl-a",
+      guidance: true,
+      question: false,
+      runs: { twelve: 0, b2: 0, b3: 0, split: 2 },
+      controls: [],
+    });
   });
 });
 

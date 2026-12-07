@@ -38,7 +38,10 @@ export const LABEL_FEATURES_FIXTURE = {
     attestation: {
       present: false,
       sentences: [],
-      evidence: "planted launch: no attestation sentence",
+      stepRoles: null,
+      steps: null,
+      evidence:
+        "planted launch: no attestation sentence; the step roles and the attesting steps were not probed",
     },
   },
 };
@@ -85,6 +88,29 @@ export const SUB_OWNERS_FEATURES_FIXTURE = {
       ...LABEL_FEATURES_FIXTURE.features.subOwners,
       present: true,
       plan: { present: true, evidence: "planted plan-check: 200 owner" },
+    },
+  },
+};
+
+/** A planted label record whose composed owner prompt names attestation, whose plan-check takes a
+ * tester's and a reviewer's step as attesting an implementation task, and which takes several
+ * tasks and `needs`: the record of a source head at which split runs (owner-cases.ts
+ * ownerCasesSet). */
+export const SPLIT_FEATURES_FIXTURE = {
+  ...LABEL_FEATURES_FIXTURE,
+  features: {
+    ...LABEL_FEATURES_FIXTURE.features,
+    manyTasks: {
+      present: true,
+      evidence: "planted plan-check: 200 two tasks",
+      needs: { present: true, evidence: "planted plan-check: 200 needs" },
+    },
+    attestation: {
+      present: true,
+      sentences: ["Give each implementation task a step that attests it."],
+      stepRoles: ["planner", "implementer", "tester", "reviewer", "acceptance"],
+      steps: ["tester", "reviewer"],
+      evidence: "planted launch and plan-check: tester and reviewer attest",
     },
   },
 };
