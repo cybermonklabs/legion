@@ -3294,9 +3294,16 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
 
 - `20261206113010_owner_lookups_issue_candidates` adds `dispatch_issues_naming_parent` and `dispatch_issues_naming_blocker`, the candidate reads of an issue at a cut (`asof.IssuesNamingParent`, `asof.IssuesNamingBlocker`) through `main`'s `events_issue_parent` and `events_issue_blocked_by`, which the request role cannot read by `->>` or `->`.
   Each reads its index by the issue's key and the cut as the owner, applies `events`' own policy to each event, and answers issue keys alone, which the statement reads under row security.
+  The blocked-by lookup casts its containment argument to `text`, so its body can be planned without the function signature's parameter types too.
   The migration changes only the catalog, so its census answers `0`.
 
-- `20261206113100_dispatch_app_role`, the role above, last: it sorts after `main`'s `20261206113015_pull_request_window_facts_conflicting_head`, so its grants and its revokes see every table and function the set makes.
+- `20261206113020_owner_lookups_document_retirements` adds the read-only owner lookups `dispatch_artifact_first_retirement` and `dispatch_artifact_retirement_at` for the artifact and retirement shadows.
+  Each takes the id and `issue_key` of a document read under the viewer's row security, and reads only that document's `document.retired` events on its owner: by `issue_key` for an issue's document, or by `artifact_id` for a project document.
+  The first returns the role before the first retirement; the second returns the latest retirement's time and payload at the cut.
+  Both keep the order and limit inside each owner arm and above their union, including the first lookup's bound of two owner events in the long-history test, and force a generic plan as the other per-row lookups do.
+  The migration changes only the catalog, so its census answers `0`; it expands the schema and sorts before the role migration, which stays last.
+
+- `20261206113100_dispatch_app_role`, the role above, last: it sorts after `main`'s `20261206113015_pull_request_window_facts_conflicting_head` and the owner lookups above, so its grants and its revokes see every table and function the set makes.
 
 A migration added from now on is named `<UTC timestamp>_<name>.up.sql`, the timestamp the moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`), with its census as `<same timestamp>_<name>.census.sql`.
 The numbered versions are the sequence the set grew up with;

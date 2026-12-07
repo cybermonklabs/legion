@@ -226,12 +226,14 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			statement: `select a.id, a.role from artifacts a where a.issue_key = $1`,
 			arguments: []any{"IDX-10"},
 			index:     explaintest.AnyIndex,
+			lookup:    "dispatch_artifact_first_retirement", lookupArguments: []any{md5UUID("notes-10"), "IDX-10"},
 		},
 		{
 			// A project document's is read through events_artifact_id_seq_key.
 			name:      "the role of a project document retired after the cut",
 			statement: `select a.id, a.role from artifacts a where a.id = md5('handbook-1')::uuid`,
 			index:     explaintest.AnyIndex,
+			lookup:    "dispatch_artifact_first_retirement", lookupArguments: []any{md5UUID("handbook-1"), nil},
 		},
 	} {
 		t.Run(read.name, func(t *testing.T) {
@@ -248,7 +250,11 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 				if !strings.Contains(string(plan), `"Function Name": "`+read.lookup+`"`) {
 					t.Fatalf("%s at a cut, under the request role, calls no %s, the owner lookup that reads %s:\n%s", read.name, read.lookup, read.index, plan)
 				}
-				keys.RequireIndexKeyed(t, lookupBodyPlan(t, w, read.lookup, read.lookupArguments...), read.index, read.name+" at a cut, in "+read.lookup, rule)
+				bodyPlan := lookupBodyPlan(t, w, read.lookup, read.lookupArguments...)
+				keys.RequireIndexKeyed(t, bodyPlan, read.index, read.name+" at a cut, in "+read.lookup, rule)
+				if read.index == explaintest.AnyIndex && explaintest.SeqScansRelation(t, bodyPlan, "events") {
+					t.Errorf("%s at a cut scans events whole in %s:\n%s", read.name, read.lookup, bodyPlan)
+				}
 				return
 			}
 			keys.RequireIndexKeyed(t, plan, read.index, read.name+" at a cut, under the request role", rule)
@@ -260,22 +266,30 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 
 	// The retirement at the cut of a document retired before the cut and again after it: the
 	// shadow answers the first retirement's time and version mark, which it reads from that
-	// retirement's document.retired event, and that read runs, keyed by the document's owner: an
-	// issue's document's events by issue_key, a project document's by artifact_id.
+	// retirement's document.retired event through its owner lookup, and that read runs, keyed by
+	// the document's owner: an issue's events by issue_key, a project document's by artifact_id.
 	eventIndexes := indexesOf(t, w, "events")
+	retirementAtBody, _ := lookupBody(t, w, "dispatch_artifact_retirement_at")
+	firstRetirementBody, _ := lookupBody(t, w, "dispatch_artifact_first_retirement")
+	ctx := context.Background()
+	ownerTx, err := w.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the owner lookup plans' transaction: %v", err)
+	}
+	defer ownerTx.Rollback(ctx)
 	for _, retired := range []struct {
 		name, document string
 		// first is the first retirement's time, and owner the first key column of the events
 		// index the read probes.
-		first time.Time
-		owner string
+		first        time.Time
+		owner        string
+		issueLiteral string
 	}{
-		{"an issue's document", "notes-20", when(t, "2026-11-01T00:40:01Z"), "issue_key"},
-		{"a project document", "handbook-2", when(t, "2026-11-01T00:31:01Z"), "artifact_id"},
+		{"an issue's document", "notes-20", when(t, "2026-11-01T00:40:01Z"), "issue_key", "'IDX-20'"},
+		{"a project document", "handbook-2", when(t, "2026-11-01T00:31:01Z"), "artifact_id", "null"},
 	} {
 		name := "the retirement at the cut of " + retired.name + " retired again after it"
 		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
 			statement := `select r.last_retired_at, coalesce(r.versions_through::text, 'null') from artifact_retirements r where r.artifact_id = md5($1)::uuid`
 			bound, err := asof.Bind(statement, cut)
 			if err != nil {
@@ -283,14 +297,26 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			}
 			var last time.Time
 			var mark string
-			if err := w.database.Pool.QueryRow(ctx, bound, retired.document).Scan(&last, &mark); err != nil {
+			if err := request.Pool.QueryRow(viewed, bound, retired.document).Scan(&last, &mark); err != nil {
 				t.Fatalf("read %s at the cut: %v", name, err)
 			}
 			if !last.Equal(retired.first) || mark != "1" {
 				t.Errorf("%s answers last_retired_at %v and versions_through %s, want the first retirement's, %v and 1", name, last, mark, retired.first)
 			}
-			plan, text := explaintest.AnalyzedPlan(t, ctx, w.database.Pool, bound, retired.document)
+			plan, text := explaintest.AnalyzedPlan(t, viewed, request.Pool, bound, retired.document)
+			if !strings.Contains(text, `"Function Name": "dispatch_artifact_retirement_at"`) {
+				t.Fatalf("%s calls no dispatch_artifact_retirement_at under the request role:\n%s", name, text)
+			}
 			keys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, name, explaintest.CondRequired)
+			plan = explaintest.AnalyzedGenericPlan(t, ctx, ownerTx, "retirement_at_body", retirementAtBody,
+				[]string{"uuid", "text", "timestamptz"},
+				[]string{"md5('" + retired.document + "')::uuid", retired.issueLiteral, "'" + cut.Time().Format(time.RFC3339Nano) + "'::timestamptz"},
+				"set local enable_seqscan = off")
+			text = string(plan)
+			keys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, name, explaintest.CondRequired)
+			if explaintest.SeqScansRelation(t, plan, "events") {
+				t.Errorf("%s scans events whole:\n%s", name, text)
+			}
 			if _, probed := ownerEventsRead(t, keys, eventIndexes, plan, retired.owner); !probed {
 				t.Errorf("%s runs no probe of an index of events keyed by %s:\n%s", name, retired.owner, text)
 			}
@@ -300,28 +326,39 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 	// The role at the cut of a document retired after it, whose owner holds 500 events after the
 	// retirement (seedLongHistory): the role read takes the owner's first document.retired event
 	// by seq, and stops there, so it reads at most roleReadBound rows of the owner's events: the
-	// owner's first event and the retirement, and none of the 500 after it.
-	for _, long := range []struct{ name, document, owner string }{
-		{"an issue's document", "long-notes", "issue_key"},
-		{"a project document", "long-handbook", "artifact_id"},
+	// owner's first event and the retirement, and none of the 500 after it. The request plan must
+	// call the lookup; its generic body plan runs as the owner, with actual rows counted below.
+	for _, long := range []struct{ name, document, owner, issueLiteral string }{
+		{"an issue's document", "long-notes", "issue_key", "'IDX-401'"},
+		{"a project document", "long-handbook", "artifact_id", "null"},
 	} {
 		name := "the role at the cut of " + long.name + " whose owner holds 500 events after its retirement"
 		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
 			statement := `select coalesce(a.role, 'null') from artifacts a where a.id = md5($1)::uuid`
 			bound, err := asof.Bind(statement, cut)
 			if err != nil {
 				t.Fatalf("Bind(%q): %v", statement, err)
 			}
 			var role string
-			if err := w.database.Pool.QueryRow(ctx, bound, long.document).Scan(&role); err != nil {
+			if err := request.Pool.QueryRow(viewed, bound, long.document).Scan(&role); err != nil {
 				t.Fatalf("read %s: %v", name, err)
 			}
 			if role != "plan" {
 				t.Errorf("%s answers %s, want plan, the role its retirement recorded", name, role)
 			}
-			plan, text := explaintest.AnalyzedPlan(t, ctx, w.database.Pool, bound, long.document)
+			plan, text := explaintest.AnalyzedPlan(t, viewed, request.Pool, bound, long.document)
+			if !strings.Contains(text, `"Function Name": "dispatch_artifact_first_retirement"`) {
+				t.Fatalf("%s calls no dispatch_artifact_first_retirement under the request role:\n%s", name, text)
+			}
 			keys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, name, explaintest.CondRequired)
+			plan = explaintest.AnalyzedGenericPlan(t, ctx, ownerTx, "first_retirement_body", firstRetirementBody,
+				[]string{"uuid", "text"}, []string{"md5('" + long.document + "')::uuid", long.issueLiteral},
+				"set local enable_seqscan = off")
+			text = string(plan)
+			keys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, name, explaintest.CondRequired)
+			if explaintest.SeqScansRelation(t, plan, "events") {
+				t.Errorf("%s scans events whole:\n%s", name, text)
+			}
 			read, probed := ownerEventsRead(t, keys, eventIndexes, plan, long.owner)
 			switch {
 			case !probed:
@@ -799,13 +836,14 @@ func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
 
 // ownerLookupBodies are the body of each owner-run function the migrations of the owner lookups
 // make (20261129182417_owner_lookups, 20261203222830_owner_lookups_item_index, which replaces
-// some of them, and 20261206113010_owner_lookups_issue_candidates), by name, each run of white
-// space one space: of a function a later migration replaces, the later body.
+// some of them, 20261206113010_owner_lookups_issue_candidates and
+// 20261206113020_owner_lookups_document_retirements), by name, each run of white space one space:
+// of a function a later migration replaces, the later body.
 func ownerLookupBodies(t *testing.T) map[string]string {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join("..", "store", "migrations", "*_owner_lookups*.up.sql"))
-	if err != nil || len(files) != 3 {
-		t.Fatalf("the migrations of the owner lookups: %v, %v; want three files", files, err)
+	if err != nil || len(files) != 4 {
+		t.Fatalf("the migrations of the owner lookups: %v, %v; want four files", files, err)
 	}
 	slices.Sort(files)
 	bodies := map[string]string{}
@@ -1026,6 +1064,17 @@ func planWithoutSequentialScans(t *testing.T, ctx context.Context, q interface {
 	return explaintest.OnePlan(t, raw)
 }
 
+// lookupBody reads the owner lookup's stored body and whether it forces a generic plan.
+func lookupBody(t *testing.T, w world, lookup string) (body string, generic bool) {
+	t.Helper()
+	if err := w.database.Pool.QueryRow(context.Background(), `
+		select p.prosrc, 'plan_cache_mode=force_generic_plan' = any(coalesce(p.proconfig, '{}'))
+		from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`, lookup).Scan(&body, &generic); err != nil {
+		t.Fatalf("read the body of %s: %v", lookup, err)
+	}
+	return body, generic
+}
+
 // lookupBodyPlan is the plan of the body of the owner-run function lookup, read from pg_proc, as
 // the function runs it: as its owner, with sequential scans off (planWithoutSequentialScans), and
 // under the plan_cache_mode the function sets (pg_proc.proconfig). A function that sets
@@ -1036,13 +1085,7 @@ func planWithoutSequentialScans(t *testing.T, ctx context.Context, q interface {
 func lookupBodyPlan(t *testing.T, w world, lookup string, arguments ...any) json.RawMessage {
 	t.Helper()
 	ctx := context.Background()
-	var body string
-	var generic bool
-	if err := w.database.Pool.QueryRow(ctx, `
-		select p.prosrc, 'plan_cache_mode=force_generic_plan' = any(coalesce(p.proconfig, '{}'))
-		from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`, lookup).Scan(&body, &generic); err != nil {
-		t.Fatalf("read the body of %s: %v", lookup, err)
-	}
+	body, generic := lookupBody(t, w, lookup)
 	if !generic {
 		return planWithoutSequentialScans(t, ctx, w.database.Pool, body, arguments...)
 	}
