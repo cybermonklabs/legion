@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -27,6 +28,9 @@ const (
 	historyCollisions  = ":::requirement{#history-v1-p2}\nReserved.\n:::\n\n:::requirement{#history-v1-p2-c1}\nReserved twice.\n:::\n\n:::requirement\nUnnamed.\n:::\n"
 	historyRepeatedIDs = ":::requirement{#history-v1-p2}\nOne.\n:::\n\n:::requirement{#history-v1-p2}\nTwo.\n:::\n\n:::requirement\nThree.\n:::\n"
 )
+
+// historyA1ID and historyA2ID are documents A1 and A2 as a LegacyVersion names them.
+var historyA1ID, historyA2ID = uuid.MustParse(historyA1), uuid.MustParse(historyA2)
 
 // legacyIdentity is what a test expects of one block of a source view: its path, its type, its
 // node id, its block id, and whether its saved id names more than one block.
@@ -81,7 +85,7 @@ func TestHistoricalMissingIDsAreVersionScopedAndCollisionSafe(t *testing.T) {
 		{path: "2", typ: "requirement", id: projected + "2", blockID: "history-v1-p2"},
 		{path: "2.0", typ: "paragraph", id: projected + "2.0", blockID: "history-v1-p2.0"},
 	}
-	a1 := LegacyVersion{ArtifactID: historyA1, Number: 1, RefKey: "HIST-1/spec", Markdown: historyA1Markdown}
+	a1 := LegacyVersion{ArtifactID: historyA1ID, Number: 1, RefKey: "HIST-1/spec", Markdown: historyA1Markdown}
 
 	t.Run("repeat", func(t *testing.T) {
 		t.Parallel()
@@ -91,11 +95,6 @@ func TestHistoricalMissingIDsAreVersionScopedAndCollisionSafe(t *testing.T) {
 		}
 		if again := buildLegacySource(t, a1); !reflect.DeepEqual(again, first) {
 			t.Fatalf("a second read of A1 version 1 = %+v, want the first, %+v", again, first)
-		}
-		upper := a1
-		upper.ArtifactID = strings.ToUpper(historyA1)
-		if read := buildLegacySource(t, upper); !reflect.DeepEqual(legacyIdentities(t, read), firstVersion) {
-			t.Fatalf("A1 named by its upper-case UUID = %+v, want the lower-case UUID's ids, %+v", legacyIdentities(t, read), firstVersion)
 		}
 	})
 
@@ -130,7 +129,7 @@ func TestHistoricalMissingIDsAreVersionScopedAndCollisionSafe(t *testing.T) {
 	t.Run("another document", func(t *testing.T) {
 		t.Parallel()
 		other := a1
-		other.ArtifactID, other.RefKey = historyA2, "HIST-2/plan-md"
+		other.ArtifactID, other.RefKey = historyA2ID, "HIST-2/plan-md"
 		got := legacyIdentities(t, buildLegacySource(t, other))
 		for index, identity := range got {
 			if identity.id == firstVersion[index].id {
@@ -146,7 +145,7 @@ func TestHistoricalMissingIDsAreVersionScopedAndCollisionSafe(t *testing.T) {
 		t.Parallel()
 		const document = "80720000-0000-4000-8000-000000000031"
 		const projected = "history:v1:" + document + ":1:p"
-		view := buildLegacySource(t, LegacyVersion{ArtifactID: document, Number: 1, RefKey: "HIST-11/spec", Markdown: historyCollisions})
+		view := buildLegacySource(t, LegacyVersion{ArtifactID: uuid.MustParse(document), Number: 1, RefKey: "HIST-11/spec", Markdown: historyCollisions})
 		want := []legacyIdentity{
 			{path: "0", typ: "requirement", id: "HIST-11/spec#history-v1-p2", blockID: "history-v1-p2"},
 			{path: "0.0", typ: "paragraph", id: projected + "0.0", blockID: "history-v1-p0.0"},
@@ -164,7 +163,7 @@ func TestHistoricalMissingIDsAreVersionScopedAndCollisionSafe(t *testing.T) {
 		t.Parallel()
 		const document = "80720000-0000-4000-8000-000000000032"
 		const projected = "history:v1:" + document + ":1:p"
-		view := buildLegacySource(t, LegacyVersion{ArtifactID: document, Number: 1, RefKey: "HIST-12/spec", Markdown: historyRepeatedIDs})
+		view := buildLegacySource(t, LegacyVersion{ArtifactID: uuid.MustParse(document), Number: 1, RefKey: "HIST-12/spec", Markdown: historyRepeatedIDs})
 		want := []legacyIdentity{
 			{path: "0", typ: "requirement", id: projected + "0", blockID: "history-v1-p2", repeated: true},
 			{path: "0.0", typ: "paragraph", id: projected + "0.0", blockID: "history-v1-p0.0"},
@@ -201,18 +200,17 @@ func TestHistoricalMissingIDsAreVersionScopedAndCollisionSafe(t *testing.T) {
 	t.Run("refused inputs", func(t *testing.T) {
 		t.Parallel()
 		for name, version := range map[string]LegacyVersion{
-			"no UUID":                       {ArtifactID: "HIST-1/spec", Number: 1, RefKey: "HIST-1/spec", Markdown: historyA1Markdown},
-			"version 0":                     {ArtifactID: historyA1, Number: 0, RefKey: "HIST-1/spec", Markdown: historyA1Markdown},
-			"no ref key":                    {ArtifactID: historyA1, Number: 1, Markdown: historyA1Markdown},
-			"a recovered id for a saved id": {ArtifactID: historyA1, Number: 1, RefKey: "HIST-1/spec", Markdown: historyA1Markdown, Recovered: map[string]string{"0": "r-two"}},
-			"a recovered id for no block":   {ArtifactID: historyA1, Number: 1, RefKey: "HIST-1/spec", Markdown: historyA1Markdown, Recovered: map[string]string{"9": "r-two"}},
-			"an empty recovered id":         {ArtifactID: historyA1, Number: 1, RefKey: "HIST-1/spec", Markdown: historyA1Markdown, Recovered: map[string]string{"1": ""}},
+			"version 0":                     {ArtifactID: historyA1ID, Number: 0, RefKey: "HIST-1/spec", Markdown: historyA1Markdown},
+			"no ref key":                    {ArtifactID: historyA1ID, Number: 1, Markdown: historyA1Markdown},
+			"a recovered id for a saved id": {ArtifactID: historyA1ID, Number: 1, RefKey: "HIST-1/spec", Markdown: historyA1Markdown, Recovered: map[string]string{"0": "r-two"}},
+			"a recovered id for no block":   {ArtifactID: historyA1ID, Number: 1, RefKey: "HIST-1/spec", Markdown: historyA1Markdown, Recovered: map[string]string{"9": "r-two"}},
+			"an empty recovered id":         {ArtifactID: historyA1ID, Number: 1, RefKey: "HIST-1/spec", Markdown: historyA1Markdown, Recovered: map[string]string{"1": ""}},
 		} {
 			if view, err := BuildLegacySourceView(version); err == nil {
 				t.Errorf("%s: built %+v, want a refusal", name, view)
 			}
 		}
-		_, err := BuildLegacySourceView(LegacyVersion{ArtifactID: historyA1, Number: 1, RefKey: "HIST-1/spec", Markdown: ":::unknown{#b1}\nBody.\n:::\n"})
+		_, err := BuildLegacySourceView(LegacyVersion{ArtifactID: historyA1ID, Number: 1, RefKey: "HIST-1/spec", Markdown: ":::unknown{#b1}\nBody.\n:::\n"})
 		if !errors.Is(err, ErrDocNewerContent) {
 			t.Errorf("a version holding a block this build does not know = %v, want ErrDocNewerContent", err)
 		}
@@ -276,9 +274,11 @@ func historyTookTransactionID(t *testing.T, tx pgx.Tx) bool {
 // holds, by its type: the exact bytes of a version storing markdown, CR LF and the empty document
 // included, at the ranges and with the identities the pure builder gives the same bytes; a byte
 // version and a row storing nothing at all are each their own refusal, never an empty document; a
-// version the document does not have is pgx.ErrNoRows. The same bytes stored as version 2 take
-// version 2's projection-only node ids, and a read after later writes to the document answers what
-// the first read did.
+// version the document does not have is pgx.ErrNoRows. A document named by its UUID in upper case
+// reads as in lower case, and a name that is no UUID is refused before any statement, which would
+// fail the transaction the reads after it run in. The same bytes stored as version 2 take version
+// 2's projection-only node ids, and a read after later writes to the document answers what the
+// first read did.
 func TestHistoricalSourceListingWritesNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -330,11 +330,17 @@ func TestHistoricalSourceListingWritesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read A1 version 1: %v", err)
 	}
-	if built := buildLegacySource(t, LegacyVersion{ArtifactID: historyA1, Number: 1, RefKey: "HIST-1/spec", Markdown: historyA1Markdown}); !reflect.DeepEqual(first, built) {
+	if built := buildLegacySource(t, LegacyVersion{ArtifactID: historyA1ID, Number: 1, RefKey: "HIST-1/spec", Markdown: historyA1Markdown}); !reflect.DeepEqual(first, built) {
 		t.Fatalf("A1 version 1 read from the store = %+v, want what the builder gives its bytes, %+v", first, built)
 	}
 	if again, err := read(historyA1, 1); err != nil || !reflect.DeepEqual(again, first) {
 		t.Fatalf("a second read of A1 version 1 = %+v (%v), want the first, %+v", again, err, first)
+	}
+	if upper, err := read(strings.ToUpper(historyA1), 1); err != nil || !reflect.DeepEqual(upper, first) {
+		t.Fatalf("A1 version 1 named by its upper-case UUID = %+v (%v), want the lower-case UUID's view, %+v", upper, err, first)
+	}
+	if view, err := read("HIST-1/spec", 1); err == nil {
+		t.Fatalf("a version named by no UUID read as %+v, want a refusal", view)
 	}
 	second, err := read(historyA1, 2)
 	if err != nil {

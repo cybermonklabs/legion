@@ -19,10 +19,14 @@ import (
 // every projection-only identity (LegacySourceBlock.ID).
 const historyRule = "history:v1"
 
+// historyBlockIDPrefix opens every block id historyRule chooses, for a block that has no saved id:
+// the block's path follows it (LegacySourceBlock.BlockID).
+const historyBlockIDPrefix = "history-v1-p"
+
 // LegacyVersion is a stored document version a source view is built from (BuildLegacySourceView).
 type LegacyVersion struct {
-	// ArtifactID is the document's id, a UUID, in any case.
-	ArtifactID string
+	// ArtifactID is the document's id.
+	ArtifactID uuid.UUID
 	// Number is the version's number, 1 or more.
 	Number int
 	// RefKey is the document's ref_key, which the store address of each block a saved id names
@@ -61,10 +65,10 @@ type LegacySourceView struct {
 //
 // A block whose saved id - the id its markdown names, or one recovered for it - names it alone
 // has that id as its BlockID and the store's address of that id as its ID (refs.BlockAddress).
-// Every other block has a projection-only ID: "history:v1:", the document's UUID in lower case,
-// ":", the version's number, ":p" and the block's path, which holds no `#`, as every store
-// address does, so it names no block of the store and fails every lookup of one. Such a block
-// that has no saved id has as its BlockID the first of "history-v1-p" and its path, then
+// Every other block has a projection-only ID: historyRule, ":", the document's UUID in lower case,
+// ":", the version's number, ":p" and the block's path, which holds no `#`, while every store
+// address holds one, so it names no block of the store and fails every lookup of one. Such a block
+// that has no saved id has as its BlockID the first of historyBlockIDPrefix and its path, then
 // that text followed by "-c1", "-c2" and so on, that no saved id of the version and no block
 // before it in document order holds. A saved id that names two or more blocks of the version
 // (Repeated) stays each one's BlockID, as the version wrote it, and none of them takes the store's
@@ -85,10 +89,7 @@ type LegacySourceBlock struct {
 // version's blocks give (documentSchemaError): a NewerContentError for an element this build does
 // not know, an OutsideSchemaError for any other.
 func BuildLegacySourceView(version LegacyVersion) (LegacySourceView, error) {
-	artifact, err := uuid.Parse(version.ArtifactID)
-	if err != nil {
-		return LegacySourceView{}, fmt.Errorf("a version's source view names its document by UUID, not %q: %w", version.ArtifactID, err)
-	}
+	artifact := version.ArtifactID.String()
 	if version.Number < 1 {
 		return LegacySourceView{}, fmt.Errorf("version %d of document %s: a version is 1 or more", version.Number, artifact)
 	}
@@ -109,13 +110,13 @@ func BuildLegacySourceView(version LegacyVersion) (LegacySourceView, error) {
 			held[id]++
 		}
 	}
-	projection := historyRule + ":" + artifact.String() + ":" + strconv.Itoa(version.Number) + ":p"
-	view := LegacySourceView{ArtifactID: artifact.String(), Number: version.Number, Markdown: version.Markdown, Blocks: make([]LegacySourceBlock, len(listed))}
+	projection := historyRule + ":" + artifact + ":" + strconv.Itoa(version.Number) + ":p"
+	view := LegacySourceView{ArtifactID: artifact, Number: version.Number, Markdown: version.Markdown, Blocks: make([]LegacySourceBlock, len(listed))}
 	for index, block := range listed {
 		identity := LegacySourceBlock{SourceBlock: block, ID: projection + block.Path, BlockID: saved[index]}
 		switch {
 		case identity.BlockID == "":
-			identity.BlockID = freeBlockID("history-v1-p"+block.Path, held)
+			identity.BlockID = freeBlockID(historyBlockIDPrefix+block.Path, held)
 		case held[identity.BlockID] > 1:
 			identity.Repeated = true
 		default:
@@ -193,11 +194,12 @@ const legacyVersionStatement = `
 		where v.artifact_id = $1 and v.number = $2`
 
 // ReadLegacySourceView reads version number of document artifactID through q, a transaction or
-// the pool, and builds its source view (BuildLegacySourceView). The type of what the row stores
-// decides the answer, not the document's kind today: markdown, an empty one included, is read; a
-// row storing no markdown is a VersionWithoutMarkdownError, never an empty document; a version the
-// document does not have is pgx.ErrNoRows. It recovers no id from the version's records, and it
-// writes nothing: one statement, a read.
+// the pool, and builds its source view (BuildLegacySourceView). artifactID is the document's UUID
+// in either case; a name that is no UUID is refused before any statement. The type of what the row
+// stores decides the answer, not the document's kind today: markdown, an empty one included, is
+// read; a row storing no markdown is a VersionWithoutMarkdownError, never an empty document; a
+// version the document does not have is pgx.ErrNoRows. It recovers no id from the version's
+// records, and it writes nothing: one statement, a read.
 func ReadLegacySourceView(ctx context.Context, q Queryer, artifactID string, number int) (LegacySourceView, error) {
 	artifact, err := uuid.Parse(artifactID)
 	if err != nil {
@@ -215,5 +217,5 @@ func ReadLegacySourceView(ctx context.Context, q Queryer, artifactID string, num
 	if markdown == nil {
 		return LegacySourceView{}, &VersionWithoutMarkdownError{ArtifactID: artifact.String(), Number: number, File: file}
 	}
-	return BuildLegacySourceView(LegacyVersion{ArtifactID: artifact.String(), Number: number, RefKey: refKey, Markdown: *markdown})
+	return BuildLegacySourceView(LegacyVersion{ArtifactID: artifact, Number: number, RefKey: refKey, Markdown: *markdown})
 }

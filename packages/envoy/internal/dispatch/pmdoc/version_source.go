@@ -42,9 +42,9 @@ type SourceBlock struct {
 // a quote or a footnote definition holds ends at the end of the last line it holds that carries
 // more than spaces and tabs. Attributes is each attribute of the type's schema that the opening
 // line holds, in the schema's order, with the value as the line writes it, its character
-// references decoded and no quotes, and the kind the schema declares it under: an attribute the
-// schema says markdown no longer carries is listed too, since the version holds it, although the
-// parse leaves it off the tree. It is nil for a line holding none.
+// references decoded and no quotes, and the kind the schema declares it under: an attribute whose
+// schema entry has `markdown: false` is listed too, since the version holds it, although the parse
+// leaves it off the tree. It is nil for a line holding none.
 type TypedSource struct {
 	From, To   int
 	Attributes []model.BlockAttributeValue
@@ -60,17 +60,15 @@ type TypedSource struct {
 // The parse reads markdown as every reader of a document does: each CR LF and each lone carriage
 // return ends a line (LineFeeds), and each U+0000 reads as U+FFFD (parseMarkdown). Each range is
 // mapped back to the bytes markdown holds, so it cuts them, line endings and all. It reads with the
-// document parser (storedVersionReader), refusing what that parser refuses, with one reading of
-// its own: a line naming a typed block with no attributes at all (`:::requirement`) opens that
-// block holding none (parseStoredDirectiveOpen), as an earlier writer could store it, where a
-// write of this build refuses the line. A version holding an element this build does not know is
+// document parser (storedVersionReader), refusing what that parser refuses except the opening
+// line parseStoredDirectiveOpen reads. A version holding an element this build does not know is
 // ErrUnknownElement, as a stored rendering read back is refused (ParseRenderingWithBlockIDs). The
 // parse spends the read-back's budget, since a stored version is a reading of what a write stored.
 // It mints no block id, so it reads the same listing from the same bytes every time.
 func VersionSource(markdown string) ([]SourceBlock, error) {
 	normalized := LineFeeds(markdown)
 	var blocks []SourceBlock
-	_, err := readMarkdown(storedVersionReader, normalized, fromStart, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
+	_, err := parseMarkdown(storedVersionReader, normalized, fromStart, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
 		blocks = sourceBlocks(doc, typedSpans(root), storedOffsets(markdown, normalized, rest))
 	})
 	if err != nil {
@@ -80,9 +78,7 @@ func VersionSource(markdown string) ([]SourceBlock, error) {
 }
 
 // storedVersionReader is blockReader marked as the reader of a stored version's own bytes
-// (markdownReader.stored): the same goldmark configuration, whose typed-block parser also opens a
-// typed block whose opening line names no attributes (parseStoredDirectiveOpen). VersionSource
-// alone reads with it.
+// (markdownReader.stored, parseStoredDirectiveOpen). VersionSource alone reads with it.
 var storedVersionReader = markdownReader{md: blockReader.md, stored: true}
 
 // typedSpan is one typed block of a parse's goldmark tree: its name, the attributes its opening

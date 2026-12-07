@@ -29,7 +29,10 @@ type typedDirective struct {
 	// containers' markers, and end is where the last line the typed block holds that carries more
 	// than spaces and tabs ends, before its line feed: its opening line until another such line
 	// continues it, and its closing line once one closes it. VersionSource reads a typed block's
-	// bytes between them.
+	// bytes between them, and RenderingOutline reads a closed one's end (outlineOf). opener is not
+	// the node's Pos (sourceStart): goldmark counts Pos in the line PeekLine gives, which starts
+	// with the columns left of a tab a container's marker took part of as spaces (Segment.Padding),
+	// so after `>\t` Pos stands that many bytes past the fence; opener subtracts them.
 	opener, end int
 	// fence is the number of colons the directive opened with; only a line of at least as many
 	// closes it, so a typed block written with a longer fence holds one written with a shorter.
@@ -66,8 +69,7 @@ func (n *unsupportedDirective) Kind() ast.NodeKind {
 // typedDirectiveParser opens a typed block. display reads an opening line as the browser's
 // tokenizer reads a container directive rather than as a typed block a caller may write
 // (parseDisplayDirectiveOpen): the display read draws every container the schema refuses, so it
-// has to open them all. A parse of a stored version's own bytes (storedOpeningKey) reads the line
-// as such a version can hold it (parseStoredDirectiveOpen).
+// has to open them all. A stored version's parse reads the line with parseStoredDirectiveOpen.
 type typedDirectiveParser struct{ display bool }
 
 func (p *typedDirectiveParser) Trigger() []byte {
@@ -116,7 +118,6 @@ func (p *typedDirectiveParser) Continue(node ast.Node, reader gmtext.Reader, _ p
 		reader.AdvanceToEOL()
 		return parser.Close
 	}
-	// A line holding more than spaces and tabs is the last the typed block holds, so far.
 	if offset < len(line) && line[offset] != '\n' {
 		directive.end = lineEnd(reader.Source(), segment)
 	}
@@ -251,7 +252,8 @@ func (p *unsupportedDirectiveParser) Open(_ ast.Node, reader gmtext.Reader, pc p
 		return nil, parser.NoChildren
 	}
 	opening := strings.TrimRight(string(line[offset:]), "\n")
-	// A stored version's bare opening line, which the typed-block parser opens, is no refusal there.
+	// The unsupported-directive parser runs before the typed-block parser, so it leaves to that
+	// parser the bare opening line a stored version's parse opens (parseStoredDirectiveOpen).
 	if pc.Get(storedOpeningKey) != nil {
 		if _, bare := storedBareOpener(opening); bare {
 			return nil, parser.NoChildren
@@ -312,12 +314,13 @@ func ParseTypedDirectiveOpen(line string) (string, Attrs, bool) {
 // directive parsers read an opening line with parseStoredDirectiveOpen.
 var storedOpeningKey = parser.NewContextKey()
 
-// parseStoredDirectiveOpen is ParseTypedDirectiveOpen of an opening line a stored version holds:
-// it also reads a bare opening line (storedBareOpener) as that typed block holding no attributes,
-// as the browser's tokenizer reads it (parseDisplayDirectiveOpen). A version an earlier writer
-// stored can hold such a line; a write of this build refuses it (unsupportedDirectiveReason), and
-// no other reader takes this reading. Every other line reads as ParseTypedDirectiveOpen reads it,
-// so a bare name the schema does not declare stays the malformed directive it is everywhere.
+// parseStoredDirectiveOpen is ParseTypedDirectiveOpen of an opening line a stored version holds,
+// which also reads a bare opening line (storedBareOpener) as that typed block holding no
+// attributes, as the browser's tokenizer reads it (parseDisplayDirectiveOpen). A stored version
+// can hold such a line, which a write refuses (unsupportedDirectiveReason), so only the parse of a
+// stored version's own bytes (storedOpeningKey) reads it. Every other line reads as
+// ParseTypedDirectiveOpen reads it, so a bare name the schema does not declare is the malformed
+// directive it is everywhere.
 func parseStoredDirectiveOpen(line string) (string, Attrs, bool) {
 	if name, attrs, ok := ParseTypedDirectiveOpen(line); ok {
 		return name, attrs, true
