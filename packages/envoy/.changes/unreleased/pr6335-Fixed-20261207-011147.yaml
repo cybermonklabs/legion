@@ -4,9 +4,10 @@ body: |-
   beside an enabled trigger that is not on its reviewed list when none of the migration's rows
   can run the trigger: every statement that touches the table is one the trigger does not fire
   on, or an insert of literal rows each of which makes a comparison of the trigger's `WHEN`
-  clause false. Before this, the census refused every type migration that sorts after
-  `20261203165018_question_map_revisions`, whose three `graph_tuples` triggers are not on the
-  list, `20261207001559_graph_supertags_check_branches` among them. A trigger whose clause the
+  clause false. Before this, the census refused every type migration that sorts after the
+  question map's three `graph_tuples` triggers, which are not on the list
+  (`20261203165025_question_revisions_graph_tuples_triggers`), `20261207001559_graph_supertags_check_branches`
+  among them. A trigger whose clause the
   census cannot read, a row that meets the clause, and an update beside an update trigger are
   still refused, and the refusal names the trigger and why. The report names each trigger the
   census ruled out, with why.

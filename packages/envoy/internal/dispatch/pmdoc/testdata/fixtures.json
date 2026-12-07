@@ -64375,6 +64375,641 @@
     }
   },
   {
+    "name": "ordered-sublists-starting-at-1-under-words",
+    "markdown": "- Words\n  1. First\n  2. Second\n- After\n\nBetween.\n\n1. Words\n   1. First\n   2. Second\n2. After\n\nBetween.\n\n- [ ] Task words\n  1. First\n  2. Second\n- [ ] After\n\nBetween.\n\n> - Quoted words\n>   1. First\n>   2. Second\n> - After\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Words"
+                    }
+                  ]
+                },
+                {
+                  "type": "ordered_list",
+                  "attrs": {
+                    "order": 1,
+                    "spread": false,
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false,
+                        "checked": null,
+                        "blockId": "b-000005"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "blockId": "b-000006"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "First"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false,
+                        "checked": null,
+                        "blockId": "b-000007"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "blockId": "b-000008"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Second"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000009"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000010"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "After"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000011"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Between."
+            }
+          ]
+        },
+        {
+          "type": "ordered_list",
+          "attrs": {
+            "order": 1,
+            "spread": false,
+            "blockId": "b-000012"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000013"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000014"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Words"
+                    }
+                  ]
+                },
+                {
+                  "type": "ordered_list",
+                  "attrs": {
+                    "order": 1,
+                    "spread": false,
+                    "blockId": "b-000015"
+                  },
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false,
+                        "checked": null,
+                        "blockId": "b-000016"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "blockId": "b-000017"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "First"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false,
+                        "checked": null,
+                        "blockId": "b-000018"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "blockId": "b-000019"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Second"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000020"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000021"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "After"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000022"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Between."
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000023"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": false,
+                "blockId": "b-000024"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000025"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Task words"
+                    }
+                  ]
+                },
+                {
+                  "type": "ordered_list",
+                  "attrs": {
+                    "order": 1,
+                    "spread": false,
+                    "blockId": "b-000026"
+                  },
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false,
+                        "checked": null,
+                        "blockId": "b-000027"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "blockId": "b-000028"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "First"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false,
+                        "checked": null,
+                        "blockId": "b-000029"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "blockId": "b-000030"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Second"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": false,
+                "blockId": "b-000031"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000032"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "After"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000033"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Between."
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "attrs": {
+            "blockId": "b-000034"
+          },
+          "content": [
+            {
+              "type": "bullet_list",
+              "attrs": {
+                "spread": false,
+                "blockId": "b-000035"
+              },
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null,
+                    "blockId": "b-000036"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000037"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Quoted words"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "ordered_list",
+                      "attrs": {
+                        "order": 1,
+                        "spread": false,
+                        "blockId": "b-000038"
+                      },
+                      "content": [
+                        {
+                          "type": "list_item",
+                          "attrs": {
+                            "label": "•",
+                            "listType": "bullet",
+                            "spread": false,
+                            "checked": null,
+                            "blockId": "b-000039"
+                          },
+                          "content": [
+                            {
+                              "type": "paragraph",
+                              "attrs": {
+                                "blockId": "b-000040"
+                              },
+                              "content": [
+                                {
+                                  "type": "text",
+                                  "text": "First"
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "list_item",
+                          "attrs": {
+                            "label": "•",
+                            "listType": "bullet",
+                            "spread": false,
+                            "checked": null,
+                            "blockId": "b-000041"
+                          },
+                          "content": [
+                            {
+                              "type": "paragraph",
+                              "attrs": {
+                                "blockId": "b-000042"
+                              },
+                              "content": [
+                                {
+                                  "type": "text",
+                                  "text": "Second"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null,
+                    "blockId": "b-000043"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000044"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "After"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "Ab0BAQAHAQtwcm9zZW1pcnJvcgMLYnVsbGV0X2xpc3QHAAEAAwlsaXN0X2l0ZW0HAAEBAwlwYXJhZ3JhcGgHAAECBgQAAQMFV29yZHMoAAECB2Jsb2NrSWQBdwhiLTAwMDAwM4cBAgMMb3JkZXJlZF9saXN0BwABCgMJbGlzdF9pdGVtBwABCwMJcGFyYWdyYXBoBwABDAYEAAENBUZpcnN0KAABDAdibG9ja0lkAXcIYi0wMDAwMDYoAAELBWxhYmVsAXcD4oCiKAABCwhsaXN0VHlwZQF3BmJ1bGxldCgAAQsGc3ByZWFkAXkoAAELB2Jsb2NrSWQBdwhiLTAwMDAwNYcBCwMJbGlzdF9pdGVtBwABGAMJcGFyYWdyYXBoBwABGQYEAAEaBlNlY29uZCgAARkHYmxvY2tJZAF3CGItMDAwMDA4KAABGAVsYWJlbAF3A+KAoigAARgIbGlzdFR5cGUBdwZidWxsZXQoAAEYBnNwcmVhZAF5KAABGAdibG9ja0lkAXcIYi0wMDAwMDcoAAEKBW9yZGVyAX0BKAABCgZzcHJlYWQBeSgAAQoHYmxvY2tJZAF3CGItMDAwMDA0KAABAQVsYWJlbAF3A+KAoigAAQEIbGlzdFR5cGUBdwZidWxsZXQoAAEBBnNwcmVhZAF5KAABAQdibG9ja0lkAXcIYi0wMDAwMDKHAQEDCWxpc3RfaXRlbQcAAS0DCXBhcmFncmFwaAcAAS4GBAABLwVBZnRlcigAAS4HYmxvY2tJZAF3CGItMDAwMDEwKAABLQVsYWJlbAF3A+KAoigAAS0IbGlzdFR5cGUBdwZidWxsZXQoAAEtBnNwcmVhZAF5KAABLQdibG9ja0lkAXcIYi0wMDAwMDkoAAEABnNwcmVhZAF5KAABAAdibG9ja0lkAXcIYi0wMDAwMDGHAQADCXBhcmFncmFwaAcAATwGBAABPQhCZXR3ZWVuLigAATwHYmxvY2tJZAF3CGItMDAwMDExhwE8AwxvcmRlcmVkX2xpc3QHAAFHAwlsaXN0X2l0ZW0HAAFIAwlwYXJhZ3JhcGgHAAFJBgQAAUoFV29yZHMoAAFJB2Jsb2NrSWQBdwhiLTAwMDAxNIcBSQMMb3JkZXJlZF9saXN0BwABUQMJbGlzdF9pdGVtBwABUgMJcGFyYWdyYXBoBwABUwYEAAFUBUZpcnN0KAABUwdibG9ja0lkAXcIYi0wMDAwMTcoAAFSBWxhYmVsAXcD4oCiKAABUghsaXN0VHlwZQF3BmJ1bGxldCgAAVIGc3ByZWFkAXkoAAFSB2Jsb2NrSWQBdwhiLTAwMDAxNocBUgMJbGlzdF9pdGVtBwABXwMJcGFyYWdyYXBoBwABYAYEAAFhBlNlY29uZCgAAWAHYmxvY2tJZAF3CGItMDAwMDE5KAABXwVsYWJlbAF3A+KAoigAAV8IbGlzdFR5cGUBdwZidWxsZXQoAAFfBnNwcmVhZAF5KAABXwdibG9ja0lkAXcIYi0wMDAwMTgoAAFRBW9yZGVyAX0BKAABUQZzcHJlYWQBeSgAAVEHYmxvY2tJZAF3CGItMDAwMDE1KAABSAVsYWJlbAF3A+KAoigAAUgIbGlzdFR5cGUBdwZidWxsZXQoAAFIBnNwcmVhZAF5KAABSAdibG9ja0lkAXcIYi0wMDAwMTOHAUgDCWxpc3RfaXRlbQcAAXQDCXBhcmFncmFwaAcAAXUGBAABdgVBZnRlcigAAXUHYmxvY2tJZAF3CGItMDAwMDIxKAABdAVsYWJlbAF3A+KAoigAAXQIbGlzdFR5cGUBdwZidWxsZXQoAAF0BnNwcmVhZAF5KAABdAdibG9ja0lkAXcIYi0wMDAwMjAoAAFHBW9yZGVyAX0BKAABRwZzcHJlYWQBeSgAAUcHYmxvY2tJZAF3CGItMDAwMDEyhwFHAwlwYXJhZ3JhcGgHAAGEAQYEAAGFAQhCZXR3ZWVuLigAAYQBB2Jsb2NrSWQBdwhiLTAwMDAyMocBhAEDC2J1bGxldF9saXN0BwABjwEDCWxpc3RfaXRlbQcAAZABAwlwYXJhZ3JhcGgHAAGRAQYEAAGSAQpUYXNrIHdvcmRzKAABkQEHYmxvY2tJZAF3CGItMDAwMDI1hwGRAQMMb3JkZXJlZF9saXN0BwABngEDCWxpc3RfaXRlbQcAAZ8BAwlwYXJhZ3JhcGgHAAGgAQYEAAGhAQVGaXJzdCgAAaABB2Jsb2NrSWQBdwhiLTAwMDAyOCgAAZ8BBWxhYmVsAXcD4oCiKAABnwEIbGlzdFR5cGUBdwZidWxsZXQoAAGfAQZzcHJlYWQBeSgAAZ8BB2Jsb2NrSWQBdwhiLTAwMDAyN4cBnwEDCWxpc3RfaXRlbQcAAawBAwlwYXJhZ3JhcGgHAAGtAQYEAAGuAQZTZWNvbmQoAAGtAQdibG9ja0lkAXcIYi0wMDAwMzAoAAGsAQVsYWJlbAF3A+KAoigAAawBCGxpc3RUeXBlAXcGYnVsbGV0KAABrAEGc3ByZWFkAXkoAAGsAQdibG9ja0lkAXcIYi0wMDAwMjkoAAGeAQVvcmRlcgF9ASgAAZ4BBnNwcmVhZAF5KAABngEHYmxvY2tJZAF3CGItMDAwMDI2KAABkAEFbGFiZWwBdwPigKIoAAGQAQhsaXN0VHlwZQF3BmJ1bGxldCgAAZABBnNwcmVhZAF5KAABkAEHY2hlY2tlZAF5KAABkAEHYmxvY2tJZAF3CGItMDAwMDI0hwGQAQMJbGlzdF9pdGVtBwABwgEDCXBhcmFncmFwaAcAAcMBBgQAAcQBBUFmdGVyKAABwwEHYmxvY2tJZAF3CGItMDAwMDMyKAABwgEFbGFiZWwBdwPigKIoAAHCAQhsaXN0VHlwZQF3BmJ1bGxldCgAAcIBBnNwcmVhZAF5KAABwgEHY2hlY2tlZAF5KAABwgEHYmxvY2tJZAF3CGItMDAwMDMxKAABjwEGc3ByZWFkAXkoAAGPAQdibG9ja0lkAXcIYi0wMDAwMjOHAY8BAwlwYXJhZ3JhcGgHAAHSAQYEAAHTAQhCZXR3ZWVuLigAAdIBB2Jsb2NrSWQBdwhiLTAwMDAzM4cB0gEDCmJsb2NrcXVvdGUHAAHdAQMLYnVsbGV0X2xpc3QHAAHeAQMJbGlzdF9pdGVtBwAB3wEDCXBhcmFncmFwaAcAAeABBgQAAeEBDFF1b3RlZCB3b3JkcygAAeABB2Jsb2NrSWQBdwhiLTAwMDAzN4cB4AEDDG9yZGVyZWRfbGlzdAcAAe8BAwlsaXN0X2l0ZW0HAAHwAQMJcGFyYWdyYXBoBwAB8QEGBAAB8gEFRmlyc3QoAAHxAQdibG9ja0lkAXcIYi0wMDAwNDAoAAHwAQVsYWJlbAF3A+KAoigAAfABCGxpc3RUeXBlAXcGYnVsbGV0KAAB8AEGc3ByZWFkAXkoAAHwAQdibG9ja0lkAXcIYi0wMDAwMzmHAfABAwlsaXN0X2l0ZW0HAAH9AQMJcGFyYWdyYXBoBwAB/gEGBAAB/wEGU2Vjb25kKAAB/gEHYmxvY2tJZAF3CGItMDAwMDQyKAAB/QEFbGFiZWwBdwPigKIoAAH9AQhsaXN0VHlwZQF3BmJ1bGxldCgAAf0BBnNwcmVhZAF5KAAB/QEHYmxvY2tJZAF3CGItMDAwMDQxKAAB7wEFb3JkZXIBfQEoAAHvAQZzcHJlYWQBeSgAAe8BB2Jsb2NrSWQBdwhiLTAwMDAzOCgAAd8BBWxhYmVsAXcD4oCiKAAB3wEIbGlzdFR5cGUBdwZidWxsZXQoAAHfAQZzcHJlYWQBeSgAAd8BB2Jsb2NrSWQBdwhiLTAwMDAzNocB3wEDCWxpc3RfaXRlbQcAAZICAwlwYXJhZ3JhcGgHAAGTAgYEAAGUAgVBZnRlcigAAZMCB2Jsb2NrSWQBdwhiLTAwMDA0NCgAAZICBWxhYmVsAXcD4oCiKAABkgIIbGlzdFR5cGUBdwZidWxsZXQoAAGSAgZzcHJlYWQBeSgAAZICB2Jsb2NrSWQBdwhiLTAwMDA0MygAAd4BBnNwcmVhZAF5KAAB3gEHYmxvY2tJZAF3CGItMDAwMDM1KAAB3QEHYmxvY2tJZAF3CGItMDAwMDM0AA==",
+    "rendered_by_milkdown": "* Words\n  1. First\n  2. Second\n* After\n\nBetween.\n\n1. Words\n   1. First\n   2. Second\n2. After\n\nBetween.\n\n* [ ] Task words\n  1. First\n  2. Second\n* [ ] After\n\nBetween.\n\n> * Quoted words\n>   1. First\n>   2. Second\n> * After\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Words"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "First"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Second"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Between."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Words"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "First"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Second"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Between."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Task words"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "First"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Second"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Between."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Quoted words"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "First"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Second"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After"
+        }
+      ]
+    }
+  },
+  {
     "name": "outer-fence-closing-unclosed-inner-blocks",
     "markdown": "An outer fence closing typed blocks left open inside it, each opened with as many colons; one closing line closes all three:\n\n:::callout{#o1 kind=\"note\" title=\"T\"}\n:::callout{#o2 kind=\"note\" title=\"T\"}\n:::callout{#o3 kind=\"note\" title=\"T\"}\na\n:::\n\nAfter.\n\n::::callout{#o4 kind=\"note\" title=\"T\"}\n::::callout{#o5 kind=\"note\" title=\"T\"}\n:::callout{#o6 kind=\"note\" title=\"T\"}\nb\n::::\n\nAfter again.\n",
     "pm_json": {

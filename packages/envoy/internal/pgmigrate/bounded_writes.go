@@ -232,13 +232,15 @@ type reviewedTrigger struct {
 // the census admits it above the limit only beside them. Both run block_schema_changed, as
 // 20261109051232_graph_supertags created it and no later migration replaced it.
 //
-// The other three are the question map's (20261203165018_question_map_revisions): one trigger for
-// each write of a node, all running graph_nodes_question_revisions, which moves the kept revisions a
+// The other three are the question map's (20261203165024_question_revisions_graph_nodes_triggers,
+// over the function 20261203165018_question_map_revisions creates): one trigger for each write of a
+// node, all running graph_nodes_question_revisions, which moves the kept revisions a
 // question-map poll answers 304 from. Each runs only for a node reserved for its author (or made
 // so, or no longer so) whose kind is artifact, ask, comment or message, so a bounded write of
 // supertag, attribute or any other node runs none of them.
 //
-// graph_tuples' three triggers of that migration are not here: graph_tuples_question_revisions
+// graph_tuples' three question-map triggers (20261203165025_question_revisions_graph_tuples_triggers)
+// are not here: graph_tuples_question_revisions
 // reads document_blocks through the non-unique document_blocks_node_address, so no key bounds it.
 // A type migration's literal graph_tuples rows can run none of them (triggerRuledOut).
 var reviewedTriggers = []reviewedTrigger{

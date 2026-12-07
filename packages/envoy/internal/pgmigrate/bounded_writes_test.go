@@ -348,8 +348,8 @@ func TestCensusRefusesATableAboveTheLimitForEveryWriteThatIsNotBounded(t *testin
 // boundedTriggersFixtureSQL is the database the census tests of enabled triggers off the reviewed
 // list judge their rows against. No trigger of it is on reviewedTriggers, and each table holds
 // rows, so it is above the one-byte limit the tests run the census under (censusOf). graph_tuples
-// holds the store's columns and the three triggers 20261203165018_question_map_revisions creates
-// on it, as that migration writes them, each running a function that returns null. kept has an
+// holds the store's columns and the three triggers 20261203165025_question_revisions_graph_tuples_triggers
+// creates on it, as that migration writes them, each running a function that returns null. kept has an
 // update and a delete trigger with no WHEN clause; matched an insert trigger whose clause compares
 // by IS NOT DISTINCT FROM; either and called an insert trigger whose clause the census does not
 // read, an OR and a function call. The four tables after them each have an insert trigger whose

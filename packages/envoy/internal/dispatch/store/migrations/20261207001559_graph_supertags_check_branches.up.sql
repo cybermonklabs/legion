@@ -48,17 +48,19 @@
 -- no row to write one. It sorts above 20261202010918_pull_request_link_reads, whose `create
 -- sequence`, a statement of a kind off the census's keep-on list, takes the census's size
 -- exemptions from every later pending migration while it is pending, and above
--- 20261203165018_question_map_revisions, whose `create trigger` statements on graph_nodes and
--- graph_tuples touch both tables with more than bounded writes, so that while it is pending the
--- census admits no later pending migration for bounded writes of either table. Over a store where
--- either is pending, the census therefore refuses this migration where graph_nodes or graph_tuples
--- is above its limit, so this migration's release note requires legion-envoy-v35.130.0, the first
--- release that holds 20261203165018 and a release that holds 20261202010918, to be applied first.
+-- 20261203165024_question_revisions_graph_nodes_triggers and
+-- 20261203165025_question_revisions_graph_tuples_triggers, whose `create trigger` statements on
+-- graph_nodes and graph_tuples touch both tables with more than bounded writes, so that while
+-- either is pending the census admits no later pending migration for bounded writes of that
+-- table. Over a store where any of them is pending, the census therefore refuses this migration
+-- where graph_nodes or graph_tuples is above its limit, so this migration's release note requires
+-- the first release that holds 20261203165024 and 20261203165025, and a release that holds
+-- 20261202010918, to be applied first.
 -- The rows are stated here rather than read from the file, since a migration states what the
 -- database held at one version and must not change when the file does;
 -- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds what it leaves to the file.
 -- cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs this file
--- after a backfill, with the census at a one-byte limit, in the deploy step after 20261203165018
+-- after a backfill, with the census at a one-byte limit, in the deploy step after 20261203165025
 -- (appliedBeforeLaterMigrations in cmd/dispatch/supertag_nodes_test.go), and
 -- TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema applies it after
 -- 20261201075933, 20261201081635 and 20261201193844 over a backfilled store of the release before
