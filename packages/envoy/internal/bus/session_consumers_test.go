@@ -329,11 +329,11 @@ func pastTheDeadline(t *testing.T) time.Duration {
 }
 
 // consumerInfo reads the info of sessionID's consumer. Its read waits until the test's deadline
-// (forgedWait), whatever request wait the client was built with: a read with no deadline of its
+// (rowWait), whatever request wait the client was built with: a read with no deadline of its
 // own waits the client's confirmedWait, which is the bus's 10 s on a client built without one.
 func consumerInfo(t *testing.T, consumers *SessionConsumers, sessionID string) *jetstream.ConsumerInfo {
 	t.Helper()
-	info, err := consumers.Info(forgedWait(t), sessionID)
+	info, err := consumers.Info(rowWait(t), sessionID)
 	if err != nil {
 		t.Fatalf("info of %s: %v", sessionID, err)
 	}
@@ -627,8 +627,8 @@ func TestRestartAtFloorRedeliversTheUnackedInStreamOrder(t *testing.T) {
 	for range delivered {
 		first = append(first, next(t, pull))
 	}
-	// Each stream read waits until the test's deadline (forgedWait), as consumerInfo's does.
-	wait := forgedWait(t)
+	// Each stream read waits until the test's deadline (rowWait), as consumerInfo's does.
+	wait := rowWait(t)
 	for i, msg := range first {
 		if msg.StreamSeq != delivered[i] || msg.Delivered != 1 {
 			t.Fatalf("delivery %d = seq %d delivery %d, want seq %d delivery 1", i, msg.StreamSeq, msg.Delivered, delivered[i])
@@ -859,12 +859,12 @@ func TestAMessageWhoseAckWaitPassedStillAwaitsAnAck(t *testing.T) {
 	// everything the connection sent before the PING, the unsubscribe among it (requireSubscribed
 	// says the same of a subscribe). From then on no pull request of p's has interest.
 	// SessionPull.Stop flushes with sessionPullStopFlush (2 s) and discards its error, so this
-	// helper flushes again under forgedWait(t) and fails the row if the server still has not
+	// helper flushes again under rowWait(t) and fails the row if the server still has not
 	// answered.
 	stop := func(p *SessionPull) {
 		t.Helper()
 		p.Stop()
-		if err := p.watch.conn.FlushWithContext(forgedWait(t)); err != nil {
+		if err := p.watch.conn.FlushWithContext(rowWait(t)); err != nil {
 			t.Fatalf("flush the pull's connection, so the server has taken its unsubscribe: %v", err)
 		}
 	}
