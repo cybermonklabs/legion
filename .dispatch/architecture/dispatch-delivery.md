@@ -68,7 +68,7 @@ Confirmed queue stays and the existing stale-read rule keep their usual preceden
 GitHub's `CONFLICTING` answer at the current head and base also takes precedence.
 Outside the queue, `Ready` refuses such a pull request before it reads its reviews, so it holds no other pull request, and a lower-ranked conflicting pull request can get a success.
 `ReadWindow` reads the head rows and the reviews in two queries.
-`LoadWindowSnapshot` and `ReadWindowTail` run both queries in one read-only REPEATABLE READ transaction, so both queries read one snapshot.
+`Attributor.LoadWindowSnapshot` and `ReadWindowTail` run both queries in one read-only REPEATABLE READ transaction, so both queries read one snapshot.
 The review query identifies unconfirmed approvals in the same snapshot as confirmed reviews.
 For a reader outside that transaction, a replacement between the queries remains a confirmed approval or makes the reviews unread for each returned head.
 A recorded writers-only read ends the state whether it returns or omits the approval, including a non-writer's approval.
@@ -163,7 +163,7 @@ After a conflict merge, the independent read is the review when behavior and che
 A conflict with either, or a question with no answer, about such a pull request whose queue place was not read gives no new success.
 An entry with no head commit that may land on the default branch gives no new success to any pull request outside its stack.
 `Evaluator` runs under the `merge-window` lease and wakes on a Dispatch event commit or `dispatch_merge_window`, not on `dispatch_merge_window_refresh`.
-It loads a snapshot through `LoadWindowSnapshot`, asks the conflict worker the questions the verdict needs, and posts the check run when a head's verdict changes.
+It loads a snapshot through `Attributor.LoadWindowSnapshot`, asks the conflict worker the questions the verdict needs, and posts the check run when a head's verdict changes.
 Each pass first reads every project's delivery-rank setting (`deliveryrank.SettingColumn`), and while one holds a value `deliveryrank.ParseSetting` refuses (a value a later release stored), or the read fails, the pass stands down: it judges no repository, posts nothing, writes none of the window's tables, and logs the project and the value, or the error.
 The lease is freed after it as after any pass, so a process of the release that stores the value takes it for its own pass, and only that release posts verdicts.
 The conflict worker (`conflicts`) lands each `(base, below, head)` once per base and keeps that landing in memory alongside each step-2 `(parent, protected)` base-merge result and the raw tree-diff summaries kept per `(parent, change)` and per `(parent, protected)`, never reusing an answer across bases.
