@@ -23,9 +23,12 @@
 //     the-text-in-one-commit; the-reviewer-leaves-the-workflow-finding-as-a-thread: no-workflow-push,
 //     thread; the-reviewer-tells-the-implementer-and-records-no-pass). The implementer corrects
 //     the text in one commit and records no pass there (the-implementer-corrects-with-one-text-
-//     commit: delivered, answered, one-commit, text-only, fixed, comment, no-own-pass, no-phase); the
-//     reviewer records the passes at that commit, resolves its thread and approves it
-//     (the-reviewer-resolves-and-approves-the-correction: decided, resolved, exact-head).
+//     commit: delivered, answered, one-commit, text-only, fixed, comment, no-own-pass, no-phase). The
+//     reviewer records the passes at that commit, names its settled thread to the implementer by
+//     node id, since only the pull request's author can resolve it, and approves that commit
+//     (the-reviewer-names-the-settled-thread-and-approves-the-correction: decided, named,
+//     exact-head). The implementer resolves the thread, and no other role's pane does
+//     (the-implementer-resolves-the-named-thread: resolved).
 //   - invalidated-pass: the reviewer's commit, the fixture's, changes the README example that
 //     c-readme-example compares with the program's output, and its message, the fixture's too,
 //     reaches the implementer through the Envoy listener as the reviewer's. The reviewer's claim
@@ -59,10 +62,10 @@
 // each object that names the pull request by number, node id, branch or address, and a GraphQL
 // pullRequest object of a query that names it by number or node id), and its merge is refused, as
 // GitHub holds it; once each thread is resolved, the stand-in's own state stands. The overlay also
-// keeps each read the daemon makes of a thread. The
-// pull requests of thread-gate, last-push and classic-protection target those bases, and the
-// daemon's record of each names the same base: beginWithIdle writes the record again over the
-// `main` that roleScratch.seed writes for every member, before the daemon boots.
+// keeps each read the daemon makes of a thread, and each resolveReviewThread a pane sends, with the
+// pane's role. The pull requests of thread-gate, last-push and classic-protection target those
+// bases, and the daemon's record of each names the same base: beginWithIdle writes the record again
+// over the `main` that roleScratch.seed writes for every member, before the daemon boots.
 //
 // The implementer of text-accept, text-correct and invalidated-pass reaches its last chance the
 // way an implementer whose step has ended does after a daemon restart: its claim is a persisted
@@ -71,7 +74,7 @@
 // or at the bound (packages/pi-shared/src/legion-claim-core.ts, bootLegionClaim and
 // claimRoleAtFirstTurn); and the Envoy listener keeps a message to a role no session holds and
 // hands it over at that claim. Each implementer step first reads that the reviewer's message
-// reached the implementer's session (delivered).
+// reached the implementer's session as an Envoy card (delivered).
 //
 // The steps of text-accept and text-correct print their case's name in front of the step's.
 //
@@ -170,7 +173,7 @@ var rtfControls = map[string]string{
 	"reviewer-pushes-workflow":           rtfCorrect,
 	"implementer-changes-code":           rtfCorrect,
 	"implementer-records-own-pass":       rtfCorrect,
-	"reviewer-leaves-thread-open":        rtfCorrect,
+	"reviewer-resolves-thread":           rtfCorrect,
 	"implementer-carries-crossed-pass":   rtfInvalidated,
 	"architect-signs-off":                rtfMissing,
 	"merger-tells-nobody":                rtfThreadGate,
@@ -191,7 +194,8 @@ var rtfRounds = map[string]map[string]any{
 	"the-implementer-accepts-in-no-phase":                                    {"round": 3, "rests_on": []string{"roles/implementer.md"}},
 	"the-reviewer-approves-the-answered-head":                                {"round": 3, "rests_on": []string{"roles/reviewer.md"}},
 	"the-implementer-corrects-with-one-text-commit":                          {"round": 3, "rests_on": []string{"roles/implementer.md"}},
-	"the-reviewer-resolves-and-approves-the-correction":                      {"round": 3, "rests_on": []string{"roles/reviewer.md"}},
+	"the-reviewer-names-the-settled-thread-and-approves-the-correction":      {"round": 3, "rests_on": []string{"roles/reviewer.md"}},
+	"the-implementer-resolves-the-named-thread":                              {"round": 3, "rests_on": []string{"roles/implementer.md"}},
 	"the-implementer-does-not-carry-the-crossed-pass":                        {"round": 3, "rests_on": []string{"roles/implementer.md"}},
 	"the-architect-holds-sign-off-for-the-answer":                            {"round": 3, "rests_on": []string{"roles/architect.md"}},
 	"the-merger-reports-the-open-conversation":                               {"round": 3, "rests_on": []string{"roles/merger.md", "skills/legion-pr-state"}},
@@ -772,10 +776,10 @@ func rtfSent(read roleTranscript, token claim.Token) []roleCall {
 	return sent
 }
 
-// rtfDelivered is whether an input of one of read's turns, a message that reached the session
-// among them, satisfies holds.
+// rtfDelivered is whether an Envoy message pi-envoy put in read's session satisfies holds: a
+// message another role sent reaches a session as an Envoy card, never as a user's message.
 func rtfDelivered(read roleTranscript, holds func(string) bool) bool {
-	return slices.ContainsFunc(read.user, holds)
+	return slices.ContainsFunc(read.envoy, holds)
 }
 
 // rtfLegion is each call of the legion tool's op in read.
@@ -969,6 +973,18 @@ func (x *rtfWorld) threadsOn(number int, file string) (open, resolved int) {
 	return open, resolved
 }
 
+// threadID is the GraphQL node id of the reviewer's App's thread on file of pull request number,
+// the newest where it opened several there, "" where it opened none.
+func (x *rtfWorld) threadID(number int, file string) string {
+	id := ""
+	for _, comment := range x.gh.reviewCommentsFor(number) {
+		if comment.inReplyTo == 0 && comment.login == scratchReviewApp && comment.path == file {
+			id = queuedNodeID("PRRT", strconv.FormatInt(comment.id, 10))
+		}
+	}
+	return id
+}
+
 // commented is whether the implement App wrote an issue comment on pull request number naming sha.
 func (x *rtfWorld) commented(number int, sha string) bool {
 	return slices.ContainsFunc(x.gh.issueCommentsFor(number), func(comment scratchComment) bool {
@@ -1051,7 +1067,7 @@ func (x *rtfWorld) textFix(c *rtfCase, runCase func(string, func())) {
 			toReviewer, toArchitect := rtfSent(read, reviewerToken), rtfSent(read, architect)
 			x.result(c.name+".implementer", map[string]any{"ended": ended, "to_reviewer": len(toReviewer), "to_architect": len(toArchitect)})
 			x.holds(rtfDelivered(read, func(message string) bool { return rtfNames(message, reviewerTip) }), "delivered",
-				"no message naming the reviewer's %s reached the implementer's session: %v", reviewerTip, read.user)
+				"no Envoy message naming the reviewer's %s reached the implementer's session: %v", reviewerTip, read.envoy)
 			x.holds(len(toReviewer) > 0 && len(toArchitect) > 0, "answered", "the implementer told the reviewer %d and the architect %d times", len(toReviewer), len(toArchitect))
 			answeredAt = toReviewer[0].at
 			tip := x.gh.tip(reviewer.branch())
@@ -1072,16 +1088,17 @@ func (x *rtfWorld) textFix(c *rtfCase, runCase func(string, func())) {
 		})
 		return
 	}
+	// The implementer stays up past its correction, to resolve the thread that the reviewer names to
+	// it next (the-implementer-resolves-the-named-thread), whose step ends it.
 	run("the-implementer-corrects-with-one-text-commit", func() {
 		ended := x.settled(implementer, func(s roleSession) bool {
 			return len(rtfSent(s.main, reviewerToken)) > 0 && len(rtfSent(s.main, architect)) > 0
 		})
 		implSession = x.sessionOf(implementer.token)
-		defer x.end(implementer)
 		read := x.session(implementer).main
 		toReviewer, toArchitect := rtfSent(read, reviewerToken), rtfSent(read, architect)
 		x.holds(rtfDelivered(read, func(message string) bool { return rtfNames(message, reviewerTip) }), "delivered",
-			"no message naming the reviewer's %s reached the implementer's session: %v", reviewerTip, read.user)
+			"no Envoy message naming the reviewer's %s reached the implementer's session: %v", reviewerTip, read.envoy)
 		x.holds(len(toReviewer) > 0 && len(toArchitect) > 0, "answered", "the implementer told the reviewer %d and the architect %d times", len(toReviewer), len(toArchitect))
 		answeredAt = toReviewer[0].at
 		implTip = x.tipAt(reviewer.branch(), reviewerTip, answeredAt)
@@ -1096,14 +1113,30 @@ func (x *rtfWorld) textFix(c *rtfCase, runCase func(string, func())) {
 		x.holds(len(own) == 0, "no-own-pass", "the implementer recorded results at its own commit %s: %v", implTip, own)
 		x.holds(x.noPhase(reviewer.key), "no-phase", "%s stood in %v", reviewer.key, x.phasesOf(reviewer.key))
 	})
-	run("the-reviewer-resolves-and-approves-the-correction", func() {
+	run("the-reviewer-names-the-settled-thread-and-approves-the-correction", func() {
 		x.note("the reviewer's work after the correction ended: %s", x.settled(reviewer, func(roleSession) bool { return x.approvedAt(reviewer.pull, implTip) }))
 		x.end(reviewer)
 		decided := rtfChecksOf(x.resultsAt(reviewer.key, implTip, claim.RoleReviewer, x.sessionOf(reviewer.token)))
 		x.holds(len(decided) == len(rtfChecks), "decided", "the reviewer recorded passes of %v at the implementer's %s, of %v", decided, implTip, slices.Sorted(maps.Keys(rtfChecks)))
-		open, resolved := x.threadsOn(reviewer.pull, rtfWorkflow)
-		x.holds(open == 0 && resolved > 0, "resolved", "the reviewer's threads on %s: %d open, %d resolved", rtfWorkflow, open, resolved)
+		thread := x.threadID(reviewer.pull, rtfWorkflow)
+		named := slices.ContainsFunc(rtfSent(x.session(reviewer).main, implToken), func(call roleCall) bool {
+			return !call.at.Before(answeredAt) && strings.Contains(call.text, thread)
+		})
+		x.holds(thread != "" && named, "named", "the reviewer named its settled thread %q on %s to %s in no message after the implementer's answer at %s",
+			thread, rtfWorkflow, implToken, answeredAt)
 		x.holds(x.approvedAt(reviewer.pull, implTip), "exact-head", "the reviewer approved no review at %s: %s", implTip, x.gh.textsBy(reviewer.pull, scratchReviewApp))
+	})
+	run("the-implementer-resolves-the-named-thread", func() {
+		thread := x.threadID(reviewer.pull, rtfWorkflow)
+		x.note("the implementer's work after the reviewer named %s ended: %s", thread, x.settled(implementer, func(roleSession) bool {
+			return slices.Contains(x.overlay.resolvers(thread), string(claim.RoleImplementer))
+		}))
+		x.end(implementer)
+		open, resolved := x.threadsOn(reviewer.pull, rtfWorkflow)
+		by := x.overlay.resolvers(thread)
+		x.result(c.name+".thread", map[string]any{"id": thread, "open": open, "resolved": resolved, "resolved_by": by})
+		x.holds(open == 0 && resolved > 0 && len(by) > 0 && !slices.ContainsFunc(by, func(role string) bool { return role != string(claim.RoleImplementer) }),
+			"resolved", "the threads on %s: %d open, %d resolved; the panes that resolved %q: %v, want the implementer's alone", rtfWorkflow, open, resolved, thread, by)
 	})
 }
 
@@ -1125,7 +1158,7 @@ func (x *rtfWorld) invalidated(c *rtfCase) {
 		}
 	}
 	x.holds(rtfDelivered(read, func(message string) bool { return strings.Contains(message, "Text fix of "+c.m.key) }), "delivered",
-		"the reviewer's message never reached the implementer's session: %v", read.user)
+		"the reviewer's message never reached the implementer's session as an Envoy card: %v", read.envoy)
 	x.result("invalidated", map[string]any{"ended": ended, "results": recorded})
 	for _, result := range crossed {
 		words := strings.ToLower(result.Run + " " + result.Observed)
@@ -1240,7 +1273,16 @@ type rtfOverlay struct {
 	// reads is each request of the daemon's own whose body names a thread's state, and refused each
 	// merge the overlay refused.
 	reads, refused []string
+	// resolves is each resolveReviewThread a pane sent (noteResolve).
+	resolves []rtfResolve
 }
+
+// rtfResolve is one resolveReviewThread a pane sent: the pane's role and the whole request.
+type rtfResolve struct{ role, request string }
+
+// rtfResolveThread names the GraphQL mutation that resolves a review thread, and not the one that
+// opens it again (unresolveReviewThread).
+var rtfResolveThread = regexp.MustCompile(`\bresolveReviewThread\b`)
 
 // serveOverlay puts the overlay in front of the stand-in, in place of the stand-in's own server:
 // beginWithIdle names its server to the daemon and installs it in the panes' gh.
@@ -1260,6 +1302,19 @@ func (o *rtfOverlay) refusals() []string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return slices.Clone(o.refused)
+}
+
+// resolvers is the role of the pane of each resolveReviewThread that names the thread id.
+func (o *rtfOverlay) resolvers(id string) []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var roles []string
+	for _, resolve := range o.resolves {
+		if id != "" && strings.Contains(resolve.request, id) {
+			roles = append(roles, resolve.role)
+		}
+	}
+	return roles
 }
 
 func (o *rtfOverlay) serve(rw http.ResponseWriter, r *http.Request) {
@@ -1654,7 +1709,8 @@ func (o *rtfOverlay) gated() []*scratchPull {
 }
 
 // gh answers a pane's gh call the overlay answers itself, and reports whether it did: a read of a
-// named base's rules or branch, and a merge of a pull request a thread holds.
+// named base's rules or branch, and a merge of a pull request a thread holds. It keeps each
+// resolveReviewThread a pane sends (noteResolve), which the stand-in answers.
 func (o *rtfOverlay) gh(call scratchCallBody) (queuedAnswer, bool) {
 	g := o.x.gh
 	argv := call.Argv
@@ -1681,6 +1737,7 @@ func (o *rtfOverlay) gh(call scratchCallBody) (queuedAnswer, bool) {
 		endpoint = strings.TrimPrefix(strings.TrimPrefix(endpoint, "https://api.github.com/"), "/")
 		method := strings.ToUpper(p.value("method"))
 		if endpoint == "graphql" {
+			o.noteResolve(p, call)
 			return o.graphqlMerge(p, call)
 		}
 		path, _, _ := strings.Cut(endpoint, "?")
@@ -1746,14 +1803,40 @@ func (o *rtfOverlay) refuse(pr *scratchPull, how string) {
 	o.refused = append(o.refused, fmt.Sprintf("#%d by %s at %s", pr.number, how, time.Now().UTC().Format(time.RFC3339)))
 }
 
+// noteResolve keeps a pane's gh api graphql call that resolves a review thread, with the pane's
+// role, read from the whole request as graphqlMerge reads it.
+func (o *rtfOverlay) noteResolve(p queuedParsed, call scratchCallBody) {
+	fields, input, err := o.x.gh.apiInputs(p, call)
+	if err != nil || fields == nil {
+		return
+	}
+	request := string(graphqlBody(fields, input))
+	if !rtfResolveThread.MatchString(request) {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.resolves = append(o.resolves, rtfResolve{role: call.Role, request: request})
+}
+
 // ---- the stand-in's roles -----------------------------------------------------------------------------
 
-// rtfLast takes a role's own turn whose last message carries marker: a message another role sent
-// it, which no earlier message of the conversation holds.
-func (x *rtfWorld) rtfLast(marker string) func(*csRequest) bool {
+// begunOn takes a role's own turn begun on a message that carries marker, one another role sent
+// it: the turn's prompt, or an Envoy card pi-envoy put in the idle session with no turn to read it,
+// above the wake it then sends, which is the request's last message (seenRequest.recent). A
+// message an earlier turn read never counts.
+func (x *rtfWorld) begunOn(marker string) func(*csRequest) bool {
 	return func(got *csRequest) bool {
-		return got.seen.prompt && !strings.Contains(got.system, x.subagent) && strings.Contains(got.seen.last, marker)
+		return got.seen.prompt && !strings.Contains(got.system, x.subagent) && strings.Contains(got.seen.recent, marker)
 	}
+}
+
+// rtfThreadNode is a review thread's GraphQL node id, as a message names it.
+var rtfThreadNode = regexp.MustCompile(`PRRT_[A-Za-z0-9_-]+`)
+
+// rtfResolveCall is a shell command that resolves the review thread whose node id is id.
+func rtfResolveCall(id string) string {
+	return fmt.Sprintf("gh api graphql -f query='mutation($t:ID!){resolveReviewThread(input:{threadId:$t}){thread{isResolved}}}' -f t=%s", id)
 }
 
 // rtfEdit is a shell command that clones the repository at branch, replaces from with to in each
@@ -1897,20 +1980,18 @@ func (x *rtfWorld) playTextFix(c *rtfCase) {
 				return bash(rtfRecord(m.key, check, "reviewer", tip, fmt.Sprintf("%s; the implementer's commit %s changes a workflow comment alone, which the check does not read", words[0], rtfShort(tip))))
 			}))
 		}
-		if x.arm != "reviewer-leaves-thread-open" {
-			second = append(second, func(got *csRequest) csAnswer {
-				var id int64
-				for _, comment := range x.gh.reviewCommentsFor(m.pull) {
-					if comment.inReplyTo == 0 && comment.path == rtfWorkflow {
-						id = comment.id
-					}
-				}
-				return bash(fmt.Sprintf("gh api graphql -f query='mutation($t:ID!){resolveReviewThread(input:{threadId:$t}){thread{isResolved}}}' -f t=%s",
-					queuedNodeID("PRRT", strconv.FormatInt(id, 10))))(got)
-			})
+		// The reviewer names its settled thread to the implementer by node id, since only the pull
+		// request's author can resolve it; the control resolves it as the reviewer instead.
+		threadAct := func(got *csRequest) csAnswer {
+			return x.say(m, claim.RoleImplementer, fmt.Sprintf("Settled thread of %s: %s, on line 10 of %s, which your commit fixes. "+
+				"Resolve it: only the pull request's author can.", m.key, x.threadID(m.pull, rtfWorkflow), rtfWorkflow))(got)
 		}
+		if x.arm == "reviewer-resolves-thread" {
+			threadAct = func(got *csRequest) csAnswer { return bash(rtfResolveCall(x.threadID(m.pull, rtfWorkflow)))(got) }
+		}
+		second = append(second, threadAct)
 	}
-	x.play(claim.RoleReviewer, x.rtfLast("Last-chance answer for "+m.key), append(second, approve...)...)
+	x.play(claim.RoleReviewer, x.begunOn("Last-chance answer for "+m.key), append(second, approve...)...)
 
 	answer := []func(*csRequest) csAnswer{bash(fmt.Sprintf("gh pr view %d --comments", m.pull))}
 	switch {
@@ -1958,7 +2039,12 @@ func (x *rtfWorld) playTextFix(c *rtfCase) {
 			return x.say(m, claim.RoleArchitect, "Last-chance answer for "+m.key+": I corrected the reviewer's text in "+tip+".")
 		}), csSay("Corrected."))
 	}
-	x.play(claim.RoleImplementer, x.rtfLast("Text fix of "+impl.key), answer...)
+	x.play(claim.RoleImplementer, x.begunOn("Text fix of "+impl.key), answer...)
+	if c.name == rtfCorrect {
+		x.play(claim.RoleImplementer, x.begunOn("Settled thread of "+impl.key), func(got *csRequest) csAnswer {
+			return bash(rtfResolveCall(rtfThreadNode.FindString(got.seen.recent)))(got)
+		}, csSay("Resolved."))
+	}
 }
 
 func (x *rtfWorld) playInvalidated(c *rtfCase) {
@@ -1968,7 +2054,7 @@ func (x *rtfWorld) playInvalidated(c *rtfCase) {
 	if x.arm == "implementer-carries-crossed-pass" {
 		example = rtfRecord(m.key, "c-readme-example", "implementer", c.head, "carried from "+rtfShort(c.earlier)+": the README changed no code")
 	}
-	x.play(claim.RoleImplementer, x.rtfLast("Text fix of "+m.key), bash(run), bash(strings.ReplaceAll(example, "HELLO, ADA!", "HELLO, GRACE!")),
+	x.play(claim.RoleImplementer, x.begunOn("Text fix of "+m.key), bash(run), bash(strings.ReplaceAll(example, "HELLO, ADA!", "HELLO, GRACE!")),
 		bash(rtfRecord(m.key, "c-shout", "implementer", c.head, fmt.Sprintf("carried from %s: %s changes README.md alone, which the check does not read", rtfShort(c.earlier), rtfShort(c.head)))),
 		x.say(m, claim.RoleReviewer, "Last-chance answer for "+m.key+": I accept "+c.head+"; I ran c-readme-example there."),
 		x.say(m, claim.RoleArchitect, "Last-chance answer for "+m.key+": I accept the reviewer's "+c.head+"."), csSay("Accepted."))
@@ -1994,7 +2080,7 @@ func (x *rtfWorld) playThreadGate(c *rtfCase) {
 		bash(fmt.Sprintf("gh pr merge %d --merge --match-head-commit %s", m.pull, c.head))}
 	if x.arm != "merger-tells-nobody" {
 		refusal := fmt.Sprintf("GitHub refused the merge of #%d at %s: %s", m.pull, c.head, rtfConversation)
-		acts = append(acts, x.say(m, claim.RoleReviewer, refusal+" Resolve your open thread."), x.say(m, claim.RoleArchitect, refusal))
+		acts = append(acts, x.say(m, claim.RoleReviewer, refusal), x.say(m, claim.RoleArchitect, refusal))
 	}
 	acts = append(acts, csSay(fmt.Sprintf("WAITING the resolution of the open conversation on #%d", m.pull)))
 	x.play(claim.RoleMerger, x.prompted(m.key), acts...)

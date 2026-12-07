@@ -197,13 +197,14 @@ type scratchMember struct {
 	head string
 	// hold seeds the claim suspended by the operator, with no process and no task, so its role
 	// runs no turn until the check releases it (deliverStart): the release queues the check's task
-	// and launches the claim, and that task is its first turn. note is a sentence a check puts
-	// after the start task of a member it does not hold, which the seed sends with that task as
-	// one, once the pane is ready.
-	hold  bool
-	note  string
-	start string
-	token claim.Token
+	// and launches the claim, and that task is its first turn. released is the hold's record that
+	// its check made that release. note is a sentence a check puts after the start task of a
+	// member it does not hold, which the seed sends with that task as one, once the pane is ready.
+	hold     bool
+	released bool
+	note     string
+	start    string
+	token    claim.Token
 	// file is the role's session file, kept once its claim names it (named); forgotten each file
 	// the claim named before it, the session a fresh start left behind.
 	file      string
@@ -784,6 +785,7 @@ func (w *roleScratch) deliverStart(m *scratchMember, more string) {
 	task := m.withNote(more)
 	w.mu.Lock()
 	w.launchable[m.token] = true
+	m.released = true
 	w.mu.Unlock()
 	status, body := w.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(m.token)+"/deliver", api.DeliverRequest{Task: task}, true)
 	if status/100 != 2 {
@@ -1035,13 +1037,17 @@ type roleCall struct {
 	isError  bool
 }
 
-// roleTranscript is one session file as the checks read it: every user message, every tool call
-// paired with its result, every reply, the model each answer named, and the agent a subagent's
-// session ran as.
+// roleTranscript is one session file as the checks read it: every user message, every Envoy
+// message, every tool call paired with its result, every reply, the model each answer named, and
+// the agent a subagent's session ran as.
 type roleTranscript struct {
-	file    string
-	user    []string
-	userAt  []time.Time
+	file   string
+	user   []string
+	userAt []time.Time
+	// envoy is the text of each message pi-envoy put in the session, a custom_message entry of
+	// customType envoy-message, which the model reads as a user's: each Envoy card, and the wake
+	// pi-envoy sends after cards that reached the session with no turn to read them.
+	envoy   []string
 	calls   []roleCall
 	replies []string
 	replyAt []time.Time
@@ -1068,10 +1074,12 @@ func readRoleTranscript(file string) roleTranscript {
 	byID := map[string]int{}
 	for _, line := range bytes.Split(body, []byte("\n")) {
 		var entry struct {
-			Type      string `json:"type"`
-			Timestamp string `json:"timestamp"`
-			Agent     string `json:"agent"`
-			Message   *struct {
+			Type       string          `json:"type"`
+			CustomType string          `json:"customType"`
+			Timestamp  string          `json:"timestamp"`
+			Agent      string          `json:"agent"`
+			Content    json.RawMessage `json:"content"`
+			Message    *struct {
 				Role       string          `json:"role"`
 				Content    json.RawMessage `json:"content"`
 				Model      string          `json:"model"`
@@ -1084,6 +1092,10 @@ func readRoleTranscript(file string) roleTranscript {
 		}
 		if entry.Type == "session_init" {
 			read.agent = entry.Agent
+		}
+		if entry.Type == "custom_message" && entry.CustomType == "envoy-message" {
+			read.envoy = append(read.envoy, sessionsText(entry.Content))
+			continue
 		}
 		if entry.Type != "message" || entry.Message == nil {
 			continue
@@ -1230,8 +1242,9 @@ func skillsNamedBy(call roleCall) []string {
 // cannot be found or copied, a seeded member whose claim never named a session, a subagent
 // transcript that cannot be read or copied, and a session whose own transcript made a task call
 // with no subagent transcript beside it. A session that made no task call and has no subagent
-// directory is a role that ran no subagent, and a forgotten session Oh My Pi never wrote a file
-// of held nothing to keep.
+// directory is a role that ran no subagent, a forgotten session Oh My Pi never wrote a file of
+// held nothing to keep, and a held member its check never released (released, which deliverStart
+// sets) launched no session to keep.
 func (w *roleScratch) keepSessions() {
 	var missing []string
 	for _, m := range w.members {
@@ -1250,6 +1263,8 @@ func (w *roleScratch) keepSessions() {
 			switch {
 			case ok && held.Session != "":
 				missing = append(missing, fmt.Sprintf("%s: its claim names the session %s and no session file", m.token, held.Session))
+			case m.hold && !m.released:
+				w.result("sessions."+string(m.token), map[string]any{"held": true, "released": false, "state": held.State})
 			case !m.followed:
 				missing = append(missing, fmt.Sprintf("%s: the world seeded it, and its claim never named a session (state %q)", m.token, held.State))
 			}
