@@ -18,15 +18,11 @@ import (
 // removed since has no row, so a read of it by id answers 404 ARTIFACT_NOT_FOUND and no list holds
 // it. The text and the blocks of a document come from its live room, which holds the present
 // only. So at a cut the text route and the block routes read no room: they read the document's
-// newest version at the cut (versionAtTheCut), and refuse that version as the version route
-// refuses it where its row has null markdown, content and sha256. Each answer leaves out what the
-// records at the cut do not give (leaveOut).
+// newest version at the cut (versionAtTheCut). Each answer leaves out what the records at the cut
+// do not give (leaveOut).
 
 // versionAtTheCutStatement reads the newest version of document $1 that the artifact_versions
-// shadow gives at the cut: its number, its markdown ("" for a version that stores none), the
-// document token that its writer stored with it, null for a version stored with no token, and
-// whether its markdown, content and sha256 are all null. A document with no version then reads
-// no row.
+// shadow gives at the cut. A document with no version then reads no row.
 const versionAtTheCutStatement = `
 		select v.number, coalesce(v.markdown, ''), v.document_token, v.markdown is null and v.content is null and v.sha256 is null
 		from artifact_versions v where v.artifact_id = $1
@@ -56,9 +52,10 @@ const blockIndexAtTheCutStatement = `
 // ("" for a document with no version then) and the document token stored with it (nil for none).
 // Where that version's row has null markdown, content and sha256, it holds no text, not even an
 // empty one, and the read answers as its error the refusal GET …/versions/{number} answers for
-// that version (bytelessVersionRefusal). With blocks it also reads what the block index recorded
-// of that version's blocks: the text of each block, by block id (blockIndexAtTheCutStatement). One
-// batch sends the statements; each caller names the batch's error.
+// that version (bytelessVersionRefusal), which the routes that read a document at a cut publish as
+// asOfTypelessVersionAtACut. With blocks it also reads what the block index recorded of that
+// version's blocks: the text of each block, by block id (blockIndexAtTheCutStatement). One batch
+// sends the statements; each caller names the batch's error.
 func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks bool) (string, *string, map[string]string, error) {
 	var number int
 	var markdown string
@@ -89,7 +86,6 @@ func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks 
 		return "", nil, nil, err
 	}
 	if typeless {
-		// The row records no hash, for which bytelessVersionRefusal always answers a refusal.
 		return "", nil, nil, s.bytelessVersionRefusal(artifactID, number, nil)
 	}
 	return markdown, token, texts, nil

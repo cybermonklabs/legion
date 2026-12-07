@@ -266,11 +266,12 @@ func TestAVersionThisBuildCannotReadIsReadAtACutAsItsBlocksAre(t *testing.T) {
 // store is configured, and where none is 503 FILE_STORE_UNAVAILABLE, the /api/v1 name of
 // apicode.FileStoreUnconfigured, since no /api/v2 route reads as_of. Those reads are the text
 // route, with and without ?blocks=true, the document's block route by slug, and the results route
-// of the issue whose Verification document it is, and no refusal names the cut. A version that
-// stores the empty markdown reads at the cut as the empty document it is, with no block and no
-// check, and a version that stores markdown reads as that markdown, with its blocks and its
-// checks, as each read before. The test writes each document's one version row by SQL once its
-// upload has settled, so no settlement reads the row it wrote.
+// of the issue whose Verification document it is, and no refusal names the cut. They refuse it as
+// well where an older version of the document stores markdown: no read passes over the newest
+// version for an older one. A version that stores the empty markdown reads at the cut as the empty
+// document it is, with no block and no check, and a version that stores markdown reads as that
+// markdown, with its blocks and its checks. The test writes the row of each document's newest
+// version by SQL once its uploads have settled, so no settlement reads the row it wrote.
 func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 	t.Parallel()
 	for _, variant := range []struct {
@@ -289,25 +290,35 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 				options.files = filestest.NewMemory()
 			}
 			handler, database, _, served := newRegisteredTestServer(t, options)
-			// Each case is the Verification document of an issue of its own. write is the
-			// statement that writes the row of the document's one version ($1 the document), ""
-			// to keep the row the upload stored, and markdown is what that row then stores.
+			// Each case is the Verification document of an issue of its own, uploaded as twoChecks
+			// and, where newer is not "", uploaded again as newer. write is the statement that
+			// writes the row of the document's newest version ($1 the document), "" to keep the row
+			// the upload stored, number is that version's number, and markdown is what its row
+			// then stores.
 			type versionCase struct {
 				stores, project, write string
+				newer                  string
 				typeless               bool
 				issue                  string
 				document               model.Artifact
+				number                 int
 				markdown               string
 			}
 			cases := []*versionCase{
 				{stores: "no markdown, no bytes and no hash", project: "ASNT", typeless: true,
 					write: `update artifact_versions set markdown = null, content = null, sha256 = null where artifact_id = $1`},
+				{stores: "no markdown, no bytes and no hash, after a version that stores markdown", project: "ASNO", typeless: true,
+					newer: twoChecks + "\nThe second version, whose row the test then empties.\n",
+					write: `update artifact_versions set markdown = null, content = null, sha256 = null where artifact_id = $1 and number = 2`},
 				{stores: "the empty markdown", project: "ASNE", write: `update artifact_versions set markdown = '' where artifact_id = $1`},
 				{stores: "markdown", project: "ASNM"},
 			}
 			for _, c := range cases {
 				c.issue = createInteractionIssue(t, handler, c.project, "A version read at a cut", "The spec.\n").Key
 				c.document = uploadDocument(t, handler, "/api/v1/issues/"+c.issue, "verification.md", twoChecks).Artifact
+				if c.newer != "" {
+					uploadDocument(t, handler, "/api/v1/issues/"+c.issue, "verification.md", c.newer)
+				}
 			}
 			// The uploads owe no settlement once these return, so no settlement reads a row the
 			// test writes below.
@@ -319,14 +330,33 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 						t.Fatalf("write the version that stores %s: %v", c.stores, err)
 					}
 				}
-				var count int
-				var markdown *string
-				if err := database.Pool.QueryRow(t.Context(), `select count(*), min(markdown) from artifact_versions where artifact_id = $1`,
-					c.document.ID).Scan(&count, &markdown); err != nil || count != 1 || (markdown == nil) != c.typeless {
-					t.Fatalf("the document whose version stores %s holds %d versions (%v), storing markdown %t; want one version, storing markdown %t",
-						c.stores, count, err, markdown != nil, !c.typeless)
+				// The document holds one version for each upload: each older version stores
+				// markdown, and the newest stores markdown, or where the case is typeless no
+				// markdown, no bytes and no hash.
+				var numbers []int
+				var markdowns []*string
+				var typeless []bool
+				if err := database.Pool.QueryRow(t.Context(), `
+					select array_agg(number order by number), array_agg(markdown order by number),
+					       array_agg(markdown is null and content is null and sha256 is null order by number)
+					from artifact_versions where artifact_id = $1`, c.document.ID).Scan(&numbers, &markdowns, &typeless); err != nil {
+					t.Fatalf("read the versions of the document whose newest version stores %s: %v", c.stores, err)
 				}
-				c.markdown = deref(markdown)
+				storing := make([]bool, len(markdowns))
+				for index, markdown := range markdowns {
+					storing[index] = markdown != nil
+				}
+				want := []bool{!c.typeless}
+				if c.newer != "" {
+					want = []bool{true, !c.typeless}
+				}
+				newest := len(numbers) - 1
+				if !slices.Equal(storing, want) || typeless[newest] != c.typeless {
+					t.Fatalf("the document whose newest version stores %s holds the versions %v, storing markdown %v and naming no type %v; want %d versions, storing markdown %v, the newest naming no type %t",
+						c.stores, numbers, storing, typeless, len(want), want, c.typeless)
+				}
+				c.number = numbers[newest]
+				c.markdown = deref(markdowns[newest])
 			}
 			cut := databaseCut(t, database)
 
@@ -352,7 +382,7 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 			}
 			for _, c := range cases {
 				t.Run(c.stores, func(t *testing.T) {
-					numbered := "/api/v1/artifacts/" + c.document.ID + "/versions/1"
+					numbered := fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", c.document.ID, c.number)
 					text := "/api/v1/artifacts/" + c.document.ID + "/text"
 					blocks := "/api/v1/issues/" + c.issue + "/artifacts/" + c.document.Slug + "/blocks"
 					results := "/api/v1/issues/" + c.issue + "/results"
