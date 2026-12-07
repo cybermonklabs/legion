@@ -112,13 +112,17 @@ func (s *server) loadReviews(ctx context.Context, q queryer, artifactID string) 
 	return reviews, nil
 }
 
-// latestReviewsStatement reads the newest review of every document in $1, one row each
-// (docs.ReviewOrder decides which); scanLatestReviews reads its rows.
-const latestReviewsStatement = `
+const latestReviewsSelect = `
 		select distinct on (artifact_id) ` + docs.ReviewColumns + `
-		from artifact_reviews where artifact_id = any($1::uuid[])
+		from artifact_reviews where artifact_id = any(`
+
+const latestReviewsOrder = `)
 		order by artifact_id, ` + docs.ReviewOrder + `
 	`
+
+// latestReviewsStatement reads the newest review of every document in $1, one row each
+// (docs.ReviewOrder decides which); scanLatestReviews reads its rows.
+const latestReviewsStatement = latestReviewsSelect + `$1::uuid[]` + latestReviewsOrder
 
 // openApprovalAsksHead is the select list, the from and the head of the lateral join that both
 // statements of the open approval requests share, so the two scan alike
@@ -135,11 +139,15 @@ const openApprovalAsksHead = `
 // Inbox picks an ask (askOpenOf): the row's state keeps the read on the indexes of open asks, and
 // the node's decides. It is a var, not a const, because askOpenOf builds its read of the ask's
 // node from graphstore.CurrentTupleRead.
-var openApprovalAsksStatement = openApprovalAsksHead + `a.approval -> 'documents') document
+var openApprovalAsksStatement = openApprovalAsksFor(`$1::text[]`)
+
+func openApprovalAsksFor(ids string) string {
+	return openApprovalAsksHead + `a.approval -> 'documents') document
 		where a.kind = 'approval' and ` + askOpenOf("a") + `
-		  and ` + docs.ApprovalDocumentsJSONPath + ` ?| $1::text[]
-		  and document ->> 'artifact_id' = any($1::text[])
+		  and ` + docs.ApprovalDocumentsJSONPath + ` ?| ` + ids + `
+		  and document ->> 'artifact_id' = any(` + ids + `)
 	`
+}
 
 // openApprovalAsksAtCutStatement is openApprovalAsksStatement for a read at a cut, where the asks
 // shadow gives the approval of each request as its newest event at the cut wrote it. A request
@@ -149,11 +157,15 @@ var openApprovalAsksStatement = openApprovalAsksHead + `a.approval -> 'documents
 // that document, with null documents (scanOpenApprovalRequests). The shadow is a relation of its
 // own, which the index asks_open_approval_documents does not serve, so the statement does not test
 // the path of the documents.
-const openApprovalAsksAtCutStatement = openApprovalAsksHead + `coalesce(a.approval -> 'documents',
+var openApprovalAsksAtCutStatement = openApprovalAsksAtCutFor(`$1::text[]`)
+
+func openApprovalAsksAtCutFor(ids string) string {
+	return openApprovalAsksHead + `coalesce(a.approval -> 'documents',
 			jsonb_build_array(jsonb_build_object('artifact_id', a.approval -> 'artifact_id')))) document
 		where a.kind = 'approval' and a.state = 'open'
-		  and document ->> 'artifact_id' = any($1::text[])
+		  and document ->> 'artifact_id' = any(` + ids + `)
 	`
+}
 
 // openApprovalRequest is one document's open approval request: who asked, whose turn it is, and
 // the documents the request names when it names more than this one. documentsUnknown is set for a
@@ -166,19 +178,15 @@ type openApprovalRequest struct {
 	documentsUnknown bool
 }
 
-// approvalTargets is the documents of artifacts, whose approval the two statements read, and the
-// ids they take as $1. Anything that is not a document carries no approval.
-func approvalTargets(artifacts []*model.Artifact) ([]string, map[string]*model.Artifact) {
+// approvalTargets is the ids of the documents of artifacts. A file or image has no approval.
+func approvalTargets(artifacts []*model.Artifact) []string {
 	ids := make([]string, 0, len(artifacts))
-	byID := make(map[string]*model.Artifact, len(artifacts))
 	for _, artifact := range artifacts {
-		if artifact.Kind != "doc" {
-			continue
+		if artifact.Kind == "doc" {
+			ids = append(ids, artifact.ID)
 		}
-		ids = append(ids, artifact.ID)
-		byID[artifact.ID] = artifact
 	}
-	return ids, byID
+	return ids
 }
 
 // scanLatestReviews reads the rows latestReviewsStatement returns into latestReviews, keyed by
@@ -235,58 +243,52 @@ func scanOpenApprovalRequests(rows pgx.Rows, requests map[string]openApprovalReq
 	return rows.Err()
 }
 
-// applyApprovals fills each document's Approval from its latest review and its open request, the
-// rule queueApprovals's apply runs once both statements have been read. A retired document's
-// approval is superseded by its retirement (docs.RetireDocument), which writes no version, so it
-// reads stale at its latest version as an approval a later version left behind reads: a gate or
-// a reader that asks whether the document stands approved hears that it does not.
-func applyApprovals(
-	byID map[string]*model.Artifact,
-	latestReviews map[string]model.ArtifactReview,
-	requests map[string]openApprovalRequest,
-) {
-	for _, artifact := range byID {
-		latest := 0
-		for _, version := range artifact.Versions {
-			if version.Number > latest {
-				latest = version.Number
-			}
+type approvalFacts struct {
+	reviews  map[string]model.ArtifactReview
+	requests map[string]openApprovalRequest
+}
+
+// applyApprovals is the state rule for both artifact reads and issue approval gates. An
+// artifact read gets latest from the version metadata it already reads and retired from its row
+// (model.Artifact.Retired); a gate reads only those two facts (gateVersionsStatement). A retired
+// document's approval is superseded by its retirement (docs.RetireDocument), which writes no
+// version, so it reads stale at its latest version as an approval a later version left behind
+// reads: a gate or a reader that asks whether the document stands approved hears that it does not.
+func applyApprovals(id string, latest int, retired bool, facts approvalFacts) *model.ArtifactApproval {
+	approval := &model.ArtifactApproval{State: "draft", LatestVersion: latest}
+	if review, ok := facts.reviews[id]; ok {
+		version := review.Version
+		at := review.CreatedAt.UTC().Format(time.RFC3339Nano)
+		actor := review.Actor
+		approval.Version = &version
+		approval.By = &actor
+		approval.At = &at
+		approval.Seq = review.EventSeq
+		approval.Reason = review.Reason
+		approval.AskID = review.AskID
+		approval.Kind = review.Kind
+		approval.ContentSHA256 = review.ContentSHA256
+		approval.ContentSHA256Source = review.ContentSHA256Source
+		switch {
+		case review.State == "changes_requested":
+			approval.State = "changes_requested"
+		case review.Version == latest && !retired:
+			approval.State = "approved"
+		default:
+			approval.State = "stale"
 		}
-		approval := &model.ArtifactApproval{State: "draft", LatestVersion: latest}
-		if review, ok := latestReviews[artifact.ID]; ok {
-			version := review.Version
-			at := review.CreatedAt.UTC().Format(time.RFC3339Nano)
-			actor := review.Actor
-			approval.Version = &version
-			approval.By = &actor
-			approval.At = &at
-			approval.Seq = review.EventSeq
-			approval.Reason = review.Reason
-			approval.AskID = review.AskID
-			approval.Kind = review.Kind
-			approval.ContentSHA256 = review.ContentSHA256
-			approval.ContentSHA256Source = review.ContentSHA256Source
-			switch {
-			case review.State == "changes_requested":
-				approval.State = "changes_requested"
-			case review.Version == latest && !artifact.Retired:
-				approval.State = "approved"
-			default:
-				approval.State = "stale"
-			}
-		}
-		if request, ok := requests[artifact.ID]; ok && approval.State != "approved" {
-			author := request.author
-			id := request.id
-			approval.State = "awaiting"
-			approval.RequestedBy = &author
-			approval.AskID = &id
-			approval.WaitingOn = request.waitingOn
-			approval.Documents = request.documents
-			approval.DocumentsUnknown = request.documentsUnknown
-		}
-		artifact.Approval = approval
 	}
+	if request, ok := facts.requests[id]; ok && approval.State != "approved" {
+		author := request.author
+		askID := request.id
+		approval.State = "awaiting"
+		approval.RequestedBy = &author
+		approval.AskID = &askID
+		approval.WaitingOn = request.waitingOn
+		approval.Documents = request.documents
+		approval.DocumentsUnknown = request.documentsUnknown
+	}
+	return approval
 }
 
 // queueApprovals queues in b the latest review and the open approval request of every document in
@@ -296,23 +298,39 @@ func applyApprovals(
 // nothing. A read at the cut ctx carries finds the open requests then, with each request whose
 // documents no record at the cut gives (openApprovalAsksAtCutStatement).
 func queueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact) func() {
-	ids, byID := approvalTargets(artifacts)
+	ids := approvalTargets(artifacts)
 	if len(ids) == 0 {
 		return func() {}
 	}
-	latestReviews := map[string]model.ArtifactReview{}
-	requests := map[string]openApprovalRequest{}
-	b.Queue(latestReviewsStatement, ids).Query(func(rows pgx.Rows) error {
-		return scanLatestReviews(rows, latestReviews)
-	})
-	openRequests := openApprovalAsksStatement
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		openRequests = openApprovalAsksAtCutStatement
+	facts := queueApprovalFacts(ctx, b, ids, latestReviewsStatement, openApprovalAsksStatement, openApprovalAsksAtCutStatement)
+	return func() {
+		for _, artifact := range artifacts {
+			if artifact.Kind != "doc" {
+				continue
+			}
+			latest := 0
+			for _, version := range artifact.Versions {
+				latest = max(latest, version.Number)
+			}
+			artifact.Approval = applyApprovals(artifact.ID, latest, artifact.Retired, facts)
+		}
 	}
-	b.Queue(openRequests, ids).Query(func(rows pgx.Rows) error {
-		return scanOpenApprovalRequests(rows, requests)
+}
+
+// queueApprovalFacts reads the same reviews and open requests whether the statements take
+// document ids directly or resolve them from a batch of issue keys.
+func queueApprovalFacts(ctx context.Context, b *pgx.Batch, keys []string, reviews, requests, requestsAtCut string) approvalFacts {
+	facts := approvalFacts{reviews: map[string]model.ArtifactReview{}, requests: map[string]openApprovalRequest{}}
+	b.Queue(reviews, keys).Query(func(rows pgx.Rows) error {
+		return scanLatestReviews(rows, facts.reviews)
 	})
-	return func() { applyApprovals(byID, latestReviews, requests) }
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		requests = requestsAtCut
+	}
+	b.Queue(requests, keys).Query(func(rows pgx.Rows) error {
+		return scanOpenApprovalRequests(rows, facts.requests)
+	})
+	return facts
 }
 
 // attachApprovals fills Approval for every document in place, sending queueApprovals's two

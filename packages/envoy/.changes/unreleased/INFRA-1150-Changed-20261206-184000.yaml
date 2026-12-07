@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  A search at a past time reads immutable post metadata from present rows and reconstructs
+  mutable filter columns only when a filter needs them. The ask and message arms test each item
+  once for all of its windows, and read their kept windows' issues once for each distinct issue.
+  In a search of one project, the ask and message arms read only that project's posts. Each arm
+  tests visibility once per search, against the nodes of its kind that the reader may not see,
+  read through the new partial index `graph_nodes_hidden` (migration 20261207023303, built
+  concurrently). The document arm drops each window of a document the reader may not see before
+  its per-window test reads the document, and a search narrowed by `updated_since` reads a post's
+  edit time at the cut only for a post created before that time. Each candidate limit still counts
+  only windows that pass the text, project, row and visibility tests, with no separate cap on
+  rejected windows, and the search finds the same messages and asks on an issue that does not
+  exist at the cut.
+time: 2026-12-06T18:40:00Z
+custom:
+    Issue: INFRA-1150

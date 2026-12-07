@@ -483,15 +483,14 @@ or 55 min 6 s, and the job allows 56 minutes. Those 72 legs' shard jobs ran 705 
 one first download of the binaries reached its two-minute limit (run 47495844252, job
 145600978524) and its second attempt took 24 s.
 
-The rows behind those seconds were the suite of the head those runs measured. Listed
-again at this change's head, the suite holds 1,427 rows in 194 files, which is two
-listings rather than one: the three `-alone` projects are out of the default selection
-since dispatch://INFRA-1280, so a command that names no project lists 1,373 rows in 191
-files and one that names those three lists the other 54, in 3 files. The ten projects
-this job's shard command (.github/scripts/dispatch-browser-shard-suite.sh) names hold 1,353 rows in 190 files; the four of those the
-pull-request lane names hold 1,252, of which that lane's `@pr` grep selects 282. The two
-`visual` projects hold 20, which the visual job runs one row at a time, and the 54
-wall-clock rows are the alone job's.
+The rows behind those seconds were the suite of the head those runs measured.
+The earlier census counted 1,427 rows in 194 files. A default listing counted 1,373 rows in
+191 files; a listing that named the three `-alone` projects counted 54 rows in three files.
+The ten projects the shard command named (.github/scripts/dispatch-browser-shard-suite.sh)
+counted 1,353 rows in 190 files. Four of those projects were in the pull-request lane, which
+counted 1,252 rows before filtering by `@pr` and 282 after. The two visual projects held 20
+rows, which the visual job ran one at a time.
+The clock projects now list 53 rows across five files, with the Dismissed timing only in Chromium.
 
 ## Where the leg count is written, and how it was chosen
 
@@ -1196,9 +1195,10 @@ pgvector; the binaries directory is set on the command line, not in this step's
 
 No file store on this machine, and no DISPATCH_E2E_FILE_STORE_* names: the specs the three clock
 legs run are clock specs, and neither they nor the bus leg's spec upload or download anything.
-chromium-alone runs both wall-clock specs (`packages/dispatch/e2e/configurations.ts#clockSpecNames`:
-heavy-bodies and nested-directive, the list `clockSpecPattern` is built from, which is
-that project's `testMatch`), firefox-alone and webkit-alone run heavy-bodies alone.
+`chromium-alone` runs all five wall-clock specs: `agent-workspace-budget`, `agent-workspace-timing`, `heavy-bodies`,
+`inbox-dismissed-timing` and `nested-directive` (`packages/dispatch/e2e/configurations.ts#clockSpecNames`).
+`firefox-alone` and `webkit-alone` run `heavy-bodies` only.
+The Dismissed focus and row-count spec stays in the regular Chromium project.
 And `packages/dispatch/e2e/harness-pool.ts#stackBucket` makes no bucket at one stack: it
 answers `undefined` on `count === 1`. A store serving nothing would be charged
 to the very reading these rows exist for, which is why the `weed` the image carries is

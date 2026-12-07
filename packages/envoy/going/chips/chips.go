@@ -286,7 +286,8 @@ func plainWords(out *strings.Builder, node *pmdoc.Node, code bool) {
 				out.WriteString(shortenReferences(child.Text))
 			}
 		case "html":
-			value, _ := child.Attrs["value"].(string)
+			attrs, _ := child.Attrs.Core.(pmdoc.HTMLAttrs)
+			value := attrs.Value.Value()
 			out.WriteString(value)
 		default:
 			out.WriteString(" ")
