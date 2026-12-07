@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"go/format"
 	"go/parser"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
+	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
 func init() { Register(manifest.FileRename, renameTree) }
@@ -46,8 +48,9 @@ type textNeedle struct {
 // the move would put where the tree already holds different bytes is refused; the same bytes are
 // the move already made. A tree on which a moved path lands at or under a source is refused
 // (moved-under-source), as are a specifier whose targets the move cannot tell
-// (ambiguous-specifier) and a file the specifier scanner cannot read to its end
-// (unscanned-module).
+// (ambiguous-specifier) and a file TypeScript's parser reads with a syntax error
+// (unscanned-module). The specifier pass runs in the bridge tsbridge.Acquire gives ctx, which
+// needs Bun on PATH where the pass has a file.
 func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error) {
 	treeOID, err := r.Tree(ctx, tree)
 	if err != nil {
@@ -166,9 +169,19 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 	if err != nil {
 		return "", err
 	}
-	passed, err := pass.run(contents)
-	if err != nil {
-		return "", err
+	var passed map[string]specified
+	if len(pass.files) > 0 {
+		b, release, err := tsbridge.Acquire(ctx)
+		if err != nil {
+			return "", err
+		}
+		passed, err = pass.run(ctx, r, b, contents)
+		if releaseErr := release(); releaseErr != nil {
+			err = errors.Join(err, releaseErr)
+		}
+		if err != nil {
+			return "", err
+		}
 	}
 
 	// A renamed package keeps its importers' qualified names only where the moved package really

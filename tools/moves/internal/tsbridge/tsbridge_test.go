@@ -1,4 +1,4 @@
-package tsbridge
+package tsbridge_test
 
 //ci:reads bun.lock TestTypeScriptPinIsTheRootLockfiles reads the root lockfile's typescript entry under ../../../..
 
@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
+	. "github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
 // testBridge is a context whose bridge every Acquire under it shares, stopped when the test ends:
@@ -269,8 +270,8 @@ func TestWithSharesOneBridge(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, b := range []*Bridge{own, first} {
-		if _, err := os.Stat(b.dir); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("the stopped bridge's directory %s is still there (stat: %v)", b.dir, err)
+		if _, err := os.Stat(b.Dir()); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the stopped bridge's directory %s is still there (stat: %v)", b.Dir(), err)
 		}
 		if _, err := b.Parse([]File{{Path: "a.ts"}}); err == nil {
 			t.Errorf("a stopped bridge answered a parse")
@@ -288,11 +289,11 @@ func TestBridgeThatExitsFails(t *testing.T) {
 	}
 	// The TypeScript the bridge loads is missing, so its import fails and Bun exits.
 	missing := filepath.Join(t.TempDir(), "no-typescript")
-	b, err := launch(bun, t.TempDir(), missing)
+	b, err := Launch(bun, t.TempDir(), missing)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = b.stop() })
+	t.Cleanup(func() { _ = b.Stop() })
 	_, err = b.Parse([]File{{Path: "a.ts", Source: []byte("import \"./a\";\n")}})
 	if err == nil || !strings.Contains(err.Error(), "exited 1") || !strings.Contains(err.Error(), missing) {
 		t.Fatalf("Parse on a bridge that exits returned %v, want an error naming its exit and its standard error, which names %s", err, missing)
@@ -328,7 +329,7 @@ func TestTypeScriptPinIsTheRootLockfiles(t *testing.T) {
 		t.Fatal("the root bun.lock holds no top-level typescript entry")
 	}
 	root := string(m[1])
-	data, err := embedded.ReadFile("package.json")
+	data, err := Embedded.ReadFile("package.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +343,7 @@ func TestTypeScriptPinIsTheRootLockfiles(t *testing.T) {
 		t.Fatalf("tools/moves/internal/tsbridge/package.json pins typescript %q, and the root bun.lock resolves %q: "+
 			"the carry would read specifiers with another TypeScript than the repository's", got, root)
 	}
-	lock, err := embedded.ReadFile("bun.lock")
+	lock, err := Embedded.ReadFile("bun.lock")
 	if err != nil {
 		t.Fatal(err)
 	}
