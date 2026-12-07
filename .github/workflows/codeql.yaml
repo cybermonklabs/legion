@@ -23,7 +23,8 @@ name: CodeQL
 #     which run with this repository's tokens.
 # The repository's shell scripts (179 .sh) and SQL migrations (403 .sql) have no CodeQL language,
 # so no analysis here covers them. All four are analysed in one job (the job's comment says why
-# and how each language's results still land in a configuration of their own).
+# and how each language's results still land in a configuration of their own), and a fork's pull
+# request in a copy of that job, analyze-fork, which runs with no cache.
 #
 # Every pull request starts an analysis, documentation-only ones included, and that is why this
 # trigger carries no `paths-ignore`. The code-scanning rule on the ruleset of `main` holds a pull
@@ -72,7 +73,7 @@ jobs:
   # the matrix value the language's own job sent, so main's alerts stay in the four
   # configurations they are in. A failed step now stops the languages after it, where a failed
   # language job left the other three uploaded.
-  # A fork's pull request is analysed after it merges, on the push to main.
+  # A fork's pull request skips it and runs analyze-fork below in its place.
   # why: .github/ci-notes/ci.md#the-fork-entry-ci-forkyaml
   analyze:
     name: Analyze
@@ -179,6 +180,109 @@ jobs:
       - name: Upload the go results
         # build-mode autobuild is the matrix value go's own job sent, and so names main's go
         # configuration; the step "Extract the Go code for CodeQL" says how go is extracted now.
+        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          sarif_file: ../results/go.sarif
+          category: /language:go
+          matrix: ${{ toJSON(fromJSON('{"language":"go","build-mode":"autobuild"}')) }}
+          wait-for-processing: false
+      - name: Upload the javascript-typescript results
+        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          sarif_file: ../results/javascript.sarif
+          category: /language:javascript-typescript
+          matrix: ${{ toJSON(fromJSON('{"language":"javascript-typescript","build-mode":"none"}')) }}
+          wait-for-processing: false
+      - name: Upload the python results
+        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          sarif_file: ../results/python.sarif
+          category: /language:python
+          matrix: ${{ toJSON(fromJSON('{"language":"python","build-mode":"none"}')) }}
+          wait-for-processing: false
+
+  # A fork's pull request, analysed before it merges as a same-repository one is: analyze's
+  # languages, steps and uploads, step for step (their comments are analyze's), in a job of its
+  # own, since the fork's run takes a literal `cache-mode: none`, which no expression sets, and a
+  # same-repository run keeps analyze's caches. A change to a step of either job is made in both.
+  # No continue-on-error: a refused upload fails this job, in its own log.
+  # why: .github/ci-notes/ci.md#the-fork-entry-ci-forkyaml
+  analyze-fork:
+    name: Analyze (fork)
+    if: github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id
+    cache-mode: none
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    # analyze's scopes; GitHub gives a fork's run a read-only token whatever a job grants.
+    permissions:
+      security-events: write
+      packages: read
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          languages: actions, go, javascript-typescript, python
+      - name: Extract the Go code for CodeQL
+        shell: bash
+        run: |
+          extract="$CODEQL_EXTRACTOR_GO_ROOT/tools/$CODEQL_PLATFORM/go-extractor"
+          works=$(git ls-files -- '*go.work')
+          if [ -z "$works" ]; then
+            echo "::error::git ls-files found no go.work, so this step would extract no Go"
+            exit 1
+          fi
+          declare -A extracted=()
+          left_out=()
+          for work in $works; do
+            dir=$(dirname "$work")
+            uses=$(cd "$dir" && go work edit -json | jq -r '.Use[].DiskPath')
+            patterns=()
+            for use in $uses; do
+              module=$(realpath "$dir/$use")
+              rel=$(realpath --relative-to="$dir" "$module")
+              case $rel in
+                .. | ../*) left_out+=("$module") ;;
+                *)
+                  if [ -z "${extracted[$module]:-}" ]; then
+                    if [ "$rel" = . ]; then patterns+=(./...); else patterns+=("./$rel/..."); fi
+                    extracted[$module]=1
+                  fi
+                  ;;
+              esac
+            done
+            if [ "${#patterns[@]}" -gt 0 ]; then
+              (cd "$dir" && "$extract" -mod=readonly "${patterns[@]}")
+            fi
+          done
+          for module in "${left_out[@]}"; do
+            if [ -z "${extracted[$module]:-}" ]; then
+              echo "::error::no go.work whose directory holds $module uses it, so no run extracted it"
+              exit 1
+            fi
+          done
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          upload: never
+      - name: Upload the actions results
+        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          sarif_file: ../results/actions.sarif
+          category: /language:actions
+          matrix: ${{ toJSON(fromJSON('{"language":"actions","build-mode":"none"}')) }}
+          wait-for-processing: false
+      - name: Upload the go results
         uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
           sarif_file: ../results/go.sarif
