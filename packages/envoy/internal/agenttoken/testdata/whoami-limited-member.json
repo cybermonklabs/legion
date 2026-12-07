@@ -1,0 +1,16 @@
+{
+  "cut": null,
+  "kind": "agent",
+  "owner": "liam",
+  "project": null,
+  "projects": [
+    "PRIV"
+  ],
+  "scopes": [
+    "person"
+  ],
+  "service": null,
+  "session": null,
+  "sign_in_required": false,
+  "token_id": "00000000-0000-4000-8000-000000000002"
+}

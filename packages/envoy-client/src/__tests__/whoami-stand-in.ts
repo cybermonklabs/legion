@@ -13,16 +13,19 @@ import {
 // command reads the present, as it did before. The calls of a read under a cut are
 // `dispatch-as-of-calls.test.ts`'s.
 
-/** Whoami of a session's token that carries no cut. */
+/** Whoami of a session's token that carries no cut: a broker-issued token, so it presents no
+ *  personal token (`token_id` null), and the projects it sees. */
 export const WHOAMI_NO_CUT = {
   kind: "agent",
   owner: "person@example.com",
   service: null,
   session: "ses-1",
   project: null,
+  projects: ["ACME"],
   scopes: ["person"],
   cut: null,
   sign_in_required: false,
+  token_id: null,
 } satisfies WhoamiAgent;
 
 /** Whether a request is `GET /api/v1/whoami`. */

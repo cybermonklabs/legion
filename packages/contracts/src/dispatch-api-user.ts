@@ -69,6 +69,13 @@ export interface AuthenticatedUser {
  *  The kind stays `agent` for a personal token holding `person`, because the kind names the
  *  credential and not the act; the person it acts for is `owner`.
  *
+ *  `projects` (an agent's alone) is the key of each project the credential sees at the moment of
+ *  the request, sorted, `[]` for one that sees none and never null, and `token_id` the id of the
+ *  personal agent token the request presents, null for the shared token, a broker-issued token and
+ *  a verified service token. An Envoy listener in edge mode reads both to admit an agent token. A
+ *  client reads an absent `projects` or `token_id` as a Dispatch older than the field, never as no
+ *  project or no token.
+ *
  *  `origins`, on both forms, is the server's origins as `GET /auth/whoami` names them (the
  *  canonical origin, the served addresses, the former addresses), absent where neither list is
  *  configured. */
