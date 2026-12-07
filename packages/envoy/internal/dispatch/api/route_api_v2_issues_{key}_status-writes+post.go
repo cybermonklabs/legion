@@ -1,12 +1,16 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -20,8 +24,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"400 STATUS_WRITE_INPUT and writes nothing. The write is fenced: 409 ISSUE_CHANGED when the issue's " +
 			"last event is no longer expected_sequence. The issue.updated (issue.closed for a close) that the write " +
 			"appends carries write_id as it was sent; no other event carries it, not the asks' events of a close or " +
-			"a reopen, which come before the status event, nor the parent's. Answers 200 the issue with advice, as " +
-			"the PATCH does. Every other answer is the PATCH's own for a status write: a status that is none of the " +
+			"a reopen, which come before the status event, nor the parent's. Dispatch stores a given write_id on at " +
+			"most one event: a write whose write_id an event already carries, on this issue or another, is " +
+			"409 WRITE_ID_TAKEN and writes no event, and a repeat under the first request's Idempotency-Key is " +
+			"answered that request's stored answer. Answers 200 the issue with advice, as the PATCH does. Every " +
+			"other answer is the PATCH's own for a status write: a status that is none of the " +
 			"statuses is 400 INVALID_STATUS and a blank one 400 INVALID_ISSUE; done on a closed issue is " +
 			"409 ISSUE_CLOSED; with the parent-status rule on, a status out of line with the parent or the children " +
 			"is 409 PARENT_STATUS_CONFLICT; a parent that moved at every lock attempt is 409 PARENT_CONTENDED; with " +
@@ -40,12 +47,14 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		// writeIssue's refusals that a status, a sequence and an actor can meet, as the PATCH v2
-		// row declares them, and the route's own refusal of a body without the three. A close or
-		// a reopen writes the state of its asks into their blocks (docs.WriteIssueAskStates).
+		// row declares them, and the route's own refusals: of a body without the three, and of a
+		// write_id an event already carries (writeIDTaken). A close or a reopen writes the state of
+		// its asks into their blocks (docs.WriteIssueAskStates).
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal, issueStatusInvalidRefusal,
 			parentStatusConflictRefusal, specWriterNotArchitectRefusal,
 			apicode.Refusal{Condition: apicode.StatusWriteInputInvalid, Code: apicode.StatusWriteInput},
+			apicode.Refusal{Condition: apicode.WriteIDCarried, Code: apicode.WriteIDTaken},
 			apicode.Refusal{Condition: apicode.IssueInputInvalid, Code: apicode.InvalidIssue},
 			apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
@@ -85,6 +94,35 @@ func isWriteID(value string) bool {
 	parsed, err := uuid.Parse(value)
 	return err == nil && len(value) == 36 && parsed.Version() >= 1 && parsed.Version() <= 8 &&
 		parsed.Variant() == uuid.RFC4122
+}
+
+// writeIDsKey is the primary key of event_write_ids (migration 20261207134734_event_write_ids),
+// which holds one row for each UUID a marked status write stored on its event.
+const writeIDsKey = "event_write_ids_pkey"
+
+// queueWriteID queues, in a marked status write's write phase right after its issue event's
+// insert, the row that records the write's UUID beside that event, whose id it takes as the events
+// id sequence left it (store.LatestEventID): nothing is appended between the two. The table's
+// primary key refuses a UUID a row already holds, whatever issue its event is on, so the statement
+// fails, the write phase stops and its transaction rolls back with no event (writeIDTaken). Of two
+// writes of one UUID at once, the second's insert waits on the first's row and fails once the
+// first commits.
+func queueWriteID(ledger *docs.Ledger, writeID, key string) error {
+	return queueExec(ledger, `
+		insert into event_write_ids (write_id, event_id, issue_key) values ($1, `+store.LatestEventID+`, $2)
+	`, writeID, key)
+}
+
+// writeIDTaken is the 409 WRITE_ID_TAKEN that answers err where err is event_write_ids' refusal of
+// a UUID a row already holds (queueWriteID): the unique violation of the table's primary key, told
+// by the key's name. It is err itself for any other error.
+func writeIDTaken(err error, writeID string) error {
+	var pgError *pgconn.PgError
+	if errors.As(err, &pgError) && pgError.Code == "23505" && pgError.ConstraintName == writeIDsKey {
+		return errorf(apicode.WriteIDTaken, "write_id %s is carried by an event already, on this issue or another: "+
+			"Dispatch stores a UUID on at most one event, so this write wrote nothing", writeID)
+	}
+	return err
 }
 
 // createIssueStatusWrite answers POST /api/v2/issues/{key}/status-writes, and the same route at

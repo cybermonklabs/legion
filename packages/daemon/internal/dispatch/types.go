@@ -77,10 +77,11 @@ type Client interface {
 	// Dispatch stores on the write's own issue event (`write_id`) and on no other, so the caller
 	// tells that event from any other write's: POST /api/v2/issues/{key}/status-writes, fenced on
 	// issue.LastSeq, under a key of the write, that sequence and keyRound, the count of the
-	// refusals that wrote nothing which the caller sent the write again after. The outbox sends
-	// the todo that starts a next change with it (record.NextChangeStatusRow). Its error, nil
-	// included, reads as a Verdict (VerdictOf), and a Dispatch that does not serve the route
-	// answers its router's 404 (NoRouteAtV2).
+	// refusals that wrote nothing which the caller sent the write again after. Dispatch stores a
+	// given UUID on at most one event, so a writeID an event already carries is refused 409
+	// WriteIDTaken. The outbox sends the todo that starts a next change with it
+	// (record.NextChangeStatusRow). Its error, nil included, reads as a Verdict (VerdictOf), and a
+	// Dispatch that does not serve the route answers its router's 404 (NoRouteAtV2).
 	SetStatusMarked(ctx context.Context, issue Issue, status, writeID string, keyRound int) (Issue, error)
 	// ReleaseClaim clears the issue's Dispatch claim through DELETE
 	// /api/v1/issues/{key}/claim, as the daemon's own session. Dispatch answers 409
@@ -1063,6 +1064,17 @@ func Contended(err error) bool {
 // apicode.ParentContended). No mechanism shares a value between this module and Dispatch's, so
 // the two spellings change together.
 const ParentContended = "PARENT_CONTENDED"
+
+// WriteIDTaken is Dispatch's 409 to a marked status write (HTTPClient.SetStatusMarked) whose UUID
+// an event already carries, on that issue or another: Dispatch stores a given UUID on at most one
+// event, so the write wrote nothing
+// (packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_status-writes+post.go, which
+// answers apicode.WriteIDTaken). Dispatch judges the request's fence first, so the event that
+// carries the UUID stands at or below the request's sequence, or on another issue. PermanentRefusal
+// takes it as permanent, as it takes every coded 409 but two; the outbox reads the issue's whole
+// log first (internal/daemon's nextChangeWrite.taken). No mechanism shares a value between this
+// module and Dispatch's, so the two spellings change together.
+const WriteIDTaken = "WRITE_ID_TAKEN"
 
 // IssueClaimed and ClaimContended are Dispatch's own spellings of the two 409s a claim release
 // meets, neither of them final: ISSUE_CLAIMED is the holder still holding the claim

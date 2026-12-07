@@ -521,8 +521,11 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	}
 	// The event of a next change's own todo write, which the outbox marked with the write's UUID,
 	// moves nothing, however far the record has moved on since the change started
-	// (ownNextChangeWrite). It is taken before the hand-over's fence and the sequence fence, so a
-	// delivery of it the record has already applied deletes no fence and queues no re-assert.
+	// (ownNextChangeWrite). It is taken before the hand-over's fence and the sequence fence. Of the
+	// events the record has already applied, only a redelivery of the matched event and one whose
+	// identity the sweep retired are consumed there, so they delete no fence and queue no
+	// re-assert; where the identity is not matched yet and the record has already passed the
+	// write's own event, that event takes main's path, whose result equals main's.
 	if consumed, err := e.ownNextChangeWrite(ctx, tx, *issue, fact); err != nil || consumed {
 		return intake.Result{}, err
 	}

@@ -128,7 +128,10 @@ type issueWriteCall struct {
 	// writeID is the UUID of a marked status write (POST /api/v2/issues/{key}/status-writes),
 	// which writeIssue stores on the write's own issue event (model.IssueEventPayload.WriteID) and
 	// on no other event it appends: not on the asks' events of a close or a reopen, nor on the
-	// parent's, nor on those of the issues under it. Empty for every other write.
+	// parent's, nor on those of the issues under it. It records the UUID beside that event in
+	// event_write_ids (queueWriteID), whose key refuses a UUID an event already carries, on any
+	// issue: the write then answers 409 WRITE_ID_TAKEN and appends nothing (writeIDTaken). Empty
+	// for every other write.
 	writeID string
 }
 
@@ -1052,6 +1055,14 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if err != nil {
 		return issueWriteResult{}, err
 	}
+	// A marked status write records its UUID beside that event, right after the event's insert,
+	// so a UUID an event already carries, on any issue, fails the write phase here and the
+	// transaction appends nothing (queueWriteID).
+	if call.writeID != "" {
+		if err := queueWriteID(ledger, call.writeID, key); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, issueNode, graphstore.LatestEvent)
 		return nil
@@ -1174,6 +1185,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 	}
 	if err := ledger.Commit(ctx); err != nil {
+		if call.writeID != "" {
+			err = writeIDTaken(err, call.writeID)
+		}
 		return issueWriteResult{}, err
 	}
 	after.LastSeq = appendedIssueLastSeq(key, appended)

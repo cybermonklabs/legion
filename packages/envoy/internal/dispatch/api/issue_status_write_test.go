@@ -9,12 +9,17 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -89,12 +94,18 @@ func markedStatusWriteRoute(t *testing.T) apiRoute {
 // without status or expected_sequence, or whose write_id is no UUID.
 func markedStatusWriteInputCode(t *testing.T) apicode.Code {
 	t.Helper()
+	return markedStatusWriteCode(t, apicode.StatusWriteInputInvalid)
+}
+
+// markedStatusWriteCode is the code the marked status write's row declares for condition.
+func markedStatusWriteCode(t *testing.T, condition apicode.Condition) apicode.Code {
+	t.Helper()
 	for _, refusal := range markedStatusWriteRoute(t).Refusals {
-		if refusal.Condition == apicode.StatusWriteInputInvalid {
+		if refusal.Condition == condition {
 			return refusal.Code
 		}
 	}
-	t.Fatalf("the marked status write's row declares no code for %v", apicode.StatusWriteInputInvalid)
+	t.Fatalf("the marked status write's row declares no code for %v", condition)
 	return apicode.Code{}
 }
 
@@ -502,4 +513,179 @@ func TestTheRouteIndexListsTheMarkedStatusWrite(t *testing.T) {
 	if !listed {
 		t.Errorf("GET /api/v2 lists no POST /api/v2/issues/{key}/status-writes")
 	}
+}
+
+// eventWriteIDsDown is the way back of the migration that holds each UUID to one event
+// (20261207134734_event_write_ids), as an operator runs it by hand, in the store's embedded set.
+const eventWriteIDsDown = "migrations/20261207134734_event_write_ids.down.sql"
+
+// writeIDRow is one row of event_write_ids: a UUID, the event that carries it and its issue.
+type writeIDRow struct {
+	writeID  string
+	eventID  int64
+	issueKey string
+}
+
+// readWriteIDRows is every row of event_write_ids, in the order of their UUIDs.
+func readWriteIDRows(t *testing.T, database *store.Store) []writeIDRow {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select write_id::text, event_id, issue_key from event_write_ids order by write_id`)
+	if err != nil {
+		t.Fatalf("read event_write_ids: %v", err)
+	}
+	defer rows.Close()
+	var read []writeIDRow
+	for rows.Next() {
+		var row writeIDRow
+		if err := rows.Scan(&row.writeID, &row.eventID, &row.issueKey); err != nil {
+			t.Fatalf("read a row of event_write_ids: %v", err)
+		}
+		read = append(read, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read event_write_ids: %v", err)
+	}
+	return read
+}
+
+// markedWriteIDRig is a marked status write that landed: the issue it wrote, its state before the
+// write, the write's UUID, its request key, its answer and the event that carries the UUID; and the
+// code the route declares for a UUID an event already carries, and the round of the next request
+// requireTaken sends, so each goes under a key of its own.
+type markedWriteIDRig struct {
+	handler  http.Handler
+	database *store.Store
+	code     apicode.Code
+	issue    model.Issue
+	before   markedIssueState
+	writeID  string
+	firstKey string
+	first    *httptest.ResponseRecorder
+	event    markedLogEvent
+	round    int
+}
+
+// newMarkedWriteIDRig files an issue titled title and makes a marked write of it to todo, at the
+// sequence it stands at, under a fresh UUID, which lands.
+func newMarkedWriteIDRig(t *testing.T, handler http.Handler, database *store.Store, title string) *markedWriteIDRig {
+	t.Helper()
+	r := &markedWriteIDRig{handler: handler, database: database, code: markedStatusWriteCode(t, apicode.WriteIDCarried),
+		issue: markedIssue(t, handler, title), writeID: uuid.NewString()}
+	r.before = readMarkedIssueState(t, database, r.issue.Key)
+	r.firstKey = markedStatusWriteKey(r.writeID, r.before.lastSeq, 0)
+	r.first = sendMarkedStatusWrite(t, handler, "v2", r.issue.Key, markedStatusWriteBody("todo", r.before.lastSeq, r.writeID), r.firstKey)
+	if r.first.Code != http.StatusOK {
+		t.Fatalf("the first marked write: status=%d body=%s, want 200", r.first.Code, r.first.Body.String())
+	}
+	r.event = requireOneMarkedEvent(t, handler, r.issue.Key, r.before.lastSeq, r.writeID, "todo")
+	return r
+}
+
+// requireTaken sends, at each version, a marked write of key with the UUID id at the sequence key
+// stands at now, under a key of its own, as a caller's new request goes (the sequence it read and
+// a round no earlier request of the UUID took), and fails t unless each is refused with the code
+// the route declares for a UUID an event already carries and leaves key as it was.
+func (r *markedWriteIDRig) requireTaken(t *testing.T, key, id string) {
+	t.Helper()
+	for _, version := range []string{"v1", "v2"} {
+		was := readMarkedIssueState(t, r.database, key)
+		r.round++
+		response := sendMarkedStatusWrite(t, r.handler, version, key, markedStatusWriteBody("backlog", was.lastSeq, id),
+			markedStatusWriteKey(id, was.lastSeq, r.round))
+		wantStatus, wantCode := r.code.Status(), r.code.Name()
+		if version == "v1" {
+			wantStatus, wantCode = r.code.V1Status(), r.code.V1Name()
+		}
+		if got, _ := refusalOf(t, response); response.Code != http.StatusConflict || response.Code != wantStatus || got != wantCode {
+			t.Fatalf("/api/%s: the marked write of %s with the UUID %s, which an event of %s carries, answered %d %s, want 409 %s",
+				version, key, id, r.issue.Key, response.Code, response.Body.String(), wantCode)
+		}
+		if after := readMarkedIssueState(t, r.database, key); after != was {
+			t.Fatalf("/api/%s: the refused marked write left %s %+v, want it as it was, %+v", version, key, after, was)
+		}
+	}
+}
+
+// requireOneRow fails t unless event_write_ids holds the first write's one row, naming its event.
+func (r *markedWriteIDRig) requireOneRow(t *testing.T) {
+	t.Helper()
+	if rows, want := readWriteIDRows(t, r.database), []writeIDRow{{writeID: r.writeID, eventID: r.event.ID, issueKey: r.issue.Key}}; !slices.Equal(rows, want) {
+		t.Fatalf("event_write_ids holds %+v, want %+v: the UUID's one row, naming its event", rows, want)
+	}
+}
+
+// A marked status write whose UUID an event already carries is refused 409 with the code the
+// route declares for it, at each version, and writes no event and leaves the status as it was:
+// on the issue whose event carries the UUID, at the sequence that issue stands at now and under a
+// request key of its own, and on another issue, with the UUID in upper case too, which is the same
+// UUID. A repeat of the first write under its own Idempotency-Key is still that write's stored
+// answer, and event_write_ids holds the UUID's one row, naming its event.
+//
+// The subtests run in order and do not call t.Parallel: each reads the issues as the ones before
+// it left them.
+func TestAMarkedStatusWriteWhoseUUIDAnEventCarriesIsRefusedAndWritesNoEvent(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	createReferenceAPIProject(t, handler, markedStatusWriteProject)
+	r := newMarkedWriteIDRig(t, handler, database, "A write whose UUID its own event carries")
+	other := markedIssue(t, handler, "An issue a copy of that UUID names")
+
+	t.Run("on the issue its event is on, at the sequence the issue stands at now", func(t *testing.T) {
+		r.requireTaken(t, r.issue.Key, r.writeID)
+		requireOneMarkedEvent(t, handler, r.issue.Key, r.before.lastSeq, r.writeID, "todo")
+	})
+	t.Run("on another issue, in lower and in upper case", func(t *testing.T) {
+		r.requireTaken(t, other.Key, r.writeID)
+		r.requireTaken(t, other.Key, strings.ToUpper(r.writeID))
+		if carrying := carryingWriteID(t, readMarkedLog(t, handler, other.Key)); len(carrying) != 0 {
+			t.Fatalf("%s's log holds %d events carrying a write_id, want none: %+v", other.Key, len(carrying), carrying)
+		}
+	})
+	t.Run("a repeat of the first write under its own key", func(t *testing.T) {
+		was := readMarkedIssueState(t, database, r.issue.Key)
+		again := sendMarkedStatusWrite(t, handler, "v2", r.issue.Key, markedStatusWriteBody("todo", r.before.lastSeq, r.writeID), r.firstKey)
+		if again.Code != http.StatusOK || !replayed(again) || again.Body.String() != r.first.Body.String() {
+			t.Fatalf("the repeat under the first key answered %d %s (replayed %v), want the first answer replayed", again.Code, again.Body.String(), replayed(again))
+		}
+		if after := readMarkedIssueState(t, database, r.issue.Key); after != was {
+			t.Fatalf("the repeat left %s %+v, want it as it was, %+v", r.issue.Key, after, was)
+		}
+	})
+	t.Run("event_write_ids holds the UUID's one row", r.requireOneRow)
+}
+
+// The way back of event_write_ids by hand (20261207134734_event_write_ids.down.sql), run on a
+// database whose table holds one UUID, refuses with SQLSTATE 55000, saying that the events that
+// carry the UUIDs stay and that a copy of one would land on a second event, and leaves the table,
+// its row and the migration's version row; a marked status write that then reuses that UUID, at
+// the sequence its issue stands at and under a request key of its own, is refused 409 still, at
+// each version, and writes no event.
+func TestAMarkedStatusWriteReusingAUUIDIsRefusedStillAfterTheWayBackOfItsTableRefuses(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	createReferenceAPIProject(t, handler, markedStatusWriteProject)
+	r := newMarkedWriteIDRig(t, handler, database, "A write whose UUID outlives the way back")
+	r.requireOneRow(t)
+
+	down, err := fs.ReadFile(store.Migrations(), eventWriteIDsDown)
+	if err != nil {
+		t.Fatalf("read %s: %v", eventWriteIDsDown, err)
+	}
+	_, err = database.Pool.Exec(ctx, string(down))
+	var refusal *pgconn.PgError
+	if !errors.As(err, &refusal) || refusal.Code != "55000" ||
+		!strings.Contains(refusal.Message, "the events that carry them stay") || !strings.Contains(refusal.Message, "a second event") {
+		t.Fatalf("the way back over the UUID's row: %v, want SQLSTATE 55000 saying the events that carry the UUIDs stay and a copy would land on a second event", err)
+	}
+	r.requireOneRow(t)
+	var recorded bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select 1 from schema_migrations where version = 20261207134734)`).Scan(&recorded); err != nil {
+		t.Fatalf("read whether 20261207134734 is recorded: %v", err)
+	}
+	if !recorded {
+		t.Fatal("schema_migrations no longer records 20261207134734 after the refused way back")
+	}
+	r.requireTaken(t, r.issue.Key, r.writeID)
+	requireOneMarkedEvent(t, handler, r.issue.Key, r.before.lastSeq, r.writeID, "todo")
 }

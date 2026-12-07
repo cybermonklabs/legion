@@ -11,8 +11,10 @@ body: >-
   answers its router's 404, and the row then writes on PATCH as before, without waiting. The boot
   listing reads whose write the status it shows is; a read of that log that Dispatch answers with a
   5xx, or that it cannot read, leaves that one issue out of the listing, and a retry after the boot
-  reads it again until the listing's summary goes through admission. A UUID copied onto another
-  write takes the path of any write. The status repair retires the identities the record has
+  reads it again until the listing's summary goes through admission. Dispatch stores a UUID on
+  one event at most, and where it refuses the row's write for a UUID an event already carries
+  (`409 WRITE_ID_TAKEN`) the row reads the issue's whole log: the event that carries the UUID is its
+  write, and with none the row ends refused. The status repair retires the identities the record has
   passed. Migration `20261207052802_status_write_ids` has a way back:
   `docs/rollbacks/20261207052802_status_write_ids.md`.
 time: 2026-12-07T07:57:20Z

@@ -24,22 +24,22 @@ import (
 // with, and WriteSeq, the sequence of the status event that held the UUID, which the identity is
 // matched at (record.StatusWriteID.MatchedSeq). For an event the two are one; a listed fact the
 // boot listing's preparation names the write on carries the listing's sequence and the sequence
-// of the write's status change, which a comment after it leaves below the listing's. Dispatch's
-// route stores any UUID its caller sends, and every reader of the issue's event log reads the
-// daemon's, so a later write can carry a copy of it: only the status event at the matched sequence
-// is the write's own. A copy's status event sits above the write's own, and the write's own is
-// matched when it comes first, so a fact of a matched identity at another sequence is a copy,
-// above or below the record's sequence. A fact of an identity not yet matched whose observation
-// the record has applied can be a copy too: the write's own event can reach the workflow after a
+// of the write's status change, which a comment after it leaves below the listing's. Dispatch
+// stores a given UUID on at most one event: its route refuses a write whose UUID an event already
+// carries (409 WRITE_ID_TAKEN), so a fact that carries the UUID of an identity of this issue is that
+// write's own status event or a listing of it, and only the status event at the matched sequence is
+// taken as the write's once it is matched. The write's own event can reach the workflow after a
 // later event of the issue, or never (a delivery the intake retries or gives up on, a consumer
 // created fresh, a message the stream dropped), and a route's own write or a listing can carry the
-// record past both.
+// record past it.
 //
 // It runs after the repository's follow and the telling of a reparented root, which act on any
-// event of the issue whatever wrote it, and before rejectStaleHandover and the sequence fence, so
-// a delivery of the event the record has already applied deletes no hand-over fence and queues
-// no re-assert, while a copy meets both. Its table, by the fact's write id, the identity that UUID
-// names and the record:
+// event of the issue whatever wrote it, and before rejectStaleHandover and the sequence fence. Of
+// the facts the record has already applied, only a redelivery of the matched event (row 3) and an
+// event whose identity the sweep retired (row 4) are consumed before that fence, so they delete no
+// hand-over fence and queue no re-assert; where the identity is not matched yet and the record has
+// already passed the write's own event, that event takes row 5 and main's path, whose result equals
+// main's. Its table, by the fact's write id, the identity that UUID names and the record:
 //
 //  1. no write id: not matched, the fact takes dispatchIssue's path;
 //  2. the identity of this issue, not yet matched, and an observation the record has not applied:

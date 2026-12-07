@@ -453,6 +453,10 @@ var (
 	// is no UUID: the write stores write_id on its own event, so it writes nothing without the
 	// three.
 	StatusWriteInputInvalid = Condition{"marked status write without status, expected sequence or a uuid write id"}
+	// WriteIDCarried is a marked status write whose write_id an event already carries, on that
+	// issue or another: the unique key of event_write_ids, which the write's own transaction meets,
+	// refuses it, so the transaction writes no event.
+	WriteIDCarried = Condition{"marked status write whose uuid an event already carries"}
 	// RankInvalid is a rank a write refuses: an issue's rank, or a priority's, naming no neighbour
 	// or one it cannot land beside.
 	RankInvalid           = Condition{"rank invalid"}

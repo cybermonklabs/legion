@@ -557,6 +557,56 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("O19 WRITE_ID_TAKEN", func(t *testing.T) {
+		t.Parallel()
+		writeIDTaken := refused(http.StatusConflict, dispatch.WriteIDTaken)
+		t.Run("the event that carries the UUID at or below the request's sequence, the row finishes with no second write", func(t *testing.T) {
+			t.Parallel()
+			r := newNextChangeRig(t, markedAnswer{err: writeIDTaken})
+			// Dispatch took the row's write at the sequence before the one the row read, and a
+			// person's move set the issue back at the read's own. Dispatch judges a request's fence
+			// before it finds the UUID taken, so the event that carries the UUID stands at or below
+			// the request's sequence, where the events after that sequence do not reach.
+			r.atMarked = func(int) {
+				r.client.eventLog = append(r.client.eventLog,
+					markedStatusEvent(nextChangeKey, nextChangeSeq-1, "todo", r.writeID()),
+					issueEvent(nextChangeKey, nextChangeSeq, "issue.updated", nextChangePerson,
+						map[string]any{"key": nextChangeKey, "status": "testing", "changed": []string{"status"}, "last_seq": nextChangeSeq}))
+			}
+			r.wantFinished(r.run())
+			r.wantMarked(requestAt{seq: 7})
+			r.wantAfters(0)
+			r.wantPatches()
+			r.wantIdentity(7, 0)
+			r.wantLogged(nextChangeLandedLine, 1)
+			if told := r.notices(); len(told) != 0 {
+				t.Fatalf("notices = %+v, want none: the row's write landed", told)
+			}
+		})
+		t.Run("no event of the issue carries the UUID, finished refused with the architect told", func(t *testing.T) {
+			t.Parallel()
+			r := newNextChangeRig(t, markedAnswer{err: writeIDTaken})
+			// Another row's marked write of the issue, under a UUID of its own.
+			r.client.eventLog = append(r.client.eventLog, markedStatusEvent(nextChangeKey, nextChangeSeq-1, "todo", uuid.NewString()))
+			err := r.run()
+			var refusal *dispatch.Error
+			if err == nil || !permanentRefusal(r.row, err) || !errors.As(err, &refusal) || refusal.Code != dispatch.WriteIDTaken {
+				t.Fatalf("the run = %v, want Dispatch's WRITE_ID_TAKEN as a permanent refusal, which the outbox finishes refused", err)
+			}
+			if r.rowLeft() {
+				t.Fatalf("outbox row %d stands, want it finished refused", r.row.ID)
+			}
+			if told := r.notices(); len(told) != 1 || told[0].Kind != "message-refused" || told[0].Role != claim.RoleArchitect {
+				t.Fatalf("notices = %+v, want the architect's one message-refused notice", told)
+			}
+			r.wantMarked(requestAt{seq: 7})
+			r.wantAfters(0)
+			r.wantPatches()
+			r.wantIdentity(7, 0)
+			r.wantLogged(nextChangeLandedLine, 0)
+		})
+	})
 }
 
 // The line the outbox logs that the subtests above count beside outboxAlreadyAtLine and
