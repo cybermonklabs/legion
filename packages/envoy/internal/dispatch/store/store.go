@@ -397,8 +397,8 @@ const (
 // wait tells an operator nothing. The span the log gives is read on the wall clock: it is the
 // boot's own, for an operator, and no test reads it.
 //
-// The try goes with pgx.QueryExecModeExec (PollTryInExecMode), one round trip with no named
-// statement: the reset that ends each locked transaction (unlockMigrations,
+// The try goes with pgx.QueryExecModeExec (advisorystore.Take.PollTry), one round trip with no
+// named statement: the reset that ends each locked transaction (unlockMigrations,
 // pgmigrate.ResetSession) empties the pooled connection's statement cache, so a cached try would be
 // prepared again for every migration.
 //
@@ -416,7 +416,7 @@ func (s *Store) lockMigrations(ctx context.Context, conn *pgx.Conn) error {
 	pause := migrationLockFirstPause
 	waited := false
 	for {
-		granted, err := lock.PollTryInExecMode(ctx, conn, started)
+		granted, err := lock.PollTry(ctx, conn, started)
 		if err != nil {
 			return fmt.Errorf("lock migrations: %w", err)
 		}
