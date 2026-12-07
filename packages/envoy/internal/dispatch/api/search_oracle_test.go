@@ -2988,10 +2988,11 @@ const searchGenericPlanSetting = `set local plan_cache_mode = force_generic_plan
 // searchQueryMeaningScoped and searchQueryMeaningJoined over the vector the fake embedder answers
 // for the word - runs for each project form its caller binds it with (every project and one),
 // with no filter and with each of status, author, updated_since and kinds alone, at offsets 0
-// and 50, this build's text and main's over the same arguments. The live statement uses the
+// and 50, this build's text against main's for the same search. The live statement uses the
 // route's settings (searchScanSettings over searchKeywordScan or searchMeaningScan), including
 // its 15-second bound (D3). The meaning reference disables index scans and its SQL timeout to
-// find candidates exactly; the test harness still bounds the whole test.
+// find candidates exactly, and keeps bitmap scans, which no approximate index serves; the test
+// harness still bounds the whole test.
 // The kinds are no kind named, each of the five kinds alone, and two
 // pairs of kinds, one holding the word's kind and one not (searchKindFilters). Each search runs
 // its set's statement (searchKinds.statements) against main's statement for the same set
@@ -3001,6 +3002,19 @@ const searchGenericPlanSetting = `set local plan_cache_mode = force_generic_plan
 // naming only other kinds must count none and page none, and is read at offset 0 alone, since
 // no later page holds anything. The first page of a search whose filters keep the oldest item
 // must hold it.
+//
+// Main's answer to a search read at both offsets is read once, from offset 0 at a limit of 70,
+// the last offset plus the page's limit, and each of this build's two pages must be its slice:
+// rows 0-19 for offset 0 and rows 50-69 for offset 50. That slice is main's page at the offset
+// byte for byte. Main's texts read the limit ($3) and the offset ($6) only in the page's
+// `limit $3 offset $6`, and the totals never read the page, so each row carries the same total
+// and reachable at any limit and offset. The page's order and the final order both end in the
+// id, which no two rows of a page share, so the order is total and main's page at offset 50 is
+// rows 50-69 of its answer from offset 0. Reading main again at each offset only ran its exact
+// candidate scans twice for one answer. The read must hold all 70 rows, or the test fails: a
+// page past the last row is one row of totals and no item, which no slice of a longer read
+// holds. A search naming only other kinds is read at offset 0 alone, and reads main at its own
+// limit and offset.
 func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)
@@ -3020,7 +3034,10 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		// text takes for its first five runs, runs for about 16 seconds on this corpus - main's
 		// text and this build's alike, with no kind named too - past the 15-second bound, and
 		// its generic plan for about a quarter of a second. The live statement keeps that
-		// generic plan; the reference still disables index scans for an exact candidate sort.
+		// generic plan. Main's reference takes none, so Postgres plans it with the search's
+		// values, with index scans off for an exact candidate sort and no SQL timeout
+		// (referenceSettings): the order is total, so the plan that reads main's answer changes
+		// no row of it.
 		generic    bool
 		selectText func(*searchStatements) string
 	}{
@@ -3047,46 +3064,82 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				{"updated since", func(p *searchParameters) { p.since = &fixture.since }, false, totalOpen},
 			}, searchKindFilters(index)...)
 			for _, statement := range statements {
+				// bind binds a search to the statement's parameters: a meaning statement takes the
+				// word's vector, the floor and the embedder's identity besides the search's own.
+				bind := func(parameters searchParameters) []any {
+					if statement.meaning {
+						return searchMeaningQueryArguments(parameters, vectors[0], fixture.embedder.Identity())
+					}
+					return searchQueryArguments(parameters)
+				}
 				for _, project := range statement.projects {
+					scope := "every project"
+					if project != every {
+						scope = project
+					}
+					settings := searchScanSettings(searchKeywordScan, searchStatementBound)
+					if statement.meaning {
+						settings = searchScanSettings(searchMeaningScan, searchStatementBound)
+					}
+					referenceSettings := settings
+					if statement.meaning {
+						// Main's reference finds a meaning statement's candidates exactly, so it disables
+						// index scans: an index scan of an HNSW index on embeddings is an approximate walk
+						// that can miss a nearer vector. Exact work is no production latency check, so it
+						// lifts the SQL timeout too, and the test binary's deadline still bounds the read.
+						// It keeps bitmap scans: a bitmap scan answers exactly the rows its condition
+						// matches, and the HNSW indexes, the only approximate ones, serve none -
+						// pg_index_has_property(<an hnsw index>, 'bitmap_scan') is false on pgvector
+						// 0.8.7 under Postgres 18, and true for a btree, a hash or a GIN index. So a bitmap
+						// scan serves only exact lookups, the visibility predicate's of graph_nodes and the
+						// keyword arms' of the search vectors among them, and turning bitmap scans off
+						// too only took those lookups off their indexes.
+						referenceSettings = append(slices.Clone(settings),
+							"set local statement_timeout = 0",
+							"set local enable_indexscan = off")
+					}
+					if statement.generic && project != every {
+						settings = append(settings, searchGenericPlanSetting)
+					}
 					for _, filter := range filters {
+						parameters := searchParameters{text: kind.word, project: project, limit: searchDefaultLimit}
+						if filter.narrow != nil {
+							filter.narrow(&parameters)
+						}
+						live := statement.selectText(parameters.kinds.statements())
+						main := statement.selectText(mainAt4975Statements(uint8(parameters.kinds)))
 						offsets := []int{0, 50}
 						if filter.total == totalNone {
 							offsets = offsets[:1]
 						}
-						for _, offset := range offsets {
-							scope := "every project"
-							if project != every {
-								scope = project
+						// whole is main's answer from offset 0 through the last offset's page, read once
+						// for a search read at both offsets, since each of its pages is a slice of it (the
+						// test's comment says why).
+						var whole []string
+						if len(offsets) > 1 {
+							through := parameters
+							through.limit = offsets[len(offsets)-1] + parameters.limit
+							whole = readStatementAnswer(t, ctx, fixture.database, main, bind(through), referenceSettings).rows
+							if len(whole) < through.limit {
+								t.Fatalf("main's %s for %s, %s answered %d rows from offset 0, want the %d its pages at offsets %v cover: a page past the last row is one row of totals, which no slice of this read holds:\n%s",
+									statement.name, scope, filter.name, len(whole), through.limit, offsets, strings.Join(whole, "\n"))
 							}
+						}
+						for _, offset := range offsets {
 							t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
-								parameters := searchParameters{text: kind.word, project: project, limit: searchDefaultLimit, offset: offset}
-								if filter.narrow != nil {
-									filter.narrow(&parameters)
+								page := parameters
+								page.offset = offset
+								arguments := bind(page)
+								var want []string
+								if len(offsets) > 1 {
+									want = whole[offset : offset+page.limit]
+								} else {
+									want = readStatementAnswer(t, ctx, fixture.database, main, arguments, referenceSettings).rows
 								}
-								arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
-								if statement.meaning {
-									arguments = searchMeaningQueryArguments(parameters, vectors[0], fixture.embedder.Identity())
-									settings = searchScanSettings(searchMeaningScan, searchStatementBound)
-								}
-								if statement.generic && project != every {
-									settings = append(settings, searchGenericPlanSetting)
-								}
-								live := statement.selectText(parameters.kinds.statements())
-								main := statement.selectText(mainAt4975Statements(uint8(parameters.kinds)))
-								referenceSettings := settings
-								if statement.meaning {
-									// Exact reference work is not a production latency check.
-									// Keep the live settings bounded; the test harness bounds this read.
-									referenceSettings = append(slices.Clone(settings),
-										"set local statement_timeout = 0",
-										"set local enable_indexscan = off",
-										"set local enable_bitmapscan = off")
-								}
-								want := readStatementAnswer(t, ctx, fixture.database, main, arguments, referenceSettings)
 								got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
-								if !slices.Equal(got.rows, want.rows) {
+								if !slices.Equal(got.rows, want) {
 									t.Fatalf("this build's statement answered\n%s\nwant main's\n%s",
-										strings.Join(got.rows, "\n"), strings.Join(want.rows, "\n"))
+										strings.Join(got.rows, "\n"), strings.Join(want, "\n"))
 								}
 								switch filter.total {
 								case totalEvery:
