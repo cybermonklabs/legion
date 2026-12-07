@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
 
 // NulInJSON is the first string of the JSON value data that holds U+0000 - a member name or a
@@ -31,7 +32,7 @@ import (
 // when data stops being JSON before one. The caller refuses with its own wording, saying where in
 // value the U+0000 stands in its own count, and never sends value back.
 func NulInJSON(data []byte) (place, value string, found bool) {
-	return text.NulInJSON("", data)
+	return nuljson.NulInJSON("", data)
 }
 
 // Check answers the first rule Dispatch holds body to that it breaks, or nil when it breaks

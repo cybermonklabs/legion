@@ -186,7 +186,7 @@ func extractAt(body string, origins Origins, bounded bool) []Located {
 }
 
 // ExtractSpans is extractAt over spans, body's reference spans (referencePattern) already found,
-// so a reader that walks the gaps between them as well - Mentions, reading what a text writes
+// so a reader that walks the gaps between them as well - mentions.Mentions, reading what a text writes
 // bare - scans body for them once. It reads body's code contexts once here too (codeRanges),
 // marking each reference that sits in one, and hands them back for that same reader to mark what
 // it finds in the gaps: no consumer reads them a second time.
@@ -250,8 +250,8 @@ func pageInBound(ref Ref) (Ref, bool) {
 // (linkAddress): a word written straight after the link, `[@Bob](dispatch://agent/abc)hello`,
 // is the link's next word to every renderer, never more of its address. What is left of a span
 // is trimmed as any span is (trimReference), so `[w](dispatch://CORE-1.)` reads CORE-1 as
-// `(see dispatch://CORE-1.)` does. Every reader of a span reads it here: Extract and Mentions,
-// the head cuts (cutReferences) and the address spans pmdoc keeps whole (DispatchSpans). Its twin
+// `(see dispatch://CORE-1.)` does. Every reader of a span reads it here: Extract and mentions.Mentions,
+// the head cuts (mentions.HeadRefs' cutReferences) and the address spans pmdoc keeps whole (DispatchSpans). Its twin
 // is `spanReference` in @legion/contracts' `reference-spans.ts`.
 func SpanReference(body string, start, end int) string {
 	raw := body[start:end]

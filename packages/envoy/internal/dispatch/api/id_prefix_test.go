@@ -1082,7 +1082,7 @@ func unknownIDRouteRequest(t *testing.T, handler http.Handler, method, path stri
 // file's declaration states it, and a routeRow its IDs column - and the prefix layer answers a
 // prefix that names none with that code, copied there by hand (resolvePathValue). This drives
 // every resolving route of both versions with a whole uuid nothing carries - which the layer
-// leaves as written (text.IsIDPrefix), so the answer is the handler's own - and holds what the
+// leaves as written (mentions.IsIDPrefix), so the answer is the handler's own - and holds what the
 // handler writes to what the table claims, the {block_id} of the block routes with a document
 // that exists and a block id nothing carries. A /api/v1 route is sent a probe of its own; a /api/v2
 // route is sent the request of the route tour's step of it that sends that wildcard missing

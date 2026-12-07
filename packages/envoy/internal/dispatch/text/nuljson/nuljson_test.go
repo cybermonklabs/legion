@@ -1,4 +1,4 @@
-package text
+package nuljson
 
 import (
 	"strings"

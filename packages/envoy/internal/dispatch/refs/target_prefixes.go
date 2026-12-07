@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 type ShortID struct {
@@ -38,7 +39,7 @@ type ShortID struct {
 //
 // The first answer, whole, holds the one item that each id names, under that id. An id that
 // nothing carries has no entry. Nor has an id that ResolvePrefix answers as no match without a
-// query: a prefix that text.IsIDPrefix refuses or that can start no uuid, a kind that it does
+// query: a prefix that mentions.IsIDPrefix refuses or that can start no uuid, a kind that it does
 // not know, and a scope that the kind cannot have. The second answer, ambiguous, is true for
 // each id that two items or more carry, which has no entry in whole: where ResolvePrefix
 // refuses such an id with ErrPrefixAmbiguous, this function answers it under its own id and
@@ -56,7 +57,7 @@ func ResolvePrefixes(ctx context.Context, q Queryer, who *model.Actor, ids []Sho
 	var asks, comments, messages, documents, latest, pinned, order []ShortID
 	seen := make(map[ShortID]bool, len(ids))
 	for _, id := range ids {
-		if seen[id] || !text.IsIDPrefix(id.Prefix) {
+		if seen[id] || !mentions.IsIDPrefix(id.Prefix) {
 			continue
 		}
 		seen[id] = true

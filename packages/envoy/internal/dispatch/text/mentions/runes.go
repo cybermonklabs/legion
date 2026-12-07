@@ -1,4 +1,4 @@
-package text
+package mentions
 
 import (
 	"bytes"
@@ -11,18 +11,20 @@ import (
 	"github.com/yuin/goldmark/parser"
 	markdowntext "github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // longestWholeReferenceRunes is the longest reference HeadRefs keeps whole, in runes: the text it
 // reads past the cut. A reference, or a link around one, that runs further than this past the cut
-// is cut by runes, as HeadRunes cuts it. It is far longer than any reference a person writes - an
+// is cut by runes, as text.HeadRunes cuts it. It is far longer than any reference a person writes - an
 // address to a block is a few hundred characters, a mention's link a few dozen - and short enough
 // that a cut reads the same few kilobytes whatever the length of the text it cuts.
 const longestWholeReferenceRunes = 1024
 
 // HeadRefs is value cut to at most limit runes, ellipsis included, at a place no reference
 // crosses: the cut of a text a reader is shown with its references drawn (an Inbox subject, a
-// candidate's first line, an excerpt), where HeadRunes would leave half of one - `CORE-12` of
+// candidate's first line, an excerpt), where text.HeadRunes would leave half of one - `CORE-12` of
 // `CORE-1234`, a working link to another issue, or `[@Planner](dispatch://agent/` drawn raw. A
 // value at or under the limit is returned unchanged. One over it is cut to its first limit runes
 // less the ellipsis's and the ellipsis is appended: `…` for a line, as contracts.OneLineSummary
@@ -32,7 +34,7 @@ const longestWholeReferenceRunes = 1024
 // same on a text of any length - which every read of the replies, the backlinks and the id
 // prefixes pays for each row it cuts. The references in them are the ones Dispatch holds
 // (cutReferences): a `dispatch://` address and a dashboard URL of one of origins as
-// Extract reads them, a bare issue key and a `#id` as Mentions reads its candidates, each taken
+// text.Extract reads them, a bare issue key and a `#id` as Mentions reads its candidates, each taken
 // with the inline link around it whole, as goldmark reads links - a title, an address in angle
 // brackets, brackets in the words and words over a line break included. A URL of anywhere else
 // names nothing Dispatch holds, so it is cut as text is. What a cut reads is counted (headWork).
@@ -64,7 +66,7 @@ const longestWholeReferenceRunes = 1024
 // closed link would not read as that link, the cut by length stands as it is. A bare reference
 // has nothing to close, so the cut by length can leave half of one: an excerpt's head of an
 // address whose slug runs past the bound names an artifact of a shorter slug. A cut that moves
-// nothing is HeadRunes' own.
+// nothing is text.HeadRunes' own.
 //
 // A reference or a link that runs to the window's edge, where the window stops short of value,
 // may run further, so it is none the cut keeps whole and is cut by length. A code span that runs
@@ -72,8 +74,8 @@ const longestWholeReferenceRunes = 1024
 // past it, so it counts as crossing the cut (windowSpans).
 //
 // The dashboard's headRefs (`packages/dispatch/web/src/features/refs/head-refs.ts`) cuts the
-// same way, and `testdata/head-refs.json` is the table both copies are held to.
-func HeadRefs(value string, limit int, ellipsis string, origins Origins) string {
+// same way, and text's `testdata/head-refs.json` is the table both copies are held to.
+func HeadRefs(value string, limit int, ellipsis string, origins text.Origins) string {
 	keep := max(limit-utf8.RuneCountInString(ellipsis), 0)
 	cut, window, count, walked := 0, len(value), 0, 0
 	over := false
@@ -112,7 +114,7 @@ func headWork() uint64 { return headBytes.Load() }
 // window up to where the walk back ends (headEnd), or, where that leaves nothing past floor, the
 // cut by length with what it leaves open closed (closeCut). Floor is 0 for a whole head, and the
 // first byte of a link's words where those words are cut to leave room for the rest of the link.
-func headOf(window string, truncated bool, cut, floor int, ellipsis string, origins Origins) string {
+func headOf(window string, truncated bool, cut, floor int, ellipsis string, origins text.Origins) string {
 	headBytes.Add(uint64(len(window)))
 	written := cutReferences(window, origins)
 	if truncated {
@@ -131,7 +133,7 @@ func headOf(window string, truncated bool, cut, floor int, ellipsis string, orig
 // reference written and every code span in spans that crosses it, and past every reference the
 // head with the ellipsis after it reads otherwise than the text does, less the whitespace before
 // it but the one a reference ends at. Each move is back, so it ends; at 0 it leaves nothing.
-func headEnd(window string, written []cutReference, spans []CodeRange, cut int, ellipsis string, origins Origins) int {
+func headEnd(window string, written []cutReference, spans []text.CodeRange, cut int, ellipsis string, origins text.Origins) int {
 	head := cut
 	for head > 0 {
 		back := head
@@ -178,7 +180,7 @@ func headEnd(window string, written []cutReference, spans []CodeRange, cut int, 
 // what it holds as the text does: the inline link or picture around a reference the cut is in
 // (closeLink), or else the code span it is in (closeSpan). Where it is in neither, or in a link it
 // cannot close and in no span, it is window[:cut].
-func closeCut(window string, written []cutReference, spans []CodeRange, cut, floor int, origins Origins) string {
+func closeCut(window string, written []cutReference, spans []text.CodeRange, cut, floor int, origins text.Origins) string {
 	if head, closed := closeLink(window, written, cut, floor, origins); closed {
 		return head
 	}
@@ -197,7 +199,7 @@ func closeCut(window string, written []cutReference, spans []CodeRange, cut, flo
 // its `)`, all of it within the runes of window[:cut]. It closes nothing where no such link holds
 // the cut, where the rest of the link leaves no room for a word, or where the head would not read
 // as that link - a bracket the cut words leave open, or a backslash they end in, reads otherwise.
-func closeLink(window string, written []cutReference, cut, floor int, origins Origins) (string, bool) {
+func closeLink(window string, written []cutReference, cut, floor int, origins text.Origins) (string, bool) {
 	for _, link := range linkRanges(window) {
 		if link.open < floor || link.open >= cut || cut >= link.close {
 			continue
@@ -240,8 +242,8 @@ func closeLink(window string, written []cutReference, cut, floor int, origins Or
 // it. Where no character of the content fits with that run, the head is the span's opening
 // backticks alone, so what the span holds reads nowhere: cut by length, even a `#q` of `#q12`
 // would read as a live reference.
-func closeSpan(window string, span CodeRange, cut int) string {
-	content := BacktickRunEnd(window, span.Start, len(window))
+func closeSpan(window string, span text.CodeRange, cut int) string {
+	content := text.BacktickRunEnd(window, span.Start, len(window))
 	opener := window[span.Start:content]
 	end := cut
 	for range len(opener) {
@@ -268,7 +270,7 @@ func closeSpan(window string, span CodeRange, cut int) string {
 // Either crosses every cut after its start. A span the window opens in an earlier paragraph is
 // closed by none, and one the window opens after such a span is inside it, so the line closes
 // neither.
-func windowSpans(window string, truncated bool) []CodeRange {
+func windowSpans(window string, truncated bool) []text.CodeRange {
 	if !strings.Contains(window, "`") {
 		return nil
 	}
@@ -276,7 +278,7 @@ func windowSpans(window string, truncated bool) []CodeRange {
 	if truncated {
 		read += closingLine(window)
 	}
-	return slices.DeleteFunc(CodeRanges(read), func(code CodeRange) bool {
+	return slices.DeleteFunc(text.CodeRanges(read), func(code text.CodeRange) bool {
 		return code.Block || code.Start >= len(window)
 	})
 }
@@ -289,7 +291,7 @@ func windowSpans(window string, truncated bool) []CodeRange {
 func closingLine(window string) string {
 	var widths []int
 	for at := strings.IndexByte(window, '`'); at >= 0; {
-		end := BacktickRunEnd(window, at, len(window))
+		end := text.BacktickRunEnd(window, at, len(window))
 		widths = append(widths, end-at, end-at-1)
 		next := strings.IndexByte(window[end:], '`')
 		if next < 0 {
@@ -314,23 +316,23 @@ func closingLine(window string) string {
 
 type cutReference struct {
 	start, end int
-	ref        Ref
+	ref        text.Ref
 }
 
 // cutReferences is every reference body writes that Dispatch holds, in the reader's own terms:
-// each reference span Extract reads as a `dispatch://` address or a page of the dashboard at one of
-// origins (SpanReference, LocateSpan), a URL of anywhere else left out, and each bare key and
+// each reference span text.Extract reads as a `dispatch://` address or a page of the dashboard at one of
+// origins (text.SpanReference, text.LocateSpan), a URL of anywhere else left out, and each bare key and
 // `#id` Mentions would ask about (bareCandidates), whether or not it names anything, since a cut
 // that splits one changes what the text says. Each is widened over the inline link or picture
-// that holds it (linkRanges). A span that is a link's address is read as Extract reads it too,
-// not as the link parser's destination: SpanReference ends it at the link's own `)` and drops the
+// that holds it (linkRanges). A span that is a link's address is read as text.Extract reads it too,
+// not as the link parser's destination: text.SpanReference ends it at the link's own `)` and drops the
 // punctuation a sentence leaves on it, so `[w](dispatch://CORE-1.)` names CORE-1 and a cut in it
 // moves back to the link's `[`, where the destination `dispatch://CORE-1.` would name nothing.
-func cutReferences(body string, origins Origins) []cutReference {
-	spans := ReferenceSpans(body)
+func cutReferences(body string, origins text.Origins) []cutReference {
+	spans := text.ReferenceSpans(body)
 	links := linkRanges(body)
 	var found []cutReference
-	add := func(start, end int, ref Ref) {
+	add := func(start, end int, ref text.Ref) {
 		for _, link := range links {
 			if link.open <= start && start < link.close {
 				start, end = link.open, link.close
@@ -340,11 +342,11 @@ func cutReferences(body string, origins Origins) []cutReference {
 		found = append(found, cutReference{start: start, end: end, ref: ref})
 	}
 	for _, span := range spans {
-		start, raw := span[0], SpanReference(body, span[0], span[1])
+		start, raw := span[0], text.SpanReference(body, span[0], span[1])
 		if raw == "" {
 			continue
 		}
-		if ref, ok := LocateSpan(raw, origins, true); ok && ref.Kind != "url" {
+		if ref, ok := text.LocateSpan(raw, origins, true); ok && ref.Kind != "url" {
 			add(start, start+len(raw), ref)
 		}
 	}
@@ -352,10 +354,10 @@ func cutReferences(body string, origins Origins) []cutReference {
 	for _, candidate := range candidates {
 		if candidate.key != "" {
 			add(candidate.offset, candidate.offset+len(candidate.key),
-				Ref{Kind: "issue", IssueKey: candidate.key, ID: candidate.key})
+				text.Ref{Kind: "issue", IssueKey: candidate.key, ID: candidate.key})
 			continue
 		}
-		add(candidate.offset, candidate.offset+1+len(candidate.id), Ref{Kind: "ask", ID: candidate.id})
+		add(candidate.offset, candidate.offset+1+len(candidate.id), text.Ref{Kind: "ask", ID: candidate.id})
 	}
 	return found
 }
